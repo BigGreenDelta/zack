@@ -1225,6 +1225,7 @@ impl Mapper<'_> {
                     object: id,
                     name: &name,
                     version: number,
+                    r#use: None,
                 };
                 let sealed = seal(root, &binding, &value).map_err(code("sealing a key"))?;
                 self.report.verified_key_versions += 1;

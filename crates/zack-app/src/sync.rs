@@ -1067,6 +1067,7 @@ impl Worker {
             r#ref: name,
             expected: Rev::from(0),
             value,
+            r#use: None,
         };
         // Room for the longest value with every byte escaped, so growing leaves no copy behind.
         let mut body = Vec::with_capacity(64 * 1024);
@@ -2034,6 +2035,13 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                 .flatten()
                 .filter_map(|v| v["ref"].as_str())
         };
+        // The server knows who gets to see the keys. An older one does not say it.
+        let says = || {
+            let said = access["says"].as_array().into_iter().flatten();
+            said.filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let (q, cx, opts, keys) = match kind {
             AskKind::Handoff if refs().next().is_none() => (
                 s(&card["summary"]),
@@ -2043,7 +2051,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             ),
             AskKind::Handoff => (
                 s(&card["summary"]),
-                s(&b["need"]),
+                [s(&b["need"]), says()].join("\n").trim_end().into(),
                 vec![
                     opt("Release with key".into(), &format!("{to} starts now")),
                     opt("Release without key".into(), "Work only, no access"),
@@ -2061,7 +2069,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                     .collect();
                 (
                     s(&card["summary"]),
-                    "Values stay in the vault, the agent only gets references.".into(),
+                    says(),
                     vec![
                         opt("Approve".into(), ""),
                         opt("Decline".into(), "The issue stays blocked"),

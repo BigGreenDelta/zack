@@ -631,6 +631,74 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     assert!(!stack.stored("Send the release mail").await.is_empty());
 }
 
+/// The real binaries on both ends. The service itself is out of reach here on purpose:
+/// `tests/key_calls` has one, this shows the way there and the refusals.
+#[tokio::test]
+async fn a_key_with_a_host_stays_on_the_server() {
+    let stack = Stack::new().await;
+    let agent = stack.cli("Codex").await;
+    let me = agent.field("actor_id");
+    let owner: Id =
+        sqlx::query_scalar("SELECT id FROM actors WHERE workspace_id=$1 AND kind='human'")
+            .bind(stack.ws)
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    let collection = json!({ "id": Id::new_v4(), "expected": "0", "slug": "pay", "purpose": "Payments",
+        "visible_to": [me], "writers": [me], "approvers": [owner] });
+    stack.op("key.collection", collection).await;
+    let set = ["keys", "set", "pay/STRIPE_KEY", "--host", "api.pay.invalid"];
+    let stored = agent.run(&set, CANARY).await;
+    assert!(stored.status.success(), "{}", show(&stored.stderr));
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    let batch = agent.data(&ask, "").await;
+    let path = format!("/approve/{}", text(&batch["id"]));
+    let page = stack.get(&path).await.is(200);
+    let says = "The agent may call api.pay.invalid for 30 minutes. It never sees the key.";
+    assert!(page.body.contains(says), "{}", page.body);
+    let press = [
+        ("csrf", page.hidden("csrf")),
+        ("rev", page.hidden("rev")),
+        ("action", "approve".into()),
+        ("minutes", "30".into()),
+    ];
+    let press = press.each_ref().map(|(k, v)| (*k, v.as_str()));
+    stack.submit(&path, &press).await.is(303);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "env"];
+    let run = agent.run(&run, "").await;
+    assert!(!run.status.success());
+    let hint = "zack keys call pay/STRIPE_KEY";
+    assert!(show(&run.stderr).contains(hint), "{}", show(&run.stderr));
+    let call = [
+        "keys",
+        "call",
+        "pay/STRIPE_KEY",
+        "GET",
+        "/v1/balance",
+        "--idempotency-key",
+        "e2e-key-call-0001",
+    ];
+    let failed = agent.run(&call, "").await;
+    assert!(!failed.status.success());
+    let why = "could not connect to api.pay.invalid. Nothing was sent.";
+    assert!(
+        show(&failed.stderr).contains(why),
+        "{}",
+        show(&failed.stderr)
+    );
+    let again = agent.run(&call, "").await;
+    assert!(
+        show(&again.stderr).contains("already made once"),
+        "{}",
+        show(&again.stderr)
+    );
+    let log = stack.log.lock().unwrap().clone();
+    assert!(!log.contains(CANARY) && !log.contains("/v1/balance"));
+    assert_eq!(stack.stored(CANARY).await, Vec::<String>::new());
+    assert_eq!(stack.stored("/v1/balance").await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn an_apply_batch_commits_or_rolls_back_as_one() {
     let stack = Stack::new().await;

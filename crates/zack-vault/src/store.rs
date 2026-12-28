@@ -16,6 +16,7 @@ fn meta(row: &PgRow) -> Result<KeyMeta, ErrorCode> {
             version: Rev::new(row.get("current_version"))?,
         },
         updated_at: row.get("updated_at"),
+        r#use: crypto::read_use(row)?,
     })
 }
 
@@ -117,9 +118,12 @@ pub async fn list(
     if !items.is_empty() {
         let ids: Vec<_> = items.keys().copied().collect();
         let rows = sqlx::query(
-            "SELECT s.collection_id,c.slug||'/'||s.name AS path,s.current_version,s.updated_at
+            "SELECT s.collection_id,c.slug||'/'||s.name AS path,s.current_version,s.updated_at,
+                v.use_host,v.use_place
             FROM secrets s JOIN key_collections c ON c.workspace_id=s.workspace_id AND
                 c.id=s.collection_id
+            JOIN secret_versions v ON v.workspace_id=s.workspace_id AND v.secret_id=s.id AND
+                v.version=s.current_version
             WHERE s.workspace_id=$1 AND s.collection_id=ANY($2) AND s.archived_at IS NULL
                 ORDER BY s.name",
         )
@@ -136,7 +140,12 @@ pub async fn list(
                 .push(meta(&row)?);
         }
         let rows = sqlx::query(
-            "SELECT l.* FROM key_leases l JOIN key_leases r ON r.workspace_id=l.workspace_id
+            "SELECT l.*,k.count AS calls,k.last_at,k.last_status
+            FROM key_leases l CROSS JOIN LATERAL (
+              SELECT count(*) AS count,max(k.started_at) AS last_at,
+                (array_agg(k.status ORDER BY k.started_at DESC))[1] AS last_status
+              FROM key_calls k WHERE k.workspace_id=l.workspace_id AND k.lease_id=l.id) k
+            JOIN key_leases r ON r.workspace_id=l.workspace_id
                 AND r.id=l.root_id
             WHERE l.workspace_id=$1 AND l.state='active' AND l.revoked_at IS NULL AND
                 l.archived_at IS NULL
@@ -158,7 +167,8 @@ pub async fn list(
         .await
         .map_err(db)?;
         for row in rows {
-            let lease = leases::decode(&row)?;
+            let mut lease = leases::decode(&row)?;
+            lease.calls = crate::calls::summary(&row)?;
             for item in items
                 .values_mut()
                 .filter(|c| lease.refs.iter().any(|k| k.r#ref.parts().0 == c.slug))
@@ -183,9 +193,11 @@ pub async fn get(
     crate::read_principal(tx, auth).await?;
     let (slug, name) = input.r#ref.parts();
     let row = sqlx::query(
-        "SELECT c.slug||'/'||s.name AS path,s.current_version,s.updated_at
+        "SELECT c.slug||'/'||s.name AS path,s.current_version,s.updated_at,v.use_host,v.use_place
         FROM key_collections c JOIN secrets s ON s.workspace_id=c.workspace_id AND
             s.collection_id=c.id
+        JOIN secret_versions v ON v.workspace_id=s.workspace_id AND v.secret_id=s.id AND
+            v.version=s.current_version
         WHERE c.workspace_id=$1 AND c.slug=$2 AND s.name=$3 AND c.archived_at IS NULL AND
             s.archived_at IS NULL
         AND ($4=c.owner_id OR $4=ANY(c.visible_to||c.writers||c.approvers))",
@@ -353,6 +365,30 @@ pub async fn set(
         return Err(StaleRevision);
     }
     let next = version.checked_add(1).ok_or(InvalidInput)?;
+    // A client that does not know about hosts must not open the key by replacing it.
+    let used = match input.r#use {
+        Some(used) => Some(used),
+        None if version == 0 => None,
+        None => {
+            let row = sqlx::query(
+                "SELECT use_host,use_place FROM secret_versions
+                WHERE workspace_id=$1 AND secret_id=$2 AND version=$3",
+            )
+            .bind(auth.workspace)
+            .bind(object)
+            .bind(version)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+            crypto::read_use(&row)?
+        }
+    };
+    if used
+        .as_ref()
+        .is_some_and(|u| !u.accepts(input.value.expose()))
+    {
+        return Err(InvalidInput);
+    }
     let env = crypto::seal(
         root,
         &Binding {
@@ -361,6 +397,7 @@ pub async fn set(
             object,
             name,
             version: next,
+            r#use: used.as_ref(),
         },
         &input.value,
     )?;
@@ -405,11 +442,14 @@ pub async fn set(
     }
     sqlx::query(
         "INSERT INTO
-            secret_versions(workspace_id,secret_id,version,key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            secret_versions(workspace_id,secret_id,version,key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext,
+            use_host,use_place)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     )
         .bind(auth.workspace).bind(object).bind(next).bind(env.epoch).bind(env.salt).bind(env.wrapping_nonce)
-        .bind(env.wrapped_dek).bind(env.data_nonce).bind(env.ciphertext).execute(&mut **tx).await.map_err(db)?;
+        .bind(env.wrapped_dek).bind(env.data_nonce).bind(env.ciphertext)
+        .bind(used.as_ref().map(|u| u.host.as_str())).bind(used.as_ref().map(|u| u.place.to_string()))
+        .execute(&mut **tx).await.map_err(db)?;
     Ok(KeyRef {
         r#ref: input.r#ref,
         version: Rev::new(next)?,
@@ -445,7 +485,7 @@ pub async fn rewrap_root(
     // leave Postgres. Use the same bindings as set and store_one_use.
     const VERSIONS: (&str, &str) = (
         "SELECT v.id,v.secret_id AS object,s.collection_id,s.name,v.version,
-                v.key_epoch,v.salt,v.wrapping_nonce,v.wrapped_dek
+                v.key_epoch,v.salt,v.wrapping_nonce,v.wrapped_dek,v.use_host,v.use_place
          FROM secret_versions v JOIN secrets s ON s.workspace_id=v.workspace_id AND s.id=v.secret_id
          WHERE v.workspace_id=$1 AND ($2::uuid IS NULL OR v.id>$2)
          ORDER BY v.id LIMIT 256 FOR UPDATE OF v",
@@ -454,7 +494,8 @@ pub async fn rewrap_root(
     );
     const ONE_USE: (&str, &str) = (
         "SELECT id,id AS object,request_id AS collection_id,recipient_connection_id::text AS name,
-                1::bigint AS version,key_epoch,salt,wrapping_nonce,wrapped_dek
+                1::bigint AS version,key_epoch,salt,wrapping_nonce,wrapped_dek,
+                NULL::text AS use_host,NULL::text AS use_place
          FROM one_use_secrets
          WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id>$2) AND wrapped_dek IS NOT NULL
          ORDER BY id LIMIT 256 FOR UPDATE",
@@ -476,12 +517,14 @@ pub async fn rewrap_root(
             for row in rows {
                 let id: Id = row.get("id");
                 after = Some(id);
+                let used = crypto::read_use(&row)?;
                 let binding = Binding {
                     workspace,
                     collection: row.get("collection_id"),
                     object: row.get("object"),
                     name: row.get("name"),
                     version: row.get("version"),
+                    r#use: used.as_ref(),
                 };
                 if row.get::<i64, _>("key_epoch") == epoch {
                     binding.read_dek(new_root, &row)?;

@@ -89,7 +89,14 @@ Deliver text, source evidence and the returned structured `key_ref`, for example
 zack keys run mail/MAIL_API_KEY -- ./verify
 ```
 
-The CLI resolves all refs to active leases for this installation, rejects missing, stale or colliding env names, and redeems all or none over the private channel. Set accepts up to 8,192 UTF-8 bytes without NUL from hidden TTY or private stdin. Run takes multiple refs before `--`, executes an argv vector directly, and injects values into that child environment only. Keep the parent environment unchanged. Remove inherited Zack credentials and reject dangerous runtime injection names by fixed OS policy. No plaintext in arguments, temporary files, telemetry, hooks, shell expansion or MCP. Scrub exact byte matches across stdout/stderr chunk boundaries, forward termination and preserve the exit code. Clear client buffers promptly. A deliberately untrusted child can still disclose its environment. A one-use credential uses the isolated receive path instead.
+Whoever knows the host of a key stores it with the key. Then no program needs to see it, and Zack sends the request:
+
+```sh
+zack keys set payments/STRIPE_KEY --host api.stripe.com
+zack keys call payments/STRIPE_KEY POST /v1/refunds -d charge=ch_1
+```
+
+See [calls with a key](API_CONTRACT.md#calls-with-a-key). For `zack keys run` the CLI resolves all refs to active leases for this installation, rejects missing, stale or colliding env names, and redeems all or none over the private channel. Set accepts up to 8,192 UTF-8 bytes without NUL from hidden TTY or private stdin. Run takes multiple refs before `--`, executes an argv vector directly, and injects values into that child environment only. Keep the parent environment unchanged. Remove inherited Zack credentials and reject dangerous runtime injection names by fixed OS policy. No plaintext in arguments, temporary files, telemetry, hooks, shell expansion or MCP. Scrub exact byte matches across stdout/stderr chunk boundaries, forward termination and preserve the exit code. Clear client buffers promptly. A deliberately untrusted child can still disclose its environment. A one-use credential uses the isolated receive path instead.
 
 ## MCP storage and budgets
 

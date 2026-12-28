@@ -6,6 +6,7 @@ use uuid::Uuid;
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::{
     Tx, VaultRoot,
+    calls::{self, Refusal, Started, Wanted},
     crypto::{self, Binding},
     leases, one_use, ssh, store,
 };
@@ -37,6 +38,7 @@ fn envelope_binding_epochs_and_tampering() {
         object: Id::new_v4(),
         name: "TOKEN",
         version: 1,
+        r#use: None,
     };
     let mut env = crypto::seal(&root(), &b, &secret()).unwrap();
     let other = crypto::seal(&root(), &b, &secret()).unwrap();
@@ -98,6 +100,7 @@ fn set_input(path: &str, version: u32) -> KeySetInput {
         r#ref: path.parse().unwrap(),
         expected: version.into(),
         value: secret(),
+        r#use: None,
     }
 }
 fn list_input() -> KeyListInput {
@@ -197,6 +200,7 @@ impl Env {
             minutes: Minutes::Fifteen,
             reason: "deploy".into(),
             issue: None,
+            show: false,
         }
     }
     async fn approved(&self, tx: &mut Tx<'_>) -> Lease {
@@ -1538,4 +1542,363 @@ async fn new_and_legacy_request_digests_survive_root_transition() {
             .unwrap();
         assert_eq!(approved.state, BatchState::Approved);
     }
+}
+
+// Keys with a host
+
+fn at(host: &str, place: &str) -> KeyUse {
+    KeyUse {
+        host: host.parse().unwrap(),
+        place: place.parse().unwrap(),
+    }
+}
+/// Sealed outside of this code, in the format before a key could have a host.
+#[test]
+fn an_envelope_without_a_host_keeps_its_bytes() {
+    let hex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let env = crypto::Envelope {
+        epoch: 1,
+        salt: (0..32).collect(),
+        wrapping_nonce: vec![1; 12],
+        wrapped_dek: hex(
+            "aa9466b2f1e91dee785336a0eb93f3a08c881e71ed41090c90fbc346fc2d1085\
+             8f88a335a26b9c696264250b0febd62e",
+        ),
+        data_nonce: vec![2; 12],
+        ciphertext: hex(
+            "b955a8350c1bcf1eaea0506f85de397d79657a57a1a06ff137ee27e745e35677\
+             be817e4907c686ac4cee",
+        ),
+    };
+    let old = Binding {
+        workspace: Id::from_u128(1),
+        collection: Id::from_u128(2),
+        object: Id::from_u128(3),
+        name: "TOKEN",
+        version: 7,
+        r#use: None,
+    };
+    let value = crypto::unseal(&root(), &old, &env).unwrap();
+    assert!(value.expose() == CANARY);
+    // Nobody can give an old value a host afterwards, or move or free one that has a host.
+    let (here, there) = (at("api.a.test", "bearer"), at("api.b.test", "bearer"));
+    let basic = at("api.a.test", "basic_user");
+    let with = |r#use| Binding { r#use, ..old };
+    assert_eq!(
+        crypto::unseal(&root(), &with(Some(&here)), &env).unwrap_err(),
+        Forbidden
+    );
+    let env = crypto::seal(&root(), &with(Some(&here)), &secret()).unwrap();
+    assert!(crypto::unseal(&root(), &with(Some(&here)), &env).is_ok());
+    for other in [None, Some(&there), Some(&basic)] {
+        assert_eq!(
+            crypto::unseal(&root(), &with(other), &env).unwrap_err(),
+            Forbidden
+        );
+    }
+}
+
+impl Env {
+    /// Gives `service/TOKEN` a host in a new version.
+    async fn hosted(&mut self, tx: &mut Tx<'_>) {
+        let input = KeySetInput {
+            r#use: Some(at("api.a.test", "header:x-key")),
+            ..set_input("service/TOKEN", 1)
+        };
+        self.key = store::set(tx, &root(), self.owner, input).await.unwrap();
+    }
+    async fn call(
+        &self,
+        tx: &mut Tx<'_>,
+        auth: AuthContext,
+        host: Option<&str>,
+        idempotency_key: &str,
+    ) -> Result<Started, Refusal> {
+        let wanted = Wanted {
+            key: &self.key.r#ref,
+            host,
+            method: "POST",
+            headers: &[],
+            idempotency_key,
+        };
+        calls::begin(tx, &root(), auth, wanted).await
+    }
+}
+#[track_caller]
+fn refused(outcome: Result<Started, Refusal>) -> Refusal {
+    match outcome {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("this call went out"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_release_never_hands_the_key_out() {
+    let mut e = Env::new().await;
+    let mut tx = begin(&e.pool, e.owner).await;
+    e.hosted(&mut tx).await;
+    let batch = leases::request(&mut tx, &root(), e.agent, IDEM, e.request())
+        .await
+        .unwrap();
+    let says = "The agent may call api.a.test for 15 minutes. It never sees the key.";
+    assert_eq!(batch.says, [says]);
+    let change = &batch.card.as_ref().unwrap().changes[0];
+    assert_eq!(change.after.as_ref().unwrap()["says"][0], says);
+    let approved = leases::grant(&mut tx, &root(), e.owner, grant(&batch))
+        .await
+        .unwrap();
+    let lease = approved.leases[0].clone();
+    assert!(!lease.show);
+    let denied = leases::redeem(&mut tx, &root(), e.agent, redeem(&lease)).await;
+    assert_eq!(denied.unwrap_err(), Forbidden);
+    // A second installation gets the same kind of release.
+    let child = e.handoff(&mut tx, &lease).await;
+    assert!(!child.show);
+    let denied = leases::redeem(&mut tx, &root(), e.other, redeem(&child)).await;
+    assert_eq!(denied.unwrap_err(), Forbidden);
+
+    // Only a request that says so shows it, and that is another request.
+    let ask = KeyRequestInput {
+        show: true,
+        ..e.request()
+    };
+    assert_eq!(
+        leases::request(&mut tx, &root(), e.agent, IDEM, ask.clone())
+            .await
+            .unwrap_err(),
+        IdempotencyConflict
+    );
+    let batch = leases::request(&mut tx, &root(), e.agent, "vault-test-00000002", ask)
+        .await
+        .unwrap();
+    assert_eq!(batch.says, ["The agent will see this key."]);
+    // The person approved exactly what the card said.
+    sqlx::query("UPDATE key_batches SET show=false WHERE workspace_id=$1 AND id=$2")
+        .bind(e.owner.workspace)
+        .bind(batch.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let changed = leases::grant(&mut tx, &root(), e.owner, grant(&batch)).await;
+    assert_eq!(changed.unwrap_err(), Forbidden);
+    sqlx::query("UPDATE key_batches SET show=true WHERE workspace_id=$1 AND id=$2")
+        .bind(e.owner.workspace)
+        .bind(batch.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let shown = leases::grant(&mut tx, &root(), e.owner, grant(&batch))
+        .await
+        .unwrap()
+        .leases[0]
+        .clone();
+    assert!(shown.show);
+    let values = leases::redeem(&mut tx, &root(), e.agent, redeem(&shown))
+        .await
+        .unwrap();
+    assert!(values["TOKEN"].expose() == CANARY);
+}
+
+#[tokio::test]
+async fn a_new_version_keeps_the_host_and_a_changed_row_opens_nothing() {
+    let mut e = Env::new().await;
+    let mut tx = begin(&e.pool, e.owner).await;
+    // A value that would end its header is not stored.
+    let split = KeySetInput {
+        value: Secret::new("12345678\r\nHost: evil.test".into()).unwrap(),
+        r#use: Some(at("api.a.test", "bearer")),
+        ..set_input("service/TOKEN", 1)
+    };
+    let split = store::set(&mut tx, &root(), e.owner, split).await;
+    assert_eq!(split.unwrap_err(), InvalidInput);
+
+    e.hosted(&mut tx).await;
+    let lease = e.approved(&mut tx).await;
+    // An older client knows nothing about hosts.
+    let next = store::set(&mut tx, &root(), e.owner, set_input("service/TOKEN", 2))
+        .await
+        .unwrap();
+    let input = KeyGetInput {
+        r#ref: next.r#ref.clone(),
+    };
+    let meta = store::get(&mut tx, &root(), e.agent, input).await.unwrap();
+    assert_eq!(meta.r#use, Some(at("api.a.test", "header:x-key")));
+    assert_eq!(
+        refused(e.call(&mut tx, e.agent, None, IDEM).await),
+        Refusal::NotReleased,
+        "{lease:?} was for the version before"
+    );
+    e.key = next;
+    let batch = leases::request(&mut tx, &root(), e.agent, "vault-test-00000003", {
+        KeyRequestInput {
+            show: true,
+            ..e.request()
+        }
+    })
+    .await
+    .unwrap();
+    let lease = leases::grant(&mut tx, &root(), e.owner, grant(&batch))
+        .await
+        .unwrap()
+        .leases[0]
+        .clone();
+    // Somebody who can write to the database still cannot send the key elsewhere.
+    for (host, place) in [
+        (Some("evil.test"), Some("header:x-key")),
+        (Some("api.a.test"), Some("bearer")),
+        (None, None),
+    ] {
+        let mut attack = sqlx::Acquire::begin(&mut tx).await.unwrap();
+        sqlx::query(
+            "UPDATE secret_versions SET use_host=$2,use_place=$3 WHERE workspace_id=$1 AND version=3",
+        )
+        .bind(e.owner.workspace)
+        .bind(host)
+        .bind(place)
+        .execute(&mut *attack)
+        .await
+        .unwrap();
+        assert_eq!(
+            refused(e.call(&mut attack, e.agent, None, IDEM).await),
+            Refusal::Code(Forbidden),
+            "{host:?}"
+        );
+        let denied = leases::redeem(&mut attack, &root(), e.agent, redeem(&lease)).await;
+        assert_eq!(denied.unwrap_err(), Forbidden, "{host:?}");
+        attack.rollback().await.unwrap();
+    }
+    // Another root key keeps the host as well.
+    let mut new = VaultRoot::new(2, [43; 32]);
+    assert_eq!(
+        store::rewrap_root(&mut tx, &root(), &new, e.owner.workspace)
+            .await
+            .unwrap(),
+        3
+    );
+    new.previous_keys.clear();
+    let values = leases::redeem(&mut tx, &new, e.agent, redeem(&lease))
+        .await
+        .unwrap();
+    assert!(values["TOKEN"].expose() == CANARY);
+}
+
+#[tokio::test]
+async fn a_call_needs_its_own_open_release_and_goes_out_once() {
+    let mut e = Env::new().await;
+    let mut tx = begin(&e.pool, e.owner).await;
+    // Without a host Zack cannot send it.
+    e.approved(&mut tx).await;
+    let n = |n: u8| format!("vault-call-{n:08}");
+    assert_eq!(
+        refused(e.call(&mut tx, e.agent, None, &n(0)).await),
+        Refusal::NoHost
+    );
+    e.hosted(&mut tx).await;
+    assert_eq!(
+        refused(e.call(&mut tx, e.agent, None, &n(0)).await),
+        Refusal::NotReleased
+    );
+    let batch = leases::request(
+        &mut tx,
+        &root(),
+        e.agent,
+        "vault-test-00000004",
+        e.request(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        refused(e.call(&mut tx, e.agent, None, &n(0)).await),
+        Refusal::NotReleased,
+        "nobody has decided yet"
+    );
+    let lease = leases::grant(&mut tx, &root(), e.owner, grant(&batch))
+        .await
+        .unwrap()
+        .leases[0]
+        .clone();
+    // Seeing nothing takes no proof, but it does take the right connection.
+    let agent = AuthContext {
+        private: false,
+        ..e.agent
+    };
+    for stranger in [e.other, e.owner] {
+        assert_eq!(
+            refused(e.call(&mut tx, stranger, None, &n(0)).await),
+            Refusal::NotReleased
+        );
+    }
+    assert_eq!(
+        refused(e.call(&mut tx, e.admin, None, &n(0)).await),
+        Refusal::Code(NotFound),
+        "who cannot see the key does not learn of it"
+    );
+    assert_eq!(
+        refused(e.call(&mut tx, agent, Some("evil.test"), &n(0)).await),
+        Refusal::OtherHost("api.a.test".parse().unwrap())
+    );
+    let own = ["x-key".to_owned()];
+    let wanted = Wanted {
+        key: &e.key.r#ref,
+        host: None,
+        method: "GET",
+        headers: &own,
+        idempotency_key: &n(0),
+    };
+    assert_eq!(
+        refused(calls::begin(&mut tx, &root(), agent, wanted).await),
+        Refusal::OwnHeader("x-key".into())
+    );
+    let sent = e
+        .call(&mut tx, agent, Some("api.a.test"), &n(1))
+        .await
+        .unwrap_or_else(|r| panic!("{r:?}"));
+    assert!(sent.value.expose() == CANARY);
+    assert!(sent.left <= std::time::Duration::from_secs(15 * 60));
+    assert_eq!(
+        refused(e.call(&mut tx, agent, None, &n(1)).await),
+        Refusal::Repeated(None)
+    );
+    calls::answered(&mut tx, e.owner.workspace, sent.id, 402)
+        .await
+        .unwrap();
+    assert_eq!(
+        refused(e.call(&mut tx, agent, None, &n(1)).await),
+        Refusal::Repeated(Some(402))
+    );
+    let list = store::list(&mut tx, &root(), e.owner, list_input())
+        .await
+        .unwrap();
+    let calls = list.items[0].leases[0].calls.as_ref().unwrap();
+    assert_eq!((calls.count, calls.last_status), (1, Some(402)));
+
+    // Over is over, for each way a release can end.
+    for end in [
+        "expires_at=clock_timestamp()-interval '1 second'",
+        "state='revoked',revoked_at=clock_timestamp()",
+    ] {
+        let mut over = sqlx::Acquire::begin(&mut tx).await.unwrap();
+        sqlx::query(&format!(
+            "UPDATE key_leases SET {end} WHERE workspace_id=$1 AND id=$2"
+        ))
+        .bind(e.owner.workspace)
+        .bind(lease.id)
+        .execute(&mut *over)
+        .await
+        .unwrap();
+        assert_eq!(
+            refused(e.call(&mut over, agent, None, &n(2)).await),
+            Refusal::NotReleased,
+            "{end}"
+        );
+        over.rollback().await.unwrap();
+    }
+    e.call(&mut tx, agent, None, &n(2))
+        .await
+        .unwrap_or_else(|r| panic!("{r:?}"));
 }

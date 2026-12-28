@@ -1665,6 +1665,13 @@ pub struct Destination {
 pub struct KeyMeta {
     pub key_ref: KeyRef,
     pub updated_at: Time,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "KeyUse")]
+    pub r#use: Option<KeyUse>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1717,6 +1724,12 @@ pub struct Batch {
     #[schemars(with = "Card")]
     pub card: Option<Card>,
     pub leases: Vec<Lease>,
+    /// The agent gets to see keys that Zack could also use for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
+    /// What a release allows, in the words of the card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub says: Vec<String>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1745,6 +1758,30 @@ pub struct Lease {
     )]
     #[schemars(with = "Time")]
     pub used_at: Option<Time>,
+    /// The agent gets to see keys that Zack could also use for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "KeyCalls")]
+    pub calls: Option<KeyCalls>,
+}
+/// What `key.call` recorded for one release.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyCalls {
+    pub count: u32,
+    pub last_at: Time,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u16")]
+    pub last_status: Option<u16>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -3060,6 +3097,14 @@ pub struct KeySetInput {
     pub r#ref: KeyName,
     pub expected: Rev,
     pub value: Secret,
+    /// Left out, a new version keeps what the last one had.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "KeyUse")]
+    pub r#use: Option<KeyUse>,
 }
 pub type KeySetOutput = KeyRef;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -3079,6 +3124,9 @@ pub struct KeyRequestInput {
     )]
     #[schemars(with = "Id")]
     pub issue: Option<Id>,
+    /// The agent gets to see keys that Zack could also use for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
 }
 pub type KeyRequestOutput = Batch;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

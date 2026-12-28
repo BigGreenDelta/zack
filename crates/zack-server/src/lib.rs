@@ -2,6 +2,7 @@
 //! Domain writes go through `Core::dispatch` only.
 pub mod api;
 pub mod auth;
+pub mod calls;
 pub mod health;
 pub mod html;
 pub mod keys;
@@ -69,6 +70,8 @@ pub struct ServerConfig {
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Tests only: the services that `key.call` reaches.
+    pub outside: Option<calls::Outside>,
 }
 impl ServerConfig {
     pub fn from_env() -> Self {
@@ -88,6 +91,7 @@ impl ServerConfig {
             release_public_key: get("ZACK_RELEASE_PUBLIC_KEY"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
+            outside: None,
         }
     }
 }
@@ -98,6 +102,7 @@ pub struct App {
     pub(crate) keys: keys::KeyRing,
     pub(crate) limiter: private::Limiter,
     pub(crate) mcp: mcp::Hub,
+    pub(crate) calls: calls::Desk,
     slack: slack::Api,
     home: OnceLock<Id>,
 }
@@ -344,6 +349,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
         mcp: mcp::Hub::default(),
+        calls: calls::Desk::new(config.outside.as_ref()),
         slack: slack::Api::new(),
         home: OnceLock::new(),
         core,
@@ -355,6 +361,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     Router::new()
         .merge(api::routes())
         .merge(auth::routes())
+        .merge(calls::routes())
         .merge(oauth::routes())
         .merge(health::routes())
         .merge(html::routes())

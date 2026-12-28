@@ -1,8 +1,11 @@
+pub mod calls;
 pub mod dto;
 pub mod fixtures;
 pub mod fsm;
 pub mod registry;
+pub mod scrub;
 pub mod types;
+pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;
 pub use registry::{Input, OPERATIONS, Operation, list_ops, op_spec, operation};

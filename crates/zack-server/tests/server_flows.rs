@@ -30,6 +30,8 @@ use zack_server::{
 };
 use zack_vault::VaultRoot;
 
+mod key_calls;
+
 const ORIGIN: &str = "http://127.0.0.1:3000";
 const GITHUB: &str = "github-test-secret";
 const SLACK: &str = "slack-test-secret";
@@ -818,6 +820,7 @@ async fn an_old_root_retires_only_after_the_rewrap() {
         object: id,
         name: &recipient.to_string(),
         version: 1,
+        r#use: None,
     };
     let sealed = seal(
         &root(),
@@ -2923,6 +2926,7 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
+        "The agent will see this key.",
         "For use on Codex",
         "STRIPE_RESTRICTED_KEY",
         "Z-42",

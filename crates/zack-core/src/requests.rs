@@ -340,6 +340,8 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
             state: l.code("effective")?,
             expires_at: l.get("expires_at"),
             used_at: l.get("used_at"),
+            show: l.get("show"),
+            calls: None,
         })
     })
     .collect::<Result<Vec<_>, ErrorCode>>()?;
@@ -368,7 +370,11 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
         expires_at,
         card: None,
         leases,
+        show: row.get("show"),
+        says: vec![],
     };
+    batch.says =
+        zack_vault::leases::says(tx, workspace, &batch.refs, batch.minutes, batch.show).await?;
     if batch.state == BatchState::Pending {
         batch.card = Some(key_card(
             &batch,
@@ -409,7 +415,7 @@ pub(crate) async fn decided_by_handoff(
         .any(|r| r.linked))
 }
 fn access(batch: &Batch) -> serde_json::Value {
-    serde_json::json!({"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"issue":batch.issue})
+    serde_json::json!({"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"issue":batch.issue,"says":batch.says})
 }
 fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
     let subject = object("request", batch.id);
@@ -1403,6 +1409,8 @@ async fn request_keys(
         minutes: wanted.minutes,
         reason: r.text("reason").unwrap_or_default().to_owned(),
         issue: r.issue,
+        // Nobody asked for more than the work needs. Who has to see a key asks again.
+        show: false,
     };
     zack_vault::leases::request(tx, root, requester, &key, input).await
 }

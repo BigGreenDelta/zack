@@ -1,0 +1,660 @@
+//! `key.call`: Zack makes a request with a key. The key is added here and taken out of
+//! the answer here, so it never reaches the caller.
+use crate::{
+    App, AppRef, Problem, api,
+    auth::{self, Caller},
+    keys::b64,
+    problem, read, text,
+};
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::{Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, header},
+    response::Response,
+    routing,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use reqwest::{
+    Method, Url,
+    dns::{Addrs, Name, Resolve, Resolving},
+};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::Instant;
+use zack_proto::{
+    ApiError, ErrorCode, Id, KEY_CALL, KeyCallInput, KeyCallOutput, KeyName, caller_may_set,
+    operation, scrub::Scrubber,
+};
+use zack_vault::calls::{Refusal, Started, Wanted, answered, begin};
+
+/// No call takes longer, whatever is left of the release.
+const LONGEST: Duration = Duration::from_secs(5 * 60);
+/// Agents on MCP wait for the whole answer.
+const LONGEST_WHOLE: Duration = Duration::from_secs(60);
+const CONNECT: Duration = Duration::from_secs(10);
+const SILENCE: Duration = Duration::from_secs(60);
+const LARGEST: usize = 32 * 1024 * 1024;
+const LARGEST_WHOLE: usize = 1024 * 1024;
+/// Every proxy on the way has to take the headers of an answer in one piece.
+const LARGEST_HEADERS: usize = 6 * 1024;
+const AT_ONCE: usize = 32;
+const AT_ONCE_EACH: usize = 4;
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new().route("/api/v1/key/call", routing::post(call))
+}
+
+/// Stands in for the public internet in tests. Only code can set it, never the environment.
+#[derive(Clone, Default)]
+pub struct Outside {
+    /// A root certificate in PEM next to the public ones.
+    pub root: Option<Vec<u8>>,
+    /// Answers for these names instead of DNS.
+    pub names: HashMap<String, Vec<SocketAddr>>,
+    /// Exactly these addresses count as public.
+    pub open: Vec<SocketAddr>,
+}
+
+/// Whether an address is reachable from anywhere. The server stands in a private network,
+/// so a name that leads there would let a caller look around in it.
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            // The metadata and DNS service of Azure has a public looking address.
+            let azure = ip == Ipv4Addr::new(168, 63, 129, 16);
+            !matches!(
+                (a, b, c),
+                (0 | 10 | 127, ..)
+                    | (100, 64..=127, _)
+                    | (169, 254, _)
+                    | (172, 16..=31, _)
+                    | (192, 0, 0 | 2)
+                    | (192, 88, 99)
+                    | (192, 168, _)
+                    | (198, 18 | 19, _)
+                    | (198, 51, 100)
+                    | (203, 0, 113)
+                    | (224..=255, ..)
+            ) && !azure
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(ip) => public(ip.into()),
+            None => global(ip),
+        },
+    }
+}
+/// Only 2000::/3 is handed out. Inside it, tunnels and documentation lead elsewhere.
+fn global(ip: Ipv6Addr) -> bool {
+    let [a, b, ..] = ip.segments();
+    matches!(a, 0x2000..=0x3fff)
+        && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+        && a != 0x2002
+        && !(a == 0x3fff && b < 0x1000)
+}
+
+#[derive(Debug)]
+struct NotPublic;
+impl std::fmt::Display for NotPublic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an address of this name is not public")
+    }
+}
+impl std::error::Error for NotPublic {}
+
+/// Looks a name up once and connects to exactly what it checked.
+struct Lookup(Outside);
+impl Lookup {
+    fn check(&self, found: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, NotPublic> {
+        let fine = |a: &SocketAddr| public(a.ip()) || self.0.open.contains(a);
+        // One private address among public ones is an attack or a mistake.
+        if found.is_empty() || !found.iter().all(fine) {
+            return Err(NotPublic);
+        }
+        Ok(found)
+    }
+}
+impl Resolve for Lookup {
+    fn resolve(&self, name: Name) -> Resolving {
+        let lookup = Self(self.0.clone());
+        Box::pin(async move {
+            let found = match lookup.0.names.get(name.as_str()) {
+                Some(found) => found.clone(),
+                // The last dot keeps the search list of the machine out of it.
+                None => tokio::net::lookup_host((format!("{}.", name.as_str()), 443))
+                    .await?
+                    .collect(),
+            };
+            Ok(Box::new(lookup.check(found)?.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// The way out, and how many are on it.
+pub(crate) struct Desk {
+    http: reqwest::Client,
+    open: Arc<Mutex<HashMap<Id, usize>>>,
+}
+impl Desk {
+    pub fn new(outside: Option<&Outside>) -> Self {
+        let outside = outside.cloned().unwrap_or_default();
+        let mut http = reqwest::Client::builder()
+            // A proxy from the environment would connect to addresses nobody checked.
+            .no_proxy()
+            .tls_built_in_root_certs(true)
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            // A second attempt on its own could charge somebody twice.
+            .retry(reqwest::retry::never())
+            .pool_max_idle_per_host(0)
+            .referer(false)
+            .connect_timeout(CONNECT)
+            .read_timeout(SILENCE);
+        if let Some(root) = &outside.root {
+            let root = reqwest::Certificate::from_pem(root).expect("test certificate");
+            http = http.add_root_certificate(root);
+        }
+        Self {
+            http: http
+                .dns_resolver(Arc::new(Lookup(outside)))
+                .build()
+                .expect("HTTP client"),
+            open: Arc::default(),
+        }
+    }
+    fn enter(&self, connection: Id) -> Option<Seat> {
+        let mut open = crate::lock(&self.open);
+        if open.values().sum::<usize>() >= AT_ONCE {
+            return None;
+        }
+        let mine = open.entry(connection).or_default();
+        if *mine >= AT_ONCE_EACH {
+            return None;
+        }
+        *mine += 1;
+        Some(Seat {
+            open: self.open.clone(),
+            connection,
+        })
+    }
+}
+/// One running call. Leaves when its answer has been read or given up.
+struct Seat {
+    open: Arc<Mutex<HashMap<Id, usize>>>,
+    connection: Id,
+}
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut open = crate::lock(&self.open);
+        if let Some(n) = open.get_mut(&self.connection) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.connection);
+            }
+        }
+    }
+}
+
+fn refuse(code: ErrorCode, message: impl Into<String>, next: impl Into<String>) -> ApiError {
+    let mut error = problem(code, Some(message.into()));
+    error.next_step = next.into();
+    // Trying again is never automatic here.
+    error.retry_after_ms = None;
+    error
+}
+fn invalid(message: impl Into<String>) -> ApiError {
+    refuse(
+        ErrorCode::InvalidInput,
+        message,
+        format!("Read ops with name {KEY_CALL} for its fields."),
+    )
+}
+
+/// A checked request that does not know its host yet.
+struct Draft {
+    key: KeyName,
+    method: Method,
+    url: Url,
+    /// The host of a full address.
+    host: Option<String>,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+fn draft(input: KeyCallInput) -> Result<Draft, ApiError> {
+    let method = match input.method.as_str() {
+        "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        "OPTIONS" => Method::OPTIONS,
+        _ => {
+            return Err(invalid(
+                "Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS.",
+            ));
+        }
+    };
+    let wrong = || invalid("Use a path such as /v1/refunds, or an https address.");
+    if input.url.len() > 8192 {
+        return Err(wrong());
+    }
+    let relative = input.url.starts_with('/');
+    let url = if relative {
+        Url::parse(&format!("https://host.invalid{}", input.url))
+    } else {
+        Url::parse(&input.url)
+    };
+    let mut url = url.map_err(|_| wrong())?;
+    let host = url.host_str().unwrap_or_default().to_owned();
+    if url.scheme() != "https" || relative && host != "host.invalid" {
+        return Err(wrong());
+    }
+    if url.port().is_some() {
+        return Err(invalid("A key is only sent to port 443."));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid(
+            "Leave the user and password out. Zack adds the key.",
+        ));
+    }
+    url.set_fragment(None);
+    let mut headers = HeaderMap::new();
+    if input.headers.len() > 64 {
+        return Err(invalid("Send up to 64 headers."));
+    }
+    for (name, value) in &input.headers {
+        if !caller_may_set(name) {
+            return Err(invalid(if name.eq_ignore_ascii_case("authorization") {
+                "Leave Authorization out. Zack adds the key.".into()
+            } else {
+                let plain = name.len() <= 40
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                let name = if plain { name } else { "One of these" };
+                format!("{name} cannot be set here.")
+            }));
+        }
+        let name: HeaderName = name.parse().map_err(|_| invalid("Check the headers."))?;
+        let value = HeaderValue::from_str(value).map_err(|_| invalid("Check the headers."))?;
+        if headers.insert(name, value).is_some() {
+            return Err(invalid("A header is there twice."));
+        }
+    }
+    let body = match (input.body, input.body_base64) {
+        (Some(_), Some(_)) => return Err(invalid("Send body or body_base64.")),
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(text)) => STANDARD
+            .decode(text)
+            .map_err(|_| invalid("body_base64 is not Base64."))?,
+        (None, None) => vec![],
+    };
+    Ok(Draft {
+        key: input.r#ref,
+        method,
+        url,
+        host: (!relative).then_some(host),
+        headers,
+        body,
+    })
+}
+
+fn refusal(key: &KeyName, refusal: Refusal) -> ApiError {
+    match refusal {
+        Refusal::Code(code) => problem(code, None),
+        Refusal::NoHost => refuse(
+            ErrorCode::InvalidInput,
+            format!("{key} has no host, so Zack cannot send it."),
+            format!("Use zack keys run, or have it stored with zack keys set {key} --host."),
+        ),
+        Refusal::NotReleased => refuse(
+            ErrorCode::Forbidden,
+            format!("Nobody released the current version of {key} to this connection."),
+            format!("Ask for it: zack keys request {key} --reason \"...\""),
+        ),
+        Refusal::OtherHost(host) => refuse(
+            ErrorCode::Forbidden,
+            format!("{key} is only sent to {host}."),
+            "Use an address there.",
+        ),
+        Refusal::OwnHeader(name) => {
+            invalid(format!("Leave the header {name} out. Zack adds the key."))
+        }
+        Refusal::Repeated(status) => {
+            let first = match status {
+                Some(status) => format!("The service answered {status}."),
+                None => "Its answer is not known.".into(),
+            };
+            refuse(
+                ErrorCode::Consumed,
+                format!("This call was already made once. {first}"),
+                "Look at the service first. To send it again, use a new idempotency key.",
+            )
+        }
+    }
+}
+
+/// What the service said, with its body still on the way.
+pub(crate) struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    rest: Rest,
+}
+struct Rest {
+    response: Option<reqwest::Response>,
+    scrubber: Scrubber,
+    left: usize,
+    until: Instant,
+    _seat: Seat,
+}
+#[derive(Debug)]
+struct Cut(&'static str);
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Cut {}
+impl Rest {
+    /// The next piece without the key. An error ends the connection to the caller, so a
+    /// cut answer never looks like a whole one.
+    async fn next(&mut self) -> Result<Option<Bytes>, Cut> {
+        loop {
+            let Some(response) = &mut self.response else {
+                return Ok(None);
+            };
+            let chunk = tokio::time::timeout_at(self.until, response.chunk())
+                .await
+                .map_err(|_| Cut("the time for this call is over"))?
+                .map_err(|_| Cut("the service ended its answer early"))?;
+            let clean = match chunk {
+                Some(chunk) => {
+                    self.left = self
+                        .left
+                        .checked_sub(chunk.len())
+                        .ok_or(Cut("the answer is too large"))?;
+                    self.scrubber.push(&chunk)
+                }
+                None => {
+                    self.response = None;
+                    self.scrubber.finish()
+                }
+            };
+            if !clean.is_empty() {
+                return Ok(Some(clean.into()));
+            }
+        }
+    }
+}
+
+/// Checks, records and sends one request. Everything in `input` is the caller's word.
+async fn send(
+    app: &Arc<App>,
+    caller: &Caller,
+    input: KeyCallInput,
+    idempotency_key: &str,
+    (longest, largest): (Duration, usize),
+) -> Result<Answer, ApiError> {
+    // The scope that receiving a key needs. Using one is not less.
+    let receiving = operation("key.redeem").expect("registered operation");
+    if !caller.permits(receiving) {
+        return Err(problem(ErrorCode::Forbidden, None));
+    }
+    let draft = draft(input)?;
+    let seat = app
+        .calls
+        .enter(caller.principal.connection)
+        .ok_or_else(|| {
+            refuse(
+                ErrorCode::RateLimited,
+                "Too many calls are running.",
+                "Wait until one of them is done.",
+            )
+        })?;
+    let names: Vec<String> = draft.headers.keys().map(|n| n.as_str().into()).collect();
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let root = app.core.root.as_ref().ok_or(ErrorCode::Unavailable)?;
+    let wanted = Wanted {
+        key: &draft.key,
+        host: draft.host.as_deref(),
+        method: draft.method.as_str(),
+        headers: &names,
+        idempotency_key,
+    };
+    let auth = zack_proto::AuthContext {
+        workspace: p.workspace,
+        actor: p.actor,
+        connection: p.connection,
+        private: p.private,
+    };
+    let started = begin(&mut tx, root, auth, wanted)
+        .await
+        .map_err(|r| refusal(&draft.key, r))?;
+    // From here on this idempotency key is used up, whatever happens.
+    tx.commit().await.map_err(crate::db)?;
+    let until = Instant::now() + longest.min(started.left);
+    // In a task of its own: when the caller goes away, the status is still recorded.
+    let app = app.clone();
+    tokio::spawn(async move { forward(&app, p, draft, started, until, largest, seat).await })
+        .await
+        .map_err(|_| problem(ErrorCode::Unavailable, None))?
+}
+
+async fn forward(
+    app: &App,
+    p: zack_core::Principal,
+    draft: Draft,
+    started: Started,
+    until: Instant,
+    largest: usize,
+    seat: Seat,
+) -> Result<Answer, ApiError> {
+    let Started {
+        id, value, used, ..
+    } = started;
+    let host = used.host.as_str();
+    let mut url = draft.url;
+    url.set_host(Some(host))
+        .map_err(|_| problem(ErrorCode::Unavailable, None))?;
+    let mut headers = draft.headers;
+    headers
+        .entry(header::USER_AGENT)
+        .or_insert(HeaderValue::from_static("zack"));
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
+    let (name, sent) = used.header(value.expose());
+    let mut sent = HeaderValue::from_str(&sent).map_err(|_| problem(ErrorCode::Forbidden, None))?;
+    sent.set_sensitive(true);
+    let name: HeaderName = name
+        .parse()
+        .map_err(|_| problem(ErrorCode::Forbidden, None))?;
+    headers.insert(name, sent);
+    let mut request = app.calls.http.request(draft.method, url).headers(headers);
+    if !draft.body.is_empty() {
+        request = request.body(draft.body);
+    }
+    let response = match tokio::time::timeout_at(until, request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => return Err(unsent(host, &error)),
+        Err(_) => return Err(unknown(host)),
+    };
+    let status = response.status().as_u16();
+    let saved = async {
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        answered(&mut tx, p.workspace, id, status).await?;
+        tx.commit().await.map_err(crate::db)
+    };
+    if saved.await.is_err() {
+        tracing::error!(%id, status, "the status of a key call was not recorded");
+    }
+    let plain = |name, allowed: &str| {
+        response.headers().get_all(name).iter().all(|v| {
+            v.to_str()
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case(allowed))
+        })
+    };
+    if status < 200
+        || !plain(header::CONTENT_ENCODING, "identity")
+        || !plain(header::TRANSFER_ENCODING, "chunked")
+    {
+        return Err(refuse(
+            ErrorCode::Unavailable,
+            format!(
+                "{host} answered {status} in a form Zack cannot search for the key, \
+                 so the answer was dropped."
+            ),
+            "The request was sent. Look at the service before sending it again.",
+        ));
+    }
+    let forms = used.forms(value.expose());
+    let headers = passed(response.headers(), &forms);
+    Ok(Answer {
+        status,
+        headers,
+        rest: Rest {
+            response: Some(response),
+            scrubber: Scrubber::new(forms),
+            left: largest,
+            until,
+            _seat: seat,
+        },
+    })
+}
+fn unknown(host: &str) -> ApiError {
+    refuse(
+        ErrorCode::Unavailable,
+        format!("{host} did not answer. It may have acted on the request all the same."),
+        "Look at the service first. To send it again, use a new idempotency key.",
+    )
+}
+fn unsent(host: &str, error: &reqwest::Error) -> ApiError {
+    let mut cause: Option<&dyn std::error::Error> = Some(error);
+    while let Some(error) = cause {
+        if error.is::<NotPublic>() {
+            return refuse(
+                ErrorCode::Forbidden,
+                format!("{host} leads to an address that is not public. Nothing was sent."),
+                "Have the host of the key checked.",
+            );
+        }
+        cause = error.source();
+    }
+    if error.is_connect() {
+        return refuse(
+            ErrorCode::Unavailable,
+            format!("Zack could not connect to {host}. Nothing was sent."),
+            "Try again later with a new idempotency key.",
+        );
+    }
+    unknown(host)
+}
+
+/// Headers of the answer that mean something to the caller, without the key.
+fn passed(headers: &HeaderMap, forms: &[zeroize::Zeroizing<Vec<u8>>]) -> Vec<(String, String)> {
+    // Cookies are credentials, the others speak about a connection or a page.
+    const DROPPED: &[&str] = &[
+        "alt-svc",
+        "connection",
+        "content-length",
+        "content-security-policy",
+        "content-security-policy-report-only",
+        "keep-alive",
+        "nel",
+        "permissions-policy",
+        "proxy-authenticate",
+        "report-to",
+        "reporting-endpoints",
+        "set-cookie",
+        "set-cookie2",
+        "strict-transport-security",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    let mut size = 0;
+    headers
+        .iter()
+        .filter(|(name, _)| !DROPPED.contains(&name.as_str()))
+        .map(|(name, value)| {
+            let mut scrubber = Scrubber::new(forms.to_vec());
+            let mut clean = scrubber.push(value.as_bytes());
+            clean.extend(scrubber.finish());
+            let clean = String::from_utf8_lossy(&clean).into_owned();
+            (name.as_str().to_owned(), clean)
+        })
+        .filter(|(name, value)| {
+            let more = name.len() + value.len() + 8;
+            let fits = size + more <= LARGEST_HEADERS;
+            size += if fits { more } else { 0 };
+            fits
+        })
+        .collect()
+}
+
+async fn call(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let caller = auth::authenticate(&app, &parts, &body).await?;
+    let key = text(&parts.headers, "idempotency-key").unwrap_or_default();
+    let answer = send(&app, &caller, parse(&body)?, key, (LONGEST, LARGEST))
+        .await
+        .map_err(Problem)?;
+    let headers = serde_json::to_vec(&answer.headers).map_err(|_| ErrorCode::Unavailable)?;
+    let stream = futures_util::stream::try_unfold(answer.rest, |mut rest| async move {
+        Ok::<_, Cut>(rest.next().await?.map(|piece| (piece, rest)))
+    });
+    // The answer of a stranger must never act as a page of this server.
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_DISPOSITION, "attachment")
+        .header("x-zack-status", answer.status)
+        .header("x-zack-headers", b64(&headers))
+        .body(Body::from_stream(stream))
+        .map_err(|_| ErrorCode::Unavailable.into())
+}
+fn parse(body: &[u8]) -> Result<KeyCallInput, ApiError> {
+    serde_json::from_slice(body)
+        .map_err(|_| invalid("Send ref, method and url, with headers and body where needed."))
+}
+
+/// The same call for MCP, where an answer is one value.
+pub(crate) async fn whole(
+    app: &Arc<App>,
+    caller: &Caller,
+    input: &str,
+    idempotency_key: &str,
+) -> Result<KeyCallOutput, ApiError> {
+    let limits = (LONGEST_WHOLE, LARGEST_WHOLE);
+    let mut answer = send(
+        app,
+        caller,
+        parse(input.as_bytes())?,
+        idempotency_key,
+        limits,
+    )
+    .await?;
+    let mut bytes = Vec::new();
+    loop {
+        match answer.rest.next().await {
+            Ok(Some(piece)) => bytes.extend_from_slice(&piece),
+            Ok(None) => break,
+            Err(Cut(why)) => {
+                return Err(refuse(
+                    ErrorCode::Unavailable,
+                    format!(
+                        "The service answered {}, but {why}. The request was sent.",
+                        answer.status
+                    ),
+                    "Use zack keys call for answers over 1 MiB or 60 seconds.",
+                ));
+            }
+        }
+    }
+    Ok(KeyCallOutput::new(answer.status, answer.headers, bytes))
+}

@@ -30,7 +30,7 @@ use std::{
 };
 use zack_core::{Deadline, Output, Tx, access::Viewer, issue_visible};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, Minutes, PageGetInput,
+    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput,
     ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time, operation,
 };
 
@@ -886,7 +886,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(concat!(
-            "SELECT b.rev,b.refs,b.minutes,b.issue_id,CASE WHEN EXISTS(SELECT FROM issues i
+            "SELECT b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN EXISTS(SELECT FROM issues i
                       WHERE i.workspace_id=b.workspace_id AND i.id=b.issue_id AND NOT ",
             issue_visible!(),
             ") THEN 'For a private issue' ELSE b.reason END AS reason,b.target_actor_id,b.target_connection_id,
@@ -923,6 +923,15 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 found.rev = batch.get("rev");
                 found.receiver = Some(batch.get("name"));
                 found.context.push(batch.get("reason"));
+            }
+            // Who gets to see the keys is what this person decides about.
+            let refs = serde_json::from_value::<Vec<KeyRef>>(batch.get("refs"))
+                .map_err(|_| ErrorCode::Unavailable)?;
+            if let Some(minutes) = found.minutes.and_then(|n| Minutes::try_from(n).ok()) {
+                let show = batch.get("show");
+                let says =
+                    zack_vault::leases::says(&mut tx, workspace, &refs, minutes, show).await?;
+                found.context.extend(says);
             }
         }
     }
@@ -1208,7 +1217,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             let (collection, name) = key.split_once('/').unwrap_or(("", key));
             let _ = write!(
                 rows,
-                "<code>{}</code><span class=\"fine\">{}, the value stays in the vault</span>",
+                "<code>{}</code><span class=\"fine\">{}</span>",
                 cut(name, 120),
                 cut(collection, 60)
             );

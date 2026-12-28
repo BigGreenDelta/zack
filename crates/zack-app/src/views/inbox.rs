@@ -373,13 +373,11 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
         } else {
             row().gap(10.0).items_center()
         };
-        let key = col()
-            .child(first.child(txt(&a.key, MONO.lh(20.0), t.ink)).child(cut(
-                scope,
-                META_M.lh(20.0),
-                t.ink2,
-            )))
-            .child(txt("Value stays in the vault", META, t.ink3));
+        let key = col().child(first.child(txt(&a.key, MONO.lh(20.0), t.ink)).child(cut(
+            scope,
+            META_M.lh(20.0),
+            t.ink2,
+        )));
         rows.push(("Key", key));
         rows.push(("Access", access(s, a, false, tight)));
     }
