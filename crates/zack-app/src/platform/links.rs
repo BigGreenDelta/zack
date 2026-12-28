@@ -255,7 +255,8 @@ mod tests {
             ),
             (Act::Connect, |s| s.server = TextEdit::new("mine"), ""),
         ];
-        let ways: [(&str, fn(&mut State, &mut Tx)); 8] = [
+        type Way = fn(&mut State, &mut Tx);
+        let ways: [(&str, Way); 8] = [
             ("link", |s, tx| opened(s, "zack://issue/Z-45", tx)),
             ("missing", |s, tx| opened(s, "zack://ask/gone", tx)),
             ("front", |s, tx| opened(s, "zack://", tx)),
