@@ -12,6 +12,7 @@ use std::{
 };
 use zack_proto::{
     Brief, Delivery, Id, Kind, List, OPERATIONS, OpSpec, Proof, Ref, RequestDeliverInput, Rev, Seq,
+    card::spelled_json,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -29,8 +30,9 @@ pub fn print_line(text: &str) -> Result<()> {
         .and_then(|()| out.flush())
         .at("stdout")
 }
+/// A person may read this before they agree, so characters that nobody sees stand there as escapes.
 pub fn print_reply(reply: &Reply) -> Result<()> {
-    print_line(&reply.body.to_string())
+    print_line(&spelled_json(&reply.body.to_string()))
 }
 
 /// The briefing cursor moves only after the text reached stdout. `next` stands at its end.
@@ -57,10 +59,10 @@ pub async fn prime(
         .await?
         .parse()?;
     let (text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
-    print_line(&match (next, text.strip_suffix('}')) {
+    print_line(&spelled_json(&match (next, text.strip_suffix('}')) {
         (Some(next), Some(open)) => format!("{open},\"next\":{}}}", json!(next)),
         _ => text,
-    })?;
+    }))?;
     if last && from.is_some_and(|from| through > from) {
         client
             .update(|p| p.briefing_seq = p.briefing_seq.max(through))
@@ -103,9 +105,8 @@ pub async fn wait(client: &Client, since: Seq, seconds: Option<u32>, id: Option<
         input["id"] = json!(id);
     }
     let (reply, read) = call_noted(client, "request.wait", &input, None).await?;
-    print_line(&reply.data().to_string())?;
-    read.done(client).await;
-    Ok(())
+    read.done(client, print_line(&reply.data().to_string()))
+        .await
 }
 
 fn read_stdin(limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>> {
@@ -166,15 +167,23 @@ async fn call_noted(
         let brief = &mut reply.body["data"];
         asks.own_lines(client, Some(&seat), brief).await;
     }
-    Ok((reply, Reading(read.map(|read| (asks, read)))))
+    // Nothing but the output comes after this. The shell's record does not name the call.
+    let sent = read.map(|read| asks.reply(read, None)).transpose()?;
+    Ok((reply, Reading(sent)))
 }
 /// What the session behind this shell gets to know. It counts once the reply is printed.
-struct Reading(Option<(Asks, asks::Read)>);
+struct Reading(Option<asks::Sending>);
 impl Reading {
-    async fn done(self, client: &Client) {
-        if let Some((asks, read)) = self.0 {
-            asks.read(client, read).await;
+    async fn done(self, client: &Client, printed: Result<()>) -> Result<()> {
+        match (self.0, &printed) {
+            (Some(sent), Ok(())) => {
+                sent.arrived();
+                sent.report(client).await;
+            }
+            (Some(sent), Err(_)) => sent.failed(),
+            (None, _) => {}
         }
+        printed
     }
 }
 /// `zack op <name>`: any operation, with its input object on stdin.
@@ -205,9 +214,7 @@ pub async fn op(
         Ok(input) if asks::concerns(name) => call_noted(&client, name, &input, key).await?,
         _ => (client.call_op_body(name, &body, key).await?, Reading(None)),
     };
-    finish(&reply, out)?;
-    read.done(&client).await;
-    Ok(())
+    read.done(&client, finish(&reply, out)).await
 }
 fn finish(reply: &Reply, out: Option<&Path>) -> Result<()> {
     match out {
@@ -694,9 +701,8 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
     }
     let key = parsed.key.as_deref();
     let (reply, read) = call_noted(&client, &spec.name, &parsed.input, key).await?;
-    finish(&reply, parsed.out.as_deref())?;
-    read.done(&client).await;
-    Ok(())
+    let printed = finish(&reply, parsed.out.as_deref());
+    read.done(&client, printed).await
 }
 async fn deliver_credential(client: &Client, parsed: Parsed) -> Result<()> {
     let field = |name: &str| parsed.input[name].clone();

@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
+    time::Duration,
 };
 use zack_proto::{Id, Presence};
 
@@ -211,6 +212,27 @@ impl Seat {
             }
         }
     }
+    /// A running Claude Code whose entry nobody can read, for example because it is in the middle of
+    /// writing it. Returns how long that is so. It can be this session.
+    pub fn unlisted(&self) -> Option<Duration> {
+        let dir = self.config_dir().filter(|_| self.host == Host::Claude)?;
+        let files = fs::read_dir(dir.join("sessions")).ok()?.flatten();
+        let ages = files.filter_map(|file| {
+            let path = file.path();
+            path.extension().filter(|end| *end == "json")?;
+            let pid = path.file_stem()?.to_str()?.parse().ok()?;
+            let at = file.metadata().and_then(|meta| meta.modified()).ok()?;
+            if entry(&path).is_some() || matches!(started(pid), Started::No) {
+                return None;
+            }
+            // Claude Code writes its own entry. A process that began later only has its number, for
+            // example after the computer was switched off in the middle of a write.
+            let age = at.elapsed().unwrap_or_default();
+            let theirs = lived(pid).is_none_or(|lived| lived + Duration::from_secs(10) > age);
+            theirs.then_some(age)
+        });
+        ages.min()
+    }
     /// Whether a person opened it in Claude Code beside the client that Zack started, see `born`.
     /// `claude -p` is on the same list, and a wrapper can have started it under another number.
     pub fn opened_beside(&self, ours: Option<&str>) -> bool {
@@ -240,6 +262,22 @@ impl Seat {
     pub fn told(&self, text: &str, look: &mut Look) -> Proof {
         let file = self.record().and_then(|path| fs::File::open(path).ok());
         file.map_or(Proof::Unknown, |file| search(file, text, look))
+    }
+    /// Whether the reply to this call arrived. The client writes down the result of every call,
+    /// also that there was none. OpenCode has to be asked, see `wake::got`.
+    pub fn heard(&self, call: &str) -> Proof {
+        let file = self.record().and_then(|path| fs::File::open(path).ok());
+        let Some(file) = file.filter(|_| is_plain(call)) else {
+            return Proof::Unknown;
+        };
+        let lines = BufReader::new(file).split(b'\n').map_while(Result::ok);
+        let mut lines = lines.filter(|line| contains(line, call.as_bytes()));
+        let result = lines.find_map(|line| came(&serde_json::from_slice(&line).ok()?, call));
+        match result {
+            Some(true) => Proof::Told,
+            Some(false) => Proof::NotTold,
+            None => Proof::Unknown,
+        }
     }
     fn record(&self) -> Option<PathBuf> {
         let config = self.config_dir()?;
@@ -435,6 +473,31 @@ fn prompted(value: &Value, text: &str) -> bool {
     };
     content.as_str().is_some_and(whole) || blocks(content, "text")
 }
+/// Whether this line of a record has the result of that call, and whether it is a reply. The other
+/// one says that the connection closed.
+fn came(value: &Value, call: &str) -> Option<bool> {
+    match value["type"].as_str()? {
+        // Claude Code
+        "user" => {
+            let mut blocks = value["message"]["content"].as_array()?.iter();
+            let result = blocks.find(|b| b["type"] == "tool_result" && b["tool_use_id"] == call)?;
+            Some(result["is_error"] != true)
+        }
+        // Codex
+        "event_msg" if value["payload"]["type"] == "item_completed" => {
+            let item = &value["payload"]["item"];
+            if item["type"] != "McpToolCall" || item["id"] != call {
+                return None;
+            }
+            match item["status"].as_str()? {
+                "completed" => Some(true),
+                "failed" => Some(false),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
 /// The first file below `dir` with this ending.
 fn find(dir: &Path, end: &str, depth: u8) -> Option<PathBuf> {
     let mut below = vec![];
@@ -543,6 +606,23 @@ fn ps(pid: u32, what: &str) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
+/// For how long this process has been running.
+fn lived(pid: u32) -> Option<Duration> {
+    let seconds = if cfg!(target_os = "linux") {
+        let uptime = fs::read_to_string("/proc/uptime").ok()?;
+        let uptime: f64 = uptime.split(' ').next()?.parse().ok()?;
+        // In hundredths of a second since the start of the computer.
+        uptime - stat(pid)?.get(19)?.parse::<f64>().ok()? / 100.0
+    } else {
+        // Days, hours, minutes and seconds: 2-03:04:05.
+        let since = ps(pid, "etime=")?;
+        let (days, time) = since.split_once('-').unwrap_or(("0", &since));
+        let mut parts = time.split(':').map(|n| n.parse::<f64>().ok());
+        let time = parts.try_fold(0.0, |all, n| Some(all * 60.0 + n?))?;
+        days.parse::<f64>().ok()? * 86_400.0 + time
+    };
+    Duration::try_from_secs_f64(seconds.max(0.0)).ok()
+}
 fn parent(pid: u32) -> Option<u32> {
     let id = match cfg!(target_os = "linux") {
         true => stat(pid)?.get(1)?.parse().ok()?,
@@ -564,13 +644,24 @@ fn ancestors() -> Vec<u32> {
         .collect()
 }
 
+/// Claude Code writes over its entry in place. Who reads in that moment sees half of it, and a
+/// session that is open would look closed.
+fn entry(file: &Path) -> Option<Entry> {
+    for _ in 0..5 {
+        if let Ok(entry) = serde_json::from_slice(&fs::read(file).ok()?) {
+            return Some(entry);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    None
+}
 /// `None` when this Claude Code keeps no such registry.
 fn claude_entries(config: &Path) -> Option<Vec<Entry>> {
     let files = fs::read_dir(config.join("sessions")).ok()?;
     let entries = files
         .flatten()
         .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
-        .filter_map(|f| serde_json::from_slice::<Entry>(&fs::read(f.path()).ok()?).ok())
+        .filter_map(|f| entry(&f.path()))
         .filter(|e| is_plain(&e.session) && e.alive())
         .collect();
     Some(entries)
@@ -683,6 +774,11 @@ pub fn born(pid: u32) -> Option<String> {
     };
     Some(format!("{pid} {began}"))
 }
+/// Whether the process with this name from `born` still runs.
+pub fn runs(born: &str) -> bool {
+    let pid = born.split(' ').next().and_then(|pid| pid.parse().ok());
+    pid.is_some_and(|pid| self::born(pid).as_deref() == Some(born))
+}
 /// How a command reaches the OpenCode server that started this process. Its own background service
 /// needs no address. `None` if the server does not say where it listens, and then nobody guesses.
 pub fn opencode_server() -> Option<Vec<String>> {
@@ -715,6 +811,19 @@ fn address(args: &[String]) -> Option<Vec<String>> {
     (port != 0).then(|| vec!["--server".into(), format!("http://{host}:{port}")])
 }
 
+/// How the client's record names this call. OpenCode does not say it, but it writes down with what
+/// it called.
+pub fn call(host: Host, params: &Value) -> Option<String> {
+    let name = match host {
+        Host::Claude => params["_meta"]["claudecode/toolUseId"].as_str(),
+        Host::Codex => params["_meta"]["callId"].as_str(),
+        Host::Opencode => return Some(called(&params["arguments"])),
+    };
+    name.filter(|name| is_plain(name)).map(str::to_owned)
+}
+pub fn called(arguments: &Value) -> String {
+    digest(&arguments.to_string()).to_string()
+}
 /// The session that made this call, for the clients that say so.
 pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
     let session = match host {
@@ -799,6 +908,7 @@ pub fn program(seat: &Seat) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_address_of_an_opencode_server_is_in_its_command() {
@@ -913,6 +1023,50 @@ mod tests {
         assert_eq!(record.says(&mut look), Proof::Told);
     }
     /// Whoever writes a page, a file or the output of a command knows how our line looks.
+    #[test]
+    fn an_entry_that_is_just_being_written_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("zack-entry-{}", Id::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("1.json");
+        let whole = r#"{"pid":1,"sessionId":"a","cwd":"/"}"#;
+        fs::write(&file, format!("{whole}:null}}")).unwrap();
+        assert!(entry(&file).is_none());
+        let late = file.clone();
+        let write = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(3));
+            fs::write(late, whole).unwrap();
+        });
+        let read = entry(&file);
+        write.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(read.unwrap().session, "a");
+    }
+    #[test]
+    fn the_record_says_what_became_of_a_call() {
+        let claude = |error: Value| {
+            json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_1","content":"x","is_error":error}]}})
+        };
+        let codex = |status: &str| {
+            json!({"type":"event_msg","payload":{"type":"item_completed",
+                "item":{"type":"McpToolCall","id":"toolu_1","status":status}}})
+        };
+        for (line, said) in [
+            (claude(Value::Null), Some(true)),
+            (claude(true.into()), Some(false)),
+            (codex("completed"), Some(true)),
+            (codex("failed"), Some(false)),
+            (codex("in_progress"), None),
+            (json!({"type":"user","message":{"content":"toolu_1"}}), None),
+            (
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1"}]}}),
+                None,
+            ),
+        ] {
+            assert_eq!(came(&line, "toolu_1"), said, "{line}");
+            assert_eq!(came(&line, "toolu_2"), None, "{line}");
+        }
+    }
     #[test]
     fn only_a_prompt_is_a_proof() {
         let text = "Zack: \"one\"";

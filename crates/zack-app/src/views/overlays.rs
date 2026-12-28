@@ -6,6 +6,7 @@ use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
+use zack_proto::card::spelled;
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
@@ -240,6 +241,19 @@ fn foot(s: &State) -> El {
         .items_center()
         .justify_end()
         .border_sides([1.0, 0.0, 0.0, 0.0], s.t.line)
+}
+
+/// Closes the dialog and keeps what is in it, so it does not say "Cancel".
+fn leave(t: &Tokens) -> El {
+    button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay)
+}
+/// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
+fn discard(s: &State) -> Vec<El> {
+    if !s.brought {
+        return vec![];
+    }
+    let throw = button(&s.t, Kind::Quiet, None, "Discard draft", "", Act::DropDraft);
+    vec![throw, gap()]
 }
 
 fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
@@ -579,6 +593,13 @@ fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El 
         .mt(8.0)
         .on_edit(|s: &mut State| &mut s.draft.desc)
 }
+/// Somebody who left the workspace while the draft waited has no name here.
+fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
+    match s.db.person(id) {
+        None if !id.is_empty() => "Choose a person",
+        _ => s.db.name(id),
+    }
+}
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
@@ -590,7 +611,11 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             s,
             Prop::Project,
             project_bead(s, &d.project),
-            project.map_or("No project", |p| &p.name),
+            match project {
+                Some(p) => &p.name,
+                None if d.project.is_empty() => "No project",
+                None => "Choose a project",
+            },
         ))
         .child(prop(
             s,
@@ -598,7 +623,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             prio(t, d.prio),
             PRIORITY[d.prio as usize],
         ))
-        .child(prop(s, Prop::Who, badge(s, &d.who), s.db.name(&d.who)));
+        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -612,23 +637,14 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Details", "Details", 3.0))
         .child(props);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Create issue",
-            "ret",
-            Act::Create,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Create issue",
+        "ret",
+        Act::Create,
+    ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {
@@ -642,7 +658,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
     let props = row()
         .mt(8.0)
         .gap(6.0)
-        .child(prop(s, Prop::Lead, badge(s, &d.lead), s.db.name(&d.lead)))
+        .child(prop(s, Prop::Lead, badge(s, &d.lead), person(s, &d.lead)))
         .child(prop(
             s,
             Prop::Target,
@@ -662,23 +678,14 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Goal", "What is true when it is done?", 2.0))
         .child(props);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Create project",
-            "ret",
-            Act::CreateProject,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Create project",
+        "ret",
+        Act::CreateProject,
+    ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
 fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
@@ -886,11 +893,12 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 .map(String::from)
             })
             .or_else(|| current.map(|i| i.title.clone())),
-        _ => current.map(|i| format!("{}  {}", i.id, i.title)),
+        _ => current.map(|i| format!("{}  {}", i.number(), i.title)),
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
     let archived = p.archived(s);
     let settled = p.settled(s);
+    let snoozed = p.snoozed(s).filter(|_| settled.is_none());
     let title = if settled.is_some() {
         "Current status"
     } else if p.decision.is_some() {
@@ -898,7 +906,10 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     } else {
         "Edit not saved"
     };
-    let heading = subject.map_or_else(|| title.to_owned(), |name| format!("{name} · {title}"));
+    let heading = subject.map_or_else(
+        || title.to_owned(),
+        |name| format!("{} · {title}", spelled(&name)),
+    );
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
@@ -909,7 +920,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let mut bar = foot(s).child(choice(
         "keep",
         Kind::Quiet,
-        if missing || archived || settled.is_some() {
+        if missing || archived || settled.is_some() || snoozed.is_some() {
             "Close"
         } else {
             "Keep current"
@@ -949,8 +960,11 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         );
         body = body.child(para(outcome, SECTION, t.ink));
         if let Some(answer) = record["outcome"]["text"].as_str() {
-            body = body.child(para(answer, SECTION, t.ink));
+            body = body.child(para(spelled(answer), SECTION, t.ink));
         }
+    } else if let Some(until) = &snoozed {
+        let why = format!("Your decision did not count. Snoozed until {until}.");
+        body = body.child(para(why, BODY, t.ink3));
     } else if let Some(message) = &p.decision {
         body = body.child(para(message.as_str(), BODY, t.ink3));
     }
@@ -989,6 +1003,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
         let changes = p.remaining(s);
         let can_retry = settled.is_none()
+            && snoozed.is_none()
             && !archived
             && (!p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty()));
         if archived {
@@ -1045,9 +1060,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             } else {
                 "Your draft"
             };
-            body = body
-                .child(para(label, BODY, t.ink3))
-                .child(para(text, SECTION, t.ink));
+            body =
+                body.child(para(label, BODY, t.ink3))
+                    .child(para(spelled(&text), SECTION, t.ink));
         } else {
             // Several writes can be refused by a single restore. Give each
             // one a decision, even if it has no editable text.
@@ -1104,7 +1119,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             }
         }
         if can_retry {
-            let label = if p.op == "page.save" || (p.is_save() && p.before.is_none()) {
+            let label = if p.agrees() {
+                "Read it again"
+            } else if p.op == "page.save" || (p.is_save() && p.before.is_none()) {
                 "Use mine"
             } else {
                 "Retry"
@@ -1172,23 +1189,14 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
             BODY,
             t.ink3,
         ));
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Send",
-            "ret",
-            Act::SubmitEvidence,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Send",
+        "ret",
+        Act::SubmitEvidence,
+    ));
     dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
 }
 
@@ -1204,22 +1212,19 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
-    let note = para(
-        format!("{issue} waits in your inbox until you answer."),
-        BODY,
-        t.ink3,
-    )
-    .mt(6.0);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(t, Kind::Primary, None, "Ask", "ret", Act::Ask(id)));
+    let note = match s.db.issue(issue) {
+        Some(i) => format!("{} waits in your inbox until you answer.", i.called()),
+        None => format!("{GONE} Your question is kept."),
+    };
+    let note = para(note, BODY, t.ink3).mt(6.0);
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Ask",
+        "ret",
+        Act::Ask(id),
+    ));
     let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
     dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
 }
@@ -1368,6 +1373,31 @@ pub fn team(s: &State) -> El {
                 .children(rows);
         }
     }
+    if d.agents.is_empty() {
+        // Without this a new workspace opens an empty strip.
+        let connect = row()
+            .key("team-connect")
+            .h(40.0)
+            .px(14.0)
+            .items_center()
+            .role("button")
+            .label("Connect an agent")
+            .hover_fill(t.hover)
+            .child(txt("Connect an agent", MEDIUM, t.ink))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                // The other half of that screen shows keys.
+                on(Act::VaultTab(false))(s, tx);
+                on(Act::Go(Screen::Agents))(s, tx);
+            });
+        held = held
+            .child(
+                txt("No agent is connected yet.", BODY, t.ink3)
+                    .px(14.0)
+                    .pt(8.0)
+                    .pb(4.0),
+            )
+            .child(focusable(connect, t));
+    }
     let e = col()
         .key("team")
         .w(320.0)
@@ -1386,33 +1416,29 @@ pub fn team(s: &State) -> El {
     e.pin(Some(8.0), None, None, Some(58.0))
 }
 
-pub fn toast(s: &State) -> Option<El> {
+/// What Zack has to say, and the button that belongs to it.
+fn message(s: &State, x: &Toast, words: El) -> El {
     let t = &s.t;
-    let x = s.toast.as_ref()?;
-    let mut e = row()
-        .min_h(44.0)
-        .max_w(520.0)
-        .py(6.0)
-        .pl(14.0)
-        .pr(6.0)
-        .gap(10.0)
-        .items_center();
-    // What it says is said once, so it wraps and is never cut.
-    e = e.child(para(&*x.text, MEDIUM, t.ink).min_w(0.0).shrink().py(6.0));
-    e = match &x.act {
+    let e = row().gap(10.0).items_center();
+    let e = e.child(words.min_w(0.0).shrink());
+    let quiet = |label, keys, act| button(t, Kind::Quiet, None, label, keys, act);
+    let e = match &x.act {
         ToastAct::None => e.pr(14.0),
-        ToastAct::Undo => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Undo",
-            "Z",
-            Act::Undo { sure: true },
-        )),
+        ToastAct::Undo => e
+            .pr(6.0)
+            .child(quiet("Undo", "Z", Act::Undo { sure: true })),
+        ToastAct::Continue => {
+            let act = Act::Resume(usize::MAX);
+            e.pr(6.0).child(quiet("Continue", "", act))
+        }
         ToastAct::Vault => {
             let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Comment(id) => e
+            .pr(6.0)
+            .child(quiet("Edit", "", Act::EditComment(id.clone()))),
+        ToastAct::Retry(k) => e.pr(6.0).child(quiet("Retry", "", Act::Retry(k.clone()))),
         ToastAct::Page(p) => {
             let open = micro(t, "Open page", "Open page".into(), Act::OpenPage(p.clone()));
             e.pr(11.0).gap(12.0).child(open)
@@ -1422,29 +1448,47 @@ pub fn toast(s: &State) -> Option<El> {
             let open = micro(t, "Show my text", "Show my text".into(), act);
             e.pr(11.0).gap(12.0).child(open)
         }
-        ToastAct::Comment(id) => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Edit",
-            "",
-            Act::EditComment(id.clone()),
-        )),
-        ToastAct::Retry(k) => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Retry",
-            "",
-            Act::Retry(k.clone()),
-        )),
     };
-    // Above the comment field and the selection bar.
-    let lift = s.open.is_some() || (!s.sel.is_empty() && s.is_list() && !s.is_board());
-    let e = e.key("toast").role("status").label(&*x.text);
-    // The shell has a name of its own, or the next toast would grow out of this one.
+    let e = e
+        .pl(14.0)
+        .key("toast")
+        .role("status")
+        .label(spelled(&x.text));
+    s.lies_over(solid(e))
+}
+/// The message where it floats above everything.
+pub fn toast(s: &State) -> Option<El> {
+    let t = &s.t;
+    let x = s.toast.as_ref().filter(|_| !s.has_foot())?;
+    // What it says is said once, so it wraps and is never cut.
+    let words = para(spelled(&x.text), MEDIUM, t.ink).py(6.0);
+    let e = message(s, x, words).min_h(44.0).max_w(520.0).py(6.0);
+    // Above the field for a comment or a note, and above the selection bar.
+    let bar = !s.sel.is_empty() && s.is_list() && !s.is_board();
+    let up = match s.on_contacts() && s.contacts.open.is_some() {
+        _ if s.open.is_some() => 84.0,
+        // The field grows with the note, so its height is measured.
+        true => s.contacts.foot + 18.0,
+        false if bar => 84.0,
+        false => 20.0,
+    };
+    // The shell has a name of its own, or the next toast would grow out of this one. A press on it is
+    // none outside the dialog below, so it closes nothing.
     let e = overlay(t, col().child(motion::rise(s.pointer, e)))
         .key(format!("toast-{}", x.id))
-        .paint_order(40);
-    Some(e.pin(None, None, Some(20.0), Some(if lift { 84.0 } else { 20.0 })))
+        .paint_order(40)
+        .modal_exempt(true);
+    Some(e.pin(None, None, Some(20.0), Some(up)))
+}
+/// The message in the place that the Inbox keeps for it.
+pub fn seated(s: &State) -> Option<El> {
+    let t = &s.t;
+    let x = s.toast.as_ref().filter(|_| s.has_foot())?;
+    // Two lines hold every reason. What a person chose can be longer, and it stands under Handled.
+    let words = para(spelled(&x.text), MEDIUM, t.ink)
+        .max_lines(2)
+        .elide_middle();
+    let e = message(s, x, words).min_h(32.0).max_h(44.0);
+    let e = e.fill(t.panel).border(1.0, t.line2).radius(8.0);
+    Some(motion::rise(s.pointer, e.min_w(0.0).shrink()))
 }

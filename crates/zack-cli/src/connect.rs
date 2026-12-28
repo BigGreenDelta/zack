@@ -28,7 +28,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     time::Instant,
 };
-use zack_proto::{ErrorCode, Id, Seq, loopback::browser};
+use zack_proto::{ErrorCode, Id, Seq, fork, loopback::browser};
 use zeroize::Zeroizing;
 
 /// `install.sh` writes the address of the server it came from here.
@@ -159,9 +159,9 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         json!({"event":"signed_in","origin":origin,"name":name}),
         format!("\nConnected to {origin} as {name}"),
     )?;
-    if let Some(Before { person, problem }) = switched {
+    if let Some(Before { person, problems }) = switched {
         commands::print_line(&json!({"event":"switched","before":person}).to_string())?;
-        if let Some(text) = problem {
+        for text in problems {
             commands::print_line(&json!({"event":"problem","text":text}).to_string())?;
         }
     }
@@ -230,7 +230,8 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
 /// For whom the agents of this computer acted until now.
 struct Before {
     person: Option<String>,
-    problem: Option<String>,
+    /// What is still there of the earlier sign-in.
+    problems: Vec<String>,
 }
 /// The app signs a person in while the agents here already have a sign-in. It says who that is on
 /// stdin. For the same person nothing changes. For another one the approval that the app just got
@@ -285,18 +286,18 @@ async fn same_person(
     if id == old {
         return Ok((id, None));
     }
-    {
+    let mut problems = {
         let _lock = store.lock_clients().await?;
-        end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?;
-    }
+        end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?
+    };
     let ended = revoke(&store.load(&old)?).await;
     store.update(&old, Profile::clear_credentials).await?;
-    let problem = ended.err().map(|e| {
+    problems.extend(ended.err().map(|e| {
         format!("{origin} still lists the earlier sign-in of the agents. Sign it out there, on the start page in the browser. {e}")
-    });
+    }));
     let before = Before {
         person: name,
-        problem,
+        problems,
     };
     Ok((id, Some(before)))
 }
@@ -696,13 +697,21 @@ async fn end_listener(
     });
     let mut stays: Vec<String> = theirs.collect();
     if stays.is_empty() {
-        let mut files = files.iter();
-        let say = &mut |_, text| stays.push(text);
-        daemon::end_service(id, homes, || {
-            files.try_for_each(|file| receipt.take_one(file, "listener", say))
-        })?;
+        let there = files.iter().any(|file| file.exists());
+        match daemon::end_service(id, homes) {
+            Err(why) => stays.push(format!("The listener is still set up. {why}")),
+            Ok(()) => {
+                let say = &mut |_, text| stays.push(text);
+                files
+                    .iter()
+                    .try_for_each(|file| receipt.take_one(file, "listener", say))?;
+                if there {
+                    daemon::forget_services(homes);
+                }
+            }
+        }
     }
-    daemon::stop(store, id).await;
+    stays.extend(daemon::stop(store, id).await.err());
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
@@ -1109,15 +1118,15 @@ async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
     } else {
         zack_proto::MCP_GROUPED_TOOLS_LIST_JSON
     };
-    let mut child = tokio::process::Command::new(&launch.command)
+    let mut command = tokio::process::Command::new(&launch.command);
+    command
         .args(&launch.args)
         .env("ZACK_HOME", store.root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .at(&launch.command)?;
+        .kill_on_drop(true);
+    let mut child = fork::patiently(|| command.spawn()).at(&launch.command)?;
     let failed = || Error::invalid(format!("Unexpected reply from {}.", launch.command));
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(failed());

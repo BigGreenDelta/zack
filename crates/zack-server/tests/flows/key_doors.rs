@@ -116,12 +116,15 @@ async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
 }
 async fn press(lab: &Lab, path: &str, cookie: &str, page: &Res, action: &str) -> Res {
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
-    let fields = [
+    let mut fields = vec![
         ("csrf", csrf.as_str()),
         ("rev", &rev),
         ("action", action),
         ("minutes", "60"),
     ];
+    if page.body.contains("name=\"all\"") {
+        fields.push(("all", "1"));
+    }
     lab.submit(path, cookie, &fields).await
 }
 
@@ -501,19 +504,28 @@ async fn a_key_card_shows_every_name_or_cannot_be_approved() {
         .is(303);
     assert_eq!(lab.count(leases).await, 1);
 
-    // More text than the page can hold: it says so, and a press decides nothing.
+    // More text than the card can hold: it says so, and a press on it decides nothing.
     let path = wants(&lab, &agent, &asked[2]).await;
     let page = lab.get(&path, &mara.cookie).await.is(200);
     check_page("approve, too many keys", &page);
-    assert!(page.body.contains("cannot be approved"), "{}", page.body);
+    assert!(page.body.contains(CUT), "{}", page.body);
     assert!(!page.body.contains("value=\"approve\""));
     press(&lab, &path, &mara.cookie, &page, "approve")
         .await
         .is(413);
     assert_eq!(lab.count(leases).await, 1);
-    press(&lab, &path, &mara.cookie, &page, "reject")
+    // Behind "Show all" every name comes before the button.
+    let page = lab.get(&format!("{path}?all=1"), &mara.cookie).await;
+    let page = page.is(200);
+    let approve = page.body.find("value=\"approve\"").expect("a button");
+    for name in &long {
+        let at = page.body.find(&format!(">{name}<")).expect(name);
+        assert!(at < approve, "{name} comes after the button");
+    }
+    press(&lab, &path, &mara.cookie, &page, "approve")
         .await
         .is(303);
+    assert_eq!(lab.count(leases).await, 2);
 }
 
 // 3. The card says who gets it
@@ -1171,27 +1183,44 @@ async fn a_handoff_that_is_cut_is_not_released() {
         format!("/approve/{id}")
     };
     // Whatever is cut, a text or a name, nothing is released, with the keys or without them.
-    for (slug, names, text, says) in [
-        ("fits", &some, "&".repeat(3_900), "a shorter text"),
-        ("fits", &some, "\u{1f511}".repeat(3_900), "a shorter text"),
-        ("wide", &many, "'x".repeat(1_900), "fewer keys"),
+    for (slug, names, text, then) in [
+        ("fits", &some, "&".repeat(3_900), "reject"),
+        ("fits", &some, "\u{1f511}".repeat(3_900), "with_key"),
+        ("wide", &many, "'x".repeat(1_900), "without_key"),
+        ("wide", &many, "short".into(), "with_key"),
     ] {
         let path = ask(slug, names, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, the largest handoff", &page);
-        assert!(page.body.contains(CUT) && page.body.contains(says));
-        assert!(page.body.contains("NEED "));
-        let named = |name: &&String| page.body.contains(&format!(">{name}<"));
-        assert_eq!(names.iter().all(|n| named(&n)), slug == "fits");
+        assert!(page.body.contains(CUT) && page.body.contains("NEED "));
+        assert!(page.body.contains("value=\"reject\""));
+        let named = |page: &Res| {
+            let on = |name: &String| page.body.contains(&format!(">{name}<"));
+            names.iter().all(on)
+        };
+        assert_eq!(named(&page), slug == "fits");
         for action in ["with_key", "without_key"] {
             assert!(!page.body.contains(&format!("value=\"{action}\"")));
             press(&lab, &path, &mara.cookie, &page, action)
                 .await
                 .is(413);
         }
-        press(&lab, &path, &mara.cookie, &page, "reject")
-            .await
-            .is(303);
+        if then == "reject" {
+            press(&lab, &path, &mara.cookie, &page, then).await.is(303);
+            continue;
+        }
+        // All of it is one press away, and there both ways are open.
+        let all = format!("{path}?all=1");
+        assert!(page.body.contains(&format!("href=\"{all}\">Show all<")));
+        let full = lab.get(&all, &mara.cookie).await.is(200);
+        assert!(!full.body.contains(CUT) && full.body.contains("</html>"));
+        assert!(named(&full));
+        let drawn = text.replace('&', "&amp;").replace('\'', "&#39;");
+        assert_eq!(full.body.matches(&drawn).count(), 3);
+        for action in ["with_key", "without_key"] {
+            assert!(full.body.contains(&format!("value=\"{action}\"")));
+        }
+        press(&lab, &path, &mara.cookie, &full, then).await.is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
     for text in ["short".to_owned(), "x".repeat(1_500)] {
@@ -1206,7 +1235,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
     }
 }
 
-const CUT: &str = "The rest of this text is in the Zack app.";
+const CUT: &str = "Something here is cut.";
 
 /// The last word of every text stands on the card, or nothing on it can be agreed to.
 #[tokio::test]
@@ -1288,7 +1317,32 @@ async fn what_a_card_cuts_cannot_be_agreed_to_there() {
     lab.submit(&path, &mara.cookie, &own).await.is(413);
     let open =
         "SELECT count(*) FROM requests WHERE workspace_id=$1 AND kind='ask' AND state='pending'";
+    // The form of the short view does not pass for a look at all of it.
+    for (action, answer) in [("answer", "Go"), ("option:1", "")] {
+        let claims = [
+            ("csrf", csrf.as_str()),
+            ("rev", &rev),
+            ("action", action),
+            ("answer", answer),
+            ("all", "1"),
+        ];
+        let shown = lab.submit(&path, &mara.cookie, &claims).await.is(403);
+        // Now all of it is there, and the form on this page may answer.
+        assert!(shown.body.contains("LASTQUESTION") && shown.body.contains("LASTOPTION"));
+        assert_ne!(shown.hidden("csrf"), csrf);
+    }
     assert_eq!(lab.count(open).await, 1);
+    // Behind "Show all" it can be answered, and both forms there say that all of it was shown.
+    let full = lab.get(&format!("{path}?all=1"), &mara.cookie).await;
+    let full = full.is(200);
+    for last in ["LASTQUESTION", "LASTOPTION", "LASTDONE", "LASTNEXT"] {
+        assert!(full.body.contains(last), "{last}");
+    }
+    assert_eq!(full.body.matches("name=\"all\"").count(), 2);
+    press(&lab, &path, &mara.cookie, &full, "option:1")
+        .await
+        .is(303);
+    assert_eq!(lab.count(open).await, 0);
 }
 
 #[tokio::test]
@@ -1399,9 +1453,9 @@ async fn names_with_characters_nobody_sees_are_refused() {
         .is(200);
 }
 
-/// Text that is there already is shown without the characters that nobody sees.
+/// What a page asks about stands there with every sign that nobody sees spelled out.
 #[tokio::test]
-async fn a_page_leaves_out_what_nobody_sees() {
+async fn a_page_spells_out_what_nobody_sees() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let agent = lab.on(&mara, "Codex", "studio").await;
@@ -1412,17 +1466,202 @@ async fn a_page_leaves_out_what_nobody_sees() {
         .op(&lab, "request.ask", ask, "ask-unseen-000001")
         .await
         .is(200);
-    let page = lab
-        .get(&format!("/approve/{id}"), &mara.cookie)
+    let path = format!("/approve/{id}");
+    let page = lab.get(&path, &mara.cookie).await.is(200);
+    let seen = "Go\\u{200b}od\\u{202e}?\\u{61c} \u{645}\u{6cc}\u{200c}\u{62e} 👩\u{200d}💻";
+    assert!(page.body.contains(seen), "{}", page.body);
+    // The names on a card and in the list as well.
+    lab.exec_with(
+        "UPDATE actors SET name='Co\u{202e}dex' WHERE workspace_id=$1 AND id=$2",
+        agent.id("actor_id"),
+    )
+    .await;
+    for path in [path.as_str(), "/"] {
+        let page = lab.get(path, &mara.cookie).await.is(200);
+        assert!(
+            page.body.contains("Co\\u{202e}dex"),
+            "{path}: {}",
+            page.body
+        );
+        assert!(!page.body.contains('\u{202e}'), "{path}");
+    }
+}
+
+/// One table of characters, the same for the pages and the app: on every kind of card, in every text,
+/// a sign that nobody sees is spelled out, and one that deceives is not agreed to.
+#[tokio::test]
+async fn nobody_agrees_to_what_cannot_be_seen() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let agent = lab.on(&mara, "Codex", "studio").await;
+    let worker = lab.on(&mara, "Worker", "studio").await;
+    let me = agent.id("actor_id");
+    let issue = lab.put_issue(mara.id, 7, "Refunds", "workspace").await;
+    let stand = json!({ "goal": "", "done": "Built", "next": "Ship", "where": "", "open": "" });
+    sqlx::query("UPDATE issues SET stand=$2 WHERE id=$1")
+        .bind(issue)
+        .bind(stand)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let deadline = Utc::now() + TimeDelta::hours(1);
+    let (ask, handoff, page) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+    let input = json!({ "id": ask, "to": mara.id, "issue": issue, "question": "Ship it?",
+        "options": ["Yes", "No"], "fallback": "I wait", "deadline": deadline });
+    agent
+        .op(&lab, "request.ask", input, "signs-ask-000000001")
         .await
         .is(200);
-    assert!(
-        page.body
-            .contains("Good? \u{645}\u{6cc}\u{200c}\u{62e} 👩\u{200d}💻"),
-        "{}",
-        page.body
-    );
-    assert!(page.body.contains(">yes<") && page.body.contains(">one two<"));
+    let input = json!({ "id": handoff, "target": worker.text("actor_id"), "domain": "deploy",
+        "need": "Deploy", "reason": "It is ready", "success": "It runs", "form": "text",
+        "deadline": deadline });
+    agent
+        .op(&lab, "request.handoff", input, "signs-hand-000000001")
+        .await
+        .is(200);
+    let input = json!({ "id": handoff, "expected": "1" });
+    worker
+        .op(&lab, "request.claim", input, "signs-claim-000000001")
+        .await
+        .is(200);
+    let slug = lab.shared(&mara, "front", &[me], &[mara.id]).await;
+    lab.named(slug, &["ALPHA".into()]).await;
+    let keys = wants(&lab, &agent, &["front/ALPHA".into()]).await;
+    let made = async |kind: &str, body: Value| -> Id {
+        sqlx::query_scalar(
+            "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,parent_id,body)
+             VALUES($1,$2,$3,$4,'pending',$5,$6) RETURNING id",
+        )
+        .bind(lab.ws)
+        .bind(kind)
+        .bind(me)
+        .bind(mara.id)
+        .bind(ask)
+        .bind(body)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let body = json!({ "type": "takeover", "instruction": "Sign in", "where": "At the bank" });
+    let takeover = made("takeover", body).await;
+    let body = json!({ "type": "approval",
+        "changes": [{ "field": "Price", "before": "1", "after": "2" }] });
+    let approval = made("approval", body).await;
+    let input = json!({ "id": page, "expected": "0", "slug": "refunds", "title": "Refunds",
+        "markdown": "Ask first.", "purpose": "procedure", "scope": "workspace",
+        "evidence": { "note": "Seen", "source_ref": format!("actor:{}", mara.id) } });
+    let card = agent
+        .op(&lab, "page.save", input, "signs-page-000000001")
+        .await
+        .is(202)
+        .json();
+    let proposal: Id = card["data"]["id"].as_str().unwrap().parse().unwrap();
+    let keys: Id = keys.strip_prefix("/approve/").unwrap().parse().unwrap();
+
+    let request = |path: &str| {
+        format!(
+            "UPDATE requests SET body=jsonb_set(body,'{{{path}}}',to_jsonb($2::text)) WHERE id=$1"
+        )
+    };
+    let proposed = |path: &str| {
+        format!(
+            "UPDATE proposals SET frozen_input=jsonb_set(frozen_input,'{{{path}}}',to_jsonb($2::text)) WHERE id=$1"
+        )
+    };
+    let stands = |path: &str| {
+        format!(
+            "UPDATE issues SET stand=jsonb_set(stand,'{{{path}}}',to_jsonb($2::text)) WHERE id=$1"
+        )
+    };
+    // The card, the row with the text, how the text gets there, what stood there, and what agrees.
+    let cases = [
+        (ask, ask, request("question"), "Ship it?", "option:1"),
+        (ask, ask, request("options,1"), "No", "option:1"),
+        (ask, ask, request("fallback"), "I wait", "option:1"),
+        (ask, issue, stands("done"), "Built", "option:1"),
+        (ask, issue, stands("next"), "Ship", "option:1"),
+        (handoff, handoff, request("need"), "Deploy", "without_key"),
+        (handoff, handoff, request("reason"), "Ready", "without_key"),
+        (handoff, handoff, request("success"), "Runs", "without_key"),
+        (
+            takeover,
+            takeover,
+            request("instruction"),
+            "Sign in",
+            "approve",
+        ),
+        (
+            takeover,
+            takeover,
+            request("where"),
+            "At the bank",
+            "approve",
+        ),
+        (
+            approval,
+            approval,
+            request("changes,0,after"),
+            "2",
+            "approve",
+        ),
+        (
+            keys,
+            keys,
+            "UPDATE key_batches SET reason=$2 WHERE id=$1".into(),
+            "To deploy",
+            "approve",
+        ),
+        (
+            proposal,
+            proposal,
+            proposed("markdown"),
+            "Ask first.",
+            "approve",
+        ),
+        (proposal, proposal, proposed("title"), "Refunds", "approve"),
+    ];
+    let table: Value =
+        serde_json::from_str(include_str!("../../../zack-proto/tests/signs.json")).unwrap();
+    let why = zack_proto::card::HIDDEN;
+    for (card, row, set, was, action) in &cases {
+        let path = format!("/approve/{card}");
+        let put = async |text: &str| {
+            let done = sqlx::query(set).bind(row).bind(text).execute(&lab.pool);
+            assert_eq!(done.await.unwrap().rows_affected(), 1, "{set}");
+            lab.get(&path, &mara.cookie).await.is(200)
+        };
+        for (sort, never) in [("plain", false), ("marked", false), ("deceiving", true)] {
+            for text in table[sort].as_array().unwrap() {
+                let text = text.as_str().unwrap();
+                let what = format!("{set} {text:?}");
+                let page = put(text).await;
+                let agrees = page.body.contains(&format!("value=\"{action}\""));
+                assert_eq!(agrees, !never, "{what}: {}", page.body);
+                assert_eq!(page.body.contains(why), never, "{what}");
+                // A change shows even the ends of lines.
+                let marked = page.body.contains("\\u{");
+                assert!(marked || sort == "plain", "{what}");
+                if never {
+                    let refused = press(&lab, &path, &mara.cookie, &page, action).await;
+                    assert!(refused.is(413).body.contains(why), "{what}");
+                }
+            }
+        }
+        put(was).await;
+    }
+    // With clean words each of them is decided. The other two were not asked for in the usual way.
+    for (card, action) in [
+        (ask, "option:1"),
+        (handoff, "without_key"),
+        (keys, "approve"),
+        (proposal, "approve"),
+    ] {
+        let path = format!("/approve/{card}");
+        let page = lab.get(&path, &mara.cookie).await.is(200);
+        press(&lab, &path, &mara.cookie, &page, action)
+            .await
+            .is(303);
+    }
 }
 
 /// Hands the only connection of this pool to the request that waits for it, and takes it back

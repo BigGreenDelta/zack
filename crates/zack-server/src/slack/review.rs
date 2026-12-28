@@ -544,6 +544,7 @@ async fn measure_completion_at_200k() {
                 core: &l.app.core,
                 auth: l.b,
                 idempotency_key: None,
+                waits: false,
             },
             input,
         )
@@ -885,6 +886,84 @@ async fn own_completion_only_wakes_waiting_agent() {
     assert_eq!(owner["items"], json!([]));
 }
 
+/// An agent finished the work, and Slack told the person who had assigned it.
+#[tokio::test]
+async fn told_work_is_reopened_instead_of_undone() {
+    let l = setup().await;
+    let id = l.issue(l.agent.actor).await;
+    let comment = Id::new_v4();
+    let said = json!({"id":comment,"issue":id,"body":"Deployed"});
+    l.op(l.agent, "issue.comment", said).await;
+    let proof = json!({"note":"Deployed","source_ref":format!("comment:{comment}")});
+    let done = json!({"id":id,"status":"done","expected":"1","evidence":proof});
+    let done = l.op(l.agent, "issue.transition", done).await;
+    l.drain().await;
+    let posted = l.fake.lock().unwrap().posts.last().unwrap().1.clone();
+    assert_eq!(posted["channel"], "DA");
+    let post = async |name: &str, input: Value| {
+        let request = Request::post(format!("/api/v1/op/{name}"))
+            .header("cookie", &l.cookie)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .header("idempotency-key", Id::new_v4().to_string())
+            .body(Body::from(input.to_string()));
+        let router = crate::api::routes().with_state(l.app.clone());
+        let reply = router.oneshot(request.unwrap()).await.unwrap();
+        let status = reply.status().as_u16();
+        let body = to_bytes(reply.into_body(), 50000).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let refusal = async |op: &str| {
+        let event: Id = sqlx::query_scalar(
+            "SELECT id FROM audit_events WHERE workspace_id=$1 AND op=$2 ORDER BY sync_seq DESC LIMIT 1",
+        )
+        .bind(l.ws)
+        .bind(op)
+        .fetch_one(&l.db)
+        .await
+        .unwrap();
+        let (status, reply) = post("event.undo", json!({ "event_id": event })).await;
+        assert_eq!(status, 409, "{reply}");
+        reply["error"]["message"].clone()
+    };
+    assert_eq!(
+        refusal("issue.transition").await,
+        "The message is out. Reopen the issue instead."
+    );
+    let reopen = json!({"id":id,"status":"todo","expected":done["rev"]});
+    let (status, reply) = post("issue.transition", reopen).await;
+    assert_eq!(
+        (status, &reply["data"]["status"]),
+        (200, &json!("todo")),
+        "{reply}"
+    );
+    // The message that is out follows, nobody gets a second one.
+    l.drain().await;
+    {
+        let f = l.fake.lock().unwrap();
+        assert_eq!(f.posts.len(), 1);
+        assert_eq!(f.edits.last().unwrap()["ts"], posted["ts"]);
+        assert!(!f.edits.last().unwrap().to_string().contains("Completed"));
+    }
+
+    // Work handed to a colleague was announced too. There is nothing to reopen then.
+    let handed = l.issue(l.b.actor).await;
+    l.drain().await;
+    assert_eq!(
+        refusal("issue.create").await,
+        "The message is out. Cancel the issue instead."
+    );
+    let away = json!({"id":handed,"expected":"1","patch":{"assignee":null}});
+    let away = l.op(l.a, "issue.update", away).await;
+    let back = json!({"id":handed,"expected":away["value"]["rev"],"patch":{"assignee":l.b.actor}});
+    l.op(l.a, "issue.update", back).await;
+    l.drain().await;
+    assert_eq!(
+        refusal("issue.update").await,
+        "The message is out. Change the assignee instead."
+    );
+}
+
 #[tokio::test]
 async fn worker_retries_after_a_transient_pool_timeout() {
     let mut l = setup().await;
@@ -917,4 +996,49 @@ async fn worker_retries_after_a_transient_pool_timeout() {
     stop.send(true).unwrap();
     worker.await.unwrap();
     assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+/// A message says what a question holds, and nobody answers there what cannot be seen.
+#[tokio::test]
+async fn hidden_characters() {
+    let l = setup().await;
+    for (n, (question, option, answers)) in [
+        ("Deploy ➡\u{fe0e}?", "Go ➡\u{fe0e}", true),
+        ("Deploy?", "Ye\u{200b}s", false),
+        ("Deploy\u{202e}no?", "Yes", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = Id::new_v4();
+        l.op(l.agent, "request.ask", json!({"id":id,"to":l.a.actor,"question":question,"options":[option,"No"],"deadline":Utc::now()+chrono::Duration::hours(1)})).await;
+        let mut msg = l.last().await;
+        let text = msg.to_string();
+        assert_eq!(text.contains("zack.answer"), answers, "{question}");
+        let seen = zack_proto::card::spelled(question);
+        assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
+        if answers {
+            let label = &msg["blocks"][1]["elements"][0]["text"]["text"];
+            assert_eq!(label, "Go ➡\\u{fe0e}");
+            assert_eq!(l.press(&msg, "UA", "0").await.1["status"], "answered");
+            let said: String =
+                sqlx::query_scalar("SELECT outcome->>'text' FROM requests WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&l.db)
+                    .await
+                    .unwrap();
+            assert_eq!(said, option);
+            continue;
+        }
+        // A message from before the rule still has its buttons.
+        let outbox: Id = serde_json::from_value(msg["blocks"][0]["block_id"].clone()).unwrap();
+        let body: Value = sqlx::query_scalar("SELECT body FROM requests WHERE id=$1")
+            .bind(id)
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+        let value = answer_value(&l.app, outbox, 1, &body, 0);
+        msg["blocks"][1]["elements"][0] = json!({"action_id":"zack.answer.0","value":value});
+        let pressed = l.press(&msg, "UA", &n.to_string()).await;
+        assert_eq!(pressed.1["status"], "stale", "{question}");
+    }
 }

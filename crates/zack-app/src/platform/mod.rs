@@ -3,6 +3,7 @@
 //!
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
 mod alone;
+mod bench;
 pub mod context;
 pub mod frame;
 mod install;
@@ -55,7 +56,10 @@ impl Shell {
 
 /// Runs in every process first, before flags are read. An installer or updater step ends it here.
 pub fn boot() {
-    rune::handoff::Handoff::new().init();
+    leave::boot();
+    // Whatever this process starts must not take them for its own: a second Zack would end at once.
+    // SAFETY: the first thing `main` does, no other thread runs yet.
+    unsafe { rune::handoff::Handoff::new().init_scrubbing() };
     update::boot();
     rune::set_app_id(APP_ID);
     rune::url_schemes([SCHEME]);
@@ -130,6 +134,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         let _ = leave::save(s);
         window::save(s);
         s.shell.update.quitting();
+        alone::done();
     })
 }
 
