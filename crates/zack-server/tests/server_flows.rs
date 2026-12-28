@@ -3521,8 +3521,12 @@ async fn only_agents_carry_the_logo_of_a_tool() {
     // The element, not the class name: the style sheet on every page names all classes.
     assert!(!card.body.contains("<i class=\"mk"));
 
-    // The consent page names the agent in the colours of its tool.
-    for (label, class) in [("Codex", "col-codex"), ("build-01", "one mk-agent")] {
+    // The consent page names the agent with its tool, in colour where that can be seen.
+    for (label, class) in [
+        ("claude-studio", "col-claudecode"),
+        ("Codex", "one mk-codex"),
+        ("build-01", "one mk-agent"),
+    ] {
         let asked = lab.request_device(&keypair(), label, "zack-cli").await;
         let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
         let page = lab.get(&path, &cookie).await.is(200);

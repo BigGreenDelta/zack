@@ -15,17 +15,11 @@ pub(crate) fn one(name: &str) -> String {
 /// The tool's own colours, on the screen that connects it.
 pub(crate) fn colored(name: &str) -> String {
     let m = mark::agent(name);
-    if published(m) {
+    if m.color.is_some() {
         format!("<i class=\"mk col-{}\" aria-hidden=\"true\"></i>", m.id)
     } else {
         masked(m)
     }
-}
-
-/// Whether the coloured drawing can be a picture of its own. One that also borrows the colour of
-/// the text would lose that part, so it stays one colour.
-fn published(m: &Mark) -> bool {
-    m.color.is_some_and(|svg| !svg.contains("currentColor"))
 }
 
 fn masked(m: &Mark) -> String {
@@ -60,7 +54,11 @@ mod tests {
                 ".col-{}{{background:url(/marks/{}-color.svg) center/contain no-repeat}}",
                 m.id, m.id
             );
-            assert_eq!(super::super::CSS.contains(&rule), published(m), "{rule}");
+            assert_eq!(
+                super::super::CSS.contains(&rule),
+                m.color.is_some(),
+                "{rule}"
+            );
         }
     }
 
@@ -82,8 +80,8 @@ mod tests {
     async fn only_the_drawings_are_served() {
         let get = |name: &str| file(Path(name.to_owned()));
         assert_eq!(get("codex.svg").await.status(), StatusCode::OK);
-        assert_eq!(get("slack-color.svg").await.status(), StatusCode::OK);
-        for name in ["codex", "nope.svg", "../codex.svg", "cursor-color.svg"] {
+        assert_eq!(get("claudecode-color.svg").await.status(), StatusCode::OK);
+        for name in ["codex", "nope.svg", "../codex.svg", "codex-color.svg"] {
             assert_eq!(get(name).await.status(), StatusCode::NOT_FOUND, "{name}");
         }
     }

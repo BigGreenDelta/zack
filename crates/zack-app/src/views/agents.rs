@@ -69,7 +69,7 @@ fn agents(s: &State) -> El {
         .key("connect")
         .h(44.0)
         .child(crate::marks::offered(
-            &["claude", "codex", "opencode", "hermes"],
+            &["claude", "codex", "opencode"],
             t.ink,
         ))
         // Two lines in a narrow window: cut off, it lost the names beside the logos.

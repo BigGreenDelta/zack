@@ -35,7 +35,7 @@ pub fn one(names: &[&str], size: f32, ink: Color) -> El {
     icon(&drawn(names).one, size).color(ink)
 }
 
-/// The tools a person can connect, each in its published colours where it has them.
+/// The tools a person can connect, in their published colours where those can be seen.
 pub fn offered(names: &[&str], ink: Color) -> El {
     row()
         .gap(10.0)
