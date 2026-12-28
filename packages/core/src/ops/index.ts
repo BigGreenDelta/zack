@@ -83,6 +83,7 @@ import {
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskFieldOps } from "./task-fields.ts";
+import { settleTaskSuggestions } from "./task-suggestions.ts";
 import { taskOps } from "./tasks.ts";
 import { wikiOps } from "./wiki.ts";
 import { workerOps } from "./workers.ts";
@@ -411,6 +412,7 @@ export async function invokeOpWithEvents(
                 new Audit(db, identity(now.toISOString())),
               ),
           );
+          await settleTaskSuggestions({ ...opContext, db: tx, audit });
           await settleRights({ ...opContext, db: tx }, name, input, yes, audit);
           // Scheduler runs and upkeep never count as a project being worked on.
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")

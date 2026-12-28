@@ -938,6 +938,51 @@ describe("policy", () => {
     });
   });
 
+  it.each(["apply", "direct"])(
+    "closes matching title suggestions after a %s edit",
+    async (edit) => {
+      const { num: id } = await callOp(context(), "task.create", {
+        title: "A",
+      });
+      const first = await callOp(context(agent), "task.update", {
+        id,
+        title: "B",
+        body: "New text",
+      });
+      const second = await callOp(context(agent, after(1)), "task.update", {
+        id,
+        title: "B",
+      });
+      if (edit === "apply")
+        await callOp(context(owner, after(2)), "suggestion.apply", {
+          id: first.suggestion?.id ?? "",
+        });
+      else
+        await callOp(context(owner, after(2)), "task.update", {
+          id,
+          title: "B",
+        });
+      const comments = await callOp(context(), "comment.list", { id });
+      expect(
+        comments.find((c) => c.id === second.suggestion?.id)?.resolvedAt,
+      ).toBeTruthy();
+      expect(
+        Boolean(
+          comments.find((c) => c.id === first.suggestion?.id)?.resolvedAt,
+        ),
+      ).toBe(edit === "apply");
+      const items = await database.db
+        .select()
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.commentId, second.suggestion?.id ?? ""));
+      expect(items.length).toBeGreaterThan(0);
+      for (const item of items) {
+        expect(item.action).toBe("applied");
+        expect(item.clearedAt).toBeTruthy();
+      }
+    },
+  );
+
   it("accepts an already matching suggestion without touching the task", async () => {
     const { id, num, updatedAt } = await callOp(context(), "task.create", {
       title: "A",
