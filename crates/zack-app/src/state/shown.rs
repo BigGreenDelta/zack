@@ -129,7 +129,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         (&o.label, &o.note).hash(&mut h);
     }
     for k in keys {
-        (&k.name, &k.right).hash(&mut h);
+        (&k.name, &k.says).hash(&mut h);
     }
     db.name(from).hash(&mut h);
     // Where the key goes and what it may do there.
