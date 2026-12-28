@@ -1335,6 +1335,7 @@ impl State {
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let newcomer = self.newcomer.clone();
         let mut changed = false;
         if let Some(k) = self.scene_scroll.take() {
             tx.instant();
@@ -1356,6 +1357,9 @@ impl State {
         let news = news.unwrap_or_default();
         changed |= !news.is_empty();
         self.receive(news, now);
+        if self.newcomer != newcomer {
+            crate::views::motion::unasked(tx);
+        }
         self.offer_conflict();
         self.close_stale_menu(tx);
         self.arm(tx);

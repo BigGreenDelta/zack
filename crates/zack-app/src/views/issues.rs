@@ -261,6 +261,8 @@ fn rows(
             },
             move |s: &State, n| build(s, &lines[n]),
         )
+        // At the top a new line shows itself. Further down the list stays where you read.
+        .scroll_anchor_off_top()
         .virtual_overscan(0.5, 0.25)
         .virtual_row_set_pos(move |n| match places[n] {
             Line::Issue(_, at) => Some((at + 1, Some(of))),
@@ -441,6 +443,8 @@ fn board(s: &State, width: f32) -> El {
                     if s.db.issue(id).is_some_and(|i| i.st != st) {
                         s.sound(Sound::Drop);
                         s.run(Act::Status(vec![id.clone()], st), tx);
+                        // It lands where you see it, also in a column that is scrolled.
+                        tx.scroll_into_view_in(format!("cards-{st:?}"), format!("row-{id}"));
                     }
                 });
             if st == St::Done && s.fold.contains(&st) {
