@@ -6,7 +6,7 @@
 //! gone. Then it is left out and counted.
 
 use super::rest::{Archived, RestReport};
-use super::{Mapper, Source, derived, digest, fail, list, time, uuid};
+use super::{Item, Mapper, Source, derived, digest, fail, list, time, uuid};
 use serde_json::{Map, Value, json};
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -174,114 +174,233 @@ const TOLD: &[&str] = &[
     "win",
 ];
 
-/// The columns that v2 holds as v1 had them, or whole inside a text. The archive keeps every other
-/// column of these tables, also one that is not known here, and a row that was not imported whole.
-/// NULL, 0, false and an empty text are values too.
-const HELD: &[(&str, &[&str])] = &[
+/// How v2 holds a column, and with that what to look for in the rows it became.
+enum How {
+    /// Every value has its own place or word in v2.
+    Always,
+    /// The same value in one of these fields.
+    Same(&'static [&'static str]),
+    /// Every part of the text, or of the list, stands whole in one of the texts.
+    Text,
+    /// Whole as the title, or a longer one whole in one of the texts.
+    Title,
+    /// Only these words have a counterpart.
+    Words(&'static [&'static str]),
+    /// As labels, which have no order, no blanks around them and at most 180 characters.
+    Labels,
+}
+use How::*;
+
+/// The columns that v2 may hold. Each value is looked up in what the import made of it, and one that
+/// was cut, trimmed, reordered, replaced or dropped on the way goes to the archive as it was. So does
+/// every other column of these tables, also one that is not known here, and a row that was not
+/// imported whole. NULL, 0, false and an empty text are values too.
+const HELD: &[(&str, &[(&str, How)])] = &[
     (
         "actor",
         &[
-            "id",
-            "created_at",
-            "kind",
-            "handle",
-            "name",
-            "slack_user_id",
-            "autonomy_preset",
-            "action_policy",
-            "capability_profile",
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("kind", Same(&["kind"])),
+            ("handle", Same(&["handle"])),
+            ("name", Same(&["name"])),
+            ("slack_user_id", Same(&["slack_user_id"])),
+            ("autonomy_preset", Same(&["autonomy_preset"])),
+            ("action_policy", Same(&["action_policy"])),
+            ("capability_profile", Same(&["capability_profile"])),
         ],
     ),
     (
         "project",
         &[
-            "id",
-            "created_at",
-            "slug",
-            "name",
-            "tier",
-            "note",
-            "archived_at",
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("slug", Same(&["slug"])),
+            ("name", Same(&["name"])),
+            ("tier", Same(&["tier"])),
+            ("note", Same(&["goal"])),
+            ("archived_at", Same(&["archived_at"])),
         ],
     ),
     (
         "task",
         &[
-            "id",
-            "created_at",
-            "updated_at",
-            "num",
-            "title",
-            "body",
-            "project_id",
-            "priority",
-            "status",
-            "assignee_id",
-            "creator_id",
-            "planned_on",
-            "due_on",
-            "options",
-            "selections",
-            "answer",
-            "blocker",
-            "tags",
-            "trashed_at",
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("updated_at", Same(&["updated_at"])),
+            ("num", Always),
+            ("title", Title),
+            ("body", Text),
+            ("project_id", Same(&["project_id", "project"])),
+            ("priority", Words(&["low", "mid", "high"])),
+            ("status", Always),
+            ("assignee_id", Same(&["assignee_id", "assignee"])),
+            ("creator_id", Same(&["creator_id", "author_id"])),
+            ("planned_on", Same(&["planned_on"])),
+            ("due_on", Same(&["due_on"])),
+            ("options", Text),
+            ("selections", Text),
+            ("answer", Text),
+            ("blocker", Text),
+            ("tags", Labels),
+            ("trashed_at", Same(&["archived_at"])),
         ],
     ),
     (
         "task_link",
-        &["id", "created_at", "from_id", "to_id", "kind"],
+        &[
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("from_id", Same(&["from_id"])),
+            ("to_id", Same(&["to_id"])),
+            ("kind", Same(&["relation"])),
+        ],
     ),
     (
         "comment",
-        &["id", "created_at", "task_id", "author_id", "kind", "body"],
+        &[
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("task_id", Same(&["issue_id"])),
+            ("author_id", Same(&["author_id"])),
+            (
+                "kind",
+                Words(&["comment", "blocker", "suggestion", "answer"]),
+            ),
+            ("body", Text),
+        ],
     ),
     (
         "doc",
         &[
-            "id",
-            "created_at",
-            "updated_at",
-            "updated_by",
-            "body_md",
-            "stand_md",
-            "agent_notes",
-            "project_id",
-            "draft",
-            "archived_at",
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("updated_at", Same(&["updated_at"])),
+            ("updated_by", Same(&["author_id"])),
+            ("body_md", Text),
+            ("stand_md", Text),
+            ("agent_notes", Text),
+            ("project_id", Same(&["project_id"])),
+            ("draft", Always),
+            ("archived_at", Same(&["archived_at"])),
         ],
     ),
     (
         "doc_version",
         &[
-            "id",
-            "doc_id",
-            "title",
-            "body_md",
-            "stand_md",
-            "agent_notes",
-            "actor_id",
-            "at",
+            ("id", Always),
+            // v2 has one time, when it was written. The other one decides between two of the same time.
+            ("created_at", Same(&["created_at"])),
+            ("at", Same(&["created_at"])),
+            ("doc_id", Same(&["page_id"])),
+            ("title", Same(&["title"])),
+            ("body_md", Text),
+            ("stand_md", Text),
+            ("agent_notes", Text),
+            ("actor_id", Same(&["author_id"])),
         ],
     ),
     (
         "doc_entry",
         &[
-            "id",
-            "created_at",
-            "doc_id",
-            "at",
-            "kind",
-            "text",
-            "source",
-            "source_ref",
-            "quote",
-            "said_by",
-            "review_state",
-            "actor_id",
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("doc_id", Same(&["page_id"])),
+            ("at", Same(&["valid_from"])),
+            ("kind", Same(&["kind"])),
+            ("text", Text),
+            ("source", Text),
+            ("source_ref", Text),
+            ("quote", Text),
+            ("said_by", Text),
+            ("review_state", Words(&["accepted"])),
+            ("actor_id", Same(&["author_id"])),
+        ],
+    ),
+    // Only what names and describes a collection. Everything about its keys stays in v1.
+    (
+        "key_bundle",
+        &[
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("owner_id", Same(&["owner_id"])),
+            ("name", Same(&["slug"])),
+            ("purpose", Text),
+            ("rotation_url", Text),
+            ("archived_at", Same(&["archived_at"])),
         ],
     ),
 ];
+
+/// Does v2 hold this value as it was? `main` is the row the v1 row became, `all` has the ones made of
+/// it beside that.
+fn held(how: &How, value: &Value, main: &Value, all: &[&Value]) -> bool {
+    match how {
+        Always => true,
+        Same(fields) => {
+            let places = [main, &main["frozen_input"]["fields"], &main["policy"]["v1"]];
+            let mut there = places
+                .iter()
+                .flat_map(|p| fields.iter().map(move |f| &p[*f]))
+                .filter(|v| !v.is_null());
+            if value.is_null() {
+                there.next().is_none()
+            } else {
+                there.any(|v| v == value || same_time(v, value))
+            }
+        }
+        Text => match value {
+            Value::Null => true,
+            Value::Array(parts) => {
+                !parts.is_empty() && parts.iter().all(|p| p.is_string() && stands(p, all))
+            }
+            one => stands(one, all),
+        },
+        Title => {
+            let title = [&main["title"], &main["frozen_input"]["fields"]["title"]];
+            title.contains(&value)
+                || value
+                    .as_str()
+                    .is_some_and(|t| t.trim() == t && t.chars().count() > 180 && stands(value, all))
+        }
+        Words(known) => value.as_str().is_some_and(|w| known.contains(&w)),
+        Labels => value.as_array().is_some_and(|tags| {
+            let clean = |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180;
+            let tags: Vec<_> = tags
+                .iter()
+                .map(|t| t.as_str().unwrap_or_default())
+                .collect();
+            tags.iter().all(|t| clean(t)) && tags.is_sorted_by(|a, b| a < b)
+        }),
+    }
+}
+fn same_time(a: &Value, b: &Value) -> bool {
+    let time = |v: &Value| serde_json::from_value::<Time>(v.clone()).ok();
+    time(a).is_some_and(|a| time(b) == Some(a))
+}
+/// A text without anything in it left no trace. Blanks at its ends count only at the ends of a text,
+/// because between two parts they could be from either.
+fn stands(text: &Value, all: &[&Value]) -> bool {
+    fn any(value: &Value, test: &dyn Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(s) => test(s),
+            Value::Array(items) => items.iter().any(|v| any(v, test)),
+            Value::Object(fields) => fields.values().any(|v| any(v, test)),
+            _ => false,
+        }
+    }
+    let Some(text) = text.as_str().filter(|t| !t.trim().is_empty()) else {
+        return false;
+    };
+    let (start, end) = (text.trim_start() == text, text.trim_end() == text);
+    let whole = |s: &str| match (start, end) {
+        (true, true) => s.contains(text),
+        (true, false) => s.ends_with(text),
+        (false, true) => s.starts_with(text),
+        (false, false) => s == text,
+    };
+    all.iter().any(|row| any(row, &whole))
+}
 
 /// Columns of the same tables that stay in v1 on purpose. The report names and counts them.
 const LEFT_COLUMNS: &[(&str, &str, &str)] = &[
@@ -295,7 +414,6 @@ const LEFT_COLUMNS: &[(&str, &str, &str)] = &[
     ("task", "uncertain_run_id", MACHINE),
     ("task", "run_preference", MACHINE),
     ("task", "previous_run", MACHINE),
-    ("doc_version", "created_at", "v2 has when it was written"),
 ];
 
 pub(super) fn left_out(table: &str) -> Option<&'static str> {
@@ -331,8 +449,6 @@ pub(super) struct Plan<'a> {
     pages: HashMap<Id, Id>,
     /// The people who are still there.
     people: HashSet<Id>,
-    /// The rows that were imported, by table.
-    taken: HashSet<(&'static str, String)>,
     fields: Vec<Record>,
     /// How many imported rows say something in each column that the archive keeps.
     columns: BTreeMap<String, u64>,
@@ -354,17 +470,12 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
         drafts: mapper.drafts.clone(),
         pages: pages.collect(),
         people: people.filter_map(|a| uuid(a, "id")).collect(),
-        taken: mapper
-            .items
-            .iter()
-            .map(|i| (i.source, i.id.clone()))
-            .collect(),
         fields: vec![],
         columns: BTreeMap::new(),
         left: BTreeMap::new(),
         unread: BTreeMap::new(),
     };
-    plan.leftovers();
+    plan.leftovers(&mapper.items);
     plan
 }
 
@@ -381,28 +492,63 @@ impl Plan<'_> {
         id.and_then(|t| self.drafts.get(&t)).copied()
     }
 
-    fn leftovers(&mut self) {
+    fn leftovers(&mut self, items: &[Item]) {
+        // What each v1 row became: its own row first, then the ones beside it, `task#notes` for example.
+        type Became<'i> = (Option<&'i Value>, Vec<&'i Value>);
+        let mut became: HashMap<(&str, &str), Became<'_>> = HashMap::new();
+        for item in items {
+            let table = item.source.split('#').next().unwrap_or_default();
+            if let Some(from) = &item.from {
+                let (main, all) = became.entry((table, from.as_str())).or_default();
+                if item.source == table {
+                    *main = Some(&item.row);
+                }
+                all.push(&item.row);
+            }
+        }
+        // Sign-in stays in v1. v2 has the addresses in lower case.
+        for row in self.source.rows("removed_login") {
+            if row["email"].as_str().is_some_and(|e| e.to_lowercase() != e) {
+                let name = "removed_login.email".to_owned();
+                *self.left.entry((SIGN_IN, name)).or_default() += 1;
+            }
+        }
+        let users = self.source.rows("user").len() as u64;
+        if users > 0 {
+            self.left.insert((SIGN_IN, "user".into()), users);
+        }
         let mut out = vec![];
-        for (table, held) in HELD {
+        for (table, columns) in HELD {
             for row in self.source.rows(table) {
                 let (Some(id), Some(all)) = (name(row), row.as_object()) else {
                     *self.left.entry((NO_ID, (*table).into())).or_default() += 1;
                     continue;
                 };
                 let own = uuid(row, "id");
-                let taken = self.taken.contains(&(*table, id.clone()));
+                let (main, beside) = became
+                    .get(&(*table, id.as_str()))
+                    .map_or((None, &[][..]), |(main, all)| (*main, all.as_slice()));
                 let mut data = Map::new();
                 for (column, value) in all {
+                    let how = columns
+                        .iter()
+                        .find(|(c, _)| c == column)
+                        .map(|(_, how)| how);
                     let left = LEFT_COLUMNS
                         .iter()
-                        .find(|(t, c, _)| t == table && c == column);
-                    if let Some((_, _, why)) = left {
+                        .find(|(t, c, _)| t == table && c == column)
+                        .map(|(_, _, why)| *why)
+                        .or((*table == "key_bundle" && how.is_none()).then_some(KEYS));
+                    if let Some(why) = left {
                         if !value.is_null() {
                             let name = format!("{table}.{column}");
                             *self.left.entry((why, name)).or_default() += 1;
                         }
-                    } else if !taken || !held.contains(&column.as_str()) {
-                        if taken && !value.is_null() {
+                    } else if !main
+                        .zip(how)
+                        .is_some_and(|(m, how)| held(how, value, m, beside))
+                    {
+                        if main.is_some() && !value.is_null() {
                             let note = format!("{table}.{column} is in the archive as it was");
                             *self.columns.entry(note).or_default() += 1;
                         }
@@ -421,6 +567,7 @@ impl Plan<'_> {
                         .task(uuid(row, "from_id"))
                         .or(self.task(uuid(row, "to_id")))),
                     "comment" => Ok(self.task(uuid(row, "task_id"))),
+                    "key_bundle" => self.person(uuid(row, "owner_id")).map(Some),
                     _ => Ok(None),
                 };
                 let reader = match reader {
@@ -466,6 +613,7 @@ fn subject(table: &str, id: &str) -> String {
         "doc" => "page",
         "doc_entry" => "fact",
         "timeline" => "timeline_entry",
+        "key_bundle" => "key_collection",
         other => other,
     };
     format!("{kind}:{id}")

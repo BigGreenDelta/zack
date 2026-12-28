@@ -420,8 +420,8 @@ async fn renamed(server: &PgPool, from: &str, to: &str) {
     run(server, &sql).await;
 }
 
-/// The columns that v2 holds itself. Everything else has to be in the archive as it was, so a new
-/// column of v1 that somebody forgets makes this test fail.
+/// The columns that v2 holds itself, unless the import changed the value. Everything else has to be in
+/// the archive as it was, so a new column of v1 that somebody forgets makes this test fail.
 const HELD: &[(&str, &str)] = &[
     (
         "actor",
@@ -437,6 +437,11 @@ const HELD: &[(&str, &str)] = &[
     (
         "doc",
         "id created_at updated_at updated_by body_md stand_md agent_notes project_id draft archived_at",
+    ),
+    // v2 has only one time of a version, so the other one is always there.
+    (
+        "doc_version",
+        "id doc_id title body_md stand_md agent_notes actor_id at",
     ),
     (
         "doc_entry",
@@ -515,7 +520,7 @@ async fn arrives(w: World, values: [&str; 5]) {
         assert!(!rows.is_empty(), "{table}");
         for mut row in rows {
             let id = row["id"].as_str().unwrap().to_owned();
-            let (taken, kept): (bool, Option<Value>) = sqlx::query_as(
+            let (taken, mut kept): (bool, Option<Value>) = sqlx::query_as(
                 "SELECT EXISTS(SELECT FROM migration_map WHERE source_table=$1 AND source_id=$2),
                     (SELECT data FROM legacy_records WHERE source_table=$1 AND source_id=$2)",
             )
@@ -524,10 +529,15 @@ async fn arrives(w: World, values: [&str; 5]) {
             .fetch_one(&w.v2)
             .await
             .unwrap();
-            // What did not come over is in the archive whole.
+            // What did not come over is in the archive whole. A value that v2 has in another form can
+            // be there beside it, then as it was.
+            let own = |c: &str| taken && listed(HELD, table, c);
+            if let Some(Value::Object(kept)) = &mut kept {
+                kept.retain(|c, v| !own(c) || *v != row[c.as_str()]);
+            }
             row.as_object_mut()
                 .unwrap()
-                .retain(|c, _| !listed(LEFT, table, c) && !(taken && listed(HELD, table, c)));
+                .retain(|c, _| !listed(LEFT, table, c) && !own(c));
             assert_eq!(kept, Some(row), "{table} {id}");
         }
     }
@@ -554,6 +564,171 @@ async fn arrives(w: World, values: [&str; 5]) {
         ),
         1
     );
+}
+
+/// Values the import cuts, trims, reorders, replaces or drops: table, end of the id, column, value.
+const CHANGED: &[(&str, &str, &str, &str)] = &[
+    ("task", "30%001", "title", "'  Blanks around  '"),
+    ("task", "30%001", "body", "'  '"),
+    ("task", "30%001", "tags", "'{ui,bug}'"),
+    ("task", "30%001", "options", "'{\"\",b}'"),
+    ("task", "30%001", "selections", "'{}'"),
+    ("task", "30%001", "answer", "' '"),
+    ("task", "30%001", "blocker", "''"),
+    ("task", "30%001", "trashed_at", "'2025-02-03Z'"),
+    ("task", "30%004", "title", "' '||repeat('a',200)"),
+    ("task", "30%004", "tags", "array[repeat('b',200)]"),
+    ("task", "30%003", "trashed_at", "NULL"),
+    ("task", "30%005", "title", "'Draft '"),
+    ("task", "30%005", "body", "'  '||repeat('long ',1000)"),
+    ("task", "30%005", "tags", "'{\" bug\"}'"),
+    ("doc", "40%001", "stand_md", "E'The state \\n'"),
+    ("doc", "40%001", "body_md", "E'The body \\n'"),
+    ("doc", "40%002", "stand_md", "''"),
+    ("doc", "40%002", "agent_notes", "' '"),
+    (
+        "doc_version",
+        "41%01",
+        "title",
+        "repeat('a',180)||'ENDMARK'",
+    ),
+    ("doc_version", "41%01", "stand_md", "E'Early \\n'"),
+    ("doc_version", "41%01", "agent_notes", "''"),
+    (
+        "doc_version",
+        "41%01",
+        "created_at",
+        "'2025-01-02 00:00:01Z'",
+    ),
+    ("doc_entry", "42%001", "source", "''"),
+    ("doc_entry", "42%001", "source_ref", "' '"),
+    ("doc_entry", "42%001", "quote", "''"),
+    ("doc_entry", "42%001", "said_by", "''"),
+    ("key_bundle", "00%b", "name", "'Große Schlüssel'"),
+    ("key_bundle", "00%b", "purpose", "''"),
+    ("key_bundle", "00%b", "rotation_url", "' '"),
+];
+#[tokio::test]
+async fn what_the_import_changes_is_in_the_archive_as_it_was() {
+    between_databases(changed).await;
+}
+async fn changed(w: World) {
+    run(
+        &w.v1,
+        "UPDATE doc SET agent_notes='Notes' WHERE slug='handbuch';
+         INSERT INTO doc_version(id,doc_id,title,body_md,actor_id,at,created_at) VALUES
+            ('41000000-0000-4000-8000-0000000000f1','40000000-0000-4000-8000-000000000001','Handbuch','Second','10000000-0000-4000-8000-000000000001','2025-01-02 10:00Z','2025-01-02 10:02Z'),
+            ('41000000-0000-4000-8000-0000000000f2','40000000-0000-4000-8000-000000000001','Handbuch','First','10000000-0000-4000-8000-000000000001','2025-01-02 10:00Z','2025-01-02 10:01Z')",
+    )
+    .await;
+    for (table, id, column, value) in CHANGED {
+        let sql = format!("UPDATE {table} SET {column}={value} WHERE id::text LIKE '{id}'");
+        let done = sqlx::raw_sql(&sql).execute(&w.v1).await.unwrap();
+        assert_eq!(done.rows_affected(), 1, "{sql}");
+    }
+    let mut source = w.v1.acquire().await.unwrap();
+    sqlx::query("SET TIME ZONE 'UTC'")
+        .execute(&mut *source)
+        .await
+        .unwrap();
+    // The relation between the fourth and the first issue is turned around in v2.
+    let turned = [
+        ("task_link", "31%003", "from_id", ""),
+        ("task_link", "31%003", "to_id", ""),
+    ];
+    let report = w.import().await;
+    for repaired in [false, true] {
+        if repaired {
+            as_first_released(&w.v2).await;
+            run(&w.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+            assert_eq!(w.rest(false).await["applied"], true);
+        }
+        for (table, id, column, _) in CHANGED.iter().chain(&turned) {
+            let was: (String, Value) = sqlx::query_as(&format!(
+                "SELECT id::text,to_jsonb(t)->'{column}' FROM {table} t WHERE id::text LIKE '{id}'"
+            ))
+            .fetch_one(&mut *source)
+            .await
+            .unwrap();
+            let kept: Option<Value> = sqlx::query_scalar(
+                "SELECT data->$3 FROM legacy_records WHERE source_table=$1 AND source_id=$2",
+            )
+            .bind(table)
+            .bind(&was.0)
+            .bind(column)
+            .fetch_optional(&w.v2)
+            .await
+            .unwrap()
+            .flatten();
+            assert_eq!(kept, Some(was.1), "{table}.{column} repaired {repaired}");
+        }
+        // What came over whole is not there a second time.
+        let twice = "SELECT count(*) FROM legacy_records WHERE (source_table='doc_version' AND data?'actor_id')
+            OR (source_table='comment' AND source_id LIKE '32%001' AND data?'body') OR (source_table='project' AND data?'name')";
+        assert_eq!(count(&w.v2, twice).await, 0);
+        // Names of key collections are for their owner, and nothing about the keys is there.
+        let keys = "source_table='key_bundle'";
+        assert_eq!(w.archive("ada", keys).await, 1);
+        assert_eq!(w.archive("bob", keys).await, 0);
+        let inside = "SELECT count(*) FROM legacy_records WHERE source_table='key_bundle' AND data?|array['variables','machines','standing','aliases','rules']";
+        assert_eq!(count(&w.v2, inside).await, 0);
+        if !repaired {
+            let order: Vec<String> = sqlx::query_scalar(
+                "SELECT markdown FROM page_versions WHERE markdown IN ('First','Second') ORDER BY rev",
+            )
+            .fetch_all(&w.v2)
+            .await
+            .unwrap();
+            assert_eq!(order, ["First", "Second"]);
+        }
+    }
+    let left = &report["rest"]["not_possible"];
+    let sign_in = &left["sessions, tokens and sign-in stay in v1"];
+    assert_eq!(
+        (&sign_in["removed_login.email"], &sign_in["user"]),
+        (&json!(1), &json!(2))
+    );
+    let keys = &left["stored keys and who used them stay in v1"];
+    assert_eq!(keys["key_bundle.standing"], 1);
+}
+
+#[tokio::test]
+async fn the_preview_of_an_import_shows_no_zero_it_does_not_know() {
+    between_databases(async |w: World| {
+        const UNKNOWN: &str = "not known in the preview";
+        let mut found = vec![];
+        for target in [None, Some(&w.v2)] {
+            let preview = migrate_v1(&w.source, target, true, Some(KEK), None)
+                .await
+                .unwrap();
+            let rest = json!(preview)["rest"].take();
+            for name in ["archive", "held_back", "not_possible", "removed_secrets"] {
+                assert_eq!(rest[name], UNKNOWN, "{name}");
+            }
+            let kinds = rest["kinds"].as_object().unwrap().clone();
+            assert_eq!(kinds.len(), 6);
+            for (name, kind) in &kinds {
+                for number in [
+                    "taken_over",
+                    "already_there",
+                    "changed_in_v2",
+                    "archive_only",
+                ] {
+                    assert_eq!(kind[number], UNKNOWN, "{name} {number}");
+                }
+            }
+            found.push(kinds);
+        }
+        let done = w.import().await;
+        for (name, kind) in done["rest"]["kinds"].as_object().unwrap() {
+            assert!(kind["taken_over"].is_u64(), "{name}");
+            for kinds in &found {
+                assert_eq!(kinds[name]["found"], kind["found"], "{name}");
+            }
+        }
+        assert!(done["rest"]["archive"]["client"]["written"].is_u64());
+    })
+    .await;
 }
 
 #[tokio::test]

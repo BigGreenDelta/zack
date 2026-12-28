@@ -52,6 +52,7 @@ pub struct MigrationReport {
     /// What was left out or changed on the way, by reason.
     pub notes: BTreeMap<String, u64>,
     /// What came over in another shape, and what only the archive keeps.
+    #[serde(serialize_with = "rest::shown")]
     pub rest: RestReport,
     pub blockers: Vec<String>,
 }
@@ -94,6 +95,8 @@ const REST: &[&str] = &["request", "doc_suggestion"];
 struct Item {
     source: &'static str,
     id: String,
+    /// The id of the v1 row. One row can become several here.
+    from: Option<String>,
     digest: [u8; 32],
     table: &'static str,
     target: Ref,
@@ -324,6 +327,7 @@ impl Mapper<'_> {
         self.items.push(Item {
             source,
             id: id.to_string(),
+            from: from["id"].as_str().map(str::to_owned),
             digest: digest(from),
             table,
             target,
@@ -902,7 +906,10 @@ impl Mapper<'_> {
             }
             let markdown = compile(d);
             let mut history = versions.remove(&id).unwrap_or_default();
-            history.sort_by_key(|v| (time(v, "at"), v["id"].as_str().map(str::to_owned)));
+            history.sort_by_key(|v| {
+                let id = v["id"].as_str().map(str::to_owned);
+                (time(v, "at"), time(v, "created_at"), id)
+            });
             if markdown.len() > 256 * 1024 || history.iter().any(|v| compile(v).len() > 256 * 1024)
             {
                 self.report
@@ -941,8 +948,9 @@ impl Mapper<'_> {
                         "doc_version",
                         "last versions that are the current text of their page",
                     );
-                    let page = object("page", id);
-                    self.push("doc_version", v, version, "", page, Value::Null);
+                    // Not written. The archive compares the row with what the page says instead.
+                    let says = json!({"created_at":v["at"],"page_id":id,"title":title,"markdown":markdown,"author_id":v["actor_id"]});
+                    self.push("doc_version", v, version, "", object("page", id), says);
                     continue;
                 }
                 let (was, text) = (self::title(v, &name), compile(v));

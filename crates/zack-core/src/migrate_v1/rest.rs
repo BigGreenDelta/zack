@@ -13,6 +13,7 @@ use super::{
 use crate::access::{object, scope_tx};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
 use chrono::Duration;
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Executor, PgConnection, PgPool};
@@ -102,6 +103,21 @@ pub struct RestReport {
     /// Values in archived texts that looked like a token, a key or a password.
     pub removed_secrets: u64,
     pub blockers: Vec<String>,
+    /// The preview of an import only counts what there is. See [`shown`].
+    #[serde(skip)]
+    pub outline: bool,
+}
+/// A preview of the import writes nothing it could count, so it says that instead of a zero.
+pub(super) fn shown<S: serde::Serializer>(r: &RestReport, to: S) -> Result<S::Ok, S::Error> {
+    const UNKNOWN: &str = "not known in the preview";
+    if !r.outline {
+        return r.serialize(to);
+    }
+    let kind = |k: &Kind| json!({"found":k.found,"taken_over":UNKNOWN,"already_there":UNKNOWN,"changed_in_v2":UNKNOWN,"archive_only":UNKNOWN});
+    let kinds: BTreeMap<_, _> = r.kinds.iter().map(|(name, k)| (name, kind(k))).collect();
+    json!({"workspace":r.workspace,"dry_run":r.dry_run,"copy":r.copy,"applied":r.applied,"kinds":kinds,"held_back":UNKNOWN,
+        "archive":UNKNOWN,"not_possible":UNKNOWN,"removed_secrets":UNKNOWN,"blockers":r.blockers})
+    .serialize(to)
 }
 impl RestReport {
     fn kind(&mut self, name: &str) -> &mut Kind {
@@ -153,6 +169,7 @@ pub(super) struct Plan<'a> {
 impl Plan<'_> {
     /// What a dry run without an imported workspace can say.
     pub fn outline(&self, report: &mut RestReport) {
+        report.outline = true;
         for extra in &self.extras {
             report.kind(extra.kind).found += 1;
         }
@@ -176,6 +193,7 @@ impl Mapper<'_> {
         let item = Item {
             source,
             id: id.to_string(),
+            from: from["id"].as_str().map(str::to_owned),
             digest: digest(from),
             table,
             target,
