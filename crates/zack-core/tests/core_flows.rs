@@ -2921,6 +2921,73 @@ async fn quiet_writes_keep_receipts_of_their_own() {
     );
 }
 
+/// The person who answered sees what became of it, and only people who know the request do.
+#[tokio::test]
+async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
+    let w = World::new().await;
+    let (session, request) = (id(), id());
+    let ask = json!({"id":request,"to":w.ada.actor,"question":"Ship\nit?","options":["Yes","No"],
+        "deadline":soon(60)});
+    w.ok(w.ada_agent, "request.ask", ask).await;
+    let waiting = async || {
+        let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+        assert_eq!((&brief["open"], &brief["unread"]), (&json!([]), &json!([])));
+        assert!(brief.to_string().len() < sync::BRIEF_BYTES);
+        brief["lines"].to_string()
+    };
+    assert!(!waiting().await.contains("ANSWERED"));
+    let answer = json!({"id":request,"expected":"1","result":{"type":"text","text":"Yes"}});
+    w.ok(w.ada, "request.answer", answer).await;
+    let lines = waiting().await;
+    assert!(
+        lines.contains(&format!("ANSWERED request {request} answered")) && !lines.contains("\\n"),
+        "{lines}"
+    );
+
+    let beat = |receipts: Value| json!({"session_id":session,"state":"working","listener":true,"receipts":receipts});
+    let receipt = |request: &str, state: &str| json!({"request":request,"state":state,"at":soon(-1),"client":"Claude Code"});
+    let row = async |who| {
+        let rows = snapshot(&w, who, 100).await.rows;
+        let found = rows
+            .into_iter()
+            .find(|((kind, _), _)| kind == "agent_session");
+        json!(found.unwrap().1)["data"]["receipts"].clone()
+    };
+    w.ok(w.ada_agent, "session.beat", beat(json!([]))).await;
+    let old = snapshot(&w, w.ada, 100).await;
+    // A request that nobody knows is no reason to lose the others.
+    let news = json!([receipt(&id(), "delivered"), receipt(&request, "resumed")]);
+    let reply = w.ok(w.ada_agent, "session.beat", beat(news.clone())).await;
+    assert!(
+        reply.get("receipts").is_none(),
+        "released listeners refuse fields they do not know"
+    );
+    let head = w.head().await;
+    w.ok(w.ada_agent, "session.beat", beat(news)).await;
+    assert_eq!(w.head().await, head, "said twice is said once");
+    let shown = row(w.ada).await;
+    assert_eq!(shown.as_array().unwrap().len(), 1);
+    assert_eq!(shown[0]["state"], "resumed");
+    assert!(shown[0].get("working_at").is_none());
+    assert_eq!(
+        row(w.bob).await,
+        Value::Null,
+        "Bob does not know the request"
+    );
+    assert_eq!(
+        delta(&w, w.ada, &old).await.unwrap(),
+        snapshot(&w, w.ada, 100).await
+    );
+    assert!(waiting().await.contains("ANSWERED"), "told is not read");
+
+    let news = json!([receipt(&request, "working")]);
+    w.ok(w.ada_agent, "session.beat", beat(news)).await;
+    let shown = row(w.ada).await;
+    assert_eq!(shown[0]["state"], "resumed");
+    assert!(shown[0]["working_at"].is_string());
+    assert!(!waiting().await.contains("ANSWERED"));
+}
+
 #[tokio::test]
 async fn a_started_listing_stays_at_its_commit() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};

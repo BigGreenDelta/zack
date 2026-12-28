@@ -877,6 +877,45 @@ pub(crate) async fn unread(
     Ok(out)
 }
 
+/// Settled requests of this connection that none of its sessions has read, latest first: id,
+/// state, time, what it was about, and the number of the issue that waits.
+pub(crate) async fn answered(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    limit: i64,
+) -> Result<Vec<(Id, String, Time, String, Option<i64>)>, ErrorCode> {
+    let found: Vec<(Id, Time, Option<i64>)> = sqlx::query_as(
+        "SELECT r.id,r.updated_at,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=r.issue_id)
+         FROM requests r WHERE r.workspace_id=$1 AND r.archived_at IS NULL
+           AND (r.requester_connection_id=$2 AND r.state NOT IN ('pending','open','pending_release','released','withdrawn')
+             OR r.claimant_connection_id=$2 AND r.state='released')
+           AND r.updated_at>clock_timestamp()-interval '7 days'
+           AND NOT EXISTS(SELECT FROM agent_sessions s,jsonb_array_elements(s.receipts) x
+             WHERE s.workspace_id=$1 AND s.connection_id=$2 AND x->>'request'=r.id::text AND x ? 'working_at')
+         ORDER BY r.updated_at DESC,r.id LIMIT $3",
+    )
+    .bind(viewer.workspace)
+    .bind(viewer.connection)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let ids: Vec<Id> = found.iter().map(|(id, ..)| *id).collect();
+    let requests = requests(tx, viewer, &ids).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|(id, at, number)| {
+            let r = requests.iter().find(|r| r.id == id)?;
+            let state = crate::access::wire(&r.state);
+            let about = r
+                .card
+                .as_ref()
+                .map_or_else(String::new, |c| c.summary.clone());
+            Some((id, state, at, about, r.issue.and(number)))
+        })
+        .collect())
+}
+
 // ---- Lists ----
 
 type Keyset = (Time, Id);

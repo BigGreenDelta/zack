@@ -61,6 +61,7 @@ pub(crate) async fn sessions(
             listener: live && row.get::<bool, _>("listener"),
             last_seen: row.get("last_seen"),
             acked: Seq::new(row.get("acked_seq"))?,
+            receipts: vec![],
         })
     })
     .collect()
@@ -176,6 +177,106 @@ pub async fn directory(
     })
 }
 
+/// How answers got back to these sessions, for the replica. A request that the viewer cannot see
+/// is not named. Without a viewer everything is, and the reader's own look comes later.
+pub(crate) async fn receipts(
+    tx: &mut Tx<'_>,
+    viewer: Option<&Viewer>,
+    workspace: Id,
+    sessions: &mut [AgentSession],
+) -> Result<(), ErrorCode> {
+    let ids: Vec<Id> = sessions.iter().map(|s| s.id).collect();
+    let rows: Vec<(Id, serde_json::Value)> = sqlx::query_as(
+        "SELECT id,receipts FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2) AND receipts<>'[]'",
+    )
+    .bind(workspace)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for (id, found) in rows {
+        let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
+            continue;
+        };
+        session.receipts = unjson(found)?;
+        if let Some(viewer) = viewer {
+            known_receipts(tx, viewer, session).await?;
+        }
+    }
+    Ok(())
+}
+pub(crate) async fn known_receipts(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    session: &mut AgentSession,
+) -> Result<(), ErrorCode> {
+    let mut known = vec![];
+    for receipt in std::mem::take(&mut session.receipts) {
+        if visible(tx, viewer, "request", receipt.request).await? {
+            known.push(receipt);
+        }
+    }
+    session.receipts = known;
+    Ok(())
+}
+/// Notes what became of answers. Returns whether that was news.
+async fn note_receipts(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    session: Id,
+    news: Vec<AnswerReceipt>,
+) -> Result<bool, ErrorCode> {
+    const KEPT: usize = 20;
+    if news.is_empty() {
+        return Ok(false);
+    }
+    let old: serde_json::Value = sqlx::query_scalar(
+        "SELECT receipts FROM agent_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(viewer.workspace)
+    .bind(session)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let now: Time = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    let old: Vec<AnswerReceipt> = unjson(old)?;
+    let mut all = old.clone();
+    for mut new in news {
+        // The listener does not know every request that was removed in the meantime.
+        if !visible(tx, viewer, "request", new.request).await? {
+            continue;
+        }
+        new.at = new.at.min(now);
+        new.working_at = (new.state == ReceiptState::Working).then_some(new.at);
+        match all.iter_mut().find(|r| r.request == new.request) {
+            // It says the rest of a delivery that is already known, in either order.
+            Some(known) if new.state == ReceiptState::Working => {
+                known.working_at = known.working_at.or(new.working_at);
+            }
+            Some(known) => {
+                new.working_at = known.working_at;
+                *known = new;
+            }
+            None => all.push(new),
+        }
+    }
+    all.drain(..all.len().saturating_sub(KEPT));
+    if all == old {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE agent_sessions SET receipts=$3 WHERE workspace_id=$1 AND id=$2")
+        .bind(viewer.workspace)
+        .bind(session)
+        .bind(json(&all)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(true)
+}
+
 pub async fn session_beat(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -183,6 +284,9 @@ pub async fn session_beat(
 ) -> Result<SessionBeatOutput, ErrorCode> {
     let auth = call.auth;
     let viewer = Viewer::load(tx, auth).await?;
+    if input.receipts.len() > 20 {
+        return Err(InvalidInput);
+    }
     if let Some(issue) = input.issue
         && !visible(tx, &viewer, "issue", issue).await?
     {
@@ -228,11 +332,22 @@ pub async fn session_beat(
             id
         }
     };
+    let news = note_receipts(tx, &viewer, id, input.receipts).await?;
+    if news && same.is_some() {
+        sqlx::query(
+            "UPDATE agent_sessions SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(auth.workspace)
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
     let session = sessions(tx, &viewer, Some(&[id]), None)
         .await?
         .pop()
         .ok_or(NotFound)?;
-    if same.is_none() {
+    if same.is_none() || news {
         // Presence is state, not history: replicas learn it, the audit log stays quiet.
         let mut frame = Frame::default();
         frame.event(

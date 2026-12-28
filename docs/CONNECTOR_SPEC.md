@@ -53,7 +53,7 @@ zack disconnect   # end the sign-ins of this computer and take every entry back,
 | Hermes | `~/.hermes/config.yaml`, `mcp_servers.zack` as a plain block. Any other form is left alone and named. |
 | OpenCode | Active XDG `opencode/opencode.json[c]`, `mcp.zack` with type local, enabled true and command argv array |
 
-**Session briefing.** The stdio server answers `initialize` with `instructions` when something waits: counts and up to three ids of unread requests and open issues of this connection, never a title. It moves no cursor and acknowledges nothing. After 1.2 s without an answer, offline or signed out, the handshake goes out without it.
+**Session start.** The stdio server answers `initialize` with one fixed `instructions` text, because clients keep the first one they saw. It holds no counts and asks the server nothing. Claude Code, Codex and OpenCode sessions that nobody else hosts read that Zack wakes them, every other client that the answer waits in `prime`. Live state is in `prime` with `lines:true`: answered requests first, then own work, then free work, at most eight lines.
 
 Resolve client-specific config overrides and supported skill roots before editing. Install `zack/SKILL.md` once per distinct supported root. Unsupported skill hosts retain MCP discovery. Use Rust JSONC and TOML editing with round-trip tests. No package manager, JavaScript runtime or project-file edits. Surface each unsupported platform or incompatible format explicitly. Help and invalid flags are side-effect free. `zack --help` opens with the connect command.
 
@@ -84,7 +84,18 @@ Hint = {through:Seq,epoch:Seq}
 - `zack wait --cursor <n>` calls `request.wait` with since=n. Subscribe before reading. Use an 8 s default, maximum 12 s and a monotonic sleep budget of `min(requested, max(0, remaining_deadline - 1 s))`. The 10 s Code Mode deadline therefore leaves at least one second for final revalidation and serialization when available. Cancel DB work, timers and subscription on disconnect. Re-read once at timeout within the deadline. Return the last safely scanned cursor on empty pages. Do not hold a DB transaction while sleeping.
 - A wait returns complete commit groups, with an optional current outcome for one request or batch. A filtered wait uses a distinct cursor. No filtered read acknowledges unrelated signals. An unfiltered session wait returns an authenticated receipt binding profile, session, start, end and epoch. Reject acknowledgments that skip the durable start or exceed the receipt. Duplicate acknowledged ranges are harmless. After a retention gap, reconcile prime and request.list, then call unfiltered request.wait with since zero and session_id. For a session behind retention, return a paged recovery set of still-unacknowledged outcomes and open needs from requests and request_messages, ordered by original seq. The last page supplies a signed recovery receipt covering the gap. Repeating recovery after a crash is safe.
 - For each item use (session_id,seq,ordinal) as the durable dedup key. Deliver in sequence. A successful hook must durably accept or process the event before it replies. After all items through a page succeed, persist local completion, call `request.ack` with the receipt, then persist the confirmed cursor. Keep the receipt until acknowledgment succeeds. On restart compare server acked_seq with the journal, retry unconfirmed ranges and suppress completed effects. At-least-once delivery requires an idempotent hook across process crashes. Never acknowledge a failed page. Back off with full jitter from 250 ms to 30 s and reconnect immediately on network recovery.
-- Hosts without an active adapter display “Resumes next session”. Prime plus the persisted cursor recover on restart. An open MCP connection alone cannot launch a sleeping client. No second signal queue or embedded model is involved.
+- Hosts without an active adapter display “Resumes next session”. Prime plus the persisted cursor recover on restart. No second signal queue or embedded model is involved.
+
+### Answers go back to the session that asked
+
+`zack mcp` learns which session it serves from facts: Claude Code's own registry of running processes (the session id in the environment goes stale after `/clear` and `/resume`), and the session id that Codex and OpenCode put into `_meta` of every call. Before a request is sent it writes `asks/<request>.json` in the profile, bound to this computer. It keeps one line to the listener open and names the sessions that are open on it.
+
+- The listener follows the signals of the connection and reads each noted request with `request.list`. Answers within 1.2 s are one wake-up.
+- Open Claude Code session: the text goes into its inbox through its own `zack mcp` process, which alone knows the key. Closed: `claude -p --resume`. Codex with its background process: `codex queue`, otherwise `codex exec resume`. OpenCode: a synthetic message with an id of ours. Sessions that another program hosts are never started. Their card says that a person has to open them.
+- The text names the request and nothing else. The answer is read with the session's own authorized call.
+- The intent is on disk before the effect. After a crash the client's own record decides whether the text arrived. If that record cannot be read, nothing is repeated and the owner gets a card.
+- Five wake-ups in ten minutes or twenty in a row without a person's answer pause the session until its owner decides on one card.
+- `session.beat` carries receipts for the card: delivered, resumed or waiting for a person, and when the session read the answer. Only the last one proves that it goes on. Receipts travel only in `agent_session` replica rows.
 
 ## Private key path and handoff example
 

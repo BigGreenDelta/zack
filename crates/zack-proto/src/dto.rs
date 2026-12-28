@@ -146,6 +146,44 @@ pub struct AgentSession {
     pub listener: bool,
     pub last_seen: Time,
     pub acked: Seq,
+    /// Only in replica rows. Everywhere else it stays empty, because released listeners refuse
+    /// a field they do not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<AnswerReceipt>,
+}
+/// How an answer got back to the session that waited for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerReceipt {
+    pub request: Id,
+    pub state: ReceiptState,
+    pub at: Time,
+    /// The program the session runs in.
+    #[serde(deserialize_with = "text::<_, 40>")]
+    #[schemars(length(max = 40))]
+    pub client: String,
+    /// When the session itself read the answer. Nothing else proves that it goes on.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Time")]
+    pub working_at: Option<Time>,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptState {
+    /// The open session was told.
+    Delivered,
+    /// The closed session was started again.
+    Resumed,
+    /// Nobody can wake it. The answer waits until a person opens it.
+    OpenSession,
+    /// The session read the answer.
+    Working,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +194,9 @@ pub struct Brief {
     pub unread: Vec<Id>,
     pub changes: Vec<Ref>,
     pub more: bool,
+    /// What waits, in words, when the caller asks for it. Then `open` and `unread` are empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -2000,6 +2041,14 @@ pub struct PrimeInput {
     )]
     #[schemars(with = "Id")]
     pub session_id: Option<Id>,
+    /// Says in words what waits instead of naming ids.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub lines: Option<bool>,
 }
 pub type PrimeOutput = Brief;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2128,6 +2177,10 @@ pub struct SessionBeatInput {
     #[schemars(with = "Id")]
     pub issue: Option<Id>,
     pub listener: bool,
+    /// What became of answers that this session waited for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 20))]
+    pub receipts: Vec<AnswerReceipt>,
 }
 pub type SessionBeatOutput = AgentSession;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
