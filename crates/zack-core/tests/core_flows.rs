@@ -1490,7 +1490,7 @@ async fn whoever_works_on_a_request_may_cite_it() {
     let w = World::new().await;
     let cara = w.actor("cara", None, &[]).await;
     let task = w
-        .issue_with(w.ada, json!({"title":"Mail","assignee":w.bob_agent.actor}))
+        .issue_with(w.ada, json!({"title":"Mail","assignee":w.bob.actor}))
         .await;
     // Between two others, so the requester could never check it.
     let other = w.handoff(w.bob_agent, json!({"target":w.bob.actor})).await;
@@ -1561,11 +1561,11 @@ async fn only_whose_it_is_changes_who_may_see_it() {
         ("page.save", "pages", "scope"),
         ("view.save", "saved_views", "visibility"),
     ];
-    // What was said about a contact, on an issue or on a page is as open as that. The versions of a
-    // page keep what they had.
+    // What was said about a contact, on an issue or on a page is as open as that, and no write names
+    // the scope of a fact or an edge. The versions of a page keep what they had.
     let known: Vec<(String, String)> = sqlx::query_as(
         "SELECT table_name::text,column_name::text FROM information_schema.columns
-         WHERE table_schema='public' AND column_name IN ('scope','visibility') AND table_name<>ALL('{page_aliases,page_versions}') ORDER BY 1",
+         WHERE table_schema='public' AND column_name IN ('scope','visibility') AND table_name<>ALL('{page_aliases,page_versions,memory_facts,memory_edges}') ORDER BY 1",
     )
     .fetch_all(&w.admin)
     .await
