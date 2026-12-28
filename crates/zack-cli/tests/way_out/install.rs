@@ -55,6 +55,32 @@ fn an_install_is_an_update_in_place_and_leaves_nothing_behind() {
     }
 }
 
+/// The app for Linux replaces itself, and only its own list knows about the new files.
+#[test]
+fn an_app_that_updated_itself_goes_too_and_a_changed_one_stays() {
+    for listed in [true, false] {
+        let mut life = Life::new("Linux", &[]);
+        life.ok(&[]);
+        let root = life.home.join(".local/lib/zack-app/app");
+        let app = root.join("bin/zack-app");
+        let mut newer = fs::read(&app).unwrap();
+        newer.extend(b"\n# 0.2.0");
+        fs::write(&app, newer).unwrap();
+        if listed {
+            let sum = Command::new("sha256sum").arg(&app).output().unwrap();
+            let sum = String::from_utf8(sum.stdout).unwrap();
+            let list = serde_json::json!({"product": "io.github.duozokker.zack",
+                "files": {"bin/zack-app": sum.split(' ').next()}});
+            fs::write(root.join("zack-files.json"), list.to_string()).unwrap();
+        }
+        let said = life.ok(&["--uninstall"]);
+        assert_eq!(app.exists(), !listed, "{said}");
+        let named = said.contains(&format!("stays in {}", app.display()));
+        assert_eq!(named, !listed, "{said}");
+        assert_eq!(life.left().is_empty(), listed, "{:?}", life.left());
+    }
+}
+
 /// The app's own folder may hold edits that never left this computer. The person decides.
 #[test]
 fn the_files_of_the_app_stay_and_are_named() {
