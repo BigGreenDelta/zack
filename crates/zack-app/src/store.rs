@@ -216,10 +216,33 @@ pub fn unsent(path: &Path) -> Result<Vec<Pending>> {
     // Not `immutable`: after a crash the newest edits are still in the write-ahead log.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
-    let any = db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending'")?
-        .exists([])?;
-    if any { queue(&db) } else { Ok(vec![]) }
+    if has_table(&db, "pending")? {
+        queue(&db)
+    } else {
+        Ok(vec![])
+    }
+}
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1")?
+        .exists([name])
+}
+/// Edits of any replica file that the server did not take: key, edit, and what the server said.
+pub fn refused(path: &Path) -> Result<Vec<(String, Value, Value)>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(path, flags)?;
+    if has_table(&db, "conflicts")? {
+        conflicts(&db)
+    } else {
+        Ok(vec![])
+    }
+}
+fn conflicts(db: &Connection) -> Result<Vec<(String, Value, Value)>> {
+    let mut q = db.prepare_cached(
+        "SELECT key,local,remote FROM conflicts
+            WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid",
+    )?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?))))?;
+    rows.collect()
 }
 fn queue(db: &Connection) -> Result<Vec<Pending>> {
     let mut q = db.prepare_cached("SELECT key,op,input,base_rev FROM pending ORDER BY order_no")?;
@@ -597,12 +620,7 @@ impl Store {
     }
 
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {
-        let mut q = self.db.prepare_cached(
-            "SELECT key,local,remote FROM conflicts
-                WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid",
-        )?;
-        let rows = q.query_map([], |r| Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?))))?;
-        rows.collect()
+        conflicts(&self.db)
     }
 
     pub fn keep(&self, key: &str, kept: bool) -> Result<bool> {

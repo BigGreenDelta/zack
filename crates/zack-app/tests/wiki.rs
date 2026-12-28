@@ -459,3 +459,345 @@ fn a_page_moves_by_dragging_it_in_the_tree() {
     ui.0.state.undo(true);
     assert_eq!(ui.0.state.page, "payments");
 }
+
+// ── What people do every day must not lose or change a word ────────────────
+
+/// Every kind of block, the ones that are easy to lose first.
+const ALL: &str = "# Rota\n\nSee [the *plan*](https://plan.example/a_b) and [[import]].\n\n| Owner | Time |\n|:------|-----:|\n| Ops   | 14:00 \\| 15:00 |\n| QA    | 16:00 |\n\n- [ ] open\n  - [x] done\n    1. deep\n- plain\n\n```sh\nzack   deploy --to \"previous\"\n\n  indented\n```\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n> said\n> twice\n\n***\n\n![pic](https://a.example/p.png)\n\n<div>raw</div>\n\nLast `code_` &amp; ~~old~~ words";
+
+impl Ui {
+    fn board(&mut self) -> rune::clipboard::MemoryClipboard {
+        let board = rune::clipboard::memory();
+        self.0.use_clipboard(&board);
+        board
+    }
+    /// Every block of the page picked, no caret.
+    fn pick_all(&mut self) {
+        self.enter(0);
+        self.key(Key::Escape);
+        self.cmd('a');
+    }
+    fn open(&mut self, page: &str) {
+        self.0.state.apply(Act::OpenPage(page.into()));
+        self.frames();
+    }
+    /// The page gets an id as on a real server, and a second page to go to.
+    fn live(md: &str) -> Self {
+        let mut ui = Self::of(md);
+        let mut db = ui.0.state.db.clone();
+        for (n, p) in db.pages.iter_mut().enumerate() {
+            p.remote = Some(zack_app::model::Remote {
+                id: format!("id-{n}"),
+                rev: "1".into(),
+            });
+        }
+        ui.0.state = State::new(db, Theme::Dark, Accent::Steel);
+        ui.open("payments");
+        ui
+    }
+    fn change(&mut self, f: impl FnOnce(&mut zack_app::model::Db)) {
+        self.md();
+        let mut db = self.0.state.db.clone();
+        f(&mut db);
+        self.0.state.replace_db(db);
+        self.frames();
+    }
+}
+
+#[test]
+fn cut_and_paste_of_a_whole_page_changes_nothing() {
+    let mut ui = Ui::of(ALL);
+    ui.board();
+    ui.pick_all();
+    ui.cmd('x');
+    assert_eq!(ui.md().trim(), "");
+    ui.cmd('v');
+    assert_eq!(ui.md(), ALL);
+    // The same into a new page, from a copy.
+    ui.pick_all();
+    ui.cmd('c');
+    ui.click("new-page");
+    ui.write("Copy\n");
+    ui.cmd('v');
+    assert_eq!(ui.0.state.page, "copy");
+    assert_eq!(ui.md().trim_end(), ALL);
+}
+
+#[test]
+fn picked_blocks_are_replaced_by_what_is_typed_or_pasted() {
+    let md = "one\n\ntwo\n\nthree\n";
+    for pasted in [false, true] {
+        let mut ui = Ui::of(md);
+        let board = ui.board();
+        board.set_text("Friday");
+        ui.enter(0);
+        ui.key(Key::Escape);
+        ui.shift(Key::Down);
+        if pasted {
+            ui.cmd('v');
+        } else {
+            ui.write("Friday");
+        }
+        assert_eq!(ui.md(), "Friday\n\nthree\n", "pasted: {pasted}");
+        ui.write("!");
+        assert_eq!(ui.md(), "Friday!\n\nthree\n", "pasted: {pasted}");
+        ui.cmd('z');
+        if pasted {
+            ui.cmd('z');
+        }
+        assert_eq!(ui.md(), md, "pasted: {pasted}");
+    }
+}
+
+#[test]
+fn the_clipboard_goes_into_code_and_cells_as_it_is() {
+    let web = rune::ClipboardContent::new("a | b\n  c").with_html("<p><b>a | b</b></p><p>c</p>");
+    let mut ui = Ui::of("```\nx\n```\n");
+    ui.enter(0);
+    ui.0.paste_content(web);
+    ui.frames();
+    assert_eq!(ui.md(), "```\nxa | b\n  c\n```\n");
+}
+
+#[test]
+fn undo_waits_until_somebody_comes_back_to_the_page() {
+    let mut ui = Ui::live("base\n\nother\n");
+    ui.enter(0);
+    ui.write(" word");
+    ui.open("import");
+    // Meanwhile somebody else writes in another part of it.
+    ui.change(|db| db.page_mut("payments").unwrap().md = "base word\n\nother, theirs\n".into());
+    ui.open("payments");
+    assert_eq!(ui.md(), "base word\n\nother, theirs\n");
+    ui.write("z");
+    assert_eq!(ui.md(), "base\n\nother, theirs\n");
+}
+
+#[test]
+fn z_takes_back_whatever_was_done_last() {
+    let mut ui = Ui::live("base\n");
+    ui.enter(0);
+    ui.write(" word");
+    ui.key(Key::Escape);
+    ui.key(Key::Escape);
+    ui.md();
+    ui.0.state.apply(Act::Wiki(Do::Move(
+        "payments".into(),
+        Some("import".into()),
+    )));
+    ui.frames();
+    assert_eq!(ui.0.state.page, "import/payments");
+    ui.write("z");
+    assert_eq!(ui.0.state.page, "payments");
+    assert_eq!(ui.md(), "base word\n");
+    ui.write("z");
+    assert_eq!(ui.md(), "base\n");
+}
+
+#[test]
+fn an_open_choice_looks_the_same_every_time() {
+    let mut ui = Ui::live("base\n\nother\n");
+    ui.enter(0);
+    ui.write(" mine");
+    let theirs = "base theirs\n\nother\n\nREMOTE\n";
+    let mut db = ui.0.state.db.clone();
+    db.page_mut("payments").unwrap().md = theirs.into();
+    ui.0.state.replace_db(db);
+    ui.frames();
+    assert!(ui.0.state.disputed());
+    let look = |ui: &Ui| {
+        let ed = &ui.0.state.wiki.ed;
+        let theirs: Vec<String> = ed.disputes.iter().map(|d| d.theirs.clone()).collect();
+        (ed.doc.markdown(), theirs)
+    };
+    let first = look(&ui);
+    assert_eq!(first.0.matches("REMOTE").count(), 1);
+    for n in 0..10 {
+        // Once with the editor put aside, once from what is on the disk.
+        ui.open("import");
+        if n % 2 == 1 {
+            let kept = ui.0.state.wiki.kept.clone();
+            let db = ui.0.state.db.clone();
+            ui.0.state = State::new(db, Theme::Dark, Accent::Steel);
+            ui.0.state.wiki.kept = kept;
+        }
+        ui.open("payments");
+        assert_eq!(look(&ui), first, "opened {n} times");
+    }
+    // The block of mine is gone, the choice is not.
+    let id = ui.block(0);
+    ui.0.state.wiki.ed.pick(id, id);
+    ui.0.state.apply(Act::Wiki(Do::Delete));
+    ui.frames();
+    assert!(ui.0.state.disputed());
+    ui.words("Take theirs");
+    ui.0.state.apply(Act::Wiki(Do::Settle(0, Pick::Theirs)));
+    assert_eq!(ui.md(), theirs);
+}
+
+#[test]
+fn words_of_a_page_that_is_gone_are_found_again() {
+    let lose = || {
+        let mut ui = Ui::live("base\n\nsecret of theirs\n");
+        ui.enter(0);
+        ui.write(" and mine");
+        let mut db = ui.0.state.db.clone();
+        db.pages.retain(|p| p.id != "payments");
+        ui.0.state.replace_db(db);
+        ui.frames();
+        ui.click("not-saved-id-0");
+        ui
+    };
+    let mut ui = lose();
+    let board = ui.board();
+    ui.press_button("Copy");
+    let copied = board.text().unwrap().to_string();
+    assert!(copied.contains("base and mine"), "{copied}");
+    assert!(!copied.contains("secret"), "{copied}");
+    ui.press_button("Discard");
+    assert!(ui.0.find("not-saved").is_none());
+    ui.0.state.undo(true);
+    ui.frames();
+    ui.press_button("Save as a new page");
+    assert!(ui.0.find("not-saved").is_none());
+    assert_eq!(ui.md().trim_end(), "base and mine");
+}
+
+#[test]
+fn another_page_at_the_same_address_gets_none_of_the_words() {
+    let mut ui = Ui::live("base\n");
+    ui.enter(0);
+    ui.write(" mine");
+    let mut db = ui.0.state.db.clone();
+    db.page_mut("payments").unwrap().remote.as_mut().unwrap().id = "somebody-else".into();
+    ui.0.state.replace_db(db);
+    ui.frames();
+    assert_eq!(ui.md(), "base\n");
+    assert_eq!(ui.0.state.not_saved()[0].mine.md, "base mine\n");
+}
+
+#[test]
+fn undo_of_a_page_leaves_alone_what_others_did_since() {
+    let mut ui = Ui::live("base\n");
+    let go = |ui: &mut Ui, d: Do| ui.0.state.apply(Act::Wiki(d));
+    // Moved, then written in by somebody else.
+    go(&mut ui, Do::Move("payments".into(), Some("import".into())));
+    ui.change(|db| db.page_mut("import/payments").unwrap().md = "base NEW\n".into());
+    ui.0.state.undo(true);
+    assert_eq!(ui.0.state.db.page("payments").unwrap().md, "base NEW\n");
+    // Moved again by somebody else: that move stays.
+    go(&mut ui, Do::Move("payments".into(), Some("import".into())));
+    ui.change(|db| db.page_mut("import/payments").unwrap().id = "elsewhere".into());
+    ui.0.state.undo(true);
+    assert!(ui.0.state.db.page("elsewhere").is_some());
+    // A new page somebody wrote in is not taken away.
+    go(&mut ui, Do::New(None));
+    let new = ui.0.state.page.clone();
+    ui.change(|db| db.page_mut(&new).unwrap().md = "Theirs".into());
+    ui.0.state.undo(true);
+    assert_eq!(ui.0.state.db.page(&new).unwrap().md, "Theirs");
+}
+
+impl Ui {
+    fn words(&self, text: &str) -> [f32; 4] {
+        let all = self.0.elements();
+        let e = all.iter().find(|e| e.text.as_deref() == Some(text));
+        e.unwrap_or_else(|| panic!("no “{text}”")).rect
+    }
+    fn press_button(&mut self, name: &str) {
+        self.0.click_by_role("button", name);
+        self.frames();
+    }
+}
+
+/// Every button of the wiki and of its history is inside the window, at every size and zoom.
+#[test]
+fn every_button_can_be_reached_at_every_size() {
+    let long = "a".repeat(300);
+    let md = format!(
+        "# {long}\n\n{long}\n\n| a | {long} |\n|---|---|\n| {long} | b |\n\n- [ ] {long}\n"
+    );
+    for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
+        for zoom in [1.0, 1.6] {
+            let (w, h) = (w / zoom, h / zoom);
+            let mut db = zack_app::demo::db();
+            let p = db.page_mut("payments").unwrap();
+            (p.md, p.name) = (md.clone(), long.clone());
+            let mut s = State::new(db, Theme::Dark, Accent::Steel);
+            // As narrow a window folds its sidebar away.
+            s.mini = w < 760.0;
+            s.apply(Act::OpenPage("payments".into()));
+            let mut ui = Ui(
+                Runtime::new(s, views::view, (w, h), Env::new(true, 1.0)),
+                0.0,
+            );
+            ui.frames();
+            ui.whole(&format!("page {w}x{h}"), &["History"]);
+            ui.0.state.apply(Act::Wiki(Do::History));
+            let version = |n: usize| zack_app::state::wiki::Version {
+                rev: (9 - n).to_string(),
+                title: long.clone(),
+                md: md.clone(),
+                who: "Somebody with a long name".into(),
+                at: "3 days ago".into(),
+                what: "120 lines added, 14 removed".into(),
+            };
+            let open = ui.0.state.wiki.history.as_mut().unwrap();
+            open.list = (0..9).map(version).collect();
+            open.waiting = false;
+            ui.frames();
+            ui.whole(&format!("versions {w}x{h}"), &["Versions"]);
+            ui.0.state.apply(Act::Wiki(Do::Version(Some(1))));
+            ui.frames();
+            ui.whole(&format!("version {w}x{h}"), &["Restore this version"]);
+            // And there is a way back to the page.
+            ui.0.state.apply(Act::Wiki(Do::Version(None)));
+            ui.frames();
+            ui.press_button("Close history");
+            ui.whole(&format!("page again {w}x{h}"), &["History"]);
+        }
+    }
+}
+impl Ui {
+    /// Nothing runs out of its place, and no two buttons stand on each other.
+    fn whole(&self, what: &str, there: &[&str]) {
+        let warnings: Vec<String> = self
+            .0
+            .overflow_warnings()
+            .into_iter()
+            .map(|w| w.message)
+            .collect();
+        assert_eq!(warnings, Vec::<String>::new(), "{what}");
+        let (w, h) = self.0.viewport();
+        let all = self.0.elements();
+        let buttons: Vec<_> = all
+            .iter()
+            .filter(|e| e.role == "button" && e.path.contains("panel"))
+            .collect();
+        for text in there {
+            self.words(text);
+        }
+        for (n, e) in buttons.iter().enumerate() {
+            let [x, y, bw, bh] = e.rect;
+            assert!(
+                x >= 0.0 && x + bw <= w + 0.5,
+                "{what}: {} {:?}",
+                e.path,
+                e.rect
+            );
+            // Rows further down in a list are scrolled to.
+            if y > h {
+                continue;
+            }
+            for o in &buttons[n + 1..] {
+                let [ox, oy, ow, oh] = o.rect;
+                let over = x + 0.5 < ox + ow
+                    && ox + 0.5 < x + bw
+                    && y + 0.5 < oy + oh
+                    && oy + 0.5 < y + bh;
+                let nested = e.path.starts_with(&o.path) || o.path.starts_with(&e.path);
+                assert!(!over || nested, "{what}: {} on {}", o.path, e.path);
+            }
+        }
+    }
+}

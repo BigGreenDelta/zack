@@ -1,9 +1,11 @@
 //! Wiki & Memory: page tree, the page you write in, its facts and backlinks, its versions.
 use super::widgets::*;
+use crate::document;
 use crate::icons;
 use crate::model::*;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
+use crate::sync::Kept;
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
 
@@ -51,9 +53,58 @@ pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
 fn act(a: Do) -> Act {
     Act::Wiki(a)
 }
+/// Text of a page. A word longer than its line goes on in the next one.
+fn flow(s: impl Into<String>, style: rune::TextStyle, c: rune::Color) -> El {
+    para(s, style, c).wrap_anywhere()
+}
 
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+/// What stands side by side in the room there is. When it gets narrow one thing goes after the other:
+/// first the page tree, then the list of versions.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// Width of the page tree, 0 without one.
+    tree: f32,
+    /// The list of versions has the panel for itself, and a version too.
+    one: bool,
+    /// Room for what is only convenient.
+    wide: bool,
+}
+const TREE: f32 = 220.0;
+const VERSIONS: f32 = 248.0;
+/// Below this a page is no longer good to read.
+const PAGE_MIN: f32 = 420.0;
+impl Fit {
+    fn new(s: &State, width: f32) -> Self {
+        let history = s.wiki.history.is_some();
+        let tree = match width {
+            w if history && w < TREE + PAGE_MIN + VERSIONS => 0.0,
+            w if w < TREE + PAGE_MIN => 150.0,
+            _ => TREE,
+        };
+        Self {
+            tree,
+            one: history && width < PAGE_MIN + VERSIONS,
+            wide: width >= TREE + PAGE_MIN,
+        }
+    }
+}
+
+/// `width` is what the panel has.
+pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let t = &s.t;
+    let fit = Fit::new(s, width);
+    if let Some(k) = s.lost() {
+        let top = head(t)
+            .child(txt("Wiki", BODY, t.ink3))
+            .child(txt("/", BODY, t.ink3))
+            .child(cut(&k.mine.title, BOLD, t.ink).role("heading"));
+        let body = row()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(tree(s, fit.tree))
+            .child(lost(s, k).grow(1.0).min_w(0.0));
+        return col().grow(1.0).min_h(0.0).child(top).child(body);
+    }
     let Some(p) = s.db.page(&s.page) else {
         let new = button(
             t,
@@ -69,18 +120,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             "Decisions and facts your agents write down appear here.",
             Some(new),
         );
+        let mut body = row().grow(1.0).min_h(0.0);
+        if !s.wiki.kept.is_empty() {
+            body = body.child(tree(s, fit.tree));
+        }
         return col()
             .grow(1.0)
             .child(header(t, "Wiki", vec![], vec![]))
-            .child(none);
+            .child(body.child(none.grow(1.0).w(0.0).min_w(0.0)));
     };
-    let mut top = head(t)
-        .child(txt("Wiki", BODY, t.ink3))
-        .child(txt("/", BODY, t.ink3));
-    if let Some(q) = p.parent.as_ref().and_then(|q| s.db.page(q)) {
+    let mut top = head(t);
+    if fit.wide {
         top = top
-            .child(link(t, &q.name, t.ink2, Act::OpenPage(q.id.clone())))
+            .child(txt("Wiki", BODY, t.ink3))
             .child(txt("/", BODY, t.ink3));
+        if let Some(q) = p.parent.as_ref().and_then(|q| s.db.page(q)) {
+            top = top
+                .child(link(t, &q.name, t.ink2, Act::OpenPage(q.id.clone())))
+                .child(txt("/", BODY, t.ink3));
+        }
     }
     let (words, more) = status(s, p);
     top = top
@@ -94,7 +152,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let ink = if open { t.ink } else { t.ink2 };
     top = top.child(ghost(t, "History", ink, act(Do::History)));
     let n = p.back.len();
-    if n > 0 {
+    if n > 0 && fit.wide {
         let l = if n == 1 {
             "1 backlink".into()
         } else {
@@ -103,30 +161,85 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         top = top.child(ghost(t, &l, t.ink2, Act::Jump("back")));
     }
     let version = s.wiki.history.as_ref().and_then(|h| h.shown.as_ref());
-    let page = match version {
-        Some(_) => version_page(s),
-        None => page(s, p),
-    };
-    let mut body = row()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(tree(s))
-        .child(page.grow(1.0).min_w(0.0));
-    if let Some(h) = &s.wiki.history {
-        body = body.child(history(s, h));
+    let mut body = row().grow(1.0).min_h(0.0);
+    if fit.tree > 0.0 {
+        body = body.child(tree(s, fit.tree));
+    }
+    if version.is_some() || !fit.one {
+        let page = match version {
+            Some(_) => version_page(s, fit),
+            None => page(s, p),
+        };
+        body = body.child(page.grow(1.0).min_w(0.0));
+    }
+    if let Some(h) = &s.wiki.history
+        && (version.is_none() || !fit.one)
+    {
+        body = body.child(history(s, h, fit));
     }
     let mut e = col().grow(1.0).min_h(0.0).child(top).child(body);
     if let Some(menu) = popup(s, cx) {
         e = e.child(menu);
     }
-    e.on_paste_content(|s: &mut State, c, tx| {
-        s.wiki_paste(c, tx);
-    })
+    e
+}
+
+/// Own words whose page is gone, and what can be done with them.
+fn lost(s: &State, k: &Kept) -> El {
+    let t = &s.t;
+    let words = document::own_words(&k.base.md, &k.mine.md);
+    let none = words.trim().is_empty();
+    let why = k.why.as_deref().unwrap_or("This page is no longer there");
+    let why = why.trim_end_matches('.');
+    let mut say = format!("Not saved. {why}. ");
+    say += if none {
+        "You only took text out of it."
+    } else {
+        "This is what you wrote in it. Nobody else has it."
+    };
+    let mut keys = row().flex_wrap().gap(6.0).mt(16.0);
+    let page = k.page.clone();
+    if !none {
+        // An agent has to say what supports a page, and there is no field for it here.
+        if !s.needs_proof() {
+            let save = act(Do::SaveLost(page.clone()));
+            keys = keys.child(button(
+                t,
+                Kind::Primary,
+                None,
+                "Save as a new page",
+                "",
+                save,
+            ));
+        }
+        let copy = act(Do::CopyLost(page.clone()));
+        keys = keys.child(button(t, Kind::Secondary, None, "Copy", "", copy));
+    }
+    let drop = act(Do::DropLost(page));
+    keys = keys.child(button(t, Kind::Quiet, None, "Discard", "", drop));
+    let mut e = col()
+        .pt(36.0)
+        .pb(80.0)
+        .child(flow(&k.mine.title, PAGE, t.ink))
+        .child(para(say, BODY, t.ink2).mt(8.0).role("status"))
+        .child(keys);
+    if !none {
+        let doc = document::Doc::parse(&words);
+        let blocks = doc.blocks.iter().enumerate().map(|(n, b)| {
+            let prev = n.checked_sub(1).and_then(|n| doc.blocks.get(n));
+            block::words(s, b, prev)
+        });
+        e = e.child(col().key("lost-words").mt(24.0).children(blocks));
+    }
+    pane("lost")
+        .role("document")
+        .label("Not saved")
+        .child(column(e))
 }
 
 /// The title as it is being written.
 fn name(s: &State, p: &Page) -> String {
-    let open = s.wiki.page == p.id;
+    let open = s.wiki.page == p.key();
     let title = if open {
         s.wiki.title.text.trim()
     } else {
@@ -163,7 +276,7 @@ fn status(s: &State, p: &Page) -> (String, Option<(&'static str, Do)>) {
 #[derive(Clone)]
 struct Moved(String);
 
-fn tree(s: &State) -> El {
+fn tree(s: &State, width: f32) -> El {
     let t = &s.t;
     fn below<'a>(
         s: &'a State,
@@ -181,7 +294,7 @@ fn tree(s: &State) -> El {
     let mut pages = vec![];
     below(s, None, 0, &mut pages);
     let list = pages.into_iter().map(|(p, depth)| {
-        let cur = p.id == s.page;
+        let cur = p.id == s.page && s.lost().is_none();
         let over = s.wiki.nest.as_ref() == Some(&p.id);
         let mut e = row()
             .h(30.0)
@@ -204,8 +317,7 @@ fn tree(s: &State) -> El {
         let e = e
             .child(ic(&icons::PAGE, 14.0, if cur { t.ink } else { t.ink3 }))
             .child(cut(name(s, p), BODY, c).grow(1.0));
-        let id = p.remote.as_ref().map(|r| &r.id);
-        let e = if id.is_some_and(|id| s.wiki.kept.contains_key(id)) {
+        let e = if s.wiki.kept.contains_key(p.key()) {
             e.child(dot(6.0, t.needs.glyph).role("image").label("Not saved"))
         } else {
             e
@@ -285,8 +397,46 @@ fn tree(s: &State) -> El {
             s.pointer = true;
             s.run(act(Do::Move(m.0.clone(), None)), tx);
         });
+    let waiting = s.not_saved();
+    let waiting = (!waiting.is_empty()).then(|| {
+        let rows = waiting.into_iter().map(|k| {
+            let cur = s.lost().is_some_and(|l| l.page == k.page);
+            let c = if cur { t.ink } else { t.ink2 };
+            let mut e = row()
+                .h(30.0)
+                .mb(1.0)
+                .px(8.0)
+                .gap(9.0)
+                .items_center()
+                .radius(6.0);
+            e = if cur {
+                e.fill(t.selected)
+            } else {
+                e.hover_fill(t.hover)
+            };
+            let e = e
+                .child(dot(6.0, t.needs.glyph).mx(4.0))
+                .child(cut(&k.mine.title, BODY, c).grow(1.0))
+                .key(format!("not-saved-{}", k.page))
+                .role("button")
+                .label(format!("{}, not saved", k.mine.title))
+                .on_press(on(act(Do::Lost(k.page.clone()))));
+            focusable(e, t)
+        });
+        col()
+            .key("not-saved")
+            .mb(12.0)
+            .child(
+                txt("Not saved", META_M, t.ink3)
+                    .role("heading")
+                    .px(8.0)
+                    .mb(4.0),
+            )
+            .children(rows)
+    });
     pane("tree")
-        .w(220.0)
+        .w(width)
+        .children(waiting)
         .padding(8.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")
@@ -347,7 +497,7 @@ fn title(s: &State) -> El {
         .label("Page title")
         .color(t.ink)
         .placeholder("Untitled", t.ink3)
-        .wrap()
+        .wrap_anywhere()
         .on_edit(|s: &mut State| &mut s.wiki.title)
         .on_input_change(|s: &mut State, tx| s.wiki_titled(tx));
     let mut e = col().pt(36.0).pb(20.0).child(input.w_full());
@@ -358,7 +508,7 @@ fn title(s: &State) -> El {
         e = e.child(block::choice(
             s,
             &text,
-            para(theirs, LEAD, t.ink),
+            flow(theirs, LEAD, t.ink),
             pick,
             false,
         ));
@@ -469,7 +619,7 @@ fn end(s: &State) -> El {
 fn fact(s: &State, f: &Fact) -> El {
     let t = &s.t;
     let old = f.superseded.is_some();
-    let mut words = para(&f.text, BODY, if old { t.ink3 } else { t.ink });
+    let mut words = flow(&f.text, BODY, if old { t.ink3 } else { t.ink });
     if old {
         words = words.strike(0, f.text.len(), None);
     }
@@ -486,7 +636,7 @@ fn fact(s: &State, f: &Fact) -> El {
         .child(txt(&f.source, META.lh(20.0), t.ink3))
 }
 
-fn history(s: &State, h: &History) -> El {
+fn history(s: &State, h: &History, fit: Fit) -> El {
     let t = &s.t;
     let last = h.list.len();
     let list = h.list.iter().enumerate().map(|(n, v)| {
@@ -530,10 +680,13 @@ fn history(s: &State, h: &History) -> El {
     } else {
         None
     };
-    pane("history")
-        .w(248.0)
-        .padding(8.0)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.line)
+    let e = if fit.one {
+        pane("history").grow(1.0)
+    } else {
+        let edge = [0.0, 0.0, 0.0, 1.0];
+        pane("history").w(VERSIONS).border_sides(edge, t.line)
+    };
+    e.padding(8.0)
         .role("listbox")
         .label("Versions")
         .child(
@@ -549,7 +702,7 @@ fn history(s: &State, h: &History) -> El {
 }
 
 /// One earlier version to read. What it brought is marked.
-fn version_page(s: &State) -> El {
+fn version_page(s: &State, fit: Fit) -> El {
     let t = &s.t;
     let shown = s
         .wiki
@@ -568,7 +721,17 @@ fn version_page(s: &State) -> El {
         .fill(t.plate)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(cut(format!("{} · {}", v.who, v.at), MEDIUM, t.ink2).grow(1.0))
-        .child(ghost(t, "Back to the page", t.ink2, act(Do::Version(None))));
+        .child(ghost(
+            t,
+            // The list is what stood here before.
+            if fit.one {
+                "All versions"
+            } else {
+                "Back to the page"
+            },
+            t.ink2,
+            act(Do::Version(None)),
+        ));
     if *n > 0 {
         let a = act(Do::Restore(*n));
         bar = bar.child(button(
@@ -593,7 +756,7 @@ fn version_page(s: &State) -> El {
         match i.checked_sub(1) {
             None => {
                 let title = h.list.get(*n).map(|v| v.title.clone()).unwrap_or_default();
-                column(col().pt(36.0).pb(20.0).child(para(title, PAGE, s.t.ink)))
+                column(col().pt(36.0).pb(20.0).child(flow(title, PAGE, s.t.ink)))
             }
             Some(i) => doc.blocks.get(i).map_or_else(el, |b| {
                 let prev = i.checked_sub(1).and_then(|i| doc.blocks.get(i));
@@ -611,7 +774,7 @@ fn version_page(s: &State) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(rows)
-        .child(el().h(80.0));
+        .pb(80.0);
     col().min_h(0.0).child(bar).child(list)
 }
 

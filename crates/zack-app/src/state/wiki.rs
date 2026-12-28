@@ -1,11 +1,12 @@
 //! The open wiki page: what keys and clicks do to it, when it is saved, and what happens when
 //! somebody else saved it first. The rules for blocks are in [`crate::document`].
 use super::*;
-use crate::document::edit::{Caret, Editor, Pick, Spot, fresh};
+use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
 use crate::sync::{Kept, PageCmd, Text};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent};
 
+const GONE: &str = "This page is no longer there";
 /// Seconds after the last letter until a page is saved.
 const PAUSE: f64 = 0.8;
 pub const TITLE: &str = "wiki-title";
@@ -26,6 +27,11 @@ pub enum Do {
     Restore(usize),
     /// Send an edit again that the server refused.
     Again,
+    /// Show, copy, save elsewhere or drop own words whose page is gone, by the key of that page.
+    Lost(String),
+    CopyLost(String),
+    SaveLost(String),
+    DropLost(String),
     Settle(usize, Pick),
     SettleTitle(Pick),
     Tick(u64),
@@ -94,34 +100,52 @@ pub struct History {
     pub problem: Option<String>,
 }
 
-/// A page as it was, to undo what was done to it as a whole.
+/// What was done to a page as a whole. Taking it back is a new edit of what is there by then, and only
+/// of what this changed: whatever else somebody did to the page since stays.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Before {
-    /// Its slug now.
-    now: String,
-    /// `None` when there was no such page.
-    then: Option<Page>,
-    /// Pages that stood below it. Only for one that was archived.
-    below: Vec<String>,
+pub enum Did {
+    Made(String),
+    /// From one address to another. The pages below went along.
+    Moved {
+        page: String,
+        from: String,
+        to: String,
+    },
+    /// The page, and the keys of those that stood right below it.
+    Archived(Box<Page>, Vec<String>),
+    Restored {
+        page: String,
+        before: Text,
+        after: Text,
+    },
+    /// Own words that were on the list of what is not saved.
+    Dropped(Kept),
 }
 
 #[derive(Default)]
 pub struct Wiki {
-    /// Slug of the page in the editor.
+    /// The page in the editor, by its key: names and addresses may go to another page.
     pub page: String,
-    /// Counts the pages opened. The address of a page changes with its first title, this does not.
+    /// Counts the pages opened.
     pub opened: u64,
     pub ed: Editor,
     pub title: TextEdit,
     /// What the server or its queue has of our text, or what a kept edit started from.
     base: Text,
-    /// What the page looked like when it was last merged into a disputed edit.
+    /// What the page of the others looked like when it was last merged into a disputed edit. `base` then
+    /// only lacks what is disputed.
     seen: Option<Text>,
     /// Another title somebody gave the page while we did.
     pub their_title: Option<String>,
     unsaved: bool,
     /// Edits the server did not take, by page.
     pub kept: HashMap<String, Kept>,
+    /// The page whose kept edit is on screen because the page itself is gone.
+    pub lost: Option<String>,
+    /// Pages written in before, with their undo, for as long as the app runs.
+    asleep: HashMap<String, Box<Wiki>>,
+    /// For the clipboard, once this action is done.
+    clip: Option<String>,
     /// Key of the kept edit that the next save stands for.
     pub(super) replaces: Option<String>,
     pub popup: Option<Popup>,
@@ -167,6 +191,12 @@ pub fn slug(title: &str) -> String {
     }
     out.truncate(60);
     out.trim_matches('-').to_string()
+}
+
+/// The address in the name of a page. Two pages can have the same one, and then one of them has a mark
+/// behind it on this machine, which no address contains.
+fn address(id: &str) -> &str {
+    id.split('~').next().unwrap_or(id)
 }
 
 /// "Renamed, 3 lines added, 1 removed".
@@ -222,45 +252,75 @@ impl Wiki {
 impl State {
     /// Bring the editor in line with the page on screen and with what others saved.
     pub(super) fn wiki_sync(&mut self) {
-        let Some(p) = self.db.page(&self.page) else {
-            return;
-        };
-        let known = self.wiki.seen.as_ref().unwrap_or(&self.wiki.base);
-        let same = self.wiki.page == p.id;
-        if same && known.title == p.name && known.md == p.md {
-            return;
+        if let Some(p) = self.db.page(&self.page) {
+            let w = &self.wiki;
+            let known = w.seen.as_ref().unwrap_or(&w.base);
+            let same = w.page == p.key();
+            if !same || known.title != p.name || known.md != p.md {
+                let now = Text {
+                    title: p.name.clone(),
+                    md: p.md.clone(),
+                };
+                if !same {
+                    let key = p.key().to_string();
+                    self.wake(key, &now);
+                }
+                let w = &self.wiki;
+                if *w.seen.as_ref().unwrap_or(&w.base) != now {
+                    self.wiki_merge(&now);
+                }
+            }
         }
-        let now = Text {
-            title: p.name.clone(),
-            md: p.md.clone(),
-        };
-        if same {
-            return self.wiki_merge(&now);
-        }
-        let kept = std::mem::take(&mut self.wiki.kept);
-        let id = p.remote.as_ref().map(|r| &r.id);
-        let mine = id.and_then(|id| kept.get(id)).cloned();
-        self.wiki = Wiki {
-            page: p.id.clone(),
-            opened: self.wiki.opened + 1,
-            kept,
-            ..Wiki::default()
-        };
-        let (base, text) = mine.map_or((now.clone(), now.clone()), |k| (k.base, k.mine));
-        self.wiki.ed = Editor::open(&text.md);
-        self.wiki.title = TextEdit::new(text.title);
-        let old = base != now;
-        self.wiki.base = base;
-        if old {
-            self.wiki_merge(&now);
-        }
+        // Text that is written from here on is newer than everything done until now.
+        self.wiki.ed.stamp = self.undo.len();
     }
-    /// Read the open page again, as if it had just been opened.
-    fn reopen(&mut self) {
-        let history = self.wiki.history.take();
-        self.wiki.page.clear();
-        self.wiki_sync();
-        if history.is_some() {
+    /// Put the open page aside with its undo and take another one, `now` as the others have it.
+    fn wake(&mut self, key: String, now: &Text) {
+        self.wiki_save();
+        let mut old = std::mem::take(&mut self.wiki);
+        let kept = std::mem::take(&mut old.kept);
+        let mut asleep = std::mem::take(&mut old.asleep);
+        let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
+        if !old.page.is_empty() && (old.ed.has_steps() || old.seen.is_some()) {
+            old.ed.rest();
+            let old = Wiki {
+                page: old.page,
+                ed: old.ed,
+                title: old.title,
+                base: old.base,
+                seen: old.seen,
+                their_title: old.their_title,
+                source: old.source,
+                ..Wiki::default()
+            };
+            asleep.insert(old.page.clone(), Box::new(old));
+        }
+        let new = asleep.remove(&key).map_or_else(
+            || {
+                let k = kept.get(&key);
+                let (base, text) = k.map_or((now, now), |k| (&k.base, &k.mine));
+                Wiki {
+                    ed: Editor::open(&text.md),
+                    title: TextEdit::new(text.title.clone()),
+                    base: base.clone(),
+                    ..Wiki::default()
+                }
+            },
+            |w| *w,
+        );
+        self.wiki = Wiki {
+            page: key,
+            opened,
+            kept,
+            asleep,
+            replaces,
+            clip,
+            ..new
+        };
+    }
+    /// The text of a page was replaced as a whole. Its history has one more version now.
+    fn renew_history(&mut self) {
+        if self.wiki.history.is_some() {
             self.wiki.history = Some(History::default());
             self.ask_history(None);
         }
@@ -268,29 +328,32 @@ impl State {
     /// A new version of the workspace is about to replace this one. A page may have another address
     /// in it, or be gone.
     pub(super) fn follow_page(&mut self, new: &Db) {
-        let id = |p: &Page| p.remote.as_ref().map(|r| r.id.clone());
-        let Some(old) = self.db.page(&self.page).and_then(id) else {
-            return;
-        };
-        if let Some(p) = new.pages.iter().find(|p| id(p).as_ref() == Some(&old)) {
-            if self.wiki.page == self.page {
-                self.wiki.page.clone_from(&p.id);
-            }
+        let shown = self.db.page(&self.page).map(|p| p.key().to_string());
+        if let Some(p) = shown.and_then(|k| new.page_by(&k)) {
             self.page.clone_from(&p.id);
-        } else if new.page(&self.page).is_none() && self.wiki.unsaved && self.wiki.page == self.page
-        {
-            // Somebody took the page away while we wrote in it.
-            self.wiki.unsaved = false;
-            let k = Kept {
-                key: uuid::Uuid::new_v4().to_string(),
-                page: old,
-                base: self.wiki.base.clone(),
-                mine: self.wiki_text(),
-                why: Some("This page is no longer there".into()),
-            };
-            self.keep(k.clone());
-            self.wiki_kept(k);
         }
+        if self.wiki.unsaved && new.page_by(&self.wiki.page).is_none() {
+            // Somebody took the page away while we wrote in it. Another page at its address is not it.
+            self.wiki.unsaved = false;
+            self.keep_lost();
+        }
+    }
+    /// What was written has no page any more. It stays on the list of what is not saved.
+    fn keep_lost(&mut self) {
+        let mine = self.wiki_text();
+        let old = self.wiki.kept.get(&self.wiki.page);
+        if mine == self.wiki.base && old.is_none() {
+            return;
+        }
+        let k = Kept {
+            key: old.map_or_else(|| uuid::Uuid::new_v4().to_string(), |k| k.key.clone()),
+            page: self.wiki.page.clone(),
+            base: self.wiki.base.clone(),
+            mine,
+            why: Some(GONE.into()),
+        };
+        self.keep(k.clone());
+        self.wiki_kept(k);
     }
     /// Undoing something else leaves the text of pages alone. They have their own undo.
     pub(super) fn keep_pages(&mut self, mut pages: Vec<Page>) {
@@ -315,8 +378,22 @@ impl State {
     }
     /// The edit of the open page that the server refused, if any.
     pub fn kept(&self) -> Option<&Kept> {
-        let p = self.db.page(&self.wiki.page)?;
-        self.wiki.kept.get(&p.remote.as_ref()?.id)
+        self.wiki.kept.get(&self.wiki.page)
+    }
+    /// Everything on this machine that no page has yet and that waits for a decision. The one place
+    /// where people find their own words again, whatever happened to the page.
+    pub fn not_saved(&self) -> Vec<&Kept> {
+        let mut list: Vec<&Kept> = self.wiki.kept.values().collect();
+        list.sort_by(|a, b| (&a.mine.title, &a.page).cmp(&(&b.mine.title, &b.page)));
+        list
+    }
+    /// The kept edit on screen whose page is gone.
+    pub fn lost(&self) -> Option<&Kept> {
+        let key = self.wiki.lost.as_ref()?;
+        self.wiki
+            .kept
+            .get(key)
+            .filter(|_| self.db.page_by(key).is_none())
     }
     /// Somebody else's version arrived.
     fn wiki_merge(&mut self, now: &Text) {
@@ -330,15 +407,24 @@ impl State {
             None => w.their_title = Some(now.title.clone()),
         }
         w.popup = None;
-        if self.disputed() {
-            self.wiki.seen = Some(now.clone());
-        } else {
-            self.wiki.base = now.clone();
-            self.wiki.seen = None;
-        }
+        self.rebase_page(now.clone());
         if self.disputed() || self.wiki_text() != *now || self.kept().is_some() {
             self.wiki_dirty();
         }
+    }
+    /// What we write is an edit of `now` from here on, except where both sides are still disputed.
+    fn rebase_page(&mut self, now: Text) {
+        let open = self.disputed();
+        let w = &mut self.wiki;
+        if !open {
+            (w.base, w.seen) = (now, None);
+            return;
+        }
+        w.base.md = w.ed.base();
+        if w.their_title.is_none() {
+            w.base.title.clone_from(&now.title);
+        }
+        w.seen = Some(now);
     }
 
     // ── Saving ─────────────────────────────────────────────────────────────
@@ -370,40 +456,26 @@ impl State {
         if text == self.wiki.base && kept.is_none() {
             return;
         }
-        let page = self.db.page(&self.wiki.page).and_then(|p| p.remote.clone());
-        if kept.is_none()
-            && self.needs_proof()
-            && let Some(r) = page
-        {
+        let Some(p) = self.db.page_by(&self.wiki.page).cloned() else {
+            return self.keep_lost();
+        };
+        let new = || uuid::Uuid::new_v4().to_string();
+        let kept_now = |key, why| Kept {
+            key,
+            page: p.key().to_string(),
+            base: self.wiki.base.clone(),
+            mine: text.clone(),
+            why,
+        };
+        if kept.is_none() && self.needs_proof() {
             // Nobody is asked for evidence in the middle of a word. The edit waits on this disk.
-            kept = Some(Kept {
-                key: uuid::Uuid::new_v4().to_string(),
-                page: r.id,
-                base: self.wiki.base.clone(),
-                mine: text.clone(),
-                why: Some("An agent has to say what supports it".into()),
-            });
+            let why = "An agent has to say what supports it";
+            kept = Some(kept_now(new(), Some(why.into())));
         }
         if self.disputed() || kept.as_ref().is_some_and(|k| k.why.is_some()) {
             // It waits for a decision. Remember the letters and send nothing.
-            let page = self
-                .db
-                .page(&self.wiki.page)
-                .and_then(|p| p.remote.as_ref());
-            let Some(page) = page.map(|r| r.id.clone()) else {
-                return;
-            };
-            let (key, why) = kept.map_or_else(
-                || (uuid::Uuid::new_v4().to_string(), None),
-                |k| (k.key, k.why),
-            );
-            let k = Kept {
-                key,
-                page,
-                base: self.wiki.base.clone(),
-                mine: text,
-                why,
-            };
+            let (key, why) = kept.map_or_else(|| (new(), None), |k| (k.key, k.why));
+            let k = kept_now(key, why);
             self.wiki.kept.insert(k.page.clone(), k.clone());
             return self.keep(k);
         }
@@ -418,24 +490,14 @@ impl State {
             // The disk lets go of it in the moment it has the new save.
             self.wiki.replaces = Some(k.key);
         }
-        let page = self.wiki.page.clone();
-        let Some(p) = self.db.page(&page) else { return };
         // A new page takes its address from its first title.
-        let new =
-            p.id.rsplit('/')
-                .next()
-                .unwrap_or(&p.id)
-                .starts_with("untitled");
-        let rename = (new && text.title != "Untitled").then(|| {
+        let leaf = p.id.rsplit('/').next().unwrap_or(&p.id);
+        let rename = (leaf.starts_with("untitled") && text.title != "Untitled").then(|| {
             let parent = p.id.rsplit_once('/').map(|x| x.0.to_string());
             self.free_slug(parent.as_deref(), &text.title)
         });
         let base = std::mem::replace(&mut self.wiki.base, text.clone());
-        self.write_page(&page, Some(&base), &text, rename.as_deref());
-        if let Some(slug) = rename {
-            self.wiki.page.clone_from(&slug);
-            self.page = slug;
-        }
+        self.write_page(&p.id, Some(&base), &text, rename.as_deref());
     }
     /// The window closes: what was typed last has to reach the disk.
     pub fn quit(&mut self, _tx: &mut Tx) {
@@ -457,8 +519,8 @@ impl State {
         (p.name, p.md) = (text.title.clone(), text.md.clone());
         p.editor = "you, now".into();
         let to = slug.unwrap_or(page).to_string();
-        let mut input = json!({"title": text.title, "markdown": text.md, "slug": to,
-            "base": {"title": base.title, "markdown": base.md, "slug": page}});
+        let mut input = json!({"title": text.title, "markdown": text.md, "slug": address(&to),
+            "base": {"title": base.title, "markdown": base.md, "slug": address(page)}});
         if let Some(i) = self.db.page(page).and_then(|p| p.remote.as_ref())
             && i.rev == "0"
         {
@@ -491,9 +553,32 @@ impl State {
         if let Some(p) = self.db.page_mut(from) {
             p.id = to.into();
         }
-        for b in self.undo.iter_mut().flat_map(|u| &mut u.3) {
-            if b.now == from {
-                b.now = to.into();
+        if self.page == from {
+            self.page = to.into();
+        }
+        if self.db.page(to).is_some_and(|p| p.remote.is_none()) {
+            // In the demo the address is all a page has.
+            for page in self
+                .undo
+                .iter_mut()
+                .flat_map(|u| &mut u.3)
+                .filter_map(|d| match d {
+                    Did::Made(p) | Did::Moved { page: p, .. } | Did::Restored { page: p, .. } => {
+                        Some(p)
+                    }
+                    _ => None,
+                })
+            {
+                if page == from {
+                    *page = to.into();
+                }
+            }
+            if let Some(mut w) = self.wiki.asleep.remove(from) {
+                w.page = to.into();
+                self.wiki.asleep.insert(to.into(), w);
+            }
+            if self.wiki.page == from {
+                self.wiki.page = to.into();
             }
         }
         let pages: Vec<String> = self.db.pages.iter().map(|p| p.id.clone()).collect();
@@ -504,6 +589,7 @@ impl State {
     }
     /// An address nobody uses yet.
     fn free_slug(&self, parent: Option<&str>, title: &str) -> String {
+        let parent = parent.map(address);
         // An address has 120 letters at most, and may still get a number.
         let room = 110_usize.saturating_sub(parent.map_or(0, str::len)).max(8);
         let mut name = slug(title);
@@ -523,94 +609,159 @@ impl State {
     }
 
     pub(super) fn wiki_kept(&mut self, k: Kept) {
-        let page = self.db.pages.iter().find(|p| {
-            let id = p.remote.as_ref().map(|r| &r.id);
-            id == Some(&k.page)
-        });
-        let slug = page.map(|p| p.id.clone());
+        let slug = self.db.page_by(&k.page).map(|p| p.id.clone());
         if let Some(p) = slug.as_ref().and_then(|p| self.db.page_mut(p)) {
             // The server never had our text, and what it has comes with the next pull.
             (p.name, p.md) = (k.base.title.clone(), k.base.md.clone());
         }
-        let new = !self.wiki.kept.contains_key(&k.page);
-        let title = k.mine.title.clone();
-        let why = k.why.clone();
-        let base = k.base.clone();
-        self.wiki.kept.insert(k.page.clone(), k);
-        if slug.as_ref() == Some(&self.wiki.page) {
+        let open = self.wiki.page == k.page;
+        let ours = if open {
+            Some(&mut self.wiki)
+        } else {
+            self.wiki.asleep.get_mut(&k.page).map(|w| &mut **w)
+        };
+        if let Some(w) = ours.filter(|w| w.seen.is_none()) {
             // Everything since that base is ours again. What comes next is merged against it.
-            if self.wiki.seen.is_none() {
-                self.wiki.base = base;
-            }
+            w.base = k.base.clone();
         }
-        if new && !(slug.as_ref() == Some(&self.wiki.page) && self.screen == Screen::Wiki) {
-            let text = match why {
-                Some(w) => format!("{title} is not saved. {w}"),
-                None => format!("Someone else changed {title} too"),
-            };
-            let act = slug.map_or(ToastAct::None, ToastAct::Page);
+        let title = k.mine.title.clone();
+        let text = match (&k.why, &slug) {
+            (Some(w), _) => format!("{title} is not saved. {w}"),
+            (None, None) => format!("{title} is not saved. {GONE}"),
+            (None, _) => format!("Someone else changed {title} too"),
+        };
+        let page = k.page.clone();
+        let new = self.wiki.kept.insert(page.clone(), k).is_none();
+        if new && !(open && slug.is_some() && self.screen == Screen::Wiki) {
+            let act = slug.map_or(ToastAct::Lost(page), ToastAct::Page);
             self.say(text, act);
         }
     }
 
     // ── The page as a whole ────────────────────────────────────────────────
 
-    fn page_step(&mut self, list: Vec<Before>, text: String) {
+    fn page_step(&mut self, did: Did, text: String) {
         if !self.awaiting_proof.is_empty() {
             return;
         }
-        self.undo.push((None, None, vec![], list));
+        self.undo.push((None, None, vec![], vec![did]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = false;
         self.say(text, ToastAct::Undo);
     }
-    /// Take back what was done to whole pages.
-    pub(super) fn undo_pages(&mut self, list: Vec<Before>) {
+    /// Take back what was done to whole pages. Says what came of it.
+    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> String {
         self.wiki_save();
-        for b in list.into_iter().rev() {
-            match b.then {
-                // It did not exist before.
-                None => self.drop_page(&b.now),
-                Some(p) if self.db.page(&b.now).is_none() => {
-                    let text = Text {
-                        title: p.name.clone(),
-                        md: p.md.clone(),
-                    };
-                    let id = p.id.clone();
-                    let remote = p.remote.clone();
-                    self.db.pages.push(p);
-                    self.sort_pages();
-                    for q in &b.below {
-                        if let Some(q) = self.db.page_mut(q) {
-                            q.parent = Some(id.clone());
-                        }
-                    }
-                    if let Some(live) = &mut self.live
-                        && let Some(r) = remote
-                    {
-                        let input = json!({"id": r.id, "expected": r.rev, "title": text.title,
-                            "markdown": text.md, "slug": id, "archived": false,
-                            "base": {"title": text.title, "markdown": text.md, "slug": id}});
-                        live.send("page.save", r.rev, input);
-                    }
-                    self.page = id;
-                }
-                Some(p) => {
-                    let text = Text {
-                        title: p.name.clone(),
-                        md: p.md.clone(),
-                    };
-                    self.write_page(&b.now, None, &text, Some(&p.id));
-                    if self.page == b.now {
-                        self.page = p.id;
-                    }
-                }
+        let mut said = "Undone".to_string();
+        for did in list.into_iter().rev() {
+            if let Err(why) = self.undo_page(did) {
+                said = why;
             }
         }
         self.repair();
-        self.reopen();
+        said
+    }
+    fn undo_page(&mut self, did: Did) -> Result<(), String> {
+        let find = |s: &Self, key: &str| {
+            let p = s.db.page_by(key).cloned();
+            p.ok_or_else(|| format!("Nothing to undo. {GONE}"))
+        };
+        match did {
+            Did::Made(key) => {
+                let p = find(self, &key)?;
+                let below = self
+                    .db
+                    .pages
+                    .iter()
+                    .any(|q| q.parent.as_ref() == Some(&p.id));
+                if below || p.name != "Untitled" || !p.md.trim().is_empty() {
+                    return Err(format!("{} is in use now and stays", p.name));
+                }
+                self.drop_page(&p.id);
+            }
+            Did::Moved { page, from, to } => {
+                let p = find(self, &page)?;
+                if p.id != to {
+                    return Err(format!("{} was moved again and stays", p.name));
+                }
+                if self.db.page(&from).is_some() {
+                    return Err(format!(
+                        "{} stays. Another page is at its old place",
+                        p.name
+                    ));
+                }
+                self.relocate(&to, &from);
+            }
+            Did::Archived(p, below) => {
+                if self.db.page_by(p.key()).is_some() {
+                    return Err(format!("{} is back already", p.name));
+                }
+                self.unarchive(*p, &below);
+            }
+            Did::Restored {
+                page,
+                before,
+                after,
+            } => {
+                let p = find(self, &page)?;
+                let (title, md) = (p.name == after.title, p.md == after.md);
+                let text = Text {
+                    title: if title { before.title } else { p.name.clone() },
+                    md: if md { before.md } else { p.md.clone() },
+                };
+                if (&text.title, &text.md) != (&p.name, &p.md) {
+                    self.write_page(&p.id, None, &text, None);
+                    self.wiki_sync();
+                    self.renew_history();
+                }
+                if !md {
+                    return Err(format!(
+                        "{} changed since. Its history has every version",
+                        p.name
+                    ));
+                }
+            }
+            Did::Dropped(k) => {
+                self.wiki.lost = Some(k.page.clone());
+                self.wiki.kept.insert(k.page.clone(), k.clone());
+                self.keep(k);
+            }
+        }
+        Ok(())
+    }
+    /// Bring an archived page back. Its text is whatever it was when it went away.
+    fn unarchive(&mut self, mut p: Page, below: &[String]) {
+        let old = p.id.clone();
+        if self.db.page(&p.id).is_some() {
+            let (parent, leaf) = match address(&p.id).rsplit_once('/') {
+                Some((parent, leaf)) => (Some(parent), leaf),
+                None => (None, address(&p.id)),
+            };
+            p.id = self.free_slug(parent, leaf);
+        }
+        p.parent.take_if(|x| self.db.page(x).is_none());
+        let id = p.id.clone();
+        let base = json!({"title": p.name, "markdown": p.md, "slug": address(&old)});
+        let mut input = base.clone();
+        (input["slug"], input["base"]) = (json!(address(&id)), base);
+        input["archived"] = json!(false);
+        let remote = p.remote.clone();
+        self.db.pages.push(p);
+        self.sort_pages();
+        for q in &mut self.db.pages {
+            if below.iter().any(|k| k == q.key()) && q.parent.is_none() {
+                q.parent = Some(id.clone());
+            }
+        }
+        if let Some(live) = &mut self.live
+            && let Some(r) = remote
+        {
+            (input["id"], input["expected"]) = (json!(r.id), json!(r.rev));
+            live.send("page.save", r.rev, input);
+        }
+        self.page = id;
     }
     fn sort_pages(&mut self) {
         self.db.pages.sort_by(|a, b| a.id.cmp(&b.id));
@@ -625,8 +776,9 @@ impl State {
             q.back.retain(|b| b != page);
             q.parent.take_if(|x| x == page);
         }
-        let input = json!({"title": p.name, "markdown": p.md, "slug": p.id, "archived": true,
-            "base": {"title": p.name, "markdown": p.md, "slug": p.id}});
+        let slug = address(&p.id);
+        let input = json!({"title": p.name, "markdown": p.md, "slug": slug, "archived": true,
+            "base": {"title": p.name, "markdown": p.md, "slug": slug}});
         self.send("page.save", p.remote, input);
         if self.page == page {
             self.page = p
@@ -646,46 +798,48 @@ impl State {
         if p.parent.as_deref() == parent {
             return;
         }
-        let name = p.name.clone();
-        let leaf = page.rsplit('/').next().unwrap_or(page).to_string();
-        let mut to = parent.map_or(leaf.clone(), |q| format!("{q}/{leaf}"));
+        let (name, key) = (p.name.clone(), p.key().to_string());
+        let leaf = address(page).rsplit('/').next().unwrap_or(page).to_string();
+        let mut to = parent.map_or(leaf.clone(), |q| format!("{}/{leaf}", address(q)));
         if self.db.page(&to).is_some() {
             to = self.free_slug(parent, &leaf);
         }
+        self.relocate(page, &to);
+        // The demo has no key but the address.
+        let page_key = self.db.page(&to).map_or(key, |p| p.key().to_string());
+        let above = parent.and_then(|q| self.db.page(q)).map(|q| &q.name);
+        let text = match above {
+            Some(q) => format!("{name} is now below {q}"),
+            None => format!("{name} is now at the top"),
+        };
+        let did = Did::Moved {
+            page: page_key,
+            from: page.into(),
+            to,
+        };
+        self.page_step(did, text);
+    }
+    /// Give a page another address, and everything below it one to match.
+    fn relocate(&mut self, page: &str, to: &str) {
+        let below = format!("{page}/");
         let list: Vec<Page> = self
             .db
             .pages
             .iter()
-            .filter(|p| inside(&p.id))
+            .filter(|p| p.id == page || p.id.starts_with(&below))
             .cloned()
             .collect();
-        let mut steps = vec![];
         for p in list {
             let new = format!("{to}{}", &p.id[page.len()..]);
             let text = Text {
-                title: p.name.clone(),
-                md: p.md.clone(),
+                title: p.name,
+                md: p.md,
             };
             self.write_page(&p.id, None, &text, Some(&new));
-            if self.page == p.id {
-                self.page.clone_from(&new);
-                self.wiki.page.clone_from(&new);
-            }
-            steps.push(Before {
-                now: new,
-                then: Some(p),
-                below: vec![],
-            });
         }
         self.sort_pages();
-        let to = parent.and_then(|q| self.db.page(q)).map(|q| &q.name);
-        let text = match to {
-            Some(q) => format!("{name} is now below {q}"),
-            None => format!("{name} is now at the top"),
-        };
-        self.page_step(steps, text);
     }
-    fn new_page(&mut self, parent: Option<&str>, title: &str) -> String {
+    fn new_page(&mut self, parent: Option<&str>, title: &str, md: String) -> String {
         let slug = self.free_slug(parent, if title.is_empty() { "untitled" } else { title });
         let title = if title.is_empty() { "Untitled" } else { title };
         let remote = self.live.is_some().then(|| Remote {
@@ -697,7 +851,7 @@ impl State {
             name: title.into(),
             parent: parent.map(Into::into),
             editor: "you, now".into(),
-            md: String::new(),
+            md: md.clone(),
             facts: vec![],
             back: vec![],
             remote,
@@ -705,7 +859,7 @@ impl State {
         self.sort_pages();
         let text = Text {
             title: title.into(),
-            md: String::new(),
+            md,
         };
         self.write_page(&slug, None, &text, None);
         slug
@@ -715,13 +869,9 @@ impl State {
         match act {
             Do::New(parent) => {
                 self.wiki_save();
-                let slug = self.new_page(parent.as_deref(), "");
-                let step = Before {
-                    now: slug.clone(),
-                    then: None,
-                    below: vec![],
-                };
-                self.page_step(vec![step], "Page created".into());
+                let slug = self.new_page(parent.as_deref(), "", String::new());
+                let key = self.db.page(&slug).map(|p| p.key().to_string());
+                self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
                 self.apply(Act::OpenPage(slug));
                 self.wiki_sync();
                 self.wiki.title = TextEdit::new(String::new());
@@ -768,20 +918,12 @@ impl State {
                 let Some(p) = self.db.page(&page).cloned() else {
                     return;
                 };
-                let below = self
-                    .db
-                    .pages
-                    .iter()
-                    .filter(|q| q.parent.as_ref() == Some(&page));
-                let step = Before {
-                    now: page.clone(),
-                    below: below.map(|q| q.id.clone()).collect(),
-                    then: Some(p.clone()),
-                };
+                let below = self.db.pages.iter();
+                let below = below.filter(|q| q.parent.as_ref() == Some(&page));
+                let below = below.map(|q| q.key().to_string()).collect();
                 let text = format!("{} archived", p.name);
                 self.drop_page(&page);
-                self.page_step(vec![step], text);
-                self.wiki_sync();
+                self.page_step(Did::Archived(Box::new(p), below), text);
             }
             Do::History => {
                 self.wiki_save();
@@ -831,14 +973,56 @@ impl State {
                     md: v.md,
                 };
                 self.write_page(&p.id, None, &text, None);
-                let step = Before {
-                    now: p.id.clone(),
-                    then: Some(p),
-                    below: vec![],
+                let did = Did::Restored {
+                    page: p.key().to_string(),
+                    before: Text {
+                        title: p.name,
+                        md: p.md,
+                    },
+                    after: text,
                 };
                 let day = v.at;
-                self.page_step(vec![step], format!("Version from {day} restored"));
-                self.reopen();
+                self.page_step(did, format!("Version from {day} restored"));
+                self.wiki_sync();
+                self.renew_history();
+            }
+            Do::Lost(key) => {
+                if let Some(p) = self.db.page_by(&key) {
+                    return self.apply(Act::OpenPage(p.id.clone()));
+                }
+                self.apply(Act::Go(Screen::Wiki));
+                self.wiki.lost = Some(key);
+            }
+            Do::CopyLost(key) => {
+                let k = self.wiki.kept.get(&key);
+                self.wiki.clip = k.map(|k| document::own_words(&k.base.md, &k.mine.md));
+                self.say("Your text is copied", ToastAct::None);
+            }
+            Do::SaveLost(key) => {
+                let Some(k) = self.wiki.kept.remove(&key) else {
+                    return;
+                };
+                let md = document::own_words(&k.base.md, &k.mine.md);
+                // The disk lets go of it in the moment it has the new page.
+                self.wiki.replaces = Some(k.key);
+                let slug = self.new_page(None, &k.mine.title, md);
+                self.wiki.lost = None;
+                self.apply(Act::OpenPage(slug));
+                self.say(
+                    format!("{} is a new page now", k.mine.title),
+                    ToastAct::None,
+                );
+            }
+            Do::DropLost(key) => {
+                let Some(k) = self.wiki.kept.remove(&key) else {
+                    return;
+                };
+                self.wiki.lost = None;
+                if let Some(live) = &mut self.live {
+                    live.page(PageCmd::Settle(k.key.clone()));
+                }
+                let text = format!("Your text for {} is discarded", k.mine.title);
+                self.page_step(Did::Dropped(k), text);
             }
             Do::Again => {
                 let Some(mut k) = self.kept().cloned() else {
@@ -851,7 +1035,8 @@ impl State {
                     self.wiki_save();
                     let k = self.kept().cloned().unwrap_or(k);
                     let text = |t: &Text| json!({"title": t.title, "markdown": t.md});
-                    let rev = self.db.page(&self.wiki.page).and_then(|p| p.remote.clone());
+                    let page = self.db.page_by(&self.wiki.page);
+                    let rev = page.and_then(|p| p.remote.clone());
                     let mut input = text(&k.mine);
                     input["base"] = text(&k.base);
                     return self.send("page.save", rev, input);
@@ -981,11 +1166,9 @@ impl State {
         }
     }
     fn wiki_settled(&mut self) {
-        if !self.disputed()
-            && let Some(now) = self.wiki.seen.take()
-        {
-            // Both versions were seen and the choice is what stands here now.
-            self.wiki.base = now;
+        // Both versions were seen, and the choice is what stands here now.
+        if let Some(now) = self.wiki.seen.take() {
+            self.rebase_page(now);
         }
         self.wiki_dirty();
     }
@@ -1053,8 +1236,7 @@ impl State {
         }
     }
     pub(super) fn wiki_history(&mut self, page: &str, found: Result<Value, String>) {
-        let open = self.db.page(&self.page).and_then(|p| p.remote.as_ref());
-        if open.is_none_or(|r| r.id != page) {
+        if self.wiki.page != page {
             return;
         }
         let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
@@ -1114,6 +1296,10 @@ impl State {
     }
     /// The end of every action. Focus the field that asked for it and arm the timers.
     pub(super) fn wiki_done(&mut self, tx: &mut Tx) {
+        if let Some(md) = self.wiki.clip.take() {
+            let html = document::paste::own_html(&md);
+            tx.copy_rich(ClipboardContent::new(md).with_html(html));
+        }
         if let Some(k) = self.wiki.want.take() {
             if let Some(s) = self.wiki.ed.focus.filter(|_| k != TITLE) {
                 tx.scroll_into_view(row_key(s.block));
@@ -1255,21 +1441,30 @@ impl State {
 
     pub fn wiki_paste(&mut self, c: &ClipboardContent, tx: &mut Tx) -> bool {
         let focused = self.wiki.ed.focus;
-        let code = focused
-            .and_then(|s| self.wiki.ed.block(s.block))
-            .is_some_and(|b| b.kind.is_verbatim() && b.kind != Kind::Table);
         if focused.is_none() && self.wiki.ed.picked.is_none() {
             return false;
         }
-        let md = match c.html().filter(|_| !code) {
-            Some(html) => document::paste::markdown(html, c.text()),
-            None => c.text().replace("\r\n", "\n"),
+        // Only where blocks can stand does it matter what the clipboard looks like. A line of code or
+        // a cell takes the words as they are.
+        let blocks = focused.is_none_or(|s| {
+            s.cell.is_none() && self.wiki.ed.block(s.block).is_some_and(|b| b.is_prose())
+        });
+        let (md, from) = match c.html().filter(|_| blocks) {
+            Some(html) => match document::paste::own(html, c.text()) {
+                Some(md) => (md, Source::Zack),
+                None => (document::paste::markdown(html, c.text()), Source::Web),
+            },
+            None => (c.text().replace("\r\n", "\n"), Source::Text),
         };
         if md.is_empty() {
             return false;
         }
         // An address on top of words makes them a link.
-        if let Some(s) = focused.filter(|_| !code)
+        let verbatim = |s: Spot| {
+            let b = self.wiki.ed.block(s.block);
+            s.cell.is_none() && b.is_some_and(|b| b.kind.is_verbatim())
+        };
+        if let Some(s) = focused.filter(|s| !verbatim(*s))
             && let Some(f) = self.wiki.ed.fields.get_mut(&s)
             && f.anchor != f.focus
             && (md.starts_with("https://") || md.starts_with("http://"))
@@ -1279,19 +1474,21 @@ impl State {
             f.insert(&link);
             self.wiki.ed.typed(s);
         } else {
-            self.wiki.ed.paste(&md);
+            self.wiki.ed.paste_from(&md, from);
         }
         self.wiki.popup = None;
         self.wiki_changed();
         self.wiki_done(tx);
         true
     }
-    fn wiki_copy(&mut self, cut: bool, tx: &mut Tx) {
-        let md = self.wiki.ed.copy();
-        let html = document::paste::html(&md);
-        tx.copy_rich(ClipboardContent::new(md).with_html(html));
+    fn wiki_copy(&mut self, cut: bool) {
+        let md = if cut {
+            self.wiki.ed.cut()
+        } else {
+            self.wiki.ed.copy()
+        };
+        self.wiki.clip = Some(md);
         if cut {
-            self.wiki.ed.remove();
             self.wiki_changed();
         }
     }
@@ -1423,7 +1620,7 @@ impl State {
             .db
             .pages
             .iter()
-            .filter(|p| p.id != self.wiki.page)
+            .filter(|p| p.key() != self.wiki.page)
             .filter_map(|p| {
                 Some((
                     score(&p.name)
@@ -1482,9 +1679,9 @@ impl State {
         };
         let spot = p.spot;
         let put = match &choice {
-            Choice::Page(id) => format!("[[{id}]]"),
+            Choice::Page(id) => format!("[[{}]]", address(id)),
             Choice::Issue(id) => format!("[[{id}]]"),
-            Choice::Create(name) => format!("[[{}]]", self.new_page(None, name)),
+            Choice::Create(name) => format!("[[{}]]", self.new_page(None, name, String::new())),
             Choice::Image => "![](https://)".into(),
             Choice::LinkPage => "[[".into(),
             Choice::Block(_) => String::new(),
@@ -1614,6 +1811,11 @@ impl State {
             self.wiki_changed();
         }
         done
+    }
+    /// Whether nothing else was done since the last change of this text that can be undone.
+    fn text_is_newest(&self) -> bool {
+        let at = self.wiki.ed.newest();
+        at.is_some_and(|at| at >= self.undo.len()) || self.undo.is_empty()
     }
     /// Put marks around the selected words, or take them away.
     fn wrap(&mut self, spot: Spot, mark: &str) {
@@ -1855,17 +2057,36 @@ impl State {
     fn pick_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let m = e.mods;
         if e.is_command('z') || e.is_command('y') {
-            return self.wiki_undo(m.shift || e.is_command('y'));
+            let redo = m.shift || e.is_command('y');
+            if !redo && !self.text_is_newest() {
+                self.apply(Act::Undo { sure: false });
+                return true;
+            }
+            return self.wiki_undo(redo);
         }
         let Some((from, to)) = self.wiki.ed.picked else {
-            // The last edit of this page comes first, then whatever else was done.
-            let z = matches!(&e.key, Key::Text(t) if t == "z" || t == "Z");
-            return z
+            if let Key::Text(t) = &e.key
                 && !m.cmd
                 && !m.ctrl
                 && !m.alt
-                && self.wiki.ed.can_undo()
-                && self.wiki_undo(m.shift);
+            {
+                // The field this text went to a moment ago is not there yet.
+                if let Some(s) = self.wiki.ed.focus
+                    && self.wiki.asked.as_ref().is_some_and(|a| a.1 > tx.clock())
+                {
+                    if let Some(f) = self.wiki.ed.field(s) {
+                        f.insert(t);
+                    }
+                    self.wiki.ed.typed(s);
+                    self.wiki_changed();
+                    return true;
+                }
+                // Whatever was done last goes first, a letter of this page or something else.
+                if matches!(t.as_str(), "z" | "Z") {
+                    return (m.shift || self.text_is_newest()) && self.wiki_undo(m.shift);
+                }
+            }
+            return false;
         };
         let (Some(a), Some(z)) = (self.wiki.ed.index(from), self.wiki.ed.index(to)) else {
             return false;
@@ -1873,7 +2094,7 @@ impl State {
         let last = self.wiki.ed.doc.blocks.len() - 1;
         for (key, cut) in [('c', false), ('x', true)] {
             if e.is_command(key) {
-                self.wiki_copy(cut, tx);
+                self.wiki_copy(cut);
                 return true;
             }
         }
@@ -1930,8 +2151,11 @@ impl State {
                     self.wiki_dirty();
                 }
             }
-            // Letters are not meant for the rest of the app while blocks are picked.
-            Key::Text(_) if !m.cmd && !m.ctrl && !m.alt => {}
+            // Letters take the place of what is picked, as they do with picked words.
+            Key::Text(t) if !m.cmd && !m.ctrl && !m.alt => {
+                self.wiki.ed.replace(t);
+                self.wiki_changed();
+            }
             _ => return false,
         }
         true

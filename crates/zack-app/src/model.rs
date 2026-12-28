@@ -428,6 +428,14 @@ pub struct Page {
     pub remote: Option<Remote>,
 }
 
+impl Page {
+    /// Names this page for good. Its address, `id`, changes when it moves, and another page can have
+    /// the same one later. Pages of the demo have nothing but their address.
+    pub fn key(&self) -> &str {
+        self.remote.as_ref().map_or(&self.id, |r| &r.id)
+    }
+}
+
 /// How far a contact is. The words are also the columns of the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Stage {
@@ -620,6 +628,10 @@ impl Db {
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|p| p.id == id)
+    }
+    /// By what never changes about a page, see [`Page::key`].
+    pub fn page_by(&self, key: &str) -> Option<&Page> {
+        self.pages.iter().find(|p| p.key() == key)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.pages.iter_mut().find(|p| p.id == id)

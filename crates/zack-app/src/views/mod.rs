@@ -92,7 +92,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::My | Screen::Issues => issues::view(s, cx),
         Screen::Projects => projects::view(s, cx),
         Screen::Views => projects::saved_views(s),
-        Screen::Wiki => wiki::view(s, cx),
+        Screen::Wiki => {
+            // The sidebar, the margin of the panel and its border.
+            let side = if s.mini { 52.0 } else { 220.0 };
+            wiki::view(s, cx, size.0 - side - 10.0)
+        }
         Screen::Agents => agents::view(s),
     };
     let mut panel = col()
@@ -126,6 +130,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(x) = overlays::toast(s) {
         root = root.child(x);
+    }
+    if s.screen == Screen::Wiki {
+        // Picked blocks hold no focus, and without one only the root hears of a paste.
+        root = root.on_paste_content(|s: &mut State, c, tx| {
+            if s.ov.is_none() && s.locked.is_none() && s.lost().is_none() {
+                s.wiki_paste(c, tx);
+            }
+        });
     }
     root
 }

@@ -1,6 +1,6 @@
 //! One block of a wiki page: a field you type into, dressed as what it is.
 use super::super::widgets::*;
-use super::act;
+use super::{act, flow};
 use crate::document::edit::{Pick, Spot};
 use crate::document::inline::{self, Style};
 use crate::document::{Block, Kind as Part};
@@ -174,7 +174,7 @@ fn input(s: &State, spot: Spot, text: String, style: TextStyle, label: &str) -> 
         .key(field_key(spot))
         .label(label)
         .color(t.ink)
-        .wrap()
+        .wrap_anywhere()
         .w_full()
         .return_inserts_newline(true)
         .on_edit_opt(move |s: &mut State| s.wiki.ed.field(spot))
@@ -241,27 +241,30 @@ pub fn choice(s: &State, who: &str, theirs: El, pick: impl Fn(Pick) -> Act, both
         .child(theirs)
         .child(buttons)
 }
-/// The question in front of block `at`, or at the end of the page.
+/// The question in front of block `at`, or at the end of the page. It stands where the first block of
+/// mine is, and where the last one was when none is left.
 pub fn dispute(s: &State, at: Option<u64>) -> Vec<El> {
-    let list = s.wiki.ed.disputes.iter().enumerate();
-    let here = list.filter(|(_, d)| match (d.mine.first(), at) {
+    let ed = &s.wiki.ed;
+    let list = ed.disputes.iter().enumerate();
+    let list = list.map(|(n, d)| (n, d, ed.disputed(d)));
+    let here = list.filter(|(_, d, mine)| match (mine.first(), at) {
         (Some(first), Some(at)) => *first == at,
         (Some(_), None) => false,
-        (None, at) => d.before == at,
+        (None, at) => d.before.filter(|b| ed.index(*b).is_some()) == at,
     });
-    here.map(|(n, d)| {
+    here.map(|(n, d, mine)| {
         let theirs = if d.theirs.trim().is_empty() {
             txt("Deleted there", BODY, s.t.ink3)
         } else {
-            para(d.theirs.trim_end(), READ, s.t.ink)
+            flow(d.theirs.trim_end(), READ, s.t.ink)
         };
-        let who = if d.mine.is_empty() {
+        let who = if mine.is_empty() {
             "You deleted this, and it was changed meanwhile"
         } else {
             "The part below was changed by someone else too. Their version:"
         };
         let pick = move |p| act(Do::Settle(n, p));
-        choice(s, who, theirs, pick, !d.mine.is_empty())
+        choice(s, who, theirs, pick, !mine.is_empty())
     })
     .collect()
 }
@@ -457,28 +460,33 @@ pub fn row(s: &State, b: &Block, n: usize) -> El {
 
 /// A block of an earlier version. `new` when that version brought it.
 pub fn still(s: &State, b: &Block, prev: Option<&Block>, new: bool) -> El {
+    let mut e = words(s, b, prev);
+    if new {
+        let bar = el().w(2.0).radius(1.0).fill(s.t.done.glyph);
+        e = e.child(bar.pin(Some(-14.0), Some(0.0), None, Some(0.0)));
+    }
+    super::column(e)
+}
+/// A block to read.
+pub fn words(s: &State, b: &Block, prev: Option<&Block>) -> El {
     let t = &s.t;
     let text = b.plain();
     let words = |style: TextStyle| {
-        let e = para(&text, style, t.ink);
+        let e = flow(&text, style, t.ink);
         dress(s, e, &text, style, None)
     };
     let body = match &b.kind {
         Part::Heading(l) => words(heading(*l)),
         Part::Rule => line().h(25.0).items_center().child(hair(t.line2)),
-        k if k.is_verbatim() => plate(t).child(para(&text, CODE, t.ink)),
+        k if k.is_verbatim() => plate(t).child(flow(&text, CODE, t.ink)),
         _ => words(READ),
     };
     let (above, below) = space(b, prev);
-    let mut e = line()
+    let e = line()
         .ml(24.0 * b.depth as f32)
         .children(marker(s, b, false))
         .child(body.grow(1.0).w(0.0).min_w(0.0));
-    if new {
-        let bar = el().w(2.0).radius(1.0).fill(t.done.glyph);
-        e = e.child(bar.pin(Some(-14.0), Some(0.0), None, Some(0.0)));
-    }
-    super::column(col().pt(above).pb(below).child(e))
+    col().pt(above).pb(below).child(e)
 }
 
 fn plate(t: &Tokens) -> El {

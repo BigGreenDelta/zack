@@ -44,6 +44,8 @@ struct Step {
     after: Option<Caret>,
     /// Typing that the next letter may join.
     open: bool,
+    /// What `Editor::stamp` was when it happened.
+    stamp: usize,
 }
 
 /// Both sides changed the same place of the page.
@@ -98,6 +100,8 @@ pub struct Editor {
     cut: Option<Cut>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// Goes on every undo step, so somebody with an undo of their own can tell what came first.
+    pub stamp: usize,
     /// Counts up with every change.
     pub version: u64,
 }
@@ -440,6 +444,7 @@ impl Editor {
             before,
             after: None,
             open,
+            stamp: self.stamp,
         });
         if self.undo.len() > STEPS {
             self.undo.remove(0);
@@ -522,6 +527,7 @@ impl Editor {
                 before: a.before,
                 after: b.after,
                 open: false,
+                stamp: a.stamp,
             });
         }
     }
@@ -562,6 +568,19 @@ impl Editor {
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+    /// Stamp of the step the next undo takes back.
+    pub fn newest(&self) -> Option<usize> {
+        self.undo.last().map(|s| s.stamp)
+    }
+    pub fn has_steps(&self) -> bool {
+        !self.undo.is_empty() || !self.redo.is_empty()
+    }
+    /// The page leaves the screen: no caret, nothing picked, but every step can still be undone.
+    pub fn rest(&mut self) {
+        self.pause();
+        self.fields.clear();
+        (self.focus, self.picked, self.cut) = (None, None, None);
     }
     /// The next letter starts a new undo step.
     pub fn pause(&mut self) {
@@ -618,6 +637,7 @@ impl Editor {
                     new: vec![b],
                     after,
                     open: !space,
+                    stamp: self.stamp,
                 });
                 if self.undo.len() > STEPS {
                     self.undo.remove(0);
@@ -1234,6 +1254,7 @@ impl Editor {
             before: s.after,
             after: self.caret(),
             open: false,
+            stamp: self.stamp,
         });
         true
     }

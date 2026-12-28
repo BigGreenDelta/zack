@@ -72,6 +72,22 @@ pub(super) fn complete_base(p: &mut Pending, before: &Value, rows: &[Row]) {
     }
 }
 
+/// The edit as the person made it, before it was merged with what others wrote. A choice is about
+/// that, never about words somebody else put into it on the way.
+fn original(input: &Value) -> Value {
+    let mut out = input.clone();
+    let Some(Value::Object(own)) = out.as_object_mut().and_then(|o| o.remove("own")) else {
+        return out;
+    };
+    for f in FIELDS.iter().chain(&["base", "expected"]) {
+        match own.get(*f) {
+            Some(v) => out[*f] = v.clone(),
+            None => _ = out.as_object_mut().and_then(|o| o.remove(*f)),
+        }
+    }
+    out
+}
+
 /// Put an edit on top of what the server has now. False when both changed the same place, and then
 /// nothing about the edit changes.
 fn rebase(p: &mut Pending, now: &Value) -> bool {
@@ -80,6 +96,11 @@ fn rebase(p: &mut Pending, now: &Value) -> bool {
         return false;
     }
     let mut input = p.input.clone();
+    if input.get("own").is_none() {
+        let own = FIELDS.iter().chain(&["base", "expected"]);
+        let own = own.filter_map(|f| Some((f.to_string(), p.input.get(*f)?.clone())));
+        input["own"] = Value::Object(own.collect());
+    }
     for f in FIELDS {
         let [b, m, t] = [&base, &p.input, now].map(|v| v.get(f).unwrap_or(&Value::Null));
         let merged = match (f, document::field(b, m, t)) {
@@ -110,7 +131,7 @@ fn rebase(p: &mut Pending, now: &Value) -> bool {
 }
 
 pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
-    let input = &p.input;
+    let input = &original(&p.input);
     let base = input.get("base").filter(|b| is_save(p) && b.is_object())?;
     let why = match remote["code"].as_str() {
         Some("stale_revision") => None,
@@ -153,9 +174,15 @@ impl Worker {
             l.into_iter()
                 .rfind(|q| is_save(q) && q.input["id"] == p.input["id"])
         });
-        let Some(mut q) = last.filter(|q| is_save(p) && self.unsent.contains(&q.key)) else {
+        // Each piece of evidence is about the edit it came with.
+        let proven = |p: &Pending| p.input.get("evidence").is_some();
+        let free = |q: &Pending| self.unsent.contains(&q.key) && !proven(q) && !proven(p);
+        let Some(mut q) = last.filter(|q| is_save(p) && free(q)) else {
             return false;
         };
+        // The window wrote on without what may have been merged in here meanwhile.
+        q.input = original(&q.input);
+        q.base_rev = q.input["expected"].as_str().unwrap_or("0").into();
         for f in FIELDS.iter().chain(&["archived"]) {
             if let Some(v) = p.input.get(*f) {
                 q.input[*f] = v.clone();
@@ -189,7 +216,9 @@ impl Worker {
                 attempt = new.unwrap_or(attempt);
             }
             let mut sent = p.clone();
-            sent.input.as_object_mut().and_then(|o| o.remove("base"));
+            for k in ["base", "own"] {
+                sent.input.as_object_mut().and_then(|o| o.remove(k));
+            }
             match self.call(&sent, &attempt).await {
                 Err(Fail::No(e))
                     if e["code"] == "stale_revision" && p.input["base"].is_object() =>
@@ -259,7 +288,11 @@ impl Worker {
         let Some(k) = kept(p, e) else {
             return Ok(false);
         };
-        self.store.conflict(p, e).map_err(sql)?;
+        let own = Pending {
+            input: original(&p.input),
+            ..p.clone()
+        };
+        self.store.conflict(&own, e).map_err(sql)?;
         self.tell(News::Kept(k));
         Ok(true)
     }
@@ -380,7 +413,7 @@ impl Worker {
 pub(super) fn row(p: &Pending, id: &str) -> Row {
     let mut data = p.input.clone();
     if let Some(o) = data.as_object_mut() {
-        for k in ["base", "expected", "archived"] {
+        for k in ["base", "own", "expected", "archived"] {
             o.remove(k);
         }
     }

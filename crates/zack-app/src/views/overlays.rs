@@ -1068,6 +1068,11 @@ pub fn toast(s: &State) -> Option<El> {
             let open = micro(t, "Open page", "Open page".into(), Act::OpenPage(p.clone()));
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Lost(p) => {
+            let act = Act::Wiki(crate::state::wiki::Do::Lost(p.clone()));
+            let open = micro(t, "Show my text", "Show my text".into(), act);
+            e.pr(11.0).gap(12.0).child(open)
+        }
         ToastAct::Comment(id) => e.child(button(
             t,
             Kind::Quiet,

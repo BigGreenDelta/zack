@@ -201,6 +201,8 @@ pub enum ToastAct {
     Vault,
     Comment(String),
     Retry(String),
+    /// Show own words whose wiki page is gone, by the key of that page.
+    Lost(String),
     /// Open this wiki page.
     Page(String),
 }
@@ -265,8 +267,8 @@ pub fn key_name(s: &str) -> String {
         .to_string()
 }
 
-/// The state before, the item, the writes it sent, or what to do to whole wiki pages instead.
-type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Before>);
+/// The state before, the item, the writes it sent, or what was done to whole wiki pages instead.
+type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
@@ -1066,8 +1068,8 @@ impl State {
             return;
         };
         if !pages.is_empty() {
-            self.undo_pages(pages);
-            return self.say("Undone", ToastAct::None);
+            let said = self.undo_pages(pages);
+            return self.say(said, ToastAct::None);
         }
         if let Some(live) = &mut self.live
             && !keys.is_empty()
@@ -1514,6 +1516,7 @@ impl State {
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
+                self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
                 self.contacts.leave();
@@ -1536,6 +1539,7 @@ impl State {
             }
             Act::OpenPage(p) => {
                 self.commit_inspector();
+                self.wiki.lost = None;
                 self.screen = Screen::Wiki;
                 self.page = p;
                 self.open = None;

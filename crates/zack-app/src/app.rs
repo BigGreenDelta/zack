@@ -216,16 +216,22 @@ pub fn spec() -> AppSpec<State> {
     }
 }
 
-/// The queued writes of a cache file as JSON, for a person to read or keep.
+/// What a cache file holds that no server has, as JSON for a person to read or keep: the queued writes
+/// and those a server refused, with what it said.
 fn export(file: &Path) -> Result<String, String> {
     let broken = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-    let edits: Vec<_> = store::unsent(file)
-        .map_err(|e| broken(&e))?
+    let queued = store::unsent(file).map_err(|e| broken(&e))?;
+    let mut edits: Vec<_> = queued
         .into_iter()
         .map(|p| {
             serde_json::json!({"key": p.key, "op": p.op, "input": p.input, "base_rev": p.base_rev})
         })
         .collect();
+    let refused = store::refused(file).map_err(|e| broken(&e))?;
+    edits.extend(refused.into_iter().map(|(key, local, remote)| {
+        serde_json::json!({"key": key, "op": local["op"], "input": local["input"],
+            "refused": remote})
+    }));
     serde_json::to_string_pretty(&edits).map_err(|e| broken(&e))
 }
 

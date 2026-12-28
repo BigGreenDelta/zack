@@ -1742,13 +1742,9 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                 });
             }
             "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
-                for (k, v) in p
-                    .input
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|x| !["id", "expected", "base", "archived"].contains(&x.0.as_str()))
-                {
+                for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
+                    !["id", "expected", "base", "own", "archived"].contains(&x.0.as_str())
+                }) {
                     set(&mut rows, k, v.clone());
                 }
             }
@@ -2391,9 +2387,21 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
         });
     }
 
-    let slugs: HashMap<&str, String> = all("page")
-        .map(|r| (r.id.as_str(), s(&r.data["slug"])))
-        .collect();
+    // Somebody's private page and a shared one can have the same address. Here each has a name of its
+    // own: no address contains a `~`.
+    let mut slugs: HashMap<&str, String> = HashMap::new();
+    let mut pages: Vec<&Row> = all("page").collect();
+    pages.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut taken = HashSet::new();
+    for r in pages {
+        let slug = s(&r.data["slug"]);
+        let name = if taken.insert(slug.clone()) {
+            slug
+        } else {
+            format!("{slug}~{}", r.id)
+        };
+        slugs.insert(&r.id, name);
+    }
     for r in all("page") {
         let d = &r.data;
         let mut facts: Vec<(String, Fact)> = all("fact")
