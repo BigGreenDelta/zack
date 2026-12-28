@@ -629,6 +629,9 @@ async fn a_long_change_is_approved_at_its_end() {
     let card = lab.get(&path, &cookie).await.is(200);
     check_page("approve, long change", &card);
     assert!(!card.body.contains("value=\"approve\""));
+    // It already shows what changes first, not the whole text twice.
+    assert!(card.body.contains("<h2>Text</h2>") && card.body.contains("<ins>New 0 "));
+    assert!(!card.body.contains("becomes") && !card.body.contains("Line 60 "));
     let mut at = link(&card, "Read the whole change");
     let (mut all, mut last) = (String::new(), None);
     while let Some(part) = at {

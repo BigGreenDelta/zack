@@ -159,10 +159,14 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
         for _ in 0..3 {
             let now = load(&app, &caller, id, None).await?;
             // A version from before the page was shared may be closed to this person.
-            let base = match load(&app, &caller, id, Some(rev)).await {
-                Ok(base) => Some(base),
-                Err(ErrorCode::NotFound) => None,
-                Err(code) => return Err(code),
+            let base = if rev == now.rev {
+                Some(now.clone())
+            } else {
+                match load(&app, &caller, id, Some(rev)).await {
+                    Ok(base) => Some(base),
+                    Err(ErrorCode::NotFound) => None,
+                    Err(code) => return Err(code),
+                }
             };
             let base = base.filter(|b| b.markdown.get(place.clone()).is_some());
             let merged = match &base {

@@ -95,7 +95,7 @@ p b{color:var(--ink);font-weight:500}
 summary{cursor:pointer}
 .files{list-style:none;padding:0;margin:0}
 .files a{display:flex;align-items:center;min-height:44px;border-top:1px solid var(--line);font-size:0.875rem;text-decoration:none}
-a.chip{text-decoration:none;display:inline-flex;align-items:center;min-height:28px}
+a.chip{text-decoration:none}
 select.t{appearance:none;-webkit-appearance:none;padding-right:36px;text-overflow:ellipsis;background:linear-gradient(45deg,transparent 50%,var(--ink3) 50%) right 18px center/6px 6px no-repeat,linear-gradient(-45deg,transparent 50%,var(--ink3) 50%) right 12px center/6px 6px no-repeat}
 select.t option{color:var(--ink);background:var(--card)}
 textarea.long{max-height:none;min-height:40dvh}
@@ -136,22 +136,36 @@ nav a:nth-child(2)::before{-webkit-mask-position:-24px 0;mask-position:-24px 0}
 nav a:nth-child(3)::before{-webkit-mask-position:-48px 0;mask-position:-48px 0}
 nav a:nth-child(4)::before{-webkit-mask-position:-72px 0;mask-position:-72px 0}
 nav a:nth-child(5)::before{-webkit-mask-position:-96px 0;mask-position:-96px 0}
+.bar>a,.more a{min-width:44px}
+.bar>a{justify-content:flex-end}
+/* Taller than it looks, for a finger. */
+a.chip{position:relative;display:inline-block;border:0;margin:-8px 0;line-height:44px}
+a.chip::before{content:"";position:absolute;inset:8px 0;border:1px solid var(--line2);border-radius:999px}
+summary::after{content:"";width:6px;height:6px;margin:-4px 0 0 8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+details[open]>summary::after{margin-top:4px;transform:rotate(-135deg)}
+input[type=time]{display:flex;align-items:center}
 nav [aria-current]{color:var(--ink);font-weight:500}
 nav a:active{background:var(--sel)}
 .who{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;margin-top:8px;font-size:.8125rem;color:var(--ink3)}
 .who button{width:auto;min-height:44px;margin:0;padding:0;border:0;font-size:.8125rem;font-weight:400}
 .decide .back{margin:0}
 @media(max-width:640px){
+/* What the browser scrolls to must not end up under the bar. */
+html:has(.app){scroll-padding-bottom:calc(76px + env(safe-area-inset-bottom))}
 .app{padding-bottom:calc(76px + env(safe-area-inset-bottom))}
 nav{position:fixed;z-index:1;left:0;right:0;bottom:0;max-width:none;margin:0;padding:4px calc(8px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));background:var(--card);border-top:1px solid var(--line)}
-/* The keyboard needs the room. */
-body:has(input.t:focus,textarea:focus) nav{display:none}
 /* The buttons of a decision sit where the thumb is. */
 .decide{display:flex;flex-direction:column}
 .decide header{width:100%}
 .decide main{flex:1;width:100%;display:flex;flex-direction:column}
 .decide .card{flex:1;display:flex;flex-direction:column}
 .act{margin-top:auto;padding-top:8px}
+}
+/* With a keyboard open there is no room for a bar. It must not depend on the focus: a bar that
+   comes back when a field loses it would catch the tap that was meant for the button. */
+@media(max-width:640px) and (max-height:520px){
+nav{position:static;margin:0 0 12px;padding:0;background:none;border:0}
+.app{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
 }
 @media(prefers-reduced-motion:no-preference){button,a.p{transition:background 100ms ease-out}}
 @media print{
