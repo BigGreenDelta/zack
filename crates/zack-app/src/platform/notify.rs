@@ -252,7 +252,7 @@ pub(super) fn poll(s: &mut State) {
     if s.live.is_some() && s.db.who.is_empty() {
         return;
     }
-    let looking = s.shell.focused;
+    let looking = s.shell.focused && s.welcome.is_none();
     if s.shell.notes.workspace(s.live.is_some()) {
         take_back_all();
     }

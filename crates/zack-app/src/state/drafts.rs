@@ -79,7 +79,7 @@ fn draft_of(d: &Value) -> Draft {
 }
 
 impl State {
-    /// All of it but the value of a key, which never reaches a disk.
+    /// All of it.
     fn drafts(&self) -> Value {
         let mut comments = typed_in(&self.comments);
         let mut refused: Vec<_> = self.refused_comments.iter().map(waiting).collect();
@@ -130,15 +130,10 @@ impl State {
             "dialogs": dialogs, "proofs": proofs})
     }
 
-    /// What of it a person would lose if the window went now. With a workspace that is only a key,
-    /// everything else is on the disk after [`State::keep_text`]. The sample has no disk.
+    /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
+    /// it is on the disk after [`State::keep_text`]. The sample has no disk.
     pub(crate) fn unsent(&self) -> Option<Unsent> {
         let mut all = Unsent::default();
-        if matches!(self.dialog(), Some(Overlay::AddKey { .. })) && self.holding() {
-            // Which value, not the value: its revision changes with every edit.
-            let value = format!("{} {}", self.key_value.revision(), self.key_value.len());
-            all.add("key", &[&self.key_name.text, &value]);
-        }
         if !self.stored() {
             let kept = self.drafts();
             let list = |k: &str| kept[k].as_array().cloned().unwrap_or_default();
@@ -313,7 +308,7 @@ impl State {
             }
         }
     }
-    fn gone(&self) -> bool {
+    pub(super) fn gone(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.gone())
     }
 }
@@ -324,8 +319,7 @@ mod tests {
     use crate::state::contacts::ContactAct;
 
     /// Every place to type in that is about the workspace: its name, how to get there, the word, and
-    /// typing it. Left out: the search and the address of a server, which are nobody's work, and the
-    /// value of a key, which never leaves its field.
+    /// typing it. Left out: the search and the address of a server, which are nobody's work.
     type Field = (
         &'static str,
         Vec<Act>,

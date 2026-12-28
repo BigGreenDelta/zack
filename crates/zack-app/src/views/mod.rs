@@ -6,6 +6,7 @@ pub mod inspector;
 pub mod issues;
 pub mod overlays;
 pub mod projects;
+pub mod welcome;
 pub mod widgets;
 pub mod wiki;
 
@@ -80,10 +81,9 @@ impl Room {
         let side = if rail(s, width) { f.rail } else { SIDEBAR };
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
-        let notices: f32 = s.legacy.iter().map(|l| notice(l, inner + 2.0)).sum();
         Self {
             width: inner,
-            height: height - f.down - f.top - 8.0 - 2.0 - notices,
+            height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
             window: height,
         }
     }
@@ -106,13 +106,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),
     };
+    if s.welcome.is_some() {
+        let size = (size.0, size.1 - f.down);
+        return root
+            .child(welcome::view(s, size))
+            .children(overlays::view(s, size))
+            .children(overlays::toast(s));
+    }
     let room = Room::new(s, size, f);
     let content = match s.screen {
         _ if s.locked.is_some() => empty(
             t,
             "Workspace closed",
             s.locked.as_deref().unwrap_or_default(),
-            inbox::interrupted_alone(s),
+            Some(
+                col()
+                    .items_center()
+                    .gap(14.0)
+                    .children(inbox::interrupted_alone(s))
+                    .child(button(
+                        t,
+                        Kind::Primary,
+                        None,
+                        "Sign in again",
+                        "",
+                        Act::SignIn,
+                    )),
+            ),
         )
         .role("status"),
         // Every workspace has at least you in it. Until then nothing can be said about it.
@@ -155,6 +175,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(0.0)
             .mr(8.0)
             .mb(8.0)
+            .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
     );
@@ -181,23 +202,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
-fn notice_lines(l: &Legacy) -> [String; 2] {
-    let read = format!("Read them with zack-app --unsent \"{}\"", l.path.display());
-    [l.notice(), read]
-}
-/// How high that notice gets in a column this wide, with the space below it.
-fn notice(l: &Legacy, width: f32) -> f32 {
-    let [text, read] = notice_lines(l);
-    // The padding, the gap and the button beside the text.
-    let line = Some((width - 14.0 - 8.0 - 10.0 - 28.0).max(1.0));
+/// How high a notice gets in a column this wide, with the space below it. `action` is as wide as the
+/// button beside the text.
+fn notice_height(text: &str, more: &str, action: f32, width: f32) -> f32 {
+    // The padding and the gap.
+    let line = Some((width - 14.0 - 8.0 - 10.0 - action).max(1.0));
     let high = |text: &str, style| rune::text::measure(text, &[], style, line).1;
-    high(&text, MEDIUM) + 2.0 + high(&read, META) + 16.0 + 8.0
+    high(text, MEDIUM) + 2.0 + high(more, META) + 16.0 + 8.0
 }
-/// Edits an older version left behind. Nothing sends them, so this says where they are.
-fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
-    let [text, read] = notice_lines(l);
+fn notices_height(s: &State, width: f32) -> f32 {
+    let old = s.legacy.iter();
+    let old = old.map(|l| notice_height(&l.notice(), &how_to_read(l), 28.0, width));
+    let agents = s.agents_open.as_deref().map(|text| {
+        let button = rune::text::measure(AGAIN, &[], MEDIUM, None).0 + 20.0;
+        notice_height(text, ONCE_MORE, button, width)
+    });
+    old.chain(agents).sum()
+}
+/// A line above the panel that stays until the person did something about it.
+fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
     row()
-        .key(format!("legacy-{n}"))
+        .key(key)
         .mb(8.0)
         .pl(14.0)
         .pr(8.0)
@@ -208,21 +233,36 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         .fill(t.panel)
         .border(1.0, t.line)
         .role("status")
-        .label(&*text)
+        .label(text)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(para(&*text, MEDIUM, t.ink))
-                .child(para(read, META, t.ink2)),
+                .child(para(text, MEDIUM, t.ink))
+                .child(para(more, META, t.ink2)),
         )
-        .child(icon_button(
-            t,
-            &icons::X,
-            "Hide until the next start",
-            Act::HideLegacy(n),
-        ))
+        .child(action)
+}
+fn how_to_read(l: &Legacy) -> String {
+    format!("Read them with zack-app --unsent \"{}\"", l.path.display())
+}
+/// Edits an older version left behind. Nothing sends them, so this says where they are.
+fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
+    let hide = icon_button(
+        t,
+        &icons::X,
+        "Hide until the next start",
+        Act::HideLegacy(n),
+    );
+    notice(t, format!("legacy-{n}"), &l.notice(), how_to_read(l), hide)
+}
+const AGAIN: &str = "Try again";
+const ONCE_MORE: &str = "You approve once more in your browser.";
+/// The sign-in ended without a clear answer about the agents.
+fn agents_open(t: &Tokens, text: &str) -> El {
+    let again = button(t, Kind::Secondary, None, AGAIN, "", Act::SignIn);
+    notice(t, "agents-open".into(), text, ONCE_MORE.into(), again)
 }
 
 fn nav(
@@ -521,13 +561,13 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         o = if mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut("Demo data · Connect", META, t.ink2))
+            o.child(cut("Sample data · Sign in", META, t.ink2))
         };
         let o = o
             .role("button")
-            .label("Demo data. Connect a workspace")
-            .help("Connect a workspace")
-            .on_press(on(Act::Connect));
+            .label("Sample data. Sign in")
+            .help("Everything here is invented. Sign in to see your own workspace")
+            .on_press(on(Act::SignIn));
         e = e.child(focusable(o, t));
     }
     if s.offline {
@@ -649,6 +689,8 @@ mod tests {
                             path: "/home/someone/.local/share/zack/an-old-workspace.sqlite".into(),
                             unsent: Some(3),
                         });
+                        let text = "The agents on this computer may still belong to somebody else.";
+                        s.agents_open = Some(text.into());
                     }
                     let mut rt = Runtime::new(s, view, size, Env::new(true, 1.0));
                     rt.set_chrome_insets(frame::pretend(platform).unwrap());
