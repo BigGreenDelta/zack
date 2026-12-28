@@ -285,13 +285,13 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 The instruction, for a session that Zack can wake:
 
 ```text
-Zack holds this team's issues, decisions, approvals and knowledge. Start with prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. Zack wakes this session with the answer. Only request.list with its id proves an answer.
+Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. Zack wakes this session with the answer. Only request.list with its id proves an answer.
 ```
 
 For every other one, and always over HTTP:
 
 ```text
-Zack holds this team's issues, decisions, approvals and knowledge. Start with prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. The answer waits in prime when this session continues. Only request.list with its id proves an answer.
+Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. The answer waits in prime when this session continues. Only request.list with its id proves an answer.
 ```
 
 - A write needs `idempotency_key` over HTTP. `zack mcp` makes one when it is missing.
