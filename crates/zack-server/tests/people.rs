@@ -2111,6 +2111,44 @@ async fn keys_go_to_somebody_who_had_them() {
     lab.done().await;
 }
 
+/// The server of a company has a certificate, and its cookies have other names than a local one.
+#[tokio::test]
+async fn joining_works_over_https() {
+    let mut lab = Lab::new().await;
+    let start = lab.start_link().await;
+    let mut core = Core::new(lab.runtime().await, Some(VaultRoot::new(1, [42; 32])));
+    core.public_origin = "https://zack.example.test".into();
+    let config = ServerConfig {
+        workspace: Some(lab.ws),
+        ..ServerConfig::default()
+    };
+    lab.router = build_router_with(Arc::new(core), config);
+    let join = async |path: &str, fields: &[(&str, &str)]| {
+        let page = lab.get(path, "").await.is(200);
+        let csrf = page.hidden("csrf");
+        let mut all = vec![("csrf", csrf.as_str()), ("action", "join")];
+        all.extend_from_slice(fields);
+        let done = lab
+            .submit(path, &page.cookie("__Host-zack_pre"), &all)
+            .await;
+        done.is(303).cookie("__Host-zack_session")
+    };
+    let owner = join(&start, &ME).await;
+    let fields = [
+        ("action", "invite"),
+        ("name", "Noor"),
+        ("role", "member"),
+        ("email", ""),
+    ];
+    let page = lab.act("/people", &owner, &fields).await.is(200);
+    let link = "https://zack.example.test/join/";
+    let at = page.body.find(link).expect("a link") + link.len();
+    let token = page.body[at..].split(['<', '"']).next().unwrap();
+    let noor = join(&format!("/join/{token}"), &[("email", "noor@example.test")]).await;
+    lab.get("/people", &noor).await.is(200);
+    lab.done().await;
+}
+
 // Addresses
 
 #[tokio::test]

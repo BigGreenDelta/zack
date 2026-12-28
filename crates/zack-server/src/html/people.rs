@@ -94,7 +94,12 @@ impl Opened<'_> {
         let mut reply = page(status, "Join", &body);
         reply.headers_mut().insert(
             header::SET_COOKIE,
-            auth::set_cookie(self.app, PRE_COOKIE, pre, 3600),
+            auth::set_cookie(
+                self.app,
+                &auth::cookie_name(self.app, PRE_COOKIE),
+                pre,
+                3600,
+            ),
         );
         reply
     }
@@ -246,7 +251,7 @@ async fn open(State(app): AppRef, Path(token): Path<String>, request: Request) -
             );
             return Ok(page(200, "Join", &body));
         }
-        let pre = pre_cookie(&parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
+        let pre = pre_cookie(&app, &parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
         let typed = Form {
             email: link.address.clone().unwrap_or_default(),
             ..Form::default()
@@ -266,7 +271,7 @@ async fn open_post(State(app): AppRef, Path(token): Path<String>, request: Reque
         let (parts, form) = submitted(&app, request).await?;
         slow(&app, &parts)?;
         let path = parts.uri.path();
-        let pre = pre_cookie(&parts)
+        let pre = pre_cookie(&app, &parts)
             .filter(|pre| csrf_valid(&app, pre, path, &form.csrf))
             .ok_or(ErrorCode::Forbidden)?;
         let link = team::find(&app, &token, Some(pre)).await?;
