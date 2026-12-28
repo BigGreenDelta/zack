@@ -138,7 +138,7 @@ impl Seat {
                 let entries = self.config_dir().and_then(|dir| claude_entries(&dir));
                 let entries = entries.unwrap_or_default();
                 let listed = |pid: &&u32| entries.iter().any(|e| e.pid == **pid);
-                // `claude -p` is in no registry, but there it is the program itself.
+                // Without an entry, for example in an older version, it is the program itself.
                 let named = |pid: &&u32| {
                     let args = arguments(**pid);
                     let own = terms::own_args(&args);
@@ -198,6 +198,19 @@ impl Seat {
                 Some(born(pid).as_deref() == Some(known))
             }
         }
+    }
+    /// Whether a person opened it in Claude Code beside the client that Zack started, see `born`.
+    /// `claude -p` is on the same list, and a wrapper can have started it under another number.
+    pub fn opened_beside(&self, ours: Option<&str>) -> bool {
+        let ours = ours.and_then(|o| o.split(' ').next()?.parse().ok());
+        let below = |pid, ours| {
+            let mut above = std::iter::successors(Some(pid), |pid| parent(*pid)).take(8);
+            group(pid) == Some(ours) || above.any(|pid| pid == ours)
+        };
+        let person =
+            |e: &Entry| e.session == self.session && ours.is_none_or(|ours| !below(e.pid, ours));
+        let entries = self.config_dir().and_then(|dir| claude_entries(&dir));
+        self.host == Host::Claude && entries.is_some_and(|all| all.iter().any(person))
     }
     /// The session's own record as it is now. `None` if this folder does not know the session.
     pub fn mark(&self) -> Option<Mark> {
@@ -501,6 +514,12 @@ fn parent(pid: u32) -> Option<u32> {
     };
     (id > 1).then_some(id)
 }
+fn group(pid: u32) -> Option<u32> {
+    match cfg!(target_os = "linux") {
+        true => stat(pid)?.get(2)?.parse().ok(),
+        false => ps(pid, "pgid=")?.parse().ok(),
+    }
+}
 /// Our parent first. A client can start this process through a shell or a wrapper.
 fn ancestors() -> Vec<u32> {
     let first = Some(std::os::unix::process::parent_id());
@@ -570,7 +589,7 @@ pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
     seat.dir.clone_from(&entry.cwd);
     Some((seat, entry))
 }
-/// `claude -p` is in no registry. It has no window in which somebody could switch to another
+/// For a `claude -p` without an entry. It has no window in which somebody could switch to another
 /// session, so there the id from its start stays true.
 fn claude_unlisted() -> Option<Entry> {
     var("CLAUDE_CODE_ENTRYPOINT").filter(|v| v != "cli")?;
@@ -791,6 +810,45 @@ mod tests {
     const OURS: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Zack: \\\"one\\\"\"}}\n";
     const OTHER: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n";
 
+    #[test]
+    fn our_own_start_is_no_person() {
+        use std::os::unix::process::CommandExt;
+        let config = std::env::temp_dir().join(format!("zack-open-{}", Id::new_v4()));
+        fs::create_dir_all(config.join("sessions")).unwrap();
+        // A client behind a wrapper is not the process that Zack started, only in its group.
+        let mut wrapper = Command::new("/bin/sh");
+        wrapper
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdout(Stdio::piped());
+        let mut wrapper = wrapper.process_group(0).spawn().unwrap();
+        let mut client = String::new();
+        BufReader::new(wrapper.stdout.take().unwrap())
+            .read_line(&mut client)
+            .unwrap();
+        let client: u32 = client.trim().parse().unwrap();
+        let seat: Seat =
+            serde_json::from_value(serde_json::json!({"host":"claude","session":"one",
+            "dir":"/","config":config,"hosted":false,"machine":"","service":false}))
+            .unwrap();
+        let open = |pid: u32| {
+            let entry = serde_json::json!({"pid":pid,"sessionId":"one","cwd":"/"});
+            let file = config.join(format!("sessions/{pid}.json"));
+            fs::write(file, entry.to_string()).unwrap();
+        };
+        let ours = born(wrapper.id()).unwrap();
+        open(wrapper.id());
+        open(client);
+        assert!(!seat.opened_beside(Some(&ours)) && seat.opened_beside(None));
+        open(std::process::id());
+        assert!(seat.opened_beside(Some(&ours)));
+        let group = format!("-{}", wrapper.id());
+        let kill = Command::new("/bin/sh")
+            .args(["-c", "kill -s KILL -- \"$0\"", &group])
+            .status();
+        assert!(kill.unwrap().success());
+        wrapper.wait().unwrap();
+        fs::remove_dir_all(config).unwrap();
+    }
     #[test]
     fn only_what_is_new_in_the_same_record_is_a_proof() {
         // The same words from an earlier time are no news.

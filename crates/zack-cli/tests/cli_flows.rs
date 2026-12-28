@@ -4079,9 +4079,10 @@ impl Desk {
             })
             .await;
         bench.sign_in(&mock.origin, 900);
-        // The text is the last argument. A client needs a moment before it writes anything down.
+        // The text is the last argument. A client needs a moment before it writes anything down, and
+        // it is on the list of open sessions as long as it runs.
         bench.home.write("bin/claude", &format!(
-            "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nenv >> '{0}/env'\nsleep 0.2\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\n",
+            "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
             bench.home.0.display(), record
         ));
         let claude = bench.home.0.join("bin/claude");
@@ -4295,6 +4296,57 @@ async fn the_next_answer_waits_for_the_session_to_finish() {
     until("the receipt", || desk.told(&second, "resumed")).await;
     child.kill().await.unwrap();
     assert_eq!(desk.starts().len(), 2);
+}
+
+/// Two clients would write into the same session, so ours ends. The answer goes into the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_who_opens_the_session_meanwhile_gets_the_answer_once() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let home = &desk.bench.home;
+    home.write("slow", "");
+    let request = desk.answered(113, true, desk.seat(1));
+    let (mut child, socket) = listener(&desk.bench).await;
+    let sessions = home.0.join("claude/sessions");
+    let open = || fs::read_dir(&sessions).unwrap().count();
+    until("our start", || open() == 1).await;
+    // It is on the list of open sessions too, and stays.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!((desk.starts().len(), open()), (1, 1));
+    let ours = fs::read_dir(&sessions).unwrap().next().unwrap().unwrap();
+    let ours = ours.path().file_stem().unwrap().to_owned();
+    let ours: u32 = ours.to_str().unwrap().parse().unwrap();
+    assert!(seat::born(ours).is_some());
+
+    let (pid, session) = (std::process::id(), Id::from_u128(1));
+    let entry = json!({"pid":pid,"sessionId":session,"cwd":"/","status":"idle"});
+    home.write(&format!("claude/sessions/{pid}.json"), &entry.to_string());
+    let line = UnixStream::connect(&socket).await.unwrap();
+    let (read, mut write) = line.into_split();
+    let mut read = BufReader::new(read).lines();
+    let open = json!({"seat":desk.seat(1),"state":"idle","new":true});
+    let news = json!({"type":"attach","open":[open]});
+    let sent = write.write_all(format!("{news}\n").as_bytes()).await;
+    sent.unwrap();
+    let post = tokio::time::timeout(Duration::from_secs(20), read.next_line()).await;
+    let post: Value = serde_json::from_str(&post.unwrap().unwrap().unwrap()).unwrap();
+    assert!(seat::born(ours).is_none(), "both at once");
+    let text = post["text"].as_str().unwrap();
+    assert!(post["type"] == "post" && text.contains(&request), "{post}");
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(home.0.join(format!("claude/projects/p/{session}.jsonl")))
+        .unwrap();
+    let told = CLAUDE_LINE.replace("%s", text) + "\n";
+    std::io::Write::write_all(&mut record, told.as_bytes()).unwrap();
+    let done = json!({"type":"posted","wake":post["wake"],"result":"done"});
+    let sent = write.write_all(format!("{done}\n").as_bytes()).await;
+    sent.unwrap();
+    until("the receipt", || desk.told(&request, "delivered")).await;
+    let again = tokio::time::timeout(Duration::from_secs(4), read.next_line()).await;
+    assert!(again.is_err(), "{again:?}");
+    assert_eq!(desk.starts().len(), 1);
+    assert!(!desk.told(&request, "resumed") && !desk.told(&request, "open_session"));
+    child.kill().await.unwrap();
 }
 
 /// The listener dies somewhere on the way, again and again. ZACK_SEED repeats a run.

@@ -702,9 +702,8 @@ impl Waker {
         // A record is written a moment after the fact.
         let settled = age > 5 * CHECK;
         let place = self.place(&desk.seat);
-        let claude = desk.seat.host == Host::Claude;
-        // `claude -p` is in no registry, so this is a window of a person.
-        let opened = claude && wake.route == Route::Resume && desk.seat.open() == Some(true);
+        // Two clients would write into the same session. The person's one stays.
+        let opened = wake.route == Route::Resume && desk.seat.opened_beside(desk.runner.as_deref());
         // Nothing can come any more. The look at the record has to come after it.
         let over = match (wake.route, &place) {
             (Route::Inbox, Place::Here(_)) => false,
