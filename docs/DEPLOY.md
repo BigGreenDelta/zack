@@ -51,9 +51,19 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
+| `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
+
+### Search by meaning
+
+The image contains a small language model (hs-embed-1, MIT, 187 MB). With it search finds a page when the question uses other words, or the other language. It runs inside the server: no text leaves it, and nothing is downloaded at the start.
+
+- It needs the Postgres extension `vector` and 320 MB of free memory at the start. If one is missing, the server logs why and searches by words.
+- `/api/health` names the model in `meta.search_model`, or `null` without one.
+- After the first start the server reads all existing text once, with at most half of one core. Until a page has been read it is found by its words. New and changed text follows within seconds.
+- `scripts/search-model.sh` downloads the two files and checks their digests. The image build needs access to huggingface.co for it.
 
 ### Vault keys
 
