@@ -469,9 +469,9 @@ fn looks(s: &State) -> El {
         .child(
             row()
                 .gap(5.0)
-                .children(t.file.as_ref().map(|_| button("Copy", Act::CopyLook)))
                 .child(button("Paste", Act::PasteLook))
-                .child(button("Folder", Act::LookFolder)),
+                .child(button("Folder", Act::LookFolder))
+                .children(t.file.as_ref().map(|_| button("Copy", Act::CopyLook))),
         )
 }
 

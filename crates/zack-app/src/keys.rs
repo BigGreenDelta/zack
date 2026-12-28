@@ -336,7 +336,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             let at = Accent::ALL
                 .iter()
                 .position(|a| *a == s.t.accent_name)
-                .unwrap_or(0);
+                .unwrap_or(4);
             match k {
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
