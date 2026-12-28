@@ -712,3 +712,125 @@ async fn a_page_that_never_left_is_taken_back_here() {
         assert_eq!(sent(&fake).len(), 1 + usize::from(elsewhere));
     }
 }
+
+/// Everything a snapshot of the fake server has, with one page.
+fn snapshot(page: &Row, restores: Option<&str>) -> (u16, Value) {
+    let rows = rows();
+    let objects: Vec<Value> = rows.iter().chain([page]).map(wire).collect();
+    let mut all = json!({"mode": "snapshot", "objects": objects, "through": "9",
+        "high_water": "9", "epoch": "1", "more": false});
+    if let Some(n) = restores {
+        all["restores"] = json!(n);
+    }
+    (200, all)
+}
+/// `edit` with everything the server asks for, and the page it is about at `rev`.
+fn whole(key: &str, from: &str, to: &str, rev: &str, now: &str) -> (Pending, Row) {
+    let mut p = edit(key, from, to);
+    p.input["purpose"] = json!("knowledge");
+    p.input["scope"] = json!("workspace");
+    let mut data = p.input.clone();
+    for k in ["base", "expected"] {
+        data.as_object_mut().unwrap().remove(k);
+    }
+    for (k, v) in [
+        ("markdown", json!(now)),
+        ("rev", json!(rev)),
+        ("author", json!(U1)),
+        ("updated_at", json!(AT)),
+        ("links", json!([])),
+        ("backlinks", json!([])),
+    ] {
+        data[k] = v;
+    }
+    let row = Row {
+        kind: "page".into(),
+        id: p.subject().into(),
+        rev: rev.into(),
+        data,
+    };
+    (p, row)
+}
+
+/// A page was put away here, then the workspace went back to an earlier state. There the page was never
+/// away, and somebody wrote in it until it had the same revision again. To take the archive back must
+/// not write the old words over theirs. One case for each way to hear of the restore.
+#[tokio::test]
+async fn what_was_put_away_before_a_restore_is_no_base_for_anything() {
+    for heard in ["snapshot", "cursor", "refusal"] {
+        let (_device, fake, mut worker, other) = recovery_worker().await;
+        worker.undo(vec![other.key.clone()]);
+        let (mut p, row) = whole("away", "Old words", "Old words", "2", "Theirs");
+        p.input["archived"] = json!(true);
+        worker.store.push(&p).unwrap();
+        assert!(worker.round().await);
+        assert_eq!(worker.away[p.subject()]["rev"], "2", "{heard}");
+
+        let counter = (heard == "snapshot").then_some("1");
+        fake.lock().unwrap().pages = vec![snapshot(&row, counter)];
+        match heard {
+            // A snapshot has no epoch to continue from.
+            "cursor" => deny(&fake, "&epoch=", 410, "cursor_expired"),
+            "refusal" => {
+                deny(&fake, "issue.update", 410, "cursor_expired");
+                worker.store.push(&other).unwrap();
+            }
+            _ => {}
+        }
+        assert!(worker.round().await, "{heard}");
+        fake.lock().unwrap().denied.clear();
+
+        (p.key, p.input["archived"]) = ("back".into(), json!(false));
+        worker.store.push(&p).unwrap();
+        assert!(worker.round().await, "{heard}");
+        let f = fake.lock().unwrap();
+        let mut sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+        let last = &sent.next_back().unwrap().body;
+        assert_eq!(last["archived"], false, "{heard}");
+        assert_eq!(
+            (&last["markdown"], &last["expected"]),
+            (&json!("Theirs"), &json!("2")),
+            "{heard}"
+        );
+    }
+}
+
+/// An edit from before a restore waits for a person. Any answer goes out with the restore counter of
+/// the rows on screen, so nobody is asked before the restored ones are there: not when the refusal comes,
+/// not after a round that failed, and not after a start that finds the refusal on the disk.
+#[tokio::test]
+async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
+    let (_device, fake, mut worker, other) = recovery_worker().await;
+    worker.undo(vec![other.key]);
+    let (out, news) = mpsc::channel();
+    worker.out = out;
+    // In order: which restore the rows are from, and every question about a page.
+    let told = || {
+        let all = news.try_iter().filter_map(|(_, n, frame)| match n {
+            News::Db(_) => Some(format!("rows {:?}", frame.restores)),
+            News::Kept(k) => Some(k.mine.md),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let (p, row) = whole("a", "Words", "Mine", "1", "Words");
+    worker.store.push(&p).unwrap();
+    deny(&fake, "page.save", 410, "cursor_expired");
+    deny(&fake, SYNC, 429, "rate_limited");
+    assert!(!worker.round().await);
+    assert_eq!(worker.store.conflicts().unwrap().len(), 1);
+    assert!(!worker.round().await);
+    // What a start does with an edit it finds on the disk.
+    worker.tell_kept();
+    assert!(!told().iter().any(|t| t == "Mine"));
+
+    fake.lock().unwrap().denied.clear();
+    fake.lock().unwrap().pages = vec![snapshot(&row, Some("1"))];
+    assert!(worker.round().await);
+    assert_eq!(told(), ["rows Some(\"1\")", "Mine"]);
+    assert!(worker.round().await);
+    assert!(!told().iter().any(|t| t == "Mine"), "asked once");
+    // From here on it can be answered, so a start without a connection asks at once.
+    worker.tell_kept();
+    assert_eq!(told(), ["Mine"]);
+}

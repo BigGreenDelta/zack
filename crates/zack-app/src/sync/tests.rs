@@ -977,6 +977,7 @@ impl Fake {
         for (k, v) in fields.as_object().unwrap() {
             if matches!(k.as_str(), "expected" | "link_pr" | "renew_backlog")
                 || (k == "evidence" && op != "issue.comment")
+                || (k == "archived" && op == "page.save")
             {
                 continue;
             }
