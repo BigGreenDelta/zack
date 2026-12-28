@@ -306,7 +306,7 @@ async fn desktop_writes() {
     assert!(ui.state.board);
     assert_eq!(ui.state.filter, filter);
 
-    act!(Act::Wiki(Do::New(None)));
+    act!(Act::Wiki(Do::New(None, false)));
     title_page(&mut ui, "Notes");
     act!(Act::Go(Screen::Wiki));
     ui.state.apply(Act::OpenPage("notes".into()));
