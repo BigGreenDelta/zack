@@ -409,6 +409,7 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
         .ok_or(Skip("no_message"))?,
     };
     let mut tx = app.scoped(j.ws, j.person).await?;
+    super::lock(&mut tx, j.ws).await?;
     let mut message = if open_question(&mut tx, j).await? {
         let id = j.item.trim_start_matches("request:");
         card(
@@ -431,16 +432,21 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
 }
 
 async fn open_question(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM requests WHERE workspace_id=$1
+    let issue: Option<Option<Id>> = sqlx::query_scalar(
+        "SELECT issue_id FROM requests WHERE workspace_id=$1
       AND 'request:'||id::text=$2 AND kind='ask' AND target_id=$3 AND archived_at IS NULL
-      AND (state='fallback' OR (state='pending' AND deadline>now())))",
+      AND (state='fallback' OR (state='pending' AND deadline>now()))",
     )
     .bind(j.ws)
     .bind(&j.item)
     .bind(j.person)
-    .fetch_one(&mut **tx)
-    .await?)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match issue {
+        None => Ok(false),
+        Some(None) => Ok(true),
+        Some(Some(id)) => Ok(zack_core::access::actor_sees_issue(tx, j.ws, j.person, id).await?),
+    }
 }
 
 const PERSON:&str="SELECT a.*,local_time::time AS t,
@@ -641,6 +647,9 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         return Err(Skip("membership_changed"));
     }
     let mut tx = app.scoped(j.ws, j.person).await?;
+    // Serialize the visibility read and the receipt update with a competing
+    // privacy transition. Release the workspace before contacting Slack.
+    super::lock(&mut tx, j.ws).await?;
     let previous: Option<String> = if j.batch {
         None
     } else if j.event == "edit" {
@@ -855,6 +864,15 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Skip("removed"))?;
+        if let Some(issue) = r.get::<Option<Id>, _>("issue_id")
+            && !r.get::<bool, _>("public")
+            && !zack_core::access::actor_sees_issue(tx, j.ws, j.person, issue).await?
+        {
+            if !existing {
+                return Err(Skip("private"));
+            }
+            return Ok(json!({"text":"This item is now private.","blocks":[]}));
+        }
         let category = r.get::<&str, _>("kind");
         let target = if category == "handoff" {
             r.get::<Option<Id>, _>("releaser") == Some(j.person)
