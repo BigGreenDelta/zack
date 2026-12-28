@@ -3637,8 +3637,10 @@ async fn github_deliveries_are_signed_and_counted_once() {
         })
         .after_release(|_, _| Box::pin(async { Ok(false) }))
         .connect_lazy_with((*lab.core.pool.connect_options()).clone());
+    let mut core = Core::new(flaky, Some(root()));
+    core.dev_mode = lab.core.dev_mode;
     let retry = lab.restarted(
-        Core::new(flaky, Some(root())),
+        core,
         ServerConfig {
             github_webhook_secret: Some(GITHUB.into()),
             ..ServerConfig::default()
