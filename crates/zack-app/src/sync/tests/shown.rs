@@ -1134,6 +1134,69 @@ fn a_suggestion_in_full_is_a_new_version_and_stays_open() {
 }
 
 #[test]
+fn what_cannot_be_read_cannot_be_answered() {
+    const CUT: &str = "Not counted. This window is too small to show all of the question.";
+    let small = (640.0, 600.0);
+    for suggestion in [false, true] {
+        let mut d = Desk::new("i2");
+        if suggestion {
+            d.sync(|d| suggests(d, 0, "title", "One"));
+            d.wait(0.5);
+        }
+        let left: &[&str] = if suggestion {
+            &["Reject", "Open in the browser"]
+        } else {
+            &["Open in the browser"]
+        };
+        let offers = |d: &Desk| {
+            let s = &d.ui.state;
+            let all = s.offered(&s.db.inbox[0]).into_iter();
+            all.map(|o| o.label).collect::<Vec<_>>()
+        };
+        let whole = offers(&d);
+        assert_ne!(whole, left);
+        d.ui.set_viewport(small, 1.0);
+        d.next(0.0);
+        // The first key hits nothing: the answers have only just changed places.
+        d.next(0.0);
+        assert_eq!(offers(&d), left);
+        d.enter();
+        d.ignored(CHANGED);
+        d.wait(0.5);
+        assert_eq!(offers(&d), left, "and they stay");
+        let (id, last) = (d.ui.state.db.inbox[0].id.clone(), left.len() - 1);
+        let page = d.ui.state.page_of(&id, last);
+        let path = if suggestion { "x" } else { "i2" };
+        assert_eq!(page.unwrap(), format!("https://zack.test/approve/{path}"));
+        d.keys(if suggestion { "2" } else { "1" });
+        assert!(d.sent().is_empty());
+        assert!(d.ui.state.ask(&id).is_some());
+        if !suggestion {
+            d.keys("ryes");
+            d.enter();
+            d.ignored(CUT);
+            d.key(Key::Escape);
+        }
+        // With room again the answers are back, and they wait like new ones.
+        d.ui.set_viewport((960.0, 600.0), 1.0);
+        d.next(0.0);
+        d.next(0.0);
+        assert_eq!(offers(&d), whole);
+        d.enter();
+        d.ignored(CHANGED);
+        d.wait(0.5);
+        d.enter();
+        d.answered("i2");
+        // Putting a question away needs no reading.
+        d.ui.set_viewport(small, 1.0);
+        d.wait(0.5);
+        let next = d.ui.state.item.clone().unwrap();
+        d.keys("e");
+        assert!(d.ui.state.ask(&next).is_none());
+    }
+}
+
+#[test]
 fn a_reply_broken_off_by_a_suggestion_is_told_on_its_card() {
     let mut d = Desk::new("i2");
     d.keys("ryes");

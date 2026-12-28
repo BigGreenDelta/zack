@@ -347,21 +347,20 @@ impl Suggested {
         self.card.offer(self.full, ROOM)
     }
     pub fn options(&self) -> Vec<Opt> {
-        let option = |label: &str, does| Opt {
-            label: label.into(),
-            note: String::new(),
-            on: false,
-            does,
+        let yes = match self.offer() {
+            Offer::Approve => Opt::new("Approve", Does::Approve),
+            Offer::ShowAll => Opt::new("Show all", Does::ShowAll),
+            Offer::Never(_) => return self.unread(),
         };
-        let reject = option("Reject", Does::Reject);
-        match self.offer() {
-            Offer::Approve => vec![option("Approve", Does::Approve), reject],
-            Offer::ShowAll => vec![option("Show all", Does::ShowAll), reject],
-            Offer::Never(_) if self.card.base == Base::Same => {
-                vec![reject, option("Open in the browser", Does::Open)]
-            }
-            Offer::Never(_) => vec![reject],
+        vec![yes, Opt::new("Reject", Does::Reject)]
+    }
+    /// What is left where the card cannot show the change.
+    pub fn unread(&self) -> Vec<Opt> {
+        let mut left = vec![Opt::new("Reject", Does::Reject)];
+        if self.card.base == Base::Same {
+            left.push(Opt::browser());
         }
+        left
     }
 }
 
@@ -380,6 +379,19 @@ pub struct Opt {
     pub note: String,
     pub on: bool,
     pub does: Does,
+}
+impl Opt {
+    fn new(label: &str, does: Does) -> Self {
+        Self {
+            label: label.into(),
+            note: String::new(),
+            on: false,
+            does,
+        }
+    }
+    pub fn browser() -> Self {
+        Self::new("Open in the browser", Does::Open)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

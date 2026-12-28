@@ -1,7 +1,8 @@
 //! What the person has in front of them. A decision counts only for exactly that, and only once it has
 //! been visible for a moment. [`State::run`] asks here before every act, whichever way it came.
 use super::*;
-use rune::El;
+use rune::text::{RichLayoutOptions, measure_with};
+use rune::{Color, El, TextStyle};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,6 +16,7 @@ const GONE: &str = "Not counted. This question is no longer open.";
 const COVERED: &str = "Not counted. Something covers the question.";
 const UNREAD: &str = "Not counted. The question is out of sight. Scroll up to read it.";
 const BROKEN: &str = "Not counted. Your reply was interrupted. Press Esc to go on.";
+const CUT: &str = "Not counted. This window is too small to show all of the question.";
 const DRAFT: &str = "This question has changed. Read it, then press Enter to send.";
 
 /// One version of one question.
@@ -45,6 +47,16 @@ struct Seen {
     /// It takes answers from this time on. No key moves it.
     from: f64,
 }
+/// Where a text on the card was drawn.
+struct Line {
+    x: f32,
+    w: f32,
+    /// No single character is wider than that.
+    fits: bool,
+    /// It was cut off, so other answers took its place. It counts for this question until there is
+    /// another width. Otherwise the answers would swap back and forth.
+    gone: bool,
+}
 /// A reply that news broke off.
 pub struct Broken {
     id: String,
@@ -59,6 +71,11 @@ pub(super) struct Sight {
     /// The version of each question whose words were in sight, and from when on that counts. Whoever
     /// has read them may scroll on to the answers.
     read: HashMap<String, (Card, f64)>,
+    /// Every text on the card as layout drew it, and the left and right edge it can be seen between.
+    lines: HashMap<String, Line>,
+    pane: Option<[f32; 2]>,
+    /// Some text is cut off.
+    cut: bool,
     /// The window itself is hidden, minimised or covered.
     hidden: bool,
     /// News took the reply away from under the cursor. The keyboard stays with it until the person
@@ -82,6 +99,9 @@ impl Default for Sight {
             seen: None,
             last: None,
             read: HashMap::new(),
+            lines: HashMap::new(),
+            pane: None,
+            cut: false,
             hidden: false,
             broken: None,
             walked: None,
@@ -217,6 +237,76 @@ impl State {
                 tx.live_only();
             })
     }
+    /// A text that a decision rests on. It is drawn to its last character: it wraps, and a word that
+    /// is too long breaks inside. Layout reports where it went. `slot` names its place on the card.
+    pub fn text(&self, slot: &str, words: &str, style: TextStyle, ink: Color) -> El {
+        let mut h = DefaultHasher::new();
+        words.hash(&mut h);
+        let (at, left, text) = (slot.to_owned(), slot.to_owned(), words.to_owned());
+        let on = self.item.clone();
+        rune::text(words.to_owned())
+            .font(style)
+            .color(ink)
+            .wrap_anywhere()
+            .shrink()
+            .key(format!("text-{slot}-{:x}", h.finish()))
+            .on_layout_tx(move |s: &mut State, [x, _, w, _], tx: &mut Tx| {
+                let same = s.sight.lines.get(&at).filter(|l| l.w == w && !l.gone);
+                let fits = same.map_or_else(
+                    || {
+                        let how = RichLayoutOptions::new().wrap_anywhere();
+                        measure_with(&text, &[], style, Some(w), how).0 <= w + 1.0
+                    },
+                    |l| l.fits,
+                );
+                let gone = false;
+                s.sight.lines.insert(at.clone(), Line { x, w, fits, gone });
+                s.judge(tx);
+            })
+            .on_unmount(move |s: &mut State, tx: &mut Tx| {
+                let (stays, pane) = (s.item == on, s.sight.pane);
+                if let Some(l) = s.sight.lines.get_mut(&left) {
+                    l.gone = true;
+                    if !stays || !l.cut(pane) {
+                        s.sight.lines.remove(&left);
+                    }
+                }
+                tx.live_only();
+            })
+    }
+    /// The pane that the card scrolls in. Beyond its edges nobody sees anything.
+    pub fn frame(&self, pane: El) -> El {
+        pane.on_layout_tx(|s: &mut State, [x, _, w, _], tx: &mut Tx| {
+            let now = Some([x, x + w]);
+            if s.sight.pane != now {
+                s.sight.pane = now;
+                s.sight.lines.retain(|_, l| !l.gone);
+            }
+            s.judge(tx);
+        })
+    }
+    /// After a report: whether a text is cut off now. If that has changed, other answers stand there,
+    /// and no key that was on its way to the ones before may hit them.
+    fn judge(&mut self, tx: &mut Tx) {
+        let cut = self.sight.overflows();
+        if self.sight.cut == cut {
+            return tx.live_only();
+        }
+        self.sight.cut = cut;
+        self.sight.swapped(tx.clock());
+    }
+    /// Not all of this question can be read here.
+    pub fn cut(&self, a: &Ask) -> bool {
+        self.sight.cut && self.item.as_ref() == Some(&a.id)
+    }
+    /// The answers that stand on the card. What cannot be read cannot be approved.
+    pub fn offered(&self, a: &Ask) -> Vec<Opt> {
+        match &a.suggested {
+            _ if !self.cut(a) => a.opts.clone(),
+            Some(s) => s.unread(),
+            None => vec![Opt::browser()],
+        }
+    }
     /// The guard for any card in the Inbox: whether the words of exactly this one, passed through
     /// [`State::watch`], have been in sight for a moment, and if not, what to say. `State::run` asks it
     /// for every act that [`State::refusal`] names.
@@ -273,6 +363,9 @@ impl State {
         if matches!(act, Act::Reply(_)) {
             if self.reply.get(id).is_none_or(|t| t.text.trim().is_empty()) {
                 return None;
+            }
+            if self.ask(id).is_some_and(|a| self.cut(a)) {
+                return Some(CUT);
             }
             let bound = self.sight.drafts.get(id);
             if !bound.is_some_and(|(c, from)| *c == card && now >= *from) {
@@ -414,6 +507,12 @@ impl State {
         true
     }
 }
+impl Line {
+    fn cut(&self, pane: Option<[f32; 2]>) -> bool {
+        let [left, right] = pane.unwrap_or([f32::MIN, f32::MAX]);
+        !self.fits || self.x < left - 1.0 || self.x + self.w > right + 1.0
+    }
+}
 impl Sight {
     fn appear(&mut self, card: Card, now: f64) {
         let last = self.last.take();
@@ -425,6 +524,18 @@ impl Sight {
             chosen,
             card,
         });
+        self.lines.retain(|_, l| !l.gone);
+        self.cut = self.overflows();
+    }
+    fn overflows(&self) -> bool {
+        self.lines.values().any(|l| l.cut(self.pane))
+    }
+    /// Other answers took the place of those that stood there.
+    fn swapped(&mut self, now: f64) {
+        if let Some(s) = &mut self.seen {
+            s.changed = true;
+            s.from = now + SETTLE;
+        }
     }
     /// Its words came into sight.
     fn read(&mut self, card: &Card, now: f64) {

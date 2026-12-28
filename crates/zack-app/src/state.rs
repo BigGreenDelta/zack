@@ -734,9 +734,13 @@ impl State {
 
     /// Answer an open question. `text` wins over `choice`.
     fn decide(&mut self, id: &str, choice: usize, text: Option<String>) {
-        let Some(ask) = self.ask(id).cloned() else {
+        let Some(mut ask) = self.ask(id).cloned() else {
             return;
         };
+        ask.opts = self.offered(&ask);
+        if text.is_none() && ask.opts.get(choice).is_some_and(|o| o.does == Does::Open) {
+            return;
+        }
         if text.is_some() && ask.kind == AskKind::Proposal {
             return self.say(SUGGESTED, ToastAct::None);
         }
@@ -1372,11 +1376,16 @@ impl State {
         }
     }
 
-    /// Where an option leads that opens a suggestion on the server's own page.
+    /// Where an option leads that opens a question on the server's own page.
     pub fn page_of(&self, id: &str, choice: usize) -> Option<String> {
         let ask = self.ask(id)?;
-        let opens = ask.opts.get(choice)?.does == Does::Open;
-        let page = &ask.suggested.as_ref().filter(|_| opens)?.page;
+        if self.offered(ask).get(choice)?.does != Does::Open {
+            return None;
+        }
+        let page = match &ask.suggested {
+            Some(s) => s.page.clone(),
+            None => format!("/approve/{}", ask.remote.as_ref()?.id),
+        };
         Some(format!("{}{page}", self.live.as_ref()?.origin))
     }
 
