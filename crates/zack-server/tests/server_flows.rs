@@ -722,6 +722,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "issue.transition",
     "issue.relate",
     "issue.comment",
+    "comment.edit",
     "proposal.list",
     "page.get",
     "page.save",

@@ -1,0 +1,70 @@
+use super::*;
+
+#[tokio::test]
+async fn one_writer_wins_and_readers_keep_the_history() {
+    let w = World::new().await;
+    let issue = w.issue(w.ada, "Proofread").await;
+    let comment = id();
+    let said = json!({"id":comment,"issue":issue["id"],"body":"Original"});
+    let first = w.ok(w.ada, "issue.comment", said).await;
+    assert!(first.get("edited_at").is_none());
+    let posted = w.last_event(w.ada, "issue.comment").await;
+    let before = snapshot(&w, w.bob, 100).await;
+    let edit = |body: &str| json!({"id":comment,"expected":"1","body":body});
+    for other in [w.bob, w.bob_agent, w.ada_agent] {
+        assert_eq!(w.err(other, "comment.edit", edit("Mine")).await, Forbidden);
+    }
+    for body in ["   ", &"x".repeat(4001)] {
+        assert_eq!(w.err(w.ada, "comment.edit", edit(body)).await, InvalidInput);
+    }
+    let tablet = w.connect(w.ada.actor).await;
+    let (a, b) = tokio::join!(
+        w.call(w.ada, "comment.edit", edit("From the desk")),
+        w.call(tablet, "comment.edit", edit("From the tablet"))
+    );
+    let winner = match (a, b) {
+        (Ok(v), Err(StaleRevision)) | (Err(StaleRevision), Ok(v)) => v,
+        other => panic!("expected one stale revision: {other:?}"),
+    };
+    assert_eq!(winner["rev"], "2");
+    assert_eq!(winner["at"], first["at"]);
+    assert!(winner["edited_at"].is_string());
+    assert_eq!(w.get(w.bob, "Z-1").await["comments"]["items"][0], winner);
+    let event = w.last_event(w.bob, "comment.edit").await;
+    let changes = event["changes"].as_array().unwrap();
+    let body = changes.iter().find(|c| c["field"] == "body").unwrap();
+    assert_eq!(body["before"], "Original");
+    assert_eq!(body["after"], winner["body"]);
+    assert_eq!(w.undo(w.ada, &posted).await, Err(StaleRevision));
+    let after = delta(&w, w.bob, &before).await.unwrap();
+    assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+}
+
+#[tokio::test]
+async fn an_agent_needs_its_own_comment_and_current_access_even_on_replay() {
+    let w = World::new().await;
+    let agent = w.ada_agent;
+    w.policy(agent, json!({"commit":false})).await;
+    w.trust(agent, true).await;
+    let fields = json!({"title":"Review","scope":"private"});
+    let issue = w.issue_with(w.ada, fields).await;
+    let comment = id();
+    let said = json!({"id":comment,"issue":issue["id"],"body":"Before"});
+    w.ok(agent, "issue.comment", said).await;
+    let edit = json!({"id":comment,"expected":"1","body":"After"});
+    assert_eq!(w.err(w.ada, "comment.edit", edit.clone()).await, Forbidden);
+    assert_eq!(w.err(w.bob, "comment.edit", edit.clone()).await, NotFound);
+    let key = id();
+    let save = async || w.again(agent, "comment.edit", &key, &edit).await;
+    let saved = save().await.unwrap();
+    assert_eq!(save().await.unwrap(), saved);
+    assert_eq!(saved["author"], agent.actor.to_string());
+    w.trust(agent, false).await;
+    assert_eq!(save().await, Err(NotFound));
+    assert_eq!(w.err(agent, "comment.edit", edit).await, NotFound);
+    let history = json!({"subject":format!("comment:{comment}")});
+    for other in [agent, w.bob, w.bob_agent] {
+        let events = w.ok(other, "event.list", history.clone()).await;
+        assert_eq!(events["items"], json!([]));
+    }
+}

@@ -135,6 +135,8 @@ pub struct Activity {
     pub text: String,
     pub at: String,
     pub say: bool,
+    pub comment: Option<Remote>,
+    pub edited: Option<String>,
     pub undo: Option<Change>,
     pub undone: bool,
     pub event: Option<String>,

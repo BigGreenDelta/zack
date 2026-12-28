@@ -366,6 +366,9 @@ impl Core {
             Input::IssueRelate(v) => {
                 serde_json::to_value(issues::issue_relate(tx, call, *v).await?)
             }
+            Input::CommentEdit(v) => {
+                serde_json::to_value(issues::comment_edit(tx, call, *v).await?)
+            }
             Input::IssueComment(v) => {
                 serde_json::to_value(issues::issue_comment(tx, call, *v).await?)
             }

@@ -731,7 +731,7 @@ pub(super) async fn issue_page(
     .ok_or(ErrorCode::NotFound)?;
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.body,c.created_at,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT c.id,c.author_id,c.rev,c.body,c.created_at,c.updated_at,a.name,count(*) OVER () AS total FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
          WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
          ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
@@ -826,12 +826,28 @@ pub(super) async fn issue_page(
         let mut shown = 0;
         for comment in &comments {
             let at: Time = comment.get("created_at");
+            let mut details = at.format("%b %-d, %Y, %H:%M UTC").to_string();
+            if comment.get::<i64, _>("rev") > 1 {
+                let edited: Time = comment.get("updated_at");
+                let _ = write!(
+                    details,
+                    " · Edited {}",
+                    edited.format("%b %-d, %Y, %H:%M UTC")
+                );
+            }
+            if comment.get::<Id, _>("author_id") == p.actor {
+                let key: Id = comment.get("id");
+                let _ = write!(
+                    details,
+                    " · <a href=\"/issues/{id}/comments/{key}\">Edit</a>"
+                );
+            }
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             markdown(comment.get("body"), &mut piece);
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(comment.get("name"), 80),
-                at.format("%b %-d, %Y, %H:%M UTC"),
+                details,
                 piece.html,
                 if piece.full { part(full) } else { "" }
             ));

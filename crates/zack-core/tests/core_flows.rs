@@ -8,6 +8,8 @@ use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, sweep,
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
+#[path = "core_flows/comment_edit.rs"]
+mod comment_edit;
 mod common;
 
 const ROOT: [u8; 32] = [7; 32];

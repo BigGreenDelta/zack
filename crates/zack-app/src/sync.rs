@@ -2487,6 +2487,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
+            "comment.edit" => set(&mut rows, "body", p.input["body"].clone()),
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
@@ -3007,6 +3008,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             who: person(&c.data["author"]),
             text: s(&c.data["body"]),
             at: s(&c.data["at"]),
+            comment: remote(c),
+            edited: clock(&c.data["edited_at"]),
             say: true,
             ..Activity::default()
         });

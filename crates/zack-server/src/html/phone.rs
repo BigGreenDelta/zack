@@ -10,6 +10,8 @@ use zack_proto::{
     IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
 };
 
+mod edit;
+
 const FIND: &str = "/find";
 const NEW: &str = "/issues/new";
 const TITLE: usize = 180;
@@ -17,6 +19,7 @@ const TEXT: usize = 4_000;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .merge(edit::routes())
         .route(FIND, routing::get(find).post(find_post))
         .route(NEW, routing::get(blank).post(create))
         .route("/issues/{id}", routing::get(issue).post(issue_post))

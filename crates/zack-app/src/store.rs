@@ -285,8 +285,10 @@ impl Pending {
     }
 
     pub(crate) fn is_save(&self) -> bool {
-        matches!(self.op.as_str(), "contact.save" | "note.save")
-            || !full_fields(&self.op).is_empty()
+        matches!(
+            self.op.as_str(),
+            "contact.save" | "note.save" | "comment.edit"
+        ) || !full_fields(&self.op).is_empty()
     }
 
     /// A page that says itself what it started from. It is merged by block, see `sync/pages.rs`, and its
@@ -378,7 +380,7 @@ impl Pending {
         let mut parts = match self.op.as_str() {
             "issue.update" => vec![&v["patch"]["title"], &v["patch"]["body"]],
             "issue.create" => vec![&v["fields"]["title"], &v["fields"]["body"]],
-            "issue.comment" => vec![&v["body"]],
+            "issue.comment" | "comment.edit" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
@@ -492,6 +494,7 @@ impl Pending {
 pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("issue.update", "issue"),
     ("issue.transition", "issue"),
+    ("comment.edit", "comment"),
     ("page.save", "page"),
     ("project.save", "project"),
     ("contact.save", "contact"),
@@ -1680,7 +1683,7 @@ mod tests {
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
         let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
-        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation pr_link proposal request fact memory_edge key_collection connector";
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
@@ -1703,6 +1706,7 @@ mod tests {
             let (field, first, last) = match op {
                 "issue.update" => ("title", "First", "Last"),
                 "issue.transition" => ("status", "todo", "done"),
+                "comment.edit" => ("body", "First", "Last"),
                 "project.save" => ("name", "First", "Last"),
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),

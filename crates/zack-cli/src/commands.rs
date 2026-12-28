@@ -635,6 +635,15 @@ mod tests {
         parse_words(zack_proto::operation(op).unwrap(), &args).map(|p| p.input)
     }
     #[test]
+    fn edit_a_comment_at_the_revision_read() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let args = ["--id", &id, "--expected", "2", "--body", "Corrected"];
+        assert_eq!(
+            input("comment.edit", &args).unwrap(),
+            json!({"id":id,"expected":"2","body":"Corrected"})
+        );
+    }
+    #[test]
     fn flags_follow_the_schema() {
         let id = "320ef76a-f682-42ec-b075-1f391ba74d90";
         assert_eq!(

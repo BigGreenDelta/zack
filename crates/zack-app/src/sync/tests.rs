@@ -1061,6 +1061,11 @@ impl Fake {
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
+            "comment.edit" => {
+                let mut edited = previous().unwrap();
+                edited["edited_at"] = json!(AT);
+                (edited, input)
+            }
             "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
                     "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
@@ -3753,6 +3758,41 @@ fn on_screen(ui: &mut Window, text: &str) -> bool {
         let texts = [&e.text, &e.label];
         texts.into_iter().flatten().any(|t| t.contains(text))
     })
+}
+
+#[test]
+fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
+    let (origin, fake) = serve();
+    let comment = |id, author| {
+        row(
+            "comment",
+            id,
+            "3",
+            json!({"id":id,"author":author,"rev":"3","issue":I1,"body":"Original","at":AT}),
+        )
+    };
+    fake.lock().unwrap().more = vec![comment(C1, U1), comment(I9, A1)];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| {
+        s.run(Act::Open("Z-42".into()), tx);
+        s.comment = rune::TextEdit::new("Another reply");
+        s.run(Act::Revise(I9.into()), tx);
+        assert!(s.revisions.is_empty());
+        s.run(Act::Revise(C1.into()), tx);
+        let edit = s.revisions.get_mut(C1).unwrap();
+        assert_eq!(edit.text.text, "Original");
+        edit.text = rune::TextEdit::new("Correction");
+    });
+    assert!(on_screen(&mut ui, "Edit comment"));
+    ui.update(|s, tx| s.run(Act::SaveComment(C1.into()), tx));
+    wait(&mut ui, "edit", |_| {
+        !sent::<Value>(&fake, "comment.edit").is_empty()
+    });
+    let edits = sent::<Value>(&fake, "comment.edit");
+    assert_eq!(edits, [json!({"id":C1,"expected":"3","body":"Correction"})]);
+    assert_eq!(ui.state.comment.text, "Another reply");
 }
 
 /// A comment the disk refused keeps the window open wherever the person goes, until it is saved.

@@ -757,6 +757,7 @@ record! {
         pub body: String,
         pub evidence: Option<Proof>,
         pub at: Time,
+        pub edited_at: Option<Time>,
     }
 }
 /// Whose word a proof is.
@@ -1897,6 +1898,15 @@ record! {
     }
 }
 pub type IssueCommentOutput = Comment;
+record! {
+    pub struct CommentEditInput {
+        pub id: Id,
+        pub expected: Rev,
+        #[serde(deserialize_with = "text::<_, 4000>")]
+        #[schemars(length(max = 4000))]
+        pub body: String,
+    }
+}
 record! {
     pub struct ProposalListInput {
         pub subject: Option<Ref>,

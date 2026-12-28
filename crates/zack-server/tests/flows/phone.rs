@@ -233,3 +233,59 @@ async fn an_issue_is_sorted_and_closed_on_the_phone() {
     }
     press("status:nonsense", "").await.is(400);
 }
+
+#[tokio::test]
+async fn only_the_writer_can_edit_and_a_stale_form_keeps_both_texts() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let person = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let agent = lab.connect(&cookie, "Assistant", "zack-cli").await;
+    let issue = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let id = Id::new_v4();
+    let said = json!({"issue":issue,"id":id,"body":"Before <ink>"});
+    person
+        .op(&lab, "issue.comment", said, "comment-before-01")
+        .await
+        .is(200);
+    let path = format!("/issues/{issue}");
+    let edit = format!("{path}/comments/{id}");
+    assert!(lab.get(&path, &cookie).await.body.contains(&edit));
+    assert!(!lab.get(&path, &other).await.body.contains(&edit));
+    lab.get(&edit, &other).await.is(404);
+    let page = lab.get(&edit, &cookie).await.is(200);
+    check_page("edit comment", &page);
+    assert!(page.body.contains("Before &lt;ink&gt;"));
+    let post = async |csrf: &str, text: &str| {
+        let fields = [("text", text), ("csrf", csrf), ("rev", "1")];
+        lab.submit(&edit, &cookie, &fields).await
+    };
+    post("wrong", "Wrong").await.is(403);
+    let second = lab.get(&edit, &cookie).await.is(200).hidden("csrf");
+    let first = page.hidden("csrf");
+    post(&first, "Current").await.is(303);
+    post(&first, "Current").await.is(303);
+    let stale = post(&second, "Next </textarea>").await.is(409);
+    assert!(stale.body.contains("Current</pre>"));
+    assert!(stale.body.contains("Next &lt;/textarea&gt;"));
+    assert_eq!(stale.hidden("rev"), "2");
+    let read = lab.get(&path, &other).await.is(200);
+    assert!(read.body.contains("Edited ") && read.body.contains("Current"));
+
+    let mine = Id::new_v4();
+    let said = json!({"issue":issue,"id":mine,"body":"From the agent"});
+    agent
+        .op(&lab, "issue.comment", said, "comment-agent-01")
+        .await
+        .is(200);
+    let change = async |id: Id| {
+        let input = json!({"id":id,"expected":"1","body":"Correction"});
+        let args = json!({"op":"comment.edit","input":input,"idempotency_key":id});
+        agent.tool(&lab, "/mcp", "zack_write", args).await
+    };
+    let (denied, error) = change(id).await;
+    assert!(error && denied["error"]["code"] == "forbidden", "{denied}");
+    let (saved, error) = change(mine).await;
+    assert!(!error && saved["data"]["body"] == "Correction", "{saved}");
+}

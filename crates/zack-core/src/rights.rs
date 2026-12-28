@@ -49,7 +49,10 @@ async fn rule(tx: &mut Tx<'_>, viewer: &Viewer, input: &Input) -> Result<Rule, E
             }
             Rule::Free
         }
-        Input::IssueComment(_) | Input::RequestAsk(_) | Input::RequestAnswer(_) => Rule::Free,
+        Input::IssueComment(_)
+        | Input::CommentEdit(_)
+        | Input::RequestAsk(_)
+        | Input::RequestAnswer(_) => Rule::Free,
         // What was said about a contact is a comment on it. An older note is not.
         Input::NoteSave(v) => free(v.expected == Rev::ZERO),
         // Work and keys that a person released to it.
