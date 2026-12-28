@@ -94,6 +94,14 @@ impl std::ops::Deref for Conflict {
     }
 }
 
+impl From<Pending> for Conflict {
+    /// Without the version it was written for.
+    fn from(write: Pending) -> Self {
+        let before = None;
+        Self { write, before }
+    }
+}
+
 impl Conflict {
     pub(crate) fn remaining(&self, s: &State) -> Option<serde_json::Map<String, Value>> {
         self.changes(self.before.as_ref()?, s.live.as_ref()?.current(self)?)
@@ -318,7 +326,7 @@ pub struct State {
     pub filter: Filter,
     pub board: bool,
     pub sel: BTreeSet<String>,
-    /// A menu closed on its own. The next key was meant for it.
+    /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
@@ -1222,6 +1230,7 @@ impl State {
         }
     }
     fn offer_conflict(&mut self) {
+        let mut read = matches!(self.ov, Some(Overlay::Conflict(_)));
         loop {
             if self.ov.is_none() {
                 self.ov = self
@@ -1243,6 +1252,11 @@ impl State {
                 live.keep(p.key.clone(), true);
             }
             self.ov = None;
+            // The next key was meant for the dialog, as with a menu that goes.
+            if std::mem::take(&mut read) {
+                self.say(target::SETTLED, ToastAct::None);
+                self.menu_lost = true;
+            }
         }
     }
 

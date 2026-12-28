@@ -58,7 +58,10 @@ impl Desk {
         });
     }
     fn tell(&self, news: News) {
-        self.news.send((u64::MAX, news, Frame::default())).unwrap();
+        self.tell_at(news, Frame::default());
+    }
+    pub(super) fn tell_at(&self, news: News, frame: Frame) {
+        self.news.send((u64::MAX, news, frame)).unwrap();
     }
     /// The app looks for news, and the disk answers whoever waits for it.
     fn poll(&mut self, disk: Result<(), String>) {

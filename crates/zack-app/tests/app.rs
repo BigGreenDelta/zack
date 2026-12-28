@@ -568,11 +568,13 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         base_rev: "1".into(),
     };
     let issue = "Z-42".to_string();
+    let mut search = State::mock();
+    search.pick_first();
     let all = [
-        Overlay::Palette { sel: 0 },
+        search.ov.take().unwrap(),
         Overlay::Peek { id: issue.clone() },
         Overlay::Theme,
-        Overlay::Conflict(Box::new(page)),
+        Overlay::Conflict(Box::new(page.into())),
         Overlay::Evidence,
         Overlay::NewIssue,
         Overlay::NewProject,

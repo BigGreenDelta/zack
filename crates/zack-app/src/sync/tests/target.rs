@@ -451,6 +451,62 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.wrote("issue.update", &["Z-201"]);
 }
 
+#[test]
+fn a_dialog_that_closes_by_itself_takes_its_key_along() {
+    let stage = |s: &str| Row {
+        kind: "contact".into(),
+        id: "c3".into(),
+        rev: "2".into(),
+        data: json!({"stage": s}),
+    };
+    let frame = |s: &str| Frame {
+        confirmed: true,
+        rows: HashMap::from([("c3".to_string(), Arc::new(stage(s)))]),
+        restores: None,
+    };
+    for key in [Key::Enter, Key::Escape, Key::Down] {
+        let mut d = Desk::issues(false);
+        d.act(Act::OpenProject("checkout".into()));
+        d.act(Act::Contact(ContactAct::Tab(true)));
+        d.at("c3");
+        d.act(Act::Contact(ContactAct::Open("c3".into())));
+        let write = Pending {
+            key: "one".into(),
+            op: "contact.save".into(),
+            input: json!({"id": "c3", "stage": "offer"}),
+            base_rev: "1".into(),
+        };
+        let refused = News::Rejected {
+            write,
+            before: Some(json!({"stage": "lead"})),
+            stale: true,
+            restored: false,
+            text: "Somebody was faster".into(),
+        };
+        let news = |d: &mut Desk, stage: &str| {
+            let db = News::Db(Box::new(d.ui.state.db.clone()));
+            d.tell_at(db, frame(stage));
+            d.ui.update(|s, tx| {
+                s.poll(tx.clock(), tx);
+            });
+            d.rest();
+        };
+        d.tell_at(refused, Frame::default());
+        news(&mut d, "won");
+        assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+        // Somebody sets the same stage while the dialog is open.
+        news(&mut d, "offer");
+        assert!(d.ui.state.ov.is_none());
+        assert!(d.toast().contains("Dialog closed"), "“{}”", d.toast());
+        d.sent();
+        d.key(key);
+        assert_eq!(d.ui.state.contacts.open.as_deref(), Some("c3"));
+        assert_eq!(d.writes(), []);
+        d.key(Key::Escape);
+        assert_eq!(d.ui.state.contacts.open, None);
+    }
+}
+
 /// The pointer passes over the left part of a row, which nothing covers.
 fn passes_over(d: &mut Desk, key: &str) {
     let all = d.ui.elements();
