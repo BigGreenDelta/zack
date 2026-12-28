@@ -52,7 +52,7 @@ impl Lab {
             + r#"
 if [ "$1 $2" = "setup install" ]; then
   mkdir -p "$5"
-  case $3 in *.app) ln -sf /apps/Zack.app/Contents/Resources/bin/zack "$5/zack";; esac
+  case $3 in *.app) cp -R "$3" "$7"; ln -sf "$7/Zack.app/Contents/Resources/bin/zack" "$5/zack";; esac
   [ -h "$5/zack" ] || cp "$0" "$5/zack"
 fi"#;
         let app = note("zack-app");
@@ -210,8 +210,8 @@ fn the_new_command_installs_and_connects_and_the_app_opens() {
         ".zprofile",
         "Library/Application Support",
     );
-    let open = "open -a /apps/Zack.app";
-    assert_eq!(calls(&lab), ["zack --version", &install, CONNECT, open]);
+    let open = format!("open -a {}/apps/Zack.app", lab.dir.display());
+    assert_eq!(calls(&lab), ["zack --version", &install, CONNECT, &open]);
 }
 #[test]
 fn nothing_is_installed_without_a_valid_signature_and_checksum() {
@@ -267,10 +267,8 @@ fn uninstall_without_the_list_names_what_is_there_and_touches_nothing() {
             assert!(!out.status.success(), "{said}");
             let places = [".local/bin/zack\n", "Zack.app\n", ".config/zack\n", shell];
             let named = places.iter().all(|place| said.contains(place));
-            assert!(
-                named || list && said.contains(".local/bin/zack is not"),
-                "{said}"
-            );
+            assert!(named, "{said}");
+            assert_eq!(said.contains("is not the command that was installed"), list);
             assert_eq!(lab.left(), before);
         }
     }
