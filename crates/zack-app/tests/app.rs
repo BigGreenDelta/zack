@@ -66,6 +66,11 @@ impl Ui {
             .and_then(|e| e.label.clone())
             .unwrap_or_default()
     }
+    fn focused(&self) -> String {
+        let all = self.0.elements();
+        let focus = all.iter().find(|e| e.focused);
+        focus.and_then(|e| e.key.clone()).unwrap_or_default()
+    }
     fn first_result(&self) -> String {
         self.label(&format!("pal-{}", self.s().result_ids()[0]))
     }
@@ -260,12 +265,12 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     // Tab walks through the popover, and Enter presses what has the focus.
     for want in ["look-evening", "look-frost"] {
         for _ in 0..30 {
-            if ui.0.focused_key().as_deref() == Some(want) {
+            if ui.focused() == want {
                 break;
             }
             ui.key(Key::Tab);
         }
-        assert_eq!(ui.0.focused_key().as_deref(), Some(want));
+        assert_eq!(ui.focused(), want);
         ui.key(Key::Enter);
         assert_eq!(format!("look-{}", ui.s().t.file.as_ref().unwrap().id), want);
     }
