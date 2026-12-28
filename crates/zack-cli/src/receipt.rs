@@ -4,7 +4,7 @@
 use crate::{
     adapters::{Installed, Launch, Outcome},
     dir::Dir,
-    door::{Ours, may_replace, put, take, tree_digest},
+    door::{Ours, may_replace, own, put, take, tree_digest},
     error::{Context, Error, Result},
     profile::Store,
 };
@@ -180,7 +180,7 @@ impl<'a> Receipt<'a> {
     fn save(&self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&*self.list.borrow())
             .map_err(|_| Error::invalid("The path is not valid UTF-8."))?;
-        self.home.write(RECEIPT, &bytes, 0o600)
+        own::write(self.home, RECEIPT, &bytes)
     }
 
     pub fn state(&self, path: &Path) -> State {
@@ -320,7 +320,6 @@ impl<'a> Receipt<'a> {
         let ours = |now: &str| self.wrote(path, now);
         match self.list().links.get(path) {
             Some(to) if path.is_symlink() => take(path, Ours::Link(to)),
-            _ if path.is_dir() => take(path, Ours::Tree(&ours)),
             _ => take(path, Ours::File(&|bytes| ours(&digest(bytes)))),
         }
     }

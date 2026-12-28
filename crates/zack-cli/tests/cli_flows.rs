@@ -23,6 +23,7 @@ use zack_cli::{
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
+    door,
     error::Error,
     export,
     keys::{Scrubber, dangerous_env},
@@ -3094,16 +3095,16 @@ fn export_writes_through_the_directory_it_opened() {
     let moved = home.0.join("moved");
     fs::rename(&out, &moved).unwrap();
     symlink(&outside, &out).unwrap();
-    root.write("late.md", b"late", 0o644).unwrap();
+    door::export(&root, "late.md", b"late").unwrap();
     nested.child_or_new("new", 0o777).unwrap();
-    nested.write("late.md", b"late", 0o644).unwrap();
+    door::export(&nested, "late.md", b"late").unwrap();
     assert!(moved.join("late.md").exists() && moved.join("a/late.md").exists());
     assert!(moved.join("a/new").is_dir());
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     for name in ["../x", "/tmp/x", "a/x", "..", ".", ""] {
-        assert!(root.write(name, b"x", 0o644).is_err(), "{name}");
+        assert!(door::export(&root, name, b"x").is_err(), "{name}");
         assert!(root.child_or_new(name, 0o777).is_err(), "{name}");
-        assert!(root.remove(name).is_err(), "{name}");
+        assert!(door::own::remove(&root, name).is_err(), "{name}");
     }
     assert!(Dir::open(&out).is_err(), "a link is no root");
 }
@@ -4009,6 +4010,23 @@ async fn connect_reports_as_json_and_takes_everything_back() {
         "{}",
         out(&output)
     );
+    // The end says what to do now, to a person and to an agent that reads only the last line.
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let ask = "ay to your agent: What is waiting for me in Zack?";
+    for new in [false, true] {
+        let next = if new {
+            fs::remove_file(bench.home.0.join(".cursor/mcp.json")).unwrap();
+            format!("Restart Cursor. Then s{ask}")
+        } else {
+            format!("S{ask}")
+        };
+        let output = bench.zack(&args, "").await;
+        let said = out(&output);
+        assert!(said.contains(&format!("\n\n{next}\n")), "{said}");
+        let last: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+        assert_eq!(last["next"], next);
+        assert!(last["through"].is_string(), "{said}");
+    }
     assert_eq!(mock.to("/oauth/device/code").len(), 1);
 
     // A listener without a service manager ends too, or it would outlive the sign-in.

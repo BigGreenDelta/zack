@@ -7,7 +7,7 @@ use crate::{
     },
     commands, daemon,
     dir::Dir,
-    door::{Ours, take},
+    door::{Ours, own, take},
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
@@ -17,6 +17,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io::IsTerminal,
     path::{Path, PathBuf},
     process::Stdio,
@@ -182,7 +183,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         (summary(&reports, &cleaned, &skills), runner)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
-    for Line { name, ok, text } in &lines {
+    for Line { name, ok, text, .. } in &lines {
         say(
             json!({"event":"client","name":name,"ok":ok,"text":text}),
             format!("  {name:width$}  {text}"),
@@ -214,11 +215,15 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     if options.json {
         return commands::print_line(&json!({"event":"done"}).to_string());
     }
+    let next = next(&lines);
+    if let Some(next) = &next {
+        commands::print_line(&format!("\n{next}"))?;
+    }
     // An agent that runs this wants to know what waits. A person in a terminal sees the app.
     if options.mode == Mode::Repair || std::io::stdout().is_terminal() {
         return Ok(());
     }
-    commands::prime(&client, commands::Since::Last, None).await
+    commands::prime(&client, commands::Since::Last, None, next.as_deref()).await
 }
 
 /// For whom the agents of this computer acted until now.
@@ -308,6 +313,21 @@ struct Line {
     name: &'static str,
     ok: bool,
     text: String,
+    /// It starts Zack from its next start on.
+    new: bool,
+    connected: bool,
+}
+/// What to do now, in one sentence or two. Nothing when no agent can start Zack.
+fn next(lines: &[Line]) -> Option<String> {
+    let say = "Then say to your agent: What is waiting for me in Zack?";
+    let new: Vec<&str> = lines.iter().filter(|l| l.new).map(|l| l.name).collect();
+    match &new[..] {
+        [] if lines.iter().any(|l| l.connected) => Some(say.trim_start_matches("Then ").into()),
+        [] => None,
+        [one] => Some(format!("Restart {one}. {say}")),
+        [most @ .., last] => Some(format!("Restart {} and {last}. {say}", most.join(", "))),
+    }
+    .map(|text| text[..1].to_uppercase() + &text[1..])
 }
 fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Line> {
     let mut names: Vec<&'static str> = vec![];
@@ -341,7 +361,8 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 })
                 .collect();
             let ok = parts.is_empty();
-            if mine().next().is_some() && ok {
+            let connected = mine().next().is_some() && ok;
+            if connected {
                 parts.push(
                     if changed {
                         "connected"
@@ -370,7 +391,13 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             {
                 text += &format!(". {note}");
             }
-            Line { name, ok, text }
+            Line {
+                name,
+                ok,
+                text,
+                new: connected && changed,
+                connected,
+            }
         })
         .collect()
 }
@@ -380,28 +407,42 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
 pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
-    let stays = leave(store, homes, &receipt).await? | !sweep(store.home())?;
+    let left = leave(store, homes, &receipt).await?;
+    // A listener that is still set up is found by its profile the next time.
+    let swept = !left.listener && sweep(store.home())?;
     receipt.close()?;
-    if stays {
+    if left.stays || !swept {
         return Err(Error::invalid(
             "Not everything of Zack is gone, see above. Then run zack disconnect again.",
         ));
     }
     Ok(())
 }
-/// Everything but Zack's own folder. Callers hold the `lock_clients` lock. Returns whether
-/// something is still there that has to go.
-pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<bool> {
+/// What `leave` could not take away.
+#[derive(Default)]
+pub struct Left {
+    /// Something is still there that has to go.
+    pub stays: bool,
+    /// A listener is part of that.
+    pub listener: bool,
+}
+/// Everything but Zack's own folder. Callers hold the `lock_clients` lock.
+pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<Left> {
     receipt.clear()?;
-    let mut stays = false;
-    // Before the sign-in ends, or the listener would go on with one that is gone.
-    for id in store.list()? {
-        for file in end_listener(store, receipt, &id, homes).await? {
-            stays = true;
-            commands::print_line(&format!(
-                "The listener is still set up in {}, because that file is not as Zack left it. Remove it",
-                file.display()
-            ))?;
+    let mut left = Left::default();
+    // Before the sign-in ends, or the listener would go on with one that is gone. Also those whose
+    // profile is gone already.
+    let mut ids = BTreeSet::from_iter(store.list()?);
+    let list = receipt.list().files.clone();
+    let listed = list.iter().filter(|(_, file)| file.what == What::Listener);
+    ids.extend(listed.filter_map(|(path, _)| daemon::service_id(path)));
+    for id in ids {
+        for text in end_listener(store, receipt, &id, homes).await? {
+            left = Left {
+                stays: true,
+                listener: true,
+            };
+            commands::print_line(&text)?;
         }
     }
     let mut profiles: Vec<Profile> = store
@@ -413,21 +454,27 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     let own = app.and_then(|dir| dir.read_private("profile.json").ok());
     profiles.extend(own.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
     for profile in &profiles {
-        if let Err(e) = revoke(profile).await {
-            commands::print_line(&format!(
+        match revoke(profile).await {
+            Err(e) => commands::print_line(&format!(
                 "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
                 profile.origin
-            ))?;
+            ))?,
+            // The profile stays until its listener is gone, but not what it signs in with.
+            Ok(()) if left.listener && store.load(&profile.profile_id).is_ok() => {
+                let id = &profile.profile_id;
+                store.update(id, Profile::clear_credentials).await?;
+            }
+            Ok(()) => {}
         }
     }
     for gone in adapters::remove_clients(receipt)? {
-        stays |= gone.stays;
+        left.stays |= gone.stays;
         commands::print_line(&gone.text)?;
     }
     for (name, path) in adapters::unlisted(homes, receipt) {
-        stays = true;
+        left.stays = true;
         commands::print_line(&format!(
-            "{name} still starts Zack, and nothing says that Zack wrote that. Take the zack entry out of {} yourself",
+            "{name} still starts Zack. That entry is not on Zack's list, so you added it yourself or the list is gone. Take it out of {}",
             path.display()
         ))?;
     }
@@ -448,7 +495,7 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
         ))?;
     }
     commands::print_line("This computer is signed out of Zack.")?;
-    Ok(stays)
+    Ok(left)
 }
 /// What a file that Zack writes for itself holds. These files change all the time, so the receipt
 /// has no digest of them.
@@ -627,25 +674,31 @@ fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<
         outcome => Ok((file, outcome != Outcome::Unchanged)),
     }
 }
-/// Stops the listener of a profile. Returns its files that are still there.
+/// Stops the listener of a profile. Returns one sentence for each of its files that is still there.
 async fn end_listener(
     store: &Store,
     receipt: &Receipt<'_>,
     id: &str,
     homes: &Homes,
-) -> Result<Vec<PathBuf>> {
-    let mut files = daemon::service_files(id, homes).to_vec();
-    if files.iter().all(|f| receipt.state(f) != State::Theirs) {
+) -> Result<Vec<String>> {
+    let files = daemon::service_files(id, homes);
+    let theirs = files.iter().filter(|f| receipt.state(f) == State::Theirs);
+    let theirs = theirs.map(|file| {
+        format!(
+            "The listener is still set up in {}, because that file is not as Zack left it. Remove it",
+            file.display()
+        )
+    });
+    let mut stays: Vec<String> = theirs.collect();
+    if stays.is_empty() {
+        let mut files = files.iter();
+        let say = &mut |_, text| stays.push(text);
         daemon::end_service(id, homes, || {
-            // What cannot be removed is named by the caller.
-            files
-                .iter()
-                .try_for_each(|file| receipt.take_one(file, "listener", &mut |_, _| {}))
+            files.try_for_each(|file| receipt.take_one(file, "listener", say))
         })?;
     }
     daemon::stop(store, id).await;
-    files.retain(|file| file.symlink_metadata().is_ok());
-    Ok(files)
+    Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
     let http = http_client(&profile.origin)?;
@@ -881,7 +934,7 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
             let profile = profile(origin, &app, token, new_profile_id(origin))?;
             let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
             let dir = store.home().private_child(APP_DIR)?;
-            dir.write("profile.json", &bytes, 0o600)
+            own::write(&dir, "profile.json", &bytes)
         };
         if let Err(e) = kept.await {
             commands::print_line(&format!("The app will ask you to sign in. {e}"))?;
