@@ -450,12 +450,15 @@ impl Book {
         let labels = issue.labels.into_iter().flatten().filter_map(name);
         let mut labels: Vec<String> = labels.collect();
         labels.sort();
-        let mut text = format!("# Z-{} {}\n\n", issue.number, plain(&issue.title));
+        let mut text = format!("# Z-{} {}\n", issue.number, plain(&issue.title));
         fields(
             &mut text,
             [
                 ("Status", Some(status(issue.status))),
-                ("Priority", issue.priority.map(|p| word(&p))),
+                (
+                    "Priority",
+                    issue.priority.map(|p| word(&p)).filter(|p| p != "None"),
+                ),
                 ("Person", issue.assignee.map(|a| self.person(a))),
                 ("Project", issue.project.and_then(|p| linked("project", p))),
                 ("Labels", (!labels.is_empty()).then(|| labels.join(", "))),
@@ -473,7 +476,7 @@ impl Book {
             text.push_str(&format!("\n{}\n", self.markdown(from, &body)));
         }
         if let Some(stand) = issue.stand {
-            text.push_str("\n## Where it stands\n\n");
+            text.push_str("\n## Where it stands\n");
             let list = [
                 ("Goal", stand.goal),
                 ("Done", stand.done),
@@ -534,9 +537,9 @@ impl Book {
 
     fn project(&self, data: &Data, id: Id, from: &str) -> Result<String> {
         let project: Project = data.get("project", id)?;
-        let mut text = format!("# {}\n\n", plain(&project.name));
+        let mut text = format!("# {}\n", plain(&project.name));
         if let Some(goal) = &project.goal {
-            text.push_str(&format!("{}\n\n", self.markdown(from, goal)));
+            text.push_str(&format!("\n{}\n", self.markdown(from, goal)));
         }
         fields(
             &mut text,
@@ -589,10 +592,12 @@ impl Book {
 
 /// The short list at the head of a file.
 fn fields<const N: usize>(text: &mut String, fields: [(&str, Option<String>); N]) {
-    for (name, value) in fields {
-        if let Some(value) = value {
-            text.push_str(&format!("- {name}: {value}\n"));
-        }
+    let lines = fields.into_iter();
+    let lines: String = lines
+        .filter_map(|(name, value)| Some(format!("- {name}: {}\n", value?)))
+        .collect();
+    if !lines.is_empty() {
+        text.push_str(&format!("\n{lines}"));
     }
 }
 fn count(n: usize, what: &str) -> String {
