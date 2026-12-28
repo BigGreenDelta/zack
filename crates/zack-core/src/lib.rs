@@ -120,18 +120,18 @@ impl Core {
         envelope: Envelope,
         deadline: Deadline,
     ) -> Result<Output, ErrorCode> {
-        self.dispatch_at_epoch(principal, envelope, deadline, None)
+        self.dispatch_at_restore(principal, envelope, deadline, None)
             .await
     }
 
-    /// An offline edit can name the replica epoch in which it was queued.
+    /// An offline edit can name the restore generation in which it was queued.
     /// After a restore, even the same revision can describe a different edit.
-    pub async fn dispatch_at_epoch(
+    pub async fn dispatch_at_restore(
         &self,
         principal: Principal,
         envelope: Envelope,
         deadline: Deadline,
-        epoch: Option<zack_proto::Seq>,
+        restores: Option<zack_proto::Seq>,
     ) -> Result<Output, ErrorCode> {
         let work = async {
             // Waiting holds no transaction, so it cannot run inside the usual one.
@@ -140,7 +140,7 @@ impl Core {
                 let page = requests::wait(self, principal, *input, deadline).await?;
                 return Ok(Output::Public(access::json(&page)?));
             }
-            self.with_tx(principal, envelope, epoch).await
+            self.with_tx(principal, envelope, restores).await
         };
         tokio::time::timeout_at(deadline, work)
             .await
@@ -150,7 +150,7 @@ impl Core {
         &self,
         p: Principal,
         envelope: Envelope,
-        epoch: Option<zack_proto::Seq>,
+        restores: Option<zack_proto::Seq>,
     ) -> Result<Output, ErrorCode> {
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
@@ -169,9 +169,9 @@ impl Core {
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
         well_formed(&key)?;
         let (mut tx, current) = self.write(p).await?;
-        let epoch_changed = epoch.is_some_and(|epoch| epoch.get() != current);
+        let restored = restores.is_some_and(|value| value.get() != current);
         let done = self
-            .execute(&mut tx, p, envelope.input, key, epoch_changed)
+            .execute(&mut tx, p, envelope.input, key, restored)
             .await?;
         let hint = finish(&mut tx, p, std::slice::from_ref(&done)).await?;
         tx.commit().await.map_err(access::db)?;
@@ -267,14 +267,13 @@ impl Core {
     async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
         let mut tx = self.pool.begin().await.map_err(access::db)?;
         access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
-        let epoch =
-            sqlx::query_scalar("SELECT access_epoch FROM workspaces WHERE id=$1 FOR UPDATE")
-                .bind(p.workspace)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(access::db)?
-                .ok_or(ErrorCode::Forbidden)?;
-        Ok((tx, epoch))
+        let restores = sqlx::query_scalar("SELECT restores FROM workspaces WHERE id=$1 FOR UPDATE")
+            .bind(p.workspace)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(access::db)?
+            .ok_or(ErrorCode::Forbidden)?;
+        Ok((tx, restores))
     }
 
     /// Run one write, or answer it from its receipt.
@@ -284,7 +283,7 @@ impl Core {
         p: Principal,
         input: Input,
         key: String,
-        epoch_changed: bool,
+        restored: bool,
     ) -> Result<Done, ErrorCode> {
         let op = input.name();
         let call = Call {
@@ -302,8 +301,8 @@ impl Core {
                 });
             }
             // Only new work can overwrite a restored record. A committed
-            // retry must still return its receipt after an epoch change.
-            auth::Write::Fresh(_) if epoch_changed => return Err(ErrorCode::CursorExpired),
+            // retry must still return its receipt after a restore.
+            auth::Write::Fresh(_) if restored => return Err(ErrorCode::CursorExpired),
             auth::Write::Fresh(digest) => digest,
         };
         let start = sync::progress(tx, p.workspace).await?;

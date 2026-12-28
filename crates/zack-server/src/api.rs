@@ -144,8 +144,8 @@ pub(crate) async fn run(
     deadline: Deadline,
     source: Source,
 ) -> Result<Reply, ErrorCode> {
-    let (mcp, epoch) = match source {
-        Source::Rest(epoch) => (false, epoch),
+    let (mcp, restores) = match source {
+        Source::Rest(restores) => (false, restores),
         Source::Mcp => (true, None),
     };
     if !caller.permits(op) || !caller.may_send(&input) {
@@ -174,7 +174,7 @@ pub(crate) async fn run(
     };
     let data = app
         .core
-        .dispatch_at_epoch(principal, envelope, deadline, epoch)
+        .dispatch_at_restore(principal, envelope, deadline, restores)
         .await?;
     match (before, &key) {
         (None, Some(key)) => written(app, caller, data, key).await,
@@ -408,10 +408,10 @@ async fn op(
             "Writes need an Idempotency-Key header of 16 to 128 ASCII characters.",
         ));
     }
-    let epoch = if op.kind == Kind::Read {
+    let restores = if op.kind == Kind::Read {
         None
     } else {
-        let mut values = parts.headers.get_all("if-zack-epoch").iter();
+        let mut values = parts.headers.get_all("if-zack-restore").iter();
         match (values.next(), values.next()) {
             (None, _) => None,
             (Some(value), None) => Some(
@@ -424,7 +424,17 @@ async fn op(
         }
     };
     let deadline = Deadline::now() + DEADLINE;
-    match run(&app, &caller, op, input, key, deadline, Source::Rest(epoch)).await {
+    match run(
+        &app,
+        &caller,
+        op,
+        input,
+        key,
+        deadline,
+        Source::Rest(restores),
+    )
+    .await
+    {
         Ok(reply) => success(reply),
         Err(code) => Err(Problem(failure(&app, &caller, op, code, id).await)),
     }

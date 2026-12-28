@@ -4,7 +4,7 @@
 //! under the single sequence number the dispatcher allocates before commit.
 
 use crate::access::{
-    Cursor, Viewer, accountable, canonical, concealed, concealed_among, db, json, now, object,
+    Cursor, Viewer, accountable, canonical, concealed, concealed_among, db, json, object,
     provenance, redact, resolve_many, unjson, visible, visible_facts,
 };
 use crate::backlinks::{self, Around};
@@ -2263,7 +2263,13 @@ pub async fn sync_page(
     if epoch.is_some_and(|e| e != viewer.epoch) || (epoch.is_none() && since > Seq::ZERO) {
         return Err(CursorExpired);
     }
-    let time = now(&mut tx).await?;
+    let (time, generation): (Time, i64) =
+        sqlx::query_as("SELECT clock_timestamp(), restores FROM workspaces WHERE id=$1")
+            .bind(auth.workspace)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+    let restores = Some(Seq::new(generation)?);
     let position = match cursor {
         Some(cursor) => Some(Position::read(&viewer, since, time, cursor).ok_or(CursorExpired)?),
         None => None,
@@ -2315,6 +2321,7 @@ pub async fn sync_page(
             None
         };
         SyncPage {
+            restores,
             mode: SyncMode::Snapshot,
             epoch: viewer.epoch,
             through: if more { Seq::ZERO } else { through },
@@ -2376,6 +2383,7 @@ pub async fn sync_page(
             expires,
         };
         SyncPage {
+            restores,
             mode: SyncMode::Delta,
             epoch: viewer.epoch,
             through,

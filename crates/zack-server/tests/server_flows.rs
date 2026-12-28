@@ -1933,12 +1933,12 @@ async fn a_pinned_server_connects_its_own_workspace_only() {
 // REST, sync and live hints
 
 #[tokio::test]
-async fn queued_writes_check_the_original_epoch_but_committed_retries_still_replay() {
+async fn queued_writes_check_the_restore_counter_but_committed_retries_still_replay() {
     let lab = Lab::new().await;
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Desktop", "zack-app").await;
     let original = lab
-        .count("SELECT access_epoch FROM workspaces WHERE id=$1")
+        .count("SELECT restores FROM workspaces WHERE id=$1")
         .await
         .to_string();
     let issue = Id::new_v4();
@@ -1947,9 +1947,9 @@ async fn queued_writes_check_the_original_epoch_but_committed_retries_still_repl
         .op(&lab, "issue.create", create, "create-before-restore")
         .await
         .is(200);
-    let send = async |key: &str, epochs: &[&str], expected: &str| {
+    let send = async |key: &str, counters: &[&str], expected: &str| {
         let mut headers = vec![("idempotency-key", key)];
-        headers.extend(epochs.iter().map(|epoch| ("if-zack-epoch", *epoch)));
+        headers.extend(counters.iter().map(|counter| ("if-zack-restore", *counter)));
         lab.proven(
             &device.key,
             "POST",
@@ -1961,11 +1961,43 @@ async fn queued_writes_check_the_original_epoch_but_committed_retries_still_repl
         )
         .await
     };
+    // A colleague narrows visibility while this client's edit is offline.
+    // The cursor expires, but the edit to an unrelated issue must still land.
+    let (_, email) = lab.human("other", "member").await;
+    let other = lab.sign_in(&email).await;
+    let other = lab.connect(&other, "Other", "zack-app").await;
+    let theirs = Id::new_v4();
+    other
+        .op(
+            &lab,
+            "issue.create",
+            json!({"id":theirs,"mode":"commit","fields":{"title":"Private soon"}}),
+            "another-issue-00001",
+        )
+        .await
+        .is(200);
+    let access = lab
+        .count("SELECT access_epoch FROM workspaces WHERE id=$1")
+        .await;
+    other
+        .op(
+            &lab,
+            "issue.update",
+            json!({"id":theirs,"expected":"1","patch":{"scope":"private"}}),
+            "make-private-00001",
+        )
+        .await
+        .is(200);
+    assert!(
+        lab.count("SELECT access_epoch FROM workspaces WHERE id=$1")
+            .await
+            > access
+    );
     let first = send("original-write-0001", &[&original], "1")
         .await
         .is(200)
         .json();
-    lab.exec("UPDATE workspaces SET access_epoch=access_epoch+1 WHERE id=$1")
+    lab.exec("UPDATE workspaces SET access_epoch=access_epoch+1, restores=restores+1 WHERE id=$1")
         .await;
     assert_eq!(
         send("original-write-0001", &[&original], "1")
@@ -1980,7 +2012,7 @@ async fn queued_writes_check_the_original_epoch_but_committed_retries_still_repl
     let stale = send(pending, &[&original], "2").await.is(410).json();
     assert_eq!(stale["error"]["code"], "cursor_expired");
     assert_eq!(
-        lab.count("SELECT rev FROM issues WHERE workspace_id=$1")
+        lab.count("SELECT rev FROM issues WHERE workspace_id=$1 AND title='original-write-0001'")
             .await,
         2
     );
