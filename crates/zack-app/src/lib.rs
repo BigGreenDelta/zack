@@ -3,6 +3,7 @@ pub mod app;
 pub mod demo;
 pub mod icons;
 pub mod keys;
+pub mod look;
 pub mod model;
 pub mod platform;
 pub mod scenes;

@@ -24,19 +24,15 @@ env:
   RUNE: --locked --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75
 
 jobs:
-  # PROBE on this draft only: the packages rest until the glass is chosen.
+  # PROBE, the real jobs come back before review.
   mac-desktop:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release -p zack-app
-      - run: scripts/desktop/probe-macos.sh target/release/zack-app shots
-        timeout-minutes: 20
+      - run: scripts/desktop/probe-macos.sh shots
       - uses: actions/upload-artifact@v7
         if: always()
         with:

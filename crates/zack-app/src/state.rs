@@ -1,8 +1,9 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::look::Look;
 use crate::model::*;
 use crate::store::Legacy;
-use crate::theme::{Accent, Bead, Theme, Tokens};
+use crate::theme::{Accent, Bead, Theme};
 use crate::{demo, icons, sync};
 use rune::{Icon, SecretInput, TextEdit, Tx};
 use serde_json::{Value, json};
@@ -164,6 +165,11 @@ pub enum Act {
     ThemePicker,
     Theme(Theme),
     Accent(Accent),
+    /// 0 solid to 100 clear. `done` once the slider rests.
+    Glass {
+        to: u8,
+        done: bool,
+    },
     Team,
     Mini,
     Undo {
@@ -257,7 +263,7 @@ pub fn key_name(s: &str) -> String {
 
 pub struct State {
     pub db: Db,
-    pub t: Tokens,
+    pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
     pub item: Option<String>,
@@ -370,7 +376,7 @@ impl State {
                 .collect(),
             access: HashMap::new(),
             db,
-            t: Tokens::new(theme, accent),
+            t: Look::new(theme, accent),
             screen: Screen::Inbox,
             cur: String::new(),
             view: "All".into(),
@@ -456,13 +462,7 @@ impl State {
     /// Remember theme and accent on this device.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
         if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut w = text.split_whitespace();
-            let theme = w.next().and_then(Theme::parse).unwrap_or(self.t.theme);
-            let accent = w
-                .next()
-                .and_then(Accent::parse)
-                .unwrap_or(self.t.accent_name);
-            self.t = Tokens::new(theme, accent);
+            self.t = self.t.parse(&text);
         }
         self.prefs = Some(path);
         self
@@ -1001,7 +1001,7 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini, s.bound) = (self.t, self.mini, self.bound);
+        (s.t, s.mini, s.bound) = (self.t.clone(), self.mini, self.bound);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.prefs = self.prefs.take();
@@ -1011,16 +1011,16 @@ impl State {
         *self = s;
     }
 
-    fn set_theme(&mut self, theme: Theme, accent: Accent) {
-        self.t = Tokens::new(theme, accent);
+    fn set_look(&mut self, look: Look) {
+        self.t = look;
+        self.save_look();
+    }
+    fn save_look(&self) {
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(
-                p,
-                format!("{} {}\n", theme.id(), accent.name().to_lowercase()),
-            ) {
+            if let Err(e) = std::fs::write(p, self.t.text()) {
                 tracing::warn!("theme not saved: {e}");
             }
         }
@@ -1965,8 +1965,15 @@ impl State {
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
             }
-            Act::Theme(t) => self.set_theme(t, self.t.accent_name),
-            Act::Accent(a) => self.set_theme(self.t.theme, a),
+            Act::Theme(t) => self.set_look(self.t.with(t, self.t.seeds.accent)),
+            Act::Accent(a) => self.set_look(self.t.with(self.t.seeds.theme, a)),
+            Act::Glass { to, done } => {
+                self.t = self.t.with_glass(to);
+                // A slider under the pointer moves often. Only where it stops is worth a write.
+                if done {
+                    self.save_look();
+                }
+            }
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
@@ -2050,7 +2057,7 @@ impl State {
             }
             Act::ToggleBound => self.bound = !self.bound,
             Act::ResetDemo => {
-                let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let (t, prefs, demo) = (self.t.clone(), self.prefs.take(), self.demo);
                 let shell = std::mem::take(&mut self.shell);
                 *self = Self::mock();
                 (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);

@@ -270,9 +270,8 @@ pub fn run(args: Args) -> Result<(), String> {
         .ok()
         .filter(|_| still)
         .and_then(|f| platform::frame::pretend(&f));
-    let app = App::new(spec())
+    let app = platform::glass::open(App::new(spec()), &mut state)
         .color_scheme(platform::frame::scheme(state.t.theme))
-        .transparent(platform::glass::probe().is_some())
         .with_state(state)
         .on_key_capture(capture);
     platform::attach(app, data_dir()).run();

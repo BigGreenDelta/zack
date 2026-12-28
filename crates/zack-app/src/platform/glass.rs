@@ -1,36 +1,144 @@
-//! PROBE, replaced before review: which native material shows what.
-//! `ZACK_GLASS=<material>[:<window tint %>:<panel tint %>]`, `bare` as a tint draws the material alone.
-use rune::{El, MacVisualEffectMaterial as M, MaterialParams, SystemMaterial, el};
+//! The window's glass: what the system can put behind it, and asking for it.
+//!
+//! macOS: one native material as large as the window, below everything we draw. Windows 11: Acrylic.
+//! Wayland: blur by the compositor. Everywhere else, and while the system does not want
+//! transparency, the window is solid. Nothing here chooses a colour, see `look.rs`.
+use crate::look::Behind;
+use crate::state::State;
+use rune::{App, Cx, El, SystemMaterial, Tx, WindowBackdrop, el};
+use std::cell::Cell;
 
-pub fn probe() -> Option<(SystemMaterial, MaterialParams, Option<(f32, f32)>)> {
-    let v = std::env::var("ZACK_GLASS").ok()?;
-    let mut w = v.split(':');
-    let name = w.next()?;
-    let p = MaterialParams::new();
-    let (m, p) = match name {
-        "glass" => (SystemMaterial::Glass, p),
-        "sidebar" => (SystemMaterial::Sidebar, p),
-        "popover" => (SystemMaterial::Popover, p),
-        "under" => (
-            SystemMaterial::Popover,
-            p.macos_material(M::UnderWindowBackground),
-        ),
-        "hud" => (SystemMaterial::Popover, p.macos_material(M::HudWindow)),
-        "full" => (SystemMaterial::Popover, p.macos_material(M::FullScreenUi)),
-        "always" => (SystemMaterial::Popover, p.macos_material(M::Sidebar)),
-        _ => return None,
-    };
-    let mut n = || w.next()?.parse::<f32>().ok().map(|x| x / 100.0);
-    let tints = n().zip(n());
-    Some((m, p, tints))
+#[derive(Default)]
+pub struct Glass {
+    /// The window was asked to be see-through.
+    asked: bool,
+    /// And has been for a frame, so a surface that is not solid cannot open a hole.
+    ready: bool,
+    /// Why this system cannot show glass, in about five words. Seen by the last frame.
+    why: Cell<Option<&'static str>>,
+    /// A picture as another system would show it. See [`pretend`].
+    pretend: Option<Behind>,
+}
+impl Glass {
+    pub fn why(&self) -> Option<&'static str> {
+        self.why.get()
+    }
 }
 
-pub fn behind(size: (f32, f32), root: El) -> El {
-    match probe() {
-        None => root,
-        Some((m, p, tints)) => {
-            let e = el().size(size.0, size.1).system_material_with(m, p);
-            if tints.is_some() { e.child(root) } else { e }
-        }
+const BACKDROP: WindowBackdrop = if cfg!(windows) {
+    WindowBackdrop::Acrylic
+} else if cfg!(target_os = "macos") {
+    // A material element does it there, and no backdrop exists.
+    WindowBackdrop::None
+} else {
+    WindowBackdrop::Blur
+};
+
+/// X11 has no blur, and a see-through window there would only cost.
+fn possible() -> bool {
+    cfg!(any(target_os = "macos", windows))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// A window whose look has glass opens with it, so the first frame is the right one.
+pub fn open(app: App<State>, s: &mut State) -> App<State> {
+    if super::still() {
+        return if pretend(s) {
+            app.transparent(true)
+        } else {
+            app
+        };
     }
+    if s.t.seeds.glass == 0 || !possible() {
+        return app;
+    }
+    (s.shell.glass.asked, s.shell.glass.ready) = (true, true);
+    app.transparent(true).window_backdrop(BACKDROP)
+}
+
+/// `ZACK_GLASS=mac:60 zack-app --mock --scene inbox-dark --snap out.png` takes the picture on the
+/// glass of another system. What is behind the window stays see-through in the file.
+fn pretend(s: &mut State) -> bool {
+    let Ok(text) = std::env::var("ZACK_GLASS") else {
+        return false;
+    };
+    let (name, glass) = text.split_once(':').unwrap_or((&text, ""));
+    let behind = match name {
+        "mac" => Behind::Mac,
+        "acrylic" => Behind::Acrylic,
+        "blur" => Behind::Blur,
+        _ => return false,
+    };
+    s.t.pretend(behind);
+    if let Ok(n) = glass.parse() {
+        s.t = s.t.with_glass_everywhere(n);
+    }
+    s.shell.glass.pretend = Some(behind);
+    true
+}
+
+/// After every poll: the window follows the look. True if the next frame looks different.
+pub(super) fn dress(s: &mut State, tx: &mut Tx) -> bool {
+    let want = s.t.seeds.glass > 0 && possible() && !super::still();
+    let g = &mut s.shell.glass;
+    if want == g.asked {
+        return want && !std::mem::replace(&mut g.ready, true);
+    }
+    (g.asked, g.ready) = (want, false);
+    if cfg!(target_os = "macos") {
+        tx.set_window_transparent(want);
+    } else {
+        // Windows makes a new window for this. Once is enough, a solid look covers it completely.
+        tx.set_window_backdrop(if want { BACKDROP } else { WindowBackdrop::None });
+    }
+    tx.request_poll();
+    want
+}
+
+/// Tells the look what is behind this frame.
+pub fn look(s: &State, cx: &Cx<State>) {
+    let g = &s.shell.glass;
+    if super::still() {
+        s.t.show(g.pretend);
+        return;
+    }
+    let why = why(cx);
+    g.why.set(why);
+    let shows = g.ready
+        && why.is_none()
+        && (cfg!(target_os = "macos") || cx.window_backdrop().is_active())
+        // Windows itself paints a plain grey behind a window that is not in front.
+        && (!cfg!(windows) || cx.window_focused());
+    s.t.show(shows.then_some(Behind::HERE));
+}
+
+fn why(cx: &Cx<State>) -> Option<&'static str> {
+    if cx.system_reduced_transparency() {
+        return Some(if cfg!(windows) {
+            "Transparency effects are off"
+        } else {
+            "Reduce transparency is on"
+        });
+    }
+    if cfg!(target_os = "macos") || cx.window_backdrop_supported(BACKDROP) {
+        return None;
+    }
+    Some(if cfg!(windows) {
+        "Needs Windows 11 and graphics"
+    } else if possible() {
+        "This desktop cannot blur windows"
+    } else {
+        "X11 cannot blur windows"
+    })
+}
+
+/// The material, as large as the window. One view, so there is no seam anywhere.
+pub fn below(s: &State, size: (f32, f32), root: El) -> El {
+    if !cfg!(target_os = "macos") || !s.t.real || super::still() {
+        return root;
+    }
+    el().key("glass")
+        .size(size.0, size.1)
+        .system_material(SystemMaterial::Sidebar)
+        .child(root)
 }

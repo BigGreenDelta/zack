@@ -191,6 +191,8 @@ pub struct Tokens {
     /// Key cap edge on a solid fill.
     pub on_line: Color,
     pub clear: Color,
+    /// The surfaces are tints over a material of the system (`look.rs`).
+    pub real: bool,
 }
 impl std::ops::Deref for Tokens {
     type Target = Base;
@@ -218,19 +220,25 @@ impl Tokens {
             ),
             on_line: a(0xFFFFFF, 0.5),
             clear: a(0x000000, 0.0),
+            real: false,
         }
     }
     pub fn bead(&self, b: Bead) -> Color {
         self.beads[b as usize]
     }
+    /// Panes are see-through, over a painted ground or over the desktop itself.
     pub fn glass(&self) -> bool {
-        self.theme == Theme::Glass
+        self.theme == Theme::Glass || self.real
     }
     /// Opaque paint for a sticky header whose top is at `y` of a `height` tall window. On glass it is
     /// exactly what the pane shows there, so rows never shine through and no band is visible.
     pub fn sticky(&self, y: f32, h: f32, height: f32) -> [Color; 2] {
         if !self.glass() {
             return [self.group; 2];
+        }
+        if self.real {
+            // Nobody knows what is behind this window, so the header is a pane of its own.
+            return [self.panel_solid.alpha(0.96); 2];
         }
         let at = |y: f32| {
             let k = (y / height.max(1.0)).clamp(0.0, 1.0);
@@ -290,7 +298,7 @@ impl Tokens {
     }
     /// Light falls off down a glass card. Everywhere else a card is one flat fill.
     pub fn card(&self) -> [Color; 2] {
-        if self.glass() {
+        if self.theme == Theme::Glass {
             [a(0xC9D8F0, 0.11), a(0xC9D8F0, 0.05)]
         } else {
             [self.elevated; 2]
@@ -841,6 +849,33 @@ mod tests {
                 assert!(c >= 5.5, "{theme:?}: {c}");
             }
         }
+    }
+
+    /// The approved looks, frozen. A number changes here only when the owner changed a look.
+    #[test]
+    fn a_ready_look_does_not_change_by_one_value() {
+        let sum = |theme| {
+            let mut sum = 0xCBF2_9CE4_8422_2325_u64;
+            for accent in Accent::ALL {
+                let t = Tokens::new(theme, accent);
+                let all = (t.base, t.accent, t.on, t.on2, t.on_line, t.clear);
+                let paint = (t.card(), t.overlay_shadow(), t.card_shadow());
+                let more = (t.overlay_blur(), t.sticky(40.0, 32.0, 900.0));
+                for b in format!("{all:?} {paint:?} {more:?}").bytes() {
+                    sum = (sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
+                }
+            }
+            sum
+        };
+        assert_eq!(
+            Theme::ALL.map(sum),
+            [
+                14689934328545628139,
+                5420594449043109816,
+                9490496668866316736,
+                13170620467093773042
+            ]
+        );
     }
 
     #[test]

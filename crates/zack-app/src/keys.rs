@@ -223,6 +223,11 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             match k {
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
+                K::Up | K::Down if s.shell.glass.why().is_none() => {
+                    let by = if matches!(k, K::Up) { 10 } else { -10 };
+                    let to = s.t.seeds.glass.saturating_add_signed(by).min(100);
+                    go(s, Act::Glass { to, done: true })
+                }
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
                 _ => true,
             }

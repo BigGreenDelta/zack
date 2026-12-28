@@ -8,6 +8,7 @@ use crate::theme::{Accent, Theme, Tokens};
 use rune::{
     Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, secret_input, text_input,
 };
+use rune_headless::Slider;
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
@@ -480,9 +481,63 @@ fn theme(s: &State) -> El {
                 .role("radiogroup")
                 .label("Accent")
                 .children(Accent::ALL.map(swatch)),
-        );
+        )
+        .child(hair(t.line).my(7.0))
+        .child(glass(s));
     let e = sheen(t, overlay(t, e)).raise().modal(true, close);
     grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
+}
+
+/// How much of the desktop shines through. Where the system cannot do it, the line says why.
+fn glass(s: &State) -> El {
+    const KNOB: f32 = 14.0;
+    let t = &s.t;
+    let why = s.shell.glass.why();
+    let now = if why.is_some() { 0 } else { t.seeds.glass };
+    let value = match now {
+        0 => "Solid".into(),
+        n => format!("{n} %"),
+    };
+    let share = f32::from(now) / 100.0;
+    let bar = |c| el().h(3.0).radius(1.5).fill(c);
+    let track = row()
+        .h(20.0)
+        .items_center()
+        .child(bar(t.accent.solid).w(0.0).grow(share))
+        .child(
+            el().size(KNOB, KNOB)
+                .radius(KNOB / 2.0)
+                .fill(t.accent.solid)
+                .border(3.0, t.on),
+        )
+        .child(bar(t.line2).w(0.0).grow(1.0 - share));
+    let slider = Slider::new("glass", f32::from(now))
+        .range(0.0..=100.0)
+        .step(5.0)
+        .knob_size(KNOB)
+        .label("Glass")
+        .value_text(&*value)
+        .disabled(why.is_some())
+        .on_change_tx(|s: &mut State, v, done, tx| {
+            s.pointer = true;
+            let to = v.round() as u8;
+            s.run(Act::Glass { to, done }, tx);
+        })
+        .content(if why.is_some() {
+            track.opacity(0.4)
+        } else {
+            track
+        })
+        .build();
+    let head = row().px(6.0).child(txt("Glass", META, t.ink3)).child(gap());
+    let head = match why {
+        None => head.child(txt(value, num(META_M), t.ink)),
+        Some(_) => head,
+    };
+    col()
+        .child(head)
+        .children(why.map(|w| txt(w, META, t.ink3).px(6.0).mt(2.0)))
+        .child(slider.mx(6.0))
 }
 
 fn prop(s: &State, p: Prop, g: El, l: &str) -> El {

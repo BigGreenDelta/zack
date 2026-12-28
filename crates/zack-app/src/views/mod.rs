@@ -59,6 +59,7 @@ pub fn wordmark(t: &crate::theme::Tokens, height: f32, letter: bool) -> El {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::platform::glass::look(s, cx);
     let t = &s.t;
     cx.zoom(s.shell.zoom());
     let size = cx.window_size();
@@ -68,11 +69,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pt(f.down)
         .font(BODY)
         .color(t.ink);
-    let tints = crate::platform::glass::probe().and_then(|p| p.2);
-    root = match (tints, t.ground) {
-        (Some((w, _)), g) => root.fill(g.map_or(t.canvas, |g| g[0]).alpha(w)),
-        (_, Some([top, bottom])) => root.gradient(top, bottom),
-        _ => root.fill(t.canvas),
+    root = match t.ground {
+        Some([top, bottom]) => root.gradient(top, bottom),
+        None => root.fill(t.canvas),
     };
     let content = match s.screen {
         _ if s.locked.is_some() => empty(
@@ -108,7 +107,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .radius(10.0)
-        .fill(tints.map_or(t.panel, |p| t.panel_solid.alpha(p.1)))
+        .fill(t.panel)
         .border(1.0, t.line)
         .clip_rounded(10.0)
         .child(content);
@@ -145,7 +144,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(m) = crate::platform::context::view(s, size) {
         root = root.child(m);
     }
-    crate::platform::glass::behind(size, root)
+    crate::platform::glass::below(s, size, root)
 }
 
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
