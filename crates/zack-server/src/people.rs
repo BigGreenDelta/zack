@@ -710,7 +710,8 @@ async fn create(tx: &mut Tx<'_>, workspace: Id, name: &str, role: &str) -> Resul
     }
     Err(ErrorCode::Unavailable)
 }
-/// Back on the list, but not signed in: the address counts again once the new link is used.
+/// Back on the list, but not signed in. The address and Slack count again once the new link is used,
+/// or a button in an old Slack message would answer for them before that.
 async fn readmit(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -718,7 +719,7 @@ async fn readmit(
     renamed: Option<(&str, &str)>,
 ) -> Result<(), ErrorCode> {
     sqlx::query(
-        "UPDATE actors SET enabled=true,archived_at=NULL,verified_email=NULL,name=coalesce($3,name),
+        "UPDATE actors SET enabled=true,archived_at=NULL,verified_email=NULL,slack_user_id=NULL,name=coalesce($3,name),
            role=coalesce($4,'member'),rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2",
     )
     .bind(workspace)

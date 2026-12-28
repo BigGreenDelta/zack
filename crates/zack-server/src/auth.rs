@@ -436,8 +436,9 @@ async fn api_token(app: &App, token: &str) -> Result<Caller, ErrorCode> {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        tx.commit().await.map_err(db)?;
     }
+    // Release even a fresh token lookup before session opens its transaction.
+    tx.commit().await.map_err(db)?;
     Ok(session(app, workspace, id, None, Via::ApiToken)
         .await?
         .caller)
@@ -849,6 +850,8 @@ pub(crate) async fn finish_login(
         }
     }
     let mut tx = app.scoped(workspace, Id::nil()).await?;
+    // Whoever is being removed right now gets no session that a later invitation would revive.
+    crate::oauth::lock_workspace(&mut tx, workspace).await?;
     // The deadline holds here too, however long this waited for a connection.
     let consumed = sqlx::query(
         "UPDATE auth_challenges SET state='consumed',consumed_at=now()
