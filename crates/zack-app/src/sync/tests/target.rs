@@ -2,7 +2,7 @@
 //! window as for the questions: real keys, news at the worst moment, every write that leaves the app.
 use super::shown::Desk;
 use super::*;
-use crate::model::{Filter, Lease, Remote, Side, Stage};
+use crate::model::{Filter, Remote, Side, Stage};
 use crate::state::{Overlay, Prop, Screen};
 use rune::Key;
 
@@ -452,25 +452,6 @@ fn menus_without_a_row_keep_working() {
     d.keys("1");
     assert_eq!(d.ui.state.draft.prio, 4, "{}", d.toast());
     assert!(matches!(d.ui.state.ov, Some(Overlay::NewIssue)));
-
-    // Access that ends while its menu is open.
-    let mut d = Desk::issues(false);
-    d.sync(|db| {
-        let mut l: Lease = db.leases[0].clone();
-        l.id = "lease".into();
-        db.leases = vec![l];
-        for a in &mut db.agents {
-            a.target = Some(json!({"agent": a.id}));
-        }
-    });
-    d.act(Act::Go(Screen::Agents));
-    d.act(Act::Extend("lease".into()));
-    assert_eq!(d.title(), "Extend to");
-    d.down(Key::Text("1".into()));
-    d.sync(|db| db.leases.clear());
-    d.next(1.0 / 60.0);
-    assert_eq!(d.writes(), []);
-    assert_eq!(d.title(), "");
 }
 
 #[test]

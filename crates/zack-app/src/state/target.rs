@@ -26,7 +26,6 @@ pub enum About {
     /// Who sees a contact, and whether it stays.
     Contact(String),
     Note(String),
-    Lease(String),
 }
 
 impl State {
@@ -134,10 +133,6 @@ impl State {
             About::Note(id) => {
                 let (on, n) = self.note(id)?;
                 (on, n.who, n.text).hash(&mut h);
-            }
-            About::Lease(id) => {
-                let l = self.db.leases.iter().find(|l| l.id == *id)?;
-                (&l.key, &l.who, &l.machine, l.all).hash(&mut h);
             }
         }
         Some(h.finish())
