@@ -8,8 +8,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use zack_memory::meaning::{Model, Source, prepare};
-use zack_proto::Id;
+use zack_memory::meaning::{Model, READ, prepare};
 
 const ISSUES: usize = 5_000;
 const PAGES: usize = 1_000;
@@ -28,12 +27,7 @@ async fn copies(
 ) {
     let (mut content, mut vectors, mut from) = (vec![], vec![], vec![]);
     for (n, (title, body)) in texts.iter().enumerate() {
-        let source = Source {
-            document: Id::new_v4(),
-            title: title.clone(),
-            body: body.clone(),
-        };
-        for (text, vector) in prepare(model, &source).unwrap() {
+        for (text, vector) in prepare(model, title, body).unwrap() {
             content.push(text);
             vectors.push(vector.unwrap());
             from.push(n as i32);
@@ -61,9 +55,10 @@ async fn copies(
             SELECT $1,entity,$6,id,title,$6||':'||id FROM made),
          doc AS (INSERT INTO search_documents(workspace_id,id,entity_id,source_rev,title,normalized_text,content_digest)
             SELECT $1,doc,entity,1,title,lower(regexp_replace(normalize(body),'\s+',' ','g')),'' FROM made)
-         INSERT INTO search_passages(workspace_id,document_id,ordinal,model,content,embedding)
+         INSERT INTO search_passages(workspace_id,document_id,ordinal,model,content,embedding,digest)
             SELECT $1,m.doc,row_number() OVER (PARTITION BY m.doc ORDER BY p.n)-1,$7,p.content,
-                l2_normalize(p.embedding::vector+(SELECT array_agg((random()-0.5)*0.01)::vector FROM generate_series(1,384) WHERE m.n>0))
+                l2_normalize(p.embedding::vector+(SELECT array_agg((random()-0.5)*0.01)::vector FROM generate_series(1,384) WHERE m.n>0)),
+                (SELECT {READ} FROM (SELECT m.title,m.body) o)
             FROM made m JOIN unnest($8::int[],$9::text[],$10::text[]) WITH ORDINALITY p(origin,content,embedding,n) USING (origin)"
     ))
     .bind(w.ada.workspace)

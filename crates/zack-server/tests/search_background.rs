@@ -52,6 +52,9 @@ async fn the_server_reads_text_after_it_was_written() {
     .await
     .unwrap();
     assert_eq!(written.rows_affected(), 1);
+    // As a server without this list left it.
+    w.sql("DELETE FROM search_unread WHERE workspace_id=$1")
+        .await;
 
     // Without the files the work ends at once and search goes on by words.
     let (stop, stopping) = watch::channel(false);

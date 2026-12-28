@@ -25,6 +25,20 @@ pub struct Questions {
     pub long: Vec<Long>,
     pub nothing: Vec<String>,
     pub missing: Vec<String>,
+    /// Written by a reviewer who did not know the code: thirty records with a question each,
+    /// and twenty questions none of them answers.
+    pub records: Vec<Record>,
+    pub unanswered: Vec<String>,
+}
+#[derive(Deserialize)]
+pub struct Record {
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    /// The place of the issue a comment belongs to.
+    pub on: Option<usize>,
+    pub text: String,
+    pub q: String,
 }
 #[derive(Deserialize)]
 pub struct Long {
@@ -123,6 +137,42 @@ impl World {
             Err(error) => panic!("{op}: {error:?}"),
         }
     }
+    pub async fn sql(&self, sql: &str) {
+        let query = sqlx::query(sql).bind(self.ada.workspace);
+        query.execute(&self.admin).await.unwrap();
+    }
+    /// Saves a shared record. A comment names its issue instead of a title.
+    pub async fn save(&self, kind: &str, id: Id, project: Id, title: &str, text: &str) -> String {
+        let shared = "workspace";
+        let (op, input) = match kind {
+            "page" => (
+                "page.save",
+                json!({"id":id,"expected":"0","slug":format!("p-{id}"),"title":title,"markdown":text,
+                       "purpose":"knowledge","scope":shared}),
+            ),
+            "issue" => (
+                "issue.create",
+                json!({"id":id,"mode":"commit","fields":{"title":title,"body":text,"project":project}}),
+            ),
+            "comment" => ("issue.comment", json!({"id":id,"issue":title,"body":text})),
+            "contact" => (
+                "contact.save",
+                json!({"id":id,"expected":"0","name":title,"project":project,"scope":shared}),
+            ),
+            "project" => (
+                "project.save",
+                json!({"id":id,"expected":"0","name":title,"slug":format!("p-{id}"),"tier":"firma",
+                       "health":"unknown","archived":false}),
+            ),
+            _ => panic!("{kind}"),
+        };
+        self.call(self.ada, op, input).await;
+        if kind == "contact" {
+            let note = json!({"id":Id::new_v4(),"expected":"0","contact":id,"text":text});
+            self.call(self.ada, "note.save", note).await;
+        }
+        format!("{kind}:{id}")
+    }
     pub async fn page(&self, scope: &str, title: &str, text: &str) -> String {
         let id = Id::new_v4();
         let slug = format!("p-{id}");
@@ -145,10 +195,12 @@ impl World {
         .await;
     }
     pub async fn ask(&self, query: &str) -> Vec<Value> {
-        let found = self
-            .call(self.bob, "search", json!({"query":query,"limit":10}))
-            .await;
+        let found = self.answer(query).await;
         found["items"].as_array().unwrap().clone()
+    }
+    pub async fn answer(&self, query: &str) -> Value {
+        let input = json!({"query":query,"limit":10});
+        self.call(self.bob, "search", input).await
     }
     pub async fn teardown(self) {
         let sql = "SELECT table_name::text FROM information_schema.columns c JOIN information_schema.tables t
