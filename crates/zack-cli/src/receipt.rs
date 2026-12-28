@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
     path::{Path, PathBuf},
@@ -119,6 +119,8 @@ pub fn digest(bytes: &[u8]) -> String {
 pub struct Receipt<'a> {
     home: &'a Dir,
     list: RefCell<List>,
+    /// The person made something of theirs out of a thing of Zack, so it stays.
+    pub kept: Cell<bool>,
 }
 impl<'a> Receipt<'a> {
     /// Callers hold the `lock_clients` lock. A list that cannot be read is no empty list.
@@ -129,6 +131,7 @@ impl<'a> Receipt<'a> {
         let receipt = Self {
             home,
             list: RefCell::new(known.unwrap_or_default()),
+            kept: Cell::new(false),
         };
         let mut earlier = vec![];
         if fresh {
@@ -266,6 +269,11 @@ impl<'a> Receipt<'a> {
             None => drop(list.files.remove(path)),
         })
     }
+    /// The link on the list that leads to this file. It stays when the file gets another place.
+    pub fn link_to(&self, file: &Path) -> Option<PathBuf> {
+        let leads = |link: &&PathBuf| fs::canonicalize(link).is_ok_and(|to| to == file);
+        self.list().links.keys().find(leads).cloned()
+    }
     /// Puts a link in its place. The caller has asked for the `state` of the place.
     pub fn link(&self, path: &Path, target: &Path) -> Result<()> {
         if fs::read_link(path).is_ok_and(|to| to == target) {
@@ -301,10 +309,13 @@ impl<'a> Receipt<'a> {
         let at = path.display();
         match self.remove(path) {
             Ok(true) => {}
-            Ok(false) => say(
-                false,
-                format!("Your own version of the {what} stays in {at}"),
-            ),
+            Ok(false) => {
+                self.kept.set(true);
+                say(
+                    false,
+                    format!("Your own version of the {what} stays in {at}"),
+                );
+            }
             Err(e) => {
                 say(true, format!("The {what} is still in {at}: {e}"));
                 return Ok(());

@@ -5,6 +5,8 @@ compile_error!("zack-cli relies on Unix file modes, file locks and domain socket
 
 pub mod adapters;
 pub mod argv;
+pub mod asks;
+pub mod bridge;
 pub mod client;
 pub mod commands;
 pub mod connect;
@@ -16,14 +18,18 @@ pub mod export;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
+pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
 mod migrate;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod seat;
 pub mod setup;
+pub mod terms;
 pub mod toml_section;
+pub mod wake;
 pub mod yaml_entry;
 
 pub use door::dir;
@@ -406,7 +412,12 @@ pub async fn run(cli: Cli) -> Result<u8> {
             args,
         }
     };
-    let exe = || std::env::current_exe().at("zack binary");
+    // A Mac names the link that started this. Linux names the file in the app behind it.
+    let exe = |store: &Store| -> Result<PathBuf> {
+        let file = std::env::current_exe().at("zack binary")?;
+        let link = receipt::Receipt::of(store)?.link_to(&file);
+        Ok(link.unwrap_or(file))
+    };
     match cli.command {
         Command::Connect {
             url,
@@ -416,6 +427,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             no_daemon,
             label,
         } => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
             let options = connect::Options {
                 url,
                 mode: if switch {
@@ -426,12 +439,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 code,
                 daemon: !no_daemon,
                 label,
-                exe: exe()?,
-                homes: adapters::Homes::from_env()?,
+                exe: exe(&store)?,
+                homes,
                 json,
                 second: Duration::from_secs(1),
             };
-            let store = Store::from_env_for_setup(&options.homes.home)?;
             connect::run(&store, options).await?;
         }
         Command::Doctor => {
@@ -444,7 +456,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 code: adapters::uses_code(&receipt::Receipt::of(&store)?, &id),
                 daemon: true,
                 label: None,
-                exe: exe()?,
+                exe: exe(&store)?,
                 homes,
                 json: false,
                 second: Duration::from_secs(1),
@@ -455,9 +467,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
         }
         Command::Setup { action } => {
-            let homes = adapters::Homes::from_env()?;
-            let store = Store::from_env_for_setup(&homes.home)?;
-            setup::run(&store, &homes, action).await?;
+            setup::run(&adapters::Homes::from_env()?, action).await?;
         }
         Command::Daemon {
             foreground,
@@ -469,7 +479,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let id = store.select(profile.as_deref())?;
             if install_service {
                 let homes = adapters::Homes::from_env()?;
-                let path = connect::install_listener(&store, &id, &exe()?, &homes).await?;
+                let path = connect::install_listener(&store, &id, &exe(&store)?, &homes).await?;
                 commands::print_line(&format!("Installed {}", path.display()))?;
             } else if foreground {
                 match daemon::run(&store, &id, socket).await {
@@ -477,7 +487,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                     result => result?,
                 }
             } else {
-                let status = daemon::start_detached(&store, &id, &exe()?, socket).await?;
+                let status = daemon::start_detached(&store, &id, &exe(&store)?, socket).await?;
                 commands::print_line(&status.to_string())?;
             }
         }

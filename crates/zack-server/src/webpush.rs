@@ -1,6 +1,6 @@
 //! Web Push as the standards describe it: RFC 8030 to send, RFC 8291 to encrypt and RFC 8292
 //! to say who sends. The push service carries the message and cannot read it.
-use crate::keys::{b64, random, sha256};
+use crate::keys::{b64, random};
 use ring::{
     aead, agreement, hmac,
     rand::SystemRandom,
@@ -119,10 +119,8 @@ impl Identity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// The browser gave the subscription up.
+    /// The browser gave the subscription up, or the service will never take this.
     Gone,
-    /// The service will not take this however often it is sent.
-    Refused,
     /// Not now. Seconds to wait at least.
     Later(i64),
 }
@@ -150,23 +148,21 @@ impl Post {
             said: Default::default(),
         }
     }
-    /// A newer message with the same `topic` replaces one that is still on its way.
+    /// A newer message replaces one that is still on its way.
     pub async fn send(
         &self,
         identity: &Identity,
         contact: &str,
         address: &Address,
-        topic: &str,
-        urgent: bool,
         text: &str,
     ) -> Result<(), Failure> {
         if !address.usable() {
-            return Err(Failure::Refused);
+            return Err(Failure::Gone);
         }
-        let url = reqwest::Url::parse(&address.endpoint).map_err(|_| Failure::Refused)?;
+        let url = reqwest::Url::parse(&address.endpoint).map_err(|_| Failure::Gone)?;
         let pass = identity.pass(&url, contact, chrono::Utc::now().timestamp());
         let (Some(pass), Some(body)) = (pass, address.seal(text.as_bytes())) else {
-            return Err(Failure::Refused);
+            return Err(Failure::Gone);
         };
         #[cfg(test)]
         self.said
@@ -185,8 +181,8 @@ impl Post {
             .header("content-encoding", "aes128gcm")
             .header("content-type", "application/octet-stream")
             .header("ttl", "86400")
-            .header("urgency", if urgent { "high" } else { "normal" })
-            .header("topic", &b64(&sha256(topic.as_bytes()))[..32])
+            .header("urgency", "high")
+            .header("topic", "inbox")
             .body(body)
             .send()
             .await
@@ -198,9 +194,8 @@ impl Post {
             .unwrap_or(0_i64);
         match reply.status().as_u16() {
             200..=299 => Ok(()),
-            404 | 410 => Err(Failure::Gone),
             408 | 429 | 500..=599 => Err(Failure::Later(wait.clamp(0, 3600))),
-            _ => Err(Failure::Refused),
+            _ => Err(Failure::Gone),
         }
     }
 }

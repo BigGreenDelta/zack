@@ -1,7 +1,7 @@
 //! Puts an unpacked release in its place and takes it away again. `install.sh` calls this after
 //! it checked the signature. Everything here is on the receipt first.
 use crate::{
-    adapters::{Homes, Outcome},
+    adapters::{self, Homes, Outcome},
     commands, connect,
     door::{
         Edit, Form, Ours, Rules, Spot, edit_file, is_there, shift, take, tree_digest, writable,
@@ -11,10 +11,17 @@ use crate::{
     receipt::{Line, Receipt, State, What, digest},
 };
 use clap::{Args, Subcommand};
+use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+};
+use zack_proto::{
+    fork,
+    place::{APP_ID as ID, APP_LIST, LINUX_APP, LINUX_AROUND},
 };
 
 #[derive(Subcommand)]
@@ -25,6 +32,8 @@ pub enum Setup {
         #[arg(long)]
         data: PathBuf,
     },
+    /// Names what starts Zack here. Reads only the files of agents, and changes nothing.
+    Look,
 }
 #[derive(Args)]
 pub struct Install {
@@ -41,14 +50,19 @@ pub struct Install {
     #[arg(long)]
     origin: String,
 }
-pub async fn run(store: &Store, homes: &Homes, action: Setup) -> Result<()> {
+pub async fn run(homes: &Homes, action: Setup) -> Result<()> {
+    if matches!(action, Setup::Look) {
+        let lines = adapters::look_for_entries(homes);
+        return lines.iter().try_for_each(|line| commands::print_line(line));
+    }
+    let store = &Store::from_env_for_setup(&homes.home)?;
     match action {
+        Setup::Look => Ok(()),
         Setup::Install(new) => install(store, &homes.home, &new).await,
         Setup::Uninstall { data } => uninstall(store, homes, &data).await,
     }
 }
 
-const ID: &str = "io.github.duozokker.zack";
 /// The identifier in the property list of an app. Nothing else in the file says whose app it is.
 fn bundle_id(app: &Path) -> Option<String> {
     let text = fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
@@ -70,10 +84,10 @@ fn is_zack(app: &Path) -> bool {
     bundle_id(app).as_deref() == Some(ID)
 }
 /// Whether the app is as its maker signed it. One more file in it breaks the seal.
-fn is_sealed(app: &Path) -> bool {
+fn is_sealed(app: &Path) -> Result<bool> {
     let mut check = Command::new("codesign");
     let check = check.args(["--verify", "--strict"]).arg(app).output();
-    check.is_ok_and(|out| out.status.success())
+    Ok(check.at("codesign")?.status.success())
 }
 const STAGING: &str = ".zack-new-";
 /// An app that nobody needs any more has this name in a folder of `STAGING`. It was looked at
@@ -92,12 +106,21 @@ impl Viewer {
     fn at(home: &Path) -> Self {
         Self {
             link: home.join(".local/bin/zack-app"),
-            program: home.join(".local/lib/zack-app/bin/zack-app"),
+            program: home.join(LINUX_APP).join("bin/zack-app"),
         }
     }
     fn is_linked(&self) -> bool {
         fs::read_link(&self.link).is_ok_and(|to| to == self.program)
     }
+    /// The app was installed without this installer, and its own list has the link.
+    fn made_the_link(&self) -> bool {
+        let own = Own::of(&self.program);
+        let made = own.is_some_and(|own| own.links.get(&self.link) == Some(&self.program));
+        made && self.is_linked()
+    }
+}
+fn said(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
 async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
@@ -118,7 +141,8 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
     let viewer = (!bundle && new.from.is_dir()).then(|| Viewer::at(home));
 
     // Before anything is in its place, so that an install is whole or not there.
-    let taken = viewer.as_ref().filter(|v| !v.is_linked()).map(|v| &v.link);
+    let taken = viewer.as_ref().filter(|v| !v.made_the_link());
+    let taken = taken.map(|v| &v.link);
     for path in [&command].into_iter().chain(taken) {
         if receipt.state(path) == State::Theirs {
             return Err(Error::invalid(format!(
@@ -143,32 +167,31 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
             room(&apps)?;
         }
         place_bundle(receipt, &new.from, &apps)?;
-        let target = apps.join("Zack.app/Contents/Resources/bin/zack");
-        receipt.link(&command, &target)?;
+        let app = apps.join("Zack.app");
+        receipt.link(&command, &app.join("Contents/Resources/bin/zack"))?;
         commands::print_line(&format!("Zack is in {}", apps.display()))?;
-    } else {
-        let from = viewer
-            .as_ref()
-            .map_or(new.from.clone(), |_| new.from.join("bin/zack"));
-        let bytes = fs::read(&from).at(from.display())?;
-        receipt.place(What::Command, &command, &bytes, 0o755)?;
-        if let Some(viewer) = viewer {
-            place_viewer(receipt, &viewer, &new.from.join("bin/zack-app"))?;
-            commands::print_line("Zack is in your applications")?;
-        } else {
-            commands::print_line(&format!("Installed {}", command.display()))?;
+        if let Err(why) = register(&app) {
+            commands::print_line(&format!(
+                "Links to Zack may open nothing until you open the app once. {why}"
+            ))?;
         }
+    } else if let Some(viewer) = viewer {
+        place_viewer(receipt, home, &viewer, &new.from.join("bin/zack-app"))?;
+        // The app brings the command and updates both together.
+        receipt.link(&command, &viewer.program.with_file_name("zack"))?;
+        commands::print_line("Zack is in your applications")?;
+    } else {
+        let bytes = fs::read(&new.from).at(new.from.display())?;
+        receipt.place(What::Command, &command, &bytes, 0o755)?;
+        commands::print_line(&format!("Installed {}", command.display()))?;
     }
     on_path(receipt, &new.shell, &new.bin)?;
     remember(receipt, store, &new.origin)
 }
-fn place_viewer(receipt: &Receipt, viewer: &Viewer, from: &Path) -> Result<()> {
-    for path in [&viewer.link, &viewer.program] {
-        // `~/.local/lib/zack-app` is the app's own.
-        let dir = path
-            .ancestors()
-            .nth(if path == &viewer.link { 1 } else { 3 });
-        dir.map_or(Ok(()), |dir| receipt.folder(dir))?;
+fn place_viewer(receipt: &Receipt, home: &Path, viewer: &Viewer, from: &Path) -> Result<()> {
+    // `LINUX_AROUND` itself is the app's own.
+    for path in [&viewer.link, &home.join(LINUX_AROUND)] {
+        path.parent().map_or(Ok(()), |dir| receipt.folder(dir))?;
     }
     let new = fs::read(from).at(from.display())?;
     receipt.expect(What::App, &viewer.program, &digest(&new))?;
@@ -176,20 +199,55 @@ fn place_viewer(receipt: &Receipt, viewer: &Viewer, from: &Path) -> Result<()> {
         let (link, program) = (viewer.link.clone(), viewer.program.clone());
         list.links.insert(link, program)
     })?;
-    let out = Command::new(from).arg("--install-linux").output();
+    let out = fork::patiently(|| Command::new(from).arg("--install-linux").output());
     let out = out.at(from.display())?;
     receipt.settled(&viewer.program)?;
     if out.status.success() && viewer.is_linked() {
         return Ok(());
     }
-    let why = String::from_utf8_lossy(&out.stderr);
     Err(Error::invalid(format!(
         "the app could not be installed. {}",
-        why.trim()
+        said(&out.stderr)
     )))
 }
 
-/// Swaps the app in one rename, from a folder on the same disk.
+/// Tells the system which app opens `zack://` links. It finds a new app at an old place by itself,
+/// but nobody knows when, and until then such a link opens nothing.
+fn register(app: &Path) -> Result<()> {
+    const TOOL: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    let done = Command::new(TOOL).arg("-f").arg(app).output();
+    let done = done.at("lsregister")?;
+    match done.status.success() {
+        true => Ok(()),
+        false => Err(Error::invalid(format!(
+            "lsregister: {}",
+            said(&[done.stdout, done.stderr].concat())
+        ))),
+    }
+}
+
+/// Also the modes, which the digest leaves out. A program that lost its own does not start.
+fn is_same(one: &Path, other: &Path) -> std::io::Result<bool> {
+    fn modes(root: &Path) -> std::io::Result<BTreeMap<PathBuf, u32>> {
+        let (mut found, mut open) = (BTreeMap::new(), vec![root.to_path_buf()]);
+        while let Some(path) = open.pop() {
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                for entry in fs::read_dir(&path)? {
+                    open.push(entry?.path());
+                }
+            }
+            if !meta.is_symlink() {
+                let name = path.strip_prefix(root).unwrap_or(&path);
+                found.insert(name.into(), meta.permissions().mode() & 0o7777);
+            }
+        }
+        Ok(found)
+    }
+    Ok(tree_digest(one)? == tree_digest(other)? && modes(one)? == modes(other)?)
+}
+
+/// Swaps the app in one rename, from a folder on the same disk. The same app stays where it is.
 fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path) -> Result<()> {
     clear_staging(receipt)?;
     let app = apps.join("Zack.app");
@@ -197,7 +255,7 @@ fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path) -> Result<()> {
     if state == State::Theirs {
         let why = match is_zack(&app) {
             false => "is another app",
-            true if !is_sealed(&app) => "was changed or is not whole",
+            true if !is_sealed(&app)? => "was changed or is not whole",
             true => "",
         };
         if !why.is_empty() {
@@ -210,15 +268,20 @@ fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path) -> Result<()> {
         let now = tree_digest(&app).at(app.display())?;
         receipt.expect(What::App, &app, &now)?;
     }
+    if state != State::Gone && is_same(from, &app).at(app.display())? {
+        return receipt.settled(&app);
+    }
     let staging = apps.join(unique());
     receipt.note(|list| list.unfinished.insert(staging.clone()))?;
     let result = (|| {
         fs::create_dir(&staging).at(staging.display())?;
         let new = staging.join("Zack.app");
         // Keeps the signature and everything else that a plain copy would lose.
-        let copied = Command::new("ditto").arg(from).arg(&new).status();
-        if !copied.is_ok_and(|s| s.success()) || !is_zack(&new) {
-            return Err(Error::invalid("the app could not be unpacked"));
+        let copied = Command::new("ditto").arg(from).arg(&new).output();
+        let copied = copied.at("ditto")?;
+        if !copied.status.success() || !is_zack(&new) {
+            let why = format!("the app could not be unpacked. {}", said(&copied.stderr));
+            return Err(Error::invalid(why.trim_end()));
         }
         let now = tree_digest(&new).at(new.display())?;
         receipt.expect(What::App, &app, &now)?;
@@ -323,7 +386,7 @@ fn add_line(receipt: &Receipt, shell: &Path, bin: &Path) -> Result<()> {
         };
         let ours = Line {
             text: format!("{end}\n{line}\n"),
-            created: known.as_ref().map_or(created, |(_, k)| k.created),
+            created,
         };
         let noted = receipt.note(|list| {
             if let Some((old, _)) = &known {
@@ -389,11 +452,17 @@ fn take_line(
                 );
                 return Ok(());
             }
-            Ok(Outcome::Collision(theirs)) => say(
-                false,
-                format!("Your own version of a line of Zack stays in {at}: {theirs}"),
-            ),
-            Ok(_) if line.created => {
+            Ok(Outcome::Collision(theirs)) => {
+                receipt.kept.set(true);
+                say(
+                    false,
+                    format!("Your own version of a line of Zack stays in {at}: {theirs}"),
+                );
+            }
+            // Only the file that Zack made, under its own name.
+            Ok(Outcome::Updated)
+                if line.created && Spot::of(shell).is_ok_and(|now| now.place() == shell) =>
+            {
                 take(shell, Ours::File(&|bytes| bytes.is_empty())).at(at)?;
             }
             Ok(_) => {}
@@ -433,11 +502,54 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     for (shell, line) in &lines {
         take_line(&receipt, shell, line, &mut say)?;
     }
+    if !lines.keys().all(|shell| is_there(shell)) {
+        // The person put that file somewhere else, and only the list knows where the line was.
+        for shell in [".profile", ".zprofile"].map(|name| homes.home.join(name)) {
+            if fs::read_to_string(&shell).is_ok_and(|text| text.contains(MARK)) {
+                let at = shell.display();
+                receipt.kept.set(true);
+                say(
+                    false,
+                    format!("{at} was moved, so the line that ends with {MARK} stays in it"),
+                );
+            }
+        }
+    }
+    // The app takes the program away that these lead to, and without it there is no second try.
+    let commands = receipt.list().files.clone().into_iter();
+    let commands = commands.filter(|(_, placed)| placed.what == What::Command);
+    let links = receipt.list().links.clone();
+    for path in commands.map(|(path, _)| path).chain(links.into_keys()) {
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        if receipt.state(&path) == State::Ours && !writable(dir) {
+            let (at, dir) = (path.display(), dir.display());
+            say(
+                true,
+                format!("{at} is still there, because {dir} cannot be changed"),
+            );
+        }
+    }
+    let unfinished = "Zack stays for now, because not everything can be removed yet. See above, then run this again";
+    if stays {
+        // The command is in the app, and the next try needs it.
+        return Err(Error::invalid(unfinished));
+    }
+    let mut say = |stay: bool, text: String| {
+        stays |= stay;
+        let _ = commands::print_line(&text);
+    };
     clear_staging(&receipt)?;
     let files = receipt.list().files.clone();
     for (app, _) in files.iter().filter(|(_, placed)| placed.what == What::App) {
         take_app(&receipt, app, &mut say)?;
     }
+    if stays {
+        return Err(Error::invalid(unfinished));
+    }
+    let mut say = |stay: bool, text: String| {
+        stays |= stay;
+        let _ = commands::print_line(&text);
+    };
     for left in &receipt.list().unfinished {
         say(true, format!("{} is still there", left.display()));
     }
@@ -452,7 +564,6 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
             format!("The app's own files stay in {at}. Delete that folder when you want"),
         );
     }
-    let unfinished = "Zack stays for now, because not everything can be removed yet. See above, then run this again";
     if stays {
         return Err(Error::invalid(unfinished));
     }
@@ -468,20 +579,96 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     if stays {
         return Err(Error::invalid(unfinished));
     }
+    let kept = receipt.kept.get();
     receipt.close()?;
-    commands::print_line("Zack is removed")
+    commands::print_line(if kept {
+        "Everything else of Zack is gone. What is named above stays"
+    } else {
+        "Zack is removed"
+    })
 }
 fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
-    if app.extension().is_none() && receipt.state(app) == State::Ours {
-        // It takes its icons and menu entries along.
-        let _ = Command::new(app).arg("--uninstall-linux").output();
+    if let Some(now) = updated(app) {
+        receipt.expect(What::App, app, &now)?;
+    }
+    if app.extension().is_none() {
+        match receipt.state(app) {
+            State::Ours => {
+                if let Err(why) = take_viewer(receipt, app, say) {
+                    say(
+                        true,
+                        format!("The app is still in {}: {why}", app.display()),
+                    );
+                    return Ok(());
+                }
+            }
+            // Nobody but this program knows what else there is.
+            State::Gone if Own::of(app).is_some_and(|own| !own.files.is_empty()) => {
+                let at = app.display();
+                say(
+                    true,
+                    format!(
+                        "{at} is missing, but the rest of the app is there. Install Zack again, then remove it"
+                    ),
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
     } else if app.is_dir() && !app.is_symlink() {
         return take_bundle(receipt, app, say);
     }
     receipt.take_one(app, "app", say)
 }
+/// The app takes its icons and menu entries along. It says what stays in one line each, and in the
+/// last one that it is gone. When it fails it is still there.
+fn take_viewer(
+    receipt: &Receipt,
+    app: &Path,
+    say: &mut dyn FnMut(bool, String),
+) -> Result<(), String> {
+    let out = fork::patiently(|| Command::new(app).arg("--uninstall-linux").output());
+    let out = out.map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(match said(&out.stderr) {
+            why if why.is_empty() => format!("it ended with {}", out.status),
+            why => why.trim_start_matches("zack-app: ").into(),
+        });
+    }
+    let text = said(&out.stdout);
+    if let Some((stays, _)) = text.rsplit_once('\n') {
+        receipt.kept.set(true);
+        stays.lines().for_each(|line| say(false, line.into()));
+    }
+    Ok(())
+}
+/// The list that the app for Linux has of itself.
+#[derive(Deserialize)]
+struct Own {
+    product: String,
+    root: PathBuf,
+    files: BTreeMap<String, String>,
+    #[serde(default)]
+    links: BTreeMap<PathBuf, PathBuf>,
+}
+impl Own {
+    /// A copy of it somewhere else says nothing.
+    fn of(program: &Path) -> Option<Self> {
+        let root = fs::canonicalize(program.ancestors().nth(2)?).ok()?;
+        let own: Self = serde_json::from_slice(&fs::read(root.join(APP_LIST)).ok()?).ok()?;
+        (own.product == ID && own.root == root).then_some(own)
+    }
+}
+/// The digest of an app for Linux, if its own list says that Zack put exactly this one there. It
+/// updates itself, and then only that list knows.
+fn updated(program: &Path) -> Option<String> {
+    let own = Own::of(program)?;
+    let name = program.strip_prefix(program.ancestors().nth(2)?).ok()?;
+    let now = digest(&fs::read(program).ok()?);
+    (own.files.get(name.to_str()?) == Some(&now)).then_some(now)
+}
 fn take_bundle(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
-    if is_zack(app) && is_sealed(app) {
+    if is_zack(app) && is_sealed(app)? {
         // A later one from the disk image is as Zack made it, too.
         let now = tree_digest(app).at(app.display())?;
         receipt.expect(What::App, app, &now)?;
@@ -538,6 +725,13 @@ mod tests {
         ] {
             assert_eq!(without_line(&own, &ours), None, "{own:?}");
         }
+    }
+    /// This system has no `codesign`. An app that nobody could check is not called changed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_check_that_does_not_start_is_no_answer() {
+        let why = is_sealed(Path::new("/Zack.app")).unwrap_err().to_string();
+        assert!(why.starts_with("codesign: "), "{why}");
     }
     #[test]
     fn an_app_is_zack_by_its_identifier_only() {

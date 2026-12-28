@@ -6,9 +6,9 @@
 //! `[A-Za-z0-9._~=+/-]`, `X-Zack-Proof` the base64url Ed25519 signature over
 //! [`proof_message`]. A proof that is present but wrong rejects the request.
 use crate::{
-    App, AppRef, Problem, db, fields, is_loopback, json,
+    App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    nearest, peer_ip,
+    nearest, not_json, peer_ip,
     private::Owner,
     read, text,
 };
@@ -95,7 +95,8 @@ pub enum Assurance {
 pub enum Needs {
     /// Whoever has the rights.
     Rights,
-    /// Not a person's token out of a file. An agent may, for what is its own.
+    /// Not a person's token out of a file. An agent may add for its person, and the vault keeps
+    /// it from changing anything that is there.
     NotSaved,
     /// A person, in the browser or in their own app.
     Person,
@@ -130,6 +131,8 @@ pub struct Caller {
     pub human: bool,
     pub admin: bool,
     pub name: String,
+    /// The person an agent works for.
+    pub(crate) of: Option<String>,
     pub epoch: i64,
     pub(crate) head: i64,
     pub family: Option<Id>,
@@ -208,7 +211,9 @@ async fn session(
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let row = sqlx::query(&format!(
         "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
-                f.expires_at,f.current_digest
+                f.expires_at,f.current_digest,
+                (SELECT o.name FROM actors o WHERE o.workspace_id=a.workspace_id AND o.id=a.owner_id) AS of,
+                coalesce(c.last_used_at<now()-interval '10 minutes',true) AS stale
          FROM connections c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
          JOIN workspaces w ON w.id=c.workspace_id
@@ -223,6 +228,21 @@ async fn session(
     .await
     .map_err(db)?
     .ok_or(ErrorCode::Unauthenticated)?;
+    if row.get("stale") {
+        // For the list of computers. It neither waits for anybody nor keeps a request from working.
+        let seen = sqlx::query(
+            "UPDATE connections SET last_used_at=now() WHERE workspace_id=$1 AND id IN (SELECT id
+               FROM connections WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE SKIP LOCKED)",
+        )
+        .bind(workspace)
+        .bind(connection)
+        .execute(&mut *tx)
+        .await;
+        match seen {
+            Ok(_) => tx.commit().await.map_err(db)?,
+            Err(e) => tracing::warn!("last use not saved: {e}"),
+        }
+    }
     Ok(Session {
         caller: Caller {
             principal: Principal {
@@ -235,6 +255,7 @@ async fn session(
             human: row.get::<&str, _>("kind") == "human",
             admin: matches!(row.get("role"), "owner" | "admin"),
             name: row.get("name"),
+            of: row.get("of"),
             epoch: row.get("access_epoch"),
             head: row.get("sync_seq"),
             family,
@@ -364,13 +385,13 @@ pub async fn authenticate(app: &App, parts: &Parts, body: &[u8]) -> Result<Calle
 
 /// The signed-in browser. State-changing requests must come from our origin.
 async fn browser(app: &App, parts: &Parts) -> Result<Caller, ErrorCode> {
+    let token = cookie(&parts.headers, session_cookie(app)).ok_or(ErrorCode::Unauthenticated)?;
     let upgrade = parts.headers.contains_key(header::UPGRADE);
     if (upgrade || !matches!(parts.method, Method::GET | Method::HEAD))
         && !same_origin(app, &parts.headers)
     {
-        return Err(ErrorCode::Unauthenticated);
+        return Err(ErrorCode::Forbidden);
     }
-    let token = cookie(&parts.headers, session_cookie(app)).ok_or(ErrorCode::Unauthenticated)?;
     let bytes = app
         .keys
         .open_token::<64>(SESSION, token)
@@ -592,13 +613,14 @@ pub(crate) fn allowed_origin(app: &App, origin: &str) -> bool {
     origin == app.core.public_origin || app.core.dev_mode && is_loopback(origin)
 }
 /// Our pages send `no-referrer`, which makes browsers post `Origin: null`.
-/// `Sec-Fetch-Site` then carries the answer, and page scripts cannot set it.
+/// `Sec-Fetch-Site` then carries the answer, and page scripts cannot set it. Without either of
+/// them nobody knows where a request comes from, so it changes nothing.
 pub(crate) fn same_origin(app: &App, headers: &HeaderMap) -> bool {
-    let site = text(headers, "sec-fetch-site");
-    match text(headers, "origin") {
-        Some("null") => site == Some("same-origin"),
-        Some(origin) => allowed_origin(app, origin),
-        None => !headers.contains_key("origin") && site.is_none_or(|s| s == "same-origin"),
+    let ours = text(headers, "sec-fetch-site") == Some("same-origin");
+    match headers.get(header::ORIGIN).map(HeaderValue::to_str) {
+        None | Some(Ok("null")) => ours,
+        Some(Ok(origin)) => allowed_origin(app, origin),
+        Some(Err(_)) => false,
     }
 }
 pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -608,6 +630,10 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+}
+/// The prefix makes a browser refuse the cookie from anybody but this very host.
+pub(crate) fn cookie_name(app: &App, name: &str) -> String {
+    format!("{}{name}", if app.secure() { "__Host-" } else { "" })
 }
 pub(crate) fn session_cookie(app: &App) -> &'static str {
     if app.secure() {
@@ -994,7 +1020,7 @@ pub(crate) async fn finish_login(
     if !allowed {
         return Err(ErrorCode::Unauthenticated);
     }
-    let cookie = open_browser_session(app, &mut tx, workspace, actor).await?;
+    let cookie = open_browser_session(app, parts, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
     tracing::info!(target: "security", %workspace, %actor, "signed in");
     Ok((actor, cookie))
@@ -1050,6 +1076,7 @@ pub(crate) fn handle(name: &str) -> String {
 
 async fn open_browser_session(
     app: &App,
+    parts: &Parts,
     tx: &mut Tx<'_>,
     workspace: Id,
     actor: Id,
@@ -1057,13 +1084,14 @@ async fn open_browser_session(
     let (connection, family) = (Id::new_v4(), Id::new_v4());
     sqlx::query(
         "INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key,scopes)
-         VALUES($1,$2,$3,'Browser',$4,'',$5)",
+         VALUES($1,$2,$3,$6,$4,'',$5)",
     )
     .bind(workspace)
     .bind(connection)
     .bind(actor)
     .bind(WEB_CLIENT)
     .bind(SCOPES.map(str::to_owned).to_vec())
+    .bind(crate::html::browser_label(parts))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -1106,6 +1134,9 @@ struct EmailInput {
     next: Option<String>,
 }
 async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     let input: EmailInput = fields(&parts.headers, &body).await?;
     let next = input.next.as_deref().filter(|path| {
@@ -1136,6 +1167,9 @@ struct VerifyInput {
     token: Option<String>,
 }
 async fn verify(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     // Keeps another site from signing this browser in as somebody else.
     if !same_origin(&app, &parts.headers) {

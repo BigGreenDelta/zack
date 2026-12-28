@@ -529,7 +529,7 @@ impl Dir {
         let temp = OsString::from(format!(".{}.{unique}.tmp", name.display()));
         self.replace_through(&temp, name, bytes, mode, check)
     }
-    fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    pub(super) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (entry_name(from)?, entry_name(to)?);
         let fd = self.handle.as_raw_fd();
         // SAFETY: both names end with NUL and the handle is open.
