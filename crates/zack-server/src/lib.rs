@@ -122,17 +122,15 @@ impl App {
         if let Some(id) = self.config.workspace.or_else(|| self.home.get().copied()) {
             return Ok(Some(id));
         }
-        let id = match people::known(pool).await.map_err(db)? {
-            Some(id) => Some(id),
-            None => sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
-                .fetch_optional(pool)
-                .await
-                .map_err(db)?,
-        };
-        if let Some(id) = id {
-            let _ = self.home.set(id);
-        }
-        Ok(id)
+        Ok(match people::found(pool).await? {
+            people::Found::One(id) => {
+                let _ = self.home.set(id);
+                Some(id)
+            }
+            // An import can still bring people, into another one.
+            people::Found::Nobody(id) => id,
+            people::Found::Several => None,
+        })
     }
     /// Lookups by a unique digest before the tenant is known.
     pub(crate) async fn at_home(&self) -> Result<Tx<'static>, ErrorCode> {

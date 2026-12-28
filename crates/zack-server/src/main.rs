@@ -3,7 +3,9 @@ use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
 use zack_core::{Core, check_extensions, run_migrations};
 use zack_proto::Id;
 use zack_server::{
-    ServerConfig, bind_addr, build_router_with, is_loopback, keys, people, sweep, vault,
+    ServerConfig, bind_addr, build_router_with, is_loopback, keys,
+    people::{self, Found},
+    sweep, vault,
 };
 use zack_vault::VaultRoot;
 
@@ -91,7 +93,7 @@ async fn serve() -> Result<(), String> {
         is_loopback(&origin),
     )?;
     let root = root(dev)?;
-    let workspace = workspace()?;
+    let named_workspace = workspace()?;
     let url = setting("DATABASE_URL").ok_or("missing DATABASE_URL")?;
     // The runtime role should not own the schema. Without a separate URL the
     // same credentials migrate, which suits local development.
@@ -102,7 +104,7 @@ async fn serve() -> Result<(), String> {
     run_migrations(&pool, &migrations())
         .await
         .map_err(|error| format!("migration failed: {error}"))?;
-    let workspace = match workspace {
+    let workspace = match named_workspace {
         Some(id) => Some(id),
         None => people::home(&pool)
             .await
@@ -132,7 +134,8 @@ async fn serve() -> Result<(), String> {
     core.dev_mode = dev;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
     let config = ServerConfig {
-        workspace,
+        // What was found can still change with an import, so the server asks again until then.
+        workspace: named_workspace,
         stopping: Some(stopped.clone()),
         ..ServerConfig::from_env()
     };
@@ -153,6 +156,10 @@ async fn serve() -> Result<(), String> {
                 "\n[zack] Nobody is here yet. Whoever opens this link becomes the owner. It works once, for one hour:\n[zack] {link}\n"
             );
         }
+    } else {
+        eprintln!(
+            "\n[zack] Several workspaces have people. Set ZACK_WORKSPACE_ID to the one this server is for.\n"
+        );
     }
     let core = Arc::new(core);
     let sweeper = sweep::run(
@@ -198,7 +205,10 @@ async fn rewrap() -> Result<u64, String> {
     let workspace = match workspace {
         Some(id) => Some(id),
         // A database from before 0040 does not say. Then the check asks for the variable.
-        None => people::known(&pool).await.unwrap_or_default(),
+        None => match people::found(&pool).await {
+            Ok(Found::One(id) | Found::Nobody(Some(id))) => Some(id),
+            _ => None,
+        },
     };
     let count = vault::rewrap(&pool, &root, workspace).await?;
     pool.close().await;
@@ -216,10 +226,16 @@ async fn sign_in_link(who: Option<&str>) -> Result<String, String> {
         .map_err(|_| "database unavailable")?;
     let workspace = match named {
         Some(id) => id,
-        None => people::known(&pool)
+        None => match people::found(&pool)
             .await
             .map_err(|_| "this database is not ready. Start the server once first")?
-            .ok_or("several workspaces are in use. Set ZACK_WORKSPACE_ID")?,
+        {
+            Found::One(id) | Found::Nobody(Some(id)) => id,
+            Found::Nobody(None) => return Err("start the server once first".into()),
+            Found::Several => {
+                return Err("several workspaces have people. Set ZACK_WORKSPACE_ID".into());
+            }
+        },
     };
     let link = people::sign_in_link(&pool, &origin, workspace, who).await?;
     pool.close().await;

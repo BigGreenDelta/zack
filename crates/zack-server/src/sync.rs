@@ -78,7 +78,10 @@ pub(crate) async fn advance(
     .await
     .map_err(db)?;
     sqlx::query(
-        "INSERT INTO sync_log(workspace_id,sync_seq,event_ids,mutations,audiences) VALUES($1,$2,$3,$4,$5)",
+        // Core may have staged something under this number in the same transaction.
+        "INSERT INTO sync_log(workspace_id,sync_seq,event_ids,mutations,audiences) VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT(workspace_id,sync_seq) DO UPDATE SET event_ids=sync_log.event_ids||excluded.event_ids,
+           mutations=sync_log.mutations||excluded.mutations,audiences=sync_log.audiences||excluded.audiences",
     )
     .bind(workspace)
     .bind(seq)

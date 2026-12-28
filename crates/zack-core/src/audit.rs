@@ -62,7 +62,8 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
 }
 
 /// The audience at commit time and today's rights both have to allow an entry. Alias `e`, binds
-/// $2 actor, $3 owning human, $4 delegated. What an entry is about may have been taken away since,
+/// $2 actor, $3 owning human, $4 delegated. Somebody who came back without a proof of who they are
+/// reads nothing of before that was not for everybody. What an entry is about may have been taken away since,
 /// that is what a history is for, but it has to be a record that is not hidden.
 ///
 /// The subjects are materialized before any tenant table is probed. Otherwise row security can force
@@ -74,6 +75,8 @@ fn readable_sql() -> String {
          CROSS JOIN LATERAL (SELECT l.audiences->(e.id::text) AS a) s
          WHERE e.workspace_id=$1 AND (CASE WHEN s.a IS NULL THEN e.actor_id=$2
            ELSE (s.a->>'workspace')::boolean OR s.a->'actors' ? $2::text OR $4 AND s.a->'owners' ? $3::text END)
+         AND (coalesce((s.a->>'workspace')::boolean,false) OR e.created_at>coalesce((SELECT max(k.created_at) FROM kept k
+           WHERE k.workspace_id=$1 AND k.actor_id=$3 AND k.opened_at IS NULL),'-infinity'))
          AND NOT EXISTS (
            WITH refs AS MATERIALIZED (
              SELECT split_part(x,':',1) AS kind,split_part(x,':',2)::uuid AS id FROM unnest(e.subjects) x
