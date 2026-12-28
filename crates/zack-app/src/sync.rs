@@ -29,6 +29,7 @@ pub enum News {
     UnknownDelivery {
         write: Pending,
         undo: bool,
+        original: Option<String>,
     },
     Rejected {
         write: Pending,
@@ -606,7 +607,7 @@ struct Worker {
     hurry: Arc<Notify>,
     rejected: Vec<News>,
     /// Server receipts keyed by the exact local write that produced them.
-    done: HashMap<String, String>,
+    done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
@@ -848,6 +849,7 @@ impl Worker {
                 self.tell(News::UnknownDelivery {
                     write,
                     undo: local["undo"] == true,
+                    original: local["undo_text"].as_str().map(String::from),
                 });
                 continue;
             }
@@ -1344,7 +1346,14 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        self.done.insert(p.key.clone(), e.into());
+                        self.done.insert(
+                            p.key.clone(),
+                            store::UndoReceipt {
+                                event: e.into(),
+                                text: p.draft_text(),
+                                restores,
+                            },
+                        );
                     }
                     self.uncertain.remove(&p.key);
                     let event = v["event_id"].as_str();

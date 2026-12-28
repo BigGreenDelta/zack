@@ -196,6 +196,13 @@ pub(crate) struct View {
     pub restores: Option<String>,
 }
 
+/// Keep the words and restore generation of the original change with its receipt.
+pub(crate) struct UndoReceipt {
+    pub event: String,
+    pub text: Option<String>,
+    pub restores: Option<String>,
+}
+
 pub(crate) struct Delivery {
     pub write: Pending,
     pub attempt: String,
@@ -430,10 +437,13 @@ pub fn unsent(path: &Path) -> Result<Vec<Pending>> {
     // Not `immutable`: after a crash the newest edits are still in the write-ahead log.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
+    read_queue(&db)
+}
+fn read_queue(db: &Connection) -> Result<Vec<Pending>> {
     let any = db
         .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending'")?
         .exists([])?;
-    if any { queue(&db) } else { Ok(vec![]) }
+    if any { queue(db) } else { Ok(vec![]) }
 }
 fn queue(db: &Connection) -> Result<Vec<Pending>> {
     let mut q = db.prepare_cached("SELECT key,op,input,base_rev FROM pending ORDER BY order_no")?;
@@ -927,20 +937,26 @@ impl Store {
         queue(&self.db)
     }
 
-    fn inverse(tx: &Connection, event: &str, position: Option<i64>) -> Result<()> {
+    fn inverse(tx: &Connection, receipt: &UndoReceipt, position: Option<i64>) -> Result<()> {
         let key = uuid::Uuid::new_v4().to_string();
         Self::insert(
             tx,
             &Pending {
                 key: key.clone(),
                 op: "event.undo".into(),
-                input: serde_json::json!({"event_id":event}),
+                input: serde_json::json!({"event_id":receipt.event}),
                 base_rev: "0".into(),
             },
-            restores(tx)?.as_deref(),
+            receipt.restores.as_deref(),
             None,
             None,
         )?;
+        if let Some(text) = &receipt.text {
+            tx.execute(
+                "UPDATE pending SET before_json=json_quote(?1) WHERE key=?2",
+                params![text, key],
+            )?;
+        }
         if let Some(position) = position {
             // The newer part of a step was still in flight at Undo. Its
             // inverse belongs ahead of those already queued for older parts.
@@ -954,10 +970,10 @@ impl Store {
 
     /// Cancel a whole local action. A missing reply is not proof of non-delivery:
     /// in that case keep the original key and invert its receipt when it arrives.
-    pub fn undo(
+    pub(crate) fn undo(
         &mut self,
         keys: &[String],
-        done: &std::collections::HashMap<String, String>,
+        done: &std::collections::HashMap<String, UndoReceipt>,
         uncertain: &std::collections::HashSet<String>,
     ) -> Result<bool> {
         let tx = self
@@ -1029,16 +1045,19 @@ impl Store {
             )?;
         }
         // Another window may have settled this same idempotent receipt.
-        let (inverse, position): (bool, i64) = tx
-            .query_row(
-                "DELETE FROM pending WHERE key=?1 RETURNING undo_after,order_no",
-                [key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .unwrap_or_default();
-        if inverse && let Some(event) = event {
-            Self::inverse(&tx, event, Some(position))?;
+        let settled = tx.query_row(
+            "DELETE FROM pending WHERE key=?1 RETURNING key,op,input,base_rev,undo_after,order_no,restores",
+            [key],
+            |r| Ok((r.get::<_,bool>(4)?,r.get::<_,i64>(5)?,r.get::<_,Option<String>>(6)?,pending_row(r)?)),
+        ).optional()?;
+        let inverse = settled.as_ref().is_some_and(|row| row.0);
+        if let (Some((true, position, restores, original)), Some(event)) = (settled, event) {
+            let receipt = UndoReceipt {
+                event: event.into(),
+                text: original.draft_text(),
+                restores,
+            };
+            Self::inverse(&tx, &receipt, Some(position))?;
         }
         tx.commit()?;
         Ok(inverse)
@@ -1133,6 +1152,9 @@ impl Store {
         let Some((local, remote)) = found else {
             return Ok(false);
         };
+        if remote["code"] == "delivery_unknown" && local["undo"] == true {
+            return Ok(false);
+        }
         let mut write = Pending {
             key: new_key.into(),
             op: local["op"]
@@ -1169,6 +1191,12 @@ impl Store {
         let epoch = restores(&tx)?;
         let original = local["restores"].as_str().or(epoch.as_deref());
         Self::insert(&tx, &write, original, None, before)?;
+        if let Some(text) = local["undo_text"].as_str() {
+            tx.execute(
+                "UPDATE pending SET before_json=json_quote(?1) WHERE key=?2",
+                params![text, new_key],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -1428,7 +1456,15 @@ mod tests {
             base_rev: "3".into(),
         })
         .unwrap();
-        let done = [("create".into(), "older".into())].into();
+        let done = [(
+            "create".into(),
+            UndoReceipt {
+                event: "older".into(),
+                text: None,
+                restores: None,
+            },
+        )]
+        .into();
         let uncertain = ["link".into()].into();
         assert!(
             s.undo(&["create".into(), "link".into()], &done, &uncertain)
@@ -1455,7 +1491,15 @@ mod tests {
         s.push(&write("first")).unwrap();
         s.push(&write("second")).unwrap();
         let keys = ["first".into(), "second".into()];
-        let done = [("first".into(), "old".into())].into();
+        let done = [(
+            "first".into(),
+            UndoReceipt {
+                event: "old".into(),
+                text: None,
+                restores: None,
+            },
+        )]
+        .into();
         let uncertain = ["second".into()].into();
         s.db.execute_batch(
             "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",

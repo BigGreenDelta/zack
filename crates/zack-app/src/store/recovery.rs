@@ -38,16 +38,20 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
 }
 
 pub(crate) fn export(path: &Path) -> Result<Vec<Value>> {
-    let mut edits: Vec<_> = unsent(path)?
+    let mut source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = source.transaction()?;
+    let mut edits: Vec<_> = read_queue(&db)?
         .into_iter()
         .map(|p| json!({"key":p.key,"op":p.op,"input":p.input,"base_rev":p.base_rev}))
         .collect();
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if db
         .prepare("SELECT 1 FROM sqlite_schema WHERE name='conflicts'")?
         .exists([])?
     {
-        let mut q=db.prepare("SELECT json_set(local,'$.key',key) FROM conflicts WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid")?;
+        let mut q = db.prepare(
+            "SELECT json_set(json_remove(local,'$.before'),'$.key',key) FROM conflicts
+             WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid",
+        )?;
         for entry in q.query_map([], |r| r.get(0).map(super::json))? {
             edits.push(entry?);
         }
@@ -258,6 +262,9 @@ impl Store {
         drafts: Option<&Value>,
         seen: Option<&Value>,
     ) -> Result<()> {
+        if drafts == seen {
+            return Ok(());
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -324,7 +331,17 @@ impl Store {
             }
             // Never resend an original after Undo. Its inverse would require the missing
             // event id. Keep the text for review without inventing a receipt.
-            let local = json!({"op":p.op,"input":p.input,"restores":epoch,"undo":undo});
+            let undo_text = if p.op == "event.undo" {
+                tx.query_row(
+                    "SELECT before_json FROM pending WHERE key=?1",
+                    [&p.key],
+                    |r| r.get::<_, Option<String>>(0),
+                )?
+                .map(super::json)
+            } else {
+                None
+            };
+            let local = json!({"op":p.op,"input":p.input,"restores":epoch,"undo":undo,"undo_text":undo_text});
             tx.execute(
                 "INSERT INTO conflicts(key,local,remote) VALUES(?1,?2,?3)",
                 params![
@@ -447,6 +464,99 @@ mod tests {
         assert_eq!(export(&dir.join(person("two").file_name()))?.len(), 3);
         drop((first, second));
         std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_matching_server_object_confirms_a_lost_delivery() -> Result<()> {
+        let mut s = Store::open(None)?;
+        let who = person("old");
+        assert!(s.bind(&who)?);
+        let proposal = json!({"id":"page","expected":"1","title":"Mine"});
+        let operations = [
+            ("present", "issue.comment", json!({"id":"known"})),
+            ("absent", "issue.comment", json!({"id":"missing"})),
+            ("other_restore", "issue.comment", json!({"id":"known"})),
+            ("proposed", "page.save", proposal.clone()),
+            (
+                "changed",
+                "issue.update",
+                json!({"id":"i","expected":"1","patch":{"title":"Hi"}}),
+            ),
+            (
+                "cancelled",
+                "issue.comment",
+                json!({"id":"known","body":"Undo this"}),
+            ),
+            ("never_sent", "event.undo", json!({"event_id":"e"})),
+        ];
+        for (key, op, input) in operations {
+            let p = pending(key, op, input);
+            s.push_replacing(
+                &p,
+                None,
+                Some(if key == "other_restore" { "1" } else { "2" }),
+            )?;
+            if key != "never_sent" {
+                assert!(s.sending(&p, key, "old")?);
+            }
+        }
+        assert!(s.undo(
+            &["cancelled".into()],
+            &Default::default(),
+            &Default::default()
+        )?);
+        assert!(!s.needs_recovery("old")?);
+        s.db.execute("UPDATE checkpoint SET connection_id='new',proven=NULL", [])?;
+        let row = |kind: &str, id: &str, data: Value| Row {
+            kind: kind.into(),
+            id: id.into(),
+            rev: "1".into(),
+            data,
+        };
+        s.replace_from(
+            MAIN,
+            &[
+                row("comment", "known", json!({})),
+                row("issue", "missing", json!({})),
+                row(
+                    "proposal",
+                    "proposed",
+                    json!({"author":"me","op":"page.save","input":proposal}),
+                ),
+            ],
+            "10",
+            "1",
+            Some("2"),
+        )?;
+        s.reconcile(&person("new"))?;
+        assert_eq!(
+            s.pending()?
+                .iter()
+                .map(|p| p.key.clone())
+                .collect::<Vec<_>>(),
+            ["absent", "other_restore", "changed", "never_sent"]
+        );
+        assert_eq!(s.conflicts()?[0].1["input"]["body"], "Undo this");
+        assert!(!s.retry("cancelled", "unwanted")?);
+        assert_eq!(s.conflicts()?.len(), 1);
+        assert!(!s.needs_recovery("new")?);
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_second_window_cannot_erase_the_first_windows_draft() -> Result<()> {
+        let mut s = Store::open(None)?;
+        let a = json!({"comments":{"one":"text A"}});
+        let b = json!({"comments":{"two":"text B"}});
+        s.save_drafts(Some(&a), None)?;
+        s.save_drafts(Some(&b), None)?;
+        assert_eq!(
+            s.drafts()?,
+            Some(json!({"comments":{"one":"text A","two":"text B"}}))
+        );
+        s.save_drafts(None, Some(&b))?;
+        assert_eq!(s.drafts()?, Some(a));
         Ok(())
     }
 }

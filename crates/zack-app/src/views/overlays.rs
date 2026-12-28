@@ -735,6 +735,22 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
 
 fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let t = &s.t;
+    // A sync between pointer down and pointer up can retire a question.
+    // Bind both the control and the answer to the version that was drawn.
+    let choice = |id: &str, kind: Kind, label: &str, act: Act| {
+        let key = p.key.clone();
+        let reviewed = p.reviewed(s);
+        let run = on(act);
+        button_press(t, kind, None, label, "", move |s, tx| {
+            if let Some(Overlay::Conflict(now)) = &s.ov
+                && now.key == key
+                && now.reviewed(s) == reviewed
+            {
+                run(s, tx);
+            }
+        })
+        .key(format!("{id}-{}", p.key))
+    };
     if let Some(question) = p.delivery {
         let resend = question == DeliveryQuestion::Resend;
         let heading = if resend {
@@ -747,13 +763,18 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         } else {
             "Zack lost the receipt and cannot undo this change automatically. Check the current version and edit it if needed."
         };
-        let detail = p.draft_text().unwrap_or_else(|| {
-            if let Some(event) = p.input["event_id"].as_str() {
-                format!("Undo change {event}")
-            } else {
-                format!("{} · {}", p.op, p.subject())
-            }
-        });
+        let detail = if p.op == "event.undo" {
+            p.before
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(
+                    || "Undo a previous change".to_owned(),
+                    |text| format!("Undo this change\n{text}"),
+                )
+        } else {
+            p.draft_text()
+                .unwrap_or_else(|| "Check your last change in the workspace.".into())
+        };
         let body = pane("delivery-text")
             .max_h(size.1 * 0.52)
             .px(20.)
@@ -763,25 +784,21 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             .child(para(heading, SECTION, t.ink))
             .child(para(reason, BODY, t.ink3))
             .child(para(detail, SECTION, t.ink));
-        let mut bar = foot(s).child(button(
-            t,
+        let mut bar = foot(s).child(choice(
+            "keep",
             Kind::Quiet,
-            None,
             if resend {
                 "It is already there"
             } else {
                 "Close"
             },
-            "",
             Act::CloseOverlay,
         ));
         if resend {
-            bar = bar.child(button(
-                t,
+            bar = bar.child(choice(
+                "retry",
                 Kind::Primary,
-                None,
                 "Send again",
-                "",
                 Act::Retry(p.key.clone()),
             ));
         }
@@ -817,22 +834,6 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         .pb(14.)
         .gap(8.)
         .child(para(heading.as_str(), SECTION, t.ink));
-    // A sync between pointer down and pointer up can retire a question.
-    // Bind both the control and the answer to the version that was drawn.
-    let choice = |id: &str, kind: Kind, label: &str, act: Act| {
-        let key = p.key.clone();
-        let reviewed = p.reviewed(s);
-        let run = on(act);
-        button_press(t, kind, None, label, "", move |s, tx| {
-            if let Some(Overlay::Conflict(now)) = &s.ov
-                && now.key == key
-                && now.reviewed(s) == reviewed
-            {
-                run(s, tx);
-            }
-        })
-        .key(format!("{id}-{}", p.key))
-    };
     let mut bar = foot(s).child(choice(
         "keep",
         Kind::Quiet,

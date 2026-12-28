@@ -1242,7 +1242,8 @@ impl State {
             let Some(Overlay::Conflict(p)) = &self.ov else {
                 return;
             };
-            if !self.live.as_ref().is_some_and(sync::Handle::confirmed)
+            if p.delivery.is_some()
+                || !self.live.as_ref().is_some_and(sync::Handle::confirmed)
                 || p.remaining(self).is_none_or(|fields| !fields.is_empty())
             {
                 return;
@@ -1671,7 +1672,11 @@ impl State {
                     self.current = !offline;
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
-                sync::News::UnknownDelivery { write, undo } => {
+                sync::News::UnknownDelivery {
+                    write,
+                    undo,
+                    original,
+                } => {
                     self.forget_write(&write.key);
                     let question = if undo {
                         DeliveryQuestion::CheckUndo
@@ -1680,7 +1685,7 @@ impl State {
                     };
                     self.keep_conflict(Conflict {
                         write,
-                        before: None,
+                        before: original.map(Value::String),
                         delivery: Some(question),
                     });
                 }

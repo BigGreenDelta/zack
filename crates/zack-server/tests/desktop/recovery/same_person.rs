@@ -21,6 +21,17 @@ fn launch(login: sync::Login) -> Window {
     )
 }
 
+async fn revoke(stack: &Stack, login: &sync::Login, ui: &mut Window) {
+    sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
+        .bind(stack.ws)
+        .bind(login.profile.as_ref().unwrap().connection_id)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(ui, "login ended", |s| s.locked.is_some()).await;
+}
+
 #[tokio::test]
 async fn signing_in_again_finds_the_same_persons_work() {
     // Changing the environment of the whole test runner would redirect other windows too.
@@ -83,15 +94,8 @@ async fn signing_in_again_finds_the_same_persons_work() {
         json!({"issue":id,"id":Id::new_v4(),"body":"Queued"}),
     );
     until(&mut ui, "both waiting", |s| s.queued == 2).await;
-    sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
-        .bind(stack.ws)
-        .bind(first.profile.as_ref().unwrap().connection_id)
-        .execute(&stack.pool)
-        .await
-        .unwrap();
     rules.lock().unwrap().block = None;
-    ui.state.live.as_mut().unwrap().vault(false);
-    until(&mut ui, "login ended", |s| s.locked.is_some()).await;
+    revoke(&stack, &first, &mut ui).await;
     drop(ui);
 
     let second = approve(&stack, &relay.origin, &path).await;
@@ -103,12 +107,12 @@ async fn signing_in_again_finds_the_same_persons_work() {
     for cold in [false, true] {
         let mut ui = launch(sync::Login::from_profile(&path).unwrap());
         until(&mut ui, "reopened", |s| {
-            s.db.issue("Z-1").is_some() && !s.offline && s.queued == 0
+            s.db.issue("Z-1").is_some()
+                && !s.offline
+                && s.queued == 0
+                && matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"]=="Mine")
         })
         .await;
-        assert!(
-            matches!(&ui.state.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"]=="Mine")
-        );
         assert_eq!(stack.count("SELECT count(*) FROM comments WHERE workspace_id=$1 AND body IN ('One receipt','Queued')").await,2);
         let receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1 AND idempotency_key=$2",
@@ -123,6 +127,68 @@ async fn signing_in_again_finds_the_same_persons_work() {
             ui.state.apply(Act::CloseOverlay);
             ui.state.apply(Act::Open("Z-1".into()));
             assert_eq!(ui.state.comment.text, "Still typing");
+            // An inverse carries only the event id. Its original receipt cannot
+            // be queried with the next approval. Never try the inverse silently.
+            let key = ui.state.live.as_mut().unwrap().send(
+                "issue.comment",
+                "0".into(),
+                json!({"issue":id,"id":Id::new_v4(),"body":"Cancel this comment"}),
+            );
+            until(&mut ui, "comment receipt", |s| {
+                s.queued == 0 && s.db.issue("Z-1").is_some_and(|i| i.act.len() == 3)
+            })
+            .await;
+            rules.lock().unwrap().block = Some("/event.undo");
+            ui.state.live.as_mut().unwrap().undo(vec![key]);
+            until(&mut ui, "unknown undo", |s| s.unconfirmed && s.queued == 1).await;
+            revoke(&stack, &second, &mut ui).await;
         }
     }
+
+    rules.lock().unwrap().block = None;
+    let third = approve(&stack, &relay.origin, &path).await;
+    let mut ui = launch(third);
+    until(
+        &mut ui,
+        "check undo",
+        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op=="event.undo"),
+    )
+    .await;
+    ui.frame(0.);
+    for label in [
+        "Undo this change\nCancel this comment",
+        "It is already there",
+        "Send again",
+    ] {
+        assert!(
+            ui.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(label)),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["comments"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    ui.state.apply(Act::CloseOverlay);
+    ui.state.apply(Act::Undo { sure: true });
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    ui.state.apply(Act::Retry(p.key.clone()));
+    until(&mut ui, "explicit undo", |s| {
+        s.queued == 0 && s.db.issue("Z-1").is_some_and(|i| i.act.len() == 2)
+    })
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["comments"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
