@@ -654,20 +654,57 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
         "",
         Act::CloseOverlay,
     ));
-    bar = bar.child(button(
-        t,
-        Kind::Quiet,
-        None,
-        "Copy draft",
-        "",
-        Act::CopyDraft,
-    ));
-    if p.op != "issue.update" {
-        body = body.child(para("Your draft", BODY, t.ink3)).child(para(
-            p.draft_text().unwrap_or_default(),
-            SECTION,
-            t.ink,
+    let draft = p.draft_text();
+    if draft.is_some() {
+        bar = bar.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Copy draft",
+            "",
+            Act::CopyDraft,
         ));
+    }
+    if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
+        if let Some(text) = draft {
+            body = body
+                .child(para("Your draft", BODY, t.ink3))
+                .child(para(text, SECTION, t.ink));
+        } else {
+            // Several writes can be refused by a single restore. Give each
+            // one a decision, even if it has no editable text.
+            let action = match p.op.as_str() {
+                "issue.transition" => format!(
+                    "Change status to {}",
+                    p.input["status"].as_str().unwrap_or_default()
+                ),
+                "issue.update" if patch["priority"].is_string() => format!(
+                    "Change priority to {}",
+                    patch["priority"].as_str().unwrap_or_default()
+                ),
+                "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
+                "issue.update" => "Change project".into(),
+                "issue.relate" => "Link issues".into(),
+                "event.undo" => "Undo a change".into(),
+                "view.save" => "Save view".into(),
+                "proposal.resolve" => "Resolve proposal".into(),
+                "request.answer" => "Answer request".into(),
+                "key.grant" => "Review access request".into(),
+                "key.extend" => "Extend access".into(),
+                "key.revoke" => "Revoke access".into(),
+                _ => "Retry unsaved change".into(),
+            };
+            body = body
+                .child(para("Workspace restored", BODY, t.ink3))
+                .child(para(action, SECTION, t.ink));
+            if let Some(i) =
+                s.db.issues
+                    .iter()
+                    .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id))
+            {
+                body = body.child(para(format!("{}  {}", i.id, i.title), BODY, t.ink));
+            }
+        }
         if p.op == "page.save"
             && let Some(page) =
                 s.db.pages

@@ -29,6 +29,7 @@ pub enum News {
     Rejected {
         write: Pending,
         stale: bool,
+        restored: bool,
         text: String,
     },
     Say(String),
@@ -652,6 +653,7 @@ impl Worker {
                 self.tell(News::Rejected {
                     write,
                     stale,
+                    restored,
                     text: if restored {
                         "Workspace changed. Review your unsaved edit before retrying."
                     } else {
@@ -914,6 +916,7 @@ impl Worker {
                             write: p,
                             text,
                             stale: false,
+                            restored: false,
                         });
                     }
                     return self.tell(News::Say(text));
@@ -1055,6 +1058,7 @@ impl Worker {
                     self.tell(News::Rejected {
                         write: p,
                         stale: e["code"] == "stale_revision",
+                        restored: e["code"] == "cursor_expired",
                         text: why,
                     });
                 }

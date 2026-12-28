@@ -866,7 +866,8 @@ async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revis
     proxy.abort();
     assert!(proxy.await.unwrap_err().is_cancelled());
     edit_title(&mut ui, "Z-1", "Local text");
-    until(&mut ui, "queued", |s| s.offline && s.queued == 1).await;
+    ui.state.apply(Act::Priority(vec!["Z-1".into()], 3));
+    until(&mut ui, "queued", |s| s.offline && s.queued == 2).await;
     drop(ui);
 
     // Reproduce a restore that reuses both the issue revision and the cursor.
@@ -906,8 +907,8 @@ async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revis
     .await;
     let cache = Store::open(Some(&file)).unwrap();
     let conflicts = cache.conflicts().unwrap();
-    assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0].2["code"], "cursor_expired");
+    assert_eq!(conflicts.len(), 2);
+    assert!(conflicts.iter().all(|c| c.2["code"] == "cursor_expired"));
     assert_eq!(
         stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
         "Restored"
@@ -922,5 +923,21 @@ async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revis
     .await;
     write(&stack, &mut ui, &file, Act::Retry(conflicts[0].0.clone())).await;
     assert_eq!(ui.state.db.issue("Z-1").unwrap().title, "Local text");
+    assert!(matches!(&ui.state.ov, Some(Overlay::Conflict(p)) if p.key == conflicts[1].0));
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Change priority to high"))
+    );
+    ui.state.apply(Act::CloseOverlay);
+    until(&mut ui, "both reviewed", |_| {
+        cache.conflicts().unwrap().is_empty()
+    })
+    .await;
+    assert_ne!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["priority"],
+        "high"
+    );
     proxy.abort();
 }

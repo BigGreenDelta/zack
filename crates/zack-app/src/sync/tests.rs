@@ -2369,7 +2369,17 @@ fn a_sync_page_is_taken_whole_or_not_at_all() {
                 refused(&with(page.clone(), field, value));
             }
         }
+        assert!(
+            SyncPage::parse(
+                &with(page.clone(), "restores", Some(json!("0"))),
+                Seq::from(4)
+            )
+            .is_some()
+        );
+        refused(&with(page.clone(), "restores", Some(json!(0))));
         for (field, value) in [
+            ("restores", "-1"),
+            ("restores", "01"),
             ("epoch", "-1"),
             ("epoch", ""),
             ("through", "07"),

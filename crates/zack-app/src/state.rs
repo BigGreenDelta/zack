@@ -322,6 +322,7 @@ pub struct State {
     pub source_ref: TextEdit,
     pub evidence: TextEdit,
     awaiting_proof: Vec<(String, String, Value)>,
+    refused_proof: Option<String>,
     pub draft: Draft,
     refused_drafts: Vec<Draft>,
     conflicts: VecDeque<Pending>,
@@ -431,6 +432,7 @@ impl State {
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
             awaiting_proof: vec![],
+            refused_proof: None,
             draft: draft(),
             refused_drafts: vec![],
             conflicts: VecDeque::new(),
@@ -638,6 +640,7 @@ impl State {
             }
             if op == "issue.create" {
                 input["mode"] = json!(zack_proto::Mode::Draft);
+                self.refused_proof = self.draft.replaces.take();
             }
             self.awaiting_proof.push((op.into(), base, input));
             self.ov = Some(Overlay::Evidence);
@@ -1355,12 +1358,17 @@ impl State {
                     (self.offline, self.queued) = (offline, queued)
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
-                sync::News::Rejected { write, text, stale } => {
+                sync::News::Rejected {
+                    write,
+                    text,
+                    stale,
+                    restored,
+                } => {
                     self.forget_write(&write.key);
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none() || self.ov.is_some())
-                        && write.draft_text().is_some()
+                        && (restored || write.draft_text().is_some())
                     {
                         if !stale {
                             self.say(text, ToastAct::None);
@@ -1383,6 +1391,14 @@ impl State {
                             self.conflicts.push_back(write);
                         }
                     } else if write.input.get("evidence").is_some() && self.ov.is_none() {
+                        if write.op == "issue.create" {
+                            let fields = &write.input["fields"];
+                            self.draft.title =
+                                TextEdit::new(fields["title"].as_str().unwrap_or_default());
+                            self.draft.desc =
+                                TextEdit::new(fields["body"].as_str().unwrap_or_default());
+                        }
+                        self.refused_proof = Some(write.key);
                         self.source_ref = TextEdit::new(
                             write.input["evidence"]["source_ref"]
                                 .as_str()
@@ -2325,7 +2341,7 @@ impl State {
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input) in self.awaiting_proof.drain(..) {
                         input["evidence"] = proof.clone();
-                        live.send(&op, base, input);
+                        live.send_replacing(&op, base, input, self.refused_proof.take());
                     }
                 }
                 self.ov = None;
@@ -2357,6 +2373,11 @@ impl State {
                             .iter()
                             .any(|(op, _, _)| op == "issue.create");
                         self.awaiting_proof.clear();
+                        if create {
+                            self.draft.replaces = self.refused_proof.take();
+                        } else {
+                            self.refused_proof = None;
+                        }
                         create.then_some(Overlay::NewIssue)
                     }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
