@@ -59,10 +59,20 @@ fn list(all: &[(Standing, Option<i64>, Shown)]) -> String {
         let (words, age) = parts(s.live.state, s.live.doing.as_ref(), *age);
         let age = age.map_or(String::new(), |age| format!("<i> · {}</i>", esc(&age)));
         let title = s.project.as_ref().unwrap_or(&s.agent);
-        let mut about = s.issue.as_ref().map_or(String::new(), |(number, title)| {
-            format!("Z-{number} {} · ", cut(title, 120))
-        });
-        let _ = write!(about, "{} · {}", cut(&s.agent, 80), cut(&s.machine, 80));
+        let number = s.issue.as_ref();
+        let mut about: Vec<String> = number
+            .map(|(number, title)| format!("Z-{number} {}", cut(title, 120)))
+            .into_iter()
+            .collect();
+        // A computer is often called like its agent, and an agent without a project is the title.
+        let mut said = vec![title];
+        for name in [&s.agent, &s.machine] {
+            if !said.contains(&name) {
+                said.push(name);
+                about.push(cut(name, 80));
+            }
+        }
+        let about = about.join(" · ");
         let row = format!(
             "<b>{}</b><span><em>{}</em>{age}</span><small>{about}</small>",
             cut(title, 80),

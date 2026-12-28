@@ -100,6 +100,9 @@ async fn a_hundred_signs_leave_nothing_and_wait_for_nobody() {
         .await
         .unwrap();
     let said = Statements::default();
+    // With only one of these, `tracing` asks the thread that logs first whether anybody listens, and
+    // that can be the one of another test.
+    let _other = tracing::Dispatch::new(tracing_subscriber::registry());
     let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(said.clone()));
     let signs = async {
         for n in 0..100 {
