@@ -886,3 +886,50 @@ async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
     worker.tell_kept();
     assert_eq!(told(), ["Mine"]);
 }
+
+/// The first save, one that waited without a connection, and that one on top of what somebody else wrote
+/// meanwhile: nobody else may see the page after any of them.
+#[test]
+fn a_private_page_is_private_in_every_save() {
+    let (fake, _device, mut ui) = open_window();
+    let saves = || -> Vec<Value> {
+        let f = fake.lock().unwrap();
+        let all = f.seen.iter().filter(|s| s.line.ends_with("page.save"));
+        all.map(|s| s.body.clone()).collect()
+    };
+    ui.update(|s, tx| s.run(Act::Wiki(Do::New(None, true)), tx));
+    wait(&mut ui, "the first save", |s| {
+        s.queued == 0 && !saves().is_empty()
+    });
+    let first = saves().remove(0);
+    assert_eq!([&first["expected"], &first["scope"]], ["0", "private"]);
+
+    fake.lock().unwrap().down = true;
+    ui.update(|s, tx| {
+        s.wiki.title = TextEdit::new("Salaries");
+        s.wiki_titled(tx);
+        s.wiki_save();
+    });
+    wait(&mut ui, "a save that waits", |s| {
+        s.queued == 1 && s.db.pages.iter().any(|p| p.name == "Salaries" && p.private)
+    });
+    {
+        let mut f = fake.lock().unwrap();
+        let id = first["id"].as_str().unwrap();
+        let mut data = f.written[id].clone();
+        (data["rev"], data["markdown"]) = (json!("2"), json!("Theirs"));
+        f.more = vec![row("page", id, "2", data)];
+        f.rev += 1;
+        (f.refuse, f.down) = (true, false);
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "both", |s| s.queued == 0);
+    let last = saves().pop().unwrap();
+    assert_eq!([&last["title"], &last["markdown"]], ["Salaries", "Theirs"]);
+    assert_eq!([&last["expected"], &last["scope"]], ["2", "private"]);
+    assert!(saves().iter().all(|s| s["scope"] == "private"));
+    ui.frame(1.0);
+    let all = ui.elements();
+    let locks = all.iter().filter(|e| e.key.as_deref() == Some("lock"));
+    assert_eq!(locks.count(), 2, "in the tree and at the page");
+}

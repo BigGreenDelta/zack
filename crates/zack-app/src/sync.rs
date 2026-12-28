@@ -3523,6 +3523,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .filter(|p| slugs.values().any(|x| x == p)),
             id: slug,
             name: s(&d["title"]),
+            private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),
