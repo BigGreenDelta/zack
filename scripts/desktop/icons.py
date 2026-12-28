@@ -29,25 +29,26 @@ LINUX = "zack-app"
 
 # macOS draws icons on a 1024 grid where the plate is 824 wide. The brand file is all plate.
 GRID, PLATE = 1024, 824
-# (type, pixels) of an .icns: 16 to 512 points, each at 1x and 2x.
+# (type, pixels) of an .icns: 16 to 512 points, each at 1x and 2x. 16 and 32 points have no picture
+# for 1x: macOS 26 puts every app that has one on a grey plate there, even if iconutil made the file.
+# Without it, macOS halves the one for 2x.
 ICNS = [
-    (b"ic04", 16), (b"ic11", 32), (b"ic05", 32), (b"ic12", 64), (b"ic07", 128),
-    (b"ic13", 256), (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024),
+    (b"ic11", 32), (b"ic12", 64), (b"ic07", 128), (b"ic13", 256), (b"ic08", 256), (b"ic14", 512),
+    (b"ic09", 512), (b"ic10", 1024),
 ]
 ICO = [16, 20, 24, 32, 40, 48, 64, 256]
 HICOLOR = [16, 24, 32, 48, 64, 128, 256, 512]
 FAVICON = [16, 32, 48]
 # Width of the plate: widths of the tiles, gap, how much of the liquid metal is left.
 DRAWN = {
-    14: ([2, 2, 2, 2, 2], 0, 0),  # a Mac's 16
     16: ([3, 2, 2, 2, 3], 0, 0),
     20: ([3, 3, 2, 3, 3], 0, 0),
     24: ([3, 3, 2, 3, 3], 1, 0),
-    26: ([3, 3, 2, 3, 3], 1, 0),  # a Mac's 32
+    26: ([4, 4, 4, 4, 4], 0, 0),  # a Mac's 16 points. All even, so half of it is sharp too.
     32: ([4, 4, 4, 4, 4], 1, 0),
     40: ([3, 3, 3, 4, 3, 3, 3], 1, 0),
     48: ([4, 4, 4, 4, 4, 4, 4], 1, .5),
-    52: ([4, 4, 4, 4, 4, 4, 4], 1, .5),  # a Mac's 64
+    52: ([6, 6, 4, 6, 6], 2, 0),  # a Mac's 32 points, even as well
     64: ([6, 5, 5, 6, 5, 5, 6], 1, .7),
     144: ([12, 12, 12, 12, 12, 12, 12], 3, .8),  # 48 points at three pixels each
 }
@@ -81,7 +82,7 @@ def mac(full, size):
     shade.paste(big.getchannel("A").point(lambda a: a * .3), (0, 10))
     shadow = Image.new("RGBA", (GRID, GRID))
     shadow.putalpha(shade.filter(ImageFilter.GaussianBlur(14)))
-    plate = {16: 14, 32: 26, 64: 52}.get(size)
+    plate = {32: 26, 64: 52}.get(size)
     if not plate:
         return scaled(Image.alpha_composite(shadow, big), size)
     im = Image.new("RGBA", (size, size))
@@ -89,42 +90,10 @@ def mac(full, size):
     return Image.alpha_composite(scaled(shadow, size), im)
 
 
-def packed(channel):
-    """The run lengths of .icns: up to 128 bytes as they are, or one byte 3 to 130 times."""
-    out, plain, i = bytearray(), bytearray(), 0
-
-    def flush():
-        for at in range(0, len(plain), 128):
-            part = plain[at:at + 128]
-            out.append(len(part) - 1)
-            out.extend(part)
-        plain.clear()
-
-    while i < len(channel):
-        n = 1
-        while n < 130 and i + n < len(channel) and channel[i + n] == channel[i]:
-            n += 1
-        if n >= 3:
-            flush()
-            out += bytes([n + 125, channel[i]])
-        else:
-            plain.extend(channel[i:i + n])
-        i += n
-    flush()
-    return bytes(out)
-
-
-def argb(im):
-    r, g, b, a = im.convert("RGBA").split()
-    return b"ARGB" + b"".join(packed(c.tobytes()) for c in (a, r, g, b))
-
-
 def icns(full):
-    body = b""
-    pictures = {size: mac(full, size) for size in {size for _, size in ICNS}}
+    body, pngs = b"", {size: png(mac(full, size)) for size in {size for _, size in ICNS}}
     for kind, size in ICNS:
-        # The two smallest at 1x have to be ARGB. Finder shows a PNG there as noise.
-        data = (argb if kind in (b"ic04", b"ic05") else png)(pictures[size])
+        data = pngs[size]
         body += kind + struct.pack(">I", len(data) + 8) + data
     return b"icns" + struct.pack(">I", len(body) + 8) + body
 
@@ -233,15 +202,20 @@ def pictures(name, data):
         return data
     starts = [m.start() for m in re.finditer(rb"\x89PNG\r\n\x1a\n", data)]
     found = [Image.open(io.BytesIO(data[s:])).convert("RGBA") for s in starts]
-    return [(i.size, i.tobytes()) for i in found]
+    return [(i.size, seen(i)) for i in found]
+
+
+def seen(im):
+    """The colors as strong as they show. What is nearly clear may have any color."""
+    a = np.asarray(im).astype(float)
+    return np.dstack([a[..., :3] * a[..., 3:] / 255, a[..., 3]])
 
 
 def same(a, b):
     """Equal, except for the last bit that another processor may round the other way."""
     if isinstance(a, bytes) or [i[0] for i in a] != [i[0] for i in b]:
         return a == b
-    raw = [np.frombuffer(b"".join(i[1] for i in side), np.uint8).astype(int) for side in (a, b)]
-    return abs(raw[0] - raw[1]).max(initial=0) <= 2
+    return all(abs(i[1] - j[1]).max() <= 2 for i, j in zip(a, b))
 
 
 def main():
