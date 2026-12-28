@@ -62,7 +62,10 @@ async fn one_list_finds_issues_and_pages() {
         let body = see(&format!("?show={show}")).await;
         assert!(body.contains(title) && rows(&body) == 1, "{show}");
     }
-    assert!(see("?q=toner").await.contains("Printer guide"));
+    let exact = see("?q=toner").await;
+    assert!(exact.contains("Printer guide") && !exact.contains("Related"));
+    let near = see("?q=printer+guides").await;
+    assert!(near.contains("Printer guide") && near.contains("Related wiki"));
     assert!(see("?q=invoice").await.contains("Invoice 1"));
     see(&format!("?q={}", "%22%3E%3Cscript%3E".repeat(40))).await;
     for q in ["Z-7", "7"] {

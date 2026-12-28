@@ -557,7 +557,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -607,7 +607,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -730,7 +730,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "fact.record",
     "graph.get",
     "graph.link",
-    "memory.embed",
     "skill.export",
     "request.list",
     "request.ask",
@@ -1386,7 +1385,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2915, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2900, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });

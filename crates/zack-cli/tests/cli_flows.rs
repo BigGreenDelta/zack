@@ -2060,7 +2060,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
     ];
     for (args, bytes, catalog) in [
-        (&["mcp"][..], 2915, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
+        (&["mcp"][..], 2900, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
         (
             &["mcp", "--code"],
             830,
@@ -2306,7 +2306,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
     let mock = bench
         .mock(|call| match &*call.target {
             "/api/v1/op/ops" => {
-                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":57}))
+                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":56}))
             }
             "/api/v1/op/issue.get" => refused(404, "not_found"),
             _ => ok(json!({"a":1})),
@@ -2369,7 +2369,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
         0
     );
     let ops: Value = serde_json::from_str(&result(&lines, 8).0).unwrap();
-    assert_eq!(ops["count"], 54);
+    assert_eq!(ops["count"], 53);
     let full = fs::read_to_string(ops["file"].as_str().unwrap()).unwrap();
     let full: Value = serde_json::from_str(&full).unwrap();
     let specs = full["data"]["items"].as_array().unwrap();
@@ -3019,7 +3019,7 @@ async fn ops_can_be_listed_by_name_kind_and_limit() {
             vec![op.name, kind, op.group.unwrap_or("-")]
         })
         .collect();
-    assert_eq!((rows.len(), &rows), (57, &expected));
+    assert_eq!((rows.len(), &rows), (56, &expected));
     assert!(text.len() < 3_000, "{} bytes", text.len());
 
     let output = run(&["--names", "--kind", "destructive", "--limit", "2"]).await;
@@ -3056,8 +3056,8 @@ async fn remote_op_names_follow_every_page() {
             } else {
                 30
             };
-            let (from, to) = if second { (30, 57) } else { (0, limit) };
-            let mut page = json!({"items":specs[from..to],"total_count":57});
+            let (from, to) = if second { (30, 56) } else { (0, limit) };
+            let mut page = json!({"items":specs[from..to],"total_count":56});
             if !second {
                 page["cursor"] = "next".into();
             }
@@ -3073,7 +3073,7 @@ async fn remote_op_names_follow_every_page() {
         .zack(&["ops", "--names", "--remote", "--limit", "1"], "")
         .await;
     assert_eq!(out(&one).lines().count(), 1);
-    assert_eq!(err(&one), "Showing 1 of 57 operations.\n");
+    assert_eq!(err(&one), "Showing 1 of 56 operations.\n");
     bench.zack(&["ops", "--remote", "--limit", "7"], "").await;
     assert_eq!(mock.to("/api/v1/ops?limit=7").len(), 1);
 }

@@ -5,13 +5,21 @@ COPY . .
 RUN cargo build --locked --release \
       -p zack-server -p zack-cli --features zack-cli/migration
 
+# The search model, 187 MB of pinned data. Without it the server searches by words.
+FROM debian:trixie-slim AS model
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+COPY scripts/search-model.sh /
+RUN /search-model.sh /model
+
 FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+COPY --from=model /model ./model
 COPY --from=build /src/target/release/zack-server /src/target/release/zack /usr/local/bin/
 COPY migrations ./migrations
+COPY licenses ./licenses
 # Railway passes RAILWAY_GIT_COMMIT_SHA. Elsewhere use --build-arg ZACK_GIT_SHA=...
 ARG ZACK_GIT_SHA
 ARG RAILWAY_GIT_COMMIT_SHA

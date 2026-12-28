@@ -8,6 +8,7 @@ pub mod html;
 pub mod keys;
 mod mail;
 pub mod mcp;
+pub mod meaning;
 pub mod oauth;
 pub mod people;
 pub mod pool;

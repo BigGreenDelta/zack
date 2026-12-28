@@ -2929,7 +2929,7 @@ async fn a_wait_from_before_the_kept_frames_starts_over() {
 #[tokio::test]
 async fn every_operation_describes_itself_in_one_message() {
     let w = World::new().await;
-    assert_eq!(OPERATIONS.len(), 57);
+    assert_eq!(OPERATIONS.len(), 56);
     for op in OPERATIONS {
         let page = w.ok(w.ada, "ops", json!({"name":op.name})).await;
         assert_eq!(page["items"][0]["name"], op.name);

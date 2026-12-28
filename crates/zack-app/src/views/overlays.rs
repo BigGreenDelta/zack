@@ -107,7 +107,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.query)
-        .on_input_change(|s: &mut State, _tx| s.pick_first());
+        .on_input_change(|s: &mut State, _tx| s.palette_typed());
     let top = row()
         .h(48.0)
         .px(14.0)

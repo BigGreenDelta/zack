@@ -569,6 +569,8 @@ pub struct State {
     comment_on: String,
     comments: HashMap<String, TextEdit>,
     pub query: TextEdit,
+    /// The server's answer to one text of the palette, best first.
+    pub(crate) found: (String, Vec<sync::Hit>),
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
     inspector_seen: Option<sync::Seen>,
@@ -757,6 +759,7 @@ impl State {
             comment_on: String::new(),
             comments: HashMap::new(),
             query: TextEdit::default(),
+            found: Default::default(),
             inspector_base: None,
             inspector_seen: None,
             inspector_of: None,
@@ -2458,6 +2461,9 @@ impl State {
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                // Nothing of a workspace that closed meanwhile.
+                sync::News::Found(..) if self.locked.is_some() => {}
+                sync::News::Found(query, hits) => self.found = (query, hits),
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);
@@ -4109,13 +4115,31 @@ impl State {
             act: Act::Due(ids, Some(d)),
         })
     }
+    /// The text of the palette changed. The rows we know come at once, the server's follow.
+    pub fn palette_typed(&mut self) {
+        self.pick_first();
+        if let Some(live) = &self.live {
+            live.find(self.query.text.trim());
+        }
+    }
     /// Palette rows: `Err` is a group title.
     pub fn results(&self) -> Vec<PalRow> {
         let raw = self.query.text.trim();
         let q = raw.to_lowercase();
+        // Of several words each is a whole one, the last may still be typed: "on" is not in
+        // "notifications".
+        let last = q.split_whitespace().count().saturating_sub(1);
         let hit = |t: &str| {
             let t = t.to_lowercase();
-            q.split_whitespace().all(|w| t.contains(w))
+            let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            q.split_whitespace().enumerate().all(|(n, w)| {
+                t.match_indices(w).any(|(at, _)| {
+                    let (before, after) = (&t[..at], &t[at + w.len()..]);
+                    last == 0
+                        || !letter(before.chars().next_back())
+                            && (n == last || !letter(after.chars().next()))
+                })
+            })
         };
         let mut out: Vec<PalRow> = vec![];
         let mut group = |title, items: Vec<PalItem>| {
@@ -4176,16 +4200,23 @@ impl State {
         }
         here.splice(0..0, self.due_typed(&q));
         group(this, here);
+        // `z42` and `Z 42` mean the issue as well.
+        let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
+        let numbered = |i: &Issue| number.as_ref() == Some(&i.id);
         let mut issues: Vec<&Issue> = self
             .db
             .issues
             .iter()
-            .filter(|i| hit(&format!("{} {}", i.number(), i.title)))
+            .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
-        issues.sort_by_key(|i| i.id.to_lowercase() != q);
+        // The whole name comes before names that contain it, or six of those would hide it.
+        let whole = |name: &str| name.trim().to_lowercase() == q;
+        issues.sort_by_key(|i| (!numbered(i), !whole(&i.title)));
+        let sure = issues.first().is_some_and(|i| numbered(i));
+        issues.truncate(6);
+        let listed: Vec<_> = issues.iter().map(|i| i.id.clone()).collect();
         let issues = issues
             .into_iter()
-            .take(6)
             .map(|i| row(i, Act::Open(i.lasting().into())))
             .collect();
         let mut contacts = self.contact_results(&q, &hit);
@@ -4199,7 +4230,7 @@ impl State {
             group("Issues", issues);
         } else {
             // Who types a name means the person, not the issues that mention them.
-            if named(&contacts) {
+            if named(&contacts) && !sure {
                 group("Contacts", std::mem::take(&mut contacts));
             }
             group("Issues", issues);
@@ -4207,17 +4238,21 @@ impl State {
         }
         group("Contacts", contacts);
         group("Drafts", laid);
-        let projects = self.db.projects.iter().filter(|p| hit(&p.name));
+        let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
+        projects.sort_by_key(|p| !whole(&p.name));
         group(
             "Projects",
             projects
+                .into_iter()
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
                 .collect(),
         );
-        let pages = self.db.pages.iter().filter(|p| hit(&p.name));
+        let mut pages: Vec<_> = self.db.pages.iter().filter(|p| hit(&p.name)).collect();
+        pages.sort_by_key(|p| !whole(&p.name));
         group(
             "Pages",
             pages
+                .into_iter()
                 .map(|p| {
                     plain(
                         Glyph::Icon(&icons::PAGE),
@@ -4240,6 +4275,29 @@ impl State {
         if !day {
             let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
             group("Create", vec![plain(Glyph::Icon(&icons::PLUS), &name, new)]);
+        }
+        // By text and meaning, without what is listed above. The rows are our own, so nothing shows
+        // here that this window does not have. Last, because they come late: no row above may move
+        // under the selection. What only means something similar stands apart, it may not answer.
+        let (asked, hits) = &self.found;
+        for (title, related) in [("Found in text", false), ("Related", true)] {
+            let hits = hits.iter().filter(|h| asked == raw && h.related == related);
+            let rows = hits.filter_map(|h| {
+                let same = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == h.id);
+                match h.kind.as_str() {
+                    "issue" => {
+                        let i = self.db.issues.iter().find(|i| same(&i.remote))?;
+                        (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.lasting().into())))
+                    }
+                    "page" => {
+                        let p = self.db.pages.iter().find(|p| same(&p.remote))?;
+                        let icon = Glyph::Icon(&icons::PAGE);
+                        (!hit(&p.name)).then(|| plain(icon, &p.name, Act::OpenPage(p.id.clone())))
+                    }
+                    _ => None,
+                }
+            });
+            group(title, rows.take(6).collect());
         }
         out
     }

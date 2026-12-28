@@ -296,6 +296,7 @@ record! {
         pub source_ref: Option<Ref>,
         pub rrf: f64,
         pub at: Time,
+        pub found_by: FoundBy,
     }
     pub struct Event {
         pub id: Id,
@@ -314,6 +315,14 @@ record! {
         pub before: Option<serde_json::Value>,
         pub after: Option<serde_json::Value>,
     }
+}
+/// `words`: every typed word is in it, or it is its name or number. `similarity`: it is only
+/// related and may not answer the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundBy {
+    Words,
+    Similarity,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -946,22 +955,6 @@ pub struct GraphEdge {
     pub predicate: String,
     pub source_ref: Ref,
     pub removed: bool,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Vector {
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub model: String,
-    #[schemars(length(min = 1, max = 4096))]
-    pub values: Vec<f64>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EmbeddingReceipt {
-    pub source: VersionedRef,
-    pub model: String,
-    pub dimensions: u32,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1620,14 +1613,19 @@ record! {
         pub project: Option<Id>,
         pub kinds: Option<Vec<EntityKind>>,
         pub as_of: Option<Time>,
-        pub vector: Option<Vector>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
         pub cursor: Option<String>,
     }
 }
-pub type SearchOutput = List<Hit>;
 record! {
+    pub struct SearchOutput {
+        pub items: Vec<Hit>,
+        pub cursor: Option<String>,
+        pub total_count: u32,
+        /// Says so when nothing contains the words and every hit is only related.
+        pub hint: Option<String>,
+    }
     pub struct DirectoryInput {
         pub actor: Option<Id>,
         #[schemars(range(min = 1, max = 100))]
@@ -2011,13 +2009,6 @@ pub struct GraphLinkInput {
     pub expected: Rev,
 }
 pub type GraphLinkOutput = GraphEdge;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryEmbedInput {
-    pub source: VersionedRef,
-    pub vector: Vector,
-}
-pub type MemoryEmbedOutput = EmbeddingReceipt;
 record! {
     pub struct SkillExportInput {
         pub project: Option<Id>,

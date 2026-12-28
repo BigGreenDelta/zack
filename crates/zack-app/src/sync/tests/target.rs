@@ -1269,6 +1269,59 @@ fn menus_without_a_row_keep_working() {
 }
 
 #[test]
+fn an_opposite_title_is_never_marked() {
+    for (typed, opposite, right) in [
+        (
+            "turn on email notifications",
+            "Turn off email notifications",
+            "Email setup",
+        ),
+        ("hoflicht an", "Hoflicht aus im Gang", "Hofbeleuchtung"),
+    ] {
+        let mut d = Desk::issues(false);
+        d.sync(|db| {
+            for (row, title) in [opposite, right].into_iter().enumerate() {
+                db.issues[row].title = title.into();
+                db.pages[row].name = title.into();
+                db.pages[row].remote = db.issues[row].remote.clone();
+            }
+        });
+        d.act(Act::Palette);
+        d.wait(0.0);
+        d.keys(typed);
+        let hit = |kind: &str, row: usize| Hit {
+            kind: kind.into(),
+            id: d.ui.state.db.issues[row]
+                .remote
+                .as_ref()
+                .unwrap()
+                .id
+                .clone(),
+            related: row == 0,
+        };
+        let hits = ["issue", "page"].map(|kind| [hit(kind, 1), hit(kind, 0)]);
+        let hits = hits.into_iter().flatten().collect();
+        d.ui.state.found = (typed.into(), hits);
+        d.wait(0.0);
+        let rows = d.ui.state.results();
+        let rows: Vec<_> = rows.iter().map(|r| r.as_ref().map(|i| &*i.text)).collect();
+        let new = format!("New issue “{typed}”");
+        let want = [
+            Err(&"Create"),
+            Ok(&*new),
+            Err(&"Found in text"),
+            Ok(right),
+            Ok(right),
+            Err(&"Related"),
+            Ok(opposite),
+            Ok(opposite),
+        ];
+        assert_eq!(rows, want);
+        assert_eq!(d.marked(), Some(0), "{typed}");
+    }
+}
+
+#[test]
 fn a_result_is_meant_by_name_not_by_place() {
     let ask = |typed: &str| {
         let mut d = Desk::issues(false);
@@ -1281,7 +1334,7 @@ fn a_result_is_meant_by_name_not_by_place() {
         db.issues.insert(0, Issue::new(id, title, Stored::Todo));
     };
     // The news and Enter wait together. Somebody else's new issue is first now.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     assert_eq!(d.marked(), Some(0));
     d.down(Key::Enter);
     d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
@@ -1289,7 +1342,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
 
     // One frame later the mark went down with its row, and a click takes the row it is on.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
     d.wait(0.0);
     assert_eq!(d.marked(), Some(1));
@@ -1297,8 +1350,8 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
 
     // A pointer that rests marks nothing by itself, one that moves does.
-    let mut d = ask("more work 4");
-    let (x, y) = d.ui.find("pal-Open(\"Z-214\")").unwrap();
+    let mut d = ask("work 4");
+    let (x, y) = d.ui.find("pal-Open(\"Z-240\")").unwrap();
     d.ui.pointer_move(x, y);
     d.wait(0.0);
     assert_eq!(d.marked(), Some(1));
@@ -1306,10 +1359,10 @@ fn a_result_is_meant_by_name_not_by_place() {
     d.wait(0.0);
     assert_eq!(d.marked(), Some(2));
     d.enter();
-    assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-240"));
 
     // It went away: Enter runs nothing until something is marked again.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     d.down(Key::Enter);
     d.sync(|db| db.issues.retain(|i| i.id != "Z-204"));
     d.next(1.0 / 60.0);
@@ -1321,7 +1374,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     d.key(Key::Down);
     assert_eq!(d.marked(), Some(0));
     d.enter();
-    assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-240"));
 
     // Every result has a name of its own, with nothing typed too.
     for typed in ["", "a", "o"] {

@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+zack-embed.workspace = true
+zack-memory.workspace = true
 zack-proto.workspace = true
 zack-core.workspace = true
 zack-vault.workspace = true

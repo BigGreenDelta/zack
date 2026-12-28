@@ -4,8 +4,8 @@
 //! under the single sequence number the dispatcher allocates before commit.
 
 use crate::access::{
-    Viewer, accountable, canonical, concealed, concealed_among, db, json, object, provenance,
-    redact, resolve_many, unjson, visible, visible_facts, withheld,
+    Viewer, accountable, concealed, concealed_among, db, json, object, provenance, redact,
+    resolve_many, unjson, visible, visible_facts, withheld,
 };
 use crate::backlinks::{self, Around};
 use crate::{Call, Output, Tx, human_of, issue_visible};
@@ -899,18 +899,6 @@ pub async fn after(
             }
             let pages = [&edge.from, &edge.to];
             backlinks::ends(tx, auth.workspace, &mut frame, pages, &audience).await?;
-        }
-        "memory.embed" => {
-            let receipt: EmbeddingReceipt = unjson(value)?;
-            let viewer = Viewer::load(tx, auth).await?;
-            let (kind, id) = canonical(tx, &viewer, &receipt.source.r#ref).await?;
-            frame.event(
-                op,
-                vec![object(&kind, id)],
-                vec![],
-                false,
-                Audience::actors([auth.actor]),
-            );
         }
         "key.collection" => {
             let c: Collection = unjson(value)?;
@@ -2891,7 +2879,7 @@ mod tests {
 
     #[test]
     fn ops_pages_cover_the_registry_once() {
-        for (mcp, total) in [(false, 57), (true, 54)] {
+        for (mcp, total) in [(false, 56), (true, 53)] {
             let mut input = OpsInput {
                 name: None,
                 kind: None,

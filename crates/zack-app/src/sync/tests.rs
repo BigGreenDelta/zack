@@ -956,6 +956,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// How the hits of a search were found.
+    found_by: &'static str,
     /// Issues somebody deletes with the next commit.
     deleted: Vec<String>,
     /// Full objects for follow-up partial writes in the transport tests.
@@ -1229,6 +1231,15 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             200,
             json!({"mode": "delta", "frames": frames, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
+        )
+    } else if line.ends_with("/search") {
+        let by = f.found_by;
+        let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
+        let hits = [format!("issue:{I1}"), "page:unknown".into(), "x".into()];
+        let items: Vec<Value> = hits.iter().map(|id| hit(id)).collect();
+        (
+            200,
+            json!({"data": {"items": items, "total_count": 3}, "seq": f.rev.to_string()}),
         )
     } else if f.down {
         (503, json!({"error": {"code": "unavailable"}}))
@@ -3403,6 +3414,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         legacy: vec![],
         agents: None,
         tx,
+        query: watch::channel(String::new()).0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -3950,6 +3962,88 @@ fn a_link_opened_offline_waits_for_the_next_list() {
 }
 
 #[test]
+fn the_palette_shows_what_the_server_found_by_meaning() {
+    let (fake, _device, mut ui) = open_window();
+    let searches = || {
+        let f = fake.lock().unwrap();
+        let all = f.seen.iter().filter(|s| s.line.ends_with("/search"));
+        all.map(|s| s.body["query"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let kind = |ui: &mut Window, text: &str| {
+        let text = text.to_owned();
+        ui.update(|s, _| {
+            s.query = rune::TextEdit::new(&text);
+            s.palette_typed();
+        });
+    };
+    let under = |s: &State, title: &str| {
+        let rows = s.results();
+        let at = rows.iter().position(|r| r.as_ref().err() == Some(&title))?;
+        rows[at + 1].as_ref().ok().map(|r| r.number.clone())
+    };
+    let found = |s: &State| under(s, "Found in text");
+    ui.update(|s, tx| s.run(Act::Palette, tx));
+    let pulls = |f: &Mutex<Fake>| {
+        let f = f.lock().unwrap();
+        f.seen.iter().filter(|s| s.line.contains(SYNC)).count()
+    };
+    // The hint of the fresh stream causes one more pull. Typing is counted after it.
+    wait(&mut ui, "the pull after the hint", |_| pulls(&fake) > 1);
+    let before = pulls(&fake);
+    // Words that no title has. Fast typing asks once.
+    for text in ["pay", "payment", "payment never arrives"] {
+        kind(&mut ui, text);
+    }
+    wait(&mut ui, "the server's hit", |s| found(s).is_some());
+    assert_eq!(found(&ui.state).as_deref(), Some("Z-42"));
+    assert_eq!(searches(), ["payment never arrives"]);
+    // Typing pulls nothing and unknown ids add no row.
+    assert_eq!(pulls(&fake), before);
+    let rows = ui.state.results();
+    assert_eq!(rows.iter().filter(|r| r.is_ok()).count(), 2, "{rows:?}");
+
+    // An answer belongs to its text only, and nothing is listed twice.
+    kind(&mut ui, "webhooks");
+    assert_eq!(found(&ui.state), None);
+    let end = Instant::now() + Wait::from_secs(10);
+    while searches().len() < 2 && Instant::now() < end {
+        std::thread::sleep(Wait::from_millis(5));
+    }
+    wait(&mut ui, "the second answer", |s| s.found.0 == "webhooks");
+    assert_eq!(found(&ui.state), None);
+
+    // A hit without the words says so.
+    fake.lock().unwrap().found_by = "similarity";
+    kind(&mut ui, "money got lost");
+    wait(&mut ui, "a related hit", |s| under(s, "Related").is_some());
+    assert_eq!(under(&ui.state, "Related").as_deref(), Some("Z-42"));
+    assert_eq!(found(&ui.state), None);
+
+    // The number of an issue, however it is typed.
+    for text in ["Z-42", "z42", "Z 42", "z-42"] {
+        kind(&mut ui, text);
+        assert_eq!(
+            under(&ui.state, "Issues").as_deref(),
+            Some("Z-42"),
+            "{text}"
+        );
+    }
+
+    // The whole name is first, however many longer ones stand before it in the list.
+    let one = ui.state.db.issues[0].clone();
+    let longer = (1..8).map(|n| format!("Harbour rules {n}"));
+    for (n, title) in longer.chain(["Harbour rules".into()]).enumerate() {
+        let id = format!("Z-{}", 900 + n);
+        let mut issue = one.clone();
+        (issue.id, issue.title) = (id, title);
+        ui.state.db.issues.push(issue);
+    }
+    kind(&mut ui, "harbour rules");
+    assert_eq!(under(&ui.state, "Issues").as_deref(), Some("Z-907"));
+}
+
+#[test]
 fn an_edit_uses_the_counter_shown_to_its_window() {
     let (tx, mut cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
@@ -3958,6 +4052,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         agents: None,
         legacy: vec![],
         tx,
+        query: watch::channel(String::new()).0,
         rx,
         sent: 0,
         frame: Frame::default(),

@@ -54,6 +54,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
+| `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` makes the Mac download the main button. Until then `/download` leads with the command, which opens without a warning |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
@@ -75,6 +76,15 @@ Publishing a release `v2-desktop-<version>` also publishes `ghcr.io/duozokker/za
 - **Inviting them again** makes a new person, also with the same address. That person sees nothing the old one kept private.
 - **Locked out**, because no code by mail arrives? On the machine of the server, `zack-server --sign-in-link ADDRESS` prints a link that signs in whoever has this address. With Docker: `docker compose exec zack zack-server --sign-in-link ADDRESS`. It works once, for one hour, and shows up in the history.
 - Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
+
+### Search by meaning
+
+The image contains a small embedding model (hs-embed-1, MIT, 187 MB). With it search finds a page when the question uses other words, or the other language. It runs inside the server: no text leaves it, and nothing is downloaded at the start. Its origin and licences are in `licenses/hs-embed-1`, in the image under `/app/licenses`.
+
+- It needs the Postgres extension `vector` and 320 MB of free memory at the start. If one is missing, the server logs why and searches by words.
+- `/api/health` names the model in `meta.search_model`, or `null` without one.
+- After the first start the server reads all existing text once, with at most half of one core. Until a page has been read it is found by its words. New and changed text follows within seconds.
+- `scripts/search-model.sh` downloads the two files and checks their digests. The image build needs access to huggingface.co for it.
 
 ### Vault keys
 
