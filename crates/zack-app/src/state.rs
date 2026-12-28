@@ -182,6 +182,8 @@ pub enum Act {
     CreateProject,
     CopyLink(String),
     CopyDraft,
+    /// The line for the session that has not read this answer.
+    CopyLine(String),
     Shortcuts,
     ToggleOffline,
     /// Hide the notice about an older cache until the next start. The file stays.
@@ -1430,6 +1432,11 @@ impl State {
                 if draft { "proposal" } else { "issue" }
             ));
         }
+        if let Act::CopyLine(id) = &act
+            && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
+        {
+            tx.copy(q.line.clone());
+        }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
         }
@@ -1920,6 +1927,7 @@ impl State {
                 | Act::Undo { .. }
                 | Act::CopyPrompt
                 | Act::CopyLink(_)
+                | Act::CopyLine(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
@@ -2747,6 +2755,7 @@ impl State {
             Act::CreateProject => self.create_project(),
             Act::CopyDraft => self.say("Draft copied", ToastAct::None),
             Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
+            Act::CopyLine(_) => self.say("Copied. Paste it into that session.", ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
                 self.offline = !self.offline;
@@ -3537,6 +3546,7 @@ fn answer(
             q: a.q.clone(),
             text: result,
             went: String::new(),
+            line: String::new(),
             receipt,
             made: Some(std::time::Instant::now()),
         },

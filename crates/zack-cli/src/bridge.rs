@@ -9,7 +9,7 @@ use crate::{
     daemon,
     error::{Error, Result},
     seat::{self, Host, Seat},
-    wake,
+    terms, wake,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ pub struct Open {
     /// What the client itself is asking in its window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
-    /// The first word about it from this process, so somebody just opened it.
+    /// Somebody opened it here, and the listener has not said yet that it noted that.
     #[serde(default)]
     pub new: bool,
 }
@@ -80,7 +80,7 @@ pub struct Bridge {
     seen: Mutex<HashMap<String, (Seat, Instant)>>,
     /// Wake-ups this process has already put into the inbox.
     posted: Mutex<HashSet<Id>>,
-    /// Sessions that the listener heard of from this process.
+    /// Sessions of which the listener said that it noted that they are open here.
     told: Mutex<HashSet<String>>,
     connected: AtomicBool,
     started: AtomicBool,
@@ -152,7 +152,8 @@ impl Bridge {
     /// What waits for this session, for `prime`.
     pub async fn own_lines(self: &Arc<Self>, meta: &Value, brief: &mut Value) {
         let seat = self.seat(meta).await;
-        self.asks.own_lines(seat.as_ref(), brief);
+        let seat = seat.as_ref();
+        self.asks.own_lines(&self.client, seat, brief).await;
     }
     /// See `Asks::waiting_for`.
     pub async fn waiting(self: &Arc<Self>, meta: &Value) -> Result<Value> {
@@ -218,6 +219,8 @@ impl Bridge {
         }
         let mut seen = held(&self.seen);
         seen.retain(|_, (_, at)| at.elapsed() < FORGET);
+        // Whoever comes back after that is new again.
+        held(&self.told).retain(|session| seen.contains_key(session));
         let mut seen: Vec<&(Seat, Instant)> = seen.values().collect();
         seen.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         let mut room = daemon::MAX_IPC as usize - 1024;
@@ -271,8 +274,11 @@ impl Bridge {
             if !known {
                 let news = json!({"type":"attach","open":open});
                 write.write_all(format!("{news}\n").as_bytes()).await?;
-                let names = open.iter().map(|o| o.seat.session.clone());
-                held(&self.told).extend(names);
+                if self.host == Host::Claude && !open.is_empty() {
+                    // The window shows one session. An earlier one is opened again when it returns.
+                    let shows = |session: &String| open.iter().any(|o| o.seat.session == *session);
+                    held(&self.told).retain(shows);
+                }
                 told = Some((open, Instant::now()));
             }
             // `read_until` keeps what it has in `line`, so nothing is lost when time runs out.
@@ -291,6 +297,10 @@ impl Bridge {
                 let result = self.post(&message).await;
                 let reply = json!({"type":"posted","wake":message["wake"],"result":result});
                 write.write_all(format!("{reply}\n").as_bytes()).await?;
+            } else if message["type"] == "welcomed"
+                && let Some(session) = message["session"].as_str()
+            {
+                held(&self.told).insert(session.to_owned());
             }
         }
     }
@@ -335,7 +345,7 @@ impl Bridge {
         let sent = async {
             let server = seat::opencode_server()
                 .ok_or_else(|| Error::invalid("the address of its server is not known"))?;
-            let mut command = wake::client_command(&seat, None)?;
+            let mut command = terms::client_command(&seat)?;
             // The key of the very server that this command talks to. Nothing else gets it.
             for name in [
                 "OPENCODE_PASSWORD",

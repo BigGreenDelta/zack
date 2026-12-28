@@ -365,6 +365,8 @@ pub struct Quiet {
     pub text: String,
     /// What became of the answer in the session that waited for it.
     pub went: String,
+    /// What a person can paste into that session, so that it reads exactly this answer.
+    pub line: String,
     pub receipt: Receipt,
     /// When it was answered here. The server has no such card yet, or never will.
     pub made: Option<std::time::Instant>,

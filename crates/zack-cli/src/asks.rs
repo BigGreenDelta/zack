@@ -10,12 +10,15 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use zack_proto::{ErrorCode, Id, Time};
+use std::collections::HashSet;
+use zack_proto::{ErrorCode, Id, NotStarted, Time};
 
 const ASKS: &str = "asks";
 /// Of the files here and of those in `wakes`. A file with another one is left as it is, and wakes
 /// nobody.
 pub const VERSION: u32 = 1;
+/// At the end of a line about a question that no session here is known to have asked.
+const STRANGE: &str = "It is not known which session asked this. Only that one goes on with it";
 /// An answer that the agent has read, until the server knows it too.
 const READ: &str = ".read";
 /// This request is over for good. Whoever sends it again gets the old reply from the server and
@@ -100,6 +103,22 @@ pub struct Receipt {
     pub state: What,
     pub at: Time,
     pub client: Host,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<NotStarted>,
+}
+impl Receipt {
+    pub fn new(request: Id, state: What, seat: &Seat) -> Self {
+        Self {
+            request,
+            state,
+            at: crate::now(),
+            client: seat.host,
+            session: seat::short_name(seat.host, &seat.session),
+            why: None,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,7 +143,8 @@ pub struct Read {
 pub struct Strange {
     pub request: Id,
     pub host: Option<Host>,
-    pub session: Option<Id>,
+    /// The client's own id of it.
+    pub session: Option<String>,
 }
 
 /// The files of one profile.
@@ -209,7 +229,7 @@ impl Asks {
             Strange {
                 request,
                 host,
-                session: host.zip(session).map(|(h, s)| seat::known_as(h, s)),
+                session: session.map(str::to_owned),
             }
         })))
     }
@@ -228,12 +248,18 @@ impl Asks {
     }
     fn files(&self) -> Result<Vec<Result<Ask, Strange>>> {
         let names = self.0.names()?;
-        let ids = names.iter().filter_map(|name| {
-            let id = name.to_str()?.strip_suffix(".json")?;
-            id.parse::<Id>().ok()
-        });
+        let ids = |end: &str| -> Vec<Id> {
+            let names = names.iter().filter_map(|n| n.to_str()?.strip_suffix(end));
+            names.filter_map(|id| id.parse().ok()).collect()
+        };
+        let over: HashSet<Id> = ids(DONE).into_iter().collect();
         let mut files = vec![];
-        for id in ids {
+        for id in ids(".json") {
+            // Whoever read it was stopped between the two files.
+            if over.contains(&id) {
+                self.forget(id);
+                continue;
+            }
             files.extend(self.read_file(id)?);
         }
         Ok(files)
@@ -287,7 +313,7 @@ impl Asks {
             match begun {
                 Some(Ok(true)) => noted.begun.push(id),
                 Some(Ok(false)) => {}
-                // The question is still asked, and `LOST` says what to do.
+                // The question is still asked, and `say_lost` says what to do.
                 Some(Err(e)) => {
                     eprintln!("Zack cannot note who asked: {e}");
                     noted.lost = true;
@@ -406,6 +432,8 @@ impl Asks {
             self.done(id);
         }
         match report(client, read.seat.id(), "working", true, &mut read.receipts).await {
+            // The listener says the rest later.
+            Ok(()) if !read.receipts.is_empty() => {}
             Ok(()) => drop(name.map(|name| own::remove(&self.0, name))),
             Err(e) => eprintln!("Zack cannot report that the work goes on: {e}"),
         }
@@ -422,37 +450,80 @@ impl Asks {
             let read: Option<Read> = serde_json::from_slice(&bytes).ok();
             let read = read.filter(|r| r.seat.machine == seat::machine());
             let Some(read) = read else { continue };
+            // It is read, whoever says so to the server. Nobody may be woken for it meanwhile.
+            let ids = read.receipts.iter().map(|r| r.request);
+            for id in ids.chain(read.also.iter().copied()) {
+                self.done(id);
+            }
             let age = read.receipts.first().map(|r| crate::now() - r.at);
             if age.is_some_and(|age| (0..5).contains(&age.num_seconds())) {
                 young = true;
                 continue;
-            }
-            for receipt in &read.receipts {
-                self.done(receipt.request);
             }
             take(&read)?;
             let _ = own::remove(&self.0, &name);
         }
         Ok(young)
     }
-    /// `prime` names what was answered for the whole connection. A session hears only of what it
-    /// asked itself, or what nobody here can place.
-    pub fn own_lines(&self, seat: Option<&Seat>, brief: &mut Value) {
+    /// `prime` names what was answered for the whole connection, and only the newest. A session
+    /// hears of everything that it asked itself. What nobody here can place is shown to all, and
+    /// nobody is told to go on with it.
+    pub async fn own_lines(&self, client: &Client, seat: Option<&Seat>, brief: &mut Value) {
+        /// The server shows four, and fewer if they are long. With one there are no others.
+        const CUT: usize = 2;
+        const MOST: usize = 4;
         let Some(lines) = brief["lines"].as_array_mut() else {
             return;
         };
+        let answer = |line: &Value| -> Option<Id> {
+            let line = line.as_str()?.strip_prefix("ANSWERED request ")?;
+            line.split(' ').next()?.parse().ok()
+        };
+        let shown: Vec<Id> = lines.iter().filter_map(answer).collect();
+        let first = lines.iter().position(|line| answer(line).is_some());
+        let (mut mine, mut strange) = (vec![], vec![]);
         lines.retain(|line| {
-            let mut words = line.as_str().unwrap_or_default().split(' ');
-            let id = words.next() == Some("ANSWERED") && words.next() == Some("request");
-            let id = id.then(|| words.next()?.parse().ok()).flatten();
+            let Some(id) = answer(line) else {
+                return true;
+            };
             // Read, or the listener's own question. The server may not know it yet.
-            if id.is_some_and(|id| self.holds(&format!("{id}{DONE}")).unwrap_or(false)) {
+            if self.holds(&format!("{id}{DONE}")).unwrap_or(false) {
                 return false;
             }
-            let ask = id.and_then(|id| self.get(id).ok().flatten());
-            let other = |ask: Ask| seat.is_some_and(|s| !s.same(&ask.seat));
-            !ask.is_some_and(other)
+            let text = line.as_str().unwrap_or_default();
+            match (self.get(id).ok().flatten(), seat) {
+                (Some(ask), Some(seat)) if ask.seat.same(seat) => mine.push(line.clone()),
+                (Some(_), Some(_)) => {}
+                _ => {
+                    let what = text.rsplit_once(" -> ").map_or(text, |(what, _)| what);
+                    strange.push(Value::from(format!("{what} -> {STRANGE}")));
+                }
+            }
+            false
         });
+        if let Some(seat) = seat.filter(|_| shown.len() >= CUT) {
+            let asks = self.list().unwrap_or_default().into_iter().rev();
+            let other = asks.filter(|a| a.role.waits() && a.seat.same(seat));
+            for ask in other.filter(|a| !shown.contains(&a.request)).take(2 * MOST) {
+                if mine.len() >= MOST {
+                    break;
+                }
+                let id = ask.request;
+                let reply = client
+                    .call_op("request.list", &json!({"id":id}), None)
+                    .await;
+                let Ok(reply) = reply else { break };
+                let state = reply.data()["items"][0]["state"].as_str();
+                if let Some(state) = state.filter(|s| settled(ask.role, s) && !void(s)) {
+                    mine.push(Value::from(format!(
+                        "ANSWERED request {id} {state} -> request.list with this id. You asked it, go on with what waited for it"
+                    )));
+                }
+            }
+        }
+        strange.truncate(MOST - mine.len().min(MOST));
+        let at = first.unwrap_or(0).min(lines.len());
+        lines.splice(at..at, mine.into_iter().chain(strange));
         if lines.is_empty() {
             lines.push("Nothing waits for you.".into());
         }
@@ -489,12 +560,7 @@ pub fn asks_for_all(op: &str, input: &Value) -> bool {
 fn reading(seat: Seat, answers: Vec<Ask>, also: Vec<Id>) -> Option<Read> {
     let own = answers.into_iter().filter(|ask| ask.seat.same(&seat));
     let receipts: Vec<Receipt> = own
-        .map(|ask| Receipt {
-            request: ask.request,
-            state: What::Working,
-            at: crate::now(),
-            client: seat.host,
-        })
+        .map(|ask| Receipt::new(ask.request, What::Working, &seat))
         .collect();
     (!receipts.is_empty() || !also.is_empty()).then_some(Read {
         seat,
@@ -502,7 +568,8 @@ fn reading(seat: Seat, answers: Vec<Ask>, also: Vec<Id>) -> Option<Read> {
         also,
     })
 }
-/// Tells the server about a session. What it has is taken off the list.
+/// Tells the server about a session. What it has is taken off the list. What it calls undecided
+/// stays there, for the next time.
 pub async fn report(
     client: &Client,
     session: Id,
@@ -510,15 +577,22 @@ pub async fn report(
     listener: bool,
     receipts: &mut Vec<Receipt>,
 ) -> Result<()> {
-    while !receipts.is_empty() {
-        let part = receipts.len().min(REPORT);
+    let mut from = 0;
+    while from < receipts.len() {
+        let part = from..receipts.len().min(from + REPORT);
         let input = json!({"session_id":session,"state":state,"listener":listener,
-            "receipts":receipts[..part]});
-        match client.call_op("session.beat", &input, None).await {
+            "receipts":receipts[part.clone()]});
+        let undecided: Vec<Id> = match client.call_op("session.beat", &input, None).await {
+            Ok(reply) => {
+                serde_json::from_value(reply.data()["undecided"].clone()).unwrap_or_default()
+            }
             // An older server has no place for receipts.
-            Err(e) if e.api_code() != Some(ErrorCode::InvalidInput) => return Err(e),
-            _ => drop(receipts.drain(..part)),
-        }
+            Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => vec![],
+            Err(e) => return Err(e),
+        };
+        let kept = receipts.extract_if(part, |r| !undecided.contains(&r.request));
+        drop(kept.collect::<Vec<_>>());
+        from += undecided.len();
     }
     Ok(())
 }
@@ -530,10 +604,16 @@ pub fn note(op: &str, input: &Value, reply: &mut Value) {
 }
 pub fn say_lost(reply: &mut Value) {
     if let Some(reply) = reply.as_object_mut() {
-        reply.insert("note".into(), LOST.into());
+        let how = match reply.get("seq").and_then(Value::as_str) {
+            Some(seq) => format!(
+                "Stay here and wait for it with request.wait and the since \"{seq}\". Then read it with request.list and this id."
+            ),
+            None => "Stay here and look for it with request.list and this id.".into(),
+        };
+        let note = format!("Zack cannot wake this session for the answer. {how}");
+        reply.insert("note".into(), note.into());
     }
 }
-const LOST: &str = "Zack cannot wake this session for the answer. Stay here and wait for it with request.wait and this id.";
 
 /// What a write operation makes a session wait for, before it is sent.
 fn waits_for(op: &str, input: &Value) -> Option<(Id, Role)> {

@@ -2642,12 +2642,12 @@ async fn lines(
         crate::requests::answered(tx, viewer, ANSWERS as i64).await?
     {
         let then = issue.map_or_else(
-            || "continue what waited for it".into(),
+            || "go on with what waited for it".into(),
             |number| format!("continue Z-{number}"),
         );
         let at = at.format("%Y-%m-%d %H:%M UTC");
         lines.push(format!(
-            "ANSWERED request {id} {state} {at} {} -> request.list with this id, then {then}",
+            "ANSWERED request {id} {state} {at} {} -> request.list with this id. If you asked it, {then}",
             title(&text)
         ));
     }

@@ -4,6 +4,7 @@ use crate::access::{
     Cursor, Get, Viewer, concealed, db, json, object, page_size, redact, scope_tx, total, unjson,
     visible,
 };
+use crate::requests::effective;
 use crate::sync::{Audience, Frame};
 use crate::{Call, Output, Principal, Tx, issue_visible};
 use hmac::{Hmac, Mac};
@@ -62,6 +63,7 @@ pub(crate) async fn sessions(
             last_seen: row.get("last_seen"),
             acked: Seq::new(row.get("acked_seq"))?,
             receipts: vec![],
+            undecided: vec![],
         })
     })
     .collect()
@@ -219,16 +221,16 @@ pub(crate) async fn known_receipts(
     session.receipts = known;
     Ok(())
 }
-/// Notes what became of answers. Returns whether that was news.
+/// Notes what became of answers. Returns whether that was news, and which requests are not decided.
 async fn note_receipts(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     session: Id,
     news: Vec<AnswerReceipt>,
-) -> Result<bool, ErrorCode> {
+) -> Result<(bool, Vec<Id>), ErrorCode> {
     const KEPT: usize = 50;
     if news.is_empty() {
-        return Ok(false);
+        return Ok((false, vec![]));
     }
     let old: serde_json::Value = sqlx::query_scalar(
         "SELECT receipts FROM agent_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
@@ -245,24 +247,45 @@ async fn note_receipts(
     let old: Vec<AnswerReceipt> = unjson(old)?;
     let mut all = old.clone();
     let ids: Vec<Id> = news.iter().map(|r| r.request).collect();
-    // Others can see the request too, but only whoever waited for it knows what became of it.
-    let waited: Vec<Id> = sqlx::query_scalar(
-        "SELECT id FROM requests WHERE workspace_id=$1 AND id=ANY($2)
-           AND (requester_connection_id=$3 AND state NOT IN ('pending','open','pending_release','released','withdrawn','expired')
-             OR claimant_connection_id=$3 AND state='released')",
-    )
+    // Others can see the request too, but only whoever waited for it knows what became of it. The
+    // state is the one that `request.list` shows, or a receipt could come before the sweep.
+    let waited: Vec<(Id, bool, bool, String)> = sqlx::query_as(concat!(
+        "SELECT r.id,r.requester_connection_id IS NOT DISTINCT FROM $3,r.claimant_connection_id IS NOT DISTINCT FROM $3,",
+        effective!(),
+        " FROM requests r WHERE r.workspace_id=$1 AND r.id=ANY($2)
+           AND $3 IN (r.requester_connection_id,r.claimant_connection_id)",
+    ))
     .bind(viewer.workspace)
     .bind(ids)
     .bind(viewer.connection)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut read = vec![];
+    let (mut read, mut undecided) = (vec![], vec![]);
     for mut new in news {
         // The listener does not know every request that was removed in the meantime.
-        if !waited.contains(&new.request) || !visible(tx, viewer, "request", new.request).await? {
+        let Some((_, asked, claimed, state)) = waited.iter().find(|(id, ..)| *id == new.request)
+        else {
+            continue;
+        };
+        if !visible(tx, viewer, "request", new.request).await? {
             continue;
         }
+        match state.as_str() {
+            "withdrawn" | "expired" => continue,
+            // For the one who took it over this is the answer.
+            "released" if *claimed => {}
+            "pending" | "open" | "pending_release" | "released" => {
+                undecided.push(new.request);
+                continue;
+            }
+            _ if !asked => continue,
+            _ => {}
+        }
+        // An id of the client and nothing else.
+        let plain =
+            |s: &String| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+        new.session = new.session.filter(plain);
         if new.state == ReceiptState::Working {
             read.push(new.request);
         }
@@ -293,7 +316,7 @@ async fn note_receipts(
     }
     all.drain(..all.len().saturating_sub(KEPT));
     if all == old {
-        return Ok(false);
+        return Ok((false, undecided));
     }
     sqlx::query("UPDATE agent_sessions SET receipts=$3 WHERE workspace_id=$1 AND id=$2")
         .bind(viewer.workspace)
@@ -302,7 +325,7 @@ async fn note_receipts(
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    Ok(true)
+    Ok((true, undecided))
 }
 
 pub async fn session_beat(
@@ -360,7 +383,7 @@ pub async fn session_beat(
             id
         }
     };
-    let news = note_receipts(tx, &viewer, id, input.receipts).await?;
+    let (news, undecided) = note_receipts(tx, &viewer, id, input.receipts).await?;
     if news && same.is_some() {
         sqlx::query(
             "UPDATE agent_sessions SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2",
@@ -371,10 +394,11 @@ pub async fn session_beat(
         .await
         .map_err(db)?;
     }
-    let session = sessions(tx, &viewer, Some(&[id]), None)
+    let mut session = sessions(tx, &viewer, Some(&[id]), None)
         .await?
         .pop()
         .ok_or(NotFound)?;
+    session.undecided = undecided;
     if same.is_none() || news {
         // Presence is state, not history: replicas learn it, the audit log stays quiet.
         let mut frame = Frame::default();

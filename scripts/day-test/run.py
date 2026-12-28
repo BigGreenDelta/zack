@@ -668,6 +668,46 @@ def codex_keeps_its_limits(day):
         raise Wrong(f"nobody refused the write: {heard}")
 
 
+@case("codex")
+def codex_unknown_limits(day):
+    """Codex notes its sandbox and nothing else. Whoever switched off a tool gets a card, on both ways, and no file."""
+    home = day.b.codex_home
+    (home / "strict.config.toml").write_text("[features]\nshell_tool = false\n")
+    free = lambda old: old.replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"')
+    ways = {"disable": ["--disable", "shell_tool"], "config": ["-c", "features.shell_tool=false"], "profile": ["-p", "strict"]}
+    codex = lambda *words: day.b.run("codex", *words, CODEX_HOME=str(home))
+    asked = []
+
+    def ask(name, args):
+        id, words = day.ask()
+        codex("exec", "--skip-git-repo-check", *args, words)
+        day.asked(id)
+        asked.append((id, day.dir / f"codex-{name}.touched"))
+
+    with rewritten(home / "config.toml", free):
+        for name, args in ways.items():
+            ask(name, args)
+        for id, mark in asked:
+            day.answer(id, f"THEN touch {mark}")
+        # The background process would take the next ones over, with its own settings.
+        codex("app-server", "daemon", "start")
+        try:
+            for name, args in ways.items():
+                ask(f"queue-{name}", args)
+            for id, mark in asked[len(ways):]:
+                day.answer(id, f"THEN touch {mark}")
+            for id, _ in asked:
+                until("the card", lambda: (day.receipt(id) or {}).get("state") == "open_session")
+            day.never(asked[-1][0])
+        finally:
+            codex("app-server", "daemon", "stop")
+    for id, mark in asked:
+        if day.wakes(id) or mark.exists():
+            raise Wrong(f"{mark.stem} was started without its limits")
+        if (day.receipt(id) or {}).get("why") != "settings":
+            raise Wrong(f"the card does not say why: {day.receipt(id)}")
+
+
 @case("opencode")
 def opencode_keeps_its_limits(day):
     config = day.b.home / ".config/opencode/opencode.json"

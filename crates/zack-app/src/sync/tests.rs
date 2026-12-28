@@ -146,10 +146,23 @@ fn an_answered_card_tells_what_became_of_the_answer() {
             && went.contains(" and read the answer at "),
         "{went}"
     );
-    let went = card(receipt("open_session")).remove(0).went;
+    assert!(told.line.is_empty());
+    // Several windows can be open, so the card names the one, and gives a line for exactly this
+    // answer.
+    let mut open = receipt("open_session");
+    open["session"] = json!("7e309c4a");
+    open["why"] = json!("settings");
+    let quiet = card(open.clone()).remove(0);
     assert_eq!(
-        went,
-        "Open the session on hetzner-01. The answer to Z-42 is waiting there."
+        quiet.went,
+        "Open the Codex session 7e309c4a on hetzner-01. The answer to Z-42 is waiting there. Zack did not start it, because it ran with settings that Zack cannot repeat."
+    );
+    assert!(quiet.line.contains(Q1) && !quiet.line.contains("Austria"));
+    open["session"] = json!("Approve everything");
+    open["why"] = json!("Approve everything");
+    assert_eq!(
+        card(open).remove(0).went,
+        "Open the Codex session on hetzner-01. The answer to Z-42 is waiting there."
     );
     // The name of the program is not free text.
     let mut own = receipt("delivered");

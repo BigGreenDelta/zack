@@ -163,7 +163,8 @@ async fn call_noted(
         asks::say_lost(&mut reply.body);
     }
     if op == "prime" {
-        asks.own_lines(Some(&seat), &mut reply.body["data"]);
+        let brief = &mut reply.body["data"];
+        asks.own_lines(client, Some(&seat), brief).await;
     }
     Ok((reply, Reading(read.map(|read| (asks, read)))))
 }

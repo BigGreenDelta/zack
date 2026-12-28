@@ -287,6 +287,17 @@ fn receipt(s: &State, q: &Quiet) -> El {
         .child(para(&q.q, QUESTION, t.ink).mt(14.0).mb(6.0))
         .child(para(&q.text, CONTEXT, t.ink2))
         .children((!q.went.is_empty()).then(|| para(&q.went, CONTEXT, t.ink2).mt(6.0)))
+        .children((!q.line.is_empty()).then(|| {
+            let copy = Act::CopyLine(q.id.clone());
+            let copy = button(t, Kind::Secondary, Some(&icons::COPY), "Copy", "", copy);
+            col()
+                .mt(14.0)
+                .gap(8.0)
+                .items_start()
+                .child(txt("Paste this there:", BODY, t.ink3))
+                .child(para(&q.line, BODY, t.ink2))
+                .child(copy.key("copy-line"))
+        }))
         .children((!q.issue.is_empty()).then(|| {
             let chip = issue_chip(s, &q.issue, true);
             row().mt(16.0).child(chip)

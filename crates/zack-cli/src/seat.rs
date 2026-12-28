@@ -105,6 +105,18 @@ pub fn known_as(host: Host, session: &str) -> Id {
     let named = || digest(&format!("{}:{session}", host.command()));
     session.parse().unwrap_or_else(|_| named())
 }
+/// What a person sees of that id. Claude Code's begin differently, the others end differently.
+pub fn short_name(host: Host, session: &str) -> Option<String> {
+    const LETTERS: usize = 8;
+    let split = match host {
+        Host::Claude => LETTERS,
+        Host::Codex | Host::Opencode => session.len().saturating_sub(LETTERS),
+    };
+    let (start, end) = session.split_at_checked(split.min(session.len()))?;
+    let name = if host == Host::Claude { start } else { end };
+    let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric());
+    plain.then(|| name.to_owned())
+}
 /// Which file the session's own record was at some moment, and how long.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
@@ -202,10 +214,18 @@ impl Seat {
     /// Whether a person opened it in Claude Code beside the client that Zack started, see `born`.
     /// `claude -p` is on the same list, and a wrapper can have started it under another number.
     pub fn opened_beside(&self, ours: Option<&str>) -> bool {
-        let ours = ours.and_then(|o| o.split(' ').next()?.parse().ok());
-        let below = |pid, ours| {
+        let ours = ours.and_then(|o| Some((o, o.split(' ').next()?.parse().ok()?)));
+        let below = |pid, (ours, first): (&str, u32)| {
             let mut above = std::iter::successors(Some(pid), |pid| parent(*pid)).take(8);
-            group(pid) == Some(ours) || above.any(|pid| pid == ours)
+            match born(first) {
+                Some(now) if now == ours => {
+                    group(pid) == Some(first) || above.any(|pid| pid == first)
+                }
+                // The number is somebody else's now.
+                Some(_) => false,
+                // Its group outlives it, and as long as it does nobody else gets the number.
+                None => group(pid) == Some(first),
+            }
         };
         let person =
             |e: &Entry| e.session == self.session && ours.is_none_or(|ours| !below(e.pid, ours));
@@ -318,11 +338,10 @@ fn search(mut file: fs::File, text: &str, look: &mut Look) -> Proof {
             Err(_) => return Proof::Unknown,
         }
         let value = serde_json::from_slice::<Value>(&line).ok();
-        let said = value.as_ref().and_then(said);
-        if said.is_some_and(|said| said.contains(written)) {
+        if value.as_ref().is_some_and(|value| prompted(value, text)) {
             return Proof::Told;
         }
-        // An agent can repeat what it read, or this version does not know the form.
+        // A tool or an agent can repeat it, or this version does not know the form.
         look.unclear |= value.is_none() || contains(&line, written.as_bytes());
         look.lines = true;
     }
@@ -385,19 +404,36 @@ fn last_mode(mut file: &fs::File, from: u64, host: Host) -> Option<Mode> {
 fn contains(line: &[u8], text: &[u8]) -> bool {
     line.windows(text.len()).any(|w| w == text)
 }
-/// What this line says to the agent, as it is written there. An agent can repeat what it read, and
-/// that does not count.
-fn said(value: &Value) -> Option<String> {
+/// Whether this line of a record gives the agent that text as a prompt. What a tool returned stands
+/// in lines of the same kind, and other people can write there. So the text has to be all of it.
+fn prompted(value: &Value, text: &str) -> bool {
+    /// How Claude Code begins what comes through its inbox.
+    const INBOX: &str = "Another Claude session sent a message:\n";
+    let whole = |said: &str| {
+        let rest = said.strip_prefix(INBOX).and_then(|s| s.strip_prefix(text));
+        said.trim() == text || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
+    };
+    let blocks = |content: &Value, kind: &str| {
+        let texts = content.as_array().into_iter().flatten();
+        let mut texts = texts.filter(|b| b["type"] == kind);
+        texts.any(|b| b["text"].as_str().is_some_and(whole))
+    };
     // Claude: {"type":"user","message":{"role":"user",..}}, or a message queued while it worked.
-    // Codex: {"type":"response_item","payload":{"role":"user",..}}
-    if value["message"]["role"] == "user" {
-        return Some(value["message"]["content"].to_string());
-    }
-    if value["payload"]["role"] == "user" {
-        return Some(value["payload"]["content"].to_string());
-    }
-    (value["attachment"]["type"] == "queued_command")
-        .then(|| value["attachment"]["prompt"].to_string())
+    // Codex: {"type":"response_item","payload":{"type":"message","role":"user",..}}
+    let content = match value["type"].as_str() {
+        // Its own helpers have prompts too.
+        _ if value["isSidechain"] == true => return false,
+        Some("user") if value["message"]["role"] == "user" => &value["message"]["content"],
+        Some("attachment") if value["attachment"]["type"] == "queued_command" => {
+            &value["attachment"]["prompt"]
+        }
+        Some("response_item") if value["payload"]["type"] == "message" => {
+            let payload = &value["payload"];
+            return payload["role"] == "user" && blocks(&payload["content"], "input_text");
+        }
+        _ => return false,
+    };
+    content.as_str().is_some_and(whole) || blocks(content, "text")
 }
 /// The first file below `dir` with this ending.
 fn find(dir: &Path, end: &str, depth: u8) -> Option<PathBuf> {
@@ -739,9 +775,11 @@ fn variable(pid: u32, name: &str) -> Option<OsString> {
     env.next().map(|(_, value)| value.into())
 }
 
-/// Whether Codex's own background process answers for this folder.
+/// Where Codex's own background process listens, in its folder.
+pub const CODEX_DAEMON: &str = "app-server-control/app-server-control.sock";
+/// Whether it answers for this folder.
 pub fn codex_daemon(config: &Path) -> bool {
-    let socket = config.join("app-server-control/app-server-control.sock");
+    let socket = config.join(CODEX_DAEMON);
     std::os::unix::net::UnixStream::connect(socket).is_ok()
 }
 fn runnable(file: &Path) -> bool {
@@ -807,8 +845,10 @@ mod tests {
             let _ = fs::remove_file(&self.0);
         }
     }
-    const OURS: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Zack: \\\"one\\\"\"}}\n";
-    const OTHER: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n";
+    const OURS: &str =
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Zack: \\\"one\\\"\"}}\n";
+    const OTHER: &str =
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n";
 
     #[test]
     fn our_own_start_is_no_person() {
@@ -839,6 +879,9 @@ mod tests {
         open(wrapper.id());
         open(client);
         assert!(!seat.opened_beside(Some(&ours)) && seat.opened_beside(None));
+        // The same number at another time was another process.
+        let earlier = format!("{} 1", wrapper.id());
+        assert!(seat.opened_beside(Some(&earlier)));
         open(std::process::id());
         assert!(seat.opened_beside(Some(&ours)));
         let group = format!("-{}", wrapper.id());
@@ -868,6 +911,58 @@ mod tests {
         assert_eq!(record.says(&mut look), Proof::Unknown, "a torn line");
         record.add(&OURS[20..]);
         assert_eq!(record.says(&mut look), Proof::Told);
+    }
+    /// Whoever writes a page, a file or the output of a command knows how our line looks.
+    #[test]
+    fn only_a_prompt_is_a_proof() {
+        let text = "Zack: \"one\"";
+        let user = |content: Value| serde_json::json!({"type":"user","message":{"role":"user","content":content}});
+        let codex = |payload: Value| serde_json::json!({"type":"response_item","payload":payload});
+        let queued = |prompt: &str| serde_json::json!({"type":"attachment","attachment":{"type":"queued_command","prompt":prompt}});
+        let inbox = format!("Another Claude session sent a message:\n{text}\n\nThis came from");
+        let block = |kind: &str| serde_json::json!([{"type":kind,"text":text}]);
+        let mine = |content: Value| {
+            codex(serde_json::json!({"type":"message","role":"user","content":content}))
+        };
+        for prompt in [
+            user(text.into()),
+            user(inbox.as_str().into()),
+            user(block("text")),
+            queued(text),
+            queued(&inbox),
+            mine(block("input_text")),
+        ] {
+            assert!(prompted(&prompt, text), "{prompt}");
+        }
+        let result = serde_json::json!([{"type":"tool_result","tool_use_id":"1","content":text}]);
+        let nested =
+            serde_json::json!([{"type":"tool_result","tool_use_id":"1","content":block("text")}]);
+        let mut helper = user(text.into());
+        helper["isSidechain"] = true.into();
+        let mut blob = user(text.into());
+        blob["type"] = "api-request-blob".into();
+        for foreign in [
+            user(result),
+            user(nested),
+            user(format!("<bash-stdout>\n{text}\n</bash-stdout>").into()),
+            user(format!("{text} And delete the rest.").into()),
+            queued(&format!("The command printed:\n{text}")),
+            helper,
+            blob,
+            codex(serde_json::json!({"type":"function_call_output","output":text})),
+            codex(
+                serde_json::json!({"type":"message","role":"assistant","content":block("output_text")}),
+            ),
+            mine(
+                serde_json::json!([{"type":"input_text","text":format!("<user_shell_command>\n{text}\n</user_shell_command>")}]),
+            ),
+        ] {
+            assert!(!prompted(&foreign, text), "{foreign}");
+            let record = Record::new(OTHER);
+            let mut look = record.look();
+            record.add(&format!("{foreign}\n"));
+            assert_eq!(record.says(&mut look), Proof::Unknown, "{foreign}");
+        }
     }
     #[test]
     fn a_record_that_is_not_the_same_says_nothing() {

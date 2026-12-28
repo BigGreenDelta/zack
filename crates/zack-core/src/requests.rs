@@ -18,12 +18,14 @@ const WANTED: &str = "_key_batch";
 const RELEASED: &str = "_released";
 
 /// A deadline that passed before the sweep ran already counts for every reader.
+/// `r` is the request.
 macro_rules! effective {
     () => {
         "CASE WHEN r.deadline<=clock_timestamp() AND r.state IN ('pending','open','pending_release','released')
               THEN CASE WHEN r.kind='ask' AND r.body->>'fallback' IS NOT NULL THEN 'fallback' ELSE 'expired' END ELSE r.state END"
     };
 }
+pub(crate) use effective;
 macro_rules! columns {
     () => {
         concat!(
@@ -883,15 +885,22 @@ pub(crate) async fn answered(
     viewer: &Viewer,
     limit: i64,
 ) -> Result<Vec<(Id, String, Time, String, Option<i64>)>, ErrorCode> {
-    let found: Vec<(Id, Time, Option<i64>)> = sqlx::query_as(
-        "SELECT r.id,r.updated_at,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=r.issue_id)
-         FROM requests r WHERE r.workspace_id=$1 AND r.archived_at IS NULL
-           AND (r.requester_connection_id=$2 AND r.state NOT IN ('pending','open','pending_release','released','withdrawn')
-             OR r.claimant_connection_id=$2 AND r.state='released')
-           AND r.updated_at>clock_timestamp()-interval '7 days' AND r.read_at IS NULL
-           AND r.body->>'notice' IS DISTINCT FROM 'true'
-         ORDER BY r.updated_at DESC,r.id LIMIT $3",
-    )
+    // What the deadline decided counts from the deadline, also before the sweep notes it.
+    let found: Vec<(Id, Time, Option<i64>)> = sqlx::query_as(concat!(
+        "SELECT id,at,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=issue_id)
+         FROM (SELECT r.*,",
+        effective!(),
+        " AS effective,CASE WHEN r.state<>",
+        effective!(),
+        " THEN r.deadline ELSE r.updated_at END AS at FROM requests r
+             WHERE r.workspace_id=$1 AND r.archived_at IS NULL AND r.read_at IS NULL
+               AND (r.requester_connection_id=$2 OR r.claimant_connection_id=$2)
+               AND r.body->>'notice' IS DISTINCT FROM 'true') r
+         WHERE (requester_connection_id=$2 AND effective NOT IN ('pending','open','pending_release','released','withdrawn','expired')
+             OR claimant_connection_id=$2 AND effective='released')
+           AND at>clock_timestamp()-interval '7 days'
+         ORDER BY at DESC,id LIMIT $3",
+    ))
     .bind(viewer.workspace)
     .bind(viewer.connection)
     .bind(limit)

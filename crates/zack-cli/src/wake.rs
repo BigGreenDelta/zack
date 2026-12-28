@@ -11,14 +11,13 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
-    seat::{self, Host, Look, Mark, Mode, Proof, Seat},
-    terms,
+    seat::{self, Host, Look, Mark, Proof, Seat},
+    terms::{self, Allowed},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -27,7 +26,7 @@ use tokio::{
     io::AsyncWriteExt,
     sync::{Notify, mpsc, watch},
 };
-use zack_proto::{Brief, ErrorCode, Id, Presence, Ref, Seq, Time, WaitPage};
+use zack_proto::{Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, Time, WaitPage};
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
 /// for the answer itself the time to take it.
@@ -132,6 +131,13 @@ struct Desk {
     /// The session was started again for these and has not read them yet.
     #[serde(default)]
     started: Vec<Id>,
+    /// Its open window got the news of these and has not read them yet.
+    #[serde(default)]
+    told: Vec<Id>,
+    /// A person has to open the session for these. The card is in `receipts` already, and the
+    /// notes about them may not say it yet, see `leave`.
+    #[serde(default)]
+    shut: Vec<Id>,
     /// It was asked for a Stand after it ended. Once is enough.
     #[serde(default)]
     stood: bool,
@@ -152,6 +158,8 @@ impl Desk {
             stopped: false,
             failed: 0,
             started: vec![],
+            told: vec![],
+            shut: vec![],
             stood: false,
             runner: None,
         }
@@ -208,8 +216,12 @@ pub struct Waker {
     started: Instant,
     /// The wake-ups under way.
     watched: Mutex<HashMap<Id, Watched>>,
-    /// Sessions that a person opened since the last round.
-    came: Mutex<Vec<Seat>>,
+    /// Sessions that a person opened, and the line on which each of them came.
+    came: Mutex<HashMap<(u64, Id), Seat>>,
+    /// The ones of these that are noted. The line repeats itself until it hears so.
+    noted: Mutex<HashSet<(u64, Id)>>,
+    /// Since when a session with unread news is not open any more.
+    gone: Mutex<HashMap<Id, Instant>>,
     /// Cards that this process has already sent without a note on the disk.
     warned: Mutex<HashSet<Id>>,
     /// There may be something to deliver.
@@ -239,6 +251,8 @@ impl Waker {
             started: Instant::now(),
             watched: Default::default(),
             came: Default::default(),
+            noted: Default::default(),
+            gone: Default::default(),
             warned: Default::default(),
             nudge: Default::default(),
             moved: Default::default(),
@@ -249,11 +263,16 @@ impl Waker {
     }
     /// `None` if this version cannot read it. Then nobody knows what was started, so nothing is.
     fn desk(&self, seat: &Seat) -> Result<Option<Desk>> {
-        match self.desks.read_private(Self::key(seat)) {
-            Ok(bytes) => Ok(parse(&bytes)),
-            Err(e) if e.is_not_found() => Ok(Some(Desk::new(seat.clone()))),
-            Err(e) => Err(e),
+        let mut desk = match self.desks.read_private(Self::key(seat)) {
+            Ok(bytes) => parse(&bytes),
+            Err(e) if e.is_not_found() => Some(Desk::new(seat.clone())),
+            Err(e) => return Err(e),
+        };
+        // An earlier listener can have ended in the middle of it.
+        if let Some(desk) = &mut desk {
+            self.shut(desk)?;
         }
+        Ok(desk)
     }
     fn save(&self, desk: &Desk) -> Result<()> {
         let bytes = serde_json::to_vec(desk).map_err(|_| Error::invalid("wake-up"))?;
@@ -282,8 +301,16 @@ impl Waker {
     // ---- Who is open ----
 
     pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, open: Vec<Open>) {
-        let new = open.iter().filter(|o| o.new).map(|o| o.seat.clone());
-        held(&self.came).extend(new);
+        let mut noted = held(&self.noted);
+        // A window can show another session and then this one again.
+        noted.retain(|(line, id)| *line != peer || open.iter().any(|o| o.seat.id() == *id));
+        for open in open.iter().filter(|o| o.new) {
+            let key = (peer, open.seat.id());
+            if !noted.contains(&key) {
+                held(&self.came).insert(key, open.seat.clone());
+            }
+        }
+        drop(noted);
         let to = to.clone();
         held(&self.peers).insert(peer, Peer { to, open });
         self.moved.notify_one();
@@ -294,18 +321,18 @@ impl Waker {
     fn welcome(&self) -> Result<()> {
         // Out of the lock first. The loop puts some of them back.
         let came = std::mem::take(&mut *held(&self.came));
-        for seat in came {
+        for (key, seat) in came {
             let Some(mut desk) = self.desk(&seat)? else {
                 continue;
             };
             // It can be the client that we started, and that tells its name too.
             if !self.free(&desk) || desk.wake.is_some() {
-                held(&self.came).push(seat);
+                held(&self.came).insert(key, seat);
                 continue;
             }
-            if !matches!(self.place(&seat), Place::Here(_)) {
+            let Place::Here(to) = self.place(&seat) else {
                 continue;
-            }
+            };
             for ask in self.asks.list()? {
                 let waits = ask.role.waits() && ask.answered.is_some() && ask.seat.same(&seat);
                 if waits && (ask.woken.is_some() || ask.left == Left::Closed) {
@@ -315,16 +342,20 @@ impl Waker {
                     })?;
                 }
             }
-            if desk.stopped || !desk.started.is_empty() {
+            if desk.stopped || !desk.started.is_empty() || !desk.told.is_empty() {
                 desk.stopped = false;
                 desk.started.clear();
+                desk.told.clear();
                 self.save(&desk)?;
             }
+            held(&self.noted).insert(key);
+            let _ = to.send(json!({"type":"welcomed","session":seat.session}));
         }
         Ok(())
     }
     pub fn detach(&self, peer: u64) {
         if held(&self.peers).remove(&peer).is_some() {
+            held(&self.noted).retain(|(line, _)| *line != peer);
             self.moved.notify_one();
             self.nudge.notify_one();
         }
@@ -470,25 +501,35 @@ impl Waker {
             return Ok(());
         };
         let over = state.is_some_and(|s| asks::settled(Role::Claimed, s) && !asks::void(s));
-        if over && held(&self.warned).insert(id) {
+        if over && !held(&self.warned).contains(&id) {
             let mut receipt = json!({"request":id,"state":What::OpenSession,"at":crate::now()});
+            let mut known = id;
             if let Some(host) = strange.host {
                 receipt["client"] = json!(host);
+                if let Some(session) = strange.session {
+                    known = seat::known_as(host, &session);
+                    if let Some(name) = seat::short_name(host, &session) {
+                        receipt["session"] = json!(name);
+                    }
+                }
             }
-            let input = json!({"session_id":strange.session.unwrap_or(id),"state":Presence::Idle,
+            let input = json!({"session_id":known,"state":Presence::Idle,
                 "listener":false,"receipts":[receipt]});
             self.client.call_op("session.beat", &input, None).await?;
+            held(&self.warned).insert(id);
         }
         Ok(())
     }
     /// The same card as `leave`, for when there can be no note about it on the disk.
     async fn warn(&self, seat: &Seat, ids: impl Iterator<Item = Id>) -> Result<()> {
         let ids: Vec<Id> = ids.filter(|id| !held(&self.warned).contains(id)).collect();
-        let mut news = receipts(seat, ids.iter().copied(), What::OpenSession);
+        let new = |id: &Id| Receipt::new(*id, What::OpenSession, seat);
+        let mut news: Vec<Receipt> = ids.iter().map(new).collect();
         let open = matches!(self.place(seat), Place::Here(_));
         let state = if open { "working" } else { "idle" };
         asks::report(&self.client, seat.id(), state, open, &mut news).await?;
-        held(&self.warned).extend(ids);
+        let owed = |id: &Id| news.iter().any(|r| r.request == *id);
+        held(&self.warned).extend(ids.into_iter().filter(|id| !owed(id)));
         Ok(())
     }
 
@@ -520,7 +561,7 @@ impl Waker {
         self.welcome()?;
         let mut sessions: BTreeMap<Id, (Seat, Vec<Ask>)> = BTreeMap::new();
         for desk in self.desks()? {
-            if desk.wake.is_some() || !desk.receipts.is_empty() || !desk.started.is_empty() {
+            if desk.busy() {
                 sessions.insert(desk.seat.id(), (desk.seat, vec![]));
             }
         }
@@ -609,7 +650,7 @@ impl Waker {
             }
             // The rules of the time when it took the issue on.
             desk.seat = ask.seat.clone();
-            if let Some(why) = self.limits(&desk.seat).await.err() {
+            if let Some(why) = Allowed::of(&desk.seat).await.err() {
                 eprintln!("Nobody writes the Stand of {}: {why}", ask.request);
                 self.asks.forget(ask.request);
                 continue;
@@ -644,7 +685,8 @@ impl Waker {
             return Ok(wait);
         }
         self.ended(&mut desk)?;
-        let owed = self.report(&mut desk).await? || !desk.started.is_empty();
+        let unread = !desk.started.is_empty() || !desk.told.is_empty();
+        let owed = self.report(&mut desk).await? || unread;
         let idle = if owed { BEAT } else { 20 * BEAT };
         // Some may have been part of the wake-up that just ended, or read in the meantime.
         let mut now = vec![];
@@ -659,7 +701,7 @@ impl Waker {
             return Ok(TOGETHER - age);
         }
         if desk.stopped {
-            return self.leave(&mut desk, &now, Left::Closed);
+            return self.leave(&mut desk, &now, Some(NotStarted::Stopped));
         }
         if let Some(card) = desk.paused
             && self.asks.get(card)?.is_some()
@@ -673,7 +715,7 @@ impl Waker {
         }
         if paused || desk.tired(crate::now()) {
             let question = format!(
-                "{} on {} was started {} times by answers of other agents, without a person. Let it go on?",
+                "{} on {} was started {} times by answers of other agents, without a person. Let it go on? After Stop nothing starts here until you open the session yourself.",
                 desk.seat.host.name(),
                 self.client.profile().label,
                 desk.log.len(),
@@ -750,7 +792,7 @@ impl Waker {
             for id in &wake.requests {
                 unread.extend(self.asks.get(*id)?);
             }
-            self.leave(desk, &unread, Left::Closed)?;
+            self.leave(desk, &unread, None)?;
         }
         Ok(None)
     }
@@ -802,45 +844,89 @@ impl Waker {
                 .change(*id, |ask| ask.woken = Some(crate::now()))?;
         }
         desk.receipt(&wake.requests, state);
-        if wake.route == Route::Resume {
-            desk.started.extend(&wake.requests);
+        match wake.route {
+            Route::Resume => desk.started.extend(&wake.requests),
+            _ => desk.told.extend(&wake.requests),
         }
         self.save(desk)
     }
-    /// A session that was started again and stopped without reading the answer needs a person, for
+    /// A session that got the news and stopped without reading the answer needs a person, for
     /// example because its client may not call Zack without asking.
     fn ended(&self, desk: &mut Desk) -> Result<()> {
-        if desk.started.is_empty() || !self.free(desk) {
+        let mut over = vec![];
+        if self.free(desk) {
+            over.append(&mut desk.started);
+        }
+        let mut told = vec![];
+        for id in std::mem::take(&mut desk.told) {
+            if self.asks.get(id)?.is_some() {
+                told.push(id);
+            }
+        }
+        if told.is_empty() {
+            held(&self.gone).remove(&desk.seat.id());
+        } else if self.closed(&desk.seat) {
+            over.append(&mut told);
+        }
+        desk.told = told;
+        if over.is_empty() {
             return Ok(());
         }
         let mut unread = vec![];
-        for id in std::mem::take(&mut desk.started) {
+        for id in over {
             unread.extend(self.asks.get(id)?);
         }
-        self.leave(desk, &unread, Left::Closed)?;
+        self.leave(desk, &unread, Some(NotStarted::Unread))?;
         Ok(())
     }
-    /// A person has to open the session. The card says it once.
-    fn leave(&self, desk: &mut Desk, asks: &[Ask], left: Left) -> Result<Duration> {
-        let mut new = vec![];
+    /// Whether the window of this session is gone, and not only for a moment.
+    fn closed(&self, seat: &Seat) -> bool {
+        let after = match (self.place(seat), seat.open()) {
+            (Place::Here(_), _) | (_, Some(true)) => None,
+            (_, Some(false)) => Some(5 * CHECK),
+            // Nobody can say.
+            (_, None) => Some(LIMIT),
+        };
+        let mut gone = held(&self.gone);
+        let Some(after) = after else {
+            gone.remove(&seat.id());
+            return false;
+        };
+        gone.entry(seat.id()).or_insert_with(Instant::now).elapsed() >= after
+    }
+    /// A person has to open the session. The card says it once. That it is owed and for which
+    /// requests is one file, and it comes first: whoever dies after it leaves the rest to `shut`.
+    fn leave(&self, desk: &mut Desk, asks: &[Ask], why: Option<NotStarted>) -> Result<Duration> {
         for ask in asks {
-            if ask.left == Left::No && self.asks.get(ask.request)?.is_some() {
-                new.push(ask.request);
+            let new = ask.left == Left::No || ask.woken.is_some();
+            if new && self.asks.get(ask.request)?.is_some() {
+                let receipt = Receipt::new(ask.request, What::OpenSession, &desk.seat);
+                desk.receipts.push(Receipt { why, ..receipt });
             }
-            self.asks.change(ask.request, |ask| ask.left = left)?;
         }
-        desk.receipt(&new, What::OpenSession);
+        desk.shut.extend(asks.iter().map(|ask| ask.request));
         desk.failed = 0;
         self.save(desk)?;
+        self.shut(desk)?;
         Ok(CHECK)
+    }
+    fn shut(&self, desk: &mut Desk) -> Result<()> {
+        if desk.shut.is_empty() {
+            return Ok(());
+        }
+        for id in &desk.shut {
+            self.asks.change(*id, |ask| ask.left = Left::Closed)?;
+        }
+        desk.shut.clear();
+        self.save(desk)
     }
     async fn start(&self, desk: &mut Desk, asks: &[Ask]) -> Result<Duration> {
         if desk.failed >= TRIES {
-            return self.leave(desk, asks, Left::Closed);
+            return self.leave(desk, asks, None);
         }
         // The program that runs it would not know about the new turn.
         if desk.seat.hosted {
-            return self.leave(desk, asks, Left::Closed);
+            return self.leave(desk, asks, Some(NotStarted::Hosted));
         }
         // Started by us and still at work. It ends when it is done, and then takes the next answer.
         if !self.free(desk) {
@@ -855,9 +941,9 @@ impl Waker {
                 return Ok(CHECK);
             }
             (Host::Claude, Place::Closed) if mark.is_some() => Route::Resume,
-            (Host::Claude, _) => return self.leave(desk, asks, Left::Closed),
+            (Host::Claude, _) => return self.leave(desk, asks, None),
             // The wrong folder would start nothing, and Codex would not say so.
-            (Host::Codex, _) if mark.is_none() => return self.leave(desk, asks, Left::Closed),
+            (Host::Codex, _) if mark.is_none() => return self.leave(desk, asks, None),
             (Host::Codex, _) => {
                 let seat = desk.seat.clone();
                 let served = blocking(move || {
@@ -880,17 +966,18 @@ impl Waker {
                     Route::Server
                 } else if open || record(&desk.seat).await.is_none() {
                     // A session that it does not know would be made up by the start.
-                    return self.leave(desk, asks, Left::Closed);
+                    return self.leave(desk, asks, None);
                 } else {
                     Route::Resume
                 }
             }
         };
-        if route == Route::Resume
-            && let Some(why) = self.limits(&desk.seat).await.err()
+        // An open window is not started, and what it runs in has its limits already.
+        if route != Route::Inbox
+            && let Some(why) = Allowed::of(&desk.seat).await.err()
         {
             eprintln!("{} is not started: {why}", desk.seat.host.name());
-            return self.leave(desk, asks, Left::Closed);
+            return self.leave(desk, asks, Some(NotStarted::Settings));
         }
         // A person was asked to open the session for these, so they start nothing any more.
         let window =
@@ -900,7 +987,7 @@ impl Waker {
             .cloned()
             .partition(|a| window || a.left == Left::No);
         if !shut.is_empty() {
-            self.leave(desk, &shut, Left::Closed)?;
+            self.leave(desk, &shut, None)?;
         }
         if now.is_empty() {
             return Ok(CHECK);
@@ -923,8 +1010,13 @@ impl Waker {
         self.age(&wake);
         let sent = match wake.route {
             Route::Inbox => self.post(&desk.seat, &wake).await,
-            Route::Resume => self.resume(desk, &wake.text).await,
-            Route::Queue | Route::Server => command(&desk.seat, &wake).await,
+            _ => match Allowed::of(&desk.seat).await.map_err(Error::invalid) {
+                Err(e) => Err(e),
+                Ok(allowed) if wake.route == Route::Resume => {
+                    self.resume(desk, &wake.text, allowed).await
+                }
+                Ok(allowed) => command(&desk.seat, &wake, &allowed).await,
+            },
         };
         match sent {
             // Nobody can say whether it arrived. `follow` finds out.
@@ -966,33 +1058,10 @@ impl Waker {
     fn free(&self, desk: &Desk) -> bool {
         !desk.runner.as_deref().is_some_and(runs)
     }
-    /// The arguments with which this session has the same limits as before. The error says why
-    /// nobody can start it without a person.
-    async fn limits(&self, seat: &Seat) -> Result<Vec<String>, String> {
-        let terms = seat.terms.clone().ok_or("nobody noted how it ran")?;
-        if let Some(trouble) = terms.trouble() {
-            return Err(trouble);
-        }
-        if seat.host == Host::Opencode {
-            // The session itself keeps its agent and its model.
-            return Ok(vec![]);
-        }
-        let seat = seat.clone();
-        let mode = blocking(move || seat.mode()).await;
-        match mode.ok_or("its record does not say in which mode it was")? {
-            Mode::Codex => Ok(vec![]),
-            Mode::Claude(mode) => {
-                let mut args = vec!["--permission-mode".to_owned(), mode];
-                args.extend(terms.args().iter().cloned());
-                Ok(args)
-            }
-        }
-    }
-    async fn resume(&self, desk: &mut Desk, text: &str) -> Result<Posted> {
+    async fn resume(&self, desk: &mut Desk, text: &str, allowed: Allowed) -> Result<Posted> {
         /// Waits until its number is on the disk. If this listener dies before that, it ends.
         const GATE: &str = "read -r go && exec \"$@\" </dev/null";
         let seat = desk.seat.clone();
-        let limits = self.limits(&seat).await.map_err(Error::invalid)?;
         // A person can open it at any moment.
         let opened = || seat.host == Host::Claude && seat.open() != Some(false);
         if opened() {
@@ -1004,13 +1073,13 @@ impl Waker {
             Host::Opencode => vec!["--standalone", "run", "--session", &seat.session],
             Host::Codex => vec!["exec", "resume", "--skip-git-repo-check", &seat.session],
         };
-        args.extend(limits.iter().map(String::as_str));
+        args.extend(allowed.args().iter().map(String::as_str));
         if seat.host == Host::Claude {
             // Some of its options take everything that follows.
             args.push("--");
         }
         args.push(text);
-        let mut command = client_command(&seat, Some(GATE))?;
+        let mut command = allowed.command(Some(GATE))?;
         command
             .args(args)
             .stdin(Stdio::piped())
@@ -1059,6 +1128,9 @@ impl Waker {
         }
         let open = matches!(self.place(&desk.seat), Place::Here(_));
         let state = if open { "working" } else { "idle" };
+        // No card shows older ones, so nobody waits for them.
+        let recent = chrono::Duration::days(RECENT_DAYS);
+        desk.receipts.retain(|r| crate::now() - r.at < recent);
         let news = &mut desk.receipts;
         let told = asks::report(&self.client, desk.seat.id(), state, open, news).await;
         self.save(desk)?;
@@ -1068,7 +1140,7 @@ impl Waker {
                 eprintln!("Receipt: {e}");
                 Ok(true)
             }
-            Ok(()) => Ok(false),
+            Ok(()) => Ok(!desk.receipts.is_empty()),
         }
     }
     /// One card for the owner, so the app, the phone and Slack all show it. `id` is on the disk
@@ -1275,18 +1347,16 @@ impl Waker {
 }
 impl Desk {
     fn receipt(&mut self, requests: &[Id], state: What) {
-        let new = receipts(&self.seat, requests.iter().copied(), state);
+        let new = requests
+            .iter()
+            .map(|id| Receipt::new(*id, state, &self.seat));
         self.receipts.extend(new);
     }
-}
-fn receipts(seat: &Seat, requests: impl Iterator<Item = Id>, state: What) -> Vec<Receipt> {
-    let receipt = |request| Receipt {
-        request,
-        state,
-        at: crate::now(),
-        client: seat.host,
-    };
-    requests.map(receipt).collect()
+    /// Whether something is left to do for it, also without a new answer.
+    fn busy(&self) -> bool {
+        let owed = [&self.started, &self.told, &self.shut];
+        self.wake.is_some() || !self.receipts.is_empty() || owed.iter().any(|ids| !ids.is_empty())
+    }
 }
 /// `None` for what another version wrote.
 fn parse(bytes: &[u8]) -> Option<Desk> {
@@ -1299,33 +1369,6 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         Ok(value) => value,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
-}
-/// The client's own command as the session knew it. It gets what `terms::clean` allows, its own
-/// folders, and nothing else. `gate` is a line of shell that runs before it.
-pub(crate) fn client_command(seat: &Seat, gate: Option<&str>) -> Result<tokio::process::Command> {
-    let program: PathBuf = seat::program(seat).ok_or_else(|| {
-        Error::invalid(format!("the command {} was not found", seat.host.command()))
-    })?;
-    let mut command = match gate {
-        None => std::process::Command::new(program),
-        Some(gate) => {
-            let mut shell = std::process::Command::new("/bin/sh");
-            shell.args(["-c", gate, "zack"]).arg(program);
-            shell
-        }
-    };
-    terms::clean(&mut command).current_dir(Path::new(&seat.dir));
-    if let Some(terms) = &seat.terms {
-        terms.apply(&mut command);
-    }
-    if let Some(path) = &seat.path {
-        command.env("PATH", path);
-    }
-    if let (Some(name), Some(config)) = (seat.host.config_var(), &seat.config) {
-        command.env(name, config);
-    }
-    command.env(seat::WOKEN, "1");
-    Ok(command.into())
 }
 /// Whether this is still the same process.
 fn runs(runner: &str) -> bool {
@@ -1343,8 +1386,8 @@ async fn stop(runner: &str, hard: bool) {
     let kill = kill.args(["-c", &format!("kill -s {signal} -- -{pid}")]);
     let _ = kill.stderr(Stdio::null()).status().await;
 }
-async fn command(seat: &Seat, wake: &Wake) -> Result<Posted> {
-    let mut command = client_command(seat, None)?;
+async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
+    let mut command = allowed.command(None)?;
     match wake.route {
         Route::Queue => {
             command.args(["queue", "--thread", &seat.session, "--message", &wake.text]);
@@ -1376,19 +1419,20 @@ async fn record(seat: &Seat) -> Option<Vec<Value>> {
     said["data"].as_array().cloned()
 }
 /// A message can be stored without a turn. Only what the agent did after it is a proof, and only for
-/// a message that came after `since`. An earlier one can have the same words.
+/// a message that came after `since`. An earlier one can have the same words, and a longer one can
+/// quote them.
 fn took(said: &[Value], text: &str, since: Time) -> bool {
     said.iter()
         .skip_while(|m| m["type"] != "assistant")
         .any(|m| {
             let new = m["time"]["created"].as_i64() >= Some(since.timestamp_millis());
             matches!(m["type"].as_str(), Some("user" | "synthetic"))
-                && m["text"].as_str().is_some_and(|t| t.contains(text))
+                && m["text"].as_str().is_some_and(|t| t.trim() == text)
                 && new
         })
 }
 async fn said(seat: &Seat, args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = client_command(seat, None).ok()?;
+    let mut command = terms::client_command(seat).ok()?;
     command
         .args(args)
         .stdin(Stdio::null())

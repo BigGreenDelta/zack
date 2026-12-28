@@ -4,7 +4,10 @@
 //! They are in the arguments and the environment of that process and nowhere else. This keeps them
 //! with the question. Whatever this version does not know, and whatever changed since, means that
 //! nothing is started and the card asks a person to open the session.
-use crate::seat::{self, Host};
+use crate::{
+    error::{Error, Result},
+    seat::{self, Host, Mode, Seat},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -45,14 +48,112 @@ pub fn clean(command: &mut Command) -> &mut Command {
     }))
 }
 
+/// The client's own command as the session knew it. It gets what `clean` allows, its own folders,
+/// and nothing else. This one is for questions to the client. Whatever makes a session work comes
+/// from `Allowed`.
+pub fn client_command(seat: &Seat) -> Result<tokio::process::Command> {
+    client(seat, None)
+}
+/// `gate` is a line of shell that runs before it.
+fn client(seat: &Seat, gate: Option<&str>) -> Result<tokio::process::Command> {
+    let program: PathBuf = seat::program(seat).ok_or_else(|| {
+        Error::invalid(format!("the command {} was not found", seat.host.command()))
+    })?;
+    let mut command = match gate {
+        None => Command::new(program),
+        Some(gate) => {
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", gate, "zack"]).arg(program);
+            shell
+        }
+    };
+    clean(&mut command).current_dir(&seat.dir);
+    if let Some(terms) = &seat.terms {
+        terms.apply(&mut command);
+    }
+    if let Some(path) = &seat.path {
+        command.env("PATH", path);
+    }
+    if let (Some(name), Some(config)) = (seat.host.config_var(), &seat.config) {
+        command.env(name, config);
+    }
+    command.env(seat::WOKEN, "1");
+    Ok(command.into())
+}
+/// The only door through which a session starts or goes on without its person. Nobody gets one
+/// without a look at the limits that the session had, whatever the way is.
+pub struct Allowed {
+    seat: Seat,
+    args: Vec<String>,
+}
+impl Allowed {
+    /// The error says why nobody can start it without a person.
+    pub async fn of(seat: &Seat) -> Result<Self, String> {
+        let terms = seat.terms.as_ref().ok_or("nobody noted how it ran")?;
+        if let Some(trouble) = terms.trouble() {
+            return Err(trouble);
+        }
+        if seat.host == Host::Codex {
+            codex_daemon(seat).await?;
+        }
+        let args = match seat.host {
+            // The session itself keeps its agent and its model.
+            Host::Opencode => vec![],
+            Host::Claude | Host::Codex => {
+                let read = seat.clone();
+                let mode = tokio::task::spawn_blocking(move || read.mode()).await;
+                let mode = mode.ok().flatten();
+                match mode.ok_or("its record does not say in which mode it was")? {
+                    Mode::Codex => vec![],
+                    Mode::Claude(mode) => ["--permission-mode".to_owned(), mode]
+                        .into_iter()
+                        .chain(terms.args.iter().cloned())
+                        .collect(),
+                }
+            }
+        };
+        let seat = seat.clone();
+        Ok(Self { seat, args })
+    }
+    /// What the client is told about the limits.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+    pub fn command(&self, gate: Option<&str>) -> Result<tokio::process::Command> {
+        client(&self.seat, gate)
+    }
+}
+/// Codex's background process, if there is one, takes the session over with its own settings. They
+/// are in its arguments, and it can be another one than at the time of the question.
+async fn codex_daemon(seat: &Seat) -> Result<(), String> {
+    let socket = seat.config_dir().map(|dir| dir.join(seat::CODEX_DAEMON));
+    let Some(Ok(daemon)) = tokio::net::UnixStream::connect(socket.unwrap_or_default())
+        .await
+        .map(|line| line.peer_cred())
+        .ok()
+    else {
+        return Ok(());
+    };
+    let pid = daemon.pid().and_then(|pid| u32::try_from(pid).ok());
+    let (args, _) = pid
+        .and_then(process)
+        .ok_or("Codex's background process is unknown")?;
+    let mut now = Terms::default();
+    now.flags(&seat.dir, own_args(&args), codex_flag);
+    now.trouble().map_or(Ok(()), Err)
+}
+
 /// How the client of a session was started. Holds no secret: of what looks like one only the name
 /// is kept, as something unknown.
+///
+/// The settings files that a client reads on its own are not compared: they are what the person
+/// wants now, and count just the same when they open the session themselves.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terms {
     args: Vec<String>,
     env: BTreeMap<String, String>,
     /// Files with rules, and what they were at that moment.
-    files: Vec<(PathBuf, Id)>,
+    files: Vec<(PathBuf, Option<Id>)>,
     unknown: Vec<String>,
 }
 impl Terms {
@@ -70,12 +171,17 @@ impl Terms {
         }
         match host {
             Host::Claude => {
-                terms.claude(dir, args);
+                terms.flags(dir, args, claude_flag);
                 terms.claude_env(env);
             }
-            // It keeps its sandbox and its approvals in the session's own record.
-            Host::Codex => {}
-            Host::Opencode => terms.opencode(dir, env),
+            Host::Codex => {
+                terms.flags(dir, args, codex_flag);
+                terms.codex_env(env);
+            }
+            Host::Opencode => {
+                terms.flags(dir, args, opencode_flag);
+                terms.opencode(dir, env);
+            }
         }
         terms
     }
@@ -90,15 +196,12 @@ impl Terms {
         if let Some(name) = self.unknown.first() {
             return Some(format!("Zack does not know how to repeat {name}"));
         }
-        let changed = |(path, was): &&(PathBuf, Id)| digest(path) != Some(*was);
+        let changed = |(path, was): &&(PathBuf, Option<Id>)| digest(path) != *was;
         let changed = self.files.iter().find(changed);
         changed.map(|(path, _)| format!("{} changed since", path.display()))
     }
-    pub fn args(&self) -> &[String] {
-        &self.args
-    }
     /// The same places for the client's files as before, also where it had none.
-    pub fn apply(&self, command: &mut Command) {
+    fn apply(&self, command: &mut Command) {
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(|n| n.starts_with("XDG_")) {
                 command.env_remove(name);
@@ -107,7 +210,8 @@ impl Terms {
         command.envs(&self.env);
     }
 
-    fn claude(&mut self, dir: &Path, args: &[String]) {
+    /// Only what `known` names is harmless or can be repeated. Everything else is unknown.
+    fn flags(&mut self, dir: &Path, args: &[String], known: fn(&str) -> Option<Flag>) {
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
             if arg == "--" {
@@ -121,7 +225,7 @@ impl Terms {
                 Some((name, value)) if arg.starts_with("--") => (name, Some(value.to_owned())),
                 _ => (arg.as_str(), None),
             };
-            let Some(kind) = claude_flag(name) else {
+            let Some(kind) = known(name) else {
                 self.unknown.push(name.to_owned());
                 continue;
             };
@@ -165,7 +269,7 @@ impl Terms {
                         return self.unknown.push(name.into());
                     };
                     kept.push(path.to_string_lossy().into_owned());
-                    self.files.push((path, digest));
+                    self.files.push((path, Some(digest)));
                 }
             }
         }
@@ -215,6 +319,21 @@ impl Terms {
             }
         }
     }
+    /// Its sandbox and its approvals are in the session's own record.
+    fn codex_env(&mut self, env: &[(String, String)]) {
+        /// Where it lives, and what it says about itself to its children.
+        const FINE: &[&str] = &[
+            "CODEX_HOME",
+            "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED",
+            "CODEX_MANAGED_BY_BUN",
+            "CODEX_MANAGED_BY_NPM",
+            "CODEX_MANAGED_PACKAGE_ROOT",
+            "CODEX_THREAD_ID",
+        ];
+        let names = env.iter().map(|(name, _)| name);
+        let unknown = names.filter(|n| n.starts_with("CODEX") && !FINE.contains(&n.as_str()));
+        self.unknown.extend(unknown.cloned());
+    }
     fn opencode(&mut self, dir: &Path, env: &[(String, String)]) {
         const FINE: &[&str] = &[
             "OPENCODE",
@@ -235,12 +354,17 @@ impl Terms {
         for (name, value) in env.iter().filter(|(n, _)| n.starts_with("OPENCODE")) {
             let path = dir.join(value);
             let kept = match name.as_str() {
-                "OPENCODE_CONFIG" => digest(&path).map(|d| self.files.push((path.clone(), d))),
+                "OPENCODE_CONFIG" => {
+                    digest(&path).map(|d| self.files.push((path.clone(), Some(d))))
+                }
                 "OPENCODE_CONFIG_DIR" => {
                     let inside = ["opencode.json", "opencode.jsonc", "config.json"];
-                    let found = inside.iter().map(|name| path.join(name));
-                    let found: Vec<_> = found.filter_map(|p| digest(&p).map(|d| (p, d))).collect();
-                    (!found.is_empty()).then(|| self.files.extend(found))
+                    // It reads all of them, so one that comes later counts too.
+                    let files = inside.map(|name| (path.join(name), digest(&path.join(name))));
+                    let sure =
+                        |(file, digest): &(PathBuf, Option<Id>)| digest.is_some() || absent(file);
+                    let found = files.iter().any(|(_, digest)| digest.is_some());
+                    (found && files.iter().all(sure)).then(|| self.files.extend(files))
                 }
                 "OPENCODE_PERMISSION" => (!secret(value)).then_some(()),
                 name if FINE.contains(&name) => continue,
@@ -343,6 +467,50 @@ fn claude_flag(name: &str) -> Option<Flag> {
         _ => return None,
     })
 }
+/// What the process that holds a Codex session was started with. Codex itself does not use its
+/// background process for a session with other features, a profile or `-c`, so they are always here.
+fn codex_flag(name: &str) -> Option<Flag> {
+    Some(match name {
+        // The session's own record has these.
+        "--ask-for-approval" | "--cd" | "--model" | "--sandbox" | "-C" | "-a" | "-m" | "-s" => {
+            Flag::Gone(1)
+        }
+        "--dangerously-bypass-approvals-and-sandbox" => Flag::Gone(0),
+        // Without them it may do less, or they are about the screen and the first words.
+        "--add-dir"
+        | "--color"
+        | "--image"
+        | "--listen"
+        | "--output-last-message"
+        | "--output-schema"
+        | "--thread-source"
+        | "-i"
+        | "-o" => Flag::Gone(1),
+        "--all"
+        | "--analytics-default-enabled"
+        | "--ephemeral"
+        | "--include-non-interactive"
+        | "--json"
+        | "--last"
+        | "--managed-daemon"
+        | "--no-alt-screen"
+        | "--no-daemon"
+        | "--search"
+        | "--skip-git-repo-check"
+        | "--strict-config"
+        | "--trust"
+        | "--worktree" => Flag::Gone(0),
+        _ => return None,
+    })
+}
+/// What an OpenCode server was started with. The rules of a session are in its files.
+fn opencode_flag(name: &str) -> Option<Flag> {
+    Some(match name {
+        "--cors" | "--hostname" | "--log-level" | "--port" => Flag::Gone(1),
+        "--print-logs" | "--service" | "--stdio" => Flag::Gone(0),
+        _ => return None,
+    })
+}
 /// A long mix of letters and digits is a token until somebody proves otherwise.
 fn secret(text: &str) -> bool {
     let part = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '='));
@@ -354,6 +522,10 @@ fn secret(text: &str) -> bool {
         let hex = word.chars().all(|c| c.is_ascii_hexdigit());
         mixed && word.len() >= 20 || hex && word.len() >= 32
     })
+}
+fn absent(path: &Path) -> bool {
+    let found = std::fs::symlink_metadata(path);
+    found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 fn digest(path: &Path) -> Option<Id> {
     let meta = std::fs::metadata(path).ok()?;
@@ -507,6 +679,71 @@ mod tests {
         assert_eq!(claude("-p", &[("CLAUDECODE", "1")]).trouble(), None);
         let nowhere = Terms::new(Host::Claude, Path::new("/"), &[], &[]);
         assert!(nowhere.trouble().is_some());
+    }
+    /// Its record keeps the sandbox and the approvals and nothing else.
+    #[test]
+    fn codex_goes_on_only_after_a_plain_start() {
+        let codex = |line: &str, more: &[(&str, &str)]| {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            let mut env = vec![("HOME".to_owned(), "/home/ada".to_owned())];
+            env.extend(more.iter().map(|(n, v)| ((*n).into(), (*v).into())));
+            Terms::new(Host::Codex, Path::new("/work"), &args, &env).trouble()
+        };
+        for line in [
+            "Hello",
+            "exec --skip-git-repo-check --json -s read-only -a never -C /work -m gpt -- --disable",
+            "resume --last --sandbox=read-only --no-daemon",
+            "app-server --listen unix:// --analytics-default-enabled --managed-daemon",
+        ] {
+            let env = [("CODEX_HOME", "/x"), ("CODEX_MANAGED_BY_NPM", "1")];
+            assert_eq!(codex(line, &env), None, "{line}");
+        }
+        for line in [
+            "exec --disable shell_tool Hello",
+            "exec --disable=shell_tool Hello",
+            "Hello -c features.shell_tool=false",
+            "-cfeatures.shell_tool=false",
+            "-p strict",
+            "--profile strict",
+            "--enable x",
+            "exec --no-subagents",
+            "exec --ignore-user-config",
+            "exec --ignore-rules",
+            "--dangerously-bypass-hook-trust",
+            "--oss",
+            "app-server --listen unix:// -c features.shell_tool=false --managed-daemon",
+            "--brand-new",
+        ] {
+            assert!(codex(line, &[]).is_some(), "{line}");
+        }
+        for name in ["CODEX_SANDBOX", "CODEX_API_KEY", "CODEX_SOMETHING_NEW"] {
+            assert!(codex("Hello", &[(name, "1")]).is_some(), "{name}");
+        }
+    }
+    #[test]
+    fn every_file_in_an_opencode_folder_counts() {
+        let dir = std::env::temp_dir().join(format!("zack-terms-{}", Id::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let terms = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            let env = [
+                ("HOME", "/home/ada"),
+                ("OPENCODE_CONFIG_DIR", dir.to_str().unwrap()),
+            ];
+            let env = env.map(|(n, v)| (n.to_owned(), v.to_owned()));
+            Terms::new(Host::Opencode, Path::new("/work"), &args, &env)
+        };
+        assert!(
+            terms("serve --stdio").trouble().is_some(),
+            "nothing is there"
+        );
+        std::fs::write(dir.join("opencode.json"), "{}").unwrap();
+        let known = terms("serve --hostname 127.0.0.1 --port=80 --service");
+        assert_eq!(known.trouble(), None);
+        assert!(terms("serve --something-new").trouble().is_some());
+        std::fs::write(dir.join("opencode.jsonc"), "{}").unwrap();
+        assert!(known.trouble().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn a_file_with_rules_has_to_be_the_same() {

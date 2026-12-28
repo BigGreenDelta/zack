@@ -151,6 +151,10 @@ pub struct AgentSession {
     /// a field they do not know.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<AnswerReceipt>,
+    /// Only in the reply to a beat with receipts: requests that are not decided yet. The caller
+    /// keeps those receipts and says them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undecided: Vec<Id>,
 }
 /// How an answer got back to the session that waited for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -166,6 +170,22 @@ pub struct AnswerReceipt {
     )]
     #[schemars(with = "AgentClient")]
     pub client: Option<AgentClient>,
+    /// Eight letters of the client's own id of the session, to tell its windows apart.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 8))]
+    pub session: Option<String>,
+    /// Why nobody started it, with `open_session`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "NotStarted")]
+    pub why: Option<NotStarted>,
     /// When the session itself read the answer. Nothing else proves that it goes on.
     #[serde(
         default,
@@ -198,6 +218,20 @@ pub enum ReceiptState {
     OpenSession,
     /// The session read the answer.
     Working,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NotStarted {
+    /// It ran with settings that Zack cannot repeat for sure.
+    Settings,
+    /// Another app runs it.
+    Hosted,
+    /// The owner said Stop.
+    Stopped,
+    /// It got the news and ended without reading the answer.
+    Unread,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

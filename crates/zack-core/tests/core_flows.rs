@@ -3100,6 +3100,73 @@ async fn only_who_asked_says_what_became_of_an_answer() {
     assert!(!brief["lines"].to_string().contains("ANSWERED"), "{brief}");
 }
 
+/// The deadline decided, and the hourly sweep did not come yet. What `request.list` shows already
+/// counts for every word about it.
+#[tokio::test]
+async fn an_answer_by_the_deadline_counts_before_the_sweep() {
+    let w = World::new().await;
+    let session = id();
+    let ask = async |fallback: Option<&str>| {
+        let request = id();
+        let mut ask = json!({"id":request,"to":w.ada.actor,"question":"Ship?","options":["Yes","No"],
+            "deadline":soon(60)});
+        if let Some(fallback) = fallback {
+            ask["fallback"] = json!(fallback);
+        }
+        w.ok(w.ada_agent, "request.ask", ask).await;
+        request
+    };
+    let lapse = async |request: &String| {
+        w.sql(&format!(
+            "UPDATE requests SET deadline=now()-interval '1 second',updated_at=now()-interval '9 days' WHERE workspace_id=$1 AND id='{request}'"
+        ))
+        .await;
+    };
+    let beat = async |request: &String, state: &str| {
+        let news = json!([{"request":request,"state":state,"at":soon(-1),"client":"codex",
+            "session":"7e309c4a","why":"settings"}]);
+        let beat = json!({"session_id":session,"state":"idle","listener":false,"receipts":news});
+        w.ok(w.ada_agent, "session.beat", beat).await
+    };
+    let waiting = async || {
+        let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+        brief["lines"].to_string()
+    };
+    let decided = ask(Some("No")).await;
+    let told = beat(&decided, "open_session").await;
+    assert_eq!(told["undecided"], json!([decided]), "say it again later");
+    lapse(&decided).await;
+    assert!(
+        waiting()
+            .await
+            .contains(&format!("ANSWERED request {decided} fallback"))
+    );
+    let told = beat(&decided, "open_session").await;
+    assert!(told.get("undecided").is_none(), "{told}");
+    let rows = snapshot(&w, w.ada, 100).await.rows;
+    let row = rows
+        .into_iter()
+        .find(|((kind, _), _)| kind == "agent_session");
+    let receipt = json!(row.unwrap().1)["data"]["receipts"][0].clone();
+    assert_eq!(
+        (&receipt["session"], &receipt["why"]),
+        (&json!("7e309c4a"), &json!("settings"))
+    );
+    beat(&decided, "working").await;
+    assert!(!waiting().await.contains("ANSWERED"));
+
+    // Nobody decided. There is nothing to go on with, and nobody waits for a word about it.
+    let nothing = ask(None).await;
+    lapse(&nothing).await;
+    assert!(!waiting().await.contains("ANSWERED"));
+    assert!(
+        beat(&nothing, "open_session")
+            .await
+            .get("undecided")
+            .is_none()
+    );
+}
+
 /// It says what stands in a window somewhere else. An answer here would look like a permission.
 #[tokio::test]
 async fn a_notice_takes_no_answer() {

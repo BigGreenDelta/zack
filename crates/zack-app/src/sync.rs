@@ -2143,6 +2143,12 @@ fn handled<'a>(
                 q: first(&data["body"]["question"], &data["card"]["summary"]),
                 text: first(&data["outcome"]["text"], &data["state"]),
                 went: went(receipt, &machine, &issue),
+                line: match waits_for_a_person(receipt) {
+                    true => format!(
+                        "Zack: request {request} changed. Read it with request.list, then continue the work that waited for it."
+                    ),
+                    false => String::new(),
+                },
                 issue,
                 receipt: Receipt::None,
                 made: None,
@@ -2152,6 +2158,10 @@ fn handled<'a>(
     }
     found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     found.into_iter().map(|(_, quiet)| quiet).collect()
+}
+/// The session did not read the answer, and nothing brings it there any more.
+fn waits_for_a_person(receipt: &Value) -> bool {
+    receipt["state"] == "open_session" && !receipt["working_at"].is_string()
 }
 /// What the card says about the way of an answer: only what happened, with its time, so that it
 /// stays true. The words for the clients are ours.
@@ -2185,7 +2195,23 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
                 "" => String::new(),
                 issue => format!(" to {issue}"),
             };
-            format!("Open the session{on}. The answer{to} is waiting there.")
+            let plain = |s: &&str| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
+            let name = receipt["session"].as_str().filter(plain);
+            let session = match (receipt["client"].is_string(), name) {
+                (true, Some(name)) => format!("{client} session {name}"),
+                (true, None) => format!("{client} session"),
+                _ => "session".into(),
+            };
+            let why = match receipt["why"].as_str() {
+                Some("settings") => {
+                    " Zack did not start it, because it ran with settings that Zack cannot repeat."
+                }
+                Some("hosted") => " Zack did not start it, because another app runs it.",
+                Some("stopped") => " Zack did not start it, because its owner said Stop.",
+                Some("unread") => " It was told and ended before it read the answer.",
+                _ => "",
+            };
+            format!("Open the {session}{on}. The answer{to} is waiting there.{why}")
         }
     }
 }
