@@ -3,7 +3,7 @@
 param([string]$Programs)
 $Rounds = 3
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 New-Item -ItemType Directory -Force C:\probe\out | Out-Null
 Copy-Item "$PSScriptRoot\inside.ps1", "$Programs\zack.exe", "$Programs\cli_flows.exe" C:\probe
 # Stands for the server. It takes every token back and knows nothing else.
@@ -36,6 +36,26 @@ function Shot($name) {
     $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
     [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
     $bmp.Save("C:\probe\out\$name.png")
+}
+# An unsigned file asks whether to connect, and the first time what such files are. Says yes.
+function Agree($window) {
+    $ui = [Windows.Automation.AutomationElement]
+    $of = New-Object Windows.Automation.PropertyCondition $ui::ProcessIdProperty, $window.Id
+    foreach ($top in $ui::RootElement.FindAll('Children', $of)) {
+        $parts = @($top.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition))
+        foreach ($part in $parts) {
+            $toggle = $null
+            if ($part.Current.Name -like 'I understand*' -and $part.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -and $toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
+        }
+        foreach ($part in $parts) {
+            $press = $null
+            if ($part.Current.Name.Replace('&', '') -in 'OK', 'Connect', 'Yes' -and $part.Current.IsEnabled -and $part.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$press)) {
+                "pressed $($part.Current.Name) in $($top.Current.Name)"
+                $press.Invoke()
+                return
+            }
+        }
+    }
 }
 $name = 'Jörg Test'
 $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'Aa1!') -AsPlainText -Force
@@ -70,16 +90,11 @@ foreach ($round in 1..$Rounds) {
     $shots = 0
     while (-not ((Test-Path $log) -and (Select-String -Quiet 'done' $log))) {
         if ((Get-Date) -gt $until) { "login $round did not finish"; query user; break }
-        Start-Sleep 5
-        # An unsigned file asks once whether to connect. Enter alone would be No.
+        Start-Sleep 3
         $shots += 1
-        if ($shots -in 1, 3, 6, 12) { Shot "login-$round-$shots" }
-        if ($shots -eq 1 -and -not (Test-Path $log)) {
-            [void](New-Object -ComObject WScript.Shell).AppActivate($window.Id)
-            [Windows.Forms.SendKeys]::SendWait('%y')
-            Start-Sleep 1
-            [Windows.Forms.SendKeys]::SendWait('%n')
-        }
+        if ($shots -in 1, 2, 4, 8, 16) { Shot "login-$round-$shots" }
+        # A dialog can close while somebody looks at it.
+        if (-not (Test-Path $log)) { try { Agree $window } catch { "$_" } }
     }
     Start-Sleep 5
     if (-not $window.HasExited) { $window.Kill() }

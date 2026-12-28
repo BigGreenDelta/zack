@@ -43,7 +43,7 @@ fn main() {
     if let Ok(part) = fs::read_to_string(part) {
         let part: Vec<&str> = part.lines().collect();
         match part[0] {
-            "hook" => hook(part[1], part[2]),
+            "hook" => hook(part[1], part.get(2).unwrap_or(&"")),
             "claude" => claude(part[1], part[2], &args),
             other => panic!("{other}"),
         }

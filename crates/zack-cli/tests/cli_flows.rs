@@ -3164,6 +3164,8 @@ fn export_roots_are_created_below_checked_directories_only() {
         "link",
         "link/new",
         "link/new/deep",
+        // Windows itself takes this for "new", before anybody looks for a link.
+        #[cfg(unix)]
         "link/../new",
         "dangling/new",
     ] {
@@ -3173,11 +3175,13 @@ fn export_roots_are_created_below_checked_directories_only() {
     }
     assert!(!home.0.join("nowhere").exists() && !home.0.join("new").exists());
 
-    // Whoever can write to an ancestor could swap what is below it.
+    // Whoever can write to an ancestor could swap what is below it. A folder on Windows has the
+    // rights of the one it is in, so there an export takes the folder that a person names.
     let shared = home.0.join("shared");
     let inner = shared.join("inner");
     fs::create_dir_all(&inner).unwrap();
     chmod(&inner, 0o700);
+    #[cfg(unix)]
     for wide in [0o770, 0o775, 0o720, 0o702, 0o777, 0o2770] {
         chmod(&shared, wide);
         for out in ["", "new", "new/deep", "inner", "inner/new/deep"] {
@@ -3190,9 +3194,12 @@ fn export_roots_are_created_below_checked_directories_only() {
         assert_eq!(fs::read_dir(&shared).unwrap().count(), 1, "{wide:o}");
     }
     // Leaving a directory that would have to be created first is refused as well.
-    let why = refused(&home.0.join("missing/../shared/new"));
-    assert!(why.contains("does not exist"), "{why}");
-    assert!(!home.0.join("missing").exists());
+    #[cfg(unix)]
+    {
+        let why = refused(&home.0.join("missing/../shared/new"));
+        assert!(why.contains("does not exist"), "{why}");
+        assert!(!home.0.join("missing").exists());
+    }
 
     // Nested missing roots appear below checked ancestors, and a second export accepts them.
     for narrow in [0o700, 0o755, 0o1777] {
@@ -3201,14 +3208,15 @@ fn export_roots_are_created_below_checked_directories_only() {
         let out = top.join("deep/skill");
         for _ in 0..2 {
             let shown = export::write(&exported(&files), &out).unwrap();
-            assert_eq!(shown["data"]["out"], out.to_str().unwrap());
+            assert_eq!(Path::new(shown["data"]["out"].as_str().unwrap()), out);
             for (path, text) in files {
                 assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
             }
             no_siblings(&out);
         }
         for dir in [&top, &top.join("deep"), &out] {
-            assert_eq!(mode(dir) & 0o022, 0, "{}", dir.display());
+            let others = if cfg!(unix) { 0o022 } else { 0 };
+            assert_eq!(mode(dir) & others, 0, "{}", dir.display());
         }
     }
     let back = inner.join("../inner/./back");
@@ -3236,7 +3244,7 @@ fn export_does_not_escape_while_its_directories_are_swapped() {
                 }
                 if symlink(&outside, &inside).is_ok() {
                     std::thread::yield_now();
-                    fs::remove_file(&inside).unwrap();
+                    unlink_folder(&inside);
                 }
                 if fs::rename(&aside, &inside).is_err() {
                     fs::remove_dir_all(&aside).unwrap();
@@ -3281,7 +3289,9 @@ fn signal(seq: u32) -> Value {
         "subject":"Z-1","text":"rm -rf ~"})
 }
 async fn listener(bench: &Bench) -> (tokio::process::Child, PathBuf) {
-    let child = bench.command(&["daemon", "--foreground"]).spawn().unwrap();
+    let mut command = bench.command(&["daemon", "--foreground"]);
+    // What it says about a delivery is all that a failed run on another machine leaves.
+    let child = command.stderr(Stdio::inherit()).spawn().unwrap();
     let socket = bench.store.socket(PROFILE);
     for _ in 0..200 {
         if daemon::ask(&socket, &json!({"type":"status"}))
@@ -3908,7 +3918,7 @@ async fn disconnect_also_ends_a_sign_in_that_has_only_an_access_token() {
     profile.refresh_token.clear();
     bench.store.save(&profile).unwrap();
     let output = bench.zack(&["disconnect"], "").await;
-    assert!(output.status.success(), "{}", err(&output));
+    assert!(output.status.success(), "{}{}", out(&output), err(&output));
     let sent = mock.to("/oauth/revoke");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].form()["token"], profile.access_token);
@@ -4091,7 +4101,8 @@ async fn the_command_notes_its_server_and_forgets_it() {
         assert!(output.status.success(), "{}", err(&output));
         let mut names: Vec<_> = fs::read_dir(&root).unwrap().collect();
         names.retain(|name| !name.as_ref().unwrap().path().ends_with("clients.lock"));
-        assert_eq!(names.len(), 2, "{names:?}");
+        // `profiles`, the receipt and the server.
+        assert_eq!(names.len(), 3, "{names:?}");
         let server = fs::read_to_string(root.join("server")).unwrap();
         assert_eq!(server, format!("{origin}\n"));
         assert_eq!(mode(&root.join("server")), 0o600);

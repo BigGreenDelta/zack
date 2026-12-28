@@ -19,7 +19,7 @@ use windows_sys::Win32::System::{
 };
 
 pub const EXE: &str = r"C:\opt\zack\bin\zack.exe";
-pub const CLOSE_FOLDER: &str = "icacls";
+pub const CLOSE_FOLDER: &str = "Other accounts can replace";
 pub const CLOSE_FILE: &str = "icacls";
 pub const ENDED: &str = "exit code: ";
 pub const HOME: &str = "USERPROFILE";
