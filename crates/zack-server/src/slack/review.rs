@@ -560,6 +560,7 @@ async fn measure_completion_at_200k() {
     ))
     .bind(l.ws)
     .bind(id)
+    .bind(l.a.actor)
     .fetch_all(&mut *tx)
     .await
     .unwrap();

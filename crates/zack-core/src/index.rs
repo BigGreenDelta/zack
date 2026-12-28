@@ -69,7 +69,14 @@ pub async fn announce_issue(
     if name == "issue.done" {
         // A prerequisite can unblock several issues owned by the same person.
         // Include agents working on the dependent issue even with Slack off.
-        let mut waiting:Vec<Id>=sqlx::query_scalar(
+        let actor: Id =
+            sqlx::query_scalar("SELECT actor_id FROM audit_events WHERE workspace_id=$1 AND id=$2")
+                .bind(workspace)
+                .bind(event)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+        let waiting:Vec<Id>=sqlx::query_scalar(
             "WITH dependents AS (
                SELECT i.id,coalesce(i.assignee_id,i.creator_id) AS who FROM issue_relations r
                JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.to_id
@@ -82,22 +89,13 @@ pub async fn announce_issue(
                WHERE i.workspace_id=$1 AND i.id=$2 AND i.assignee_id IS NOT NULL
                  AND e.safe_changes @> jsonb_build_array(jsonb_build_object('field','assignee','after',i.assignee_id))
                ORDER BY e.sync_seq DESC LIMIT 1)
-             SELECT who FROM dependents UNION
+             SELECT who FROM dependents WHERE who<>$3 UNION
              SELECT c.actor_id FROM dependents d JOIN agent_sessions s ON s.workspace_id=$1 AND s.issue_id=d.id
              JOIN connections c ON c.workspace_id=$1 AND c.id=s.connection_id
              WHERE s.archived_at IS NULL AND c.revoked_at IS NULL AND s.state='waiting_for_human'
-             UNION SELECT who FROM assignment WHERE who<>assignee_id"
-        ).bind(workspace).bind(issue.id).fetch_all(&mut **tx).await.map_err(db)?;
+             UNION SELECT who FROM assignment WHERE who<>assignee_id AND who<>$3"
+        ).bind(workspace).bind(issue.id).bind(actor).fetch_all(&mut **tx).await.map_err(db)?;
         if !waiting.is_empty() {
-            let actor: Id = sqlx::query_scalar(
-                "SELECT actor_id FROM audit_events WHERE workspace_id=$1 AND id=$2",
-            )
-            .bind(workspace)
-            .bind(event)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?;
-            waiting.retain(|person| *person != actor);
             let mut frame = crate::sync::Frame::default();
             frame.signal(
                 event,
