@@ -35,6 +35,8 @@ Reference implementation: `approved.html`. All sizes are logical points. Rune na
 
 **Real glass.** The values above are glass at 0, a painted ground. `Glass` in the theme popover goes from 0 (solid) to 100 (as clear as text allows) in steps of 5, for each theme by itself: 60 for Subtle Glass, 0 for the other three. Above 0 the system blurs the desktop behind the window (macOS material, Windows 11 Acrylic, blur of a Wayland desktop) and `look.rs` works out every colour: ground and panel become tints, the ground goes deeper, and each text colour moves until it reaches 4.5:1 on the worst surface over the worst wallpaper, glyphs 3:1. A colour gets vivid before it gets pale, so the orange of "needs you" stays orange. The list, the issue and the wiki lie on the panel, which covers more than the sidebar. Without a blur, with "Reduce transparency" and on Windows behind another window the solid values apply, and the popover says why the slider rests.
 
+**Looks.** A theme is a look. Pure Light, Obsidian Dark, True Black and Subtle Glass are the tables of this chapter, to the value. Every other look is a file of eight seeds: `name`, `mode`, `ground`, `tint`, `accent`, `glass`, `contrast`, `corners`. `look/paint.rs` works out all tokens from them, with 4.5:1 for text and 3:1 for glyphs on the worst surface. `[colors]` in the file overrules a single token by its name; a colour that is hard to read is taken as it is and mentioned once. Six more are ready: Evening, Forest, Nocturne, Paper, Frost, Blossom. Own looks lie as `looks/<name>.toml` in the data folder of the app and show the moment they are saved. A broken file changes nothing and says which line. The file explains itself, so a person or a coding agent can write one from a sentence. `Contrast` 50 is the look as drawn; less brings lines and quiet text closer to the ground, never below 4.5:1, more takes them away from it. `corners` 100 is every radius of this document, 0 is square. A look changes values, never positions, sizes or words. Meaning colours keep their hue.
+
 **Glass edge.** Main panel, decision card, connect box, drawer, overlays and the selection capsule get one child on the top edge, 1 pt high, inset 10 pt left and right: `linear_gradient(PI/2, [(0.0, white@0), (0.1, white@.44), (0.36, white@.34), (0.62, white@.52), (0.88, white@.38), (1.0, white@0)])`. That is the only metal in the app.
 
 ### 1.2 Ink
@@ -206,7 +208,7 @@ Ease-out `cubic-bezier(.23, 1, .32, 1)`; in Rune a tween, or `motion::SNAP` for 
 | Palette | 600 wide, 14% from the top, input 48, results 36, list max 420 |
 | Peek and new issue | 560 wide, 14% from the top, max 72% high |
 | Menu | 200 to 300 wide, rows 32 |
-| Theme popover | 320 wide, above the dock |
+| Theme popover | 204 wide, above the dock |
 | Team drawer | 320 wide, above the presence strip, rows 40, max 70% high |
 
 **Narrow.** Below 1100: labels and PR chips leave the rows, Inbox list 300. Tabs that do not fit move into "More" (section 7).
@@ -300,7 +302,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
 
-**`Shift+V`.** Four theme tiles drawn from the real tokens, five swatches. Applies at once, stays per device. First start follows the system: light or Obsidian Dark, Steel.
+**`Shift+V`.** Every look as a small picture drawn from its real tokens, four in a row, Subtle Glass first. Below them five swatches and any other colour, a slider for Glass and one for Contrast, then Undo, Open file, Copy look, Paste look. Everything applies at once, `Z` takes the last change back, stays per device. First start follows the system: light or Obsidian Dark, Steel.
 
 ## 9 Keyboard
 
@@ -309,7 +311,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | Everywhere | `⌘K` / `Ctrl+K` | Search or run |
 | | `C` | New issue |
 | | `Z` | Undo. Directly after a key change it says "Key changes have no undo". Undoing older work never brings a grant back |
-| | `Shift+V` | Theme. Then `1` to `4`, `←` `→` for the accent |
+| | `Shift+V` | Theme. Then `1` to `9` for a look, `←` `→` for the accent, `↑` `↓` for glass, `Z` to undo |
 | | `[` | Collapse sidebar |
 | | `?` | Shortcuts |
 | | `Esc` | Close the top layer, then clear selection, then go up |
