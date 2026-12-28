@@ -1051,8 +1051,11 @@ impl Recipient {
         out
     }
 }
-/// What a card has room for: the names of the keys. What was written about them takes the rest.
+/// What a card holds besides the texts to agree to: names, buttons and forms, at their longest.
+const REST: usize = 10_000;
+/// Where not everything fits: the names of the keys, and each other text.
 const KEYS: usize = 14_000;
+const PART: usize = 1_500;
 /// What the card shows of each value, of the list, and of all values together.
 const VALUE: usize = 600;
 const FIELDS: usize = 20;
@@ -1062,9 +1065,11 @@ const TOO_LARGE: &str =
 const STALE: &str = "This changed after the suggestion was made, so it cannot be approved any more. Reject it and ask for a new one.";
 const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
-/// The app shows a handoff and a key request with all of their text.
+/// The app shows every request with all of its text.
 const MORE_WORDS: &str = "<p class=\"fine\">The rest of this text is in the Zack app.</p>";
 const TOO_MANY_KEYS: &str = "This asks for more than this page can show, so it cannot be approved here. Reject it and ask for fewer keys.";
+const LONG_WITH_KEYS: &str = "This text is longer than this page can show, so the keys cannot be released here. Reject it and ask for a shorter text.";
+const LONG: &str = "This text is longer than this page can show, so you cannot agree to it here. Decide in the Zack app.";
 
 impl Decision {
     /// The changes that fit on the card, escaped, and whether that is all of them in
@@ -1108,44 +1113,63 @@ impl Decision {
         }
         (out, true)
     }
+    fn stand(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let stand = self.issue.as_ref().and_then(|i| i.stand.as_ref());
+        [("Done", "done"), ("Next", "next")]
+            .into_iter()
+            .filter_map(move |(label, name)| Some((label, stand?[name].as_str()?)))
+            .filter(|(_, text)| !text.is_empty())
+    }
+    /// Whether the card has room for everything that a person agrees to. If not, it cuts.
+    fn fits(&self) -> bool {
+        // Around each text, at most: a button with its value.
+        const TAGS: usize = 80;
+        let texts = [&self.question].into_iter().chain(&self.context);
+        let texts = texts.chain(&self.options).map(String::as_str);
+        let texts = texts.chain(self.stand().map(|(_, text)| text));
+        let texts: usize = texts.map(|text| esc(text).len() + TAGS).sum();
+        let changes = self.shown().0;
+        let changes: usize = changes.iter().flatten().map(|v| v.len() + TAGS).sum();
+        texts + changes + self.named().0.len() <= CARD - REST
+    }
     /// What was written about the request, as far as it fits. It never takes the place of a key
     /// or of a button.
-    fn words(&self, room: usize) -> String {
+    fn words(&self, mut room: usize) -> String {
         const TAGS: usize = "<p>…</p>".len();
-        let whole = matches!(self.kind, Kind::Handoff | Kind::Key);
-        let mut left = room.saturating_sub(MORE_WORDS.len());
-        let (mut out, mut all) = (String::new(), true);
+        let mut out = String::new();
         for text in &self.context {
             // A few letters of a sentence help nobody.
-            if left < TAGS + 40 {
-                all = false;
+            if room < TAGS + 40 {
                 break;
             }
-            let (text, fits) = if whole {
-                fit(text, left - TAGS)
-            } else {
-                fit(&short(text, 1500), left - TAGS)
-            };
-            all &= fits;
-            left = left.saturating_sub(TAGS + text.len());
+            let (text, _) = fit(text, room - TAGS);
+            room = room.saturating_sub(TAGS + text.len());
             let _ = write!(out, "<p>{text}</p>");
-        }
-        if whole && !all {
-            out.push_str(MORE_WORDS);
         }
         out
     }
-    /// Why this card may not offer an approval. A handoff can still be released without its keys.
+    /// Why nobody can agree to this here: the card cuts something, or it is out of date. Saying no
+    /// still works, and so does a handoff without its keys.
     fn blocked(&self) -> Option<&'static str> {
-        if !self.keys.is_empty() {
-            (!self.named().1).then_some(TOO_MANY_KEYS)
+        if !self.named().1 {
+            Some(TOO_MANY_KEYS)
         } else if self.unseen {
             Some(UNSEEN)
         } else if self.stale {
             Some(STALE)
+        } else if !self.shown().1 {
+            Some(TOO_LARGE)
+        } else if self.fits() {
+            None
+        } else if self.keys.is_empty() {
+            Some(LONG)
         } else {
-            (!self.shown().1).then_some(TOO_LARGE)
+            Some(LONG_WITH_KEYS)
         }
+    }
+    /// Whether this button agrees to what the card says.
+    fn agrees(&self, action: &str) -> bool {
+        action != "reject" && !(action == "without_key" && !self.keys.is_empty())
     }
     fn open(&self) -> bool {
         let live = match self.kind {
@@ -1712,11 +1736,19 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             cut(&issue.title, 60)
         );
     }
-    let _ = write!(out, "</div><h1>{}</h1>", cut(&d.question, 1000));
+    let whole = d.fits();
+    let part = if whole { usize::MAX } else { PART };
+    let _ = write!(out, "</div><h1>{}</h1>", fit(&d.question, part).0);
     // Everything that a decision needs comes first. The text gets the room that is left.
     let words = out.len();
     let finish = |mut out: String| {
-        out.insert_str(words, &d.words(CARD.saturating_sub(out.len())));
+        let more = if whole { "" } else { MORE_WORDS };
+        let room = if whole {
+            usize::MAX
+        } else {
+            CARD.saturating_sub(out.len() + more.len())
+        };
+        out.insert_str(words, &(d.words(room) + more));
         page(status, "Decision", &out)
     };
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
@@ -1735,14 +1767,8 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     if !d.keys.is_empty() {
         let _ = write!(rows, "<dt>Keys</dt><dd class=\"keys\">{}</dd>", d.named().0);
     }
-    let stand = d.issue.as_ref().and_then(|i| i.stand.as_ref());
-    for (label, name) in [("Done", "done"), ("Next", "next")] {
-        if let Some(text) = stand
-            .and_then(|s| s[name].as_str())
-            .filter(|s| !s.is_empty())
-        {
-            let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", cut(text, 300));
-        }
+    for (label, text) in d.stand() {
+        let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part).0);
     }
     let shown = d.shown().0;
     for [name, before, after] in &shown {
@@ -1788,7 +1814,11 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         d.rev
     );
     out.push_str(&form);
-    if !d.keys.is_empty() {
+    let blocked = d.blocked();
+    if let Some(reason) = blocked {
+        let _ = write!(out, "<p role=\"status\">{reason}</p>");
+    }
+    if blocked.is_none() && !d.keys.is_empty() {
         // The vault accepts only the requested time for a key card. A release
         // of work may choose another one.
         let fixed = d.kind == Kind::Key;
@@ -1812,48 +1842,38 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
     };
     match d.kind {
-        Kind::Handoff if !d.keys.is_empty() => {
-            match d.blocked() {
-                Some(reason) => {
-                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
-                }
-                None => out.push_str(&button(
-                    "p",
-                    "with_key",
-                    if d.keys.len() == 1 {
+        Kind::Handoff => {
+            if !d.keys.is_empty() {
+                if blocked.is_none() {
+                    let label = if d.keys.len() == 1 {
                         "Release with key"
                     } else {
                         "Release with keys"
-                    },
-                )),
+                    };
+                    out.push_str(&button("p", "with_key", label));
+                }
+                out.push_str(&button("", "without_key", "Release without key"));
+            } else if blocked.is_none() {
+                out.push_str(&button("p", "without_key", "Release"));
             }
-            out.push_str(&button("", "without_key", "Release without key"));
             out.push_str(&button("", "reject", "Reject"));
         }
-        Kind::Handoff => {
-            out.push_str(&button("p", "without_key", "Release"));
-            out.push_str(&button("", "reject", "Reject"));
-        }
-        Kind::Ask => {
-            for (n, option) in d.options.iter().enumerate().take(12) {
+        Kind::Ask if blocked.is_none() => {
+            for (n, option) in d.options.iter().enumerate() {
                 let best = d.recommended.as_ref() == Some(option);
-                out.push_str(&button(
-                    if best { "p" } else { "" },
-                    &format!("option:{n}"),
-                    &cut(option, 300),
-                ));
+                let class = if best { "p" } else { "" };
+                out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
             }
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}");
             out.push_str("<label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\" maxlength=\"4000\"></textarea></label>");
             out.push_str(&button("", "answer", "Send answer"));
         }
+        // A question has no button that says no.
+        Kind::Ask => {}
         _ => {
-            match d.blocked() {
-                Some(reason) => {
-                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
-                }
-                None => out.push_str(&button("p", "approve", "Approve")),
+            if blocked.is_none() {
+                out.push_str(&button("p", "approve", "Approve"));
             }
             out.push_str(&button("", "reject", "Reject"));
         }
@@ -2016,8 +2036,8 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if !current.open() {
             return again(410, "This is already closed. Your tap changed nothing.");
         }
-        let gives = matches!(form.action.as_str(), "approve" | "with_key");
-        if let Some(reason) = current.blocked().filter(|_| gives) {
+        let agrees = current.agrees(&form.action);
+        if let Some(reason) = current.blocked().filter(|_| agrees) {
             return again(413, reason);
         }
         let input = match command(&current, &form) {

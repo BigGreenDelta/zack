@@ -1130,9 +1130,9 @@ async fn a_key_card_tells_a_stranger_nothing_about_its_handoff() {
     lab.get(&path, &third.cookie).await.is(404);
 }
 
-/// The largest handoff there can be still ends in a decision, and names every key.
+/// The largest handoff there can be still ends in a decision.
 #[tokio::test]
-async fn a_handoff_that_is_too_large_cuts_the_text_and_no_key() {
+async fn a_handoff_that_is_cut_keeps_its_keys() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let long = "&".repeat(112);
@@ -1170,45 +1170,128 @@ async fn a_handoff_that_is_too_large_cuts_the_text_and_no_key() {
         worker.op(&lab, "request.claim", claim, &idem).await.is(200);
         format!("/approve/{id}")
     };
-    let rest = "The rest of this text is in the Zack app.";
-    for text in [
-        "&".repeat(3_900),
-        "\u{1f511}".repeat(3_900),
-        "'x".repeat(1_900),
+    // Whatever is cut, a text or a name, the keys stay. The work can go on without them.
+    for (slug, names, text, says) in [
+        ("fits", &some, "&".repeat(3_900), "ask for a shorter text"),
+        (
+            "fits",
+            &some,
+            "\u{1f511}".repeat(3_900),
+            "ask for a shorter text",
+        ),
+        ("wide", &many, "'x".repeat(1_900), "ask for fewer keys"),
     ] {
-        let path = ask("fits", &some, &text).await;
-        let page = lab.get(&path, &mara.cookie).await.is(200);
-        check_page("approve, the largest handoff", &page);
-        for name in &some {
-            assert!(page.body.contains(&format!(">{name}<")), "{name}");
+        for action in ["without_key", "reject"] {
+            let path = ask(slug, names, &text).await;
+            let page = lab.get(&path, &mara.cookie).await.is(200);
+            check_page("approve, the largest handoff", &page);
+            assert!(page.body.contains(CUT) && page.body.contains(says));
+            assert!(page.body.contains("NEED ") && !page.body.contains("value=\"with_key\""));
+            let named = |name: &&String| page.body.contains(&format!(">{name}<"));
+            assert_eq!(names.iter().all(|n| named(&n)), slug == "fits");
+            press(&lab, &path, &mara.cookie, &page, "with_key")
+                .await
+                .is(413);
+            press(&lab, &path, &mara.cookie, &page, action)
+                .await
+                .is(303);
         }
-        assert!(page.body.contains("NEED ") && page.body.contains(rest));
-        for action in ["with_key", "without_key", "reject"] {
-            let button = format!("value=\"{action}\"");
-            assert!(page.body.contains(&button), "{action}");
-        }
-        press(&lab, &path, &mara.cookie, &page, "with_key")
-            .await
-            .is(303);
-    }
-    // Too many keys to name. Only the release with them is not there.
-    for action in ["without_key", "reject"] {
-        let path = ask("wide", &many, &"&".repeat(3_900)).await;
-        let page = lab.get(&path, &mara.cookie).await.is(200);
-        check_page("approve, a handoff with too many keys", &page);
-        assert!(page.body.contains("cannot be approved here"));
-        assert!(!page.body.contains("value=\"with_key\""));
-        press(&lab, &path, &mara.cookie, &page, "with_key")
-            .await
-            .is(413);
-        press(&lab, &path, &mara.cookie, &page, action)
-            .await
-            .is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
-    let path = ask("fits", &some[..2], "short").await;
+    for text in ["short".to_owned(), "x".repeat(1_500)] {
+        let path = ask("fits", &some[..20], &text).await;
+        let page = lab.get(&path, &mara.cookie).await.is(200);
+        check_page("approve, a handoff that fits", &page);
+        let last = format!("Finished when: SUCCESS {text}</p>");
+        assert!(page.body.contains(&last) && !page.body.contains(CUT));
+        press(&lab, &path, &mara.cookie, &page, "with_key")
+            .await
+            .is(303);
+    }
+}
+
+const CUT: &str = "The rest of this text is in the Zack app.";
+
+/// The last word of every text stands on the card, or nothing on it can be agreed to.
+#[tokio::test]
+async fn what_a_card_cuts_cannot_be_agreed_to_there() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let agent = lab.on(&mara, "Codex", "studio").await;
+    let long = |letters: usize, last: &str| format!("{} {last}", "x".repeat(letters));
+    let issue = lab.put_issue(mara.id, 7, "Refunds", "workspace").await;
+    sqlx::query("UPDATE issues SET stand=$2 WHERE id=$1")
+        .bind(issue)
+        .bind(
+            json!({ "goal": "", "done": long(1_000, "LASTDONE"), "next": long(1_000, "LASTNEXT"),
+            "where": "", "open": "" }),
+        )
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let ask = async |question: String, options: [String; 2]| -> String {
+        let id = Id::new_v4();
+        let input = json!({ "id": id, "to": mara.id, "issue": issue, "question": question,
+            "options": options, "deadline": Utc::now() + TimeDelta::hours(1) });
+        let idem = format!("long-ask-{}", Id::new_v4());
+        agent.op(&lab, "request.ask", input, &idem).await.is(200);
+        format!("/approve/{id}")
+    };
+    let path = ask(
+        long(1_200, "LASTQUESTION"),
+        [long(900, "LASTOPTION"), "No".into()],
+    );
+    let path = path.await;
     let page = lab.get(&path, &mara.cookie).await.is(200);
-    assert!(page.body.contains("Finished when: SUCCESS short") && !page.body.contains(rest));
+    check_page("approve, long texts", &page);
+    for last in ["LASTQUESTION", "LASTOPTION", "LASTDONE", "LASTNEXT"] {
+        assert!(page.body.contains(last), "{last}");
+    }
+    assert!(!page.body.contains(CUT));
+    press(&lab, &path, &mara.cookie, &page, "option:0")
+        .await
+        .is(303);
+
+    let takeover: Id = sqlx::query_scalar(
+        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,body,deadline)
+         VALUES($1,'takeover',$2,$3,'pending',$4,now()+interval '1 hour') RETURNING id",
+    )
+    .bind(lab.ws)
+    .bind(agent.id("actor_id"))
+    .bind(mara.id)
+    .bind(
+        json!({ "type": "takeover", "instruction": long(3_980, "LASTSTEP"),
+        "where": long(3_980, "LASTPLACE") }),
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let page = lab.get(&format!("/approve/{takeover}"), &mara.cookie).await;
+    let page = page.is(200);
+    check_page("approve, a long takeover", &page);
+    assert!(page.body.contains("LASTSTEP") && page.body.contains("LASTPLACE"));
+    assert!(page.body.contains("value=\"approve\"") && !page.body.contains(CUT));
+
+    // More than the page has room for. No answer works until all of it was there to read.
+    let wide = |last: &str| format!("{} {last}", "&".repeat(3_900));
+    let path = ask(wide("LASTQUESTION"), [wide("LASTOPTION"), "No".into()]).await;
+    let page = lab.get(&path, &mara.cookie).await.is(200);
+    check_page("approve, a question that is cut", &page);
+    assert!(page.body.contains(CUT) && !page.body.contains("LASTQUESTION"));
+    assert!(!page.body.contains("option:") && !page.body.contains("name=\"answer\""));
+    let refused = press(&lab, &path, &mara.cookie, &page, "option:1").await;
+    check_page("approve, refused answer", &refused.is(413));
+    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+    let own = [
+        ("csrf", csrf.as_str()),
+        ("rev", &rev),
+        ("action", "answer"),
+        ("answer", "Go"),
+    ];
+    lab.submit(&path, &mara.cookie, &own).await.is(413);
+    let open =
+        "SELECT count(*) FROM requests WHERE workspace_id=$1 AND kind='ask' AND state='pending'";
+    assert_eq!(lab.count(open).await, 1);
 }
 
 #[tokio::test]
