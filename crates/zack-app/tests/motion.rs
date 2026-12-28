@@ -18,7 +18,7 @@ impl Ui {
         rt.hooks.on_key_capture = Some(keys::capture);
         rt.enable_key_warnings();
         // As in a window: what no input asked for shows at once, unless it says otherwise.
-        rt.enable_motion_needs_cause();
+        rt.core_mut().enable_motion_needs_cause();
         rt.frame(0.0);
         let mut ui = Self(rt);
         ui.settle();
