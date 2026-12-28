@@ -448,8 +448,9 @@ fn join(mut rows: Vec<Found>, found: Vec<Found>) -> Vec<Found> {
 }
 
 /// Short passages around the matches, marked with `**`. With a question it is the passage
-/// that answers it best, one with the words of the query first. A passage of another text
-/// than the current one is never shown. Otherwise, without a lexical match, it is the start.
+/// that answers it best: of the three nearest, one with the words of the query first. A passage
+/// of another text than the current one is never shown. Otherwise, without a lexical match, it
+/// is the start.
 async fn excerpts(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -473,10 +474,11 @@ async fn excerpts(
         Some(_) => (
             "b.content",
             format!(
-                "LEFT JOIN LATERAL (SELECT p.content FROM (SELECT {READ} AS digest OFFSET 0) r CROSS JOIN memory_entities e
+                "LEFT JOIN LATERAL (SELECT p.content FROM (SELECT p.* FROM (SELECT {READ} AS digest OFFSET 0) r CROSS JOIN memory_entities e
                     JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
                     JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL AND p.digest=r.digest
                     WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
+                    ORDER BY p.embedding <=> (SELECT $7::vector),p.ordinal LIMIT 3) p
                     ORDER BY {first} p.embedding <=> (SELECT $7::vector),p.ordinal LIMIT 1) b ON true"
             ),
         ),

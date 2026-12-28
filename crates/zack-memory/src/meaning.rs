@@ -223,16 +223,15 @@ pub(crate) async fn found(
     at: Time,
 ) -> Result<Vec<Found>, ErrorCode> {
     // The nearest few hundred are enough, unless the reader may not see most of them.
-    match found_among(tx, viewer, question, input, kinds, at, 600).await? {
-        Some(found) => Ok(found),
-        None => {
-            let all = found_among(tx, viewer, question, input, kinds, at, i64::MAX).await?;
-            all.ok_or(ErrorCode::Unavailable)
+    for most in [600, 6_000, i64::MAX] {
+        if let Some(found) = found_among(tx, viewer, question, input, kinds, at, most).await? {
+            return Ok(found);
         }
     }
+    Err(ErrorCode::Unavailable)
 }
 
-/// Looks up only the nearest texts, a third of `most`, among the `most` nearest passages. `None`
+/// Looks up only the nearest texts, a quarter of `most`, among the `most` nearest passages. `None`
 /// when the list could differ from the one among all: fewer than 100 visible texts are nearer
 /// than the cut.
 async fn found_among(
@@ -284,7 +283,7 @@ async fn found_among(
         Option<i64>,
     );
     // `OFFSET 0` keeps Postgres from reading texts that the condition before it leaves out.
-    // Letters are compared with the 100 nearest texts: one that differs from the query by a typo
+    // Letters are compared with the 50 nearest texts: one that differs from the query by a typo
     // is among them. What the model has not read, or never reads, is compared as a whole.
     let rows: Vec<Columns> = sqlx::query_as(&format!(
         "WITH {OBJECTS}, {QUERY}, taken AS MATERIALIZED (
@@ -293,7 +292,7 @@ async fn found_among(
             ORDER BY near DESC,document_id,ordinal LIMIT $12
          ), nearest AS MATERIALIZED (
             SELECT * FROM (SELECT DISTINCT ON (document_id) * FROM taken ORDER BY document_id,near DESC,ordinal) n
-            ORDER BY near DESC,document_id LIMIT $12/3
+            ORDER BY near DESC,document_id LIMIT $12/4
          ), unread AS MATERIALIZED (
             SELECT document_id AS doc FROM search_unread WHERE workspace_id=$1
             UNION SELECT document_id FROM search_passages WHERE workspace_id=$1 AND embedding IS NULL
@@ -339,7 +338,7 @@ async fn found_among(
                             WHEN v.whole THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
                         END AS body) t
-                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=100 OFFSET 0
+                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=50 OFFSET 0
             ) l ON l.alike>=0.35::float8 OR l.title>=0.3::float8
          ), ranked AS (
             SELECT kind,id,rev,title,at,source_ref,named,words IS NOT NULL AS said,alike,
@@ -347,7 +346,7 @@ async fn found_among(
                 CASE WHEN alike IS NOT NULL THEN row_number() OVER (ORDER BY alike DESC NULLS LAST,kind='fact',kind,id) END AS letters,
                 CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
             FROM spelled
-         ) SELECT (SELECT count(*) FROM taken)<$12 AND (SELECT count(*) FROM nearest)<$12/3
+         ) SELECT (SELECT count(*) FROM taken)<$12 AND (SELECT count(*) FROM nearest)<$12/4
                 OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM nearest))>=100 AS complete,
                 kind,id,rev,title,at,source_ref,named,said,CASE WHEN words<=100 THEN words END,
                 CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
