@@ -95,7 +95,7 @@ fn agents(s: &State) -> El {
         } else {
             a.id.clone()
         };
-        table_row(t)
+        let e = table_row(t)
             .key(format!("agent-{}", a.id))
             .child(cell(
                 0.25,
@@ -112,7 +112,8 @@ fn agents(s: &State) -> El {
                 format!("a:{}", a.id),
                 &what,
                 Act::RevokeAgent(a.id.clone()),
-            )))
+            )));
+        motion::fade(s.newcomer.as_ref() == Some(&a.id), e)
     });
     let (outer, inner) = tables("agents");
     let mut inner = inner

@@ -225,6 +225,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
+                K::Char("s") => go(s, Act::Sounds),
                 _ => true,
             }
         }

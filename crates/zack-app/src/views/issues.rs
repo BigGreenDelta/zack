@@ -2,6 +2,7 @@
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
+use crate::sound::Sound;
 use crate::state::{Act, Prop, Screen, State};
 use rune::{Cx, El, GrowthSpec, col, el, row};
 use std::cell::RefCell;
@@ -436,6 +437,7 @@ fn board(s: &State, width: f32) -> El {
                     s.pointer = true;
                     tx.instant();
                     if s.db.issue(id).is_some_and(|i| i.st != st) {
+                        s.sound(Sound::Drop);
                         s.run(Act::Status(vec![id.clone()], st), tx);
                     }
                 });

@@ -1,6 +1,7 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
 use crate::model::*;
+use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
 use crate::theme::{Accent, Bead, Theme, Tokens};
 use crate::{demo, icons, sync};
@@ -168,6 +169,7 @@ pub enum Act {
     ThemePicker,
     Theme(Theme),
     Accent(Accent),
+    Sounds,
     Team,
     Mini,
     Undo {
@@ -348,7 +350,19 @@ pub struct State {
     timers: Vec<(f64, Timer)>,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
+    /// The switch in the theme popover.
+    pub sounds: bool,
+    /// Where a sound goes. Nowhere, unless this is the app itself.
+    pub play: fn(Sound),
+    /// When the workspace came up, and when a waiting agent was last heard.
+    loaded: Option<f64>,
+    rang: Option<f64>,
+    /// The agent that connected while you watched. Its row fades in, once.
+    pub newcomer: Option<String>,
 }
+/// Agents may ask many times a minute. You hear it once in this many seconds, and not at all while
+/// the workspace is still catching up.
+const RING: f64 = 10.0;
 
 type PalRow = Result<PalItem, &'static str>;
 #[derive(Clone, Debug)]
@@ -450,6 +464,11 @@ impl State {
             timers: vec![],
             chord: None,
             prefs: None,
+            sounds: true,
+            play: |_| {},
+            loaded: None,
+            rang: None,
+            newcomer: None,
         };
         s.cur = s.first();
         s
@@ -479,7 +498,7 @@ impl State {
         s.live = Some(handle);
         s
     }
-    /// Remember theme and accent on this device.
+    /// Remember theme, accent and the sound switch on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
         if let Ok(text) = std::fs::read_to_string(&path) {
             let mut w = text.split_whitespace();
@@ -489,8 +508,10 @@ impl State {
                 .and_then(Accent::parse)
                 .unwrap_or(self.t.accent_name);
             self.t = Tokens::new(theme, accent);
+            self.sounds = w.next() != Some("silent");
         }
         self.prefs = Some(path);
+        self.play = crate::sound::play;
         self
     }
 
@@ -727,6 +748,7 @@ impl State {
             });
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
+        self.sound(Sound::Answer);
         if grant && ask.kind == AskKind::Handoff && self.live.is_none() {
             self.after(2.6, Timer::LiveEvents);
         }
@@ -1180,6 +1202,7 @@ impl State {
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.prefs = self.prefs.take();
+        (s.sounds, s.play) = (self.sounds, self.play);
         s.live = self.live.take();
         s.locked = Some(text);
         *self = s;
@@ -1187,16 +1210,27 @@ impl State {
 
     fn set_theme(&mut self, theme: Theme, accent: Accent) {
         self.t = Tokens::new(theme, accent);
+        self.save_prefs();
+    }
+    fn save_prefs(&self) {
+        let (theme, accent) = (self.t.theme, self.t.accent_name);
+        let silent = if self.sounds { "" } else { " silent" };
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             if let Err(e) = std::fs::write(
                 p,
-                format!("{} {}\n", theme.id(), accent.name().to_lowercase()),
+                format!("{} {}{silent}\n", theme.id(), accent.name().to_lowercase()),
             ) {
                 tracing::warn!("theme not saved: {e}");
             }
+        }
+    }
+
+    pub fn sound(&self, sound: Sound) {
+        if self.sounds {
+            (self.play)(sound);
         }
     }
 
@@ -1231,6 +1265,7 @@ impl State {
             self.page.clone(),
             self.field(),
         );
+        self.newcomer = None;
         let edit = matches!(act, Act::Edit(_));
         let comment = matches!(act, Act::EditComment(_));
         let confirm = matches!(act, Act::Sure(Some(_))) && !self.pointer;
@@ -1297,15 +1332,28 @@ impl State {
             .into_iter()
             .partition(|t| t.0 <= now);
         self.timers = later;
-        for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
-            changed |= self.fire(t);
+        if !due.is_empty() {
+            let before = self.known();
+            for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
+                changed |= self.fire(t);
+            }
+            self.arrived(&before, now);
         }
-        let mut news = vec![];
-        if let Some(live) = &mut self.live {
-            news = live.drain();
+        let news = self.live.as_mut().map(sync::Handle::drain);
+        let news = news.unwrap_or_default();
+        changed |= !news.is_empty();
+        self.receive(news, now);
+        self.offer_conflict();
+        self.arm(tx);
+        changed
+    }
+    /// Take what the server said.
+    pub fn receive(&mut self, news: Vec<sync::News>, now: f64) {
+        if news.is_empty() {
+            return;
         }
+        let before = self.known();
         for n in news {
-            changed = true;
             match n {
                 sync::News::Db(db) => {
                     self.locked = None;
@@ -1317,6 +1365,7 @@ impl State {
                     (self.offline, self.queued) = (offline, queued)
                 }
                 sync::News::Rejected { write, text, stale } => {
+                    self.sound(Sound::Refused);
                     self.undo.retain_mut(|step| {
                         if !step.2.contains(&write.key) {
                             return true;
@@ -1392,9 +1441,34 @@ impl State {
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
-        self.offer_conflict();
-        self.arm(tx);
-        changed
+        self.arrived(&before, now);
+    }
+    /// The questions and the agents there are.
+    fn known(&self) -> [HashSet<String>; 2] {
+        let asks = self.db.inbox.iter().map(|a| a.id.clone());
+        let agents = self.db.agents.iter().map(|a| a.id.clone());
+        [asks.collect(), agents.collect()]
+    }
+    /// Say what came in by itself: an agent that waits for you, an agent that connected.
+    fn arrived(&mut self, [asks, agents]: &[HashSet<String>; 2], now: f64) {
+        if self.db.who.is_empty() {
+            return;
+        }
+        // The first load is not news, and neither is what a sleeping computer catches up on.
+        let up = *self.loaded.get_or_insert(now);
+        if self.live.is_some() && now < up + RING {
+            return;
+        }
+        let mut new = self.db.agents.iter().filter(|a| !agents.contains(&a.id));
+        if let (Some(a), None) = (new.next(), new.next()) {
+            self.newcomer = Some(a.id.clone());
+            self.sound(Sound::Connected);
+        }
+        let waits = self.db.inbox.iter().any(|a| !asks.contains(&a.id));
+        if waits && self.rang.is_none_or(|at| now >= at + RING) {
+            self.rang = Some(now);
+            self.sound(Sound::Waiting);
+        }
     }
     /// Scenes are still pictures: nothing in them expires.
     pub fn freeze(&mut self) {
@@ -2318,6 +2392,12 @@ impl State {
                 self.accent_over = None;
             }
             Act::Theme(t) => self.set_theme(t, self.t.accent_name),
+            Act::Sounds => {
+                self.sounds = !self.sounds;
+                self.save_prefs();
+                // Turning it on says what it sounds like.
+                self.sound(Sound::Answer);
+            }
             Act::Accent(a) => self.set_theme(self.t.theme, a),
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
@@ -2422,8 +2502,10 @@ impl State {
             Act::ToggleBound => self.bound = !self.bound,
             Act::ResetDemo => {
                 let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let heard = (self.sounds, self.play);
                 *self = Self::mock();
                 (self.t, self.prefs, self.demo) = (t, prefs, demo);
+                (self.sounds, self.play) = heard;
             }
             Act::Connect => {
                 self.server.clear();
@@ -2522,6 +2604,7 @@ impl State {
         self.seq += 1;
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
+        self.sound(Sound::Answer);
         let msg = if self.live.is_some() {
             "Approval requested".into()
         } else {
@@ -2764,6 +2847,16 @@ impl State {
                 "Shift V",
             ),
         ];
+        v.push(c(
+            if self.sounds {
+                "Turn sounds off"
+            } else {
+                "Turn sounds on"
+            },
+            &icons::PALETTE,
+            Act::Sounds,
+            "",
+        ));
         v.extend(Theme::ALL.map(|t| {
             c(
                 &format!("Theme: {}", t.name()),

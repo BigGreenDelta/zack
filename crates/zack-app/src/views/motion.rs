@@ -51,6 +51,10 @@ pub fn rise(pointer: bool, e: El) -> El {
     let t = Transition::offset(0.0, 8.0).combined(Transition::opacity());
     enter(pointer, e, t, TOAST)
 }
+/// Something that came in by itself fades in where it stands. Nothing around it moves.
+pub fn fade(new: bool, e: El) -> El {
+    enter(new, e, Transition::opacity(), TOAST)
+}
 /// Gives way under the pointer and comes back without a bounce.
 pub fn press(e: El) -> El {
     e.press_scale(0.98).press_motion(out(SHORT), out(SHORT))

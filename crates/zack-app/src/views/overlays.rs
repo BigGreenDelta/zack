@@ -477,7 +477,28 @@ fn theme(s: &State) -> El {
                 .role("radiogroup")
                 .label("Accent")
                 .children(Accent::ALL.map(swatch)),
-        );
+        )
+        .child(hair(t.line).my(7.0))
+        .child(focusable(
+            row()
+                .key("sounds")
+                .h(28.0)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .hover_fill(t.hover)
+                .press_fill(t.pressed)
+                .child(checkbox(t, s.sounds))
+                .child(txt("Sounds", META_M, t.ink2))
+                .child(gap())
+                .child(cap(t, Cap::T("S"), false))
+                .role("checkbox")
+                .checked(s.sounds)
+                .label("Sounds")
+                .on_press(on(Act::Sounds)),
+            t,
+        ));
     let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
     motion::pop(
         s.pointer,
