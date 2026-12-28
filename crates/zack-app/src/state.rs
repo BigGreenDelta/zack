@@ -261,6 +261,9 @@ pub fn key_name(s: &str) -> String {
         .to_string()
 }
 
+/// The state before, the item, the writes it sent, or what to do to whole wiki pages instead.
+type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Before>);
+
 pub struct State {
     pub db: Db,
     pub t: Tokens,
@@ -335,8 +338,7 @@ pub struct State {
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
     pub live: Option<sync::Handle>,
-    /// The state before, the item, the writes it sent, or what to do to whole wiki pages instead.
-    undo: Vec<(Option<Db>, Option<String>, Vec<String>, Vec<wiki::Before>)>,
+    undo: Vec<Undo>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,

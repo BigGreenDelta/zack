@@ -2504,7 +2504,7 @@ fn a_saved_page_stays_while_the_next_pull_fails() {
         s.live
             .as_mut()
             .unwrap()
-            .send("page.save", "0".into(), input)
+            .send("page.save", "0".into(), input);
     });
     wait(&mut ui, "sent", |s| s.offline && s.queued == 0);
     // Any other write shows the replica again.
