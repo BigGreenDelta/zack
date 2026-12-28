@@ -1,0 +1,8 @@
+name = "Nocturne"
+mode = "dark"
+ground = "#100d1c"
+tint = "#b3a6f0"
+accent = "#6a58c9"
+glass = 70
+contrast = 50
+corners = 140

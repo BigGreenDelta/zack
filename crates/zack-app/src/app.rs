@@ -195,7 +195,7 @@ fn replica(login: &Login) -> Option<PathBuf> {
 
 static WAKER: OnceLock<Waker> = OnceLock::new();
 
-fn wake() {
+pub(crate) fn wake() {
     if let Some(w) = WAKER.get() {
         w();
     }

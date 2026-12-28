@@ -7,6 +7,7 @@ pub mod frame;
 pub mod glass;
 pub mod leave;
 pub mod links;
+pub mod looks;
 pub mod menu;
 pub mod notify;
 pub mod update;
@@ -42,6 +43,7 @@ pub struct Shell {
     /// Light or dark, as the system last heard it.
     scheme: Option<rune::ColorScheme>,
     pub glass: glass::Glass,
+    looks: looks::Looks,
     zoom: window::Zoom,
     place: window::Place,
 }
@@ -140,11 +142,12 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     window::poll(s, now);
     frame::dress(s, tx);
     let dressed = glass::dress(s, tx);
+    let saved = looks::poll(s, now, tx);
     let linked = links::poll(s, tx);
     let updated = update::poll(s, tx);
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
-    dressed | linked | updated | asked
+    dressed | saved | linked | updated | asked
 }
 
 #[cfg(test)]

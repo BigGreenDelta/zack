@@ -1,0 +1,8 @@
+name = "Forest"
+mode = "dark"
+ground = "#0d1611"
+tint = "#a3c4a6"
+accent = "#4d7a5c"
+glass = 40
+contrast = 50
+corners = 100

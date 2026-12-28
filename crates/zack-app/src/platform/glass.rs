@@ -73,7 +73,7 @@ fn pretend(s: &mut State) -> bool {
     };
     imagine(s, behind);
     if let Ok(n) = glass.parse() {
-        s.t = s.t.with_glass_everywhere(n);
+        s.t = s.t.with_glass_everywhere(n, s.looks.all().cloned());
     }
     true
 }
