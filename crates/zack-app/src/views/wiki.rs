@@ -237,6 +237,10 @@ fn lost(s: &State, k: &Kept) -> El {
     if !own.is_empty() {
         e = e.child(passage(s, &own).key("lost-words").mt(24.0));
     }
+    if let Some([note, source]) = &k.proof {
+        let words = format!("Evidence from {source}: {note}");
+        e = e.child(para(words, BODY, t.ink2).key("lost-proof").mt(24.0));
+    }
     pane("lost")
         .role("document")
         .label("Not saved")
@@ -397,8 +401,7 @@ fn tree(s: &State, width: f32) -> El {
             .key(format!("page-{}", p.id))
             .role("treeitem")
             .label(name(s, p))
-            .checked(cur)
-            .focus_selected(cur);
+            .checked(cur);
         let (to, id, menu) = (p.id.clone(), p.id.clone(), p.id.clone());
         let e = e
             .on_press(on(Act::OpenPage(p.id.clone())))
@@ -508,7 +511,6 @@ fn tree(s: &State, width: f32) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")
         .label("Pages")
-        .focus_group()
         .children(list)
         .child(focusable(new, t))
         .child(rest)
@@ -590,7 +592,7 @@ fn title(s: &State) -> El {
     let note = if facts.is_empty() {
         txt("No facts recorded yet", META, t.ink3)
     } else {
-        let words = format!("{valid} {one}");
+        let words = format!("Based on {valid} current {one} · Linked to timeline");
         txt(words, META, t.ink3)
             .cursor(rune::Cursor::Pointer)
             .on_press(on(Act::Jump("facts")))
@@ -694,13 +696,19 @@ fn fact(s: &State, f: &Fact) -> El {
     if old {
         words = words.strike(0, f.text.len(), None);
     }
-    let mut middle = row().grow(1.0).w(0.0).min_w(0.0).gap(6.0).child(words);
+    // A long fact has the note that it is old below it, a short one beside it.
+    let words = words.min_w(0.0);
+    let below = old && f.text.chars().count() > 40;
+    let middle = if below {
+        col().child(words)
+    } else {
+        row().gap(6.0).child(words.shrink())
+    };
+    let mut middle = middle.grow(1.0).w(0.0).min_w(0.0);
     if let Some(d) = &f.superseded {
-        middle = middle.child(low20(txt(
-            format!("· Superseded {d}"),
-            META.lh(20.0),
-            t.ink2,
-        )));
+        let mark = if below { "" } else { "· " };
+        let note = format!("{mark}Superseded {d}");
+        middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
     row()
         .py(9.0)
@@ -708,7 +716,11 @@ fn fact(s: &State, f: &Fact) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .child(txt(&f.date, num(BODY), t.ink3).w(56.0))
         .child(middle)
-        .child(low20(txt(&f.source, META.lh(20.0), t.ink3)))
+        .child(
+            row()
+                .max_w(160.0)
+                .child(low20(cut(&f.source, META.lh(20.0), t.ink3))),
+        )
 }
 
 fn history(s: &State, h: &History, fit: Fit) -> El {

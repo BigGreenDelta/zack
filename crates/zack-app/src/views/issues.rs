@@ -12,7 +12,7 @@ use std::rc::Rc;
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
     let my = s.screen == Screen::My;
-    let tabs = if my {
+    let mut tabs = if my {
         vec![]
     } else {
         ["All", "Active"]
@@ -23,7 +23,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             .collect()
     };
     let mut tools = vec![];
-    if !my {
+    // Beside an open issue the names come first, and in little room only the view that is on. Alone
+    // the list keeps all of its views and its layouts, however small the window or large the zoom.
+    let tight = room.list() < if my { TIGHT } else { ROOMY };
+    if room.covered > 0.0 && room.list() < TIGHT {
+        tabs.retain(|x: &(String, bool, Act)| x.1);
+    }
+    if !my && tight {
+        tools.push(icon_button(t, &icons::FILTER, "Filter", Act::FilterMenu).key("filter"));
+    } else if !my {
         tools.push(
             button(
                 t,
@@ -45,65 +53,96 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             Act::Board(board),
         )
     };
-    tools.push(segment(
-        t,
-        "Layout",
-        vec![
-            part(&icons::LIST, "List", false),
-            part(&icons::BOARD, "Board", true),
-        ],
-    ));
-    let mut e = col().grow(1.0).min_h(0.0).child(header(
-        t,
-        if my { "My Issues" } else { "All Issues" },
-        tabs,
-        tools,
-    ));
+    let parts = vec![
+        part(&icons::LIST, "List", false),
+        part(&icons::BOARD, "Board", true),
+    ];
+    tools.extend(layouts(s, tight, parts));
+    let title = if my { "My Issues" } else { "All Issues" };
+    // Beside the views stand the title, a divider, the tools and the space between them.
+    let beside = match (tight, s.open.is_some()) {
+        (false, _) => 390.0,
+        (true, false) => 240.0,
+        (true, true) => 180.0,
+    };
+    let left = room.list() - beside;
+    let head = header_in(t, title, tabs, tools, left).pr(10.0 + room.covered);
+    let mut e = col().grow(1.0).min_h(0.0).child(head);
     let saved = s.db.views.iter().any(|v| v.filter == s.filter);
+    let parts = s.filter_parts();
     if !my && !s.filter.is_empty() && !saved {
-        e = e.child(
-            row()
-                .h(40.0)
-                .pl(16.0)
-                .pr(10.0)
-                .gap(6.0)
-                .items_center()
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-                .children(s.filter_parts().into_iter().map(|(name, rest)| {
-                    let chip = row()
-                        .h(22.0)
-                        .px(8.0)
-                        .gap(5.0)
-                        .items_center()
-                        .radius(11.0)
-                        .border(1.0, t.line2)
-                        .hover_fill(t.hover)
-                        .child(txt(&name, META, t.ink2))
-                        .child(ic(&icons::X, 12.0, t.ink2));
-                    let chip = chip.role("button").label(format!("Remove filter {name}"));
-                    focusable(chip.on_press(on(Act::SetFilter(rest))), t)
-                }))
-                .child(gap())
-                .child(if s.can_save_view() {
-                    button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)
-                } else {
-                    txt("This filter can’t be saved", META, t.ink3)
-                }),
-        );
+        let bar = row()
+            .min_h(40.0)
+            .py(6.0)
+            .pl(16.0)
+            .pr(10.0 + room.covered)
+            .gap(6.0)
+            .flex_wrap()
+            .items_center()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+            .children(parts.into_iter().map(|(name, rest)| {
+                let chip = row()
+                    .h(22.0)
+                    .max_w_full()
+                    .px(8.0)
+                    .gap(5.0)
+                    .items_center()
+                    .radius(11.0)
+                    .border(1.0, t.line2)
+                    .hover_fill(t.hover)
+                    .child(cut(&name, META, t.ink2))
+                    .child(ic(&icons::X, 12.0, t.ink2));
+                let chip = chip.role("button").label(format!("Remove filter {name}"));
+                focusable(chip.on_press(on(Act::SetFilter(rest))), t)
+            }))
+            .child(gap())
+            .child(if s.can_save_view() {
+                button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)
+            } else {
+                txt("This filter can’t be saved", META, t.ink3)
+            });
+        e = e.child(bar);
     }
-    e = e.child(if s.board {
-        board(s, room.width)
+    let list = if s.board {
+        board(s, room.list()).mr(room.covered)
     } else {
-        scroll("issues").pb(72.0).child(groups(s, cx))
-    });
+        scroll("issues")
+            .role("listbox")
+            .label("Issues")
+            .mr(room.covered)
+            .pb(72.0)
+            .child(groups(s, cx, room.list()))
+    };
+    e = e.child(list);
+    if !s.sel.is_empty() {
+        e = e.child(capsule(s));
+    }
     e
+}
+
+/// List or board. With little room only their icons, and beside an open issue its names come first.
+pub(super) fn layouts(
+    s: &State,
+    tight: bool,
+    parts: Vec<(Option<El>, String, bool, Act)>,
+) -> Option<El> {
+    match (tight, s.open.is_some()) {
+        (false, _) => Some(segment(&s.t, "Layout", parts)),
+        (true, false) => Some(segment_icons(&s.t, "Layout", parts)),
+        (true, true) => None,
+    }
 }
 
 /// Where the lists start below the window's top: the panel's margin and its header.
 const BAR: f32 = 52.0;
 
-/// Grouped rows, used by the issue lists, project pages and cycles.
-pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
+/// Below this a row has no room for its labels, its pull request and its project.
+pub(super) const ROOMY: f32 = 640.0;
+/// Below this a list shows what is what and nothing else.
+pub(super) const TIGHT: f32 = 420.0;
+
+/// Grouped rows, used by the issue lists, project pages and cycles. `width` is what they have.
+pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let t = &s.t;
     let height = cx.window_size().1;
     let pool = s.by_state();
@@ -135,7 +174,7 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     let tall: Rc<[f32]> = lines.iter().map(Line::height).collect();
-    let list = rows(
+    rows(
         "groups".into(),
         lines,
         of,
@@ -145,20 +184,16 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
                 let stuck = stuck.then_some(height);
                 state_head(&s.t, *st, *n).group(s, stuck, BAR, 40.0, s.fold.contains(st))
             }
-            Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| issue_row(s, i)),
+            Line::Issue(at, _) => {
+                s.db.issues
+                    .get(*at)
+                    .map_or_else(el, |i| issue_row(s, i, width))
+            }
             Line::Space(_) => el().h(SPACE),
         },
     )
     .virtual_row_heights(move |_: &State, n| tall[n])
-    .virtual_sticky_headers(heads);
-    list_stop(list, cursor(s)).role("listbox").label("Issues")
-}
-/// The key of the row under the cursor.
-fn cursor(s: &State) -> String {
-    match s.cur.as_str() {
-        "" => String::new(),
-        id => format!("row-{id}"),
-    }
+    .virtual_sticky_headers(heads)
 }
 
 fn head_key(st: St) -> String {
@@ -273,7 +308,7 @@ impl Head {
             let [top, bottom] = t.sticky(bar, HEAD, height);
             head = head.gradient(top, bottom);
         }
-        focusable_in(
+        focusable(
             head.key(self.key)
                 .sticky_top(0.0)
                 .role("button")
@@ -315,13 +350,10 @@ impl Head {
             .child(txt(self.count.to_string(), num(BODY), t.ink3));
         if folds {
             head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
-            head = focusable(
-                head.radius(6.0)
-                    .role("button")
-                    .label(format!("Hide {}", self.name.to_lowercase()))
-                    .on_press(on(self.fold)),
-                t,
-            );
+            head = head
+                .role("button")
+                .label(format!("Hide {}", self.name.to_lowercase()))
+                .on_press(on(self.fold));
         }
         // Equal shares of the panel, never narrower than 216.
         e.w(0.0)
@@ -352,7 +384,7 @@ fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
         } else {
             Act::Open(id.clone())
         };
-        s.run(act, tx);
+        s.run_on_row(act, tx);
     }
 }
 
@@ -369,8 +401,7 @@ fn pick(s: &State, i: &Issue, shown: bool) -> El {
         .label(format!("Select {}", i.number()))
         .on_press(on(Act::Pick(i.id.clone())));
     if shown {
-        // The list is one stop, and X picks the row under the cursor.
-        focusable(e, t).tab_index(-1)
+        focusable(e, t)
     } else {
         e.focusable(false)
     }
@@ -392,7 +423,7 @@ fn pick_corner(s: &State, i: &Issue) -> El {
         .size(28.0, 28.0)
         .justify_center()
 }
-pub fn issue_row(s: &State, i: &Issue) -> El {
+pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     let t = &s.t;
     let (cur, sel) = (s.cur == i.id, s.sel.contains(&i.id));
     let done = i.st == St::Done;
@@ -424,19 +455,22 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
                 .child(number(t, i, META, t.ink3)),
         )
         .child(cut(&i.title, style, ink));
-    if i.draft {
-        e = e.child(low(txt(format!("by {}", s.db.name(&i.who)), META, t.ink3)));
+    let roomy = width >= ROOMY;
+    // The dashed frame still says that it is a draft. The open issue has the button as well.
+    let tight = width < TIGHT;
+    if i.draft && !tight {
+        e = e.child(low(cut(format!("by {}", s.db.name(&i.who)), META, t.ink3)));
     }
     e = e.child(gap());
-    if i.draft {
+    if i.draft && !tight {
         e = e.child(approve(s, i));
-    } else {
-        e = e.children(i.labels.iter().map(|l| tag(t, l)));
+    } else if roomy {
+        e = e.children(i.labels.iter().map(|l| tag(t, l).max_w(120.0)));
     }
-    if let Some((n, st)) = i.pr {
+    if let Some((n, st)) = i.pr.filter(|_| roomy) {
         e = e.child(pr_chip(t, n, st, false));
     }
-    if s.screen != Screen::Projects || s.proj.is_none() {
+    if roomy && (s.screen != Screen::Projects || s.proj.is_none()) {
         let p = s.db.project(&i.project);
         let mut c = row().w(92.0).gap(7.0).items_center();
         if let Some(p) = p {
@@ -446,12 +480,14 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         }
         e = e.child(c);
     }
-    e = e.child(prio(t, i.prio)).child(badge(s, &i.who)).child(
-        row()
-            .w(34.0)
-            .justify_end()
-            .child(low(txt(&i.up, num(META), t.ink3))),
-    );
+    if !tight {
+        e = e.child(prio(t, i.prio)).child(badge(s, &i.who)).child(
+            row()
+                .w(34.0)
+                .justify_end()
+                .child(low(txt(&i.up, num(META), t.ink3))),
+        );
+    }
     if i.draft {
         e = e.child(
             dashed(s)
@@ -465,8 +501,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         // rest of the row keeps its place and its identity.
         e = e.child(tick(t).key("tick"));
     }
-    cursor_ring(e, t, cur, "groups")
-        .key(format!("row-{}", i.id))
+    e.key(format!("row-{}", i.id))
         .role("option")
         .held(t.pressed)
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
@@ -485,8 +520,6 @@ fn approve(s: &State, i: &Issue) -> El {
         Act::Approve(i.id.clone()),
     )
     .key(format!("approve-{}", i.id))
-    // The list is one stop. The opened issue has the same button for the keyboard.
-    .tab_index(-1)
 }
 
 // ── Board ──────────────────────────────────────────────────────────────────
@@ -520,50 +553,47 @@ pub(super) fn columns(key: &str) -> El {
 fn board(s: &State, width: f32) -> El {
     let t = &s.t;
     let line = title_width(width, St::ORDER.len(), s.fold.contains(&St::Done));
-    list_stop(columns("board"), cursor(s))
-        .role("listbox")
-        .label("Board")
-        .children(St::ORDER.into_iter().zip(s.by_state()).map(|(st, list)| {
-            let over = s.drop_on == Some(st);
-            let head = state_head(t, st, list.len());
-            let mut e = col().key(format!("col-{st:?}")).radius(8.0);
-            if over {
-                e = e.fill(t.hover);
-            }
-            e = e
-                .on_payload_hover(move |s: &mut State, h, tx| {
-                    tx.instant();
-                    let inside = !h.left();
-                    if inside {
-                        s.drop_on = Some(st);
-                    } else if s.drop_on == Some(st) {
-                        s.drop_on = None;
-                    }
-                })
-                .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
+    columns("board").children(St::ORDER.into_iter().zip(s.by_state()).map(|(st, list)| {
+        let over = s.drop_on == Some(st);
+        let head = state_head(t, st, list.len());
+        let mut e = col().key(format!("col-{st:?}")).radius(8.0);
+        if over {
+            e = e.fill(t.hover);
+        }
+        e = e
+            .on_payload_hover(move |s: &mut State, h, tx| {
+                tx.instant();
+                let inside = !h.left();
+                if inside {
+                    s.drop_on = Some(st);
+                } else if s.drop_on == Some(st) {
                     s.drop_on = None;
-                    s.pointer = true;
-                    tx.instant();
-                    if s.db.issue(id).is_some_and(|i| i.st != st) {
-                        s.landing = Some((id.clone(), st));
-                        s.run(Act::Status(vec![id.clone()], st), tx);
-                        // It lands where you see it, also in a column that is scrolled.
-                        tx.scroll_into_view_in(format!("cards-{st:?}"), format!("row-{id}"));
-                    }
-                });
-            if st == St::Done && s.fold.contains(&st) {
-                return head.rail(t, e);
-            }
-            let of = list.len();
-            let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
-            let deck = format!("deck-{st:?}");
-            let cards = rows(deck, cards.collect(), of, 120.0, move |s, l| match l {
-                Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line)),
-                _ => el(),
+                }
+            })
+            .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
+                s.drop_on = None;
+                s.pointer = true;
+                tx.instant();
+                if s.db.issue(id).is_some_and(|i| i.st != st) {
+                    s.landing = Some((id.clone(), st));
+                    s.run(Act::Status(vec![id.clone()], st), tx);
+                    // It lands where you see it, also in a column that is scrolled.
+                    tx.scroll_into_view_in(format!("cards-{st:?}"), format!("row-{id}"));
+                }
             });
-            let cards = scroll(&format!("cards-{st:?}")).child(cards);
-            head.column(t, e, st == St::Done, cards)
-        }))
+        if st == St::Done && s.fold.contains(&st) {
+            return head.rail(t, e);
+        }
+        let of = list.len();
+        let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
+        let deck = format!("deck-{st:?}");
+        let cards = rows(deck, cards.collect(), of, 120.0, move |s, l| match l {
+            Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line)),
+            _ => el(),
+        });
+        let cards = scroll(&format!("cards-{st:?}")).child(cards);
+        head.column(t, e, st == St::Done, cards)
+    }))
 }
 
 /// At most `lines` lines, ending on a whole word. Rune's own line clamp cuts inside words.
@@ -663,8 +693,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     if !i.draft {
         e = lifts(s, e, &i.id);
     }
-    cursor_ring(e, t, s.cur == i.id, "board")
-        .key(format!("row-{}", i.id))
+    e.key(format!("row-{}", i.id))
         .role("option")
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
         .checked(sel)
@@ -672,11 +701,8 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
         .on_press(open(i.id.clone()))
 }
 
-/// What can be done with the picked issues. The frame puts it over every list that picks.
-pub fn capsule(s: &State) -> Option<El> {
-    if s.sel.is_empty() || !s.is_list() {
-        return None;
-    }
+/// Floating bar for the selection.
+pub fn capsule(s: &State) -> El {
     let t = &s.t;
     let b = |l: &str, p: Prop| {
         button(t, Kind::Quiet, None, l, "", Act::BulkMenu(p)).key(format!("bulk-{p:?}"))
@@ -690,7 +716,6 @@ pub fn capsule(s: &State) -> Option<El> {
         .items_center()
         .role("toolbar")
         .label("Selection")
-        .focus_group()
         .child(txt(format!("{} selected", s.sel.len()), num(BOLD), t.ink).mr(6.0))
         .child(b("Status", Prop::Status))
         .child(b("Assign", Prop::Who))
@@ -702,10 +727,9 @@ pub fn capsule(s: &State) -> Option<El> {
             "Clear selection, Esc",
             Act::Unselect,
         ));
-    let bar = row()
+    row()
         .pin(Some(0.0), None, Some(0.0), Some(16.0))
         .justify_center()
         .raise()
-        .child(sheen(t, overlay(t, bar)));
-    Some(bar)
+        .child(sheen(t, solid(overlay(t, bar))))
 }

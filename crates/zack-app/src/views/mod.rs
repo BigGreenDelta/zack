@@ -1,6 +1,5 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
-mod changed;
 pub mod contacts;
 pub mod inbox;
 pub mod inspector;
@@ -8,7 +7,6 @@ pub mod issues;
 pub mod motion;
 pub mod overlays;
 pub mod projects;
-pub mod toasts;
 pub mod welcome;
 pub mod widgets;
 pub mod wiki;
@@ -81,10 +79,6 @@ const SIDEBAR: f32 = 220.0;
 fn rail(s: &State, width: f32) -> bool {
     s.mini || width < NARROW
 }
-/// How wide the sidebar is.
-fn side(s: &State, f: Frame, width: f32) -> f32 {
-    if rail(s, width) { f.rail } else { SIDEBAR }
-}
 
 /// What the panel has for its content. The one place that knows, so no screen guesses it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,16 +87,27 @@ pub struct Room {
     pub height: f32,
     /// Height of the whole window.
     pub window: f32,
+    /// How much of the right side lies under the panel of an open issue or contact.
+    pub covered: f32,
 }
 impl Room {
+    /// The width a list has left. It ends where the panel over it begins.
+    pub fn list(&self) -> f32 {
+        self.width - self.covered
+    }
     fn new(s: &State, (width, height): (f32, f32), f: Frame) -> Self {
-        let side = side(s, f, width);
+        let side = if rail(s, width) { f.rail } else { SIDEBAR };
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
+        let contact = s.contacts.open.as_ref().filter(|_| s.on_contacts());
+        let contact = contact.is_some_and(|id| s.db.contact(id).is_some());
+        // With less left than this no list can be read beside the panel, so it stays whole below it.
+        let beside = (s.open.is_some() || contact) && inner - inspector::DRAWER >= 200.0;
         Self {
             width: inner,
             height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
             window: height,
+            covered: if beside { inspector::DRAWER } else { 0.0 },
         }
     }
 }
@@ -112,13 +117,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // No paragraph ends on a lone short word.
     rune::text::set_pretty_wrap(true);
     cx.help_look(help(t));
-    // Tab reaches every control, Return and Space press it. A click takes no focus, so the letters
-    // stay shortcuts, and what leaves the screen takes its focus with it.
-    cx.web_focus();
-    cx.press_on_return();
-    cx.keyboard_focus_only();
-    cx.no_focus_rescue();
-    cx.tab_into_view();
     cx.zoom(s.shell.zoom());
     let size = cx.window_size();
     let f = Frame::new(
@@ -139,13 +137,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return root
             .child(welcome::view(s, size))
             .children(overlays::view(s, size))
-            .children(toasts::view(s, cx, size, 0.0));
+            .children(overlays::toast(s));
     }
     let room = Room::new(s, size, f);
     let content = match s.screen {
-        _ if s.locked.is_some() => closed(s),
+        _ if s.locked.is_some() => empty(
+            t,
+            "Workspace closed",
+            s.locked.as_deref().unwrap_or_default(),
+            Some(
+                col()
+                    .items_center()
+                    .gap(14.0)
+                    .children(inbox::interrupted_alone(s))
+                    .child(button(
+                        t,
+                        Kind::Primary,
+                        None,
+                        "Sign in again",
+                        "",
+                        Act::SignIn,
+                    )),
+            ),
+        )
+        .role("status"),
         // Every workspace has at least you in it. Until then nothing can be said about it.
-        _ if s.live.is_some() && s.db.who.is_empty() => {
+        _ if s.connecting() => {
             let title = if s.offline {
                 "No connection yet"
             } else {
@@ -173,8 +190,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.panel)
         .border(1.0, t.line)
         .clip_rounded(10.0)
-        .child(content)
-        .children(issues::capsule(s));
+        .child(content);
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
     }
@@ -201,7 +217,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(overlays::team(s));
     }
     root = root.children(overlays::view(s, size));
-    root = root.children(toasts::view(s, cx, size, side(s, f, size.0)));
+    if let Some(x) = overlays::toast(s) {
+        root = root.child(x);
+    }
     if s.screen == Screen::Wiki {
         // Picked blocks hold no focus, and without one only the root hears of a paste.
         root = root.on_paste_content(|s: &mut State, c, tx| {
@@ -214,31 +232,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(m);
     }
     root
-}
-
-/// The workspace is closed. Says why, what waits for it, and how to get back in.
-fn closed(s: &State) -> El {
-    let t = &s.t;
-    let kept = match s.queued {
-        0 => None,
-        1 => Some("1 change is kept on this device".to_string()),
-        n => Some(format!("{n} changes are kept on this device")),
-    };
-    let more = col()
-        .gap(14.0)
-        .items_center()
-        .children(kept.map(|k| txt(k, num(BODY), t.ink2)))
-        .children(inbox::interrupted_alone(s))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Sign in again",
-            "",
-            Act::SignIn,
-        ));
-    let why = s.locked.as_deref().unwrap_or_default();
-    empty(t, "Workspace closed", why, Some(more)).role("status")
 }
 
 /// How high a notice gets in a column this wide, with the space below it. `action` is as wide as the
@@ -310,7 +303,6 @@ fn agents_open(t: &Tokens, text: &str) -> El {
     notice(t, "agents-open".into(), text, ONCE_MORE.into(), again)
 }
 
-/// A line of the sidebar.
 fn nav(
     s: &State,
     mini: bool,
@@ -348,7 +340,6 @@ fn nav(
             .role("button")
             .label(name)
             .checked(active)
-            .focus_selected(active)
             .on_press(on(act)),
         t,
     )
@@ -371,7 +362,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     };
     let mut e = col()
         .key("sidebar")
-        .w(side(s, f, width))
+        .w(if mini { f.rail } else { SIDEBAR })
         .px(8.0)
         .pb(8.0)
         .min_h(0.0);
@@ -490,8 +481,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     }
     // The places scroll, so a long list of projects never pushes the dock out of the window.
     // The count on the collapsed inbox sticks out by 2, and the region would cut it.
-    let mut places = group(scroll("places"), "Workspace")
-        .role("navigation")
+    let mut places = scroll("places")
         .mx(-8.0)
         .px(8.0)
         .mt(-2.0)
@@ -528,7 +518,6 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
                 .role("button")
                 .label(format!("{}, {}", p.name, p.health.name()))
                 .checked(active)
-                .focus_selected(active)
                 .on_press(on(Act::OpenProject(p.id.clone())));
             places = places.child(focusable(k, t));
         }
@@ -686,8 +675,8 @@ fn presence(s: &State, mini: bool) -> El {
     let words = match (wait, work) {
         (0, 0) => "All quiet".to_string(),
         (w, 0) => format!("{w} waiting"),
-        (0, w) => format!("{w} working"),
-        (a, b) => format!("{a} waiting · {b} working"),
+        (0, w) => format!("{w} active"),
+        (a, b) => format!("{a} waiting · {b} active"),
     };
     let mut e = row()
         .key("presence")

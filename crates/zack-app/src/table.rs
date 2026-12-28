@@ -9,13 +9,13 @@ pub trait Row: Clone {
 
 /// Reads like a `Vec`. [`Table::row`], `push`, `insert`, `remove`, `retain` and `extend` note the rows
 /// they touch while somebody watches. Every other way to write keeps a copy of all rows of this table.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Table<T> {
     rows: Vec<T>,
     watch: Option<Past<T>>,
 }
 /// The rows a change touched, as they were before.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Past<T> {
     pub marks: Marks,
     pub rows: Vec<T>,
@@ -80,13 +80,9 @@ impl<T: Row> Table<T> {
         }
     }
 
-    /// Take all rows out.
-    pub fn take(&mut self) -> Vec<T> {
-        std::mem::take(&mut **self)
-    }
-    /// The row with this id, to change it.
-    pub fn row(&mut self, id: &str) -> Option<&mut T> {
-        let at = self.rows.iter().position(|r| r.id() == id)?;
+    /// The first row that `is` it, to change it.
+    pub fn row(&mut self, is: impl Fn(&T) -> bool) -> Option<&mut T> {
+        let at = self.rows.iter().position(is)?;
         self.was(at);
         self.rows.get_mut(at)
     }
@@ -123,19 +119,14 @@ impl<T> Default for Past<T> {
         }
     }
 }
-impl<T> Default for Table<T> {
-    fn default() -> Self {
-        Self::from(vec![])
+impl<T> FromIterator<T> for Table<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(rows: I) -> Self {
+        Vec::from_iter(rows).into()
     }
 }
 impl<T> From<Vec<T>> for Table<T> {
     fn from(rows: Vec<T>) -> Self {
         Self { rows, watch: None }
-    }
-}
-impl<T> FromIterator<T> for Table<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(rows: I) -> Self {
-        Self::from(Vec::from_iter(rows))
     }
 }
 impl<'a, T> IntoIterator for &'a Table<T> {
@@ -150,16 +141,6 @@ impl<'a, T: Row> IntoIterator for &'a mut Table<T> {
     type IntoIter = std::slice::IterMut<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         (**self).iter_mut()
-    }
-}
-impl<T: Clone> Clone for Table<T> {
-    fn clone(&self) -> Self {
-        Self::from(self.rows.clone())
-    }
-}
-impl<T: PartialEq> PartialEq for Table<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows
     }
 }
 impl<T> Deref for Table<T> {
@@ -204,12 +185,12 @@ mod tests {
     fn every_way_to_write_can_be_taken_back() {
         type Step = fn(&mut Table<R>);
         let steps: [(&str, Step, usize); 9] = [
-            ("change", |t| t.row("r3").unwrap().1 = 9, 1),
+            ("change", |t| t.row(|r| r.0 == "r3").unwrap().1 = 9, 1),
             (
                 "change twice",
                 |t| {
-                    t.row("r3").unwrap().1 = 9;
-                    t.row("r3").unwrap().1 = 10;
+                    t.row(|r| r.0 == "r3").unwrap().1 = 9;
+                    t.row(|r| r.0 == "r3").unwrap().1 = 10;
                 },
                 1,
             ),
@@ -221,7 +202,7 @@ mod tests {
                 "add and take away",
                 |t| {
                     t.insert(0, R("new".into(), 0));
-                    t.row("new").unwrap().1 = 5;
+                    t.row(|r| r.0 == "new").unwrap().1 = 5;
                     t.remove(5);
                     t.remove(0);
                 },
@@ -232,7 +213,7 @@ mod tests {
                 |t| {
                     let r = t.remove(7);
                     t.push(r);
-                    t.row("r7").unwrap().1 = 1;
+                    t.row(|r| r.0 == "r7").unwrap().1 = 1;
                 },
                 1,
             ),
@@ -261,11 +242,11 @@ mod tests {
     fn what_came_in_since_stays() {
         let mut t = table(5);
         t.watch();
-        t.row("r1").unwrap().1 = 9;
+        t.row(|r| r.0 == "r1").unwrap().1 = 9;
         t.remove(3);
         let mut past = t.past();
         t.push(R("later".into(), 7));
-        t.row("r4").unwrap().1 = 8;
+        t.row(|r| r.0 == "r4").unwrap().1 = 8;
         // Taken back for good, also from the past.
         past.rows.retain(|r| r.0 != "r3");
         t.rewind(past);

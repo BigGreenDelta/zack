@@ -46,23 +46,7 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-const LINES: [&str; 2] = ["new-details", "issue-desc"];
-/// Lists and layers have focus as a whole. Their keys are ours, see below.
-const WHOLE: [&str; 9] = [
-    "inbox-list",
-    "groups",
-    "board",
-    "contacts",
-    "contact-board",
-    "dialog",
-    "menu",
-    "team",
-    "theme-popover",
-];
-/// Tab has reached a single control. Return, Space and the arrows are for it and its group.
-fn on_control(tx: &Tx) -> bool {
-    !tx.text_focused() && tx.focused().is_some_and(|f| !WHOLE.contains(&f))
-}
+const LINES: [&str; 3] = ["new-details", "issue-desc", "block-edit"];
 /// Whether this key runs a command here. A held key may type and move, but it runs nothing twice:
 /// Enter would answer one question after the other.
 fn commands(s: &State, k: &K, e: &KeyEvent, tx: &Tx) -> bool {
@@ -130,13 +114,14 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // News took the field away in which somebody was writing. What they go on typing is no command.
+    // Somebody was writing, and the field is gone. What they go on typing is no command.
     let chord = e.mods.cmd || e.mods.ctrl || e.mods.alt;
     let letter = matches!(k, K::Char(_));
+    let moves = step(&k) != 0 || matches!(k, K::Left | K::Right);
     if !matches!(k, K::Other)
         && !chord
         && !passes(e, tx)
-        && s.astray(letter, matches!(k, K::Esc), tx)
+        && s.astray(letter, matches!(k, K::Esc), moves, tx)
     {
         return true;
     }
@@ -189,6 +174,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
             tx.blur();
             s.commit_inspector();
+            s.refresh_drafts();
             return true;
         }
         return false;
@@ -196,16 +182,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
     }
-    let own = matches!(
-        k,
-        K::Enter | K::Char(" ") | K::Up | K::Down | K::Left | K::Right
-    );
-    if own && on_control(tx) {
+    // A focused button keeps its own Enter and Space.
+    let on_button = tx.focused().is_some() && matches!(k, K::Enter | K::Char(" "));
+    if on_button {
         return false;
-    }
-    // J and K take the keyboard back to the list.
-    if step(&k) != 0 && on_control(tx) {
-        tx.blur();
     }
     // The team sheet is a layer like the others: what lies behind it takes no keys.
     if s.team && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
@@ -282,15 +262,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool {
-    // Tab goes from control to control, and the one it reached has its own keys.
-    let ours = matches!(ov, Overlay::Palette { .. } | Overlay::Menu(_));
-    let own = matches!(
-        k,
-        K::Enter | K::Char(" ") | K::Up | K::Down | K::Left | K::Right
-    );
-    if !ours && (matches!(k, K::Tab) || (own && !e.mods.cmd && on_control(tx))) {
-        return false;
-    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -430,8 +401,9 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     let Some(ask) = s.ask(&id).cloned() else {
         return false;
     };
+    let (opts, cut) = (s.offered(&ask).len(), s.cut(&ask));
     match k {
-        K::Char("r" | "R") if ask.kind != AskKind::Notice => {
+        K::Char("r" | "R") if !matches!(ask.kind, AskKind::Proposal | AskKind::Notice) => {
             tx.instant();
             tx.focus("reply", false);
             true
@@ -442,9 +414,14 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
             tx.instant();
             true
         }
-        K::Enter if !ask.opts.is_empty() => go(s, Act::Choose(id, 0)),
-        _ => match digit(k).filter(|n| *n <= ask.opts.len()) {
-            Some(n) if ask.kind == AskKind::Multi => go(s, Act::Tick(id, n - 1)),
+        K::Enter if s.unread() => {
+            s.pointer = false;
+            s.read_on(tx);
+            true
+        }
+        K::Enter if opts > 0 => go(s, Act::Choose(id, 0)),
+        _ => match digit(k).filter(|n| *n <= opts) {
+            Some(n) if ask.kind == AskKind::Multi && !cut => go(s, Act::Tick(id, n - 1)),
             Some(n) => go(s, Act::Choose(id, n - 1)),
             None => false,
         },
@@ -577,11 +554,10 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     }
     // These are about the view, so they work without a row.
     match k {
-        K::Char("f" | "F") if s.screen == Screen::Issues => return go(s, Act::FilterMenu),
-        K::Char("v" | "V") if s.screen != Screen::Projects => return go(s, Act::Board(!s.board)),
-        _ => {}
+        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
+        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
+        _ => issue(s, k, tx),
     }
-    issue(s, k, tx)
 }
 
 /// The keys for one issue: the open one, else the row under the cursor.

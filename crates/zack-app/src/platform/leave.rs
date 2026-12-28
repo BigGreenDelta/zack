@@ -2,11 +2,13 @@
 //! an update, the system. Nobody waits for the network.
 use crate::state::{State, ToastAct, Unsent};
 use rune::{AppHandle, CloseResponse, QuitReason, QuitResponse, Tx};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use zack_proto::fork::Held;
 
 /// How long a start waits for an update to finish.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -18,10 +20,10 @@ pub(crate) struct Leave {
     said: Option<u64>,
     /// Held shared by every window process of this device. An update needs it alone, because the
     /// updater ends the others. Without it Zack runs, but does not update itself.
-    here: Option<Arc<File>>,
+    here: Option<Arc<Held>>,
     /// Held for the moment in which this window gives its share back to ask for all of it. Two that
     /// did so at once would both be left with nothing.
-    turn: Option<Arc<File>>,
+    turn: Option<Arc<Held>>,
 }
 /// What asking again would throw away: this text, on this way out, while this message is on screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,11 +34,9 @@ struct Warning {
 }
 
 const TURN: &str = "open.turn";
-fn open(dir: &Path, name: &str) -> io::Result<Arc<File>> {
+fn open(dir: &Path, name: &str) -> io::Result<Arc<Held>> {
     std::fs::create_dir_all(dir)?;
-    let mut how = OpenOptions::new();
-    how.read(true).write(true).create(true).truncate(false);
-    how.open(dir.join(name)).map(Arc::new)
+    super::owned::lock_file(&dir.join(name)).map(|f| Arc::new(Held::new(f)))
 }
 impl Leave {
     /// Waits until no update runs. `handed` is the new version, which the updater itself started and
@@ -119,12 +119,23 @@ impl Leave {
 }
 
 static ENTERED: Mutex<Option<Leave>> = Mutex::new(None);
+static AWAITED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the updater started this process and waits for its window. On Windows it names a folder for
+/// the answer, on Mac and Linux a pipe.
+fn awaited(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let names = ["RUNE_READY_DIR", "RUNE_UPDATE_READY_FD"];
+    names.iter().any(|n| var(n).is_some_and(|v| !v.is_empty()))
+}
+/// Before [`rune::handoff`] takes these variables away.
+pub(super) fn boot() {
+    AWAITED.store(awaited(|n| std::env::var_os(n)), Ordering::Relaxed);
+}
 
 /// Before a window opens and before this process claims its workspace: nothing opens while an update
 /// replaces the program. An error is a sentence for the person.
 pub(super) fn enter(dir: Option<&Path>) -> Result<(), String> {
-    let handed = rune::handoff::ready_dir_cached().is_some();
-    let leave = Leave::enter(dir, handed, PATIENCE)?;
+    let leave = Leave::enter(dir, AWAITED.load(Ordering::Relaxed), PATIENCE)?;
     *ENTERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(leave);
     Ok(())
 }
@@ -175,16 +186,14 @@ pub(super) fn save(s: &mut State) -> Result<(), String> {
 /// The window stays and says why.
 fn stay(s: &mut State, why: String, tx: &mut Tx) -> Option<u64> {
     super::links::front(s, None);
-    // It may be there already as a problem. Said once is enough.
-    s.toast.settle(&why);
     s.say(why, ToastAct::None);
     s.arm(tx);
-    s.shell.leave.said = s.toast.said().map(|t| t.id);
+    s.shell.leave.said = s.toast.as_ref().map(|t| t.id);
     s.shell.leave.said
 }
 /// True if the message on screen is the one that said why the window stays.
 pub(super) fn spoke(s: &State) -> bool {
-    let shown = s.toast.said().map(|t| t.id);
+    let shown = s.toast.as_ref().map(|t| t.id);
     shown.is_some() && shown == s.shell.leave.said
 }
 /// A warning is worth what it says. Any edit, another dialog or the end of the message ends it.
@@ -192,14 +201,14 @@ pub(super) fn poll(s: &mut State) -> bool {
     let Some(w) = &s.shell.leave.warning else {
         return false;
     };
-    let shown = s.toast.said().is_some_and(|t| t.id == w.toast);
+    let shown = s.toast.as_ref().is_some_and(|t| t.id == w.toast);
     let same = s.unsent().as_ref() == Some(&w.text);
     if shown && same {
         return false;
     }
     s.shell.leave.warning = None;
     if shown {
-        s.toast.hush();
+        s.toast = None;
     }
     shown
 }
@@ -334,7 +343,7 @@ mod tests {
             ("a comment as well", |s, _| {
                 s.comment = TextEdit::new("And this");
             }),
-            ("the message is gone", |s, _| s.toast.clear()),
+            ("the message is gone", |s, _| s.toast = None),
             ("another message", |s, _| s.say("Hello", ToastAct::None)),
         ];
         for (what, change) in changes {
@@ -351,10 +360,14 @@ mod tests {
         let (mut s, mut tx) = (State::mock(), Tx::default());
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
-        s.run(Act::CloseOverlay, &mut tx);
+        s.run(Act::DropDraft, &mut tx);
         s.poll(0.0, &mut tx);
         super::super::poll(&mut s, 0.0, &mut tx);
-        assert!(s.toast.is_none(), "it still offers to discard something");
+        let said = &s.toast.as_ref().unwrap().text;
+        assert_eq!(
+            said, "Draft discarded",
+            "it still offers to quit without it"
+        );
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
     }
@@ -413,6 +426,17 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    /// The updater holds the lock until the version it started shows a window. If that one does not
+    /// know, both wait, and the old version comes back.
+    #[test]
+    fn the_new_version_knows_that_the_updater_waits_for_it() {
+        let set =
+            |name: &'static str, to: &'static str| move |n: &str| (n == name).then(|| to.into());
+        assert!(awaited(set("RUNE_READY_DIR", "C:\\ready")));
+        assert!(awaited(set("RUNE_UPDATE_READY_FD", "3")));
+        assert!(!awaited(set("RUNE_UPDATE_READY_FD", "")));
+        assert!(!awaited(set("RUNE_RELAUNCH_AFTER", "42")));
+    }
     #[test]
     fn an_update_waits_for_other_windows() {
         let dir = Dir::new();
@@ -423,8 +447,11 @@ mod tests {
         for w in [&one, &two] {
             assert!(w.alone().unwrap_err().contains("Another Zack window"));
         }
+        // Another thread starts a program just now, and the child still has a copy of our files.
+        let copy = two.here.as_ref().unwrap().try_clone().unwrap();
         drop(two);
         assert!(one.alone().is_ok());
+        drop(copy);
     }
     /// Two windows, two buttons, one moment. Nobody updates, and nobody ends up without a lock.
     #[test]

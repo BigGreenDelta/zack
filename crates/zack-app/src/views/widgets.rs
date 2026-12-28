@@ -44,29 +44,6 @@ pub fn low(e: El) -> El {
 pub fn low20(e: El) -> El {
     e.pt(0.5)
 }
-/// Every place in `text` where a word of `query` stands, as a style range. `query` is lower case.
-pub fn hits(text: &str, query: &str, c: Color) -> Vec<rune::Span> {
-    let lower = text.to_lowercase();
-    // Lower case may be longer than the original. Then the places no longer fit, and none is marked.
-    if lower.len() != text.len() {
-        return vec![];
-    }
-    let mut found: Vec<(usize, usize)> = vec![];
-    for word in query.split_whitespace() {
-        found.extend(lower.match_indices(word).map(|(at, w)| (at, at + w.len())));
-    }
-    found.retain(|(a, b)| text.is_char_boundary(*a) && text.is_char_boundary(*b));
-    found.sort_unstable();
-    let mut out: Vec<(usize, usize)> = vec![];
-    for (a, b) in found {
-        match out.last_mut() {
-            Some(last) if a <= last.1 => last.1 = last.1.max(b),
-            _ => out.push((a, b)),
-        }
-    }
-    let mark = |(a, b)| rune::Span::new(a, b).weight(600.0).color(c);
-    out.into_iter().map(mark).collect()
-}
 pub fn para(s: impl Into<String>, style: TextStyle, c: Color) -> El {
     txt(s, style, c).wrap()
 }
@@ -332,7 +309,7 @@ pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
         draft_badge(t)
     } else {
-        let e = txt(&i.id, num(style), c);
+        let e = txt(i.number(), num(style), c);
         if style.size < BODY.size { low(e) } else { e }
     }
 }
@@ -392,29 +369,8 @@ pub enum Kind {
     Quiet,
     Primary,
 }
-/// A stop for Tab, with our ring. Return and Space press it.
 pub fn focusable(e: El, t: &Tokens) -> El {
-    e.focusable(true).focus_ring(2.0, 1.0, t.accent.mark)
-}
-/// The same inside something that scrolls, where a ring around the outside would be cut off.
-pub fn focusable_in(e: El, t: &Tokens) -> El {
-    e.focusable(true).focus_ring(2.0, -2.0, t.accent.mark)
-}
-/// Several controls that are one stop for Tab. Arrows move inside.
-pub fn group(e: El, name: &str) -> El {
-    e.focus_group().label(name)
-}
-/// A list is one stop for Tab. Its keys move the cursor (`keys.rs`), and the row under the cursor
-/// carries the ring, see [`cursor_ring`]. `cur` is the key of that row.
-pub fn list_stop(e: El, cur: String) -> El {
-    e.focusable(true).no_focus_ring().active_descendant(cur)
-}
-pub fn cursor_ring(e: El, t: &Tokens, cur: bool, list: &'static str) -> El {
-    if cur {
-        e.focus_ring_for(list, 2.0, -2.0, t.accent.mark)
-    } else {
-        e
-    }
+    e.focus_ring(2.0, 1.0, t.accent.mark)
 }
 /// 28 high button with optional icon and key cap.
 pub fn button(
@@ -515,8 +471,26 @@ pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
 }
 /// 28 high segmented control: one edge around all parts, a fill behind the active one, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, true).h(28.0)
+}
+/// The same with icons only. Their names are read out and shown under the pointer.
+pub fn segment_icons(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, false).h(28.0)
+}
+/// The same where it may have less room than its parts need. They go on in a second line.
+pub fn segments(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, true)
+        .py(2.0)
+        .max_w_full()
+        .flex_wrap()
+}
+fn parts_of(
+    t: &Tokens,
+    name: &str,
+    parts: Vec<(Option<El>, String, bool, Act)>,
+    words: bool,
+) -> El {
     row()
-        .h(28.0)
         .px(2.0)
         .gap(2.0)
         .items_center()
@@ -524,7 +498,6 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
         .border(1.0, t.line2)
         .role("radiogroup")
         .label(name)
-        .focus_group()
         .children(parts.into_iter().map(|(g, label, active, act)| {
             let mut e = row().h(22.0).px(9.0).gap(6.0).items_center().radius(3.0);
             e = if active {
@@ -536,11 +509,14 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
                 e = e.child(g);
             }
             let c = if active { t.ink } else { t.ink3 };
-            focusable(
+            e = if words {
                 e.child(txt(&label, num(MEDIUM), c))
-                    .role("radio")
+            } else {
+                e.help(&*label)
+            };
+            focusable(
+                e.role("radio")
                     .checked(active)
-                    .focus_selected(active)
                     .label(label)
                     .on_press(on(act)),
                 t,
@@ -567,7 +543,7 @@ pub fn tag(t: &Tokens, s: &str) -> El {
         .items_center()
         .radius(4.0)
         .fill(t.plate)
-        .child(low(txt(s, META, t.ink3)))
+        .child(low(cut(s, META, t.ink3)))
 }
 pub fn pr_chip(t: &Tokens, n: u32, st: PrState, words: bool) -> El {
     let i = if st == PrState::Merged {
@@ -659,46 +635,76 @@ pub fn overlay(t: &Tokens, e: El) -> El {
     }
     e
 }
+/// A surface that floats above others without being a dialog: a press, a wheel turn or the pointer
+/// on it reaches nothing below. Only its own buttons act.
+pub fn solid(e: El) -> El {
+    // With `hit` alone Rune still lets a press through.
+    e.hit().on_hover(|_: &mut State| {})
+}
 /// 44 high header: title, divider and tabs, tools on the right.
 pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Vec<El>) -> El {
+    header_in(t, title, tabs, tools, f32::MAX)
+}
+/// The same where people name the tabs. `room` is what is left for them, about.
+pub fn header_in(
+    t: &Tokens,
+    title: &str,
+    tabs: Vec<(String, bool, Act)>,
+    tools: Vec<El>,
+    room: f32,
+) -> El {
     let mut e = head(t)
         .pr(16.0)
         .child(txt(title, BOLD, t.ink).role("heading"));
     if !tabs.is_empty() {
-        e = e.children(tab_strip(t, tabs));
+        e = e.children(tab_strip(t, tabs, room));
     }
     e.child(gap()).children(tools)
 }
-/// The divider and the tabs of a header.
-pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>) -> [El; 2] {
+/// The divider and the tabs of a header. Long names end with an ellipsis. With so many of them in
+/// `room` that nothing of a name would be left, they keep their width and are reached sideways.
+pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 2] {
+    // A name wider than `LONG` may shrink, and to be worth reading it needs `LEAST`.
+    const LONG: f32 = 80.0;
+    const LEAST: f32 = 64.0;
+    let wide = |l: &str| rune::text::measure(l, &[], MEDIUM, None).0.ceil() + 18.0;
+    let long = |l: &str| wide(l) > LONG;
+    let least = tabs.iter().map(|x| match &x.0 {
+        l if long(l) => LEAST + 2.0,
+        l => wide(l) + 2.0,
+    });
+    let many = least.sum::<f32>() > room;
+    let mut strip = row().gap(2.0).py(4.0);
+    if many || tabs.iter().any(|x| long(&x.0)) {
+        strip = strip.min_w(0.0).shrink();
+    }
+    let strip = if many {
+        strip.key("tabs").scroll_x()
+    } else {
+        strip.key("tabs").clip_x()
+    };
     [
         el().size(1.0, 16.0).ml(6.0).mr(2.0).fill(t.line2),
-        row()
-            .gap(2.0)
-            .min_w(0.0)
-            .shrink()
-            .clip_x()
-            .py(4.0)
-            .role("tablist")
-            .focus_group()
-            .children(tabs.into_iter().map(|(l, active, act)| {
-                let x = row().h(26.0).px(9.0).items_center().radius(6.0);
-                let x = if active {
-                    x.fill(t.selected)
-                } else {
-                    x.hover_fill(t.hover).held(t.pressed)
-                };
-                let c = if active { t.ink } else { t.ink3 };
-                focusable_in(
-                    x.child(txt(&l, MEDIUM, c))
-                        .role("tab")
-                        .checked(active)
-                        .focus_selected(active)
-                        .label(l)
-                        .on_press(on(act)),
-                    t,
-                )
-            })),
+        strip.children(tabs.into_iter().map(|(l, active, act)| {
+            let mut x = row().h(26.0).px(9.0).items_center().radius(6.0);
+            if !many && long(&l) {
+                x = x.min_w(0.0).shrink();
+            }
+            let x = if active {
+                x.fill(t.selected)
+            } else {
+                x.hover_fill(t.hover).held(t.pressed)
+            };
+            let c = if active { t.ink } else { t.ink3 };
+            focusable(
+                x.child(cut(&l, MEDIUM, c))
+                    .role("tab")
+                    .checked(active)
+                    .label(l)
+                    .on_press(on(act)),
+                t,
+            )
+        })),
     ]
 }
 pub fn head(t: &Tokens) -> El {
@@ -720,6 +726,40 @@ pub fn whole(s: &State, text: &str) -> String {
             t.replace(&w.name, &w.name.replace('-', "\u{2011}"))
         })
 }
+/// Agents write Markdown. A row in a list has room for a few words, so the signs around bold words and
+/// before a heading go. Only for a glance: whoever agrees to a text sees it as it is.
+pub fn glance(text: &str) -> String {
+    let marks = text.len() - text.trim_start_matches('#').len();
+    let heading = text[marks..].strip_prefix(' ');
+    let mut rest = heading.filter(|_| (1..=6).contains(&marks)).unwrap_or(text);
+    let mut out = String::new();
+    while let Some(at) = rest.find("**") {
+        let before = rest[..at].chars().next_back();
+        let before = before.or_else(|| out.chars().next_back());
+        let after = &rest[at + 2..];
+        // "2**10**2" is no bold word, and neither is a part of "src/**/*.rs and dist/**/*.js".
+        let end = after.find("**").filter(|end| {
+            let (word, next) = (&after[..*end], after[end + 2..].chars().next());
+            !word.is_empty()
+                && word.trim() == word
+                && before.is_none_or(|c| c.is_whitespace() || "(\"'„“‚‘".contains(c))
+                && next.is_none_or(|c| c.is_whitespace() || ".,:;!?)\"'“”‘’".contains(c))
+        });
+        out.push_str(&rest[..at]);
+        match end {
+            Some(end) => {
+                out.push_str(&after[..end]);
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str("**");
+                rest = after;
+            }
+        }
+    }
+    let all = out + rest;
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 /// Table screens: flush with the header's title, 8 beside the rows, which pad 8 themselves.
 pub fn tables(key: &str) -> (El, El) {
     (
@@ -730,7 +770,7 @@ pub fn tables(key: &str) -> (El, El) {
 /// Title line above a table, on the same left edge as its cells.
 pub fn table_title(t: &Tokens, title: &str) -> El {
     row()
-        .h(40.0)
+        .min_h(40.0)
         .px(8.0)
         .gap(8.0)
         .items_center()

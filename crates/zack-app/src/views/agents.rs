@@ -78,9 +78,9 @@ fn agents(s: &State) -> El {
     // One line above the roster, not a panel: the agents below are the page.
     let connect = table_title(t, "Connect an agent")
         .key("connect")
-        .h(44.0)
-        .child(cut(note, BODY, t.ink2))
-        .child(gap())
+        .min_h(44.0)
+        .py(6.0)
+        .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(if s.conn == 1 {
             copy(Kind::Secondary, "Copy again")
         } else {
@@ -88,16 +88,16 @@ fn agents(s: &State) -> El {
         });
     let heads = [
         ("Agent", 0.25),
-        ("State", 0.23),
+        ("State", 0.27),
         ("Machine", 0.15),
-        ("Wake", 0.18),
-        ("Access", 0.19),
+        ("Wake", 0.16),
+        ("Access", 0.17),
         ("", 126.0),
     ];
     let rows = s.db.agents.iter().map(|a| {
         let mut state = row()
             .child(state_dot(s, a.state))
-            .child(txt(a.state.name(), BODY, t.ink));
+            .child(cut(a.state.name(), BODY, t.ink));
         if !a.on.is_empty() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }
@@ -114,10 +114,10 @@ fn agents(s: &State) -> El {
                     .child(badge(s, &a.id))
                     .child(cut(&a.id, MEDIUM, t.ink)),
             ))
-            .child(cell(0.23, state))
+            .child(cell(0.27, state))
             .child(cell(0.15, row().child(cut(&a.machine, BODY, t.ink2))))
-            .child(cell(0.18, row().child(cut(&a.wake, BODY, t.ink2))))
-            .child(cell(0.19, row().child(cut(&a.access, BODY, t.ink3))))
+            .child(cell(0.16, row().child(cut(&a.wake, BODY, t.ink2))))
+            .child(cell(0.17, row().child(cut(&a.access, BODY, t.ink3))))
             .child(hang(126.0).children(revoke(
                 s,
                 format!("a:{}", a.id),
@@ -130,7 +130,7 @@ fn agents(s: &State) -> El {
     let mut inner = inner
         .child(connect)
         .child(table_head(t, &heads))
-        .child(group(col(), "Agents").children(rows));
+        .children(rows);
     if s.db.agents.is_empty() {
         inner = inner.child(
             txt("No agent is connected yet.", BODY, t.ink3)
@@ -168,16 +168,22 @@ fn named() -> El {
         .gap(8.0)
         .items_center()
 }
-/// What is said about a key or a collection. It starts at "Where" and may run on under "Ends in".
+/// What is said about a key or a collection. It starts at "Where", runs on under "Ends in" and ends
+/// where the row ends.
 fn about(t: &Tokens, words: &str) -> [El; 2] {
+    let more = ENDS_W + ACTS_W;
+    let words = row()
+        .pin(Some(0.0), Some(0.0), Some(-more), Some(0.0))
+        .items_center()
+        .child(cut(words, BODY, t.ink3));
     [
-        row()
-            .grow(WHERE_W * 10.0)
+        el().grow(WHERE_W * 10.0)
             .w(0.0)
             .min_w(0.0)
             .pr(12.0)
-            .child(txt(words, BODY, t.ink3)),
-        el().w(ENDS_W + ACTS_W),
+            .h_full()
+            .child(words),
+        el().w(more),
     ]
 }
 
@@ -192,6 +198,11 @@ fn vault(s: &State) -> El {
     ];
     let rows = s.db.leases.iter().map(|l| {
         let id = format!("l:{}", l.id);
+        let place = if l.all {
+            format!("{}, all agents", l.machine)
+        } else {
+            l.machine.clone()
+        };
         let ends = if l.min < 10 { t.needs.ink } else { t.ink };
         let acts = hang(ACTS_W);
         table_row(t)
@@ -203,7 +214,7 @@ fn vault(s: &State) -> El {
                     .child(badge(s, &l.who))
                     .child(cut(&l.who, BODY, t.ink)),
             ))
-            .child(cell(WHERE_W, row().child(cut(&l.machine, BODY, t.ink2))))
+            .child(cell(WHERE_W, row().child(cut(place, BODY, t.ink2))))
             .child(cell(ENDS_W, row().child(txt(left(l.min), num(BODY), ends))))
             .child(acts.children(revoke(
                 s,
@@ -215,7 +226,7 @@ fn vault(s: &State) -> El {
     let mut access = col()
         .child(table_title(t, "Active access"))
         .child(table_head(t, &heads))
-        .child(group(col(), "Active access").children(rows));
+        .children(rows);
     if s.db.leases.is_empty() {
         access = access.child(table_row(t).child(txt(
             if s.vault_unavailable {
@@ -241,7 +252,7 @@ fn vault(s: &State) -> El {
                 14.0,
                 t.ink3,
             ))
-            .child(txt(&c.name, MEDIUM, t.ink))
+            .child(cut(&c.name, MEDIUM, t.ink))
             .child(txt(
                 if n == 1 {
                     "1 key".into()
@@ -307,7 +318,7 @@ fn vault(s: &State) -> El {
             ),
         )
         .child(
-            group(col(), "Collections")
+            col()
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
                 .children(cols),
         );

@@ -276,24 +276,12 @@ pub fn run(args: Args) -> Result<(), String> {
         .ok()
         .filter(|_| still)
         .and_then(|f| platform::frame::pretend(&f));
-    platform::attach(window(state), data_dir()).run();
-    Ok(())
-}
-fn window(state: State) -> App<State> {
-    App::new(spec())
+    let app = App::new(spec())
         .color_scheme(platform::frame::scheme(state.t.theme))
         .with_state(state)
-        .on_key_capture(capture)
-        // On a Mac Tab goes to text fields alone unless an app asks for more.
-        .tab_visits_controls(true)
-        // One broken step must not take the window with it. A second one in a row shows Rune's own page
-        // with the way back, still in this window.
-        .on_panic(|s: &mut State, report, tx| {
-            let at = report.location().unwrap_or("an unknown place");
-            tracing::error!("caught a panic at {at}");
-            s.stumbled();
-            tx.recover_panic();
-        })
+        .on_key_capture(capture);
+    platform::attach(app, data_dir()).run();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -301,25 +289,6 @@ mod tests {
     use super::*;
     fn args(s: &str) -> Args {
         Args::parse(s.split_whitespace().map(String::from)).unwrap()
-    }
-    #[test]
-    fn a_panic_does_not_take_the_window_with_it() {
-        let env = rune::Env::new(true, 1.0);
-        let mut rt = window(State::mock()).headless_runtime((1440.0, 900.0), env);
-        rt.frame(0.0);
-        rt.update(|s, tx| s.run(crate::state::Act::NewProject, tx));
-        rt.frame(0.1);
-        rt.update(|_, _| panic!("on purpose"));
-        rt.frame(0.1);
-        rt.frame(0.1);
-        assert!(rt.panic_report().is_none(), "the app itself is back");
-        assert!(rt.find("sidebar").is_some());
-        assert!(rt.state.ov.is_none());
-        assert!(rt.state.toast.as_ref().is_some_and(|t| t.problem));
-        // It works as before.
-        rt.update(|s, tx| s.run(crate::state::Act::NewProject, tx));
-        rt.frame(0.1);
-        assert!(rt.find("dialog").is_some());
     }
     /// A `$ZACK_HOME` of its own, removed at the end.
     struct Home(PathBuf);

@@ -182,7 +182,7 @@ An action lands whole in its own frame: every handler calls `tx.instant()`. Noth
 | Chevron at "Handled" by pointer | turns a quarter, 120 ms. The rows are simply there |
 | Next question after an answer by pointer | 6 pt up and fade, 160 ms |
 | Issue inspector by pointer | content 16 pt from the right and fade, 180 ms |
-| Toast | text 8 pt up and fade, 200 ms. What worked stays 7 s, or longer under the pointer, and the next one takes its place. A problem stays until it is dealt with |
+| Toast | text 8 pt up and fade, 200 ms, stays 7 s, a new toast replaces the old |
 | An agent connects while you watch | its row comes last and fades in once, 200 ms. No other row moves |
 | Card in the hand | solid, and the place it left at 40 %. It lands without a glide |
 
@@ -282,11 +282,11 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Tab** 26 high, active `selected`. A 1 × 16 divider in `line2` separates the screen title from the tabs. Tabs that do not fit go into a "More" menu at the end; when the active one is in there, the button carries its name. **Label** 18 high, 5 inside, `plate`, no edge, gray, no colored dots. **Filter chip** 22 high with a close mark. **Issue chip** 22 high: ring, ID, title, and always shows the live status.
 
-**Key cap** 18 high, radius 4, 1 pt `line`; on a filled button `on_line`. **Tooltip** the overlay surface, 12 pt, keys as caps. Only where a word is missing: icon buttons and the folded sidebar, there to the right. **Search hits** in the palette stand in `ink` 600, the rest of the line in `ink2`.
+**Key cap** 18 high, radius 4, 1 pt `line`; on a filled button `on_line`. **Tooltip** the overlay surface, 12 pt, keys as caps. Only where a word is missing: icon buttons and the folded sidebar, there to the right.
 
 **Baselines** 12 pt text in a centered row beside 13 pt text sits 0.5 pt lower (`low`, `low20` in `widgets.rs`), so both stand on one line.
 
-**Field** min 36 high. Focus: `accent.mark` edge and a 3 pt `accent.tint` halo. **Focus ring** elsewhere: 2 pt `accent.mark`, 1 pt outside, keyboard only. Inside something that scrolls it lies 2 pt inside, or the edge would cut it. A list carries it on the row under the cursor.
+**Field** min 36 high. Focus: `accent.mark` edge and a 3 pt `accent.tint` halo. **Focus ring** elsewhere: 2 pt `accent.mark`, 1 pt outside, keyboard only.
 
 **Health** 6 pt dot and words. On track = done, At risk = blocked (sand, because amber means at work), Off track = needs. Overview and Roadmap show dot and word, the word in `ink`. The sidebar shows the word alone, 12 pt, right-aligned, in `blocked.ink` or `needs.ink`, and only for At risk and Off track. A dot never stands alone.
 
@@ -294,7 +294,7 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Capsule** 44 high, bottom center, 16 from the edge: count, Status, Assign, Priority, Project, close.
 
-**Toast** at least 44 high, bottom right, 20 from the edges. Its words wrap and are never cut. It never lies over a field or the capsule (in the wiki, over the block with the cursor): it goes 12 above them, or to the left edge of the page if the right one has no room. Says what happened and who goes on, with Undo. A *problem* has the blocked glyph, all of its words, its way out (Edit, Retry) and Dismiss. Up to three stand 8 apart, the newest at the bottom, more are counted above them. A sync problem goes by itself when sync works again. Exception: anything that changes who has a key has no Undo. After a grant the toast offers "Open Vault".
+**Toast** 44 high, bottom right, 20 from the edges; 84 from the bottom while the inspector or the capsule is open. Says what happened and who goes on, with Undo. Exception: anything that changes who has a key has no Undo. After a grant the toast offers "Open Vault".
 
 **Draft badge** 18 high, radius 4, 1 pt `line2`, `ink2`, 11 / 500, the word "Draft". It stands where the number will be.
 
@@ -304,7 +304,7 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Sidebar.** Order is fixed: search, Inbox, My Issues, All Issues, Projects with its projects, Views, Wiki & Memory, dock. Inbox count: open questions to you, hidden at 0. Presence strip: up to three badges and "3 waiting · 2 active" (German "3 warten · 2 aktiv"); it counts agents, so it can differ from the Inbox when a person asks. Waiting agents come first. Offline adds one line above the dock.
 
-**Inbox.** Needs you, newest first; Quiet is folded and never counts. Quiet holds finished work, comments and your past decisions with Undo. Past key decisions link to the Vault instead.
+**Inbox.** Needs you, newest first; Quiet is folded and never counts. Quiet holds finished work, comments and your past decisions. A decision is final, so it has no Undo. Past key decisions link to the Vault instead.
 - *Decision:* who asks, issue chip, question, one or two sentences of context with a number, options, reply field, Snooze and Done, what it unblocks.
 - *Key approval:* one row per key (checkbox, name, right), access time, "Approve 3 keys", Decline. Access time is `15 m | 30 m | 1 h | 8 h | 24 h` everywhere: `1 h` is preselected for a key request, `8 h` for a handoff. The number follows the checkboxes. Values are never shown.
 - *Handoff:* from → to with machines, then Key, Access, Done, Next in one box, then Release with key, Release without key, Keep it.
@@ -322,7 +322,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 
 **Wiki & Memory.** Header: "Wiki / Payments", who edited last, History and "3 backlinks"; both jump down the page. The page itself is the compiled truth and is edited in place. Below a line: Timeline and facts, newest first, date, fact, source. Superseded facts stay, struck through, with the date. Then "Linked from". `[[` opens the page menu at the caret. Diagram and source toggle in the block's corner.
 
-**Agents & Vault.** Agents: one box with Copy connect prompt, then the table. After copying, the button turns secondary and the text says what happens next; the agent appears on its own. Code works once, for 10 minutes. State words: Working, Waiting, Handing off, Idle. Vault: active access with time left and Revoke; below it the collections. Granting, extending, revoking a key, removing an agent and adding a key have no Undo, because the server cannot take them back (`docs/ARCHITECTURE.md`). Revoke and removing an agent ask once in place. Nothing shares access from here: a key is released in the browser, to one named agent.
+**Agents & Vault.** Agents: one box with Copy connect prompt, then the table. After copying, the button turns secondary and the text says what happens next; the agent appears on its own. Code works once, for 10 minutes. State words: Working, Waiting, Handing off, Idle. Vault: active access with time left, Extend to machine, Revoke; below it the collections. Granting, extending, revoking a key, removing an agent and adding a key have no Undo, because the server cannot take them back (`docs/ARCHITECTURE.md`). Revoke and removing an agent ask once in place.
 *Add key* opens a sheet: name, value, collection. The value goes from this device straight to the vault, signed with the device's Ed25519 installation proof, and is cleared when the sheet closes. It is never shown again. The same sheet shows `zack keys set payments/STRIPE_KEY` with Copy. If the app is not bound to a device, the sheet has only the command.
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
@@ -357,9 +357,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | | `V` | List or board. `←` `→` changes the column |
 | Menus | `1` to `9`, `↓` `↑`, `Enter` | Choose |
 
-Single keys do nothing while a text field has focus. The view keys `F` and `V` work without a row.
-
-**Tab** stops at every control, and once at a list, a group of tabs, a segment, a menu or the sidebar's places; arrows move inside. `Enter` and `Space` press what has focus, `J` and `K` give the keyboard back to the list. A click focuses nothing but fields. A layer that closes gives focus back to what opened it. A menu opened from a dialog stands over that dialog.
+Single keys do nothing while a text field has focus.
 
 ## 10 States and copy
 
@@ -372,11 +370,7 @@ Rows marked "spec only" are not drawn in `approved.html`. The offline line is: `
 | First sync (spec only) | Frame and sidebar at once, rows as they arrive. No skeletons, no spinner in the content |
 | Offline | "Offline, 2 changes queued" above the dock. Everything keeps working except approvals of keys, which say "Needs a connection" |
 | App not bound to a device | Add key shows only the command. `⌘K`, type "unbound" |
-| Rejected write | Value returns, a problem toast says why and offers Retry, or Edit for a comment or a draft |
-| Someone else was faster | The issue and "Edit not saved": one line on what happened, then the current and your words. What differs is `ink` 600, the rest `ink3`. Keep current or Use mine |
-| An agent's change needs evidence | "Add evidence": that nothing is sent yet and why, which changes wait, and the server's reason if it refused |
-| Workspace closed | Why, how many changes are kept on this device, Sign in again. Only the look of the window and the way back work |
-| A step failed inside the app | The layers close, the window stays, a problem toast asks to check the last change |
+| Rejected write (spec only) | Value returns, toast says why and offers Retry |
 | Agent gone (spec only) | Wake column says "Offline since 14:20". Its open questions stay |
 | Access ending (spec only) | Under 10 minutes the time turns `needs.ink` |
 | Long text | Rows cut with ellipsis, full text in peek |

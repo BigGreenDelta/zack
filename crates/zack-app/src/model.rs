@@ -2,6 +2,7 @@
 use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
 use std::collections::{HashMap, HashSet};
+use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -187,6 +188,8 @@ pub struct Issue {
     pub unmet: bool,
     pub act: Vec<Activity>,
     pub remote: Option<Remote>,
+    /// Of a draft: the ID the issue has once somebody approves it.
+    pub becomes: String,
 }
 impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
@@ -211,15 +214,55 @@ impl Issue {
             unmet: false,
             act: vec![],
             remote: None,
+            becomes: String::new(),
         }
     }
     pub fn canceled(&self) -> bool {
         self.stored == Stored::Canceled
     }
-    /// What stands where the number goes.
-    pub fn number(&self) -> &str {
-        if self.draft { "Draft" } else { &self.id }
+    /// The server has not given it a number yet, so it goes by its lasting ID.
+    fn unnumbered(&self) -> bool {
+        let known = self.remote.as_ref().filter(|r| !r.id.is_empty());
+        !self.id.starts_with("Z-") && known.is_some_and(|r| self.id.ends_with(&r.id))
     }
+    /// What stands where the number goes. Only for people: two new issues are both "New".
+    pub fn number(&self) -> &str {
+        match self.draft {
+            true => "Draft",
+            false if self.unnumbered() => "New",
+            false => &self.id,
+        }
+    }
+    /// How a sentence names it.
+    pub fn called(&self) -> String {
+        if !self.unnumbered() {
+            return self.number().into();
+        }
+        let mut title: String = self.title.chars().take(60).collect();
+        if title.len() < self.title.len() {
+            title.push('…');
+        }
+        format!("“{title}”")
+    }
+    /// What it is called for good, on every device. A number comes later, and a draft becomes an
+    /// issue. The sample knows only its own IDs.
+    pub fn lasting(&self) -> &str {
+        match &self.remote {
+            _ if self.draft && !self.becomes.is_empty() => &self.becomes,
+            r => lasting(r.as_ref(), &self.id),
+        }
+    }
+    fn is(&self, id: &str) -> bool {
+        self.id == id
+            || is(self.remote.as_ref(), id)
+            || self.draft && !id.is_empty() && self.becomes == id
+    }
+}
+fn lasting<'a>(remote: Option<&'a Remote>, id: &'a str) -> &'a str {
+    remote.map_or(id, |r| &r.id)
+}
+fn is(remote: Option<&Remote>, id: &str) -> bool {
+    remote.is_some_and(|r| r.id == id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,8 +352,70 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// A change that somebody suggests. It is approved or rejected, never answered in words.
+    Proposal,
     /// Something to know that cannot be answered here.
     Notice,
+}
+/// What pressing an option does. The label is only what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// Answers with this option. What that means depends on the kind of the question.
+    Answer,
+    Approve,
+    Reject,
+    /// Shows a change in full. Only then it can be approved.
+    ShowAll,
+    /// Shows it on the server's own page, which knows fields that this version does not.
+    Open,
+}
+
+/// A suggested change, how much of it is on screen, and what may be done about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggested {
+    pub card: Card,
+    pub full: bool,
+    /// Its page on the server.
+    pub page: String,
+}
+/// How much text the full view draws.
+const ROOM: usize = 200_000;
+impl Suggested {
+    pub fn new(card: Card, page: String) -> Self {
+        Self {
+            card,
+            full: false,
+            page,
+        }
+    }
+    pub fn offer(&self) -> Offer {
+        self.card.offer(self.full, ROOM)
+    }
+    pub fn options(&self) -> Vec<Opt> {
+        let yes = match self.offer() {
+            Offer::Approve => Opt::new("Approve", Does::Approve),
+            Offer::ShowAll => Opt::new("Show all", Does::ShowAll),
+            Offer::Never(_) => return self.unread(),
+        };
+        vec![yes, Opt::new("Reject", Does::Reject)]
+    }
+    /// What is left where the card cannot show the change.
+    pub fn unread(&self) -> Vec<Opt> {
+        let mut left = vec![Opt::new("Reject", Does::Reject)];
+        if self.card.base == Base::Same {
+            left.push(Opt::browser());
+        }
+        left
+    }
+}
+
+/// What stands behind a finished or canceled issue, and whose word it is, as the server judges it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proof {
+    pub note: String,
+    pub quote: String,
+    pub by: String,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -318,6 +423,20 @@ pub struct Opt {
     pub label: String,
     pub note: String,
     pub on: bool,
+    pub does: Does,
+}
+impl Opt {
+    fn new(label: &str, does: Does) -> Self {
+        Self {
+            label: label.into(),
+            note: String::new(),
+            on: false,
+            does,
+        }
+    }
+    pub fn browser() -> Self {
+        Self::new("Open in the browser", Does::Open)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -343,6 +462,8 @@ pub struct Ask {
     pub key: String,
     pub collection: String,
     pub opts: Vec<Opt>,
+    /// Only for a suggestion.
+    pub suggested: Option<Suggested>,
     pub keys: Vec<KeyAsk>,
     pub minutes: Option<u16>,
     pub remote: Option<Remote>,
@@ -350,11 +471,10 @@ pub struct Ask {
     pub target: Option<serde_json::Value>,
 }
 
-/// What a past entry offers: nothing, Undo, or the Vault because key changes have no undo.
+/// What a past entry offers: nothing, because a decision is final, or the Vault for a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     None,
-    Undo,
     Key,
 }
 
@@ -382,6 +502,8 @@ pub struct Lease {
     pub who: String,
     pub machine: String,
     pub min: i64,
+    /// Every agent on the machine may use it.
+    pub all: bool,
     pub remote: Option<Remote>,
 }
 
@@ -556,75 +678,30 @@ pub struct Db {
     pub in_cycle: HashSet<String>,
 }
 
-impl Row for Who {
-    fn id(&self) -> &str {
-        &self.id
-    }
+macro_rules! named {
+    ($($row:ident by $id:ident),*) => {
+        $(impl Row for $row {
+            fn id(&self) -> &str {
+                &self.$id
+            }
+        })*
+    };
 }
-impl Row for Project {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for Agent {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for Issue {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for Ask {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for Quiet {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for Collection {
-    fn id(&self) -> &str {
-        &self.name
-    }
-}
-impl Row for Lease {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for SavedView {
-    fn id(&self) -> &str {
-        &self.name
-    }
-}
-impl Row for Page {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-impl Row for Contact {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-
-/// The same step for every table of one or two workspaces.
+named!(
+    Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
+    Lease by id, SavedView by name, Page by id, Contact by id
+);
+/// The same step for every table of two workspaces.
 macro_rules! tables {
-    (@one $a:expr, $t:ident, $do:expr, $($f:ident)*) => {
-        $({ let $t = &mut $a.$f; $do; })*
+    ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
+        tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
+            leases views pages contacts)
     };
-    (@two $a:expr, $b:expr, $t:ident, $o:ident, $do:expr, $($f:ident)*) => {
-        $({ let ($t, $o) = (&mut $a.$f, &mut $b.$f); $do; })*
-    };
-    ($a:expr, |$t:ident| $do:expr) => {
-        tables!(@one $a, $t, $do, who projects agents issues inbox snoozed quiet vault leases views pages contacts)
-    };
-    ($a:expr, $b:expr, |$t:ident, $o:ident| $do:expr) => {
-        tables!(@two $a, $b, $t, $o, $do, who projects agents issues inbox snoozed quiet vault leases views pages contacts)
+    (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
+        $({
+            let ($t, $old) = (&mut $a.$table, &mut $b.$table);
+            $step;
+        })*
     };
 }
 /// What undo needs of the workspace before a change.
@@ -635,14 +712,6 @@ pub struct Before {
     pub rows: Db,
     /// One for each table.
     marks: Vec<Marks>,
-}
-impl Before {
-    /// How many rows it holds.
-    pub fn kept(&mut self) -> usize {
-        let mut n = 0;
-        tables!(self.rows, |t| n += t.len());
-        n
-    }
 }
 
 const MONTHS: [&str; 12] = [
@@ -662,19 +731,19 @@ impl Db {
     pub fn empty() -> Self {
         Self {
             me: String::new(),
-            who: Table::default(),
-            projects: Table::default(),
-            agents: Table::default(),
-            issues: Table::default(),
-            inbox: Table::default(),
-            snoozed: Table::default(),
-            quiet: Table::default(),
-            vault: Table::default(),
-            leases: Table::default(),
-            views: Table::default(),
+            who: vec![].into(),
+            projects: vec![].into(),
+            agents: vec![].into(),
+            issues: vec![].into(),
+            inbox: vec![].into(),
+            snoozed: vec![].into(),
+            quiet: vec![].into(),
+            vault: vec![].into(),
+            leases: vec![].into(),
+            views: vec![].into(),
             label_ids: HashMap::new(),
-            pages: Table::default(),
-            contacts: Table::default(),
+            pages: vec![].into(),
+            contacts: vec![].into(),
             timeline: Timeline {
                 months: vec![],
                 span: 151,
@@ -689,10 +758,9 @@ impl Db {
     /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
     /// server alone, so no change touches them.
     pub fn changed(&mut self, f: impl FnOnce(&mut Self)) -> Before {
-        let mut rows = Self::empty();
-        tables!(self, |t| t.watch());
+        let (mut rows, mut marks) = (Self::empty(), vec![]);
+        tables!(self, rows, |t, _old| t.watch());
         f(self);
-        let mut marks = vec![];
         tables!(self, rows, |t, old| {
             let past = t.past();
             *old = past.rows.into();
@@ -703,22 +771,40 @@ impl Db {
     }
     /// Take that change back, and nothing else.
     pub fn rewind(&mut self, before: Before) {
-        let Before { mut rows, marks } = before;
-        let mut marks = marks.into_iter();
+        let (mut rows, mut marks) = (before.rows, before.marks.into_iter());
         tables!(self, rows, |t, old| t.rewind(Past {
             marks: marks.next().unwrap_or_default(),
-            rows: old.take(),
+            rows: std::mem::take(&mut **old),
         }));
         self.derive();
     }
+    /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
+    /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
     pub fn issue(&self, id: &str) -> Option<&Issue> {
-        self.issues.iter().find(|i| i.id == id)
+        self.issues.iter().find(|i| i.is(id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.row(id)
+        self.issues.row(|i| i.is(id))
+    }
+    /// How a sentence names an issue.
+    pub fn called(&self, id: &str) -> String {
+        self.issue(id).map_or_else(|| id.into(), Issue::called)
     }
     pub fn project(&self, id: &str) -> Option<&Project> {
-        self.projects.iter().find(|p| p.id == id)
+        let mut all = self.projects.iter();
+        all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    /// The lasting IDs of an issue, a project and a person. One that is unknown stays as it is.
+    pub fn lasting_issue(&self, id: &str) -> String {
+        self.issue(id).map_or(id, Issue::lasting).into()
+    }
+    pub fn lasting_project(&self, id: &str) -> String {
+        let p = self.project(id);
+        p.map_or(id, |p| lasting(p.remote.as_ref(), &p.id)).into()
+    }
+    pub fn lasting_person(&self, id: &str) -> String {
+        let w = self.person(id);
+        w.map_or(id, |w| lasting(w.remote.as_ref(), &w.id)).into()
     }
     /// Whether it is you or an agent of yours.
     pub fn is_mine(&self, id: &str) -> bool {
@@ -738,10 +824,11 @@ impl Db {
         self.agents.iter().find(|a| a.id == id)
     }
     pub fn agent_mut(&mut self, id: &str) -> Option<&mut Agent> {
-        self.agents.row(id)
+        self.agents.row(|a| a.id == id)
     }
     pub fn person(&self, id: &str) -> Option<&Who> {
-        self.who.iter().find(|w| w.id == id)
+        let mut all = self.who.iter();
+        all.find(|w| w.id == id || is(w.remote.as_ref(), id))
     }
     pub fn name<'a>(&'a self, id: &'a str) -> &'a str {
         self.person(id).map_or(id, |w| &w.name)
@@ -757,13 +844,13 @@ impl Db {
         self.pages.iter().find(|p| p.key() == key)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.pages.row(id)
+        self.pages.row(|p| p.id == id)
     }
     pub fn contact(&self, id: &str) -> Option<&Contact> {
         self.contacts.iter().find(|c| c.id == id)
     }
     pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.row(id)
+        self.contacts.row(|c| c.id == id)
     }
     /// The step that is still ahead. A finished one is history.
     pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
@@ -874,12 +961,12 @@ mod tests {
         let mut d = db(list.collect());
         d.derive();
         let was = d.clone();
-        let mut before = d.changed(|d| {
+        let before = d.changed(|d| {
             d.issue_mut("Z-42").unwrap().prio = 1;
             d.issues.insert(0, Issue::new("Z-new", "New", Stored::Todo));
         });
         assert_ne!(d, was);
-        assert_eq!(before.kept(), 1);
+        assert_eq!(before.rows.issues.len(), 1);
         d.rewind(before);
         assert_eq!(d, was);
     }
