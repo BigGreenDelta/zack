@@ -450,13 +450,25 @@ pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
 }
 /// 28 high segmented control. The active part is a raised thumb on a recessed track, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
-    parts_of(t, name, parts).h(28.0)
+    parts_of(t, name, parts, true).h(28.0)
+}
+/// The same with icons only. Their names are read out and shown under the pointer.
+pub fn segment_icons(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, false).h(28.0)
 }
 /// The same where it may have less room than its parts need. They go on in a second line.
 pub fn segments(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
-    parts_of(t, name, parts).py(2.0).max_w_full().flex_wrap()
+    parts_of(t, name, parts, true)
+        .py(2.0)
+        .max_w_full()
+        .flex_wrap()
 }
-fn parts_of(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+fn parts_of(
+    t: &Tokens,
+    name: &str,
+    parts: Vec<(Option<El>, String, bool, Act)>,
+    words: bool,
+) -> El {
     row()
         .px(2.0)
         .gap(2.0)
@@ -477,9 +489,13 @@ fn parts_of(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>)
                 e = e.child(g);
             }
             let c = if active { t.ink } else { t.ink2 };
-            focusable(
+            e = if words {
                 e.child(txt(&label, num(MEDIUM), c))
-                    .role("radio")
+            } else {
+                e.help(&*label)
+            };
+            focusable(
+                e.role("radio")
                     .checked(active)
                     .label(label)
                     .on_press(on(act)),
@@ -628,7 +644,7 @@ pub fn header_in(
 pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 2] {
     // A name wider than `LONG` may shrink, and to be worth reading it needs `LEAST`.
     const LONG: f32 = 80.0;
-    const LEAST: f32 = 72.0;
+    const LEAST: f32 = 64.0;
     let wide = |l: &str| rune::text::measure(l, &[], MEDIUM, None).0.ceil() + 18.0;
     let long = |l: &str| wide(l) > LONG;
     let least = tabs.iter().map(|x| match &x.0 {
@@ -637,7 +653,7 @@ pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 
     });
     let many = least.sum::<f32>() > room;
     let mut strip = row().gap(2.0).py(4.0);
-    if tabs.iter().any(|x| long(&x.0)) {
+    if many || tabs.iter().any(|x| long(&x.0)) {
         strip = strip.min_w(0.0).shrink();
     }
     let strip = if many {

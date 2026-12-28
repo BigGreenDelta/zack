@@ -7,15 +7,28 @@ use zack_app::state::{Act, PTab, Screen, State};
 use zack_app::views;
 
 const SIZES: [(f32, f32); 3] = [(960.0, 600.0), (1280.0, 800.0), (1440.0, 900.0)];
+/// The same and what is left of it at 160 %.
+const ZOOMED: [((f32, f32), i32); 5] = [
+    (SIZES[0], 0),
+    (SIZES[1], 0),
+    (SIZES[2], 0),
+    (SIZES[0], 4),
+    (SIZES[1], 4),
+];
 const MEDIUM: rune::TextStyle = rune::TextStyle::new(13.0, 500.0).lh(20.0).tracking(-0.08);
 const LONG: &str = "Forward the reminders of the billing team to the shared inbox and answer everybody who wrote before the end of the week";
 
-fn ui((w, h): (f32, f32), change: impl FnOnce(&mut State)) -> Runtime<State> {
+fn ui(size: (f32, f32), change: impl FnOnce(&mut State)) -> Runtime<State> {
+    zoomed(size, 0, change)
+}
+/// `steps` of zoom: 4 are 160 %.
+fn zoomed((w, h): (f32, f32), steps: i32, change: impl FnOnce(&mut State)) -> Runtime<State> {
     let mut s = State::mock();
     change(&mut s);
     s.pointer = false;
     s.freeze();
     let mut rt = Runtime::new(s, views::view, (w, h), Env::new(true, 1.0));
+    rt.update(|s, tx| (0..steps).for_each(|_| zack_app::platform::window::zoom(s, 1, tx)));
     for _ in 0..3 {
         rt.frame(0.0);
     }
@@ -39,6 +52,19 @@ fn end(r: [f32; 4]) -> f32 {
 }
 fn apart(a: [f32; 4], b: [f32; 4]) -> bool {
     end(a) <= b[0] || end(b) <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
+}
+
+/// The switch between list and board.
+fn layouts(rt: &Runtime<State>) -> Option<[f32; 4]> {
+    let all = rt.elements();
+    let e = all.iter().find(|e| e.label.as_deref() == Some("Layout"));
+    e.map(|e| e.rect)
+}
+/// Where what is not covered ends.
+fn free(rt: &Runtime<State>) -> f32 {
+    let all = rt.elements();
+    let over = all.iter().find(|e| e.key.as_deref() == Some("inspector"));
+    over.map_or(end(by_key(rt, "panel")), |e| e.rect[0])
 }
 
 fn contacts(acts: impl IntoIterator<Item = ContactAct>) -> Vec<Act> {
@@ -211,10 +237,12 @@ fn how_to_connect_an_agent_is_never_cut() {
 /// A long name of a view ends with an ellipsis. With many views the others are reached sideways.
 #[test]
 fn a_view_is_never_cut_inside_its_name() {
-    for (size, open) in [(SIZES[0], false), (SIZES[1], true), (SIZES[2], true)] {
+    let beside = [(SIZES[1], 0, true), (SIZES[2], 0, true)];
+    let alone = ZOOMED.map(|(size, steps)| (size, steps, false));
+    for (size, steps, open) in alone.into_iter().chain(beside) {
         let mut acts = vec![Act::Go(Screen::Issues)];
         acts.extend(open.then(|| Act::Open("Z-42".into())));
-        let rt = ui(size, go(acts));
+        let rt = zoomed(size, steps, go(acts));
         let strip = by_key(&rt, "tabs");
         let all = rt.elements();
         let tabs: Vec<_> = all.iter().filter(|e| e.role == "tab").collect();
@@ -326,4 +354,167 @@ fn long_words_stay_in_their_column() {
         let keys = format!("{} keys", rt.state.db.vault[0].keys.len());
         assert!(apart(words(&rt, &keys), used), "{size:?}");
     }
+}
+
+/// However many views there are and however short their names, the tools beside them stay.
+#[test]
+fn many_short_views_leave_the_tools_in_the_window() {
+    for (size, steps) in ZOOMED {
+        for open in [false, true] {
+            let rt = zoomed(size, steps, |s| {
+                let names = "Q1 Q2 Q3 Q4 Bugs Ops API UI DB QA P0 P1 Sec Doc";
+                // One long name among them would already let all of them shrink.
+                let one = s.db.views[0].clone();
+                let views = names.split(' ').map(|name| {
+                    let mut v = one.clone();
+                    v.name = name.into();
+                    v
+                });
+                s.db.views = views.collect();
+                s.apply(Act::Go(Screen::Issues));
+                if open {
+                    s.apply(Act::Open("Z-42".into()));
+                }
+            });
+            let what = format!("{size:?} {steps} open {open}");
+            if open && steps > 0 {
+                // The panel has nearly all of the window, so the list stays whole below it.
+                continue;
+            }
+            let (strip, filter) = (by_key(&rt, "tabs"), by_key(&rt, "filter"));
+            assert!(strip[2] >= 30.0, "{what}: {strip:?}");
+            assert!(end(strip) <= filter[0], "{what}: {strip:?} {filter:?}");
+            let last = layouts(&rt).unwrap_or(filter);
+            assert!(end(filter) <= last[0] || last == filter, "{what}");
+            assert!(end(last) <= free(&rt), "{what}: {last:?}");
+        }
+    }
+}
+
+/// List or board can always be chosen. Only beside an open issue the switch may go.
+#[test]
+fn a_list_alone_can_always_become_a_board() {
+    let screens = [
+        ("all", vec![Act::Go(Screen::Issues)]),
+        ("my", vec![Act::Go(Screen::My)]),
+        ("contacts", contacts([])),
+    ];
+    for (size, steps) in ZOOMED {
+        for (what, acts) in &screens {
+            let mut rt = zoomed(size, steps, go(acts.clone()));
+            let what = format!("{what} at {size:?} {steps}");
+            let [x, y, w, h] = layouts(&rt).unwrap_or_else(|| panic!("{what}: no switch"));
+            assert!(x + w <= free(&rt), "{what}");
+            let all = rt.elements();
+            let parts: Vec<_> = all.iter().filter(|e| e.role == "radio").collect();
+            let names: Vec<_> = parts.iter().filter_map(|e| e.label.as_deref()).collect();
+            assert_eq!(names, ["List", "Board"], "{what}");
+            let (x, y) = (x + w - 12.0, y + h / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.1);
+            let on = rt.state.board || rt.state.contacts.board;
+            assert!(on, "{what}: a press does nothing");
+        }
+    }
+}
+
+/// The filters that are on, and the way to keep them, beside an open issue.
+#[test]
+fn every_filter_can_be_reached_beside_an_open_issue() {
+    for (size, steps) in ZOOMED {
+        for open in [false, true] {
+            if open && steps > 0 {
+                continue;
+            }
+            let rt = zoomed(size, steps, |s| {
+                s.apply(Act::Go(Screen::Issues));
+                s.apply(Act::SetFilter(Filter {
+                    st: Some(St::Needs),
+                    project: Some("checkout".into()),
+                    high: true,
+                    ..Filter::default()
+                }));
+                if open {
+                    s.apply(Act::Open("Z-42".into()));
+                }
+            });
+            let what = format!("{size:?} {steps} open {open}");
+            let all = rt.elements();
+            let mut bar: Vec<_> = all
+                .iter()
+                .filter(|e| {
+                    let label = e.label.as_deref().unwrap_or_default();
+                    label.starts_with("Remove filter") || label == "Save view"
+                })
+                .map(|e| e.rect)
+                .collect();
+            assert_eq!(bar.len(), 4, "{what}");
+            let list = by_key(&rt, "issues");
+            while let Some(a) = bar.pop() {
+                assert!(end(a) <= free(&rt), "{what}: {a:?}");
+                assert!(a[1] + a[3] <= list[1], "{what}: {a:?} over the list");
+                assert!(bar.iter().all(|b| apart(a, *b)), "{what}: {a:?}");
+            }
+        }
+    }
+}
+
+/// An issue opened from a contact lies over the header of the project like any other.
+#[test]
+fn the_header_of_contacts_ends_at_an_open_issue() {
+    for size in SIZES {
+        for board in [false, true] {
+            let rt = ui(size, |s| {
+                go(contacts([
+                    ContactAct::Board(board),
+                    ContactAct::Open("lena".into()),
+                ]))(s);
+                s.apply(Act::Open("Z-58".into()));
+            });
+            let free = free(&rt);
+            let what = format!("{size:?} board {board}");
+            let all = rt.elements();
+            let tabs: Vec<_> = all.iter().filter(|e| e.role == "tab").collect();
+            assert!(!tabs.is_empty(), "{what}");
+            for t in tabs {
+                assert!(end(t.rect) <= free, "{what}: {:?} {:?}", t.label, t.rect);
+            }
+            if let Some(r) = layouts(&rt) {
+                assert!(end(r) <= free, "{what}: {r:?}");
+            }
+        }
+    }
+}
+
+/// The header of a project gets higher beside the panel. The row somebody pressed stays in sight.
+#[test]
+fn the_pressed_row_stays_in_sight() {
+    let mut rt = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    let bottom = |rt: &Runtime<State>| {
+        let list = by_key(rt, "project-checkout");
+        list[1] + list[3]
+    };
+    let all = rt.elements();
+    let rows = all.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        key.starts_with("row-") && e.rect[1] + e.rect[3] <= bottom(&rt)
+    });
+    let last = rows.last().expect("a row in sight");
+    let (key, [x, y, _, h]) = (last.key.clone().unwrap(), last.rect);
+    let (x, y) = (x + 120.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for n in 1..4 {
+        rt.frame(0.02 * f64::from(n));
+    }
+    assert!(rt.state.open.is_some());
+    let row = by_key(&rt, &key);
+    let list = by_key(&rt, "project-checkout");
+    assert!(
+        row[1] >= list[1] && row[1] + row[3] <= bottom(&rt) + 0.5,
+        "{row:?} in {list:?}"
+    );
 }

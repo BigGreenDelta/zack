@@ -1,6 +1,6 @@
 //! Contacts of a project: one line to add, a list or a board by stage, and the drawer of one contact.
 use super::inspector::{drawer, line, prop_chip, section};
-use super::issues::{Head, TIGHT, blank_card, clamp, columns, title_width};
+use super::issues::{Head, ROOMY, TIGHT, blank_card, clamp, columns, layouts, title_width};
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
@@ -17,8 +17,9 @@ fn act(a: ContactAct) -> Act {
 }
 
 /// The end of the project's header. Without a contact there is only the menu that leads to the first.
-/// In a `tight` header only the tab that is on is named.
-pub fn header_end(s: &State, p: &Project, head: El, tight: bool) -> El {
+/// `width` is what the header has. Beside an open issue with little room only the tab that is on is
+/// named.
+pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
     let t = &s.t;
     let on = s.contacts.on;
     if !on && !s.db.contacts.iter().any(|c| c.project == p.id) {
@@ -32,7 +33,7 @@ pub fn header_end(s: &State, p: &Project, head: El, tight: bool) -> El {
     }
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));
     let mut tabs = vec![tab("Issues", false), tab("Contacts", true)];
-    if tight {
+    if s.open.is_some() && width < TIGHT {
         tabs.retain(|x| x.1);
     }
     let head = head.children(tab_strip(t, tabs, f32::MAX)).child(gap());
@@ -45,14 +46,11 @@ pub fn header_end(s: &State, p: &Project, head: El, tight: bool) -> El {
         let a = act(ContactAct::Board(board));
         (Some(ic(i, 14.0, c)), name.to_string(), now, a)
     };
-    head.child(segment(
-        t,
-        "Layout",
-        vec![
-            part(&icons::LIST, "List", false),
-            part(&icons::BOARD, "Board", true),
-        ],
-    ))
+    let parts = vec![
+        part(&icons::LIST, "List", false),
+        part(&icons::BOARD, "Board", true),
+    ];
+    head.children(layouts(s, width < ROOMY, parts))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {

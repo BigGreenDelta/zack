@@ -446,11 +446,8 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .child(bead(t, p.bead))
         .child(cut(&p.name, BOLD, t.ink));
     // The panel of an issue covers the header as well, that of a contact begins below it.
-    let covered = s.open.is_some() && !s.contacts.on;
-    let mut top = contacts::header_end(s, p, top, covered && room.list() < TIGHT);
-    if covered {
-        top = top.pr(10.0 + room.covered);
-    }
+    let covered = if s.open.is_some() { room.covered } else { 0.0 };
+    let top = contacts::header_end(s, p, top, room.width - covered).pr(10.0 + covered);
     if s.contacts.on {
         return col()
             .grow(1.0)
