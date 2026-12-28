@@ -18,7 +18,7 @@ pub(super) async fn group(tx: &mut Tx<'_>, j: &Job) -> Result<bool, ErrorCode> {
           AND slack_batch IS NULL AND NOT uncertain
           AND template_args->>'event'<>'edit' AND reason IS DISTINCT FROM 'quiet_hours'
           AND (attempts>0 OR created_at<=now()-interval '5 minutes'
-               OR ($4 AND template_args->>'event'='issue.assigned'))",
+               OR ($4 AND template_args->>'event'='issue.assigned'))")
         .bind(j.ws).bind(j.connector).bind(j.person).bind(j.event=="issue.assigned").fetch_all(&mut **tx).await.map_err(db)?;
     if ids.len() < 2 {
         return Ok(false);
