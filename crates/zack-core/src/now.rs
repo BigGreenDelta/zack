@@ -61,6 +61,7 @@ pub struct Shown {
 }
 
 /// The sessions that are open right now: the caller's own, or for a person those of their agents.
+/// A computer that only waits for work beats under the id of its connection and is no session.
 pub async fn shown(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Time, Vec<Shown>), ErrorCode> {
     let at = crate::access::now(tx).await?;
     let rows = sqlx::query(concat!(
@@ -75,6 +76,7 @@ pub async fn shown(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Time, Vec<Shown>
          WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND c.revoked_at IS NULL
            AND a.kind='agent' AND a.enabled AND a.archived_at IS NULL AND (a.id=$2 OR a.owner_id=$2)
            AND s.listener AND s.last_seen>clock_timestamp()-make_interval(secs=>$5)
+           AND s.session_id<>s.connection_id
          ORDER BY s.created_at,s.id LIMIT 200"
     ))
     .bind(viewer.workspace)

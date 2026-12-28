@@ -198,7 +198,28 @@ pub fn life(t: &Tokens, line: &Line) -> El {
         .min_w(0.0)
         .items_center()
         .child(life_dot(t, line.standing, 6.0))
-        .child(cut(&line.words, num(META), t.ink2))
+        .child(said(line, num(META), t.ink2))
+}
+/// The words of a line, and behind them the age. A narrow place cuts the words and keeps the age.
+pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
+    let age = line
+        .age
+        .as_ref()
+        .map(|age| txt(format!("· {age}"), style, ink));
+    row()
+        .min_w(0.0)
+        .gap((style.size * 0.3).round())
+        .child(cut(&line.words, style, ink))
+        .children(age)
+}
+/// How many sessions wait for this person and how many are at work.
+pub fn tally(wait: usize, work: usize) -> String {
+    match (wait, work) {
+        (0, 0) => "All quiet".into(),
+        (w, 0) => format!("{w} waiting"),
+        (0, w) => format!("{w} active"),
+        (a, b) => format!("{a} waiting · {b} active"),
+    }
 }
 /// The questions about an issue that wait for this person. A press opens the first of them.
 pub fn questions(s: &State, i: &Issue) -> Option<El> {

@@ -5,6 +5,7 @@ use crate::icons;
 use crate::now::{self, Life, Line};
 use crate::state::{Act, State};
 use rune::{El, TextStyle, col, row};
+use zack_proto::now::Standing;
 
 const EDGE: f32 = 32.0;
 const HEAD: f32 = 64.0;
@@ -28,6 +29,11 @@ fn fit(n: usize, width: f32, height: f32) -> (usize, f32) {
 pub fn view(s: &State, (width, height): (f32, f32)) -> El {
     let t = &s.t;
     let all = s.lives.sorted();
+    let count = |of: fn(&Standing) -> bool| all.iter().filter(|(_, l)| of(&l.standing)).count();
+    let wait = count(|s| *s == Standing::Needs);
+    let work = count(|s| matches!(s, Standing::Working | Standing::Quiet));
+    // The view can be longer than the screen, so the numbers stand at its top.
+    let tally = (!all.is_empty()).then(|| txt(tally(wait, work), num(SECTION), t.ink2));
     let head = row()
         .h(HEAD)
         .px(EDGE)
@@ -35,6 +41,7 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
         .items_center()
         .window_drag()
         .child(txt("Now", PAGE, t.ink))
+        .children(tally)
         .child(gap())
         .child(icon_button(t, &icons::X, "Close, Esc", Act::Wall));
     let page = col()
@@ -64,12 +71,14 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
     // Down the first column and then down the next, so the first ones stay together.
     let long = all.len().div_ceil(columns);
     let columns = all.chunks(long).map(|part| {
-        let rows = part.iter().map(|(life, line)| one(s, life, line, high));
+        let rows = part
+            .iter()
+            .map(|(life, line)| one(s, life, line, (wide, high)));
         col().w(wide).children(rows)
     });
     page.child(scroll("now-rows").child(row().px(EDGE).gap(GAP).items_start().children(columns)))
 }
-fn one(s: &State, life: &Life, line: &Line, high: f32) -> El {
+fn one(s: &State, life: &Life, line: &Line, (wide, high): (f32, f32)) -> El {
     let t = &s.t;
     let (title, about) = now::title(&s.db, life);
     // The words get what the row has: two lines and the air around them.
@@ -86,7 +95,7 @@ fn one(s: &State, life: &Life, line: &Line, high: f32) -> El {
         .items_center()
         .child(cut(&title, large, t.ink))
         .child(gap())
-        .child(cut(&about, small, t.ink3).max_w(high * 4.4));
+        .child(cut(&about, small, t.ink3).max_w(wide * 0.6));
     row()
         .key(format!("now-{}", life.session))
         .h(high)
@@ -96,11 +105,14 @@ fn one(s: &State, life: &Life, line: &Line, high: f32) -> El {
         .role("listitem")
         .label(format!("{title}, {}", line.said))
         .child(life_dot(t, line.standing, (high * 0.17).round()))
-        .child(col().grow(1.0).w(0.0).min_w(0.0).child(top).child(cut(
-            &line.words,
-            num(second),
-            t.ink2,
-        )))
+        .child(
+            col()
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .child(top)
+                .child(said(line, num(second), t.ink2)),
+        )
 }
 
 #[cfg(test)]

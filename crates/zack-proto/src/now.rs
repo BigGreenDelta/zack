@@ -153,20 +153,25 @@ pub fn standing(state: Presence, age: Option<i64>) -> Standing {
 /// The line under a session: what it does and since when, or what it did last. The age is always
 /// there, because a record cannot say that a question waits in a window.
 pub fn line(state: Presence, doing: Option<&Doing>, age: Option<i64>) -> String {
+    match parts(state, doing, age) {
+        (words, Some(age)) => format!("{words} · {age}"),
+        (words, None) => words,
+    }
+}
+/// The words of the line and the age behind them. Where a line is too long, the words are cut.
+pub fn parts(state: Presence, doing: Option<&Doing>, age: Option<i64>) -> (String, Option<String>) {
     match state {
-        Presence::WaitingForHuman => return "Waiting for you".into(),
-        Presence::HandingOff => return "Waiting for another agent".into(),
-        Presence::Idle => return "Idle".into(),
+        Presence::WaitingForHuman => return ("Waiting for you".into(), None),
+        Presence::HandingOff => return ("Waiting for another agent".into(), None),
+        Presence::Idle => return ("Idle".into(), None),
         Presence::Working => {}
     }
-    let words = doing.map(Doing::words);
-    match (words, age) {
-        (None, None) => "Working".into(),
-        (None, Some(age)) if age < FRESH => "Working".into(),
-        (None, Some(age)) => format!("Quiet for {}", since(age)),
-        (Some(words), None) => words,
-        (Some(words), Some(age)) if age < FRESH => format!("{words} · {}", since(age)),
-        (Some(words), Some(age)) => format!("Last: {words} · {}", since(age)),
+    let old = age.filter(|age| *age >= FRESH);
+    match (doing.map(Doing::words), old) {
+        (None, None) => ("Working".into(), None),
+        (None, Some(age)) => (format!("Quiet for {}", since(age)), None),
+        (Some(words), None) => (words, age.map(since)),
+        (Some(words), Some(age)) => (format!("Last: {words}"), Some(since(age))),
     }
 }
 /// Steps of five seconds, so a line that nobody touches does not change with every look.

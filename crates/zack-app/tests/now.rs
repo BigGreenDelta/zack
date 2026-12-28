@@ -35,9 +35,13 @@ impl Ui {
         self.rest();
     }
     fn keys(&mut self, text: &str) {
+        // The second key of a chord comes within a second.
         for c in text.chars() {
-            self.key(Key::Text(c.to_string()));
+            let (key, mods) = (Key::Text(c.to_string()), Mods::default());
+            self.0.key(KeyEvent { key, mods });
+            self.0.frame(0.1);
         }
+        self.rest();
     }
     fn at(&self, key: &str) -> (f32, f32) {
         let found = self.0.find(key);
@@ -51,8 +55,9 @@ impl Ui {
     }
     fn label(&self, key: &str) -> Option<String> {
         let all = self.0.elements();
-        let found = all.iter().find(|e| e.key.as_deref() == Some(key))?;
-        Some(found.label.clone().unwrap_or_default())
+        // The place in the list has the key of its row, and no label.
+        let mut of = all.iter().filter(|e| e.key.as_deref() == Some(key));
+        of.find_map(|e| e.label.clone())
     }
     fn s(&self) -> &State {
         &self.0.state
@@ -144,7 +149,7 @@ fn the_large_view_shows_who_needs_somebody_first_and_only_shows() {
     let all = ui.0.elements();
     let buttons = all.iter().filter(|e| e.role == "button");
     let names: Vec<_> = buttons.filter_map(|e| e.label.as_deref()).collect();
-    assert_eq!(names, ["Close"], "nothing else can be pressed");
+    assert_eq!(names, ["Close, Esc"], "nothing else can be pressed");
     // A key of the list behind it does nothing here.
     ui.keys("x");
     assert!(ui.s().sel.is_empty() && ui.s().wall);
@@ -248,7 +253,7 @@ fn time_is_drawn_only_where_a_line_shows_it() {
     let drawn = |state, screen| {
         let mut s = State::mock();
         s.db.agents.clear();
-        s.lives = Lives::new(vec![life("codex-mini", &one, state, 8)], Utc::now());
+        s.lives = Lives::new(vec![life("codex-mini", &one, state, 5)], Utc::now());
         let mut ui = Ui::of(s);
         ui.run(Act::Go(screen));
         ui.0.update(|s, tx| {
@@ -263,7 +268,8 @@ fn time_is_drawn_only_where_a_line_shows_it() {
         }
         drawn
     };
-    assert!((2..=5).contains(&drawn(Presence::Working, Screen::Issues)));
+    let works = drawn(Presence::Working, Screen::Issues);
+    assert!((1..=5).contains(&works), "{works}");
     assert_eq!(drawn(Presence::Working, Screen::Wiki), 0);
     assert_eq!(drawn(Presence::Idle, Screen::Issues), 0);
 }

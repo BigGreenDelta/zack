@@ -163,6 +163,8 @@ pub(super) const ROOMY: f32 = 640.0;
 pub(super) const TIGHT: f32 = 420.0;
 /// What an agent does stands behind the title and never takes the title's room.
 const LIFE: f32 = 240.0;
+/// Below this the labels make room for it.
+const LABELS: f32 = 900.0;
 
 /// Grouped rows, used by the issue lists, project pages and cycles. `width` is what they have.
 pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
@@ -488,14 +490,21 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
                 .child(number(t, i, META, t.ink3)),
         )
         .child(cut(&i.title, style, ink))
-        .children(lock(t, i.private))
-        .children(questions(s, i));
+        .children(lock(t, i.private));
     let roomy = width >= ROOMY;
     // The dashed frame still says that it is a draft. The open issue has the button as well.
     let tight = width < TIGHT;
+    if !tight {
+        e = e.children(questions(s, i));
+    }
     let line = s.lives.issue(i);
     if let Some(line) = line.as_ref().filter(|_| !tight) {
-        e = e.child(low(life(t, line)).max_w(LIFE).shrink());
+        let words = low(life(t, line));
+        e = e.child(match line.age {
+            // The name of a file can be cut, but not to nothing.
+            Some(_) => words.max_w(LIFE).min_w(LIFE / 2.0).shrink(),
+            None => words,
+        });
     }
     if i.draft && !tight {
         e = e.child(low(cut(format!("by {}", s.db.name(&i.who)), META, t.ink3)));
@@ -503,7 +512,7 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     e = e.child(gap());
     if i.draft && !tight {
         e = e.child(approve(s, i));
-    } else if roomy {
+    } else if roomy && (line.is_none() || width >= LABELS) {
         e = e.children(i.labels.iter().map(|l| tag(t, l).max_w(120.0)));
     }
     if let Some((n, st)) = i.pr.filter(|_| roomy) {

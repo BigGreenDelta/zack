@@ -32,6 +32,8 @@ pub struct Lives {
 pub struct Line {
     pub standing: Standing,
     pub words: String,
+    /// How old that is.
+    pub age: Option<String>,
     /// The same without the time, for whoever listens to it.
     pub said: String,
 }
@@ -70,9 +72,11 @@ impl Lives {
     }
     pub fn line(&self, life: &Life) -> Line {
         let age = self.age(life);
+        let (words, old) = now::parts(life.state, life.doing.as_ref(), age);
         Line {
             standing: now::standing(life.state, age),
-            words: now::line(life.state, life.doing.as_ref(), age),
+            words,
+            age: old,
             said: now::line(life.state, life.doing.as_ref(), None),
         }
     }
@@ -142,6 +146,7 @@ impl State {
                 standing: Standing::Quiet,
                 said: words.clone(),
                 words,
+                age: None,
             })
         })
     }
@@ -189,11 +194,13 @@ mod tests {
             life("b", Presence::Working, 10, at),
         );
         let line = of(vec![old.clone(), new.clone()]).issue(&issue).unwrap();
-        assert_eq!(line.words, "Editing auth.rs · 10 s");
+        assert_eq!(line.words, "Editing auth.rs");
+        assert_eq!(line.age.as_deref(), Some("10 s"));
         let quiet = life("c", Presence::Working, 400, at);
         let line = of(vec![old, new, quiet]).issue(&issue).unwrap();
         assert_eq!(line.standing, Standing::Quiet);
-        assert_eq!(line.words, "Last: Editing auth.rs · 6 min");
+        assert_eq!(line.words, "Last: Editing auth.rs");
+        assert_eq!(line.age.as_deref(), Some("6 min"));
         let other = Issue::new("Z-2", "Other", Stored::InProgress);
         assert_eq!(of(vec![]).issue(&issue), None);
         assert_eq!(

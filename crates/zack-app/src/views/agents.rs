@@ -103,8 +103,11 @@ fn agents(s: &State) -> El {
             }
             None => state_dot(s, a.state),
         };
-        let words = line.as_ref().map_or(a.state.name(), |line| &line.words);
-        let mut state = row().child(dot).child(cut(words, num(BODY), t.ink));
+        let words = match &line {
+            Some(line) => said(line, num(BODY), t.ink),
+            None => cut(a.state.name(), num(BODY), t.ink),
+        };
+        let mut state = row().child(dot).child(words);
         if !a.on.is_empty() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }

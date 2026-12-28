@@ -687,12 +687,7 @@ fn presence(s: &State, mini: bool) -> El {
     if lead.is_empty() {
         badges = badges.child(badge(s, &d.me));
     }
-    let words = match (wait, work) {
-        (0, 0) => "All quiet".to_string(),
-        (w, 0) => format!("{w} waiting"),
-        (0, w) => format!("{w} active"),
-        (a, b) => format!("{a} waiting · {b} active"),
-    };
+    let words = tally(wait, work);
     let mut e = row()
         .key("presence")
         .h(42.0)
