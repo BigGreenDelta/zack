@@ -3982,8 +3982,6 @@ fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     let device = Device::new(&origin);
     let mut ui = window(&device);
     wait(&mut ui, "the card", |s| s.ask(I1).is_some());
-    // It waits for this person, so it makes the sound of a new question.
-    assert_eq!(ui.state.ask(I1).unwrap().asked, ui.state.db.me);
     face(&mut ui, I1);
     (fake, device, ui)
 }
@@ -4022,6 +4020,8 @@ fn finished_work_is_the_first_card_and_says_whose_word_its_proof_is() {
         (ask.q.as_str(), ask.from.as_str()),
         ("Verify webhooks", "codex-hetzner")
     );
+    // The sound of a new card rings only for the person it waits for.
+    assert_eq!(ask.asked, "leo");
     let facts: Vec<(&str, &str, &str)> = ask
         .facts
         .iter()

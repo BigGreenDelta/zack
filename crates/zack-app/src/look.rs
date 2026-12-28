@@ -4,8 +4,15 @@
 //! tints over what the system blurs behind the window, and [`readable`] moves each text colour until
 //! it reaches 4.5:1 on the worst surface over the worst wallpaper.
 use crate::theme::{Accent, Status, Theme, Tokens};
+use file::{Entry, Shelf};
 use rune::Color;
 use std::cell::Cell;
+use std::path::Path;
+use std::sync::Arc;
+
+mod derive;
+pub mod file;
+pub use derive::accent;
 
 /// What the system puts behind the window.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +55,11 @@ pub struct Look {
     clear: Tokens,
     /// Set by every frame: the system shows its material right now.
     shows: Cell<bool>,
+    /// The file it comes from. None is one of the four themes.
+    pub file: Option<Arc<Entry>>,
+    pub shelf: Arc<Shelf>,
+    /// The accent of the four themes, while a file brings its own.
+    pub family: Accent,
 }
 impl std::ops::Deref for Look {
     type Target = Tokens;
@@ -61,49 +73,104 @@ impl std::ops::Deref for Look {
 }
 impl Look {
     pub fn new(theme: Theme, accent: Accent) -> Self {
-        Self::of(theme, accent, if theme == Theme::Glass { 60 } else { 0 })
-    }
-    fn of(theme: Theme, accent: Accent, glass: u8) -> Self {
         let solid = Tokens::new(theme, accent);
+        Self {
+            glass: 0,
+            clear: solid,
+            solid,
+            shows: Cell::new(false),
+            file: None,
+            shelf: Shelf::read(None).into(),
+            family: accent,
+        }
+        .theme(theme)
+    }
+    fn with(&self, solid: Tokens, glass: u8) -> Self {
         Self {
             glass,
             clear: thin(&solid, glass, Behind::HERE),
             solid,
-            shows: Cell::new(false),
+            ..self.clone()
         }
     }
+    pub fn theme(&self, theme: Theme) -> Self {
+        let glass = if theme == Theme::Glass { 60 } else { 0 };
+        let mut look = self.with(Tokens::new(theme, self.family), glass);
+        look.file = None;
+        look
+    }
+    pub fn from_file(&self, e: Arc<Entry>) -> Self {
+        let mut look = self.with(e.paint, e.sheet.glass.min(100));
+        look.file = Some(e);
+        look
+    }
     pub fn with_accent(&self, accent: Accent) -> Self {
-        Self::of(self.theme, accent, self.glass)
+        let Some(e) = &self.file else {
+            let mut look = self.with(Tokens::new(self.theme, accent), self.glass);
+            look.family = accent;
+            return look;
+        };
+        self.with(derive::derive(&e.sheet, accent), self.glass)
     }
     pub fn with_glass(&self, glass: u8) -> Self {
-        Self::of(self.theme, self.accent_name, glass.min(100))
+        self.with(self.solid, glass.min(100))
+    }
+    /// Reads the folder of looks again. A changed file shows at once, a broken one changes nothing.
+    pub fn read(&self, dir: &Path) -> Self {
+        let shelf = Shelf::read(Some(dir));
+        let now = self.file.as_ref().and_then(|old| {
+            let new = shelf.find(&old.id)?;
+            (new.sheet != old.sheet).then_some(new)
+        });
+        let mut look = now.map_or_else(|| self.clone(), |e| self.from_file(e));
+        look.shelf = shelf.into();
+        look
+    }
+    /// The file to send to somebody, with accent and glass as they are now.
+    pub fn sheet(&self) -> Option<String> {
+        let mut sheet = self.file.as_ref()?.sheet.clone();
+        (sheet.accent, sheet.glass) = (self.accent_name.reference(), self.glass);
+        toml::to_string(&sheet).ok()
     }
     pub fn show(&self, on: bool) {
         self.shows.set(on);
     }
-    /// `glass steel 40`. Older versions wrote and read the first two words.
+    /// `glass steel 40` or `evening - 40`. Older versions wrote and read the first two words.
     pub fn parse(&self, text: &str) -> Self {
         let mut words = text.split_whitespace();
-        let theme = words.next().and_then(Theme::parse);
-        let accent = words.next().and_then(Accent::parse);
-        let look = Self::new(
-            theme.unwrap_or(self.theme),
-            accent.unwrap_or(self.accent_name),
-        );
+        let id = words.next().unwrap_or_default();
+        let look = match self.shelf.find(id) {
+            Some(e) => self.from_file(e),
+            None => self.theme(Theme::parse(id).unwrap_or(self.theme)),
+        };
+        let look = match words.next().and_then(Accent::parse) {
+            Some(accent) => look.with_accent(accent),
+            None => look,
+        };
         match words.next().and_then(|n| n.parse().ok()) {
             Some(glass) => look.with_glass(glass),
             None => look,
         }
     }
     pub fn text(&self) -> String {
-        let accent = self.accent_name.name().to_lowercase();
-        format!("{} {accent} {}", self.theme.id(), self.glass)
+        let (mut accent, mut glass) = (self.accent_name.text(), self.glass.to_string());
+        let Some(e) = &self.file else {
+            return format!("{} {accent} {glass}", self.theme.id());
+        };
+        // What the file says itself is left to the file, or it could not be edited any more.
+        if self.accent_name == e.paint.accent_name {
+            accent = "-".into();
+        }
+        if self.glass == e.sheet.glass.min(100) {
+            glass = "-".into();
+        }
+        format!("{} {accent} {glass}", e.id)
     }
 }
 
 // ── Colour sums, in sRGB like the renderer ─────────────────────────────────
 
-fn encode(x: f32) -> f32 {
+pub(crate) fn encode(x: f32) -> f32 {
     if x <= 0.0031308 {
         x * 12.92
     } else {
@@ -194,7 +261,14 @@ fn thin(s: &Tokens, glass: u8, behind: Behind) -> Tokens {
     b.drawer = veil(s.drawer, 0.9);
     b.group = s.group.alpha(0.0);
 
-    let grounds = surfaces(&t, behind);
+    settle(&mut t, behind, k);
+    t
+}
+
+/// Every ink and glyph moves until it reads on the worst surface. `k` is how clear the glass is.
+fn settle(t: &mut Tokens, behind: Behind, k: f32) {
+    let dark = t.theme.is_dark();
+    let grounds = surfaces(t, behind);
     let text = |c: Color| readable(c, &grounds, TEXT, dark);
     let glyph = |c: Color| readable(c, &grounds, GLYPH, dark);
     let status = |x: Status| {
@@ -220,7 +294,6 @@ fn thin(s: &Tokens, glass: u8, behind: Behind) -> Tokens {
     for word in [&mut b.needs, &mut b.working, &mut b.blocked, &mut b.done] {
         *word = status(*word);
     }
-    t
 }
 
 /// Every colour text can lie on, over the darkest and the lightest the material gets.
@@ -241,6 +314,7 @@ fn surfaces(t: &Tokens, behind: Behind) -> Vec<Color> {
                 let fills = [t.hover, t.selected, t.cursor, t.control, t.field, t.track];
                 all.push(g);
                 all.extend(fills.map(|x| over(x, g)));
+                all.push(over(t.accent.tint, g));
             }
         }
     }
@@ -283,26 +357,26 @@ mod tests {
         ]
     }
 
+    pub fn reads(t: &Tokens, on: &[Color], name: &str) {
+        for ink in inks(t) {
+            let c = worst(ink, on);
+            assert!(c >= 4.5, "{name}: {ink:?} {c}");
+        }
+        for glyph in [
+            t.idle,
+            t.accent.mark,
+            t.needs.glyph,
+            t.working.glyph,
+            t.blocked.glyph,
+            t.done.glyph,
+        ] {
+            let c = worst(glyph, on);
+            assert!(c >= 3.0, "{name}: {glyph:?} {c}");
+        }
+    }
     #[test]
     fn text_on_glass_reads_over_any_wallpaper() {
-        each(|t, behind, name| {
-            let g = surfaces(t, behind);
-            for ink in inks(t) {
-                let c = worst(ink, &g);
-                assert!(c >= 4.5, "{name}: {ink:?} {c}");
-            }
-            for glyph in [
-                t.idle,
-                t.accent.mark,
-                t.needs.glyph,
-                t.working.glyph,
-                t.blocked.glyph,
-                t.done.glyph,
-            ] {
-                let c = worst(glyph, &g);
-                assert!(c >= 3.0, "{name}: {glyph:?} {c}");
-            }
-        });
+        each(|t, behind, name| reads(t, &surfaces(t, behind), &name));
     }
     /// Orange means "somebody needs you", so it has to stay a strong orange.
     #[test]

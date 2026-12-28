@@ -31,6 +31,10 @@ fn theme_popover(s: &mut State, t: Theme) {
     theme(s, t);
     at(s, [Act::ThemePicker]);
 }
+fn look(s: &mut State, id: &str) {
+    theme_popover(s, Theme::Dark);
+    at(s, [Act::Look(id.into())]);
+}
 fn accent(s: &mut State, a: Accent) {
     at(s, [Act::Go(Screen::Inbox), Act::Accent(a)]);
 }
@@ -188,6 +192,8 @@ pub static SCENES: &[Scene] = &[
     ("theme-glass", |s| theme(s, Theme::Glass)),
     ("theme-popover-glass", |s| theme_popover(s, Theme::Glass)),
     ("theme-popover-light", |s| theme_popover(s, Theme::Light)),
+    ("look-evening", |s| look(s, "evening")),
+    ("look-frost", |s| look(s, "frost")),
     ("accent-ember", |s| accent(s, Accent::Ember)),
     ("accent-cobalt", |s| accent(s, Accent::Cobalt)),
     ("accent-emerald", |s| accent(s, Accent::Emerald)),
