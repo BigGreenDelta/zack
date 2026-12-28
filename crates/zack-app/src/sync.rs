@@ -2434,7 +2434,8 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
             }
             "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
-                    !["id", "expected", "base", "own", "archived"].contains(&x.0.as_str())
+                    !["id", "expected", "base", "own"].contains(&x.0.as_str())
+                        && (x.0 != "archived" || p.op == "project.save")
                 }) {
                     set(&mut rows, k, v.clone());
                 }
@@ -2771,10 +2772,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     };
 
     let mut projects: HashMap<String, String> = HashMap::new();
-    for (n, r) in all("project")
-        .filter(|r| r.data["archived"] != true)
-        .enumerate()
-    {
+    for (n, r) in all("project").enumerate() {
         let d = &r.data;
         // A new one has no short name before the server gave it one.
         let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
@@ -3449,6 +3447,12 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             filter,
             caption: String::new(),
         });
+    }
+    let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
+    let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
+    db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));
+    for id in archived("project").filter_map(|r| projects.get(&r.id)) {
+        db.archive_project(id);
     }
     db.derive();
     db

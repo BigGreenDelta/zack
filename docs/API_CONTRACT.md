@@ -123,9 +123,9 @@ Filter = {project?:Id,assignee?:Id,parent?:Id,labels?:Id[],status?:Status[],prio
 Stand = {goal:str,done:str,next:str,where:str,open:str}
 Fields = {title:str,body?:str,project?:Id,side?:Side,priority?:Priority,assignee?:Id,parent?:Id,
   labels?:Id[],milestone?:Id,cycle?:Id,scope?:Scope,stand?:Stand,due_on?:Date,planned_on?:Date}
-Patch = partial Fields + {renew_backlog?:bool}
+Patch = partial Fields + {renew_backlog?:bool,archived?:bool}
 Mode = draft | commit
-Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time}
+Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}

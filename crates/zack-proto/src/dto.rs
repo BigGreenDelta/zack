@@ -976,6 +976,13 @@ pub struct Patch {
     )]
     #[schemars(with = "bool")]
     pub renew_backlog: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1094,6 +1101,14 @@ pub struct Issue {
     #[schemars(with = "Time")]
     pub expires_at: Option<Time>,
     pub updated_at: Time,
+    /// Only there, as `true`, on an archived one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,

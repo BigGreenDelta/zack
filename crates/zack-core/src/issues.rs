@@ -36,12 +36,13 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         creator: row.get("creator_id"),
         expires_at: row.get("expires_at"),
         updated_at: row.get("updated_at"),
+        archived: row.get::<bool, _>("archived").then_some(true),
     })
 }
 macro_rules! issue_columns {
     () => {
         "i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
-         i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,
+         i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels"
     };
 }
@@ -134,6 +135,14 @@ impl Loaded {
 }
 
 pub(crate) async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Loaded, ErrorCode> {
+    let found = held(tx, viewer, id).await?;
+    match found.issue.archived {
+        None => Ok(found),
+        Some(_) => Err(NotFound),
+    }
+}
+/// The same for one that may be archived.
+async fn held(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Loaded, ErrorCode> {
     let row = sqlx::query(concat!(
         "SELECT ",
         issue_columns!(),
@@ -141,7 +150,7 @@ pub(crate) async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Loa
         human_of!("i.workspace_id", "i.creator_id"),
         " AS owner,",
         human_of!("i.workspace_id", "i.assignee_id"),
-        " AS assignee_owner FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND ",
+        " AS assignee_owner FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND NOT i.withdrawn AND ",
         issue_visible!(),
         " FOR UPDATE OF i"
     ))
@@ -168,10 +177,20 @@ pub(crate) async fn issues(
     viewer: &Viewer,
     ids: &[Id],
 ) -> Result<Vec<Issue>, ErrorCode> {
+    let mut found = kept(tx, viewer, ids).await?;
+    found.retain(|i| i.archived.is_none());
+    Ok(found)
+}
+/// The same with the archived ones.
+pub(crate) async fn kept(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    ids: &[Id],
+) -> Result<Vec<Issue>, ErrorCode> {
     sqlx::query(concat!(
         "SELECT ",
         issue_columns!(),
-        " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($5) AND i.archived_at IS NULL AND ",
+        " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($5) AND NOT i.withdrawn AND ",
         issue_visible!(),
         " ORDER BY i.id"
     ))
@@ -201,7 +220,7 @@ pub(crate) async fn stored_issues(
         concat!(
             "SELECT ",
             issue_columns!(),
-            " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($2) AND i.archived_at IS NULL"
+            " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($2) AND NOT i.withdrawn"
         ),
     )
     .await?
@@ -633,7 +652,10 @@ async fn check(
                 .await?
                 .pop()
                 .ok_or(NotFound)?;
-            if project.archived && changed(|i| i.project).is_some() {
+            if project.archived
+                && changed(|i| i.project).is_some()
+                && !crate::projects::quiet(tx, ws, id).await?
+            {
                 return Err(wrong("project"));
             }
             if i.side.is_some() && project.tier != Tier::Produkt {
@@ -677,7 +699,9 @@ async fn check(
         if id == i.id {
             return Err(InvalidTransition);
         }
-        let parent = issues(tx, viewer, &[id]).await?.pop().ok_or(NotFound)?;
+        let mut parent = kept(tx, viewer, &[id]).await?;
+        parent.retain(|p| p.archived.is_none() || changed(|i| i.parent).is_none());
+        let parent = parent.pop().ok_or(NotFound)?;
         if parent.project != i.project {
             return Err(wrong("parent"));
         }
@@ -813,6 +837,7 @@ async fn write(
     let done = sqlx::query(
         "UPDATE issues SET title=$3,body=$4,project_id=$5,side=$6,priority=$7,assignee_id=$8,parent_id=$9,milestone_id=$10,
            cycle_id=$11,scope=$12,stand=$13,due_on=$14,planned_on=$15,status=$16,expires_at=$17,evidence=$18,
+           archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,
            rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND rev=$19",
     )
     .bind(viewer.workspace)
@@ -834,6 +859,7 @@ async fn write(
     .bind(i.expires_at)
     .bind(evidence)
     .bind(i.rev.get())
+    .bind(i.archived == Some(true))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -847,8 +873,9 @@ async fn write(
         i.labels.as_deref().unwrap_or_default(),
     )
     .await?;
-    let saved = lock(tx, viewer, i.id).await?;
+    let saved = held(tx, viewer, i.id).await?;
     if let Some(assignee) = saved.issue.assignee
+        && saved.issue.archived.is_none()
         && saved.issue.scope == Some(Scope::Private)
         && !actor_sees_issue(tx, viewer.workspace, assignee, i.id).await?
     {
@@ -902,6 +929,7 @@ async fn from_fields(
         creator,
         expires_at: None,
         updated_at: now(tx).await?,
+        archived: None,
     })
 }
 
@@ -1006,20 +1034,31 @@ async fn record_with(
         Some(b) if b.issue.scope == Some(Scope::Private) => b.audience(),
         _ => after.audience(),
     };
-    if before.is_some_and(|b| b.issue.scope != after.issue.scope) {
+    let moved = |b: &Loaded| b.issue.scope != after.issue.scope;
+    // Its comments and relations left the replicas that loaded meanwhile. They come back with it.
+    let turned = before.is_some_and(|b| b.issue.archived != after.issue.archived);
+    let (kind, id) = ("issue", after.issue.id);
+    if before.is_some_and(moved)
+        || turned
+            && (after.issue.archived.is_none()
+                || crate::access::cited(tx, call.auth.workspace, kind, id).await?)
+    {
         bump_epoch(tx, call.auth.workspace).await?;
     }
     let mut frame = Frame::default();
     let event = frame.event(op, vec![subject.clone()], changes, true, audience);
     frame.upsert("issue", after.issue.id, after.issue.rev);
     // Work that somebody else ended is news to whoever wanted it or was at it.
-    let ended = |i: &Issue| i.status == Status::Canceled;
+    let ended = |i: &Issue| i.status == Status::Canceled || i.archived.is_some();
     if ended(&after.issue) && before.is_some_and(|b| !ended(&b.issue)) {
         frame.signal(
             event,
             SignalKind::Outcome,
             subject,
-            Some(wire(&after.issue.status)),
+            Some(match after.issue.archived {
+                Some(_) => "archived".into(),
+                None => wire(&after.issue.status),
+            }),
             after.affected(call.auth.actor),
             None,
         );
@@ -1312,6 +1351,26 @@ async fn candidate(
         let (next, _) = fsm::issue::step(Some(state), fsm::issue::Event::RenewBacklog, ctx)?;
         i.expires_at = next.expires_at;
     }
+    match p.archived {
+        Some(true) => i.archived = Some(true),
+        Some(false) => {
+            i.archived = None;
+            i.expires_at = match i.expires_at {
+                Some(_) => Some(now(tx).await? + chrono::Duration::hours(168)),
+                None => None,
+            };
+            // It comes back alone if its parent went elsewhere meanwhile.
+            if let Some(parent) = i.parent {
+                let fits = |q: &Issue| {
+                    q.project == i.project
+                        && (q.scope == i.scope || q.scope != Some(Scope::Private))
+                };
+                let parent = kept(tx, viewer, &[parent]).await?;
+                i.parent = i.parent.filter(|_| parent.first().is_some_and(fits));
+            }
+        }
+        None => {}
+    }
     check(tx, viewer, &i, Some(&old.issue), old.owner).await?;
     Ok(i)
 }
@@ -1331,7 +1390,13 @@ pub async fn issue_update(
     mut input: IssueUpdateInput,
 ) -> Result<IssueUpdateOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    let old = lock(tx, &viewer, input.id).await?;
+    let old = match input.patch.archived {
+        Some(false) => held(tx, &viewer, input.id).await?,
+        _ => lock(tx, &viewer, input.id).await?,
+    };
+    if !viewer.human && input.patch.archived.is_some() {
+        return Err(Forbidden);
+    }
     if old.issue.rev != input.expected {
         return Err(StaleRevision);
     }
@@ -1635,7 +1700,11 @@ pub(crate) async fn restore(
     id: Id,
     changes: &[Change],
 ) -> Result<(), ErrorCode> {
-    let old = lock(tx, viewer, id).await?;
+    let old = if changes.iter().any(|c| c.field == "archived") {
+        held(tx, viewer, id).await?
+    } else {
+        lock(tx, viewer, id).await?
+    };
     if !old.editable(viewer) {
         return Err(Forbidden);
     }

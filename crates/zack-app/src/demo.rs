@@ -120,6 +120,7 @@ pub const LAST_NUMBER: u32 = 62;
 
 pub fn db() -> Db {
     let mut db = Db {
+        archived: vec![],
         me: s("leo"),
         who: people(),
         projects: projects(),

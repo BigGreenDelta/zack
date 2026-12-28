@@ -329,7 +329,8 @@ pub async fn contact_save(
     let moved = old.is_none_or(|c| c.project != project);
     let place = projects(tx, workspace, &[project]).await?.pop();
     // What is there stays editable. Nothing new comes into an archived project.
-    if place.ok_or(NotFound)?.archived && moved {
+    let closed = place.ok_or(NotFound)?.archived && moved;
+    if closed && !crate::projects::quiet(tx, workspace, project).await? {
         return Err(InvalidInput);
     }
     if let Some(owner) = owner {

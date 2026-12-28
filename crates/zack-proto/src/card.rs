@@ -265,6 +265,7 @@ const ISSUE: Fields = &[
     ("due_on", "Due", Text),
     ("planned_on", "Planned", Text),
     ("renew_backlog", "Renew backlog", Order),
+    ("archived", "Archived", Flag),
     ("body", "Description", Text),
     ("stand.goal", "Goal", Text),
     ("stand.done", "Done", Text),

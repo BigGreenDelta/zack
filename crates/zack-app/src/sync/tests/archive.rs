@@ -1,0 +1,57 @@
+//! What is archived leaves the lists, waits in one place and comes back.
+use super::*;
+
+fn state() -> State {
+    let db = project(rows(), today(), Some(U1.parse().unwrap()));
+    State::new(db, crate::theme::Theme::Dark, crate::theme::Accent::Steel)
+}
+
+#[test]
+fn a_write_on_its_way_archives_and_brings_back() {
+    let say = |op: &str, id: &str, input: Value| {
+        let mut input = input;
+        (input["id"], input["expected"]) = (json!(id), json!("1"));
+        Pending {
+            key: op.into(),
+            op: op.into(),
+            input,
+            base_rev: "1".into(),
+        }
+    };
+    let shown = |queue: &[Pending]| {
+        let db = project(overlay(rows(), queue), today(), Some(U1.parse().unwrap()));
+        let ids: Vec<String> = db.archived.iter().map(|a| a.id().into()).collect();
+        (db.issues.len(), db.projects.len(), ids)
+    };
+    let (issues, projects, none) = shown(&[]);
+    assert!(none.is_empty());
+    let away = say("issue.update", I1, json!({"patch": {"archived": true}}));
+    let back = say("issue.update", I1, json!({"patch": {"archived": false}}));
+    let one = std::slice::from_ref(&away);
+    assert_eq!(shown(one), (issues - 1, projects, vec![I1.into()]));
+    assert_eq!(shown(&[away, back]), (issues, projects, vec![]));
+    let away = say("project.save", P1, json!({"archived": true}));
+    let (left, projects_left, ids) = shown(&[away]);
+    assert_eq!((projects_left, ids), (projects - 1, vec![P1.to_string()]));
+    assert_eq!(left, issues - 2, "its issues go along");
+}
+
+#[test]
+fn archive_and_bring_back_on_screen() {
+    let mut s = state();
+    let before = s.db.clone();
+    s.apply(Act::Open("Z-42".into()));
+    s.apply(Act::Archive(vec![I1.into()]));
+    assert!(s.db.issue("Z-42").is_none() && s.open.is_none());
+    assert_eq!(s.db.archived[0].name(), "Verify webhooks");
+    s.apply(Act::OpenProject("checkout".into()));
+    s.apply(Act::ArchiveProject(P1.into()));
+    assert!(s.db.project("checkout").is_none() && s.proj.is_none());
+    s.apply(Act::BringBack(P1.into()));
+    s.apply(Act::BringBack(I1.into()));
+    assert!(s.db.archived.is_empty());
+    assert_eq!(s.db.projects, before.projects);
+    assert_eq!(s.db.issues.len(), before.issues.len());
+    s.undo(false);
+    assert_eq!(s.db.archived.len(), 1);
+}

@@ -17,6 +17,7 @@ pub struct SweepReport {
     pub requests: u32,
     pub leases: u32,
     pub credentials: u32,
+    pub quiet: u32,
 }
 impl SweepReport {
     fn add(&mut self, other: &Self) {
@@ -27,9 +28,11 @@ impl SweepReport {
         self.requests += other.requests;
         self.leases += other.leases;
         self.credentials += other.credentials;
+        self.quiet += other.quiet;
     }
     fn changed(&self) -> bool {
-        self.proposals + self.backlog + self.requests + self.leases + self.credentials > 0
+        self.proposals + self.backlog + self.requests + self.leases + self.credentials + self.quiet
+            > 0
     }
 }
 
@@ -44,6 +47,7 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM requests WHERE workspace_id=w.id AND state IN ('pending','open','pending_release','released') AND deadline<=now())
          OR EXISTS(SELECT FROM key_leases WHERE workspace_id=w.id AND state='active' AND expires_at<=now())
          OR EXISTS(SELECT FROM one_use_secrets WHERE workspace_id=w.id AND wrapped_dek IS NOT NULL AND expires_at<=now())
+         OR EXISTS(SELECT FROM projects WHERE workspace_id=w.id AND archived_at IS NULL AND quiet_from<=now()-interval '14 days')
          ORDER BY w.id",
     )
     .fetch_all(&core.pool)
@@ -120,6 +124,7 @@ async fn overdue(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hi
     }
     report.leases = leases(&mut tx, workspace, time).await?;
     report.credentials = credentials(&mut tx, workspace, time).await?;
+    report.quiet = quiet(&mut tx, workspace, time).await?;
     if !report.changed() {
         tx.rollback().await.map_err(db)?;
         return Ok((report, None));
@@ -268,6 +273,52 @@ async fn backlog(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, Erro
         frame.stage(tx, origin).await?;
     }
     count(found)
+}
+
+/// A project nobody touched for two weeks steps aside. Work that is under way or due keeps it.
+async fn quiet(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, ErrorCode> {
+    let due: Vec<(Id, i64, Id)> = sqlx::query_as(
+        "UPDATE projects p SET archived_at=now(),quiet_at=now(),rev=rev+1,updated_at=now()
+         WHERE workspace_id=$1 AND archived_at IS NULL AND greatest(quiet_from,updated_at)<=$2
+           AND NOT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND i.project_id=p.id AND NOT i.withdrawn AND (i.updated_at>$2
+             OR i.archived_at IS NULL AND (i.status IN ('in_progress','in_review') OR i.due_on IS NOT NULL AND i.status NOT IN ('done','canceled'))
+             OR EXISTS(SELECT FROM comments c WHERE c.workspace_id=$1 AND c.issue_id=i.id AND c.updated_at>$2)
+             OR EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.updated_at>$2)
+             OR EXISTS(SELECT FROM pr_links l WHERE l.workspace_id=$1 AND l.issue_id=i.id AND l.updated_at>$2)))
+           AND NOT EXISTS(SELECT FROM pages x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
+           AND NOT EXISTS(SELECT FROM milestones x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
+           AND NOT EXISTS(SELECT FROM cycles x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
+           AND NOT EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.project_id=p.id AND (k.updated_at>$2
+             OR EXISTS(SELECT FROM contact_notes n WHERE n.workspace_id=$1 AND n.contact_id=k.id AND n.updated_at>$2)))
+         RETURNING id,rev,COALESCE(lead_id,(SELECT a.id FROM actors a WHERE a.workspace_id=$1 AND a.kind='human'
+           ORDER BY NOT a.enabled,a.role<>'owner',a.created_at,a.id LIMIT 1))",
+    )
+    .bind(workspace)
+    .bind(time - chrono::Duration::days(14))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for (id, rev, actor) in &due {
+        zack_memory::index::refresh(tx, workspace, EntityKind::Project, *id).await?;
+        let subject = object("project", *id);
+        let change = Change {
+            subject: subject.clone(),
+            field: "archived".into(),
+            before: Some(false.into()),
+            after: Some(true.into()),
+        };
+        let mut frame = Frame::default();
+        let everyone = Audience::workspace();
+        frame.event("sweep.quiet", vec![subject], vec![change], true, everyone);
+        frame.upsert("project", *id, Rev::new(*rev)?);
+        let origin = Origin {
+            workspace,
+            actor: *actor,
+            connection: None,
+        };
+        frame.stage(tx, origin).await?;
+    }
+    count(due.len())
 }
 
 /// Redemption already refuses elapsed leases. This closes them for every reader.

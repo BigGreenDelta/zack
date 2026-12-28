@@ -635,6 +635,28 @@ pub struct Contact {
     pub remote: Option<Remote>,
 }
 
+/// One archived issue, or a project with what went along.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Archived {
+    pub project: Option<Project>,
+    pub issues: Vec<Issue>,
+    pub contacts: Vec<Contact>,
+}
+impl Archived {
+    pub fn id(&self) -> &str {
+        match &self.project {
+            Some(p) => lasting(p.remote.as_ref(), &p.id),
+            None => self.issues.first().map_or("", Issue::lasting),
+        }
+    }
+    pub fn name(&self) -> &str {
+        match &self.project {
+            Some(p) => &p.name,
+            None => self.issues.first().map_or("", |i| &i.title),
+        }
+    }
+}
+
 /// The visible window of the roadmap, in days from its first month.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timeline {
@@ -668,6 +690,7 @@ pub struct Db {
     pub label_ids: HashMap<String, String>,
     pub pages: Vec<Page>,
     pub contacts: Vec<Contact>,
+    pub archived: Vec<Archived>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
     pub earlier: Vec<Cycle>,
@@ -705,6 +728,7 @@ impl Db {
             label_ids: HashMap::new(),
             pages: vec![],
             contacts: vec![],
+            archived: vec![],
             timeline: Timeline {
                 months: vec![],
                 span: 151,
@@ -731,6 +755,45 @@ impl Db {
     pub fn project(&self, id: &str) -> Option<&Project> {
         let mut all = self.projects.iter();
         all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    pub fn archive_issues(&mut self, which: impl Fn(&Issue) -> bool) {
+        let (gone, stay) = std::mem::take(&mut self.issues)
+            .into_iter()
+            .partition(which);
+        self.issues = stay;
+        let gone: Vec<Issue> = gone;
+        self.archived.extend(gone.into_iter().map(|i| Archived {
+            project: None,
+            issues: vec![i],
+            contacts: vec![],
+        }));
+    }
+    pub fn archive_project(&mut self, id: &str) {
+        let Some(n) = self.projects.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let project = Some(self.projects.remove(n));
+        let (issues, stay) = std::mem::take(&mut self.issues)
+            .into_iter()
+            .partition(|i| i.project == id);
+        self.issues = stay;
+        let (contacts, stay) = std::mem::take(&mut self.contacts)
+            .into_iter()
+            .partition(|c| c.project == id);
+        self.contacts = stay;
+        self.archived.push(Archived {
+            project,
+            issues,
+            contacts,
+        });
+    }
+    pub fn bring_back(&mut self, id: &str) {
+        if let Some(n) = self.archived.iter().position(|a| a.id() == id) {
+            let back = self.archived.remove(n);
+            self.projects.extend(back.project);
+            self.issues.extend(back.issues);
+            self.contacts.extend(back.contacts);
+        }
     }
     /// The lasting IDs of an issue, a project and a person. One that is unknown stays as it is.
     pub fn lasting_issue(&self, id: &str) -> String {

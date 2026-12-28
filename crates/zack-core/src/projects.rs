@@ -6,7 +6,7 @@ use crate::access::{
 use crate::backlinks::Around;
 use crate::issues::{Draft, propose};
 use crate::rights::{self, Saved};
-use crate::sync::{Audience, Frame, bump_epoch, diff};
+use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
 use crate::{Call, Tx};
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{ErrorCode::*, *};
@@ -80,6 +80,52 @@ pub(crate) async fn projects(
         .iter()
         .map(project)
         .collect()
+}
+/// Whether the sweep archived it. Such a project takes new work, and comes back with it.
+pub(crate) async fn quiet(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar("SELECT quiet_at IS NOT NULL FROM projects WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+/// The first change in a quiet project brings it back. `next_seq` calls this for every commit.
+pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+    let back: Vec<(Id, i64)> = sqlx::query_as(
+        "WITH t AS MATERIALIZED (SELECT t->>'kind' AS kind,(t->>'id')::uuid AS id
+           FROM workspaces w JOIN sync_log l ON l.workspace_id=w.id AND l.sync_seq=w.sync_seq+1,jsonb_array_elements(l.mutations) t
+           WHERE w.id=$1 AND NOT COALESCE((t->>'follows')::bool,false)),
+         i AS MATERIALIZED (SELECT id FROM t WHERE kind='issue'
+           UNION ALL SELECT c.issue_id FROM comments c JOIN t USING (id) WHERE c.workspace_id=$1 AND t.kind='comment'
+           UNION ALL SELECT r.issue_id FROM requests r JOIN t USING (id) WHERE r.workspace_id=$1 AND t.kind='request'
+           UNION ALL SELECT l.issue_id FROM pr_links l JOIN t USING (id) WHERE l.workspace_id=$1 AND t.kind='pr_link')
+         UPDATE projects p SET archived_at=NULL,quiet_at=NULL,rev=rev+1,updated_at=now()
+         WHERE p.workspace_id=$1 AND p.quiet_at IS NOT NULL AND p.id IN (
+           SELECT project_id FROM issues JOIN i USING (id) WHERE workspace_id=$1
+           UNION ALL SELECT project_id FROM pages JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='page'
+           UNION ALL SELECT project_id FROM milestones JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='milestone'
+           UNION ALL SELECT project_id FROM cycles JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='cycle'
+           UNION ALL SELECT project_id FROM contacts JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='contact'
+           UNION ALL SELECT k.project_id FROM contact_notes n JOIN t USING (id)
+             JOIN contacts k ON k.workspace_id=$1 AND k.id=n.contact_id WHERE n.workspace_id=$1 AND t.kind='contact_note')
+         RETURNING p.id,p.rev",
+    )
+    .bind(workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut frame = Frame::default();
+    for (id, rev) in back {
+        zack_memory::index::refresh(tx, workspace, EntityKind::Project, id).await?;
+        frame.upsert("project", id, Rev::new(rev)?);
+    }
+    let origin = Origin {
+        workspace,
+        actor: Id::nil(),
+        connection: None,
+    };
+    frame.stage_any(tx, origin).await
 }
 /// By own id or by project.
 pub(crate) async fn milestones(
@@ -387,7 +433,7 @@ pub async fn project_save(
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,slug=excluded.slug,tier=excluded.tier,side=excluded.side,
            goal=excluded.goal,lead_id=excluded.lead_id,start_date=excluded.start_date,target_date=excluded.target_date,
-           health=excluded.health,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,
+           health=excluded.health,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,quiet_at=NULL,
            rev=projects.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)

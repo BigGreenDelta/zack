@@ -458,6 +458,7 @@ pub async fn pending_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCod
 
 /// Caller holds the workspace lock and has staged everything. Rollback also rolls back the increment.
 pub async fn next_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
+    crate::projects::wake(tx, workspace).await?;
     let seq: i64 = sqlx::query_scalar(
         "UPDATE workspaces SET sync_seq=sync_seq+1 WHERE id=$1 RETURNING sync_seq",
     )
@@ -1329,7 +1330,7 @@ async fn rows(
             Cycle
         ),
         "saved_view" => each!(crate::projects::views(tx, viewer, ids).await?, View),
-        "issue" => each!(crate::issues::issues(tx, viewer, ids).await?, Issue),
+        "issue" => each!(crate::issues::kept(tx, viewer, ids).await?, Issue),
         "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
         "contact" => each!(crate::contacts::contacts(tx, viewer, ids).await?, Contact),
         "contact_note" => each!(crate::contacts::notes(tx, viewer, ids).await?, ContactNote),
@@ -2493,6 +2494,7 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
             // An archived project is still a project, and so is a contact. Their rows carry the flag.
             // Removed notes stay out: this may be the first time that somebody sees the contact.
             "issue_relation" | "project" | "contact" => "",
+            "issue" => "AND NOT withdrawn",
             _ => "AND archived_at IS NULL",
         };
         let ids: Vec<Id> = sqlx::query_scalar(&format!(
