@@ -1350,20 +1350,12 @@ async fn handoffs_are_claimed_released_and_delivered() {
         json!({"session_id":session,"state":"waiting_for_human","listener":true}),
     )
     .await;
-    let first = w
-        .wait(
-            w.ada_agent,
-            json!({"since":"0","seconds":0}),
-        )
-        .await;
+    let first = w.wait(w.ada_agent, json!({"since":"0","seconds":0})).await;
     assert_eq!(first["items"][0]["text"], "Half way");
     let since = first["cursor"].clone();
     let started = Instant::now();
     let (woken, delivered) = tokio::join!(
-        w.wait(
-            w.ada_agent,
-            json!({"since":since,"seconds":10})
-        ),
+        w.wait(w.ada_agent, json!({"since":since,"seconds":10})),
         async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             w.ok(winner, "request.deliver", deliver("Good")).await
@@ -3021,7 +3013,6 @@ async fn quiet_writes_keep_receipts_of_their_own() {
         "handing_off",
         "a late retry changes nothing"
     );
-
 }
 
 /// The person who answered sees what became of it, and only people who know the request do.

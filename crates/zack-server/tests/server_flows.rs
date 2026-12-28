@@ -24,10 +24,8 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON};
-use zack_server::{
-    ServerConfig, auth::proof_message, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT,
-};
+use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proof};
+use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
 #[path = "flows/key_doors.rs"]
@@ -469,7 +467,7 @@ fn prove(
         Utc::now().timestamp().to_string(),
         keys::b64(&keys::random::<16>()),
     );
-    let message = proof_message(method, target, body, token, &time, &nonce);
+    let message = proof::message(method, target, body, token, &time, &nonce);
     let proof = keys::b64(key.sign(message.as_bytes()).as_ref());
     [
         ("x-zack-timestamp", time),
@@ -2436,7 +2434,7 @@ async fn proofs_are_fresh_exact_and_single_use() {
         .is(401);
     let mut old = prove(&device.key, "GET", path, b"", token);
     old[0].1 = (Utc::now().timestamp() - 61).to_string();
-    let message = proof_message("GET", path, b"", token, &old[0].1, &old[1].1);
+    let message = proof::message("GET", path, b"", token, &old[0].1, &old[1].1);
     old[2].1 = keys::b64(device.key.sign(message.as_bytes()).as_ref());
     send(path, old).await.is(401);
 }

@@ -397,7 +397,7 @@ impl Core {
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
         let value = match input {
             Input::Prime(v) => serde_json::to_value(sync::prime(tx, call, *v).await?),
-            Input::Ops(v) => serde_json::to_value(sync::ops(tx, call, *v).await?),
+            Input::Ops(v) => serde_json::to_value(sync::ops(&v, false)?),
             Input::Search(v) => serde_json::to_value(
                 zack_memory::search::search(tx, auth, self.pgvector_enabled, *v).await?,
             ),

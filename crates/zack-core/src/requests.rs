@@ -4,10 +4,8 @@ use crate::access::{
     Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
     object, page_size, person, redact, resolve, total, unjson, visible, wire, withheld,
 };
-use crate::auth::{mac, process_key};
 use crate::sync::{Audience, Frame, batch_changed};
 use crate::{Call, Core, Deadline, Tx, human_of, request_visible};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
@@ -2172,7 +2170,8 @@ async fn look(
         Some(id) => Some(outcome(tx, viewer, id).await?.ok_or(NotFound)?),
         None => None,
     };
-    let (items, cursor, more) = crate::sync::signals(tx, viewer, input.since, input.id, groups).await?;
+    let (items, cursor, more) =
+        crate::sync::signals(tx, viewer, input.since, input.id, groups).await?;
     let settled = !items.is_empty() || current.as_ref().is_some_and(|c| !live(c.state));
     Ok((
         WaitPage {

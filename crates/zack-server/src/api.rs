@@ -2,9 +2,7 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller, Needs},
-    db, is_json, json,
-    keys::{b64, sha256, unb64},
-    not_json, problem, read, text,
+    db, is_json, json, not_json, problem, read, text,
 };
 use axum::{
     Router,
@@ -23,8 +21,8 @@ use zack_core::{
     rights::{self, Outline},
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, List, OpChannel,
-    OpSpec, Operation, OpsInput, Proposal, Ref, Rev, Seq, TypedInput, list_ops, operation,
+    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, OpChannel, Operation,
+    OpsInput, Proposal, Ref, Rev, Seq, TypedInput, operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -173,7 +171,7 @@ pub(crate) async fn run(
         None
     };
     if let Input::Ops(input) = &input {
-        let page = ops_page(input, mcp)?;
+        let page = zack_core::sync::ops(input, mcp)?;
         return Ok(Reply {
             data: Output::Public(serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?),
             seq: before.unwrap_or_default(),
@@ -214,42 +212,12 @@ pub(crate) async fn written(
     Ok(Reply { data, seq, event })
 }
 
-/// Keyset pages over the static registry. The cursor carries its own filter.
-fn ops_page(input: &OpsInput, mcp: bool) -> Result<List<OpSpec>, ErrorCode> {
-    let filter = sha256(format!("{:?}/{:?}/{mcp}", input.name, input.kind).as_bytes());
-    let start = match &input.cursor {
-        None => 0,
-        Some(cursor) => unb64(cursor)
-            .filter(|b| b.len() == 10 && b[2..] == filter[..8])
-            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
-            .ok_or(ErrorCode::CursorExpired)?,
-    };
-    let limit = input.limit.unwrap_or(25);
-    if !(1..=100).contains(&limit) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let all = list_ops(input.name.as_deref(), input.kind, mcp);
-    let total = all.len();
-    let page = all.into_iter().skip(start).take(limit as usize);
-    let items: Vec<_> = page.map(zack_core::sync::compact).collect();
-    let end = start + items.len();
-    let cursor = (end < total).then(|| {
-        let at = u16::try_from(end).expect("registry size").to_be_bytes();
-        b64(&[at.as_slice(), &filter[..8]].concat())
-    });
-    Ok(List {
-        items,
-        cursor,
-        total_count: u32::try_from(total).expect("registry size"),
-    })
-}
-
 async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
     let Query(input) = Query::<OpsInput>::try_from_uri(&parts.uri)
         .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use name, kind, limit and cursor."))?;
-    let page = ops_page(&input, false)?;
+    let page = zack_core::sync::ops(&input, false)?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -741,44 +709,6 @@ fn private(bytes: Vec<u8>) -> Bytes {
 mod tests {
     use super::*;
 
-    #[test]
-    fn ops_pages_cover_the_registry_once() {
-        for (mcp, total) in [(false, 58), (true, 55)] {
-            let mut input = OpsInput {
-                name: None,
-                kind: None,
-                limit: Some(20),
-                cursor: None,
-            };
-            let mut names = BTreeSet::new();
-            loop {
-                let page = ops_page(&input, mcp).unwrap();
-                assert_eq!(page.total_count, total);
-                names.extend(page.items.into_iter().map(|o| o.name));
-                input.cursor = page.cursor;
-                if input.cursor.is_none() {
-                    break;
-                }
-            }
-            assert_eq!(names.len(), total as usize);
-        }
-        let first = OpsInput {
-            name: None,
-            kind: None,
-            limit: Some(5),
-            cursor: None,
-        };
-        let cursor = ops_page(&first, false).unwrap().cursor;
-        let other = OpsInput {
-            kind: Some(Kind::Read),
-            cursor,
-            ..first
-        };
-        assert!(matches!(
-            ops_page(&other, false),
-            Err(ErrorCode::CursorExpired)
-        ));
-    }
     #[test]
     fn explanations_name_fields_only() {
         let op = operation("page.get").unwrap();

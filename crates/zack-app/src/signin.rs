@@ -1,7 +1,6 @@
 //! Sign-in from inside the app. One approval in the browser covers this window and, through the
 //! `zack` command next to it, every agent client on this computer. The person's own sign-in lives
 //! in a file of its own, so no agent profile is ever opened as a person.
-use crate::store::hex;
 use crate::sync::{Login, canonical_origin, http_client};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
@@ -14,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use tokio::sync::mpsc as chan;
-use zack_proto::{fork, loopback::Loopback};
+use zack_proto::{fork, loopback::Loopback, proof};
 
 const CLIENT: &str = "zack-app";
 type Wait = std::time::Duration;
@@ -504,7 +503,7 @@ async fn post(
         .unwrap_or_default();
     let at = Utc::now().timestamp().to_string();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let text = ["POST", path, &hex(&body), &hex(token), &at, &nonce].join("\n");
+    let text = proof::message("POST", path, body.as_bytes(), token, &at, &nonce);
     let sent = http
         .post(format!("{origin}{path}"))
         .header("Content-Type", "application/x-www-form-urlencoded")

@@ -1,12 +1,11 @@
 //! Principals, presence and the idempotency check in front of every mutation.
 
 use crate::access::{
-    Cursor, Get, Viewer, concealed, db, json, object, page_size, redact, scope_tx, total, unjson,
-    visible,
+    Cursor, Get, Viewer, concealed, db, json, object, page_size, redact, total, unjson, visible,
 };
 use crate::requests::effective;
 use crate::sync::{Audience, Frame};
-use crate::{Call, Output, Principal, Tx, issue_visible};
+use crate::{Call, Output, Tx, issue_visible};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use sqlx::Row;

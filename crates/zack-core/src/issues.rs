@@ -569,41 +569,20 @@ pub async fn issue_get(
     .map_err(db)?;
     let relations = edges(tx, &viewer, "(r.from_id=ANY($5) OR r.to_id=ANY($5))", &[id]).await?;
     let prs = links(tx, &viewer, "p.issue_id", &[id]).await?;
-    Ok(IssueDetail {
-        id: i.id,
-        rev: i.rev,
-        title: i.title,
-        body: i.body,
-        project: i.project,
-        side: i.side,
-        priority: i.priority,
-        assignee: i.assignee,
-        parent: i.parent,
-        labels: i.labels,
-        milestone: i.milestone,
-        cycle: i.cycle,
-        scope: i.scope,
-        stand: i.stand,
-        due_on: i.due_on,
-        planned_on: i.planned_on,
-        number: i.number,
-        status: i.status,
-        creator: i.creator,
-        expires_at: i.expires_at,
-        updated_at: i.updated_at,
-        relations: relations.into_iter().map(|r| r.1).collect(),
-        comments: List {
-            cursor: match items.last() {
-                Some(c) if more => Some(cursors.write(&(c.at, c.id))?),
-                _ => None,
-            },
-            items,
-            total_count,
+    let comments = List {
+        cursor: match items.last() {
+            Some(c) if more => Some(cursors.write(&(c.at, c.id))?),
+            _ => None,
         },
-        children,
-        prs: prs.into_iter().map(|p| p.2).collect(),
-        proof: rights::vouched(tx, &viewer, id).await?,
-    })
+        items,
+        total_count,
+    };
+    let relations = relations.into_iter().map(|r| r.1).collect();
+    let prs = prs.into_iter().map(|p| p.2).collect();
+    let proof = rights::vouched(tx, &viewer, id).await?;
+    Ok(IssueDetail::new(
+        i, relations, comments, children, prs, proof,
+    ))
 }
 
 // ---- Writes ----

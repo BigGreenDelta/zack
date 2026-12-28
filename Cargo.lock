@@ -4222,6 +4222,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tear-pbt",
+ "url",
  "uuid",
  "zeroize",
 ]

@@ -5,11 +5,12 @@ use zack_proto::{EntityKind, Id};
 /// A fresh workspace with Ada as its owner and one connection of hers.
 pub async fn workspace(admin: &PgPool) -> Principal {
     let mut tx = admin.begin().await.unwrap();
-    let workspace: Id =
-        sqlx::query_scalar("INSERT INTO workspaces(slug) VALUES('test-'||gen_random_uuid()) RETURNING id")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
+    let workspace: Id = sqlx::query_scalar(
+        "INSERT INTO workspaces(slug) VALUES('test-'||gen_random_uuid()) RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     let actor: Id = sqlx::query_scalar(
         "INSERT INTO actors(workspace_id,name,handle,kind,role,verified_email)
          VALUES($1,'Ada','ada','human','owner','ada@example.test') RETURNING id",

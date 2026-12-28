@@ -151,8 +151,12 @@ impl Lab {
         )
         .await
         .unwrap();
-        let ws: Id = sqlx::query_scalar("INSERT INTO workspaces(slug) VALUES('test-'||gen_random_uuid()) RETURNING id")
-            .fetch_one(&db).await.unwrap();
+        let ws: Id = sqlx::query_scalar(
+            "INSERT INTO workspaces(slug) VALUES('test-'||gen_random_uuid()) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         let mut people: Vec<Principal> = vec![];
         for (name, kind, role, email) in [
             ("A", "human", "owner", Some("a@example.test")),
