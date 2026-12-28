@@ -628,6 +628,58 @@ fn two_edits_with_two_proofs_stay_two() {
     assert_eq!(said, [(&one, &one), (&two, &two)]);
 }
 
+/// What another window hears or decides about a page is only on the disk. This one asks too, and stops
+/// asking.
+#[test]
+fn a_question_about_a_page_is_the_same_in_every_window() {
+    let (_fake, device, mut ui) = open_window();
+    let refused = edit("a", "old", "Mine");
+    let page = refused.subject().to_string();
+    let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    s.work(&page, |w| {
+        w.kept.push(store::Held {
+            key: "a".into(),
+            input: refused.input.clone(),
+            remote: json!({"message": "Z-9 was not found"}),
+        });
+    })
+    .unwrap();
+    wait(&mut ui, "the question", |s| s.wiki.kept.contains_key(&page));
+    s.work(&page, |w| w.kept.clear()).unwrap();
+    wait(&mut ui, "the end of it", |s| s.not_saved().is_empty());
+}
+
+/// Both were refused, so there is one edit left. It has one source, and still every word of both.
+#[test]
+fn two_refused_proofs_become_one_with_every_word() {
+    let proof = |source: &str, note: &str| json!({"source_ref": source, "note": note});
+    for (one, two, all) in [
+        (("Z-1", "First"), ("Z-1", "First"), ("Z-1", "First")),
+        (
+            ("Z-1", "First"),
+            ("Z-1", "Second"),
+            ("Z-1", "Second\n\nFirst"),
+        ),
+        (
+            ("Z-1", "First"),
+            ("Z-2", "Second"),
+            ("Z-2", "Second\n\nZ-1: First"),
+        ),
+    ] {
+        let mut s = store::Store::open(None).unwrap();
+        let mut edits = [edit("a", "A", "A1"), edit("b", "A1", "A12")];
+        for (p, (source, note)) in edits.iter_mut().zip([one, two]) {
+            p.input["evidence"] = proof(source, note);
+            s.push(p).unwrap();
+            s.conflict(p, &json!({"code": "invalid_input"})).unwrap();
+        }
+        let kept = s.work(edits[0].subject(), |w| w.kept.clone()).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].input["markdown"], "A12");
+        assert_eq!(kept[0].input["evidence"], proof(all.0, all.1));
+    }
+}
+
 /// An old queue does not say what a page looked like before. The second save was written on top of the
 /// first, so it follows its revision and nobody is asked.
 #[test]
