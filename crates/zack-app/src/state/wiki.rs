@@ -760,7 +760,7 @@ impl State {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.guard = false;
+        self.guard = None;
         self.say(text, ToastAct::Undo);
     }
     /// Take back what was done to whole pages. Says what came of it.

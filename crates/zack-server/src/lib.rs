@@ -200,7 +200,7 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     let line = headers.get_all(name).iter().next_back()?.to_str().ok()?;
     line.rsplit(',').next().map(str::trim)
 }
-pub(crate) use zack_proto::card::{deceives, hidden};
+pub(crate) use zack_proto::card::{deceives, deceiving, hides, spelled};
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())

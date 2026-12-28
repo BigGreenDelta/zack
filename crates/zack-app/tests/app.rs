@@ -200,19 +200,15 @@ fn a_held_key_moves_but_never_acts() {
 }
 
 #[test]
-fn a_plain_answer_can_be_undone() {
+fn an_answer_is_final_in_the_sample_as_well() {
     let mut ui = Ui::new();
     ui.keys("j");
     ui.keys("2");
     assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Working, 3));
+    assert_eq!(ui.s().toast.as_ref().unwrap().act, ToastAct::None);
     ui.keys("z");
-    assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Needs, 4));
-    // The question is back, and it takes a new answer after a moment like any other.
-    ui.keys("1");
-    assert_eq!(ui.s().db.inbox.len(), 4);
-    ui.rest();
-    ui.keys("1");
-    assert_eq!(ui.s().db.inbox.len(), 3);
+    assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Working, 3));
+    assert_eq!(ui.label("toast"), "This is final and has no undo.");
 }
 
 #[test]
@@ -1270,6 +1266,34 @@ fn a_name_in_the_palette_finds_the_person_first() {
         ui.keys(typed);
         assert!(ui.first_result().starts_with(first), "{typed}");
         ui.key(Key::Escape);
+    }
+}
+
+/// The field for a note grows with its words. A message stands above it, also at twice the text size,
+/// where the window has half the room.
+#[test]
+fn a_message_never_lies_on_a_long_note() {
+    for size in [(1440.0, 900.0), (720.0, 450.0), (960.0, 600.0)] {
+        for lines in [1, 6, 20] {
+            let mut ui = scene("contacts-open");
+            ui.0.set_viewport(size, 1.0);
+            let note = vec!["Wants a call."; lines].join("\n");
+            ui.0.update(|s, _| s.contacts.note = rune::TextEdit::new(note));
+            ui.0.update(|s, _| s.say("Moved to Offer", ToastAct::Undo));
+            ui.rest();
+            let all = ui.0.elements();
+            let at = |key: &str| {
+                all.iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+                    .rect
+            };
+            let (toast, field) = (at("toast"), at("contact-note"));
+            assert!(
+                toast[1] >= 0.0 && toast[1] + toast[3] <= field[1],
+                "{size:?} {lines}: {toast:?} {field:?}"
+            );
+        }
     }
 }
 

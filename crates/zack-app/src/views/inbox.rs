@@ -7,7 +7,7 @@ use crate::state::{ACCESS, Act, FADE, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
-use zack_proto::card::Offer;
+use zack_proto::card::{HIDDEN, Offer, spelled};
 
 const CARD: f32 = 592.0;
 /// Below this the access times no longer have room for their note beside them.
@@ -106,10 +106,7 @@ fn below(s: &State, a: &Ask, fit: Fit) -> f32 {
     if a.kind == AskKind::Notice {
         return 0.0;
     }
-    let why = match s.cut(a) {
-        true => high(TOO_SMALL, CONTEXT, fit.room) + space,
-        false => 0.0,
-    };
+    let why = unread(s, a).map_or(0.0, |x| high(x, CONTEXT, fit.room) + space);
     let each = answers(s, a).into_iter().map(|x| {
         let note = if x.filled { META_M } else { META };
         let alone = x.note.is_empty();
@@ -338,15 +335,15 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
                 .grow(1.0)
                 .min_w(0.0)
                 .w(0.0)
-                .child(para(whole(s, q), style, ink).wrap_anywhere())
-                .child(cut(who, META.lh(20.0), t.ink3)),
+                .child(para(spelled(&whole(s, q)), style, ink).wrap_anywhere())
+                .child(cut(spelled(&who), META.lh(20.0), t.ink3)),
         )
         .child(txt(at, num(META).lh(20.0), t.ink3));
     // Last and with a key, so the rest of the row keeps its place and its identity.
     let e = if cur { e.child(tick(t).key("tick")) } else { e };
     e.key(format!("item-{id}"))
         .role("option")
-        .label(q)
+        .label(spelled(q))
         .checked(cur)
         .on_press(on(Act::Item(id.into())))
 }
@@ -390,14 +387,21 @@ fn receipt(s: &State, q: &Quiet) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(badge(s, &q.from))
-                .child(txt(s.db.name(&q.from), MEDIUM, t.ink))
+                .child(txt(spelled(s.db.name(&q.from)), MEDIUM, t.ink))
                 .child(txt(at, num(BODY), t.ink3)),
         )
-        .child(para(&q.q, QUESTION, t.ink).wrap_anywhere().mt(14.0).mb(6.0))
-        .child(para(&q.text, CONTEXT, t.ink2).wrap_anywhere())
-        .children(
-            (!q.went.is_empty()).then(|| para(&q.went, CONTEXT, t.ink2).wrap_anywhere().mt(6.0)),
+        .child(
+            para(spelled(&q.q), QUESTION, t.ink)
+                .wrap_anywhere()
+                .mt(14.0)
+                .mb(6.0),
         )
+        .child(para(spelled(&q.text), CONTEXT, t.ink2).wrap_anywhere())
+        .children((!q.went.is_empty()).then(|| {
+            para(spelled(&q.went), CONTEXT, t.ink2)
+                .wrap_anywhere()
+                .mt(6.0)
+        }))
         .children((!q.line.is_empty()).then(|| {
             let copy = Act::CopyLine(q.id.clone());
             let copy = button(t, Kind::Secondary, Some(&icons::COPY), "Copy", "", copy);
@@ -406,7 +410,7 @@ fn receipt(s: &State, q: &Quiet) -> El {
                 .gap(8.0)
                 .items_start()
                 .child(txt("Paste this there:", BODY, t.ink3))
-                .child(para(&q.line, BODY, t.ink2).wrap_anywhere())
+                .child(para(spelled(&q.line), BODY, t.ink2).wrap_anywhere())
                 .child(copy.key("copy-line"))
         }))
         .children((!q.issue.is_empty()).then(|| {
@@ -418,7 +422,6 @@ fn receipt(s: &State, q: &Quiet) -> El {
         .child(body)
         .child(footer(s).child(match q.receipt {
             Receipt::Key => b(&icons::KEY, "Open Vault", "", Act::OpenVault),
-            Receipt::Undo if s.can_undo() => b(&icons::UNDO, "Undo", "Z", Act::Undo { sure: true }),
             _ => b(&icons::X, "Dismiss", "E", Act::Dismiss(q.id.clone())),
         }))
 }
@@ -848,6 +851,11 @@ fn pair(
     .shrink()
 }
 
+/// Why the answers of this question are not offered here.
+fn unread(s: &State, a: &Ask) -> Option<&'static str> {
+    let why = if s.hides(a) { HIDDEN } else { TOO_SMALL };
+    s.cut(a).then_some(why)
+}
 /// One answer as it stands on the card.
 struct Answer {
     label: String,
@@ -883,9 +891,10 @@ fn answers(s: &State, a: &Ask) -> Vec<Answer> {
         } else {
             (o.label, o.note)
         };
+        // Measured and read out as it is drawn.
         Answer {
-            label,
-            note,
+            label: spelled(&label).into(),
+            note: spelled(&note).into(),
             filled: n == 0 && (cut || a.kind != AskKind::Multi),
             dim: first && a.kind == AskKind::Keys && !s.in_browser(a) && picked == 0,
         }
@@ -943,7 +952,7 @@ fn option(sheet: &Sheet, n: usize, a: &Answer, fit: Fit, act: Act) -> El {
 }
 fn options(sheet: &Sheet, a: &Ask, fit: Fit) -> El {
     let s = sheet.s;
-    let why = s.cut(a).then_some(TOO_SMALL);
+    let why = unread(s, a);
     let all = answers(s, a).into_iter().enumerate();
     col()
         .mt(18.0)

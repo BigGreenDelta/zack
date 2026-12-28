@@ -12,6 +12,7 @@ use std::{
 };
 use zack_proto::{
     Brief, Delivery, Id, Kind, List, OPERATIONS, OpSpec, Proof, Ref, RequestDeliverInput, Rev, Seq,
+    card::spelled_json,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -29,8 +30,9 @@ pub fn print_line(text: &str) -> Result<()> {
         .and_then(|()| out.flush())
         .at("stdout")
 }
+/// A person may read this before they agree, so characters that nobody sees stand there as escapes.
 pub fn print_reply(reply: &Reply) -> Result<()> {
-    print_line(&reply.body.to_string())
+    print_line(&spelled_json(&reply.body.to_string()))
 }
 
 /// The briefing cursor moves only after the text reached stdout. `next` stands at its end.
@@ -57,10 +59,10 @@ pub async fn prime(
         .await?
         .parse()?;
     let (text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
-    print_line(&match (next, text.strip_suffix('}')) {
+    print_line(&spelled_json(&match (next, text.strip_suffix('}')) {
         (Some(next), Some(open)) => format!("{open},\"next\":{}}}", json!(next)),
         _ => text,
-    })?;
+    }))?;
     if last && from.is_some_and(|from| through > from) {
         client
             .update(|p| p.briefing_seq = p.briefing_seq.max(through))

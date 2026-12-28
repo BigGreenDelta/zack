@@ -1865,6 +1865,29 @@ fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
         let shows = |labels: &[String], what: &str| labels.iter().any(|label| label == what);
         assert_eq!(shows(&labels, "Read it again"), agrees, "{action}");
         assert_eq!(shows(&labels, "Retry"), !agrees, "{action}");
+        // Put away in the meantime, so there is no card to read again before that.
+        if agrees && kind == "request" {
+            let until = Utc::now() + Duration::hours(1);
+            let mut away = current.clone();
+            away.data["snoozed_until"] = json!(until.to_rfc3339());
+            let put = |d: &mut Desk, row: &Row| {
+                let row = Arc::new(row.clone());
+                d.ui.update(|s, _| {
+                    let frame = &mut s.live.as_mut().unwrap().frame;
+                    frame.rows.insert(Q1.into(), row);
+                });
+                d.wait(0.5);
+            };
+            put(&mut d, &away);
+            let labels = words(&mut d.ui);
+            let says = |x: &str| labels.iter().any(|label| label.contains(x));
+            assert!(says("Snoozed until "), "{action}: {labels:?}");
+            assert!(!says("Read it again") && !says("Check it and decide again"));
+            assert!(shows(&labels, "Close") && d.ui.find("retry-decision").is_none());
+            assert_eq!(shows(&labels, "Copy draft"), action == LATE);
+            put(&mut d, &current);
+            assert!(shows(&words(&mut d.ui), "Read it again"), "{action}");
+        }
         if kind == "proposal" {
             // Changing the target prevents approval of frozen changes, but
             // the reviewer can still reject the proposal.
@@ -1918,6 +1941,241 @@ fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
             !std::iter::from_fn(|| d.cmds.try_recv().ok()).any(|c| matches!(c, Cmd::Retry(..)))
         );
     }
+}
+
+/// Nothing says that a decision is made once the server has refused it.
+#[test]
+fn a_refused_decision_is_not_said_to_be_made() {
+    // What is pressed, on which card, and what the message says until the refusal comes.
+    let cases = [
+        ("1", true, "Approved"),
+        ("2", true, "Rejected"),
+        ("1", false, ""),
+        ("2", false, ""),
+        ("h", false, "Snoozed"),
+    ];
+    for stale in [true, false] {
+        for (press, proposal, says) in cases {
+            let what = format!("{press} {proposal} {stale}");
+            let mut d = Desk::new("i2");
+            if proposal {
+                d.sync(|d| suggests(d, 0, "title", "One"));
+                d.wait(0.5);
+            }
+            if press == "h" {
+                let hour = Act::Snooze("i2".into(), crate::state::Snooze::Hour);
+                d.ui.update(|s, tx| s.run(hour, tx));
+            } else {
+                d.keys(press);
+            }
+            let write = std::iter::from_fn(|| d.cmds.try_recv().ok()).find_map(|c| match c {
+                Cmd::Write(p, ..) => Some(p),
+                _ => None,
+            });
+            let write = write.expect(&what);
+            let said = d.toast().to_owned();
+            assert!(!said.is_empty() && said.starts_with(says), "{what}: {said}");
+            let handled = |d: &Desk| d.ui.state.db.quiet.iter().any(|q| q.id == "d-i2");
+            assert_eq!(handled(&d), press != "h", "{what}");
+            // It did not count, and by now somebody else has settled it or put it away.
+            d.db.inbox.remove(0);
+            d.tell(News::Rejected {
+                write,
+                before: None,
+                text: "The server said no.".into(),
+                stale,
+                restored: false,
+            });
+            d.sync(|_| {});
+            assert_ne!(d.toast(), said, "{what}");
+            assert!(!handled(&d), "{what}");
+        }
+    }
+    // A refusal takes back what was said about that decision, not about the next one.
+    let mut d = Desk::new("i1");
+    d.keys("1");
+    let first = std::iter::from_fn(|| d.cmds.try_recv().ok()).find_map(|c| match c {
+        Cmd::Write(p, ..) => Some(p),
+        _ => None,
+    });
+    d.wait(0.5);
+    d.sync(|d| suggests(d, 1, "title", "One"));
+    d.wait(0.5);
+    d.enter();
+    d.tell(News::Rejected {
+        write: first.unwrap(),
+        before: None,
+        text: CHANGED_DECISION.into(),
+        stale: true,
+        restored: false,
+    });
+    d.ui.update(|s, tx| {
+        s.poll(tx.clock(), tx);
+    });
+    assert_eq!(d.toast(), "Approved");
+}
+
+/// The server takes no answer and no other decision back. So none of them offers it, Z does not ask for
+/// it, and what was done before stays as well until Z is meant for it.
+#[test]
+fn what_is_final_offers_no_undo() {
+    use crate::state::{Snooze, ToastAct};
+    type Make = fn(&mut Db);
+    let keep: Make = |_| {};
+    let proposal: Make = |d| suggests(d, 0, "title", "One");
+    let notice: Make = |d| d.inbox[0].kind = AskKind::Notice;
+    let answer = |id: &str, n| Act::Choose(id.into(), n);
+    let cases: [(&str, &str, Make, Act); 12] = [
+        ("an answer", "i2", keep, answer("i2", 0)),
+        ("the other answer", "i2", keep, answer("i2", 1)),
+        ("a list", "i4", keep, answer("i4", 0)),
+        ("a release", "i1", keep, answer("i1", 0)),
+        ("no release", "i1", keep, answer("i1", 1)),
+        ("no keys", "i3", keep, answer("i3", 1)),
+        ("an approval", "i2", proposal, answer("i2", 0)),
+        ("a rejection", "i2", proposal, answer("i2", 1)),
+        ("later", "i2", keep, Act::Snooze("i2".into(), Snooze::Hour)),
+        ("closed", "i2", keep, Act::Dismiss("i2".into())),
+        ("a notice", "i2", notice, Act::Dismiss("i2".into())),
+        ("a question", "i2", keep, Act::Ask("Z-42".into())),
+    ];
+    for (what, first, make, act) in cases {
+        let mut d = Desk::new(first);
+        d.sync(make);
+        d.wait(0.5);
+        // Something with an undo of its own came before.
+        let wrote = |d: &mut Desk| {
+            let all = std::iter::from_fn(|| d.cmds.try_recv().ok());
+            let all = all.filter_map(|c| match c {
+                Cmd::Write(p, ..) => Some(p.key),
+                Cmd::Undo(keys) => Some(format!("undo {}", keys.join(" "))),
+                _ => None,
+            });
+            all.collect::<Vec<_>>()
+        };
+        let issue = d.ui.state.db.issues[0].id.clone();
+        d.ui.state.db.issues[0].remote = Some(Remote {
+            id: I1.into(),
+            rev: "1".into(),
+        });
+        d.ui.update(|s, tx| {
+            s.question = rune::TextEdit::new("Which one?");
+            s.run(Act::Priority(vec![issue], 1), tx);
+        });
+        assert_eq!(d.ui.state.toast.as_ref().unwrap().act, ToastAct::Undo);
+        let before = wrote(&mut d);
+        assert_eq!(before.len(), 1, "{what}");
+        d.ui.update(|s, tx| s.run(act, tx));
+        assert_eq!(wrote(&mut d).len(), 1, "{what}: “{}”", d.toast());
+        assert_eq!(
+            d.ui.state.toast.as_ref().unwrap().act,
+            ToastAct::None,
+            "{what}"
+        );
+        d.wait(0.5);
+        assert!(!words(&mut d.ui).iter().any(|w| w == "Undo"), "{what}");
+        d.keys("z");
+        assert_eq!(wrote(&mut d), [""; 0], "{what}: Z tried");
+        assert!(d.toast().contains("final"), "{what}: “{}”", d.toast());
+        // The next one is meant for what came before, and takes back only that.
+        d.keys("z");
+        assert_eq!(wrote(&mut d), [format!("undo {}", before[0])], "{what}");
+    }
+    // An undo that the server refuses for another reason is refused the second time as well.
+    let mut d = Desk::new("i2");
+    d.tell(News::Rejected {
+        write: Pending {
+            op: "event.undo".into(),
+            key: "undo".into(),
+            input: json!({"event_id": I9}),
+            base_rev: "0".into(),
+        },
+        before: None,
+        text: "Somebody was already told.".into(),
+        stale: false,
+        restored: false,
+    });
+    d.ui.update(|s, tx| {
+        s.poll(tx.clock(), tx);
+    });
+    let said = d.ui.state.toast.as_ref().unwrap();
+    assert_eq!(
+        (&*said.text, &said.act),
+        ("Somebody was already told.", &ToastAct::None)
+    );
+}
+
+/// One table of characters, the same for the pages and the app: on every card that is answered here,
+/// in every place, a sign that nobody sees is spelled out, and one that deceives is not agreed to.
+#[test]
+fn nobody_agrees_here_to_what_cannot_be_seen() {
+    type Set = fn(&mut Db, String);
+    let table: Value =
+        serde_json::from_str(include_str!("../../../../zack-proto/tests/signs.json")).unwrap();
+    let cases: [(&str, &str, Set); 12] = [
+        ("a question", "i2", |d, x| d.inbox[0].q = x),
+        ("its context", "i2", |d, x| d.inbox[0].cx = x),
+        ("an answer", "i2", |d, x| d.inbox[0].opts[1].label = x),
+        ("a note", "i2", |d, x| d.inbox[0].opts[0].note = x),
+        ("a handoff", "i1", |d, x| d.inbox[0].q = x),
+        ("its context", "i1", |d, x| d.inbox[0].cx = x),
+        ("a key card", "i3", |d, x| d.inbox[0].q = x),
+        ("a key", "i3", |d, x| d.inbox[0].keys[0].name = x),
+        ("a right", "i3", |d, x| d.inbox[0].keys[0].right = x),
+        ("a list", "i4", |d, x| d.inbox[0].q = x),
+        ("a box", "i4", |d, x| d.inbox[0].opts[1].label = x),
+        ("done", "i1", |d, x| {
+            let id = d.inbox[0].issue.clone();
+            let issue = d.issues.iter_mut().find(|i| i.id == id).unwrap();
+            issue.stand.get_or_insert_default().done = x;
+        }),
+    ];
+    for (what, first, set) in cases {
+        let mut d = Desk::new(first);
+        for (sort, never) in [("plain", false), ("marked", false), ("deceiving", true)] {
+            for text in table[sort].as_array().unwrap() {
+                let text = text.as_str().unwrap();
+                let what = format!("{what} {first}: {text:?}");
+                d.sync(|d| set(d, text.into()));
+                let s = &d.ui.state;
+                let a = &s.db.inbox[0];
+                assert_eq!(s.hides(a), never, "{what}");
+                assert_eq!(
+                    s.offered(a) == [crate::model::Opt::browser()],
+                    never,
+                    "{what}"
+                );
+            }
+        }
+        // As a person sees it, and as they press it.
+        d.sync(|d| set(d, "Deploy\u{202e}no?".into()));
+        d.wait(0.5);
+        let all = words(&mut d.ui);
+        let has = |x: &str| all.iter().any(|w| w.contains(x));
+        assert!(
+            has("Deploy\\u{202e}no?") || ["an answer", "a note", "a box"].contains(&what),
+            "{what} {first}: {all:?}"
+        );
+        assert!(has(zack_proto::card::HIDDEN), "{what}: {all:?}");
+        assert!(
+            !all.iter().any(|w| w.contains('\u{202e}')),
+            "{what}: {all:?}"
+        );
+        d.keys("1");
+        d.keys("2");
+        d.enter();
+        d.keys("rGo");
+        d.enter();
+        d.ignored(zack_proto::card::HIDDEN);
+    }
+    // What was only marked was seen, so it is answered like every other question.
+    let mut d = Desk::new("i2");
+    d.sync(|d| d.inbox[0].opts[0].label = "Go ➡\u{fe0f}".into());
+    d.wait(0.5);
+    let all = words(&mut d.ui);
+    assert!(all.iter().any(|w| w == "Go ➡\\u{fe0f}"), "{all:?}");
+    d.keys("1");
+    assert_eq!(d.answered("i2")["reply"]["text"], "Go ➡\u{fe0f}");
 }
 
 #[test]

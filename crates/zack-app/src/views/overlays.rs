@@ -6,6 +6,7 @@ use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, text_input};
+use zack_proto::card::spelled;
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
@@ -865,6 +866,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
     let archived = p.archived(s);
     let settled = p.settled(s);
+    let snoozed = p.snoozed(s).filter(|_| settled.is_none());
     let title = if settled.is_some() {
         "Current status"
     } else if p.decision.is_some() {
@@ -872,7 +874,10 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     } else {
         "Edit not saved"
     };
-    let heading = subject.map_or_else(|| title.to_owned(), |name| format!("{name} · {title}"));
+    let heading = subject.map_or_else(
+        || title.to_owned(),
+        |name| format!("{} · {title}", spelled(&name)),
+    );
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
@@ -883,7 +888,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let mut bar = foot(s).child(choice(
         "keep",
         Kind::Quiet,
-        if missing || archived || settled.is_some() {
+        if missing || archived || settled.is_some() || snoozed.is_some() {
             "Close"
         } else {
             "Keep current"
@@ -923,8 +928,11 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         );
         body = body.child(para(outcome, SECTION, t.ink));
         if let Some(answer) = record["outcome"]["text"].as_str() {
-            body = body.child(para(answer, SECTION, t.ink));
+            body = body.child(para(spelled(answer), SECTION, t.ink));
         }
+    } else if let Some(until) = &snoozed {
+        let why = format!("Your decision did not count. Snoozed until {until}.");
+        body = body.child(para(why, BODY, t.ink3));
     } else if let Some(message) = &p.decision {
         body = body.child(para(message.as_str(), BODY, t.ink3));
     }
@@ -963,6 +971,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
         let changes = p.remaining(s);
         let can_retry = settled.is_none()
+            && snoozed.is_none()
             && !archived
             && (!p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty()));
         if archived {
@@ -1019,9 +1028,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             } else {
                 "Your draft"
             };
-            body = body
-                .child(para(label, BODY, t.ink3))
-                .child(para(text, SECTION, t.ink));
+            body =
+                body.child(para(label, BODY, t.ink3))
+                    .child(para(spelled(&text), SECTION, t.ink));
         } else {
             // Several writes can be refused by a single restore. Give each
             // one a decision, even if it has no editable text.
@@ -1388,7 +1397,11 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             e.pr(11.0).gap(12.0).child(open)
         }
     };
-    let e = e.pl(14.0).key("toast").role("status").label(&*x.text);
+    let e = e
+        .pl(14.0)
+        .key("toast")
+        .role("status")
+        .label(spelled(&x.text));
     s.lies_over(solid(e))
 }
 /// The message where it floats above everything.
@@ -1396,13 +1409,14 @@ pub fn toast(s: &State) -> Option<El> {
     let t = &s.t;
     let x = s.toast.as_ref().filter(|_| !s.has_foot())?;
     // What it says is said once, so it wraps and is never cut.
-    let words = para(&*x.text, MEDIUM, t.ink).py(6.0);
+    let words = para(spelled(&x.text), MEDIUM, t.ink).py(6.0);
     let e = message(s, x, words).min_h(44.0).max_w(520.0).py(6.0);
     // Above the field for a comment or a note, and above the selection bar.
     let bar = !s.sel.is_empty() && s.is_list() && !s.is_board();
     let up = match s.on_contacts() && s.contacts.open.is_some() {
         _ if s.open.is_some() => 84.0,
-        true => 116.0,
+        // The field grows with the note, so its height is measured.
+        true => s.contacts.foot + 18.0,
         false if bar => 84.0,
         false => 20.0,
     };
@@ -1416,7 +1430,9 @@ pub fn seated(s: &State) -> Option<El> {
     let t = &s.t;
     let x = s.toast.as_ref().filter(|_| s.has_foot())?;
     // Two lines hold every reason. What a person chose can be longer, and it stands under Handled.
-    let words = para(&*x.text, MEDIUM, t.ink).max_lines(2).elide_middle();
+    let words = para(spelled(&x.text), MEDIUM, t.ink)
+        .max_lines(2)
+        .elide_middle();
     let e = message(s, x, words).min_h(32.0).max_h(44.0);
     let e = e.fill(t.panel).border(1.0, t.line2).radius(8.0);
     Some(e.min_w(0.0).shrink().transition(rise(s)))

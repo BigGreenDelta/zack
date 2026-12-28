@@ -6,7 +6,7 @@ use crate::icons;
 use crate::model::*;
 use crate::state::contacts::{ContactAct, read_step, step_title};
 use crate::state::{Act, State, wiki_links};
-use rune::{Cx, El, GrowthSpec, TextEdit, TextStyle, col, el, row, text_input};
+use rune::{Cx, El, GrowthSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use std::rc::Rc;
 
 /// Where the list starts below the window's top: the panel's margin, its header and the add line.
@@ -622,4 +622,11 @@ fn composer(s: &State) -> El {
                 .py(7.0)
                 .children(caps(t, "ret")),
         )
+        .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
+            if (s.contacts.foot - rect[3]).abs() > 0.5 {
+                s.contacts.foot = rect[3];
+            } else {
+                tx.live_only();
+            }
+        })
 }

@@ -78,7 +78,7 @@ fn markdown(text: &str, out: &mut Bounded) {
                 fence = None;
                 w.close();
             } else {
-                w.out.push(&format!("{}\n", esc(line)));
+                w.out.push(&format!("{}\n", prose(line)));
             }
             continue;
         }
@@ -102,7 +102,7 @@ fn markdown(text: &str, out: &mut Bounded) {
         } else if bare.starts_with('|') {
             // A table keeps its columns in a fixed-width block.
             w.within(Block::Pre);
-            w.out.push(&format!("{}\n", esc(bare)));
+            w.out.push(&format!("{}\n", prose(bare)));
         } else if let Some(item) = ["- ", "* ", "+ "].iter().find_map(|m| bare.strip_prefix(m)) {
             w.within(Block::Bullets);
             w.out.push(&format!("<li>{}", inline(item)));
@@ -123,6 +123,10 @@ fn markdown(text: &str, out: &mut Bounded) {
     }
     w.close();
 }
+/// Escaped, for a text that somebody only reads. Nothing is marked in it.
+fn prose(text: &str) -> String {
+    tagless(&zack_proto::card::cleaned(text))
+}
 fn heading(line: &str) -> Option<(usize, &str)> {
     let title = line.trim_start_matches('#');
     let level = line.len() - title.len();
@@ -136,13 +140,13 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
 fn inline(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(['`', '*', '[']) {
-        out.push_str(&esc(&rest[..at]));
+        out.push_str(&prose(&rest[..at]));
         rest = &rest[at..];
         let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
         out.push_str(&html);
         rest = &rest[used..];
     }
-    out + &esc(rest)
+    out + &prose(rest)
 }
 /// The span that starts here, and how many bytes of the text it takes.
 fn span(text: &str) -> Option<(String, usize)> {
@@ -151,22 +155,22 @@ fn span(text: &str) -> Option<(String, usize)> {
         (!inner.is_empty()).then_some((inner, open.len() + inner.len() + close.len()))
     };
     if let Some((code, used)) = between("`", "`") {
-        return Some((format!("<code>{}</code>", esc(code)), used));
+        return Some((format!("<code>{}</code>", prose(code)), used));
     }
     if let Some((bold, used)) = between("**", "**") {
-        return Some((format!("<b>{}</b>", esc(bold)), used));
+        return Some((format!("<b>{}</b>", prose(bold)), used));
     }
     if let Some((link, used)) = between("[[", "]]") {
         let (slug, label) = link.split_once('|').unwrap_or((link, link));
         let path = wiki_path(slug)?;
-        return Some((format!("<a href=\"{path}\">{}</a>", esc(label)), used));
+        return Some((format!("<a href=\"{path}\">{}</a>", prose(label)), used));
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
     let web = url.starts_with("https://") || url.starts_with("http://");
     (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
         (
-            format!("<a href=\"{}\">{}</a>", esc(url), esc(label)),
+            format!("<a href=\"{}\">{}</a>", prose(url), prose(label)),
             label.len() + url.len() + 4,
         )
     })
