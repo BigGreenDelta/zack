@@ -268,7 +268,7 @@ pub async fn current(
 }
 
 /// Zero creates, a positive revision replaces exactly that version.
-fn guard(expected: Rev, current: Option<Rev>) -> Result<(), ErrorCode> {
+pub(crate) fn guard(expected: Rev, current: Option<Rev>) -> Result<(), ErrorCode> {
     match (expected, current) {
         (Rev::ZERO, None) => Ok(()),
         (Rev::ZERO, Some(_)) => Err(StaleRevision),
@@ -344,9 +344,24 @@ pub async fn project_save(
             return Err(wrong("tier"));
         }
     }
+    // Said now, not to somebody who already agreed to the suggestion.
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM projects WHERE workspace_id=$1 AND slug=$2 AND id<>$3)",
+    )
+    .bind(workspace)
+    .bind(&input.slug)
+    .bind(input.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if taken {
+        return Err(wrong("slug"));
+    }
     let subject = object("project", input.id);
     let lead = before.as_ref().and_then(|p| p.lead_id);
-    if let Some(reviewer) = rights::asks(tx, &viewer, &subject, before.is_some(), lead).await? {
+    if let Some(reviewer) =
+        rights::asks(tx, &viewer, call.waits, &subject, before.is_some(), lead).await?
+    {
         let draft = Draft {
             kind: ProposalKind::Suggestion,
             op: ProposalOp::ProjectSave,
@@ -511,7 +526,9 @@ pub async fn label_save(
     let before = labels(tx, workspace, &[input.id]).await?.pop();
     guard(input.expected, before.as_ref().map(|l| l.rev))?;
     let subject = object("label", input.id);
-    if let Some(reviewer) = rights::asks(tx, &viewer, &subject, before.is_some(), None).await? {
+    if let Some(reviewer) =
+        rights::asks(tx, &viewer, call.waits, &subject, before.is_some(), None).await?
+    {
         let draft = Draft {
             kind: ProposalKind::Suggestion,
             op: ProposalOp::LabelSave,

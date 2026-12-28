@@ -201,7 +201,11 @@ async fn an_agent_finishes_only_what_is_its_own() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("assigned to it"),
+            .contains("assigned to it")
+            && error["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("Take the issue first"),
         "{error}"
     );
     // Another agent of the same person holds this one.
@@ -389,17 +393,26 @@ async fn an_agent_gives_up_only_its_own_work() {
     .unwrap();
     assert_eq!(told, [desk.owner]);
 
-    // Unassigned work, even of the agent itself, and work of a colleague are questions.
+    // Nobody else has what it made and never gave away. A person who holds it decides themselves.
     let loose = desk.issue(agent, "Another find").await;
     let why = desk.comment(agent, &loose, "Found twice").await;
-    let card = desk
-        .staged(
-            agent,
-            "issue.transition",
-            moved(&loose, "canceled", Some(why)),
-        )
-        .await;
+    let gone = moved(&loose, "canceled", Some(why.clone()));
+    desk.ok(agent, "issue.transition", gone).await;
+    let given = desk.issue(agent, "A third find").await;
+    let given = desk.assign(&desk.person, &given, desk.owner).await;
+    let ask = moved(&given, "canceled", Some(why.clone()));
+    let card = desk.staged(agent, "issue.transition", ask).await;
     assert_eq!(card["recipient"], desk.owner.to_string());
+    // What its person made and nobody holds is a question too, and stays one once it has taken it.
+    let task = desk.issue(&desk.person, "Footer wording").await;
+    let ask = moved(&task, "canceled", Some(why.clone()));
+    desk.staged(agent, "issue.transition", ask).await;
+    let taken = desk.assign(agent, &task, me).await;
+    let ask = moved(&taken, "canceled", Some(why));
+    let card = desk.staged(agent, "issue.transition", ask).await;
+    assert_eq!(card["recipient"], desk.owner.to_string());
+    assert_eq!(desk.status(&task).await, "triage");
+    // So is work of a colleague.
     let (noor, _, theirs, _) = desk.colleague().await;
     let other = desk.issue(&theirs, "Invoice layout").await;
     let why = desk.comment(agent, &other, "Seems outdated").await;
@@ -432,16 +445,14 @@ async fn an_issue_shows_whose_word_its_proof_is() {
     };
     let (by, page) = finished("Button wording", agent, "All tests pass").await;
     assert_eq!(by, "agent");
-    assert!(
-        page.contains("All tests pass") && page.contains("Only the agent itself"),
-        "{page}"
-    );
-    let (by, page) = finished("Header wording", &desk.person, "Checked, looks good").await;
-    assert_eq!(by, "person");
-    assert!(
-        page.contains("<dt>Whose word</dt><dd>A person</dd>"),
-        "{page}"
-    );
+    let word = "<dt>Whose word</dt><dd>Codex, citing a comment by Codex: All tests pass</dd>";
+    assert!(page.contains(word), "{page}");
+    // An agent that cites a person is still the one who says it. What they wrote stands beside it.
+    let no = "No, do NOT ship this yet.";
+    let (by, page) = finished("Header wording", &desk.person, no).await;
+    assert_eq!(by, "agent");
+    let word = format!("<dt>Whose word</dt><dd>Codex, citing a comment by mara: {no}</dd>");
+    assert!(page.contains(&word), "{page}");
     // A person finishing it is their word, whatever the source.
     let task = desk.issue(&desk.person, "Footer wording").await;
     assert_eq!(desk.proof(&task).await, Value::Null);
@@ -452,7 +463,10 @@ async fn an_issue_shows_whose_word_its_proof_is() {
         moved(&task, "done", Some(said)),
     )
     .await;
-    assert_eq!(desk.proof(&task).await["by"], "person");
+    let proof = desk.proof(&task).await;
+    assert_eq!(proof["by"], "person");
+    assert_eq!(proof["who"], desk.owner.to_string());
+    assert_eq!(proof["cites"], "a comment by Codex: Done");
 }
 
 #[tokio::test]
@@ -493,6 +507,24 @@ async fn only_a_reported_merge_counts_as_an_outside_event() {
     b.deliver("w-1", 1, "merged", "aaa").await;
     let now = proof().await;
     assert_eq!(now["by"], "pull_request", "{now}");
+    // Once the issue is opened again, that merge is history. Only a later one counts.
+    let step = async |by: &Device, rev: &str, status: &str, evidence: Option<&Value>| {
+        let mut input = json!({ "id": b.issue, "expected": rev, "status": status });
+        if let Some(evidence) = evidence {
+            input["evidence"] = evidence.clone();
+        }
+        by.op(&lab, "issue.transition", input, &key()).await.is(200);
+        b.issue().await.1.to_string()
+    };
+    let (status, rev) = b.issue().await;
+    assert_eq!(status, "done");
+    let rev = rev.to_string();
+    let rev = step(&b.person, &rev, "todo", None).await;
+    step(&agent, &rev, "done", Some(&mine)).await;
+    assert_eq!(proof().await["by"], "agent");
+    lab.exec("UPDATE pr_links SET merged_at=clock_timestamp() WHERE workspace_id=$1")
+        .await;
+    assert_eq!(proof().await["by"], "pull_request");
 }
 
 #[tokio::test]
@@ -607,6 +639,29 @@ async fn the_same_suggestion_is_made_once() {
     let open = "SELECT count(*) FROM proposals WHERE workspace_id=$1 AND state='pending'";
     assert_eq!(desk.lab.count(open).await, 1);
 
+    // A person who drafts the same twice hears of the first one as well.
+    let own = desk
+        .staged(
+            &desk.person,
+            "issue.create",
+            draft("Pay in weekly", &source),
+        )
+        .await;
+    let error = desk
+        .refused(
+            &desk.person,
+            409,
+            "issue.create",
+            draft("Pay in weekly", &source),
+        )
+        .await;
+    let known = own["id"].as_str().unwrap();
+    assert!(
+        error["message"].as_str().unwrap().contains(known),
+        "{error}"
+    );
+    desk.decide(&desk.person, &own, "reject").await.is(200);
+
     // Another title, another source and another author are other suggestions.
     desk.staged(agent, "issue.create", draft("Pay out daily", &source))
         .await;
@@ -672,6 +727,22 @@ async fn the_same_suggestion_at_the_same_moment_is_made_once() {
             error["message"].as_str().unwrap().contains(first),
             "{error}"
         );
+    }
+    // And three times at once.
+    let id = Id::new_v4();
+    let draft = || json!({ "id": id, "mode": "draft", "fields": { "title": "Fixed again" }, "evidence": cites(&source) });
+    let (one, two, three) = tokio::join!(
+        desk.op(agent, "issue.create", draft()),
+        desk.op(agent, "issue.create", draft()),
+        desk.op(agent, "issue.create", draft()),
+    );
+    let (made, refused): (Vec<_>, Vec<_>) =
+        [one, two, three].into_iter().partition(|r| r.status == 202);
+    assert_eq!((made.len(), refused.len()), (1, 2));
+    let first = made[0].json()["data"]["id"].as_str().unwrap().to_owned();
+    for reply in refused {
+        let error = reply.is(409).json()["error"]["message"].to_string();
+        assert!(error.contains(&first), "{error}");
     }
 }
 
@@ -785,15 +856,14 @@ async fn only_the_owner_holds_the_switch() {
             .get("/agents", &desk.cookie)
             .await
             .body
-            .contains("You approve new issues · You finish")
+            .contains("Suggests its changes to you · You finish")
     );
-    desk.refused(
-        agent,
-        403,
-        "issue.transition",
-        moved(&task, "done", Some(cites(&source))),
-    )
-    .await;
+    // It may still hand its own issue in. The person finishes it.
+    let done = moved(&task, "done", Some(cites(&source)));
+    let handed = desk.ok(agent, "issue.transition", done).await;
+    assert_eq!(handed["status"], "in_review");
+    let again = moved(&handed, "done", Some(cites(&source)));
+    desk.refused(agent, 403, "issue.transition", again).await;
     let mut input =
         json!({ "id": Id::new_v4(), "mode": "commit", "fields": { "title": "A find" } });
     input["evidence"] = cites(&source);
@@ -844,7 +914,7 @@ async fn only_the_owner_holds_the_switch() {
     desk.ok(
         agent,
         "issue.transition",
-        moved(&task, "done", Some(cites(&source))),
+        moved(&handed, "done", Some(cites(&source))),
     )
     .await;
 }
@@ -957,9 +1027,26 @@ async fn a_review_needs_the_proof_and_the_right_to_ask_for_it() {
     // Not its issue, and not allowed to finish: asking for the review is part of finishing.
     desk.refused(&sibling, 403, "issue.transition", done.clone())
         .await;
+    // Behind the switch both ways of handing in are open, with a proof, and neither finishes.
     desk.switch(&desk.cookie, me, "ask").await.is(303);
-    desk.refused(agent, 403, "issue.transition", done.clone())
+    for status in ["done", "in_review"] {
+        let own = desk.issue(&desk.person, status).await;
+        let own = desk.assign(&desk.person, &own, me).await;
+        let hand = |proof| moved(&own, status, proof);
+        desk.refused(agent, 400, "issue.transition", hand(None))
+            .await;
+        desk.refused(
+            &sibling,
+            403,
+            "issue.transition",
+            hand(Some(cites(&source))),
+        )
         .await;
+        let handed = hand(Some(cites(&source)));
+        let handed = desk.ok(agent, "issue.transition", handed).await;
+        assert_eq!(handed["status"], "in_review");
+        assert_eq!(desk.proof(&own).await["by"], "agent");
+    }
     desk.switch(&desk.cookie, me, "alone").await.is(303);
     // Handing it in directly takes a proof as well.
     let error = desk
@@ -1158,27 +1245,27 @@ async fn the_page_says_what_each_agent_may_really_do() {
     let (agent, me) = (&desk.agent, desk.agent.id("actor_id"));
     let source = desk.issue(&desk.person, "Payout schedule").await;
     let cases = [
-        (json!({}), "Creates and finishes issues", 200, 200),
+        (json!({}), "Creates and finishes issues", 200, "done"),
         (
             json!({ "complete": false }),
             "Creates issues · You finish",
             200,
-            403,
+            "in_review",
         ),
         (
             json!({ "commit": false, "complete": true }),
-            "You approve new issues · It finishes",
+            "Suggests its changes to you · Finishes its own issues",
             202,
-            200,
+            "done",
         ),
         (
             json!({ "commit": false }),
-            "You approve new issues · You finish",
+            "Suggests its changes to you · You finish",
             202,
-            403,
+            "in_review",
         ),
     ];
-    for (policy, words, creates, finishes) in cases {
+    for (policy, words, creates, ends) in cases {
         let task = desk.issue(&desk.person, "Button wording").await;
         let task = desk.assign(&desk.person, &task, me).await;
         sqlx::query("UPDATE actors SET policy=$2 WHERE id=$1")
@@ -1188,23 +1275,30 @@ async fn the_page_says_what_each_agent_may_really_do() {
             .await
             .unwrap();
         let page = desk.lab.get("/agents", &desk.cookie).await.is(200).body;
-        let button = if finishes == 200 && creates == 200 {
-            "Require my approval"
-        } else {
-            "Allow creating and finishing"
-        };
-        assert!(page.contains(words) && page.contains(button), "{page}");
+        assert!(page.contains(words), "{page}");
+        // From a state in between it can become tighter and wider.
+        let (open, shut) = (
+            creates == 200 && ends == "done",
+            creates == 202 && ends != "done",
+        );
+        assert_eq!(page.contains(">Require my approval<"), !shut, "{page}");
+        assert_eq!(
+            page.contains(">Allow creating and finishing<"),
+            !open,
+            "{page}"
+        );
         let fields = json!({ "title": format!("Find under {policy}") });
         let mut input = json!({ "id": Id::new_v4(), "mode": "commit", "fields": fields });
         input["evidence"] = cites(&source);
         desk.op(agent, "issue.create", input).await.is(creates);
         let done = moved(&task, "done", Some(cites(&source)));
-        desk.op(agent, "issue.transition", done).await.is(finishes);
+        let done = desk.ok(agent, "issue.transition", done).await;
+        assert_eq!(done["status"], ends, "{policy}");
     }
 }
 
 #[tokio::test]
-async fn only_the_word_of_a_person_on_this_work_is_theirs() {
+async fn no_citation_makes_the_word_of_an_agent_somebody_elses() {
     let desk = Desk::new().await;
     let (agent, me) = (&desk.agent, desk.agent.id("actor_id"));
     let task = desk.issue(&desk.person, "Button wording").await;
@@ -1242,21 +1336,30 @@ async fn only_the_word_of_a_person_on_this_work_is_theirs() {
         .ok(&desk.person, "issue.transition", moved(&done, "todo", None))
         .await;
 
-    // Their answer to a question on this issue is.
+    // Neither is their answer to a question on it. The agent says it, and the answer stands there.
     let id = Id::new_v4();
     let ask = json!({ "id": id, "to": desk.owner, "issue": task["id"], "question": "Is it good?",
         "deadline": Utc::now() + TimeDelta::hours(1) });
     let asked = desk.ok(agent, "request.ask", ask).await;
-    let reply = json!({ "id": id, "expected": asked["rev"], "reply": { "type": "answer", "text": "Yes, ship it" } });
+    let reply =
+        json!({ "id": id, "expected": asked["rev"], "reply": { "type": "answer", "text": "No" } });
     desk.ok(&desk.person, "request.answer", reply).await;
-    let answer = json!({ "note": "Approved", "source_ref": format!("request:{id}") });
+    let answer = json!({ "note": "She approved", "source_ref": format!("request:{id}") });
     desk.ok(
         agent,
         "issue.transition",
         moved(&task, "done", Some(answer)),
     )
     .await;
-    assert_eq!(desk.proof(&task).await["by"], "person");
+    let proof = desk.proof(&task).await;
+    assert_eq!(
+        (&proof["by"], &proof["who"], &proof["cites"]),
+        (
+            &json!("agent"),
+            &json!(me),
+            &json!("a question by Codex: Is it good? mara answered: No")
+        )
+    );
 }
 
 #[tokio::test]
@@ -1320,8 +1423,9 @@ async fn the_lead_decides_about_a_project_somebody_else_made() {
     desk.decide(&theirs, &card, "approve").await.is(200);
 }
 
+/// Taking an issue first opens no way round: only who made it, and still has it, drops it.
 #[tokio::test]
-async fn an_agent_drops_what_another_agent_of_its_person_made() {
+async fn an_agent_drops_only_what_it_made_itself() {
     let desk = Desk::new().await;
     let (agent, me) = (&desk.agent, desk.agent.id("actor_id"));
     let sibling = desk
@@ -1330,19 +1434,302 @@ async fn an_agent_drops_what_another_agent_of_its_person_made() {
         .await;
     let found = desk.issue(&sibling, "Found a bug").await;
     let why = desk.comment(agent, &found, "Found twice").await;
-    // Holding it is what counts, not having made it.
-    let card = desk
-        .staged(
+    let held = desk.assign(agent, &found, me).await;
+    let gone = moved(&held, "canceled", Some(why.clone()));
+    for who in [agent, &sibling] {
+        let card = desk.staged(who, "issue.transition", gone.clone()).await;
+        assert_eq!(card["recipient"], desk.owner.to_string());
+    }
+    let back = desk.assign(agent, &held, sibling.id("actor_id")).await;
+    let gone = moved(&back, "canceled", Some(why));
+    desk.ok(&sibling, "issue.transition", gone).await;
+    assert_eq!(desk.status(&found).await, "canceled");
+}
+
+#[tokio::test]
+async fn an_agent_takes_over_the_work_of_its_person() {
+    let desk = Desk::new().await;
+    let (agent, me) = (&desk.agent, desk.agent.id("actor_id"));
+    let sibling = desk
+        .lab
+        .connect(&desk.cookie, "Claude Code", "zack-cli")
+        .await;
+    let source = desk.issue(&desk.person, "Payout schedule").await;
+    let (noor, _, theirs, _) = desk.colleague().await;
+    // Assigned to its person, by themselves or by a colleague who made it, or left open by its person.
+    let mine = desk.issue(&desk.person, "Mine").await;
+    let mine = desk.assign(&desk.person, &mine, desk.owner).await;
+    let given = desk.issue(&theirs, "From a colleague").await;
+    let given = desk.assign(&theirs, &given, desk.owner).await;
+    let open = desk.issue(&desk.person, "Open").await;
+    // Another agent has it, but did not start.
+    let planned = desk.issue(&desk.person, "Planned").await;
+    let planned = desk
+        .assign(&desk.person, &planned, sibling.id("actor_id"))
+        .await;
+    for task in [mine, given, open, planned] {
+        let done = |task: &Value| moved(task, "done", Some(cites(&source)));
+        let error = desk
+            .refused(agent, 403, "issue.transition", done(&task))
+            .await;
+        assert!(error.to_string().contains("Take the issue first"));
+        let taken = desk.assign(agent, &task, me).await;
+        desk.ok(agent, "issue.transition", done(&taken)).await;
+    }
+    // Everybody sees it, and it can be taken back.
+    let task = desk.issue(&desk.person, "Button wording").await;
+    desk.assign(agent, &task, me).await;
+    let (event, by, _) = desk.event(&task, "issue.update").await;
+    assert_eq!(by, me);
+    desk.undo(&desk.person, event).await.is(200);
+
+    let take = |task: &Value| json!({ "id": task["id"], "expected": task["rev"], "patch": { "assignee": me }, "evidence": cites(&source) });
+    // What another agent is in the middle of is a question to the person of both.
+    let busy = desk.issue(&desk.person, "Busy").await;
+    let busy = desk
+        .assign(&desk.person, &busy, sibling.id("actor_id"))
+        .await;
+    let busy = desk
+        .ok(
             &sibling,
             "issue.transition",
-            moved(&found, "canceled", Some(why.clone())),
+            moved(&busy, "in_progress", None),
         )
         .await;
+    let card = desk.staged(agent, "issue.update", take(&busy)).await;
     assert_eq!(card["recipient"], desk.owner.to_string());
-    let held = desk.assign(&sibling, &found, me).await;
-    let gone = moved(&held, "canceled", Some(why));
-    desk.ok(agent, "issue.transition", gone).await;
-    assert_eq!(desk.status(&found).await, "canceled");
+    // What a colleague holds, or made and nobody holds, is a question to them.
+    let held = desk.issue(&desk.person, "Held by Noor").await;
+    let held = desk.assign(&desk.person, &held, noor).await;
+    let loose = desk.issue(&theirs, "Loose").await;
+    for task in [held, loose] {
+        let card = desk.staged(agent, "issue.update", take(&task)).await;
+        assert_eq!(card["recipient"], noor.to_string());
+    }
+}
+
+/// With "Require my approval" on, one gate stands in front of all writes. What has a form becomes a
+/// suggestion, the rest is refused, and nothing of it happens.
+#[tokio::test]
+async fn behind_the_switch_nothing_happens_without_the_person() {
+    let desk = Desk::new().await;
+    let (agent, me) = (&desk.agent, desk.agent.id("actor_id"));
+    let sibling = desk
+        .lab
+        .connect(&desk.cookie, "Claude Code", "zack-cli")
+        .await;
+    let source = desk.issue(&desk.person, "Payout schedule").await;
+    let (_, _, theirs, _) = desk.colleague().await;
+    let done = desk.issue(&desk.person, "Finished").await;
+    let proof = Some(cites(&source));
+    let done = desk
+        .ok(
+            &desk.person,
+            "issue.transition",
+            moved(&done, "done", proof),
+        )
+        .await;
+    let task = desk.issue(&desk.person, "Button wording").await;
+    let task = desk.assign(&desk.person, &task, me).await;
+    let foreign = desk.issue(&theirs, "Invoice layout").await;
+    let area = Id::new_v4();
+    desk.ok(agent, "project.save", project(area, "0", "Billing"))
+        .await;
+    let made: Id = sqlx::query_scalar("SELECT id FROM audit_events WHERE $1=ANY(subjects)")
+        .bind(format!("project:{area}"))
+        .fetch_one(&desk.lab.pool)
+        .await
+        .unwrap();
+    let mut contact =
+        json!({ "id": Id::new_v4(), "expected": "0", "project": desk.project, "name": "Ada" });
+    desk.ok(&desk.person, "contact.save", contact.clone()).await;
+    contact["expected"] = json!("1");
+    contact["company"] = json!("Elsewhere");
+    let state = async || -> String {
+        sqlx::query_scalar(
+            "SELECT string_agg(t,E'\n') FROM (SELECT concat_ws(' ',i.id,i.rev,i.status,i.project_id,i.assignee_id,i.evidence) AS t FROM issues i WHERE workspace_id=$1
+               UNION ALL SELECT concat_ws(' ','project',id,rev) FROM projects WHERE workspace_id=$1
+               UNION ALL SELECT concat_ws(' ','contact',id,rev) FROM contacts WHERE workspace_id=$1
+               UNION ALL SELECT 'milestone' FROM milestones WHERE workspace_id=$1 UNION ALL SELECT 'cycle' FROM cycles WHERE workspace_id=$1
+               UNION ALL SELECT 'relation' FROM issue_relations WHERE workspace_id=$1 ORDER BY 1) all_of_it",
+        )
+        .bind(desk.lab.ws)
+        .fetch_one(&desk.lab.pool)
+        .await
+        .unwrap()
+    };
+    desk.switch(&desk.cookie, me, "ask").await.is(303);
+    let before = state().await;
+
+    let patch = |issue: &Value, patch: Value| json!({ "id": issue["id"], "expected": issue["rev"], "patch": patch, "evidence": cites(&source) });
+    for (op, input) in [
+        // Open it again and lose the proof.
+        (
+            "issue.transition",
+            moved(&done, "todo", Some(cites(&source))),
+        ),
+        // Pass the work to an agent that may finish it.
+        (
+            "issue.update",
+            patch(&task, json!({ "assignee": sibling.id("actor_id") })),
+        ),
+        // Move somebody else's issue.
+        ("issue.update", patch(&foreign, json!({ "project": area }))),
+        (
+            "issue.transition",
+            moved(&task, "backlog", Some(cites(&source))),
+        ),
+    ] {
+        desk.staged(agent, op, input).await;
+    }
+    let closed = [
+        // The project it made earlier would be gone.
+        ("event.undo", json!({ "event_id": made })),
+        (
+            "issue.relate",
+            json!({ "id": task["id"], "expected": task["rev"], "to": foreign["id"], "relation": "blocks", "remove": false }),
+        ),
+        (
+            "milestone.save",
+            json!({ "id": Id::new_v4(), "expected": "0", "project": area, "name": "Beta" }),
+        ),
+        (
+            "cycle.save",
+            json!({ "id": Id::new_v4(), "expected": "0", "project": area, "name": "One", "start": "2027-01-04", "end": "2027-01-18" }),
+        ),
+        ("contact.save", contact),
+    ];
+    for (op, input) in closed {
+        let error = desk.refused(agent, 403, op, input).await;
+        let (said, next) = (&error["message"], &error["next_step"]);
+        assert!(
+            said.as_str().unwrap().contains("“Require my approval”")
+                && next.as_str().unwrap().contains(&format!("{ORIGIN}/agents")),
+            "{op}: {error}"
+        );
+    }
+    assert_eq!(state().await, before);
+
+    // It talks, it starts and hands in its own issue, and it takes exactly that back.
+    desk.comment(agent, &foreign, "Seems outdated").await;
+    let (event, ..) = desk.event(&foreign, "issue.comment").await;
+    desk.undo(agent, event).await.is(200);
+    let ask = json!({ "id": Id::new_v4(), "to": desk.owner, "issue": task["id"], "question": "Which colour?",
+        "deadline": Utc::now() + TimeDelta::hours(1) });
+    desk.ok(agent, "request.ask", ask).await;
+    let get = json!({ "ref": format!("issue:{}", task["id"].as_str().unwrap()) });
+    for status in ["in_progress", "in_review"] {
+        let now = desk.ok(agent, "issue.get", get.clone()).await;
+        let step = moved(&now, status, Some(cites(&source)));
+        desk.ok(agent, "issue.transition", step).await;
+        let (event, ..) = desk.event(&task, "issue.transition").await;
+        desk.undo(agent, event).await.is(200);
+        assert_eq!(desk.status(&task).await, "triage");
+    }
+    // Not what its person did.
+    desk.assign(&desk.person, &foreign, desk.owner).await;
+    let (event, ..) = desk.event(&foreign, "issue.update").await;
+    desk.undo(agent, event).await.is(403);
+}
+
+#[tokio::test]
+async fn a_sub_issue_needs_the_owner_of_what_is_above_it() {
+    let desk = Desk::new().await;
+    let agent = &desk.agent;
+    let source = desk.issue(&desk.person, "Payout schedule").await;
+    let (noor, _, theirs, _) = desk.colleague().await;
+    let above = desk.issue(&theirs, "Invoice layout").await;
+    let child = |title: &str, parent: &Value| {
+        json!({ "id": Id::new_v4(), "mode": "commit", "evidence": cites(&source),
+            "fields": { "title": title, "project": desk.project, "parent": parent["id"] } })
+    };
+    let card = desk
+        .staged(agent, "issue.create", child("Found below", &above))
+        .await;
+    assert_eq!(card["recipient"], noor.to_string());
+    let own = desk.issue(agent, "Found a bug").await;
+    let below = json!({ "id": own["id"], "expected": own["rev"], "patch": { "parent": above["id"] }, "evidence": cites(&source) });
+    let hang = desk.staged(agent, "issue.update", below).await;
+    assert_eq!(hang["recipient"], noor.to_string());
+    // Below the work of its own person it may, and its own issue may hang there too.
+    let mine = desk.issue(&desk.person, "Checkout copy").await;
+    desk.ok(agent, "issue.create", child("Below mine", &mine))
+        .await;
+
+    // Nothing holds the colleague's issue yet. Once they said yes, they read what does.
+    let other = Id::new_v4();
+    desk.ok(&theirs, "project.save", project(other, "0", "Billing"))
+        .await;
+    desk.decide(&theirs, &hang, "approve").await.is(200);
+    let get = json!({ "ref": format!("issue:{}", above["id"].as_str().unwrap()) });
+    let now = desk.ok(&theirs, "issue.get", get).await;
+    for (field, value) in [("project", json!(other)), ("scope", json!("private"))] {
+        let input = json!({ "id": now["id"], "expected": now["rev"], "patch": { field: value } });
+        let error = desk.refused(&theirs, 400, "issue.update", input).await;
+        let said = error["message"].as_str().unwrap();
+        assert!(
+            said.contains("has sub-issues") && said.contains(field),
+            "{error}"
+        );
+    }
+}
+
+/// Nobody is asked about a change that could never be made.
+#[tokio::test]
+async fn a_change_that_cannot_work_is_refused_before_anybody_is_asked() {
+    let desk = Desk::new().await;
+    let agent = &desk.agent;
+    let source = desk.issue(&desk.person, "Payout schedule").await;
+    let task = desk.issue(&desk.person, "Button wording").await;
+    // The project belongs to the company, so it has no side.
+    for proof in [None, Some(cites(&source))] {
+        let mut input = json!({ "id": task["id"], "expected": task["rev"], "patch": { "title": "Better words", "side": "sales" } });
+        if let Some(proof) = proof {
+            input["evidence"] = proof;
+        }
+        let error = desk.refused(agent, 400, "issue.update", input).await;
+        let said = error.to_string();
+        assert!(
+            said.contains("side") && !said.contains("valid evidence"),
+            "{error}"
+        );
+    }
+    let open = "SELECT count(*) FROM proposals WHERE workspace_id=$1";
+    assert_eq!(desk.lab.count(open).await, 0);
+}
+
+/// Whoever may no longer read an issue does not learn either that it changed.
+#[tokio::test]
+async fn a_hidden_issue_does_not_tell_that_it_moved_on() {
+    let desk = Desk::new().await;
+    let agent = &desk.agent;
+    let source = desk.issue(&desk.person, "Payout schedule").await;
+    let (noor, cookie, theirs, _) = desk.colleague().await;
+    let task = desk.issue(&desk.person, "Salary talk").await;
+    let task = desk.assign(&desk.person, &task, noor).await;
+    let take = json!({ "id": task["id"], "expected": task["rev"], "patch": { "assignee": agent.id("actor_id") }, "evidence": cites(&source) });
+    let card = desk.staged(agent, "issue.update", take).await;
+    assert_eq!(card["recipient"], noor.to_string());
+    let hide = json!({ "id": task["id"], "expected": task["rev"], "patch": { "assignee": null, "scope": "private" } });
+    desk.ok(&desk.person, "issue.update", hide).await;
+    let path = format!("/approve/{}", card["id"].as_str().unwrap());
+    let page = desk.lab.get(&path, &cookie).await.is(200);
+    assert!(
+        page.body.contains("not available to you") && !page.body.contains("older version"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(">Approve<") && !page.body.contains("Salary talk"));
+    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+    let yes = [
+        ("csrf", csrf.as_str()),
+        ("rev", &rev),
+        ("action", "approve"),
+    ];
+    let page = desk.lab.submit(&path, &cookie, &yes).await.is(413);
+    assert!(!page.body.contains("older version"), "{}", page.body);
+    let error = desk.decide(&theirs, &card, "approve").await.is(404).json();
+    assert!(!error.to_string().contains("changed after"), "{error}");
 }
 
 #[tokio::test]

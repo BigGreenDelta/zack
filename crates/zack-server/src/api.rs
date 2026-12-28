@@ -18,7 +18,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
-    access::wrong_field,
+    access::{Viewer, Why, why, wrong_field},
     audit,
     rights::{self, Outline},
 };
@@ -332,19 +332,28 @@ pub(crate) async fn failure(
 ) -> ApiError {
     let mut error = problem(code, None);
     if code == ErrorCode::InvalidInput {
-        (error.message, error.next_step) = match wrong_field() {
-            Some(field) => (
+        (error.message, error.next_step) = match why() {
+            Some(Why::Children(field)) => (
+                format!("This issue has sub-issues, so its {field} cannot change alone."),
+                format!(
+                    "Change the {field} of the sub-issues first, or take them out of this issue."
+                ),
+            ),
+            Some(Why::Field(field)) => (
                 format!("{} does not accept this value for {field}.", op.name),
                 format!("Correct {field} and send the write again."),
             ),
-            None => (
+            _ => (
                 error.message,
                 format!("Read ops with name {} and check every field.", op.name),
             ),
         };
     }
+    if code == ErrorCode::InvalidTransition {
+        repeated(app, caller, wanted, &mut error).await;
+    }
     if !caller.human {
-        refused(app, caller, op, code, wanted, &mut error).await;
+        refused(app, op, code, &mut error);
     }
     let personal = matches!(
         op.name,
@@ -361,6 +370,39 @@ pub(crate) async fn failure(
     }
     if code == ErrorCode::InvalidTransition && op.name == "event.undo" {
         error.message = stuck(app, caller, id).await.into();
+    }
+    let told = match (op.name, code) {
+        // The switch decides before any rule about the record does.
+        _ if why() == Some(Why::Switch) => None,
+        ("contact.save", ErrorCode::Forbidden) if !caller.is_person() => Some((
+            "An agent changes only contacts of its own person and ones without an owner, and only whoever added a contact decides who sees it.",
+            "Leave a note on the contact with note.save.",
+        )),
+        ("contact.save", ErrorCode::Forbidden) => Some((
+            "Only whoever added a contact decides who sees it.",
+            "Ask them to change it.",
+        )),
+        ("contact.save", ErrorCode::InvalidTransition) => Some((
+            "A private contact can only belong to the person who added it, because nobody else sees it.",
+            "Make them the owner first, or keep the contact shared.",
+        )),
+        ("contact.save", ErrorCode::InvalidInput) => Some((
+            "The name, the owner, the next step or the project does not fit this contact.",
+            "Give a new contact a name and a project that is not archived. The owner is a member, and next is an issue of the same project that everybody who sees the contact can read.",
+        )),
+        ("note.save", ErrorCode::Forbidden) => Some((
+            "Only the author changes a note. The person who owns the contact can remove it.",
+            "Write a note of your own.",
+        )),
+        ("note.save", ErrorCode::InvalidTransition) => Some((
+            "A removed note cannot be changed.",
+            "Bring it back as it was with archived false, then change it.",
+        )),
+        _ => None,
+    };
+    if let Some((message, next)) = told {
+        error.message = message.into();
+        error.next_step = next.into();
     }
     if code != ErrorCode::StaleRevision {
         return error;
@@ -381,6 +423,8 @@ pub(crate) async fn failure(
         "cycle.save" => "cycles",
         "label.save" => "labels",
         "view.save" => "saved_views",
+        "contact.save" => "contacts",
+        "note.save" => "contact_notes",
         "page.save" => "pages",
         "key.collection" => "key_collections",
         "connector.save" => "connectors",
@@ -407,9 +451,13 @@ async fn outdated(app: &App, caller: &Caller, proposal: Option<Id>) -> bool {
     let Ok(mut tx) = app.scoped(p.workspace, p.actor).await else {
         return false;
     };
-    rights::outdated(&mut tx, p.workspace, id)
-        .await
-        .unwrap_or(false)
+    let viewer = Viewer::load(&mut tx, p).await;
+    match viewer {
+        Ok(viewer) => rights::outdated(&mut tx, &viewer, id)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    }
 }
 /// Why an undo is refused, and what still works. The app shows this sentence as it is.
 async fn stuck(app: &App, caller: &Caller, event: Option<Id>) -> &'static str {
@@ -431,29 +479,31 @@ async fn stuck(app: &App, caller: &Caller, event: Option<Id>) -> &'static str {
         _ => "The message is out, so this cannot be undone.",
     }
 }
+/// Who suggests the same twice hears of the first one.
+async fn repeated(app: &App, caller: &Caller, wanted: Option<&Outline>, error: &mut ApiError) {
+    let p = caller.principal;
+    let Some(wanted) = wanted else { return };
+    let Ok(mut tx) = app.scoped(p.workspace, p.actor).await else {
+        return;
+    };
+    if let Ok(Some(first)) = rights::twin(&mut tx, p, wanted).await {
+        error.message = format!("You already suggested this. Proposal {first} is still open.");
+        error.next_step = format!("Wait for the decision on proposal {first}.");
+    }
+}
 /// What an agent has to do instead, where the bare code would leave it guessing.
-async fn refused(
-    app: &App,
-    caller: &Caller,
-    op: &Operation,
-    code: ErrorCode,
-    wanted: Option<&Outline>,
-    error: &mut ApiError,
-) {
+fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
+    if code == ErrorCode::Forbidden && why() == Some(Why::Switch) {
+        error.message =
+            "Your person turned on “Require my approval” for you, and this cannot wait for one."
+                .into();
+        error.next_step = format!(
+            "Ask them to do it, or to change the switch at {}/agents.",
+            app.core.public_origin
+        );
+        return;
+    }
     let (message, next) = match (code, op.name) {
-        (ErrorCode::InvalidTransition, _) => {
-            let p = caller.principal;
-            let Some(wanted) = wanted else { return };
-            let Ok(mut tx) = app.scoped(p.workspace, p.actor).await else {
-                return;
-            };
-            let Ok(Some(first)) = rights::twin(&mut tx, p, wanted).await else {
-                return;
-            };
-            error.message = format!("You already suggested this. Proposal {first} is still open.");
-            error.next_step = format!("Wait for the decision on proposal {first}.");
-            return;
-        }
         // A wrong field was named already. What is missing here is something a person can judge by.
         (ErrorCode::InvalidInput, _) if wrong_field() != Some("evidence") => return,
         (ErrorCode::InvalidInput, "issue.transition") => (
@@ -465,8 +515,8 @@ async fn refused(
             "Send evidence with a note for that person and a source_ref you can read.",
         ),
         (ErrorCode::Forbidden, "issue.transition") => (
-            "This agent may not make that move. It finishes only what is assigned to it, while its owner allows that.",
-            "Comment with the result, or hand the work to whoever holds the issue.",
+            "An agent hands in and finishes only what is assigned to it. What was handed in for review is finished by a person.",
+            "Take the issue first: issue.update with yourself as the assignee. Otherwise comment with the result.",
         ),
         _ => return,
     };
@@ -620,7 +670,7 @@ mod tests {
 
     #[test]
     fn ops_pages_cover_the_registry_once() {
-        for (mcp, total) in [(false, 55), (true, 52)] {
+        for (mcp, total) in [(false, 58), (true, 55)] {
             let mut input = OpsInput {
                 name: None,
                 kind: None,

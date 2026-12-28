@@ -2,8 +2,11 @@
 //! Issues and pages open read-only. Hidden and missing records give the same answer.
 use super::*;
 use sqlx::postgres::PgRow;
-use zack_core::{page_visible, rights};
-use zack_proto::{Fact, FactListInput, IssueTransitionInput, List, Page, Status, VouchedBy};
+use zack_core::access::{open_sql, standing_sql};
+use zack_core::rights;
+use zack_proto::{
+    Fact, FactListInput, IssueTransitionInput, List, Page, Status, Vouched, VouchedBy,
+};
 
 /// Rows per list on the front page.
 const ROWS: i64 = 20;
@@ -332,7 +335,7 @@ fn words(code: &str) -> String {
 /// cannot be decided there, so it is left out. Whoever approves keys still sees those,
 /// without the issue.
 async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
@@ -343,9 +346,8 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
            LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
            LEFT JOIN actors worker ON worker.workspace_id=r.workspace_id
              AND worker.id=coalesce(b.target_actor_id,r.claimed_by,r.target_id)
-           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND ",
-        issue_visible!(),
-        "  WHERE r.workspace_id=$1 AND r.archived_at IS NULL
+           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND {known}
+             WHERE r.workspace_id=$1 AND r.archived_at IS NULL
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
              AND CASE r.kind
@@ -363,14 +365,16 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
-                    WHEN 'label.save' THEN p.frozen_input->>'name' END,NULL
+                    WHEN 'label.save' THEN p.frozen_input->>'name'
+                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
-           LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND ",
-        issue_visible!(),
-        "  WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
+           LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
+             WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
-         ) waiting ORDER BY at DESC,id LIMIT $5"
+         ) waiting ORDER BY at DESC,id LIMIT $5",
+        // What was asked about an issue outlives it. Only an issue that is not for them closes it.
+        known = format!("{}<2", standing_sql("'issue'", "i.id"))
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -392,7 +396,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             "ask" => ("Question", title),
             "takeover" => ("Takeover", title),
             "approval" => ("Approval", APPROVAL_QUESTION.into()),
-            op => ("Proposal", proposal_question(op, &title)),
+            op => ("Proposal", proposal_question(op, &title, Some(&title))),
         };
         let number = row.get::<Option<i64>, _>("number");
         Item {
@@ -408,13 +412,13 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     }))
 }
 async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(&format!(
         "SELECT i.id,i.number,i.title,i.status,p.name AS project,count(*) OVER () AS total FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
-         WHERE i.workspace_id=$1 AND i.status NOT IN ('done','canceled') AND i.archived_at IS NULL AND ",
-        issue_visible!(),
-        " ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
-           i.updated_at DESC,i.number DESC LIMIT $5"
+         WHERE i.workspace_id=$1 AND i.status NOT IN ('done','canceled') AND i.archived_at IS NULL AND {open}
+         ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
+           i.updated_at DESC,i.number DESC LIMIT $5",
+        open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -436,13 +440,13 @@ async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
 }
 async fn recent_pages(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(&format!(
         "SELECT p.slug,p.title,p.scope,count(*) OVER () AS total,
                 CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                   AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
-         FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND ",
-        page_visible!(),
-        " ORDER BY p.updated_at DESC,p.id LIMIT $5"
+         FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
+         ORDER BY p.updated_at DESC,p.id LIMIT $5",
+        open = open_sql("'page'", "p.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -546,50 +550,6 @@ async fn reopen(
         Err(code) => Err(code),
     }
 }
-/// What a proof points to, in words, and where to read it.
-async fn source(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    cited: &Ref,
-) -> Result<(String, Option<String>), ErrorCode> {
-    let (kind, id, number, slug) = match cited {
-        Ref::Issue(n) => ("issue", None, Some(i64::from(*n)), None),
-        Ref::Wiki(slug) => ("page", None, None, Some(slug.as_str())),
-        Ref::Object { kind, id } => (kind.as_str(), Some(*id), None, None),
-    };
-    let row: Option<(String, Option<String>)> = match kind {
-        "issue" => sqlx::query_as(
-            "SELECT 'Z-'||number||' '||title,'/issues/'||id FROM issues WHERE workspace_id=$1 AND (id=$2 OR number=$3)",
-        )
-        .bind(workspace)
-        .bind(id)
-        .bind(number),
-        "comment" => sqlx::query_as(
-            "SELECT 'Comment by '||a.name||' on Z-'||i.number||': '||c.body,'/issues/'||i.id FROM comments c
-             JOIN issues i ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
-             JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id WHERE c.workspace_id=$1 AND c.id=$2",
-        )
-        .bind(workspace)
-        .bind(id),
-        "fact" | "memory_fact" => sqlx::query_as(
-            "SELECT 'Fact: '||text,NULL FROM memory_facts WHERE workspace_id=$1 AND id=$2",
-        )
-        .bind(workspace)
-        .bind(id),
-        "page" => sqlx::query_as(
-            "SELECT 'Page: '||title,'/wiki/'||slug FROM pages WHERE workspace_id=$1 AND (id=$2 OR slug=$3)
-             ORDER BY archived_at NULLS FIRST LIMIT 1",
-        )
-        .bind(workspace)
-        .bind(id)
-        .bind(slug),
-        _ => return Ok((cited.to_string(), None)),
-    }
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(row.unwrap_or_else(|| (cited.to_string(), None)))
-}
 pub(super) async fn wiki_post(
     State(app): AppRef,
     Path(slug): Path<String>,
@@ -640,11 +600,14 @@ fn unread(code: ErrorCode) -> Response {
         code => failed(code),
     }
 }
-fn whose(by: VouchedBy) -> &'static str {
-    match by {
-        VouchedBy::PullRequest => "The pull request was merged",
-        VouchedBy::Person => "A person",
-        VouchedBy::Agent => "Only the agent itself",
+/// Whose word a proof is, and what they cite. An agent stays an agent, whoever it cites.
+fn whose(proof: &Vouched, name: Option<&str>) -> String {
+    let cites = proof.cites.as_deref().map(|c| format!(", citing {c}"));
+    match (proof.by, name) {
+        (VouchedBy::PullRequest, _) => "The pull request was merged".into(),
+        (_, Some(name)) => format!("{name}{}", cites.unwrap_or_default()),
+        (VouchedBy::Person, None) => "A person".into(),
+        (VouchedBy::Agent, None) => "An agent".into(),
     }
 }
 const CUT: &str = "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>";
@@ -659,13 +622,13 @@ async fn issue_page(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    let issue = sqlx::query(concat!(
+    let issue = sqlx::query(&format!(
         "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
-         WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND ",
-        issue_visible!()
+         WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND {open}",
+        open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -691,10 +654,13 @@ async fn issue_page(
     .map_err(db)?;
     // It is none if this person may not read what it rests on.
     let proof = rights::vouched(&mut tx, &viewer, id).await?;
-    let cited = match &proof {
-        Some(proof) => Some(source(&mut tx, viewer.workspace, &proof.source_ref).await?),
-        None => None,
-    };
+    let (mut cited, mut who) = (None, None);
+    if let Some(proof) = &proof {
+        cited = rights::cited(&mut tx, &viewer, Some(id), &proof.source_ref).await?;
+        if let Some(actor) = proof.who {
+            who = Some(actor_name(&mut tx, viewer.workspace, actor).await?);
+        }
+    }
     drop(tx);
 
     let number: i64 = issue.get("number");
@@ -726,12 +692,12 @@ async fn issue_page(
     if let Some(proof) = proof {
         let canceled = issue.get::<&str, _>("status") == "canceled";
         fact(if canceled { "Reason" } else { "Proof" }, &proof.note);
-        fact("Whose word", whose(proof.by));
+        fact("Whose word", &whose(&proof, who.as_deref()));
         fact("Quote", proof.quote.as_deref().unwrap_or_default());
     }
-    if let Some((text, link)) = cited {
-        let text = cut(&text, 200);
-        facts.push(&match link {
+    if let Some(source) = cited {
+        let text = cut(&source.text, 200);
+        facts.push(&match source.path {
             Some(link) => format!(
                 "<dt>Source</dt><dd><a href=\"{}\">{text}</a></dd>",
                 esc(&link)
