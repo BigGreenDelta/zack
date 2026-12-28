@@ -11,6 +11,7 @@ use crate::{
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
     loopback::{self, Back},
+    os::{self, service},
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
     receipt::{EARLIER, RECEIPT, Receipt, State, What},
@@ -50,7 +51,6 @@ pub struct Options {
     /// Default: the server of the current profile, else `home_server`.
     pub url: Option<String>,
     pub mode: Mode,
-    pub code: bool,
     pub daemon: bool,
     pub label: Option<String>,
     pub exe: PathBuf,
@@ -172,7 +172,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         }
     }
 
-    let launch = Launch::new(&options.exe, &id, options.code)?;
+    let launch = Launch::new(&options.exe, &id)?;
     let (lines, runner) = {
         let _lock = store.lock_clients().await?;
         let receipt = Receipt::of(store)?;
@@ -202,7 +202,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         Some(Ok(text)) => say(json!({"event":"cleaned","text":text}), text)?,
         Some(Err(why)) => problems.push(why),
     }
-    if let Err(e) = verify(&launch, store, options.code).await {
+    if let Err(e) = verify(&launch, store).await {
         problems.push(format!("The Zack server for agents does not start. {e}"));
     }
     if options.daemon {
@@ -364,6 +364,16 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 .collect();
             let ok = parts.is_empty();
             let connected = mine().next().is_some() && ok;
+            let old: Vec<String> = mine()
+                .filter(|r| r.ok())
+                .filter_map(|r| {
+                    Some(format!(
+                        "{} in {} holds tool names that no longer exist. Zack has two tools now: zack_read, which only reads, and zack_write. Name there what you allow, then restart {name}",
+                        r.old_names?,
+                        r.path.display()
+                    ))
+                })
+                .collect();
             if connected {
                 parts.push(
                     if changed {
@@ -384,8 +394,10 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             let mut text = parts.join(", ");
             let skill = format!("{name} skill");
             let own = skills.iter().filter(|r| r.name == skill && !r.ok());
-            for note in cleaned()
-                .flat_map(|c| c.kept.iter().cloned())
+            let useful = connected && old.is_empty();
+            for note in old
+                .into_iter()
+                .chain(cleaned().flat_map(|c| c.kept.iter().cloned()))
                 .chain(own.map(|r| match &r.outcome {
                     Outcome::Failed(why) => format!("The skill was not written: {why}"),
                     _ => format!("{} is your own version, so it stayed", r.path.display()),
@@ -395,10 +407,10 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             }
             Line {
                 name,
-                ok,
+                ok: ok && (useful || !connected),
                 text,
-                new: connected && changed,
-                connected,
+                new: useful && changed,
+                connected: useful,
             }
         })
         .collect()
@@ -437,7 +449,7 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     let mut ids = BTreeSet::from_iter(store.list()?);
     let list = receipt.list().files.clone();
     let listed = list.iter().filter(|(_, file)| file.what == What::Listener);
-    ids.extend(listed.filter_map(|(path, _)| daemon::service_id(path)));
+    ids.extend(listed.filter_map(|(path, _)| service::service_id(path)));
     for id in ids {
         for text in end_listener(store, receipt, &id, homes).await? {
             left = Left {
@@ -667,12 +679,12 @@ pub async fn install_listener(
 ) -> Result<PathBuf> {
     let _lock = store.lock_clients().await?;
     let (file, changed) = place_listener(store, id, exe, homes)?;
-    daemon::install_service(store, id, homes, changed).await?;
+    service::start(store, id, homes, changed, false).await?;
     Ok(file)
 }
 /// Returns the file and whether it is new.
 fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<(PathBuf, bool)> {
-    let (file, text) = daemon::service_file(store, id, exe, homes)?;
+    let (file, text) = service::service_file(store, id, exe, homes)?;
     // Somebody else may have put the same there. It is theirs, and it works.
     if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
         return Ok((file, false));
@@ -692,7 +704,7 @@ async fn end_listener(
     id: &str,
     homes: &Homes,
 ) -> Result<Vec<String>> {
-    let files = daemon::service_files(id, homes);
+    let files = service::service_files(store, id, homes);
     let theirs = files.iter().filter(|f| receipt.state(f) == State::Theirs);
     let theirs = theirs.map(|file| {
         format!(
@@ -703,7 +715,7 @@ async fn end_listener(
     let mut stays: Vec<String> = theirs.collect();
     if stays.is_empty() {
         let there = files.iter().any(|file| file.exists());
-        match daemon::end_service(id, homes) {
+        match service::end_service(store, id, homes) {
             Err(why) => stays.push(format!("The listener is still set up. {why}")),
             Ok(()) => {
                 let say = &mut |_, text| stays.push(text);
@@ -711,7 +723,7 @@ async fn end_listener(
                     .iter()
                     .try_for_each(|file| receipt.take_one(file, "listener", say))?;
                 if there {
-                    daemon::forget_services(homes);
+                    service::forget_services(homes);
                 }
             }
         }
@@ -911,6 +923,24 @@ async fn decided(
         }
     }
 }
+/// Until the app that started this command is gone, however it ended. Forever for anybody else.
+async fn abandoned() {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    if std::env::var_os(zack_proto::fork::HELD).is_some() {
+        // A thread of its own: the runtime would wait for this read before the command can end.
+        std::thread::spawn(move || {
+            let read = std::io::stdin().read_line(&mut String::new());
+            if matches!(read, Ok(0) | Err(_)) {
+                let _ = tell.send(());
+            }
+        });
+    } else {
+        drop(tell);
+    }
+    if told.await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
 async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
     let label = options.label.clone().unwrap_or_else(device_label);
     // The app asks for its own sign-in and waits for the browser itself.
@@ -965,7 +995,7 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
         format!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.")
     })?;
     let first = options.second * agents.device.interval.max(1);
-    let (agents_token, app_token) = loopback::wait(
+    let approved = loopback::wait(
         back,
         decided(origin, &agents, first, options.second),
         async |code| redeem(origin, shown, &code).await,
@@ -973,8 +1003,13 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
         app.is_none(),
         hint,
         options.second,
-    )
-    .await?;
+    );
+    let (agents_token, app_token) = tokio::select! {
+        approved = approved => approved?,
+        () = abandoned() => {
+            return Err(Error::invalid("The app that asked for this sign-in has ended."));
+        }
+    };
     // Without the app the browser brought the sign-in of the agents.
     let (token, app_token) = match (agents_token, app_token) {
         (Some(token), app) => (token, app),
@@ -1003,13 +1038,14 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
 /// The app is next to this binary, a person is at this screen, and it has no sign-in yet.
 fn wants_app(store: &Store, options: &Options) -> bool {
     // On a Mac the command is a link into the app.
-    let real = options.exe.canonicalize().ok();
+    let real = os::canonicalize(&options.exe).ok();
     let beside = [Some(&options.exe), real.as_ref()]
         .into_iter()
         .flatten()
         .filter_map(|exe| exe.parent())
         .any(|bin| {
-            ["zack-app", "../../MacOS/zack-app"]
+            let app = format!("zack-app{}", std::env::consts::EXE_SUFFIX);
+            [app.as_str(), "../../MacOS/zack-app"]
                 .iter()
                 .any(|app| bin.join(app).is_file())
         });
@@ -1105,12 +1141,7 @@ fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Opt
 }
 
 /// Starts the installed command the way a client does and checks both handshake replies.
-async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
-    let expected = if code {
-        zack_proto::MCP_CODE_TOOLS_LIST_JSON
-    } else {
-        zack_proto::MCP_GROUPED_TOOLS_LIST_JSON
-    };
+async fn verify(launch: &Launch, store: &Store) -> Result<()> {
     let mut command = tokio::process::Command::new(&launch.command);
     command
         .args(&launch.args)
@@ -1139,7 +1170,7 @@ async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
         let hello: Value = serde_json::from_str(&first).unwrap_or_default();
         let second = lines.next_line().await.at("stdout")?.unwrap_or_default();
         let named = hello["result"]["serverInfo"]["name"] == "zack";
-        if named && second.contains(expected) {
+        if named && second.contains(zack_proto::MCP_TOOLS_LIST_JSON) {
             Ok(())
         } else {
             Err(failed())

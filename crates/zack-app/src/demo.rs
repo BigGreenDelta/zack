@@ -36,6 +36,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         wake: s(wake),
         access: s(access),
         target: None,
+        heard: None,
     }
 }
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
@@ -122,11 +123,12 @@ pub const LAST_NUMBER: u32 = 62;
 
 pub fn db() -> Db {
     let mut db = Db {
+        archived: vec![].into(),
         me: s("leo"),
         who: people().into(),
         projects: projects().into(),
         agents: agents().into(),
-        issues: issues().into(),
+        issues: issues().into_iter().map(Arc::new).collect(),
         inbox: inbox().into(),
         snoozed: vec![].into(),
         quiet: vec![
@@ -247,8 +249,8 @@ pub fn db() -> Db {
             },
         ]
         .into(),
-        pages: pages().into(),
-        contacts: contacts().into(),
+        pages: pages().into_iter().map(Arc::new).collect(),
+        contacts: contacts().into_iter().map(Arc::new).collect(),
         timeline: Timeline {
             start: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap_or_default(),
             today: 56,
@@ -264,6 +266,7 @@ pub fn db() -> Db {
             note: s("18 of 20 done"),
         }],
         in_cycle: std::collections::HashSet::new(),
+        clock: Clock::default(),
     };
     db.in_cycle = db
         .issues
@@ -565,7 +568,7 @@ fn issues() -> Vec<Issue> {
                 Stored::InProgress,
                 "checkout",
                 4,
-                "codex-hetzner",
+                "claude-macbook",
                 "4m",
                 "Reject every webhook whose signature does not match. Unsigned events currently reach the ledger, so a forged call could mark an order as paid.",
             )
@@ -941,7 +944,11 @@ fn inbox() -> Vec<Ask> {
                     false,
                 ),
             ],
-            keys: vec![],
+            keys: vec![KeyAsk {
+                name: s("payments/STRIPE_RESTRICTED_KEY"),
+                right: s("It may call api.stripe.com. It never sees this key."),
+                on: true,
+            }],
             remote: None,
             target: None,
         },
@@ -992,25 +999,25 @@ fn inbox() -> Vec<Ask> {
             asked: s("leo"),
             at: s("41m"),
             q: s("Give hermes-fra the preview deploy keys?"),
-            cx: s("It uses them for the first preview deploy. hermes-fra receives these values."),
+            cx: s("It uses them for the first preview deploy. hermes-fra may use these keys."),
             key: s(""),
             collection: s(""),
             suggested: None,
             opts: vec![opt("Approve", "", false), opt("Decline", "", false)],
             keys: vec![
                 KeyAsk {
-                    name: s("CLOUDFLARE_API_TOKEN"),
-                    right: s("Pages, edit"),
+                    name: s("deploy/CLOUDFLARE_API_TOKEN"),
+                    right: s("It may call api.cloudflare.com. It never sees this key."),
                     on: true,
                 },
                 KeyAsk {
-                    name: s("NEON_BRANCH_KEY"),
-                    right: s("Branches, create"),
+                    name: s("deploy/NEON_BRANCH_KEY"),
+                    right: s("It receives this value."),
                     on: true,
                 },
                 KeyAsk {
-                    name: s("SENTRY_AUTH_TOKEN"),
-                    right: s("Releases, write"),
+                    name: s("deploy/SENTRY_AUTH_TOKEN"),
+                    right: s("It receives this value."),
                     on: true,
                 },
             ],
@@ -1062,7 +1069,7 @@ fn pages() -> Vec<Page> {
             name: s("Payments"),
             parent: None,
             editor: s("claude-macbook, 3h ago"),
-            md: [r#"Shops take cards directly in Zack Checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
+            md: [r#"Shops take cards directly in our checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
 
 ```mermaid
 "#, FLOW, r#"
@@ -1114,7 +1121,7 @@ fn pages() -> Vec<Page> {
                 ),
             ],
             back: list(&["webhooks", "refunds", "regions"]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("webhooks"),
@@ -1145,7 +1152,7 @@ The work happens in {Z-42}. Background: [[payments]].
                 ),
             ],
             back: list(&["payments"]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("refunds"),
@@ -1166,7 +1173,7 @@ See [[payments]] for how the money moves.
                 ),
             ],
             back: list(&["payments"]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("import"),
@@ -1199,7 +1206,7 @@ A row is a duplicate when its email matches. The rule is being decided in {Z-38}
                 ),
             ],
             back: list(&[]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("regions"),
@@ -1217,7 +1224,7 @@ Decided in {Z-61}.
                 None,
             )],
             back: list(&[]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("release"),
@@ -1236,7 +1243,7 @@ Decided in {Z-61}.
                 None,
             )],
             back: list(&[]),
-            remote: None,
+            ..Page::default()
         },
     ]
 }

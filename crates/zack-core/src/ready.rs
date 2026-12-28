@@ -8,14 +8,15 @@ use crate::access::db;
 use crate::sync::{Audience, Frame};
 use zack_proto::{ErrorCode, Id, Rev};
 
-/// Whether an open issue blocks issue alias `i`. It counts every blocker, also one the reader may
-/// not see: a hidden blocker blocks as well. Readers get the answer and never the name.
+/// Whether an open issue blocks issue alias `i`. It counts every live blocker, also one the reader
+/// may not see: a hidden blocker blocks as well. Readers get the answer and never the name.
 #[macro_export]
 macro_rules! issue_blocked {
     () => {
         "EXISTS(SELECT FROM issue_relations br JOIN issues b ON b.workspace_id=br.workspace_id AND b.id=br.from_id
            WHERE br.workspace_id=i.workspace_id AND br.to_id=i.id AND br.relation='blocks'
-             AND b.archived_at IS NULL AND b.status NOT IN ('done','canceled'))"
+             AND b.archived_at IS NULL AND b.status NOT IN ('done','canceled')
+             AND NOT EXISTS(SELECT FROM projects bp WHERE bp.workspace_id=b.workspace_id AND bp.id=b.project_id AND bp.archived_at IS NOT NULL))"
     };
 }
 /// Whether somebody could start issue alias `i` now. A parent is not ready while a child is open,
@@ -24,12 +25,12 @@ macro_rules! issue_blocked {
 macro_rules! issue_ready {
     () => {
         concat!(
-            "(i.status='todo' AND i.archived_at IS NULL AND NOT ",
+            "(i.status='todo' AND ",
+            $crate::issue_live!(),
+            " AND NOT ",
             $crate::issue_blocked!(),
             " AND NOT EXISTS(SELECT FROM issues c WHERE c.workspace_id=i.workspace_id AND c.parent_id=i.id
-                 AND c.archived_at IS NULL AND c.status NOT IN ('done','canceled'))
-              AND NOT EXISTS(SELECT FROM projects p WHERE p.workspace_id=i.workspace_id AND p.id=i.project_id
-                 AND p.archived_at IS NOT NULL))"
+                 AND c.archived_at IS NULL AND c.status NOT IN ('done','canceled')))"
         )
     };
 }
@@ -126,7 +127,9 @@ pub(crate) async fn follow(
 ) -> Result<(), ErrorCode> {
     let rows = sqlx::query_as(
         "SELECT id,rev FROM issues WHERE workspace_id=$1 AND archived_at IS NULL
-           AND (id=ANY($2) OR project_id=$3 AND status='todo') ORDER BY id",
+           AND (id=ANY($2) OR project_id=$3 AND status='todo' OR status NOT IN ('done','canceled') AND id IN (
+             SELECT r.to_id FROM issue_relations r JOIN issues b ON b.workspace_id=$1 AND b.id=r.from_id
+              WHERE r.workspace_id=$1 AND r.relation='blocks' AND b.project_id=$3)) ORDER BY id",
     )
     .bind(workspace)
     .bind(issues)

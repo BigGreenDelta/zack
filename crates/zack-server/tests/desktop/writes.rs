@@ -306,7 +306,7 @@ async fn desktop_writes() {
     assert!(ui.state.board);
     assert_eq!(ui.state.filter, filter);
 
-    act!(Act::Wiki(Do::New(None)));
+    act!(Act::Wiki(Do::New(None, false)));
     title_page(&mut ui, "Notes");
     act!(Act::Go(Screen::Wiki));
     ui.state.apply(Act::OpenPage("notes".into()));
@@ -797,6 +797,8 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
     until(ui, what, |s| {
         let mut db = s.db.clone();
         db.quiet.retain(|q| expected.quiet.contains(q));
+        // What the server's clock said is no row of the replica.
+        db.clock = expected.clock;
         db == expected
     })
     .await;

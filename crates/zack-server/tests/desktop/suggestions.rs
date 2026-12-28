@@ -29,7 +29,7 @@ async fn a_person_decides_suggestions_in_the_inbox() {
     let call = async |op: &str, input: Value| {
         let key = format!("agent-{}", Id::new_v4());
         let args = json!({ "op": op, "input": input, "idempotency_key": key });
-        agent.tool(&stack, "/mcp", "zack_issue", args).await.1
+        agent.tool(&stack, "/mcp", "zack_write", args).await.1
     };
     // The agent did not make these, so it asks before it ends them.
     let give_up = async |title: &str| {

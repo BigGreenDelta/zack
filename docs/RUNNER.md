@@ -19,8 +19,8 @@ Nothing starts unless all of these are true at the same moment. Each one is off 
 
 The switches are a page with a form, `/runner`. They are no operation, so no agent tool, no command and
 no API token reaches them. The server never starts anything. It answers what is ready, and the listener
-on the computer decides. It starts Claude Code, Codex or OpenCode,
-whichever `zack runner on` found or was told with `--client`.
+on the computer decides. It starts Claude Code, Codex or OpenCode, whichever `zack runner on` found or
+was told with `--client`, on macOS and Linux.
 
 ## Threats
 
@@ -37,7 +37,7 @@ whichever `zack runner on` found or was told with `--client`.
 | Secrets leak into the agent | It gets a short list of environment variables. Keys still need a release each time. | Files of the same user. |
 | It never ends | One at a time for the whole computer, whichever profile it came from. A turn that ends without a result starts no other one, and a card asks the person. | A turn has no time limit. It runs until it ends or the person stops it. |
 | Two starts for one issue | See below. | None known. |
-| A stop that does not stop | Stopping waits for a start that is on its way and forbids it. It ends everything the client started, politely first, then hard, also when the client itself is gone, and says so if something still runs. That covers every turn of the session. | On macOS a process that left the client's group, and Claude Code puts its shell commands into groups of their own. |
+| A stop that does not stop | Stopping waits for a start that is on its way and forbids it. It ends everything the client started, politely first, then hard, also when the client itself is gone, and says so if something still runs. That covers every turn of the session, on macOS by the process group of each one. | On macOS a process that left its turn's group, and Claude Code puts its shell commands into groups of their own. |
 | Private issues | Only if the person allowed the agent private access when connecting. | None beyond that. |
 | The agent closes its own work | On a computer where an agent starts by itself, everything it finishes is handed in, and a person accepts it. | An agent of the same person on another computer finishes as before. |
 | Work is lost | A worktree goes only when the issue is handed in and git calls it clean. The branch always stays. | Files that git ignores go with the worktree. |
@@ -118,6 +118,6 @@ Slack has no list of agents. Its button opens the page of the issue, and that ha
 
 - One issue: move it out of In progress, or take the assignment away.
 - One project, or one computer: `/runner`.
-- From the computer: `zack runner stop`. It ends what runs, holds without a network and without a
-  listener, and frees the computer for its other profiles. Without a network no card tells it. Only the page
-  can switch this computer on again.
+- From the computer: `zack runner stop`. It stops every profile of the computer, whichever it is called
+  from, holds without a network and without a listener, and names each profile whose server does not know
+  it yet. Without a network no card tells it. Only the page can switch this computer on again.

@@ -7,6 +7,7 @@ pub mod contacts;
 mod index;
 pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
+pub mod meaning;
 pub mod migrate_v1;
 pub mod projects;
 pub mod ready;
@@ -25,17 +26,6 @@ pub use zack_proto::AuthContext as Principal;
 use zack_proto::{ErrorCode, Hint, Input, Kind, Secret, SecretMap};
 use zack_vault::VaultRoot;
 
-// Only sibling reads of a single MCP execute share this gate. They can
-// wait for hints concurrently without reserving any database slots.
-tokio::task_local! {
-    pub static READ_BATCH: std::sync::Arc<tokio::sync::Semaphore>;
-}
-
-pub async fn read_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
-    let gate = READ_BATCH.try_with(std::sync::Arc::clone).ok()?;
-    Some(gate.acquire_owned().await.expect("batch gate stays open"))
-}
-
 pub type Deadline = tokio::time::Instant;
 pub type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 pub struct Core {
@@ -43,6 +33,8 @@ pub struct Core {
     pub root: Option<VaultRoot>,
     pub hints: broadcast::Sender<Hint>,
     pub pgvector_enabled: bool,
+    /// Set once the search model is ready. Search works without it.
+    pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
 }
@@ -125,6 +117,7 @@ impl Core {
             root,
             hints: broadcast::channel(256).0,
             pgvector_enabled: false,
+            model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
         }
@@ -177,7 +170,11 @@ impl Core {
     ) -> Result<Output, ErrorCode> {
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
-            let _slot = read_slot().await;
+            // The model reads the query before a transaction begins.
+            let question = match &envelope.input {
+                Input::Search(input) => meaning::question(self, input).await,
+                _ => None,
+            };
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
             access::Viewer::load(&mut tx, p).await?;
@@ -187,7 +184,9 @@ impl Core {
                 idempotency_key: envelope.idempotency_key.as_deref(),
                 waits: false,
             };
-            let output = self.route(&mut tx, call, envelope.input).await?;
+            let output = self
+                .route(&mut tx, call, envelope.input, question.as_ref())
+                .await?;
             tx.commit().await.map_err(access::db)?;
             return Ok(output);
         }
@@ -198,95 +197,12 @@ impl Core {
         let done = self
             .execute(&mut tx, p, envelope.input, key, restored)
             .await?;
-        let hint = finish(&mut tx, p, std::slice::from_ref(&done)).await?;
-        tx.commit().await.map_err(access::db)?;
-        if let Some(hint) = hint {
-            self.publish_hint(hint);
-        }
-        Ok(done.output)
-    }
-
-    /// Run 1 to 20 writes as one commit under one workspace lock. Either all of them happen or none,
-    /// and the error names the item that stopped the batch.
-    ///
-    /// Every item carries its own idempotency key and `outer_key` binds the whole list, so a retry
-    /// gets the same answers. A review cannot be half of an atomic change, so more than one item may
-    /// not ask for one.
-    pub async fn dispatch_batch(
-        &self,
-        principal: Principal,
-        outer_key: &str,
-        items: Vec<(Input, String)>,
-        deadline: Deadline,
-    ) -> Result<Vec<Output>, (usize, ErrorCode)> {
-        let at = std::sync::atomic::AtomicUsize::new(0);
-        let place = || at.load(std::sync::atomic::Ordering::Relaxed);
-        let work = self.batch(principal, outer_key, items, &at);
-        match tokio::time::timeout_at(deadline, work).await {
-            Ok(Ok(outputs)) => Ok(outputs),
-            Ok(Err(code)) => Err((place(), code)),
-            Err(_) => Err((place(), ErrorCode::Unavailable)),
-        }
-    }
-    /// `at` always holds the item that is being looked at.
-    async fn batch(
-        &self,
-        p: Principal,
-        outer_key: &str,
-        items: Vec<(Input, String)>,
-        at: &std::sync::atomic::AtomicUsize,
-    ) -> Result<Vec<Output>, ErrorCode> {
-        let reach = |n| at.store(n, std::sync::atomic::Ordering::Relaxed);
-        if !(1..=20).contains(&items.len()) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        well_formed(outer_key)?;
-        let several = items.len() > 1;
-        for (n, (input, key)) in items.iter().enumerate() {
-            reach(n);
-            well_formed(key)?;
-            let batched =
-                zack_proto::operation(input.name()).is_some_and(|o| o.code_tool == Some("apply"));
-            // One item may share the key of its batch. Two items may never share one.
-            if permitted(p, input)? == Kind::Read
-                || !batched
-                || several && (key == outer_key || asks_for_review(input))
-                || items[..n].iter().any(|(_, earlier)| earlier == key)
-            {
-                return Err(ErrorCode::InvalidInput);
-            }
-        }
-        reach(0);
-        let (mut tx, _) = self.write(p).await?;
-        if several || items[0].1 != outer_key {
-            let call = Call {
-                core: self,
-                auth: p,
-                idempotency_key: Some(outer_key),
-                waits: false,
-            };
-            auth::prepare_batch(&mut tx, call, outer_key, &items).await?;
-        }
-        let mut done = Vec::with_capacity(items.len());
-        for (n, (input, key)) in items.into_iter().enumerate() {
-            reach(n);
-            let one = self.execute(&mut tx, p, input, key, false).await?;
-            if several && one.receipt.is_some() && opened_review(&one) {
-                return Err(ErrorCode::InvalidInput);
-            }
-            // The next item is no part of an undo.
-            sqlx::query("SELECT set_config('zack.undo','',true)")
-                .execute(&mut *tx)
-                .await
-                .map_err(access::db)?;
-            done.push(one);
-        }
         let hint = finish(&mut tx, p, &done).await?;
         tx.commit().await.map_err(access::db)?;
         if let Some(hint) = hint {
             self.publish_hint(hint);
         }
-        Ok(done.into_iter().map(|d| d.output).collect())
+        Ok(done.output)
     }
 
     /// A transaction that holds the workspace lock to its end.
@@ -345,7 +261,7 @@ impl Core {
         let creates = wanted.is_some_and(|w| w.creates());
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
-        let output = match self.route(tx, call, input).await {
+        let output = match self.route(tx, call, input, None).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
@@ -394,15 +310,26 @@ impl Core {
         tx: &mut Tx<'_>,
         call: Call<'_>,
         input: Input,
+        question: Option<&zack_memory::meaning::Question>,
     ) -> Result<Output, ErrorCode> {
         let auth = call.auth;
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
         let value = match input {
-            Input::Prime(v) => serde_json::to_value(sync::prime(tx, call, *v).await?),
-            Input::Ops(v) => serde_json::to_value(sync::ops(&v, false)?),
-            Input::Search(v) => serde_json::to_value(
-                zack_memory::search::search(tx, auth, self.pgvector_enabled, *v).await?,
-            ),
+            Input::Prime(v) => {
+                let words = v.lines == Some(true);
+                let brief = serde_json::to_value(sync::prime(tx, call, *v).await?);
+                brief.map(|mut brief| {
+                    // Programs of version 0.1 need every list, and they do not ask for words.
+                    if let Some(brief) = brief.as_object_mut().filter(|_| words) {
+                        brief.retain(|_, v| v.as_array().is_none_or(|list| !list.is_empty()));
+                    }
+                    brief
+                })
+            }
+            Input::Ops(v) => serde_json::to_value(sync::ops(auth, &v)?),
+            Input::Search(v) => {
+                serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
+            }
             Input::Directory(v) => serde_json::to_value(auth::directory(tx, call, *v).await?),
             Input::SessionBeat(v) => serde_json::to_value(auth::session_beat(tx, call, *v).await?),
             Input::InboxList(v) => serde_json::to_value(requests::inbox_list(tx, call, *v).await?),
@@ -463,18 +390,6 @@ impl Core {
             Input::FactRecord(v) => {
                 serde_json::to_value(zack_memory::facts::record(tx, auth, *v).await?)
             }
-            Input::GraphGet(v) => {
-                serde_json::to_value(zack_memory::graph::get(tx, auth, *v).await?)
-            }
-            Input::GraphLink(v) => {
-                serde_json::to_value(zack_memory::graph::link(tx, auth, *v).await?)
-            }
-            Input::MemoryEmbed(v) => serde_json::to_value(
-                zack_memory::search::embed(tx, auth, self.pgvector_enabled, *v).await?,
-            ),
-            Input::SkillExport(v) => {
-                serde_json::to_value(zack_memory::export::export(tx, auth, *v).await?)
-            }
             Input::RequestList(v) => {
                 serde_json::to_value(requests::request_list(tx, call, *v).await?)
             }
@@ -489,9 +404,6 @@ impl Core {
             }
             Input::RequestAnswer(v) => {
                 serde_json::to_value(requests::request_answer(tx, call, *v).await?)
-            }
-            Input::RequestTakeover(v) => {
-                serde_json::to_value(requests::request_takeover(tx, call, *v).await?)
             }
             Input::RequestDeliver(v) => {
                 serde_json::to_value(requests::request_deliver(tx, call, *v).await?)
@@ -579,26 +491,25 @@ struct Done {
     receipt: Option<([u8; 32], Option<zack_proto::Id>)>,
 }
 
-/// Give everything the transaction staged one sequence number, and every write its receipt.
-async fn finish(tx: &mut Tx<'_>, p: Principal, done: &[Done]) -> Result<Option<Hint>, ErrorCode> {
-    let fresh = || done.iter().filter_map(|d| Some((d, d.receipt?)));
-    let (seq, hint) = if fresh().any(|(_, (_, event))| event.is_some()) {
-        let keys: Vec<&str> = fresh().map(|(d, _)| d.key.as_str()).collect();
-        let (seq, hint) = sync::publish(tx, p, &keys).await?;
+/// Give everything the transaction staged one sequence number, and the write its receipt.
+async fn finish(tx: &mut Tx<'_>, p: Principal, done: &Done) -> Result<Option<Hint>, ErrorCode> {
+    let Some((digest, event)) = done.receipt else {
+        return Ok(None);
+    };
+    let (seq, hint) = if event.is_some() {
+        let (seq, hint) = sync::publish(tx, p, &done.key).await?;
         (seq, Some(hint))
     } else {
         (sync::head(tx, p.workspace).await?, None)
     };
-    for (d, (digest, event)) in fresh() {
-        let receipt = sync::Receipt {
-            op: d.op,
-            key: &d.key,
-            digest,
-            event,
-            output: &d.output,
-        };
-        sync::receipt(tx, p, seq, receipt).await?;
-    }
+    let receipt = sync::Receipt {
+        op: done.op,
+        key: &done.key,
+        digest,
+        event,
+        output: &done.output,
+    };
+    sync::receipt(tx, p, seq, receipt).await?;
     Ok(hint)
 }
 
@@ -619,29 +530,6 @@ fn permitted(p: Principal, input: &Input) -> Result<Kind, ErrorCode> {
         return Err(ErrorCode::Forbidden);
     }
     Ok(op.kind)
-}
-/// Writes that always put a card in front of somebody.
-fn asks_for_review(input: &Input) -> bool {
-    match input {
-        Input::RequestAsk(_)
-        | Input::RequestHandoff(_)
-        | Input::RequestTakeover(_)
-        | Input::KeyRequest(_) => true,
-        Input::IssueCreate(v) => v.mode == zack_proto::Mode::Draft,
-        _ => false,
-    }
-}
-/// Writes that turned into a question because the caller may not decide alone.
-fn opened_review(done: &Done) -> bool {
-    let Output::Public(value) = &done.output else {
-        return false;
-    };
-    match done.op {
-        "issue.create" | "issue.update" | "issue.transition" | "page.save" | "project.save"
-        | "label.save" => waits(&done.output),
-        "request.claim" => value["state"] == "pending_release",
-        _ => false,
-    }
 }
 /// A proposal in place of the record that was to be written.
 fn waits(output: &Output) -> bool {

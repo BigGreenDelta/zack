@@ -286,27 +286,11 @@ async fn an_agent_changes_neither_rights_nor_a_saved_key() {
         refused("op", reply.status.as_u16(), &reply.body);
         let reply = lab.bare_op(&legacy, "key.collection", input).await;
         refused("v1 token", reply.status.as_u16(), &reply.body);
-        let write = json!({ "op": "key.collection", "input": input });
-        // The harmless half of a batch does not carry the other half through.
-        let label = json!({ "op": "label.save", "input": { "id": Id::new_v4(), "expected": "0",
-            "name": format!("Deploy {n}"), "color": "#6B84A8" } });
-        for (writes, door) in [
-            (json!([write]), "one write"),
-            (json!([label, write]), "a batch"),
-        ] {
-            let call = json!({ "writes": writes, "idempotency_key": format!("mcp-changes-{}", Id::new_v4()) });
-            let (reply, failed) = agent.tool(&lab, "/mcp/code", "apply", call).await;
-            assert!(failed, "{door}: {reply}");
-            let text = reply.to_string();
-            assert!(text.contains("forbidden"), "{door}: {text}");
-        }
-        let mut call = input.clone();
-        call["action"] = json!("collection");
-        call["idempotency_key"] = json!(format!("grouped-changes-{n}"));
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "zack_key", "arguments": call } });
-        let reply = agent.mcp(&lab, "/mcp", body).await;
-        assert!(reply.body.contains("error") || reply.body.contains("isError\":true"));
+        let key = format!("mcp-changes-{n:04}");
+        let call = json!({ "op": "key.collection", "input": input, "idempotency_key": key });
+        let (reply, failed) = agent.tool(&lab, "/mcp", "zack_write", call).await;
+        assert!(failed, "{reply}");
+        assert_eq!(reply["error"]["code"], "forbidden", "{reply}");
     }
     assert_eq!(lab.rights("deploy").await, before);
 
@@ -625,7 +609,7 @@ async fn a_key_card_shows_every_name_or_cannot_be_approved() {
 // 3. The card says who gets it
 
 #[tokio::test]
-async fn a_key_card_says_who_receives_the_values() {
+async fn a_key_card_says_who_may_use_the_keys() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let bob = Person::new(&lab, "bob", "member").await;
@@ -646,31 +630,31 @@ async fn a_key_card_says_who_receives_the_values() {
         (
             &other,
             &two,
-            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, receives these values.",
+            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, may use these keys.",
             Some("agent"),
         ),
         (
             &own,
             &one,
-            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, receives this value.",
+            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, may use this key.",
             Some("agent"),
         ),
         (
             &lone,
             &one,
-            "<b>Codex</b> (@codex), bob's agent on alice-laptop, receives this value.",
+            "<b>Codex</b> (@codex), bob's agent on alice-laptop, may use this key.",
             None,
         ),
         (
             &like,
             &one,
-            "bob's agent on alice-laptop, receives this value.",
+            "bob's agent on alice-laptop, may use this key.",
             Some("person"),
         ),
     ] {
         let path = wants(&lab, agent, keys).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
-        check_page("approve, who receives", &page);
+        check_page("approve, who may use it", &page);
         assert!(page.body.contains(says), "{says}: {}", page.body);
         for kind in ["agent", "person"] {
             let warns = page
@@ -709,8 +693,7 @@ async fn a_cookie_decides_nothing_without_an_origin() {
         ("/logout", FORM, form(&[("csrf", &csrf)])),
         ("/keys", FORM, form(&[("csrf", &csrf)])),
         ("/api/v1/op/issue.create", kind, issue),
-        ("/mcp", kind, list.clone()),
-        ("/mcp/code", kind, list),
+        ("/mcp", kind, list),
         ("/oauth/revoke", FORM, String::new()),
     ];
     let send = async |path: &str, kind: &str, body: &str, extra: &[(&str, &str)]| {
@@ -771,7 +754,6 @@ async fn doors_for_json_take_nothing_else() {
     for (path, body) in [
         ("/api/v1/op/key.list", "{}"),
         ("/mcp", ping.as_str()),
-        ("/mcp/code", ping.as_str()),
         ("/api/auth/email", "{\"email\":\"mara@example.test\"}"),
         ("/api/auth/verify", "{\"token\":\"x\"}"),
     ] {
@@ -1250,7 +1232,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
             .map(|i| format!("{}_{i:03}", "K".repeat(len)))
             .collect()
     };
-    let (some, many) = (names(100, 120), names(100, 300));
+    let (some, many) = (names(100, 80), names(100, 300));
     for (slug, names) in [("fits", &some), ("wide", &many)] {
         let id = lab.shared(&mara, slug, &sees, &[mara.id]).await;
         lab.named(id, names).await;
@@ -1370,27 +1352,6 @@ async fn what_a_card_cuts_cannot_be_agreed_to_there() {
     press(&lab, &path, &mara.cookie, &page, "option:0")
         .await
         .is(303);
-
-    let takeover: Id = sqlx::query_scalar(
-        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,parent_id,body)
-         SELECT workspace_id,'takeover',$2,$3,'pending',id,$4 FROM requests
-         WHERE workspace_id=$1 AND kind='ask' RETURNING id",
-    )
-    .bind(lab.ws)
-    .bind(agent.id("actor_id"))
-    .bind(mara.id)
-    .bind(
-        json!({ "type": "takeover", "instruction": long(3_980, "LASTSTEP"),
-        "where": long(3_980, "LASTPLACE") }),
-    )
-    .fetch_one(&lab.pool)
-    .await
-    .unwrap();
-    let page = lab.get(&format!("/approve/{takeover}"), &mara.cookie).await;
-    let page = page.is(200);
-    check_page("approve, a long takeover", &page);
-    assert!(page.body.contains("LASTSTEP") && page.body.contains("LASTPLACE"));
-    assert!(page.body.contains("value=\"approve\"") && !page.body.contains(CUT));
 
     // More than the page has room for. No answer works until all of it was there to read.
     let wide = |last: &str| format!("{} {last}", "&".repeat(3_900));
@@ -1637,8 +1598,6 @@ async fn nobody_agrees_to_what_cannot_be_seen() {
         .await
         .unwrap()
     };
-    let body = json!({ "type": "takeover", "instruction": "Sign in", "where": "At the bank" });
-    let takeover = made("takeover", body).await;
     let body = json!({ "type": "approval",
         "changes": [{ "field": "Price", "before": "1", "after": "2" }] });
     let approval = made("approval", body).await;
@@ -1678,20 +1637,6 @@ async fn nobody_agrees_to_what_cannot_be_seen() {
         (handoff, handoff, request("need"), "Deploy", "without_key"),
         (handoff, handoff, request("reason"), "Ready", "without_key"),
         (handoff, handoff, request("success"), "Runs", "without_key"),
-        (
-            takeover,
-            takeover,
-            request("instruction"),
-            "Sign in",
-            "approve",
-        ),
-        (
-            takeover,
-            takeover,
-            request("where"),
-            "At the bank",
-            "approve",
-        ),
         (
             approval,
             approval,
@@ -1744,7 +1689,7 @@ async fn nobody_agrees_to_what_cannot_be_seen() {
         }
         put(was).await;
     }
-    // With clean words each of them is decided. The other two were not asked for in the usual way.
+    // With clean words each of them is decided. The other one was not asked for in the usual way.
     for (card, action) in [
         (ask, "option:1"),
         (handoff, "without_key"),

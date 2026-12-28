@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{issue_acceptor, rights};
+use zack_core::{issue_acceptor, issue_live, rights};
 use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
 
 /// Rows per list.
@@ -445,7 +445,7 @@ pub(super) async fn needs(
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
-                  CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' END AS title,
+                  CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
                   CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
            FROM requests r
            JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
@@ -461,8 +461,7 @@ pub(super) async fn needs(
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
                WHEN 'ask' THEN r.state='fallback' OR r.state='pending'
                  AND (coalesce(r.deadline>now(),true) OR r.body->>'fallback' IS NOT NULL)
-               WHEN 'takeover' THEN r.state='pending' AND EXISTS(SELECT FROM requests p
-                 WHERE p.workspace_id=$1 AND p.id=r.parent_id AND p.state='released' AND p.deadline>now())
+               WHEN 'takeover' THEN false
                ELSE r.state='pending' AND coalesce(r.deadline>now(),true) END
            UNION ALL
            SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
@@ -480,11 +479,12 @@ pub(super) async fn needs(
            SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   i.title,NULL FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
-           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND i.archived_at IS NULL AND {open} AND {acceptor}=$2
+           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
         known = format!("{}<2", standing_sql("'issue'", "i.id")),
         open = open_sql("'issue'", "i.id"),
+        live = issue_live!(),
         acceptor = issue_acceptor!()
     ))
     .bind(viewer.workspace)
@@ -510,7 +510,6 @@ pub(super) fn chip(kind: &str) -> &'static str {
         "key" => "Key",
         "handoff" => "Handoff",
         "ask" => "Question",
-        "takeover" => "Takeover",
         "approval" => "Approval",
         "review" => "Finished work",
         _ => "Proposal",
@@ -530,7 +529,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         let title = match kind {
             "key" => key_question(&receiver, keys),
             "handoff" => release_question(&receiver),
-            "ask" | "takeover" | "review" => title,
+            "ask" | "review" => title,
             "approval" => APPROVAL_QUESTION.into(),
             op => proposal_question(op, &title, Some(&title)),
         };

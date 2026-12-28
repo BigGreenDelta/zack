@@ -125,10 +125,10 @@ pub(super) fn linux() -> rune_update::linux::LinuxUpdateConfig {
         .with_wm_class(super::APP_ID)
         .with_appimage_inner_bin(Some("zack-app".into()))
 }
-/// What the Windows installer registers: Start menu, Apps & features, `zack://`.
+/// What the Windows installer registers: Start menu, Apps & features, the name on notifications.
 #[cfg(windows)]
 pub(super) fn product() -> rune_update::win_install::ProductSpec {
-    let spec = rune_update::win_install::ProductSpec::new(
+    rune_update::win_install::ProductSpec::new(
         super::NAME,
         super::APP_ID,
         "zack-app.exe",
@@ -141,33 +141,19 @@ pub(super) fn product() -> rune_update::win_install::ProductSpec {
     .with_channels(CHANNEL, CHANNEL)
     .with_publisher("Zack")
     .with_homepage("https://github.com/duozokker/zack")
-    .with_protected_data_dirs(crate::app::data_dir().into_iter().collect());
-    if scheme_is_ours(&spec) {
-        spec.with_scheme(super::SCHEME)
-    } else {
-        spec
-    }
+    .with_protected_data_dirs(crate::app::data_dir().into_iter().collect())
+    // Rune would take the links from whoever has them, also after an update. `desk` does it.
+    .with_scheme("")
 }
 /// Whether a `zack:` link leads to an installed Zack.
 pub(super) fn answers_links() -> bool {
     #[cfg(windows)]
     {
-        use rune_update::win_install::{installed_root, registry};
-        let spec = product();
-        return !spec.scheme.is_empty()
-            && registry::scheme_command(super::SCHEME).is_some()
-            && installed_root(&spec).is_some();
+        let root = rune_update::win_install::installed_root(&product());
+        root.is_some_and(|root| super::desk::leads_to(&root))
     }
     #[cfg(not(windows))]
     true
-}
-/// False if another program answers `zack:` links. It keeps them.
-#[cfg(windows)]
-fn scheme_is_ours(spec: &rune_update::win_install::ProductSpec) -> bool {
-    use rune_update::win_install::{command_points_inside, default_root, installed_root, registry};
-    let root = installed_root(spec).or_else(|| default_root(spec));
-    let has = registry::scheme_command(super::SCHEME);
-    has.is_none_or(|c| root.is_some_and(|r| command_points_inside(&c, &r)))
 }
 
 /// Steps of an installer or a running update, which are this same binary with a flag. They exit.
@@ -370,8 +356,6 @@ fn platform(exe: &Path, config: &UpdaterConfig) -> Option<Arc<dyn Platform>> {
     let seen = Arc::new(Seen::new(dir));
     // Before there is an updater, because it clears its folder as soon as there is one.
     let work = match super::install::app(exe).filter(|_| may_replace(exe)) {
-        // Zack for Windows comes later.
-        Some(_) if cfg!(windows) => Some(dir.clone()),
         Some(app) => bench::set_up(dir, &app),
         None => None,
     };
@@ -589,7 +573,7 @@ fn restart(s: &mut State, tx: &mut Tx) {
     if s.shell.update.service.is_some()
         && let Err(why) = s.shell.leave.alone()
     {
-        return say(s, tx, why);
+        return warn(s, tx, why);
     }
     // No other window can note a version or change this copy now, so what was seen when the button
     // came up is looked at again.
@@ -636,6 +620,10 @@ fn say(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
     s.say(text, ToastAct::None);
     s.arm(tx);
 }
+fn warn(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
+    s.warn(text, ToastAct::None);
+    s.arm(tx);
+}
 /// The version that was here and did not start. Only one above it is news.
 fn failed(last: Option<&FailedApply>) -> Option<&String> {
     let last = last.filter(|f| f.kind == ApplyFailureKind::ReplacementCrashed)?;
@@ -680,9 +668,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         format!("Zack {v} did not start, so you still have {here}")
     });
     let mut words = why.and(back.clone());
+    let mut bad = words.is_some();
     if let Some(Answer::Checked(v)) = up.asked.and_then(|t| u.take_answer(t)) {
         up.asked = None;
-        words = back.filter(|_| v == View::UpToDate).or_else(|| outcome(&v));
+        let back = back.filter(|_| v == View::UpToDate);
+        bad = back.is_some() || matches!(v, View::Disabled | View::Error(_));
+        words = back.or_else(|| outcome(&v));
     }
     if let Some(Answer::Installed(done)) = up.install.and_then(|t| u.take_answer(t)) {
         up.install = None;
@@ -693,6 +684,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             // Unsent text is the reason, and the window just said so.
             if !spoke {
                 words = Some("The update could not be installed. Zack keeps running".into());
+                bad = true;
             }
         }
     }
@@ -741,7 +733,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let spoke = words.is_some();
     if let Some(words) = words {
-        say(s, tx, words);
+        let tell = if bad { warn } else { say };
+        tell(s, tx, words);
     }
     changed | spoke
 }

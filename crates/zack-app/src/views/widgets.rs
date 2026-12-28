@@ -3,6 +3,7 @@ pub use super::motion::{self, Held};
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Glyph, State};
+pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
 
@@ -261,6 +262,13 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
     })
 }
 
+/// A due date, and in another colour once it is over.
+pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
+    let late = d.day < s.db.timeline.today;
+    let ink = if late { s.t.needs.ink } else { s.t.ink3 };
+    txt(&d.label, num(style), ink)
+}
+
 // ── Badges ─────────────────────────────────────────────────────────────────
 /// Person: circle, one letter. Agent: the logo of its tool.
 pub fn badge(s: &State, who: &str) -> El {
@@ -369,6 +377,16 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
         "Shift V" if cfg!(target_os = "macos") => vec![pair(&icons::SHIFT, "V")],
         "Shift V" => vec![cap(t, Cap::T("Shift V"), false)],
         "ret" => vec![cap(t, Cap::I(&icons::REPLY), false)],
+        "cmd ret" if cfg!(target_os = "macos") => {
+            vec![
+                cap(t, Cap::I(&icons::CMD), false),
+                cap(t, Cap::I(&icons::REPLY), false),
+            ]
+        }
+        "cmd ret" => vec![
+            cap(t, Cap::T("Ctrl"), false),
+            cap(t, Cap::I(&icons::REPLY), false),
+        ],
         k => k.split(' ').map(|k| cap(t, Cap::T(k), false)).collect(),
     }
 }
@@ -421,12 +439,50 @@ pub(super) fn button_press(
         e = e.child(ic(i, 14.0, glyph));
     }
     e = e.child(txt(label, MEDIUM, ink));
-    if kind == Kind::Primary && keys == "ret" {
+    if kind == Kind::Primary && matches!(keys, "ret" | "cmd ret") {
+        if keys == "cmd ret" {
+            e = e.child(match cfg!(target_os = "macos") {
+                true => cap(t, Cap::I(&icons::CMD), true),
+                false => cap(t, Cap::T("Ctrl"), true),
+            });
+        }
         e = e.child(cap(t, Cap::I(&icons::REPLY), true));
     } else {
         e = e.children(caps(t, keys));
     }
     focusable(e.role("button").label(label).on_press(press), t)
+}
+/// The switch that keeps something from everybody else.
+pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
+    let (ink, line) = if on_ {
+        (t.ink, t.accent.mark)
+    } else {
+        (t.ink3, t.line)
+    };
+    let e = row()
+        .key("private")
+        .h(26.0)
+        .px(9.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .border(1.0, line)
+        .hover_fill(t.hover)
+        .child(ic(&icons::LOCK, 14.0, ink))
+        .child(txt("Private", META_M, ink))
+        .role("switch")
+        .label("Private")
+        .checked(on_);
+    // Whoever writes the title goes on writing it.
+    focusable(e.on_press(on(act)).preserve_focus_on_press(true), t)
+}
+pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
+    on_.then(|| {
+        ic(&icons::LOCK, 12.0, t.ink3)
+            .key("lock")
+            .role("image")
+            .label("Private")
+    })
 }
 /// 22 high, inside a row or card. Only "Approve" on drafts.
 pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
@@ -453,6 +509,14 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
+    icon_press(t, i, name, on(act))
+}
+pub(super) fn icon_press(
+    t: &Tokens,
+    i: &'static Icon,
+    name: &str,
+    press: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
     let e = motion::press(el())
         .size(28.0, 28.0)
         .radius(6.0)
@@ -462,7 +526,7 @@ pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
         .hover_group()
         .child(ic(i, 16.0, t.ink3).group_color(t.ink));
     let e = e.role("button").label(name);
-    focusable(tip(e, name).on_press(on(act)), t)
+    focusable(tip(e, name).on_press(press), t)
 }
 /// The tooltip of "New issue, C": the words, then the keys as caps.
 pub fn tip(e: El, name: &str) -> El {
@@ -598,6 +662,14 @@ pub fn issue_chip(s: &State, id: &str, title: bool) -> El {
             .on_press(on(Act::Open(id.into()))),
         t,
     )
+}
+/// A field for text of several lines. Enter begins a new one, and Ctrl/Cmd+Enter sends. Its key is one
+/// of `keys::LINES`. Text higher than `most` scrolls.
+pub fn lines(input: El, most: f32) -> El {
+    col()
+        .max_h(most)
+        .scroll(ScrollSpec::default())
+        .child(input.wrap().return_inserts_newline(true))
 }
 /// Border, focus halo and padding around a text input.
 pub fn field(t: &Tokens, input: El, focused: bool) -> El {

@@ -85,35 +85,23 @@ fn patches_distinguish_omission_and_clear() {
 }
 #[test]
 fn registry_is_closed_and_complete() {
-    let ops = list_ops(None, None, false);
-    assert_eq!(ops.len(), 57);
-    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 32), (Kind::Destructive, 4)] {
-        assert_eq!(ops.iter().filter(|o| o.kind == kind).count(), n)
+    assert_eq!(OPERATIONS.len(), 52);
+    for (kind, n) in [(Kind::Read, 19), (Kind::Write, 29), (Kind::Destructive, 4)] {
+        assert_eq!(OPERATIONS.iter().filter(|o| o.kind == kind).count(), n)
     }
-    for op in &ops {
-        assert_eq!(
-            op.input_schema["additionalProperties"], false,
-            "{}",
-            op.name
-        );
-        assert!(op.input_schema.contains_key("properties"));
-        assert!(!op.output_schema.is_empty());
-        assert!(
-            operation(&op.name)
-                .unwrap()
-                .parse(br#"{"unknown":true}"#, true)
-                .is_err()
-        );
+    for op in OPERATIONS {
+        let input = op.input(false);
+        assert_eq!(input["additionalProperties"], false, "{}", op.name);
+        assert!(input.contains_key("properties"));
+        assert!(!op.output().is_empty());
+        assert!(op.parse(br#"{"unknown":true}"#, true).is_err());
     }
-    let public = list_ops(None, None, true);
-    assert_eq!(public.len(), 54);
-    let delivery = public.iter().find(|o| o.name == "request.deliver").unwrap();
-    assert!(
-        !to_string(&delivery.input_schema)
-            .unwrap()
-            .contains("credential")
-    );
-    let schema = op_spec("issue.update").unwrap().input_schema;
+    let private = OPERATIONS.iter().filter(|op| op.tool().is_none());
+    let private: Vec<_> = private.map(|op| op.name).collect();
+    assert_eq!(private, ["key.set", "key.redeem", "key.receive"]);
+    let delivery = operation("request.deliver").unwrap().told(true, false);
+    assert!(!delivery.to_string().contains("credential"));
+    let schema = operation("issue.update").unwrap().input(false);
     let patch = &schema["$defs"]["Patch"];
     assert_eq!(patch["properties"]["title"]["type"], "string");
     assert!(patch.get("required").is_none());
@@ -150,15 +138,6 @@ fn reject_wrong_variants_and_bad_fields() {
         operation("search")
             .unwrap()
             .parse(br#"{"query":"foo","limit":0}"#, false)
-            .is_err()
-    );
-    assert!(
-        operation("search")
-            .unwrap()
-            .parse(
-                br#"{"query":"foo","vector":{"model":"a","values":[0,0]}}"#,
-                false
-            )
             .is_err()
     );
     assert_eq!(to_value(Minutes::Fifteen).unwrap(), 15);
@@ -286,6 +265,25 @@ fn project_and_workspace_cycle_fields() {
         to_value(from_value::<Filter>(filter.clone()).unwrap()).unwrap(),
         filter
     );
+}
+
+#[test]
+fn issue_numbers_as_people_type_them() {
+    for text in ["Z-42", "z42", "Z 42", " zck-42 "] {
+        assert_eq!(Ref::typed_issue(text), Some(42), "{text}");
+    }
+    for text in [
+        "42",
+        "z",
+        "Z-",
+        "Z-0",
+        "Z-+4",
+        "Z-4x",
+        "zoo 42",
+        "Z-4294967296",
+    ] {
+        assert_eq!(Ref::typed_issue(text), None, "{text}");
+    }
 }
 
 /// Released listeners refuse a field they do not know. So the new fields travel only when there

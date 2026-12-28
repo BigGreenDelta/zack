@@ -47,7 +47,21 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     let Some(w) = &s.welcome else { return el() };
     let again =
         |title: &str, why: &str| (words(t, title, why), main_button(t, "Sign in", Act::SignIn));
+    // The field shows one line of an address, and anybody can write a link. So the whole host stands
+    // here, for as long as it is the one in the field.
+    let linked = w.linked.as_ref().filter(|o| s.server.text.trim() == **o);
+    let linked = linked.map_or_else(String::new, |o| {
+        let host = o.trim_start_matches("https://");
+        format!("A link filled in this address. Sign in only if {host} is your team's server.")
+    });
+    let choices = matches!(w.step, Step::Ready | Step::Failed(_));
+    let away = choices && s.shell.away.is_some();
     let (text, action) = match &w.step {
+        _ if away => (
+            words(t, "Welcome to Zack", crate::platform::moving::AWAY),
+            super::overlays::move_button(t, Kind::Primary),
+        ),
+        Step::Ready if !linked.is_empty() => again("Welcome to Zack", &linked),
         Step::Ready => match &w.problem {
             Some(why) => again("Sign in again", why),
             None if w.ask => again(
@@ -64,11 +78,26 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             quiet(t, "Cancel", Act::SignInCancel),
         ),
         Step::Approve { link, code } => (
-            words(
-                t,
-                "Approve in your browser",
-                "Zack opens by itself afterwards. If the page asks for a code, type this one.",
-            )
+            match w.lost {
+                false => words(
+                    t,
+                    "Approve in your browser",
+                    "Zack opens by itself afterwards. If the page asks for a code, type this one.",
+                ),
+                true => words(
+                    t,
+                    "Open this page yourself",
+                    "No browser opened on this computer. Type or copy the address into a browser, here or on another device. If the page asks for a code, type the one below.",
+                )
+                .child(
+                    para(link, LEAD, t.ink)
+                        .key("sign-in-address")
+                        .align(Align::Center)
+                        .max_w(480.0)
+                        .mt(14.0)
+                        .selectable(true),
+                ),
+            }
             .child(
                 txt(code.clone(), PAGE.mono(), t.ink)
                     .key("sign-in-code")
@@ -78,6 +107,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             col()
                 .gap(6.0)
                 .items_center()
+                .children(w.lost.then(|| {
+                    let copy = Act::CopyAddress(link.clone());
+                    button(t, Kind::Primary, None, "Copy the address", "", copy)
+                }))
                 .child(button(
                     t,
                     Kind::Secondary,
@@ -86,6 +119,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                     "",
                     Act::OpenUrl(link.clone()),
                 ))
+                // The system does not always say that nothing opened.
+                .children((!w.lost).then(|| {
+                    quiet(t, "Copy the address", Act::CopyAddress(link.clone()))
+                }))
                 .child(quiet(t, "Cancel", Act::SignInCancel)),
         ),
         Step::Agents(found, note) => (
@@ -110,11 +147,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             })),
         ),
         Step::Failed(why) => (
-            words(t, "Not signed in yet", why),
+            words(t, "Not signed in yet", format!("{why} {linked}").trim()),
             main_button(t, "Try again", Act::SignIn),
         ),
     };
-    let choices = matches!(w.step, Step::Ready | Step::Failed(_));
     let mut links = row().h(28.0).gap(4.0).items_center();
     if choices {
         if !w.returning {
@@ -123,7 +159,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         if s.live.is_some() {
             links = links.child(quiet(t, "Back to the workspace", Act::SignInCancel));
         }
-        if !w.ask {
+        if !w.ask && !away {
             links = links.child(quiet(t, "Use another server", Act::Connect));
         }
     }

@@ -9,7 +9,9 @@ use crate::access::{Why, because};
 use crate::backlinks::refresh;
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
-use crate::{Call, Tx, human_of, index, issue_blocked, issue_ready, issue_visible, ready};
+use crate::{
+    Call, Tx, human_of, index, issue_blocked, issue_live, issue_ready, issue_visible, ready,
+};
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{ErrorCode::*, fsm, *};
 
@@ -39,12 +41,13 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         updated_at: row.get("updated_at"),
         blocked: row.get::<bool, _>("blocked").then_some(true),
         ready: row.get::<bool, _>("ready").then_some(true),
+        archived: row.get::<bool, _>("archived").then_some(true),
     })
 }
 macro_rules! issue_columns {
     () => {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
-         i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,
+         i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
@@ -142,6 +145,14 @@ impl Loaded {
 }
 
 pub(crate) async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Loaded, ErrorCode> {
+    let found = held(tx, viewer, id).await?;
+    match found.issue.archived {
+        None => Ok(found),
+        Some(_) => Err(NotFound),
+    }
+}
+/// The same for one that may be archived.
+async fn held(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Loaded, ErrorCode> {
     let row = sqlx::query(concat!(
         "SELECT ",
         issue_columns!(),
@@ -149,7 +160,7 @@ pub(crate) async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Loa
         human_of!("i.workspace_id", "i.creator_id"),
         " AS owner,",
         human_of!("i.workspace_id", "i.assignee_id"),
-        " AS assignee_owner FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND ",
+        " AS assignee_owner FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND NOT i.withdrawn AND ",
         issue_visible!(),
         " FOR UPDATE OF i"
     ))
@@ -176,10 +187,20 @@ pub(crate) async fn issues(
     viewer: &Viewer,
     ids: &[Id],
 ) -> Result<Vec<Issue>, ErrorCode> {
+    let mut found = kept(tx, viewer, ids).await?;
+    found.retain(|i| i.archived.is_none());
+    Ok(found)
+}
+/// The same with the archived ones.
+pub(crate) async fn kept(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    ids: &[Id],
+) -> Result<Vec<Issue>, ErrorCode> {
     sqlx::query(concat!(
         "SELECT ",
         issue_columns!(),
-        " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($5) AND i.archived_at IS NULL AND ",
+        " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($5) AND NOT i.withdrawn AND ",
         issue_visible!(),
         " ORDER BY i.id"
     ))
@@ -196,6 +217,23 @@ pub(crate) async fn issues(
     .collect()
 }
 
+/// Whether this viewer has the issue, archived or not.
+pub(crate) async fn has(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND NOT i.withdrawn AND ",
+        issue_visible!(),
+        ")"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
 /// Records as they are stored, for the frame of the running commit. Nothing here looks at a reader.
 pub(crate) async fn stored_issues(
     tx: &mut Tx<'_>,
@@ -209,7 +247,7 @@ pub(crate) async fn stored_issues(
         concat!(
             "SELECT ",
             issue_columns!(),
-            " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($2) AND i.archived_at IS NULL"
+            " FROM issues i WHERE i.workspace_id=$1 AND i.id=ANY($2) AND NOT i.withdrawn"
         ),
     )
     .await?
@@ -479,7 +517,7 @@ macro_rules! filter_matches {
 // The exact filtered total still needs all matching IDs.
 const ISSUE_PAGE: &str = concat!(
     "WITH candidates AS (
-       SELECT ",issue_columns!()," FROM issues i WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND NOT $7 AND ",issue_visible!(),"
+       SELECT ",issue_columns!()," FROM issues i WHERE i.workspace_id=$1 AND ",issue_live!()," AND NOT $7 AND ",issue_visible!(),"
      ), found AS (
        SELECT id,number,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
        FROM candidates WHERE ",filter_matches!("$5")," AND ",filter_matches!("$6"),"
@@ -492,12 +530,12 @@ const ISSUE_PAGE: &str = concat!(
 
 const LIST: &str = concat!(
     "WITH everything AS (
-       SELECT ", issue_columns!(), " FROM issues i WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND ", issue_visible!(), "
+       SELECT ", issue_columns!(), " FROM issues i WHERE i.workspace_id=$1 AND ", issue_live!(), " AND ", issue_visible!(), "
        UNION ALL
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
@@ -621,7 +659,12 @@ pub async fn issue_get(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let relations = edges(tx, &viewer, "(r.from_id=ANY($5) OR r.to_id=ANY($5))", &[id]).await?;
+    let live = concat!(
+        "$5 && ARRAY[r.from_id,r.to_id] AND (i.id=ANY($5) OR ",
+        issue_live!(),
+        ")"
+    );
+    let relations = edges(tx, &viewer, live, &[id]).await?;
     let prs = pr_links(tx, &viewer, "p.issue_id", &[id]).await?;
     let comments = List {
         cursor: match items.last() {
@@ -666,7 +709,10 @@ async fn check(
                 .await?
                 .pop()
                 .ok_or(NotFound)?;
-            if project.archived && changed(|i| i.project).is_some() {
+            if project.archived
+                && changed(|i| i.project).is_some()
+                && !crate::projects::quiet(tx, ws, id).await?
+            {
                 return Err(wrong("project"));
             }
             if i.side.is_some() && project.tier != Tier::Produkt {
@@ -710,7 +756,9 @@ async fn check(
         if id == i.id {
             return Err(InvalidTransition);
         }
-        let parent = issues(tx, viewer, &[id]).await?.pop().ok_or(NotFound)?;
+        let mut parent = kept(tx, viewer, &[id]).await?;
+        parent.retain(|p| p.archived.is_none() || changed(|i| i.parent).is_none());
+        let parent = parent.pop().ok_or(NotFound)?;
         if parent.project != i.project {
             return Err(wrong("parent"));
         }
@@ -847,6 +895,7 @@ async fn write(
         "UPDATE issues SET title=$3,body=$4,project_id=$5,side=$6,priority=$7,assignee_id=$8,parent_id=$9,milestone_id=$10,
            cycle_id=$11,scope=$12,stand=$13,due_on=$14,planned_on=$15,status=$16,expires_at=$17,evidence=$18,
            review_at=CASE WHEN $16<>'in_review' THEN NULL WHEN status='in_review' THEN review_at ELSE clock_timestamp() END,
+           archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,
            rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND rev=$19",
     )
     .bind(viewer.workspace)
@@ -868,6 +917,7 @@ async fn write(
     .bind(i.expires_at)
     .bind(evidence)
     .bind(i.rev.get())
+    .bind(i.archived == Some(true))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -881,8 +931,9 @@ async fn write(
         i.labels.as_deref().unwrap_or_default(),
     )
     .await?;
-    let saved = lock(tx, viewer, i.id).await?;
+    let saved = held(tx, viewer, i.id).await?;
     if let Some(assignee) = saved.issue.assignee
+        && saved.issue.archived.is_none()
         && saved.issue.scope == Some(Scope::Private)
         && !actor_sees_issue(tx, viewer.workspace, assignee, i.id).await?
     {
@@ -938,6 +989,7 @@ async fn from_fields(
         updated_at: now(tx).await?,
         blocked: None,
         ready: None,
+        archived: None,
     })
 }
 
@@ -1044,7 +1096,15 @@ async fn record_with(
         Some(b) if b.issue.scope == Some(Scope::Private) => b.audience(),
         _ => after.audience(),
     };
-    if before.is_some_and(|b| b.issue.scope != after.issue.scope) {
+    let moved = |b: &Loaded| b.issue.scope != after.issue.scope;
+    // Its comments and relations left the replicas that loaded meanwhile. They come back with it.
+    let turned = before.is_some_and(|b| b.issue.archived != after.issue.archived);
+    let (kind, id) = ("issue", after.issue.id);
+    if before.is_some_and(moved)
+        || turned
+            && (after.issue.archived.is_none()
+                || crate::access::cited(tx, call.auth.workspace, kind, id).await?)
+    {
         bump_epoch(tx, call.auth.workspace).await?;
     }
     let mut frame = Frame::default();
@@ -1057,13 +1117,16 @@ async fn record_with(
         ready::follow(tx, call.auth.workspace, &mut frame, &[parent], None).await?;
     }
     // Work that somebody else ended is news to whoever wanted it or was at it.
-    let ended = |i: &Issue| i.status == Status::Canceled;
+    let ended = |i: &Issue| i.status == Status::Canceled || i.archived.is_some();
     if ended(&after.issue) && before.is_some_and(|b| !ended(&b.issue)) {
         frame.signal(
             event,
             SignalKind::Outcome,
             subject,
-            Some(wire(&after.issue.status)),
+            Some(match after.issue.archived {
+                Some(_) => "archived".into(),
+                None => wire(&after.issue.status),
+            }),
             after.affected(call.auth.actor),
             None,
         );
@@ -1356,8 +1419,47 @@ async fn candidate(
         let (next, _) = fsm::issue::step(Some(state), fsm::issue::Event::RenewBacklog, ctx)?;
         i.expires_at = next.expires_at;
     }
+    if let Some(archived) = p.archived {
+        i.archived = archived.then_some(true);
+        if old.issue.archived.is_some() && !archived {
+            fit(tx, viewer, &mut i).await?;
+        }
+    }
     check(tx, viewer, &i, Some(&old.issue), old.owner).await?;
     Ok(i)
+}
+/// An issue that comes back leaves behind what no longer fits. Nobody could change it until now.
+async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), ErrorCode> {
+    let ws = viewer.workspace;
+    if i.expires_at.is_some() {
+        i.expires_at = Some(now(tx).await? + chrono::Duration::hours(168));
+    }
+    if let Some(parent) = i.parent {
+        let fits = |q: &Issue| {
+            q.project == i.project && (q.scope == i.scope || q.scope != Some(Scope::Private))
+        };
+        let parent = kept(tx, viewer, &[parent]).await?;
+        i.parent = i.parent.filter(|_| parent.first().is_some_and(fits));
+    }
+    if let Some(id) = i.project {
+        let project = crate::projects::projects(tx, ws, &[id]).await?.pop();
+        let project = project.ok_or(ErrorCode::NotFound)?;
+        if project.archived {
+            return Err(wrong("archived"));
+        }
+        i.side = i.side.filter(|_| project.tier == Tier::Produkt);
+    }
+    if let Some(id) = i.cycle {
+        let cycle = crate::projects::cycles(tx, ws, &[id], &[]).await?;
+        let fits = |c: &Cycle| c.project.is_none() || c.project == i.project;
+        i.cycle = i.cycle.filter(|_| cycle.first().is_some_and(fits));
+    }
+    if let Some(id) = i.assignee.filter(|_| i.scope == Some(Scope::Private))
+        && (person(tx, ws, id).await.is_err() || !actor_sees_issue(tx, ws, id, i.id).await?)
+    {
+        i.assignee = None;
+    }
+    Ok(())
 }
 async fn patched(
     tx: &mut Tx<'_>,
@@ -1375,7 +1477,13 @@ pub async fn issue_update(
     mut input: IssueUpdateInput,
 ) -> Result<IssueUpdateOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    let old = lock(tx, &viewer, input.id).await?;
+    let old = match input.patch.archived {
+        Some(false) => held(tx, &viewer, input.id).await?,
+        _ => lock(tx, &viewer, input.id).await?,
+    };
+    if !viewer.human && input.patch.archived.is_some() {
+        return Err(Forbidden);
+    }
     if old.issue.rev != input.expected {
         return Err(StaleRevision);
     }
@@ -1702,7 +1810,11 @@ pub(crate) async fn restore(
     id: Id,
     changes: &[Change],
 ) -> Result<(), ErrorCode> {
-    let old = lock(tx, viewer, id).await?;
+    let old = if changes.iter().any(|c| c.field == "archived") {
+        held(tx, viewer, id).await?
+    } else {
+        lock(tx, viewer, id).await?
+    };
     if !old.editable(viewer) {
         return Err(Forbidden);
     }
@@ -1739,6 +1851,9 @@ pub(crate) async fn restore(
             .filter(|t| old.issue.status == Status::Backlog && *t > time)
             .unwrap_or(week)
     });
+    if old.issue.archived.is_some() && issue.archived.is_none() {
+        fit(tx, viewer, &mut issue).await?;
+    }
     check(tx, viewer, &issue, Some(&old.issue), old.owner).await?;
     let saved = store(tx, viewer, &issue, evidence.as_ref()).await?;
     record(tx, call, "event.undo", Some(&old), &saved).await

@@ -1,9 +1,7 @@
 //! Compiled pages: current Markdown, immutable versions, reserved slugs and agent suggestions.
 use crate::{
-    Tx,
-    graph::edges,
-    index, links,
-    scope::{self, Viewer, object_ref, open_ref},
+    Tx, index, links,
+    scope::{self, Viewer, object_ref, open, open_ref},
     wire::{Cursor, count, db, json, nonblank, page_size, rev, unword, word},
 };
 use std::collections::HashMap;
@@ -109,6 +107,25 @@ async fn load_many(
     }
     links::visible(tx, viewer, &mut pages).await?;
     Ok(pages)
+}
+
+/// `edges`: every edge the human $2 may read, with its endpoints. An edge touching or citing
+/// something that was taken away is gone with it. A source in an older form names no record.
+fn edges() -> String {
+    format!(
+        "edges AS (
+    SELECT e.id,e.rev,a.kind AS from_kind,a.object_id AS from_object,b.kind AS to_kind,b.object_id AS to_object,
+        e.predicate,e.source_ref,e.source_at
+    FROM memory_edges e
+    JOIN memory_entities a ON a.workspace_id=$1 AND a.id=e.from_id
+    JOIN memory_entities b ON b.workspace_id=$1 AND b.id=e.to_id
+    WHERE e.workspace_id=$1 AND e.archived_at IS NULL AND (e.scope='workspace' OR e.owner_id=$2)
+    AND NOT EXISTS (SELECT FROM (VALUES (a.kind,a.object_id::text),(b.kind,b.object_id::text),
+            (split_part(e.source_ref,':',1),split_part(e.source_ref,':',2))) r(kind,id)
+        WHERE r.kind !~ '^(wiki$|Z-|ZCK-)' AND NOT {})
+)",
+        open("r.kind", "r.id::uuid")
+    )
 }
 
 /// Objects pointing at the page, by distinct visible supporting sources, then newest

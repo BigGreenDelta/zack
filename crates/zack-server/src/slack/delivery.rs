@@ -455,7 +455,7 @@ async fn open_decision(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
       WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL
         AND ((r.kind='ask' AND r.state='fallback' AND r.target_id=$3)
         OR ((r.deadline IS NULL OR r.deadline>now()) AND (
-          (r.kind IN ('ask','takeover','key') AND r.state='pending' AND r.target_id=$3)
+          (r.kind IN ('ask','key') AND r.state='pending' AND r.target_id=$3)
           OR (r.kind='handoff' AND r.state='pending_release' AND coalesce(c.owner_id,c.id)=$3))))",
         zack_core::slack_request_visible_sql(Some("$3")),
     ))
@@ -858,7 +858,6 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         let body = r.get::<Value, _>("body");
         let fallback = match category {
             "ask" => "Zack question",
-            "takeover" => "Zack takeover",
             "handoff" => "Zack handoff",
             "key" => "Zack key request",
             _ => return Err(Skip("unsupported")),
@@ -890,6 +889,8 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     && app.config.slack_signing_secret.is_some()
                 {
                     if let Some(labels) = labels
+                        // The page takes several answers, a button only one.
+                        && body["several"] != true
                         && labels.len() <= 23
                         && labels.iter().all(|s| s.chars().count() <= 75)
                     {
@@ -923,7 +924,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             && r.get::<bool, _>("timely")
             && matches!(
                 (category, state),
-                ("handoff", "pending_release") | ("key" | "takeover", "pending")
+                ("handoff", "pending_release") | ("key", "pending")
             )
         {
             format!("{fallback} needs your decision.")

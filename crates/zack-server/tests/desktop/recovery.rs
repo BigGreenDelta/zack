@@ -325,6 +325,11 @@ async fn conflicts_wait_for_the_draft_and_survive_restart() {
     assert!(matches!(ui.state.ov, Some(Overlay::NewIssue)));
     assert_eq!(ui.state.draft.title.text, "Unfinished");
     ui.state.apply(Act::CloseOverlay);
+    // The disk knows of a conflict a moment before the window does.
+    until(&mut ui, "comparison", |s| {
+        matches!(s.ov, Some(Overlay::Conflict(_)))
+    })
+    .await;
     let first = match &ui.state.ov {
         Some(Overlay::Conflict(p)) => p.key.clone(),
         _ => panic!("missing conflict"),
@@ -387,7 +392,7 @@ async fn refused_comments_return_to_their_issue_and_local_undo_preserves_sync() 
     };
     let mut ui = window(&login, &home.0.join("db"));
     until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
-    ui.state.apply(Act::Wiki(Do::New(None)));
+    ui.state.apply(Act::Wiki(Do::New(None, false)));
     stack
         .op(
             "issue.update",

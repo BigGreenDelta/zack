@@ -23,14 +23,14 @@ impl Desk {
                     Stored::Todo,
                 );
                 i.project = "checkout".into();
-                db.issues.push(i);
+                db.issues.push(i.into());
             }
-            let first = db.contacts[0].clone();
+            let first = (*db.contacts[0]).clone();
             for n in 0..80 {
                 let mut c = first.clone();
                 (c.id, c.name) = (format!("c{n}"), format!("Person {n:02}"));
                 (c.stage, c.project) = (Stage::Lead, "checkout".into());
-                db.contacts.push(c);
+                db.contacts.push(c.into());
             }
             let known = |id: &str| {
                 Some(Remote {
@@ -38,8 +38,14 @@ impl Desk {
                     rev: "1".into(),
                 })
             };
-            db.issues.iter_mut().for_each(|i| i.remote = known(&i.id));
-            db.contacts.iter_mut().for_each(|c| c.remote = known(&c.id));
+            db.issues
+                .iter_mut()
+                .map(Arc::make_mut)
+                .for_each(|i| i.remote = known(&i.id));
+            db.contacts
+                .iter_mut()
+                .map(Arc::make_mut)
+                .for_each(|c| c.remote = known(&c.id));
         });
         d.act(Act::Go(Screen::Issues));
         d.act(Act::Board(board));
@@ -295,7 +301,7 @@ fn contacts_follow_the_same_rule() {
             for n in 0..60 {
                 let mut c = first.clone();
                 (c.id, c.name) = (format!("a{n}"), format!("Another {n:02}"));
-                db.contacts.insert(0, c);
+                db.contacts.insert(0, c.into());
             }
         });
         d.wait(0.0);
@@ -387,7 +393,7 @@ fn nothing_stays_marked_that_nobody_sees() {
         ..Default::default()
     };
     for act in [
-        Act::Fold(St::Todo),
+        Act::Fold(crate::state::lists::Group::Status(St::Todo)),
         Act::SetFilter(high),
         Act::Go(Screen::My),
         Act::Go(Screen::Inbox),
@@ -452,7 +458,7 @@ fn a_row_that_is_not_built_follows_the_same_rule() {
                     id: i.id.clone(),
                     rev: "1".into(),
                 });
-                db.issues.push(i);
+                db.issues.push(i.into());
             }
         });
         d.wait(0.0);
@@ -501,7 +507,7 @@ fn a_row_that_is_not_built_follows_the_same_rule() {
     // Its group is folded away. The menu is for a row that is there.
     let mut d = long(false);
     d.at("Z-4001");
-    d.act(Act::Fold(St::Working));
+    d.act(Act::Fold(crate::state::lists::Group::Status(St::Working)));
     d.wait(0.0);
     let cur = d.ui.state.cur.clone();
     assert_ne!(cur, "Z-4001");
@@ -568,7 +574,7 @@ fn stage_news(d: &mut Desk, stage: &str, more: impl FnOnce(&mut Db)) {
     };
     let frame = Frame {
         confirmed: true,
-        rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
+        rows: vec![Arc::new(row)],
         restores: None,
     };
     let mut db = d.ui.state.db.clone();
@@ -1016,7 +1022,7 @@ fn whoever_closes_the_dialog_has_the_keys_again() {
         ] {
             let mut d = go_through(&steps);
             let here = d.ui.state.cur.clone();
-            d.keys("p3");
+            d.keys("p1");
             d.wrote("issue.update", &[&here]);
         }
     }
@@ -1163,9 +1169,12 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
         }
         d.keys("p1");
         d.wrote("issue.update", &["Z-203"]);
+        // It moved up in the list. Down goes to what is below it now.
+        let order = d.ui.state.order();
+        let at = order.iter().position(|i| i == "Z-203").unwrap();
         passes_over(&mut d, "row-Z-205");
         d.key(Key::Down);
-        assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
+        assert_eq!(d.ui.state.open.as_ref(), Some(&order[at + 1]));
     }
     // An issue opened from the search lies over any other screen.
     for (screen, row) in [
@@ -1269,6 +1278,60 @@ fn menus_without_a_row_keep_working() {
 }
 
 #[test]
+fn an_opposite_title_is_never_marked() {
+    for (typed, opposite, right) in [
+        (
+            "turn on email notifications",
+            "Turn off email notifications",
+            "Email setup",
+        ),
+        ("hoflicht an", "Hoflicht aus im Gang", "Hofbeleuchtung"),
+    ] {
+        let mut d = Desk::issues(false);
+        d.sync(|db| {
+            for (row, title) in [opposite, right].into_iter().enumerate() {
+                Arc::make_mut(&mut db.issues[row]).title = title.into();
+                let page = Arc::make_mut(&mut db.pages[row]);
+                page.name = title.into();
+                page.remote = db.issues[row].remote.clone();
+            }
+        });
+        d.act(Act::Palette);
+        d.wait(0.0);
+        d.keys(typed);
+        let hit = |kind: &str, row: usize| Hit {
+            kind: kind.into(),
+            id: d.ui.state.db.issues[row]
+                .remote
+                .as_ref()
+                .unwrap()
+                .id
+                .clone(),
+            related: row == 0,
+        };
+        let hits = ["issue", "page"].map(|kind| [hit(kind, 1), hit(kind, 0)]);
+        let hits = hits.into_iter().flatten().collect();
+        d.ui.state.found = (typed.into(), hits);
+        d.wait(0.0);
+        let rows = d.ui.state.results();
+        let rows: Vec<_> = rows.iter().map(|r| r.as_ref().map(|i| &*i.text)).collect();
+        let new = format!("New issue “{typed}”");
+        let want = [
+            Err(&"Create"),
+            Ok(&*new),
+            Err(&"Found in text"),
+            Ok(right),
+            Ok(right),
+            Err(&"Related"),
+            Ok(opposite),
+            Ok(opposite),
+        ];
+        assert_eq!(rows, want);
+        assert_eq!(d.marked(), Some(0), "{typed}");
+    }
+}
+
+#[test]
 fn a_result_is_meant_by_name_not_by_place() {
     let ask = |typed: &str| {
         let mut d = Desk::issues(false);
@@ -1278,10 +1341,11 @@ fn a_result_is_meant_by_name_not_by_place() {
         d
     };
     let add = |db: &mut Db, id: &str, title: &str| {
-        db.issues.insert(0, Issue::new(id, title, Stored::Todo));
+        db.issues
+            .insert(0, Issue::new(id, title, Stored::Todo).into());
     };
     // The news and Enter wait together. Somebody else's new issue is first now.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     assert_eq!(d.marked(), Some(0));
     d.down(Key::Enter);
     d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
@@ -1289,7 +1353,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
 
     // One frame later the mark went down with its row, and a click takes the row it is on.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
     d.wait(0.0);
     assert_eq!(d.marked(), Some(1));
@@ -1297,8 +1361,8 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
 
     // A pointer that rests marks nothing by itself, one that moves does.
-    let mut d = ask("more work 4");
-    let (x, y) = d.ui.find("pal-Open(\"Z-214\")").unwrap();
+    let mut d = ask("work 4");
+    let (x, y) = d.ui.find("pal-Open(\"Z-240\")").unwrap();
     d.ui.pointer_move(x, y);
     d.wait(0.0);
     assert_eq!(d.marked(), Some(1));
@@ -1306,10 +1370,10 @@ fn a_result_is_meant_by_name_not_by_place() {
     d.wait(0.0);
     assert_eq!(d.marked(), Some(2));
     d.enter();
-    assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-240"));
 
     // It went away: Enter runs nothing until something is marked again.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     d.down(Key::Enter);
     d.sync(|db| db.issues.retain(|i| i.id != "Z-204"));
     d.next(1.0 / 60.0);
@@ -1321,7 +1385,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     d.key(Key::Down);
     assert_eq!(d.marked(), Some(0));
     d.enter();
-    assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-240"));
 
     // Every result has a name of its own, with nothing typed too.
     for typed in ["", "a", "o"] {
@@ -1361,10 +1425,11 @@ fn fill(db: &mut Db, n: usize) {
             .collect();
     }
     copies(&mut db.contacts, n, |c, id| {
+        let c = Arc::make_mut(c);
         (c.name, c.id) = (id.clone(), id);
         (c.stage, c.project) = (Stage::Lead, "n00".into());
     });
-    if let Some(c) = db.contacts.first_mut() {
+    if let Some(c) = db.contacts.first_mut().map(Arc::make_mut) {
         let note = Note {
             id: String::new(),
             rev: "1".into(),
@@ -1382,7 +1447,7 @@ fn fill(db: &mut Db, n: usize) {
             let mut i = Issue::new(&format!("n{n:02}"), "Work", Stored::Todo);
             // Every second one is for the filter.
             i.draft = n % 2 == 1;
-            i
+            i.into()
         })
         .collect();
     copies(&mut db.inbox, n, |a, id| a.id = id);
@@ -1391,6 +1456,7 @@ fn fill(db: &mut Db, n: usize) {
         (p.name, p.id) = (id.clone(), id)
     });
     copies(&mut db.pages, n, |p, id| {
+        let p = Arc::make_mut(p);
         (p.name, p.id) = (id.clone(), id);
         p.parent = None;
     });

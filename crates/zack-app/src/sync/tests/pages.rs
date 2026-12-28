@@ -315,7 +315,7 @@ fn the_queue_lets_go_of_nothing_that_was_not_sent() {
     assert_ne!(left[0].key, "a", "the server knows that request");
     assert_eq!(left[0].input["markdown"], "base one two");
     assert_eq!(left[0].input["base"], was);
-    assert_eq!(first.rows().unwrap(), std::slice::from_ref(&row));
+    assert_eq!(first.rows().unwrap(), [Arc::new(row)]);
 }
 
 /// The program ends, or the disk is full, in the middle of a step: either all of it happened or
@@ -885,4 +885,70 @@ async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
     // From here on it can be answered, so a start without a connection asks at once.
     worker.tell_kept();
     assert_eq!(told(), ["Mine"]);
+}
+
+/// Nothing here says who may read the page: its row is gone, and an issue has the same id. The save
+/// asks the server before it sends a word, and never makes up an audience.
+#[tokio::test]
+async fn a_page_without_its_row_asks_before_it_is_sent() {
+    let (_device, fake, mut worker, other) = recovery_worker().await;
+    worker.undo(vec![other.key]);
+    deny(&fake, "page.get", 429, "rate_limited");
+    let mut p = edit("a", "eins", "zwei");
+    let issue = rows().into_iter().find(|r| r.kind == "issue").unwrap();
+    p.input["id"] = json!(issue.id);
+    let mut one = (p, None, crate::sync::Seen::default());
+    assert!(worker.enqueue(&mut one));
+    assert_eq!(one.0.input["scope"], Value::Null);
+    worker.round().await;
+    let f = fake.lock().unwrap();
+    let sent = |op| f.seen.iter().any(|s| s.line.contains(op));
+    assert!(sent("page.get") && !sent("page.save"));
+}
+
+/// The first save, one that waited without a connection, and that one on top of what somebody else wrote
+/// meanwhile: nobody else may see the page after any of them.
+#[test]
+fn a_private_page_is_private_in_every_save() {
+    let (fake, _device, mut ui) = open_window();
+    let saves = || -> Vec<Value> {
+        let f = fake.lock().unwrap();
+        let all = f.seen.iter().filter(|s| s.line.ends_with("page.save"));
+        all.map(|s| s.body.clone()).collect()
+    };
+    ui.update(|s, tx| s.run(Act::Wiki(Do::New(None, true)), tx));
+    wait(&mut ui, "the first save", |s| {
+        s.queued == 0 && !saves().is_empty()
+    });
+    let first = saves().remove(0);
+    assert_eq!([&first["expected"], &first["scope"]], ["0", "private"]);
+
+    fake.lock().unwrap().down = true;
+    ui.update(|s, tx| {
+        s.wiki.title = TextEdit::new("Salaries");
+        s.wiki_titled(tx);
+        s.wiki_save();
+    });
+    wait(&mut ui, "a save that waits", |s| {
+        s.queued == 1 && s.db.pages.iter().any(|p| p.name == "Salaries" && p.private)
+    });
+    {
+        let mut f = fake.lock().unwrap();
+        let id = first["id"].as_str().unwrap();
+        let mut data = f.written[id].clone();
+        (data["rev"], data["markdown"]) = (json!("2"), json!("Theirs"));
+        f.more = vec![row("page", id, "2", data)];
+        f.rev += 1;
+        (f.refuse, f.down) = (true, false);
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "both", |s| s.queued == 0);
+    let last = saves().pop().unwrap();
+    assert_eq!([&last["title"], &last["markdown"]], ["Salaries", "Theirs"]);
+    assert_eq!([&last["expected"], &last["scope"]], ["2", "private"]);
+    assert!(saves().iter().all(|s| s["scope"] == "private"));
+    ui.frame(1.0);
+    let all = ui.elements();
+    let locks = all.iter().filter(|e| e.key.as_deref() == Some("lock"));
+    assert_eq!(locks.count(), 2, "in the tree and at the page");
 }

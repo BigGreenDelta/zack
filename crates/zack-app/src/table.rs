@@ -1,10 +1,16 @@
 //! Rows that can tell what a change did to them, so an undo step keeps those rows and not the whole
 //! workspace.
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 /// What a row is called. Never what it shows.
 pub trait Row: Clone {
     fn id(&self) -> &str;
+}
+impl<T: Row> Row for Arc<T> {
+    fn id(&self) -> &str {
+        (**self).id()
+    }
 }
 
 /// Reads like a `Vec`. [`Table::row`], `push`, `insert`, `remove`, `retain` and `extend` note the rows
@@ -98,6 +104,9 @@ impl<T: Row> Table<T> {
         self.rows.remove(at)
     }
     pub fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        if self.watch.is_none() {
+            return self.rows.retain(keep);
+        }
         // From the end, so each place is the one the row goes back to.
         for at in (0..self.rows.len()).rev() {
             if !keep(&self.rows[at]) {

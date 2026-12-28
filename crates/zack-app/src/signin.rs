@@ -5,8 +5,10 @@ use crate::sync::{Login, canonical_origin, http_client};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
+use rune_update::feed::compare_semver;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -27,7 +29,8 @@ pub fn root(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     };
     dir("ZACK_HOME", "")
         .or_else(|| dir("XDG_CONFIG_HOME", "zack"))
-        .or_else(|| dir("HOME", ".config/zack"))
+        // Some shells on Windows set a HOME of their own, and other programs do not see it.
+        .or_else(|| dir("HOME", ".config/zack").filter(|_| !cfg!(windows)))
         .or_else(|| dir("APPDATA", "zack"))
 }
 pub fn file(root: &Path) -> PathBuf {
@@ -119,20 +122,65 @@ pub fn server(root: &Path) -> Option<String> {
 }
 /// The command that came with this app, else the one the installer linked.
 pub fn cli() -> Option<PathBuf> {
-    if !cfg!(unix) {
-        return None;
-    }
     let exe = std::env::current_exe().ok()?;
+    let linked = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/zack"));
+    cli_beside(&exe).or_else(|| linked().filter(|p| p.is_file()))
+}
+/// The command in the same package. Another one belongs to another Zack.
+pub fn cli_beside(exe: &Path) -> Option<PathBuf> {
     let here = exe.parent()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    [
-        Some(here.join("zack")),
-        Some(here.join("../Resources/bin/zack")),
-        home.map(|h| h.join(".local/bin/zack")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|p| p.is_file())
+    let name = format!("zack{}", std::env::consts::EXE_SUFFIX);
+    let beside = [here.join(name), here.join("../Resources/bin/zack")];
+    beside.into_iter().find(|path| path.is_file())
+}
+/// The command that the agents get. An AppImage takes its own along when its window closes, so a copy
+/// goes where the install line puts it, and on the same list. One that is as new stays, and one that
+/// is a link gets its updates from the app behind it. The error is for the person.
+fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
+    let dir = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let image = dir("APPDIR").and_then(|at| PathBuf::from(at).canonicalize().ok());
+    if !image.is_some_and(|at| cli.canonicalize().is_ok_and(|cli| cli.starts_with(at))) {
+        return Ok(cli.into());
+    }
+    let home = PathBuf::from(dir("HOME").ok_or("There is no home folder for the command.")?);
+    let bin = home.join(".local/bin");
+    let there = bin.join("zack");
+    let run = |command: &mut Command| {
+        let done = fork::patiently(|| command.stdin(Stdio::null()).output());
+        let done = done.map_err(|e| format!("{e}"))?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+        match done.status.success() {
+            true => Ok(text(&done.stdout)),
+            false => Err(text(&done.stderr)),
+        }
+    };
+    let said = run(Command::new(&there).arg("--version")).unwrap_or_default();
+    let new_enough = said.strip_prefix("zack ").is_some_and(|version| {
+        let order = compare_semver(version, crate::platform::VERSION);
+        there.is_symlink() || order.is_some_and(Ordering::is_ge)
+    });
+    if !new_enough {
+        let mut install = Command::new(cli);
+        install.args(["setup", "install"]).arg(cli);
+        install.arg("--bin").arg(&bin);
+        install.arg("--apps").arg(home.join("Applications"));
+        install.arg("--shell").arg(home.join(".profile"));
+        run(install.env("ZACK_HOME", root))?;
+    }
+    Ok(there)
+}
+
+/// A command that runs behind the window. Windows would open a black one for it.
+pub(crate) fn behind(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 pub fn start(options: Options, wake: impl Fn() + Send + 'static) -> Result<Handle, String> {
@@ -183,10 +231,11 @@ impl Agents {
     /// The command may be new here, put there by an installer or an update a moment ago. The error is
     /// for the person.
     fn start(cli: &Path, options: &Options) -> Result<Self, String> {
-        let mut command = Command::new(cli);
+        let mut command = behind(cli);
         command
             .args(["connect", "--json", "--url", &options.origin])
             .env("ZACK_HOME", &options.root)
+            .env(fork::HELD, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -221,7 +270,8 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let http = http_client(origin)?;
     let had = agents_here(&options.root);
     let mut problems = vec![];
-    let agents = options.cli.as_ref().map(|cli| Agents::start(cli, options));
+    let agents = options.cli.as_ref();
+    let agents = agents.map(|cli| Agents::start(&lasting(cli, &options.root)?, options));
     let mut agents = agents.and_then(|started| started.map_err(|why| problems.push(why)).ok());
     // The agents ask first. The person's request names theirs, and one approval decides both.
     let first = match &mut agents {

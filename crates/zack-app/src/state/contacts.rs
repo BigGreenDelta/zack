@@ -5,7 +5,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 #[derive(Clone, Debug)]
 pub enum ContactAct {
-    /// The project's own menu, as long as it has no contact.
+    /// The project's own menu.
     ProjectMenu,
     /// Go to the contacts of the open project and start typing.
     Start,
@@ -471,6 +471,12 @@ fn day_of(words: &[String], today: NaiveDate) -> Option<NaiveDate> {
         _ => None,
     }
 }
+/// The same from one line.
+pub fn day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let words = text.to_lowercase();
+    let words: Vec<String> = words.split_whitespace().map(Into::into).collect();
+    day_of(&words, today)
+}
 /// "Send the offer on Friday" is what to do and when.
 pub fn read_step(text: &str, today: NaiveDate) -> (String, Option<NaiveDate>) {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -552,14 +558,11 @@ impl State {
         })
     }
     pub fn stage_lists(&self) -> [Vec<&Contact>; 5] {
-        let of = |l: Vec<(usize, _)>| l.into_iter().map(|(n, _)| &self.db.contacts[n]).collect();
+        let of = |l: Vec<(usize, _)>| l.into_iter().map(|(n, _)| &*self.db.contacts[n]).collect();
         self.stage_rows().map(of)
     }
     /// Contact IDs in the order they are drawn, folded groups left out.
-    pub fn contact_order(&self) -> Vec<String> {
-        self.contact_rows().into_iter().map(str::to_owned).collect()
-    }
-    pub(super) fn contact_rows(&self) -> Vec<&str> {
+    pub(crate) fn contact_rows(&self) -> Vec<&str> {
         let c = &self.contacts;
         let lists = self.stage_lists();
         Stage::ALL
@@ -575,6 +578,7 @@ impl State {
             .db
             .contacts
             .iter()
+            .map(|c| &**c)
             .filter(|c| hit(&format!("{} {} {}", c.name, c.company, c.email)))
             .collect();
         found.sort_by_key(|c| !c.name.to_lowercase().starts_with(q));
@@ -682,7 +686,7 @@ impl State {
         }
         if text.chars().count() > NOTE {
             self.contacts.fix = Some(id);
-            return self.say(TOO_LONG, ToastAct::None);
+            return self.warn(TOO_LONG, ToastAct::None);
         }
         let patch = json!({ "text": text });
         self.change("Note edited", |db| {
@@ -703,7 +707,7 @@ impl State {
     pub(super) fn repair_contacts(&mut self) {
         match self.contacts.open.as_ref().map(|id| self.db.contact(id)) {
             Some(Some(c)) => {
-                let latest = self.live.as_ref().map(|h| h.seen(&c.id));
+                let latest = self.live.as_ref().map(|h| h.seen("contact.save", &c.id));
                 self.contacts.follow(c, latest);
                 let fix = self.contacts.fix.take();
                 let gone = fix.is_some();
@@ -727,13 +731,15 @@ impl State {
                 {
                     caret::put(&mut self.contacts.words, &n.text);
                     self.contacts.words_was.clone_from(&n.text);
-                    self.contacts.note_seen = self.live.as_ref().map(|h| h.seen(&n.id));
+                    self.contacts.note_seen =
+                        self.live.as_ref().map(|h| h.seen("note.save", &n.id));
                 }
             }
             _ => self.contacts.shut(),
         }
         if self.on_contacts() && self.db.contact(&self.contacts.cur).is_none() {
-            self.contacts.cur = self.contact_order().into_iter().next().unwrap_or_default();
+            let first = self.contact_rows().into_iter().next();
+            self.contacts.cur = first.unwrap_or_default().into();
         }
     }
 
@@ -807,7 +813,7 @@ impl State {
         }
         if lines.len() > 100 {
             let all = lines.len();
-            return self.say(
+            return self.warn(
                 format!("That would be {all} contacts. Paste at most 100 lines at a time."),
                 ToastAct::None,
             );
@@ -818,7 +824,7 @@ impl State {
             let most = MOST.into_iter().chain([NOTE]);
             let mut all = parts.iter().zip(names).zip(most);
             if let Some(((_, what), _)) = all.find(|((t, _), most)| t.chars().count() > *most) {
-                return self.say(format!("That {what} is too long"), ToastAct::None);
+                return self.warn(format!("That {what} is too long"), ToastAct::None);
             }
         }
         self.contacts.add.clear();
@@ -885,7 +891,7 @@ impl State {
             msg = format!("{msg}, {skipped}");
         }
         let all = new.clone();
-        self.change(msg, |db| db.contacts.extend(all));
+        self.change(msg, |db| db.contacts.extend(all.into_iter().map(Arc::new)));
         for c in &new {
             let mut input = json!({"project": self.project_id(&project), "stage": "lead",
                 "scope": "workspace", "archived": false, "owner": self.person_id(&c.owner)});
@@ -930,14 +936,11 @@ impl State {
             up: "now".into(),
             side: if sales { Side::Sales } else { Side::Product },
             desc: body.clone().unwrap_or_default(),
-            due: day.map(|d| Due {
-                label: self.day_label(d),
-                day: self.db.timeline.today + (d - self.today()).num_days() as i32,
-            }),
+            due: day.map(|d| self.due_on(d)),
             remote: known.clone(),
             ..Issue::new(&id, &title, Stored::Triage)
         };
-        let name = issue.called();
+        let name = issue.new_name("Next step");
         let remote = known.map(|r| r.id);
         let mut input = json!({"title": title, "project": self.project_id(&c.project),
             "assignee": self.person_id(&who), "scope": if c.private { "private" } else { "workspace" }});
@@ -954,8 +957,8 @@ impl State {
             o.retain(|_, v| !v.is_null());
         }
         let on = c.id.clone();
-        self.change(format!("{name} created"), |db| {
-            db.issues.insert(0, issue);
+        self.create(&name, |db| {
+            db.issues.insert(0, issue.into());
             if let Some(c) = db.contact_mut(&on) {
                 c.next = id;
             }
@@ -978,7 +981,7 @@ impl State {
             return;
         }
         if text.chars().count() > NOTE {
-            return self.say(TOO_LONG, ToastAct::None);
+            return self.warn(TOO_LONG, ToastAct::None);
         }
         let meeting = self.contacts.meeting;
         let ago = if meeting { self.contacts.day } else { 0 };
@@ -1033,7 +1036,15 @@ impl State {
         };
         match act {
             ProjectMenu => {
-                let items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
+                let mut items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
+                if let Some(id) = &self.proj {
+                    items.push(MenuItem {
+                        glyph: Glyph::Icon(&icons::ARCHIVE),
+                        text: "Archive".into(),
+                        on: false,
+                        act: Act::ArchiveProject(self.db.lasting_project(id)),
+                    });
+                }
                 self.menu(About::Nothing, "", "project-menu", items);
             }
             Start => {
@@ -1070,7 +1081,7 @@ impl State {
                     self.contacts.shut();
                 }
                 let c = self.db.contact(&id).cloned().unwrap_or(c);
-                self.contacts.seen = self.live.as_ref().map(|h| h.seen(&id));
+                self.contacts.seen = self.live.as_ref().map(|h| h.seen("contact.save", &id));
                 self.contacts.load(&c);
                 self.contacts.on = true;
                 self.contacts.cur = id.clone();
@@ -1085,12 +1096,7 @@ impl State {
                 self.contacts.shut();
             }
             StageMenu(id) => {
-                let Some(now) = self.db.contact(&id).map(|c| c.stage) else {
-                    return;
-                };
-                let items = Stage::ALL
-                    .map(|s| row(Glyph::Stage(s), s.name(), s == now, ToStage(id.clone(), s)))
-                    .to_vec();
+                let items = self.stages(&id);
                 let (title, anchor) = self.contact_menu("Stage", &id);
                 self.menu(About::Stage(id), &title, &anchor, items);
             }
@@ -1106,21 +1112,7 @@ impl State {
                 );
             }
             OwnerMenu(id) => {
-                let Some(c) = self.db.contact(&id) else {
-                    return;
-                };
-                let now = &c.owner;
-                // Nobody looks after a contact that is hidden from them.
-                let items = self
-                    .db
-                    .who
-                    .iter()
-                    .filter(|w| !w.gone && w.human && (!c.private || self.db.is_mine(&w.id)))
-                    .map(|w| {
-                        let act = ToOwner(id.clone(), w.id.clone());
-                        row(Glyph::Badge(w.id.clone()), &w.name, w.id == *now, act)
-                    })
-                    .collect();
+                let items = self.owners(&id);
                 let (title, anchor) = self.contact_menu("Owner", &id);
                 self.menu(About::Owner(id), &title, &anchor, items);
             }
@@ -1133,33 +1125,15 @@ impl State {
                 self.save_contact(&c, msg, patch, |c| c.owner = who);
             }
             MoreMenu(id) => {
-                let Some(c) = self.db.contact(&id) else {
+                let Some(name) = self.db.contact(&id).map(|c| brief(&c.name)) else {
                     return;
                 };
-                let (private, name) = (c.private, brief(&c.name));
-                let scope = if private {
-                    "Share with everyone"
-                } else {
-                    "Make private"
-                };
-                // Private means whoever added it alone, so nobody else may look after it.
-                let mine = private || c.owner.is_empty() || self.db.is_mine(&c.owner);
-                let mine = mine && self.db.is_mine(&c.creator);
-                let lock = Glyph::Icon(&icons::LOCK);
-                let mut items = vec![];
-                if mine {
-                    items.push(row(lock, scope, false, Private(id.clone(), !private)));
-                }
-                items.push(row(
-                    Glyph::Icon(&icons::X),
-                    "Remove from project",
-                    false,
-                    Archive(id.clone()),
-                ));
+                // The stage and the owner stand beside it.
+                let items = self.action_items(&actions::On::Contact(id.clone()), 2);
                 self.menu(About::Contact(id), &name, "contact-more", items);
             }
             Private(id, on) => {
-                let Some(c) = self.db.contact(&id).cloned() else {
+                let Some(c) = self.db.contact(&id).filter(|c| c.private != on).cloned() else {
                     return;
                 };
                 let (msg, scope) = if on {
@@ -1236,7 +1210,7 @@ impl State {
                 let Some((_, n)) = self.note(&id) else {
                     return;
                 };
-                self.contacts.note_seen = self.live.as_ref().map(|h| h.seen(&id));
+                self.contacts.note_seen = self.live.as_ref().map(|h| h.seen("note.save", &id));
                 self.contacts.words = TextEdit::new(n.text.clone());
                 self.contacts.words_was = n.text;
                 self.contacts.fix = Some(id);
@@ -1259,6 +1233,32 @@ impl State {
     }
     /// Where a menu for a contact hangs: on its chip in the drawer, otherwise on its row.
     /// Title and anchor of a menu for one field of a contact.
+    pub(super) fn stages(&self, id: &str) -> Vec<MenuItem> {
+        let now = self.db.contact(id).map(|c| c.stage);
+        Stage::ALL
+            .map(|s| MenuItem {
+                glyph: Glyph::Stage(s),
+                text: s.name().into(),
+                on: Some(s) == now,
+                act: Act::Contact(ContactAct::ToStage(id.into(), s)),
+            })
+            .to_vec()
+    }
+    pub(super) fn owners(&self, id: &str) -> Vec<MenuItem> {
+        let Some(c) = self.db.contact(id) else {
+            return vec![];
+        };
+        // Nobody looks after a contact that is hidden from them.
+        let who = self.db.who.iter();
+        who.filter(|w| !w.gone && w.human && (!c.private || self.db.is_mine(&w.id)))
+            .map(|w| MenuItem {
+                glyph: Glyph::Badge(w.id.clone()),
+                text: w.name.clone(),
+                on: w.id == c.owner,
+                act: Act::Contact(ContactAct::ToOwner(id.into(), w.id.clone())),
+            })
+            .collect()
+    }
     fn contact_menu(&self, field: &str, id: &str) -> (String, String) {
         let name = self.db.contact(id).map(|c| brief(&c.name));
         let anchor = if self.contacts.open.as_deref() == Some(id) {

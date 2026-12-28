@@ -3,6 +3,7 @@ use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
+pub use std::sync::Arc;
 use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
@@ -193,12 +194,12 @@ pub struct Issue {
     pub unmet: bool,
     /// The server says an open issue blocks this. It also counts those we may not see.
     pub held: bool,
-    /// Only its owner reads it.
-    pub private: bool,
     pub act: Vec<Activity>,
     pub remote: Option<Remote>,
     /// Of a draft: the ID the issue has once somebody approves it.
     pub becomes: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
 }
 impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
@@ -222,10 +223,10 @@ impl Issue {
             draft: false,
             unmet: false,
             held: false,
-            private: false,
             act: vec![],
             remote: None,
             becomes: String::new(),
+            private: false,
         }
     }
     pub fn canceled(&self) -> bool {
@@ -254,6 +255,14 @@ impl Issue {
             title.push('…');
         }
         format!("“{title}”")
+    }
+    /// What a message calls one that was made just now: by its number where that is certain, and
+    /// otherwise by what `kind` of thing it is.
+    pub fn new_name(&self, kind: &str) -> String {
+        match self.unnumbered() {
+            true => kind.into(),
+            false => self.number().into(),
+        }
     }
     /// What it is called for good, on every device. A number comes later, and a draft becomes an
     /// issue. The sample knows only its own IDs.
@@ -354,6 +363,22 @@ pub struct Agent {
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
+    /// The last word of it. The computer under it sends signs of its own.
+    pub heard: Option<chrono::DateTime<chrono::Utc>>,
+}
+impl Agent {
+    /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
+    pub fn quiet(&self, db: &Db) -> Option<String> {
+        let (then, since) = db.clock.0?;
+        let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
+        let min = (now - self.heard?).num_minutes();
+        let time = match min {
+            ..5 => return None,
+            5..60 => format!("{min} min"),
+            _ => format!("{} h", min / 60),
+        };
+        (self.state == AgentState::Working).then(|| format!("Quiet for {time}"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,6 +393,17 @@ pub enum AskKind {
     Proposal,
     /// Something to know that cannot be answered here.
     Notice,
+    /// An issue that leaves the backlog soon: keep it or let it go.
+    Backlog,
+}
+/// The kind of a project in words.
+pub fn tier(k: &str) -> &str {
+    match k {
+        "firma" => "Company",
+        "produkt" => "Product",
+        "beratung" => "Consulting",
+        k => k,
+    }
 }
 /// What pressing an option does. The label is only what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,7 +474,7 @@ pub struct Opt {
     pub does: Does,
 }
 impl Opt {
-    fn new(label: &str, does: Does) -> Self {
+    pub fn new(label: &str, does: Does) -> Self {
         Self {
             label: label.into(),
             note: String::new(),
@@ -453,7 +489,9 @@ impl Opt {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyAsk {
+    /// With its collection, since two keys can have the same name.
     pub name: String,
+    /// Whether the agent receives it.
     pub right: String,
     pub on: bool,
 }
@@ -560,10 +598,12 @@ pub struct Fact {
     pub superseded: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub id: String,
     pub name: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
     pub parent: Option<String>,
     pub editor: String,
     /// The exact Markdown. What nobody edits is saved back byte for byte.
@@ -578,6 +618,10 @@ impl Page {
     /// the same one later. Pages of the demo have nothing but their address.
     pub fn key(&self) -> &str {
         self.remote.as_ref().map_or(&self.id, |r| &r.id)
+    }
+    /// Stands below `page` or is linked from it.
+    pub(crate) fn names(&self, page: &str) -> bool {
+        self.parent.iter().chain(&self.back).any(|x| x == page)
     }
 }
 
@@ -652,6 +696,30 @@ pub struct Contact {
     pub remote: Option<Remote>,
 }
 
+/// One archived issue, or a project with what went along.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Archived {
+    pub project: Option<Project>,
+    pub issues: Vec<Arc<Issue>>,
+    pub contacts: Vec<Arc<Contact>>,
+}
+impl Row for Archived {
+    fn id(&self) -> &str {
+        match &self.project {
+            Some(p) => lasting(p.remote.as_ref(), &p.id),
+            None => self.issues.first().map_or("", |i| i.lasting()),
+        }
+    }
+}
+impl Archived {
+    pub fn name(&self) -> &str {
+        match &self.project {
+            Some(p) => &p.name,
+            None => self.issues.first().map_or("", |i| &i.title),
+        }
+    }
+}
+
 /// Every day is counted from `start`, the first of the month before this one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timeline {
@@ -702,7 +770,9 @@ pub struct Db {
     pub who: Table<Who>,
     pub projects: Table<Project>,
     pub agents: Table<Agent>,
-    pub issues: Table<Issue>,
+    /// The window, its undo steps and the sync worker hold the same issue, page or contact until
+    /// somebody writes to it.
+    pub issues: Table<Arc<Issue>>,
     pub inbox: Table<Ask>,
     pub snoozed: Table<Ask>,
     pub quiet: Table<Quiet>,
@@ -710,13 +780,24 @@ pub struct Db {
     pub leases: Table<Lease>,
     pub views: Table<SavedView>,
     pub label_ids: HashMap<String, String>,
-    pub pages: Table<Page>,
-    pub contacts: Table<Contact>,
+    pub pages: Table<Arc<Page>>,
+    pub contacts: Table<Arc<Contact>>,
+    pub archived: Table<Archived>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
+    pub clock: Clock,
+}
+/// What the server's clock said, and when. The one of this computer may be wrong. It is no part of
+/// what the workspace says, so two workspaces never differ in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock(pub Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>);
+impl PartialEq for Clock {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 macro_rules! named {
@@ -736,7 +817,7 @@ named!(
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
-            leases views pages contacts)
+            leases views pages contacts archived)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
         $({
@@ -785,6 +866,7 @@ impl Db {
             label_ids: HashMap::new(),
             pages: vec![].into(),
             contacts: vec![].into(),
+            archived: vec![].into(),
             timeline: Timeline {
                 start: NaiveDate::default(),
                 today: 0,
@@ -792,6 +874,7 @@ impl Db {
             cycle: None,
             earlier: vec![],
             in_cycle: HashSet::new(),
+            clock: Clock::default(),
         }
     }
     /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
@@ -820,7 +903,7 @@ impl Db {
     /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
     /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
     pub fn issue(&self, id: &str) -> Option<&Issue> {
-        self.issues.iter().find(|i| i.is(id))
+        self.issues.iter().map(|i| &**i).find(|i| i.is(id))
     }
     /// Who else reads an answer to this. The card shows these words, and only then the answer may
     /// become a comment.
@@ -830,7 +913,7 @@ impl Db {
             .then(|| format!("Everyone who can see {} can read this.", i.id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.row(|i| i.is(id))
+        self.issues.row(|i| i.is(id)).map(Arc::make_mut)
     }
     /// How a sentence names an issue.
     pub fn called(&self, id: &str) -> String {
@@ -839,6 +922,37 @@ impl Db {
     pub fn project(&self, id: &str) -> Option<&Project> {
         let mut all = self.projects.iter();
         all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    pub fn archive_issues(&mut self, which: impl Fn(&Issue) -> bool) {
+        let gone: Vec<_> = self.issues.iter().filter(|i| which(i)).cloned().collect();
+        self.issues.retain(|i| !which(i));
+        self.archived.extend(gone.into_iter().map(|i| Archived {
+            project: None,
+            issues: vec![i],
+            contacts: vec![],
+        }));
+    }
+    pub fn archive_project(&mut self, id: &str) {
+        let Some(n) = self.projects.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let (issues, contacts) = (self.issues.iter(), self.contacts.iter());
+        self.archived.push(Archived {
+            project: Some(self.projects[n].clone()),
+            issues: issues.filter(|i| i.project == id).cloned().collect(),
+            contacts: contacts.filter(|c| c.project == id).cloned().collect(),
+        });
+        self.projects.remove(n);
+        self.issues.retain(|i| i.project != id);
+        self.contacts.retain(|c| c.project != id);
+    }
+    pub fn bring_back(&mut self, id: &str) {
+        if let Some(n) = self.archived.iter().position(|a| a.id() == id) {
+            let back = self.archived.remove(n);
+            self.projects.extend(back.project);
+            self.issues.extend(back.issues);
+            self.contacts.extend(back.contacts);
+        }
     }
     /// The lasting IDs of an issue, a project and a person. One that is unknown stays as it is.
     pub fn lasting_issue(&self, id: &str) -> String {
@@ -883,20 +997,20 @@ impl Db {
         self.person(id).is_some_and(|w| w.human)
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
-        self.pages.iter().find(|p| p.id == id)
+        self.pages.iter().map(|p| &**p).find(|p| p.id == id)
     }
     /// By what never changes about a page, see [`Page::key`].
     pub fn page_by(&self, key: &str) -> Option<&Page> {
-        self.pages.iter().find(|p| p.key() == key)
+        self.pages.iter().map(|p| &**p).find(|p| p.key() == key)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.pages.row(|p| p.id == id)
+        self.pages.row(|p| p.id == id).map(Arc::make_mut)
     }
     pub fn contact(&self, id: &str) -> Option<&Contact> {
-        self.contacts.iter().find(|c| c.id == id)
+        self.contacts.iter().map(|c| &**c).find(|c| c.id == id)
     }
     pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.row(|c| c.id == id)
+        self.contacts.row(|c| c.id == id).map(Arc::make_mut)
     }
     /// The step that is still ahead. A finished one is history.
     pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
@@ -906,6 +1020,7 @@ impl Db {
     pub fn blockers(&self, id: &str) -> Vec<&Issue> {
         self.issues
             .iter()
+            .map(|b| &**b)
             .filter(|b| b.st != St::Done && b.blocks.iter().any(|x| x == id))
             .collect()
     }
@@ -922,10 +1037,17 @@ impl Db {
         }
         p
     }
+    /// Agents that wait for an answer of this person.
     pub fn waiting(&self) -> impl Iterator<Item = &Agent> {
         self.agents
             .iter()
-            .filter(|a| a.state == AgentState::Waiting)
+            .filter(|a| a.state == AgentState::Waiting && self.waits_for_me(a))
+    }
+    /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
+    pub fn waits_for_me(&self, a: &Agent) -> bool {
+        self.inbox
+            .iter()
+            .any(|q| q.from == a.id || (!a.on.is_empty() && q.issue == a.on))
     }
     pub fn working(&self) -> impl Iterator<Item = &Agent> {
         self.agents
@@ -957,35 +1079,25 @@ impl Db {
             .map(|a| a.issue.as_str())
             .filter(|s| !s.is_empty())
             .collect();
-        let closed: HashMap<&str, bool> = self
-            .issues
-            .iter()
-            .map(|i| (i.id.as_str(), i.stored.plain() == St::Done))
-            .collect();
-        let mut blocked: HashSet<&str> = HashSet::new();
-        for i in self.issues.iter().filter(|i| !closed[i.id.as_str()]) {
-            blocked.extend(i.blocks.iter().map(String::as_str));
-        }
-        let next: Vec<St> = self
-            .issues
-            .iter()
-            .map(|i| {
-                let plain = i.stored.plain();
-                if plain == St::Done || i.draft {
-                    plain
-                } else if asked.contains(i.id.as_str())
-                    || (i.stored == Stored::InReview && i.who == self.me)
-                {
-                    St::Needs
-                } else if i.unmet || i.held || blocked.contains(i.id.as_str()) {
-                    St::Blocked
-                } else {
-                    plain
-                }
-            })
-            .collect();
-        for (i, st) in self.issues.iter_mut().zip(next) {
-            i.st = st;
+        let open = self.issues.iter().filter(|i| i.stored.plain() != St::Done);
+        let blocked: HashSet<String> = open.flat_map(|i| i.blocks.iter().cloned()).collect();
+        for i in &mut self.issues {
+            let plain = i.stored.plain();
+            let st = if plain == St::Done || i.draft {
+                plain
+            } else if asked.contains(i.id.as_str())
+                || (i.stored == Stored::InReview && i.who == self.me)
+            {
+                St::Needs
+            } else if i.unmet || i.held || blocked.contains(i.id.as_str()) {
+                St::Blocked
+            } else {
+                plain
+            };
+            // Writing makes a row of its own, so only where something changes.
+            if i.st != st {
+                Arc::make_mut(i).st = st;
+            }
         }
     }
 }
@@ -997,7 +1109,7 @@ mod tests {
     fn db(list: Vec<Issue>) -> Db {
         let mut d = Db::empty();
         d.me = "leo".into();
-        d.issues = list.into();
+        d.issues = list.into_iter().map(Arc::new).collect();
         d
     }
 
@@ -1009,7 +1121,8 @@ mod tests {
         let was = d.clone();
         let before = d.changed(|d| {
             d.issue_mut("Z-42").unwrap().prio = 1;
-            d.issues.insert(0, Issue::new("Z-new", "New", Stored::Todo));
+            d.issues
+                .insert(0, Issue::new("Z-new", "New", Stored::Todo).into());
         });
         assert_ne!(d, was);
         assert_eq!(before.rows.issues.len(), 1);
@@ -1038,7 +1151,7 @@ mod tests {
     #[test]
     fn review_needs_the_reviewer() {
         let mut d = db(vec![Issue::new("Z-1", "x", Stored::InReview)]);
-        d.issues[0].who = "leo".into();
+        Arc::make_mut(&mut d.issues[0]).who = "leo".into();
         d.derive();
         assert_eq!(d.issues[0].st, St::Needs);
     }
@@ -1050,7 +1163,7 @@ mod tests {
         let mut d = db(vec![a, Issue::new("Z-2", "b", Stored::Todo)]);
         d.derive();
         assert_eq!(d.issues[1].st, St::Blocked);
-        d.issues[0].stored = Stored::Done;
+        Arc::make_mut(&mut d.issues[0]).stored = Stored::Done;
         d.derive();
         assert_eq!(d.issues[1].st, St::Todo);
     }

@@ -31,6 +31,7 @@ FILES = {
     "darwin-x86_64": "Zack-macos.zip",
     "linux-x86_64-zst": "Zack-linux-x64.tar.zst",
     "linux-x86_64-appimage": "Zack-linux-x64.AppImage",
+    "windows-x86_64": "Zack-windows-x64.zip",
 }
 # desktop-release.yml writes this into the notes of a release that was built without the update key.
 MANUAL = "This version does not update itself."
@@ -96,14 +97,14 @@ def signature_holds(message, signature):
     return done.returncode == 0
 
 
-def read(data, whose):
+def read(data, whose, kinds=lambda there: there == set(FILES)):
     """A feed of this app, for every kind of installation, signed with the key installed apps trust."""
     try:
         feed = json.loads(data)
         if (feed["app"], feed["artifact"], feed["channel"]) != ("zack", "desktop", "stable"):
             die(f"{whose} is the feed of something else: {feed['app']} {feed['artifact']} {feed['channel']}.")
         targets, _ = feed["release"]["targets"], order(feed["release"]["version"])
-        if set(targets) != set(FILES):
+        if not kinds(set(targets)):
             die(f"{whose} is for {', '.join(sorted(targets)) or 'nothing'}. Expected {', '.join(sorted(FILES))}.")
         for target, meta in targets.items():
             if not signature_holds(signed(feed, target, meta), meta["signature"]):
@@ -250,7 +251,8 @@ def publish(tag):
         if before == data and name == LIVE:
             print(f"{tag} is already there.")
             return check(version, data, tries())
-        old = read(before, f"{name} of {CHANNEL}")
+        # An older version may know fewer kinds.
+        old = read(before, f"{name} of {CHANNEL}", lambda there: there and there <= set(FILES))
         if before != data:
             if order(version) <= order(old["release"]["version"]):
                 die(f"The channel has version {old['release']['version']}. {version} is not newer.")

@@ -99,6 +99,7 @@ pub(crate) async fn sessions(
             last_seen: row.get("last_seen"),
             acked: Seq::new(row.get("acked_seq"))?,
             receipts: vec![],
+            since: None,
             undecided: vec![],
         })
     })
@@ -219,7 +220,7 @@ pub async fn directory(
     })
 }
 
-/// How answers got back to these sessions, for the replica. A request that the viewer cannot see
+/// How answers got back to these sessions and since when they are quiet, for the replica. A request that the viewer cannot see
 /// is not named. Without a viewer everything is, and the reader's own look comes later.
 pub(crate) async fn receipts(
     tx: &mut Tx<'_>,
@@ -228,19 +229,20 @@ pub(crate) async fn receipts(
     sessions: &mut [AgentSession],
 ) -> Result<(), ErrorCode> {
     let ids: Vec<Id> = sessions.iter().map(|s| s.id).collect();
-    let rows: Vec<(Id, serde_json::Value)> = sqlx::query_as(
-        "SELECT id,receipts FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2) AND receipts<>'[]'",
+    let rows: Vec<(Id, serde_json::Value, Time)> = sqlx::query_as(
+        "SELECT id,receipts,updated_at FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
     )
     .bind(workspace)
     .bind(ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (id, found) in rows {
+    for (id, found, since) in rows {
         let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
             continue;
         };
         session.receipts = unjson(found)?;
+        session.since = Some(since);
         if let Some(viewer) = viewer {
             known_receipts(tx, viewer, session).await?;
         }
@@ -504,8 +506,8 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
-        GraphGet GraphLink MemoryEmbed SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
-        RequestTakeover RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
+        RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
+        RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
@@ -615,47 +617,6 @@ async fn receipt_of(
     })
 }
 
-/// The name under which a whole batch keeps its receipt.
-const BATCH: &str = "apply";
-
-/// Bind the key of a batch to exactly these items. Each item keeps its own receipt, so a retry
-/// answers from those. A reservation without a result binds its payload just the same: whoever
-/// holds the key under another digest gets a conflict, never a second payload.
-pub(crate) async fn prepare_batch(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    outer_key: &str,
-    items: &[(Input, String)],
-) -> Result<(), ErrorCode> {
-    let mut bytes = Vec::with_capacity(items.len());
-    for (input, _) in items {
-        bytes.push(canonical_bytes(input)?);
-    }
-    let mut parts: Vec<&[u8]> = vec![BATCH.as_bytes()];
-    for ((input, key), bytes) in items.iter().zip(&bytes) {
-        parts.extend([input.name().as_bytes(), key.as_bytes(), &bytes[..]]);
-    }
-    let digest: [u8; 32] = match receipt_of(tx, call, BATCH, &parts, outer_key).await? {
-        Found::New(digest) => digest,
-        Found::Same(_) => return Ok(()),
-        Found::Other => return Err(IdempotencyConflict),
-    };
-    sqlx::query(
-        "INSERT INTO operation_receipts(workspace_id,caller_connection_id,idempotency_key,op,keyed_digest,safe_result_ref,original_seq)
-         SELECT $1,$2,$3,$4,$5,$6,sync_seq FROM workspaces WHERE id=$1",
-    )
-    .bind(call.auth.workspace)
-    .bind(call.auth.connection)
-    .bind(outer_key)
-    .bind(BATCH)
-    .bind(digest.as_slice())
-    .bind(serde_json::json!({ "batch": items.len() }))
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(())
-}
-
 async fn hide_parent(tx: &mut Tx<'_>, viewer: &Viewer, issue: &mut Issue) -> Result<(), ErrorCode> {
     if let Some(parent) = issue.parent
         && concealed(tx, viewer, &object("issue", parent)).await?
@@ -739,28 +700,10 @@ async fn replayed(
             crate::issues::redact_proposal(tx, viewer, &mut value).await?;
             json(&IssueOrProposal::Proposal { value })
         }
-        Input::GraphLink(_) => {
-            let edge: GraphEdge = unjson(result)?;
-            let open: Option<bool> = sqlx::query_scalar(
-                "SELECT scope='workspace' OR owner_id=$3 FROM memory_edges WHERE workspace_id=$1 AND id=$2",
-            )
-            .bind(viewer.workspace)
-            .bind(edge.id)
-            .bind(viewer.reader())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db)?;
-            if open == Some(true) {
-                json(&edge)
-            } else {
-                Err(NotFound)
-            }
-        }
         Input::RequestAsk(_)
         | Input::RequestHandoff(_)
         | Input::RequestClaim(_)
         | Input::RequestAnswer(_)
-        | Input::RequestTakeover(_)
         | Input::RequestStop(_) => {
             json(&crate::requests::replayed(tx, viewer, unjson(result)?).await?)
         }
@@ -806,13 +749,6 @@ async fn replayed(
             }
             json(&fact)
         }
-        Input::MemoryEmbed(_) => {
-            let receipt: EmbeddingReceipt = unjson(result)?;
-            if concealed(tx, viewer, &receipt.source.r#ref).await? {
-                return Err(NotFound);
-            }
-            json(&receipt)
-        }
         // These answer with the subject alone, which was checked, and with what everybody may know.
         Input::NoteSave(_)
         | Input::ProjectSave(_)
@@ -843,8 +779,6 @@ async fn replayed(
         | Input::PageGet(_)
         | Input::PageHistory(_)
         | Input::FactList(_)
-        | Input::GraphGet(_)
-        | Input::SkillExport(_)
         | Input::RequestList(_)
         | Input::RequestWait(_)
         | Input::KeyList(_)

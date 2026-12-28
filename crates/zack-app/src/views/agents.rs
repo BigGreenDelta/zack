@@ -95,9 +95,13 @@ fn agents(s: &State) -> El {
         ("", 126.0),
     ];
     let rows = s.agents().into_iter().map(|a| {
-        let mut state = row()
-            .child(state_dot(s, a.state))
-            .child(cut(a.state.name(), BODY, t.ink));
+        let quiet = a.quiet(&s.db);
+        let dot = quiet.as_ref().map_or(a.state, |_| AgentState::Idle);
+        let mut state = row().child(state_dot(s, dot)).child(cut(
+            quiet.as_deref().unwrap_or(a.state.name()),
+            BODY,
+            t.ink,
+        ));
         if !a.on.is_empty() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }
@@ -128,7 +132,7 @@ fn agents(s: &State) -> El {
     });
     let (outer, inner) = tables("agents");
     let mut inner = inner
-        .child(connect)
+        .children(s.shell.away.is_none().then_some(connect))
         .child(table_head(t, &heads))
         .children(rows);
     if s.db.agents.is_empty() {

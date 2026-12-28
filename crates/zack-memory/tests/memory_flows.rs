@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::path::Path;
 use uuid::Uuid;
-use zack_memory::{export, facts, graph, index, pages, search};
+use zack_memory::{facts, index, pages, search};
 use zack_proto::*;
 
 struct World {
@@ -170,8 +170,44 @@ impl World {
     async fn fact(&self, page: Id, text: &str, from: Time) -> Fact {
         write!(self, self.ada, facts::record, fact(page, text, from)).unwrap()
     }
+    /// An edge as version 0.1 let people draw it. One with an owner is private.
+    async fn draw(&self, [from, to, source]: [&Page; 3], predicate: &str, owner: Option<Id>) {
+        sqlx::query(
+            "INSERT INTO memory_edges(workspace_id,from_id,to_id,predicate,source_ref,source_rev,scope,owner_id)
+             SELECT $1,a.id,b.id,$4,'page:'||$5,1,CASE WHEN $6::uuid IS NULL THEN 'workspace' ELSE 'private' END,$6
+             FROM memory_entities a,memory_entities b
+             WHERE a.workspace_id=$1 AND a.object_id=$2 AND b.workspace_id=$1 AND b.object_id=$3",
+        )
+        .bind(self.workspace)
+        .bind(from.id)
+        .bind(to.id)
+        .bind(predicate)
+        .bind(source.id.to_string())
+        .bind(owner)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+    /// The stored edges at an object that are meant for this person: predicate, from and to.
+    async fn edges(&self, reader: Id, at: &Ref) -> Vec<(String, Ref, Ref)> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT * FROM (SELECT e.predicate,a.kind||':'||a.object_id AS source,b.kind||':'||b.object_id AS target
+               FROM memory_edges e JOIN memory_entities a ON a.id=e.from_id JOIN memory_entities b ON b.id=e.to_id
+               WHERE e.workspace_id=$1 AND e.archived_at IS NULL AND (e.scope='workspace' OR e.owner_id=$2)) e
+             WHERE $3 IN (source,target) ORDER BY predicate,source,target",
+        )
+        .bind(self.workspace)
+        .bind(reader)
+        .bind(at.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        rows.into_iter()
+            .map(|(predicate, a, b)| (predicate, a.parse().unwrap(), b.parse().unwrap()))
+            .collect()
+    }
     async fn find(&self, actor: Id, query: &str) -> Vec<Hit> {
-        read!(self, actor, search::search, false, ask(query))
+        read!(self, actor, search::search, ask(query), None)
             .unwrap()
             .items
     }
@@ -228,10 +264,6 @@ fn draft(slug: &str, title: &str, markdown: &str) -> PageSaveInput {
         evidence: None,
         archived: None,
     }
-}
-/// The text of a page whose author lets this version leave the workspace.
-fn portable(markdown: &str) -> String {
-    format!("---\nportable: true\n---\n{markdown}")
 }
 fn edit(page: &Page) -> PageSaveInput {
     PageSaveInput {
@@ -307,61 +339,19 @@ fn listing(page: Id, as_of: Option<Time>, history: bool) -> FactListInput {
         cursor: None,
     }
 }
-fn neighbours(r: Ref, direction: Direction) -> GraphGetInput {
-    GraphGetInput {
-        r#ref: r,
-        direction,
-        limit: None,
-        cursor: None,
-    }
-}
-fn relate(from: &Ref, to: &Ref, predicate: &str, source: &Ref) -> GraphLinkInput {
-    GraphLinkInput {
-        from: from.clone(),
-        to: to.clone(),
-        predicate: predicate.into(),
-        source_ref: source.clone(),
-        remove: false,
-        expected: Rev::ZERO,
-    }
-}
 fn ask(query: &str) -> SearchInput {
     SearchInput {
         query: query.into(),
         project: None,
         kinds: None,
         as_of: None,
-        vector: None,
         limit: None,
         cursor: None,
-    }
-}
-fn vector(model: &str, values: &[f64]) -> Vector {
-    Vector {
-        model: model.into(),
-        values: values.into(),
-    }
-}
-fn embedding(page: &Page, model: &str, values: &[f64]) -> MemoryEmbedInput {
-    MemoryEmbedInput {
-        source: VersionedRef {
-            r#ref: page_ref(page),
-            rev: page.rev,
-        },
-        vector: vector(model, values),
     }
 }
 fn sources(hits: &[Hit]) -> Vec<Ref> {
     hits.iter().map(|h| h.source.r#ref.clone()).collect()
 }
-fn export_all() -> SkillExportInput {
-    SkillExportInput {
-        project: None,
-        pages: None,
-        as_of: Some(at("2026-06-01")),
-    }
-}
-
 #[tokio::test]
 async fn page_versions_are_immutable_and_conflicts_are_rejected() {
     let w = World::new().await;
@@ -558,14 +548,8 @@ async fn wikilinks_become_edges_outside_code_only() {
     assert_eq!(backlinks(&target).await, [page_ref(&source)]);
     assert!(backlinks(&coded).await.is_empty());
 
-    // A user edge between the same nodes survives re-extraction.
-    let cites = relate(
-        &page_ref(&source),
-        &page_ref(&target),
-        "cites",
-        &page_ref(&source),
-    );
-    write!(w, w.ada, graph::link, cites).unwrap();
+    // An edge that a person drew between the same nodes survives re-extraction.
+    w.draw([&source, &target, &source], "cites", None).await;
     let source = w
         .save(
             w.ada,
@@ -576,13 +560,9 @@ async fn wikilinks_become_edges_outside_code_only() {
         )
         .await;
     assert!(source.links.is_empty());
-    let out = neighbours(page_ref(&source), Direction::Out);
-    let edges = read!(w, w.ada, graph::get, out.clone()).unwrap().items;
-    assert_eq!(edges.len(), 1);
-    assert_eq!(
-        (edges[0].predicate.as_str(), &edges[0].to),
-        ("cites", &page_ref(&target))
-    );
+    let edges = w.edges(w.ada, &page_ref(&source)).await;
+    let cites = ("cites".to_owned(), page_ref(&source), page_ref(&target));
+    assert_eq!(edges, [cites]);
 
     // Unresolved links attach once their target appears.
     let later = w.page(w.ada, "later", "Later", "").await;
@@ -595,8 +575,8 @@ async fn wikilinks_become_edges_outside_code_only() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let edges = read!(w, w.ada, graph::get, out).unwrap().items;
-    assert!(edges.iter().any(|e| e.to == object("issue", new_issue)));
+    let edges = w.edges(w.ada, &page_ref(&source)).await;
+    assert!(edges.iter().any(|e| e.2 == object("issue", new_issue)));
     assert_eq!(edges.len(), 3);
     assert_eq!(
         backlinks(&target).await,
@@ -620,13 +600,7 @@ async fn backlinks_sort_by_support_then_recency() {
     let first = w.save(w.ada, edit(&first)).await;
     assert_eq!(order(w.ada).await, [page_ref(&first), page_ref(&second)]);
     // A second supporting source outweighs recency.
-    let support = relate(
-        &page_ref(&second),
-        &page_ref(&hub),
-        "extends",
-        &page_ref(&first),
-    );
-    write!(w, w.ada, graph::link, support).unwrap();
+    w.draw([&second, &hub, &first], "extends", None).await;
     assert_eq!(order(w.ada).await, [page_ref(&second), page_ref(&first)]);
     // Bob does not count or see what Ada keeps private.
     let secret = w.save(w.ada, private("secret", "Secret", "[[hub]]")).await;
@@ -686,34 +660,12 @@ async fn private_pages_look_missing_to_everyone_else() {
             Err(ErrorCode::NotFound)
         );
         assert_eq!(
-            read!(w, actor, graph::get, neighbours(r.clone(), Direction::Both)),
-            Err(ErrorCode::NotFound)
-        );
-        assert_eq!(
-            write!(
-                w,
-                actor,
-                search::embed,
-                true,
-                embedding(&hidden, "m", &[1.0])
-            ),
-            Err(ErrorCode::NotFound)
-        );
-        assert_eq!(
             write!(w, actor, pages::save, edit(&hidden)),
             Err(ErrorCode::NotFound)
         );
         assert!(w.find(actor, "Zugvogel").await.is_empty());
         let seen = read!(w, actor, pages::get, get(wiki("open"))).unwrap();
         assert!(seen.links.is_empty() && seen.backlinks.is_empty());
-        let around = read!(
-            w,
-            actor,
-            graph::get,
-            neighbours(page_ref(&open), Direction::Both)
-        )
-        .unwrap();
-        assert_eq!((around.items.len(), around.total_count), (0, 0));
         for source in [&r, &note_ref] {
             let input = FactRecordInput {
                 source_ref: source.clone(),
@@ -721,16 +673,6 @@ async fn private_pages_look_missing_to_everyone_else() {
             };
             assert_eq!(
                 write!(w, actor, facts::record, input),
-                Err(ErrorCode::NotFound)
-            );
-            let edge = relate(
-                &page_ref(&open),
-                &object("project", w.project),
-                "about",
-                source,
-            );
-            assert_eq!(
-                write!(w, actor, graph::link, edge),
                 Err(ErrorCode::NotFound)
             );
         }
@@ -743,16 +685,6 @@ async fn private_pages_look_missing_to_everyone_else() {
         };
         assert_eq!(
             write!(w, w.ada, facts::record, input),
-            Err(ErrorCode::Forbidden)
-        );
-        let edge = relate(
-            &page_ref(&open),
-            &object("project", w.project),
-            "about",
-            source,
-        );
-        assert_eq!(
-            write!(w, w.ada, graph::link, edge),
             Err(ErrorCode::Forbidden)
         );
         let save = PageSaveInput {
@@ -992,7 +924,7 @@ async fn superseding_splits_validity_and_time_travel_finds_both() {
             kinds: Some(vec![EntityKind::Fact]),
             ..ask("Vertrag")
         };
-        let hits = read!(w, w.bob, search::search, false, hits).unwrap().items;
+        let hits = read!(w, w.bob, search::search, hits, None).unwrap().items;
         let expected: Vec<_> = expected.iter().map(|id| object("fact", *id)).collect();
         assert_eq!(sources(&hits), expected);
     }
@@ -1128,73 +1060,6 @@ async fn invalid_successors_change_nothing() {
 }
 
 #[tokio::test]
-async fn graph_links_are_versioned_and_directional() {
-    let w = World::new().await;
-    let a = page_ref(&w.page(w.ada, "a", "A", "[[b]]").await);
-    let b = page_ref(&w.page(w.ada, "b", "B", "").await);
-    for predicate in ["wikilink", " WikiLink ", " "] {
-        let reserved = relate(&a, &b, predicate, &a);
-        assert_eq!(
-            write!(w, w.ada, graph::link, reserved),
-            Err(ErrorCode::InvalidInput)
-        );
-    }
-    assert_eq!(
-        write!(w, w.ada, graph::link, relate(&a, &wiki("a"), "is", &a)),
-        Err(ErrorCode::InvalidInput)
-    );
-    let input = relate(&wiki("a"), &b, "depends on", &wiki("a"));
-    let edge = write!(w, w.agent, graph::link, input.clone()).unwrap();
-    assert_eq!((&edge.from, &edge.to, &edge.source_ref), (&a, &b, &a));
-    assert_eq!(
-        write!(w, w.ada, graph::link, input.clone()),
-        Err(ErrorCode::StaleRevision)
-    );
-    let count = async |r: &Ref, d| {
-        read!(w, w.bob, graph::get, neighbours(r.clone(), d))
-            .unwrap()
-            .total_count
-    };
-    for (r, d, n) in [
-        (&a, Direction::Out, 2),
-        (&a, Direction::In, 0),
-        (&b, Direction::In, 2),
-        (&b, Direction::Both, 2),
-    ] {
-        assert_eq!(count(r, d).await, n);
-    }
-    let mut paged = neighbours(b.clone(), Direction::Both);
-    paged.limit = Some(1);
-    let first = read!(w, w.bob, graph::get, paged.clone()).unwrap();
-    paged.cursor = first.cursor;
-    let second = read!(w, w.bob, graph::get, paged).unwrap();
-    assert!(first.items[0].id < second.items[0].id && second.cursor.is_none());
-
-    let remove = |expected: i64| GraphLinkInput {
-        remove: true,
-        expected: Rev::new(expected).unwrap(),
-        ..input.clone()
-    };
-    assert_eq!(
-        write!(w, w.ada, graph::link, remove(5)),
-        Err(ErrorCode::StaleRevision)
-    );
-    let removed = write!(w, w.ada, graph::link, remove(1)).unwrap();
-    assert!(removed.removed && removed.id == edge.id && removed.rev.get() == 2);
-    assert_eq!(count(&a, Direction::Out).await, 1);
-    assert_eq!(
-        write!(w, w.ada, graph::link, remove(2)),
-        Err(ErrorCode::NotFound)
-    );
-    let revived = write!(w, w.ada, graph::link, input).unwrap();
-    assert_eq!(
-        (revived.id, revived.rev.get(), revived.removed),
-        (edge.id, 3, false)
-    );
-    w.done().await;
-}
-
-#[tokio::test]
 async fn search_keeps_revisions_without_a_current_document() {
     let w = World::new().await;
     let page = w.page(w.ada, "compass", "Navigation", "Norden").await;
@@ -1294,7 +1159,7 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
             project,
             ..ask("Papagei")
         };
-        let mut found = sources(&read!(w, actor, search::search, false, input).unwrap().items);
+        let mut found = sources(&read!(w, actor, search::search, input, None).unwrap().items);
         found.sort();
         found
     };
@@ -1337,7 +1202,7 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
         },
     );
     loop {
-        let next = read!(w, w.ada, search::search, false, input.clone()).unwrap();
+        let next = read!(w, w.ada, search::search, input.clone(), None).unwrap();
         assert_eq!(next.total_count as usize, whole.len());
         paged.extend(next.items);
         match next.cursor {
@@ -1351,7 +1216,7 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
         ..ask("other")
     };
     assert_eq!(
-        read!(w, w.ada, search::search, false, foreign),
+        read!(w, w.ada, search::search, foreign, None),
         Err(ErrorCode::CursorExpired)
     );
 
@@ -1363,361 +1228,6 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
         Err(ErrorCode::NotFound)
     );
     stranger.done().await;
-    w.done().await;
-}
-
-#[tokio::test]
-async fn vectors_join_the_fusion_and_never_break_search() {
-    let w = World::new().await;
-    let near = w.page(w.ada, "near", "Nah", "Segelboot").await;
-    let far = w.page(w.ada, "far", "Fern", "Bergwerk").await;
-    let wide = w.page(w.ada, "wide", "Breit", "Wolke").await;
-    let hidden = w.save(w.ada, private("hidden", "Geheim", "Keller")).await;
-    let receipt = write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&near, "m-3", &[1.0, 0.1, 0.0])
-    )
-    .unwrap();
-    assert_eq!(
-        (
-            receipt.dimensions,
-            receipt.model.as_str(),
-            receipt.source.rev
-        ),
-        (3, "m-3", near.rev)
-    );
-    write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&far, "m-3", &[0.0, 1.0, 0.0])
-    )
-    .unwrap();
-    write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&hidden, "m-3", &[1.0, 0.0, 0.0])
-    )
-    .unwrap();
-    // Another model may use another dimension in the same column.
-    write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&wide, "m-2", &[1e300, 1e300])
-    )
-    .unwrap();
-
-    let query = |text: &str, model: &str, values: &[f64]| SearchInput {
-        vector: Some(vector(model, values)),
-        ..ask(text)
-    };
-    let run = async |actor, enabled, input| {
-        read!(w, actor, search::search, enabled, input)
-            .unwrap()
-            .items
-    };
-    let by_vector = run(w.bob, true, query("", "m-3", &[2.0, 0.0, 0.0])).await;
-    assert_eq!(sources(&by_vector), [page_ref(&near), page_ref(&far)]);
-    assert_eq!(by_vector[0].rrf, 1.0 / 61.0);
-    assert_eq!(
-        sources(&run(w.ada, true, query("", "m-3", &[1.0, 0.0, 0.0])).await)[0],
-        page_ref(&hidden)
-    );
-    assert_eq!(
-        sources(&run(w.bob, true, query("", "m-2", &[1.0, 1.0])).await),
-        [page_ref(&wide)]
-    );
-    // "Bergwerk" leads both lexical channels, "near" only the vector channel.
-    let fused = run(w.bob, true, query("Bergwerk", "m-3", &[1.0, 0.0, 0.0])).await;
-    assert_eq!(sources(&fused), [page_ref(&far), page_ref(&near)]);
-    assert_eq!(fused[0].rrf, 1.0 / 61.0 + 1.0 / 61.0 + 1.0 / 62.0);
-
-    // Unknown model, foreign dimension and a disabled extension leave lexical results.
-    let lexical = w.find(w.bob, "Bergwerk").await;
-    for (enabled, input) in [
-        (true, query("Bergwerk", "unknown", &[1.0, 0.0, 0.0])),
-        (true, query("Bergwerk", "m-3", &[1.0, 0.0])),
-        (false, query("Bergwerk", "m-3", &[1.0, 0.0, 0.0])),
-        (true, ask("Bergwerk")),
-    ] {
-        assert_eq!(run(w.bob, enabled, input).await, lexical);
-    }
-    for bad in [vec![], vec![0.0, 0.0], vec![f64::NAN], vec![1.0; 4097]] {
-        assert_eq!(
-            read!(w, w.ada, search::search, true, query("x", "m-3", &bad)),
-            Err(ErrorCode::InvalidInput)
-        );
-        assert_eq!(
-            write!(w, w.ada, search::embed, true, embedding(&near, "m-3", &bad)),
-            Err(ErrorCode::InvalidInput)
-        );
-    }
-    let full = vec![0.5; 4096];
-    write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&wide, "m-4096", &full)
-    )
-    .unwrap();
-    assert_eq!(run(w.bob, true, query("", "m-4096", &full)).await.len(), 1);
-    assert_eq!(
-        write!(
-            w,
-            w.ada,
-            search::embed,
-            true,
-            embedding(&far, "m-3", &[1.0])
-        ),
-        Err(ErrorCode::InvalidInput)
-    );
-    assert_eq!(
-        write!(
-            w,
-            w.ada,
-            search::embed,
-            false,
-            embedding(&far, "m-3", &[1.0, 0.0, 0.0])
-        ),
-        Err(ErrorCode::Unavailable)
-    );
-    w.done().await;
-}
-
-#[tokio::test]
-async fn embeddings_live_exactly_as_long_as_their_text() {
-    let w = World::new().await;
-    let page = w.page(w.ada, "page", "Page", "same text").await;
-    write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&page, "m", &[1.0, 0.0])
-    )
-    .unwrap();
-    let found = async || {
-        let input = SearchInput {
-            vector: Some(vector("m", &[1.0, 0.0])),
-            ..ask("")
-        };
-        read!(w, w.ada, search::search, true, input).unwrap().items
-    };
-    // A rename keeps the text, so the vector still describes the new revision.
-    let renamed = w
-        .save(
-            w.ada,
-            PageSaveInput {
-                slug: "renamed".into(),
-                ..edit(&page)
-            },
-        )
-        .await;
-    assert_eq!(found().await[0].source.rev, renamed.rev);
-    let changed = w
-        .save(
-            w.ada,
-            PageSaveInput {
-                markdown: "other text".into(),
-                ..edit(&renamed)
-            },
-        )
-        .await;
-    assert!(found().await.is_empty());
-    assert_eq!(
-        write!(
-            w,
-            w.ada,
-            search::embed,
-            true,
-            embedding(&page, "m", &[1.0, 0.0])
-        ),
-        Err(ErrorCode::StaleRevision)
-    );
-    write!(
-        w,
-        w.ada,
-        search::embed,
-        true,
-        embedding(&changed, "m", &[1.0, 0.0])
-    )
-    .unwrap();
-    assert_eq!(found().await.len(), 1);
-    let documents = "SELECT count(*) FROM search_documents WHERE workspace_id=$1";
-    assert_eq!(w.number(documents).await, 1);
-    w.done().await;
-}
-
-#[tokio::test]
-async fn skill_export_is_deterministic_and_public_only() {
-    let w = World::new().await;
-    let steps = "---\r\nportable: true\r\n---\r\n1. Stop the queue.\r\n2. Deploy.\r\n";
-    let deploy = PageSaveInput {
-        purpose: Purpose::Procedure,
-        project: Some(w.project),
-        ..draft("ops/deploy", "Deploy \"safely\"", steps)
-    };
-    let deploy = w.save(w.ada, deploy).await;
-    let knowledge = w
-        .page(
-            w.bob,
-            "about",
-            "About [us]",
-            &portable("Knowledge body stays out of the entry."),
-        )
-        .await;
-    let long = (0..400)
-        .map(|i| format!("## Step {i}\n\ntext\n"))
-        .collect::<String>();
-    let long = PageSaveInput {
-        purpose: Purpose::Procedure,
-        ..draft("long", "Long", &portable(&long))
-    };
-    let long = w.save(w.ada, long).await;
-    let unclosed = PageSaveInput {
-        purpose: Purpose::Procedure,
-        ..draft("fence", "Fence", &portable("```\nopen"))
-    };
-    let unclosed = w.save(w.ada, unclosed).await;
-    let hidden = PageSaveInput {
-        purpose: Purpose::Procedure,
-        ..private("hidden", "Hidden", &portable("TOPSECRET"))
-    };
-    let hidden = w.save(w.ada, hidden).await;
-    let old = w.fact(deploy.id, "Runs on Monday", at("2026-01-01")).await;
-    let new = FactRecordInput {
-        supersedes: Some(versioned(&old)),
-        ..fact(deploy.id, "Runs on Friday", at("2026-05-01"))
-    };
-    write!(w, w.ada, facts::record, new).unwrap();
-    w.fact(deploy.id, "Runs on the moon", at("2026-07-01"))
-        .await;
-
-    let bundle = read!(w, w.bob, export::export, export_all()).unwrap();
-    for actor in [w.bob, w.ada, w.agent] {
-        assert_eq!(
-            read!(w, actor, export::export, export_all()).unwrap(),
-            bundle
-        );
-    }
-    let paths: Vec<_> = bundle.files.iter().map(|f| f.path.clone()).collect();
-    let reference = |p: &Page| format!("references/{}.md", p.id);
-    let mut expected = [&knowledge, &unclosed, &long, &deploy].map(reference);
-    expected.sort();
-    assert_eq!(
-        (paths[0].as_str(), &paths[1..]),
-        ("SKILL.md", &expected[..])
-    );
-    let file = |p: &Page| {
-        let found = bundle.files.iter().find(|f| f.path == reference(p));
-        &found.unwrap().markdown
-    };
-    for file in &bundle.files {
-        assert!(!file.markdown.contains('\r') && file.markdown.ends_with('\n'));
-        assert_eq!(file.sha256, export::file_digest(file.markdown.as_bytes()));
-        assert_eq!(file.sha256.len(), 64);
-        assert!(!file.markdown.contains("TOPSECRET") && !file.markdown.contains("Hidden"));
-        assert!(!file.markdown.contains(&hidden.id.to_string()));
-        assert!(!file.markdown.contains("portable"));
-    }
-    assert_eq!(
-        export::file_digest(b"abc"),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
-
-    let entry = &bundle.files[0].markdown;
-    assert!(entry.starts_with("---\nname: workspace-knowledge\ndescription: \""));
-    assert!(entry.contains("1. Stop the queue.\n2. Deploy."));
-    assert!(entry.contains(&format!(
-        "- [About \\[us\\]]({}) (`about`)",
-        reference(&knowledge)
-    )));
-    assert!(
-        !entry.contains("Knowledge body") && !entry.contains("## Step 1") && !entry.contains("```")
-    );
-    assert!(entry.lines().count() < 350);
-
-    let page = file(&deploy);
-    assert!(
-        page.contains("Runs on Friday")
-            && page.contains("- Version: 1")
-            && page.contains("- Author: Ada")
-    );
-    assert!(page.contains(&format!("source `page:{}`", deploy.id)));
-    assert!(!page.contains("Monday") && !page.contains("moon") && !page.contains("## Contents"));
-    assert!(file(&long).contains("\n## Contents\n\n- Facts\n- Document\n  - Step 0\n  - Step 1\n"));
-
-    // An earlier instant shows the earlier fact.
-    let past = SkillExportInput {
-        as_of: Some(at("2026-02-01")),
-        project: Some(w.project),
-        pages: None,
-    };
-    let past = read!(w, w.bob, export::export, past).unwrap();
-    assert_eq!(past.files.len(), 2);
-    assert!(
-        past.files[0]
-            .markdown
-            .starts_with("---\nname: telfo-app-knowledge\n")
-    );
-    assert!(
-        past.files[1].markdown.contains("Monday") && !past.files[1].markdown.contains("Friday")
-    );
-    let picked = SkillExportInput {
-        pages: Some(vec![hidden.id, knowledge.id]),
-        ..export_all()
-    };
-    assert_eq!(
-        read!(w, w.ada, export::export, picked).unwrap().files.len(),
-        2
-    );
-    let none = SkillExportInput {
-        pages: Some(vec![]),
-        ..export_all()
-    };
-    assert_eq!(
-        read!(w, w.ada, export::export, none).unwrap().files.len(),
-        1
-    );
-    w.done().await;
-}
-
-#[tokio::test]
-async fn large_exports_keep_the_entry_short() {
-    let w = World::new().await;
-    for i in 0..150 {
-        let purpose = if i % 2 == 0 {
-            Purpose::Procedure
-        } else {
-            Purpose::Knowledge
-        };
-        let input = draft(
-            &format!("page-{i:03}"),
-            &format!("Page {i}"),
-            &portable("1. Do\n2. Check\n3. Report\n"),
-        );
-        w.save(w.ada, PageSaveInput { purpose, ..input }).await;
-    }
-    let bundle = read!(w, w.ada, export::export, export_all()).unwrap();
-    assert_eq!(bundle.files.len(), 152);
-    let entry = &bundle.files[0].markdown;
-    assert!(entry.lines().count() < 350, "{}", entry.lines().count());
-    assert!(entry.contains("(references/index.md)") && entry.contains("\n### Page "));
-    let index = &bundle.files[1];
-    assert_eq!(index.path, "references/index.md");
-    for file in &bundle.files[2..] {
-        let link = file.path.strip_prefix("references/").unwrap();
-        assert!(index.markdown.contains(&format!("]({link})")));
-    }
     w.done().await;
 }
 
@@ -1740,10 +1250,6 @@ fn rescope(page: &Page, scope: Scope) -> PageSaveInput {
         ..edit(page)
     }
 }
-fn text(bundle: &Bundle) -> String {
-    bundle.files.iter().map(|f| f.markdown.as_str()).collect()
-}
-
 #[tokio::test]
 async fn publishing_a_page_publishes_nothing_recorded_in_private() {
     let w = World::new().await;
@@ -1754,17 +1260,11 @@ async fn publishing_a_page_publishes_nothing_recorded_in_private() {
     };
     let first = w.save(w.ada, draft).await;
     let note = w.fact(first.id, "Quittung geheim", at("2026-01-01")).await;
-    let cites = relate(
-        &page_ref(&first),
-        &page_ref(&hub),
-        "cites",
-        &page_ref(&first),
-    );
-    let old_edge = write!(w, w.ada, graph::link, cites.clone()).unwrap();
+    w.draw([&first, &hub, &first], "cites", Some(w.ada)).await;
     let clean = PageSaveInput {
         slug: "plan".into(),
         title: "Plan".into(),
-        markdown: portable("Bereinigt [[hub]]"),
+        markdown: "Bereinigt [[hub]]".into(),
         ..rescope(&first, Scope::Workspace)
     };
     let shared = w.save(w.ada, clean).await;
@@ -1786,27 +1286,14 @@ async fn publishing_a_page_publishes_nothing_recorded_in_private() {
     }
     let mention = w.page(w.bob, "mention", "M", "[[secret-codename]]").await;
     assert!(mention.links.is_empty());
-    // Facts: list, search and export.
+    // Facts: list and search.
     let facts = read!(w, w.bob, facts::list, listing(first.id, None, true)).unwrap();
     assert_eq!((facts.total_count, facts.items.len()), (0, 0));
     assert!(w.find(w.bob, "Quittung").await.is_empty());
-    let only = SkillExportInput {
-        pages: Some(vec![first.id]),
-        ..export_all()
-    };
-    let bundle = text(&read!(w, w.ada, export::export, only).unwrap());
-    assert!(bundle.contains("Bereinigt"));
-    for leak in ["Quittung", "Geheimplan", "Secret title", "secret-codename"] {
-        assert!(!bundle.contains(leak), "{leak}");
-    }
     // Edges: the link in the published text, not the relation recorded before.
     let around = async |actor: Id, page: &Page| {
-        let around = neighbours(page_ref(page), Direction::Both);
-        let found = read!(w, actor, graph::get, around).unwrap();
-        assert_eq!(found.total_count as usize, found.items.len());
-        let mut predicates: Vec<_> = found.items.into_iter().map(|e| e.predicate).collect();
-        predicates.sort();
-        predicates
+        let found = w.edges(actor, &page_ref(page)).await;
+        found.into_iter().map(|e| e.0).collect::<Vec<_>>()
     };
     assert_eq!(around(w.bob, &hub).await, ["wikilink"]);
     assert_eq!(around(w.bob, &mention).await, [""; 0]);
@@ -1827,10 +1314,7 @@ async fn publishing_a_page_publishes_nothing_recorded_in_private() {
     assert_eq!(around(w.ada, &hub).await, ["cites", "wikilink"]);
     assert_eq!(around(w.ada, &mention).await, ["wikilink"]);
 
-    // Sharing them takes a new record. Another member's attempt is not told about the old.
-    let edge = write!(w, w.bob, graph::link, cites).unwrap();
-    assert!(edge.id != old_edge.id && edge.rev.get() == 1);
-    assert_eq!(around(w.bob, &hub).await, ["cites", "wikilink"]);
+    // Sharing a fact takes a new record.
     let again = FactRecordInput {
         supersedes: Some(versioned(&note)),
         ..fact(first.id, "Quittung offen", at("2026-02-01"))
@@ -1875,8 +1359,8 @@ async fn publishing_a_page_publishes_nothing_recorded_in_private() {
 #[tokio::test]
 async fn sources_are_stored_by_id_and_hide_what_they_support() {
     let w = World::new().await;
-    let page = w.page(w.ada, "page", "Page", &portable("")).await;
-    let source = w.page(w.ada, "source", "Source", &portable("Beleg")).await;
+    let page = w.page(w.ada, "page", "Page", "").await;
+    let source = w.page(w.ada, "source", "Source", "Beleg").await;
     let plain = source.id.simple().to_string();
     for (i, name) in [source.id.to_string(), plain.clone(), "source".into()]
         .iter()
@@ -1900,7 +1384,7 @@ async fn sources_are_stored_by_id_and_hide_what_they_support() {
         evidence: Some(proof(wiki(&plain), Some("Beleg"))),
         ..edit(&page)
     };
-    let cited = w.save(w.ada, cited).await;
+    w.save(w.ada, cited).await;
     let history = async |actor: Id| {
         let mut found = read!(w, actor, pages::history, past(&page)).unwrap().items;
         found.remove(0).evidence
@@ -1915,12 +1399,6 @@ async fn sources_are_stored_by_id_and_hide_what_they_support() {
         4
     );
 
-    let cites = format!("- Source: `page:{}`", source.id);
-    let before = text(&read!(w, w.bob, export::export, export_all()).unwrap());
-    assert!(before.contains("Kolibri 0") && before.contains(&cites));
-    // An issue is no portable source, and the note was never approved for export.
-    assert!(!before.contains("Kolibri im Fall") && !before.contains("Seen in the source"));
-
     w.save(w.ada, rescope(&source, Scope::Private)).await;
     w.sql("UPDATE issues SET scope='private' WHERE workspace_id=$1")
         .await;
@@ -1928,9 +1406,6 @@ async fn sources_are_stored_by_id_and_hide_what_they_support() {
     assert_eq!(facts.total_count, 0);
     assert!(w.find(w.bob, "Kolibri").await.is_empty());
     assert_eq!(history(w.bob).await, None);
-    let bundle = text(&read!(w, w.bob, export::export, export_all()).unwrap());
-    assert!(!bundle.contains("Kolibri") && !bundle.contains(&cites));
-    assert!(bundle.contains(&cited.id.to_string()));
     w.done().await;
 }
 
@@ -1967,7 +1442,7 @@ async fn an_agent_reads_private_records_only_over_a_granted_connection() {
     .await;
 
     let find = async |caller: (Id, Id)| {
-        read!(w, caller, search::search, false, ask("Zugvogel"))
+        read!(w, caller, search::search, ask("Zugvogel"), None)
             .unwrap()
             .items
             .len()
@@ -1994,15 +1469,6 @@ async fn an_agent_reads_private_records_only_over_a_granted_connection() {
             read!(w, caller, pages::get, get(wiki("hidden"))),
             Err(ErrorCode::NotFound)
         );
-        assert_eq!(
-            read!(
-                w,
-                caller,
-                graph::get,
-                neighbours(object("issue", own), Direction::Both)
-            ),
-            Err(ErrorCode::NotFound)
-        );
     }
     // The grant is for reading. The owner decides what changes and what is shared.
     for scope in [Scope::Private, Scope::Workspace] {
@@ -2022,16 +1488,6 @@ async fn an_agent_reads_private_records_only_over_a_granted_connection() {
             facts::record,
             fact(hidden.id, "x", at("2026-01-01"))
         ),
-        Err(ErrorCode::Forbidden)
-    );
-    let edge = relate(
-        &page_ref(&hidden),
-        &page_ref(&open),
-        "about",
-        &page_ref(&hidden),
-    );
-    assert_eq!(
-        write!(w, granted, graph::link, edge),
         Err(ErrorCode::Forbidden)
     );
     w.sql(&format!(
@@ -2155,54 +1611,6 @@ async fn creates_do_not_probe_private_names_or_facts() {
 }
 
 #[tokio::test]
-async fn equal_rank_sums_are_equal_hits() {
-    let w = World::new().await;
-    // Text rank follows the number of words, the all equal trigram similarity follows
-    // the id, and the vectors are free: ranks 8,1,2 for the first page, 1,2,8 for the second.
-    let mut ids: Vec<Id> = (0..8).map(|_| Uuid::new_v4()).collect();
-    ids.sort();
-    let words = [1, 3, 2, 2, 2, 2, 2, 2];
-    let angles = [0.2, 0.8, 0.1, 0.3, 0.4, 0.5, 0.6, 0.7];
-    for (i, id) in ids.iter().enumerate() {
-        let input = PageSaveInput {
-            id: *id,
-            ..draft(&format!("p{i}"), "Vogel", &"Kolibri ".repeat(words[i]))
-        };
-        let page = w.save(w.ada, input).await;
-        let angle: f64 = angles[i];
-        let input = embedding(&page, "m", &[angle.cos(), angle.sin()]);
-        write!(w, w.ada, search::embed, true, input).unwrap();
-    }
-    let input = SearchInput {
-        vector: Some(vector("m", &[1.0, 0.0])),
-        ..ask("Kolibri")
-    };
-    let hits = read!(w, w.bob, search::search, true, input.clone())
-        .unwrap()
-        .items;
-    let place = |id: Id| sources(&hits).iter().position(|r| *r == object("page", id));
-    let (first, second) = (place(ids[0]).unwrap(), place(ids[1]).unwrap());
-    let by_channel = |r: [i32; 3]| r.iter().map(|r| 1.0 / f64::from(60 + r)).sum::<f64>();
-    assert!(by_channel([8, 1, 2]) < by_channel([1, 2, 8]));
-    assert!((hits[first].rrf - by_channel([8, 1, 2])).abs() < 1e-12);
-    assert_eq!(hits[first].rrf.to_bits(), hits[second].rrf.to_bits());
-    assert_eq!(second, first + 1);
-    // Paging splits the tie without losing or repeating a hit.
-    let (mut paged, mut input) = (Vec::new(), input);
-    input.limit = Some(1);
-    loop {
-        let next = read!(w, w.bob, search::search, true, input.clone()).unwrap();
-        paged.extend(next.items);
-        input.cursor = next.cursor;
-        if input.cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(paged, hits);
-    w.done().await;
-}
-
-#[tokio::test]
 async fn cursors_end_with_their_connection_and_access_epoch() {
     let w = World::new().await;
     let hub = w.page(w.ada, "hub", "Hub", "Papagei").await;
@@ -2214,8 +1622,8 @@ async fn cursors_end_with_their_connection_and_access_epoch() {
     }
     let laptop = w.connect(w.bob, "").await;
     let phone = w.connect(w.bob, "").await;
-    let paged = async |caller: (Id, Id), cursors: [Option<String>; 4]| {
-        let [a, b, c, d] = cursors;
+    let paged = async |caller: (Id, Id), cursors: [Option<String>; 3]| {
+        let [a, b, c] = cursors;
         let history = PageHistoryInput {
             limit: Some(1),
             cursor: a,
@@ -2226,26 +1634,20 @@ async fn cursors_end_with_their_connection_and_access_epoch() {
             cursor: b,
             ..listing(hub.id, None, true)
         };
-        let graph = GraphGetInput {
-            limit: Some(1),
-            cursor: c,
-            ..neighbours(page_ref(&hub), Direction::Both)
-        };
         let search = SearchInput {
             limit: Some(1),
-            cursor: d,
+            cursor: c,
             ..ask("Papagei")
         };
         [
             read!(w, caller, pages::history, history).map(|l| l.cursor),
             read!(w, caller, facts::list, facts).map(|l| l.cursor),
-            read!(w, caller, graph::get, graph).map(|l| l.cursor),
-            read!(w, caller, search::search, false, search).map(|l| l.cursor),
+            read!(w, caller, search::search, search, None).map(|l| l.cursor),
         ]
     };
-    let cursors = paged(laptop, [const { None }; 4]).await.map(Result::unwrap);
+    let cursors = paged(laptop, [const { None }; 3]).await.map(Result::unwrap);
     assert!(cursors.iter().all(Option::is_some));
-    let expired = [const { Err(ErrorCode::CursorExpired) }; 4];
+    let expired = [const { Err(ErrorCode::CursorExpired) }; 3];
     assert!(
         paged(laptop, cursors.clone())
             .await
@@ -2274,226 +1676,11 @@ async fn code_after_escapes_and_tabs_makes_no_edges() {
     {
         let page = w.page(w.ada, &format!("s{i}"), "S", markdown).await;
         assert_eq!(page.links, [page_ref(&real)]);
-        let out = neighbours(page_ref(&page), Direction::Out);
-        let edges = read!(w, w.bob, graph::get, out).unwrap().items;
-        assert_eq!((edges.len(), &edges[0].to), (1, &page_ref(&real)));
+        let edges = w.edges(w.bob, &page_ref(&page)).await;
+        assert_eq!((edges.len(), &edges[0].2), (1, &page_ref(&real)));
     }
     let coded = read!(w, w.ada, pages::get, get(page_ref(&coded))).unwrap();
     assert!(coded.backlinks.is_empty());
-    w.done().await;
-}
-
-#[tokio::test]
-async fn exports_sort_by_id_and_leave_cases_and_credentials_out() {
-    let w = World::new().await;
-    let key = ["sk_live_", "51HxAbCdEfGh"].concat();
-    let token = ["zk_", "Q2hhbmdlTWU0Mg"].concat();
-    let cloud = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
-    let mut saved = Vec::new();
-    for i in 0..5 {
-        let input = PageSaveInput {
-            purpose: Purpose::Procedure,
-            ..draft(
-                &format!("p{i}"),
-                "Runbook",
-                &portable("Stop, deploy, start. Done."),
-            )
-        };
-        saved.push(w.save(w.ada, input).await);
-    }
-    let paths = |b: &Bundle| b.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
-    let before = read!(w, w.bob, export::export, export_all()).unwrap();
-    let mut ids: Vec<_> = saved.iter().map(|p| p.id).collect();
-    ids.sort();
-    let expected: Vec<_> = ids.iter().map(|id| format!("references/{id}.md")).collect();
-    assert_eq!(paths(&before)[1..], expected);
-    // Reversing the names moves nothing.
-    for (i, page) in saved.iter_mut().enumerate() {
-        let slug = format!("z{}", 9 - i);
-        *page = w.save(w.ada, PageSaveInput { slug, ..edit(page) }).await;
-    }
-
-    let page = saved[0].id;
-    let issue = w.issue(1, "Kunde Meier", "", "workspace", w.ada).await;
-    let comment = Uuid::new_v4();
-    w.sql(&format!(
-        "INSERT INTO comments(workspace_id,id,issue_id,author_id,body) VALUES ($1,'{comment}','{issue}','{}','x')",
-        w.ada
-    ))
-    .await;
-    let general = w.fact(page, "Allgemein", at("2026-01-01")).await;
-    w.fact(page, &format!("Schluessel {key}"), at("2026-01-01"))
-        .await;
-    let record = async |text: &str, source: Ref| {
-        let input = FactRecordInput {
-            source_ref: source,
-            ..fact(page, text, at("2026-01-01"))
-        };
-        write!(w, w.ada, facts::record, input).unwrap()
-    };
-    record("Abgeleitet", object("fact", general.id)).await;
-    let case = record("Fall Meier", object("issue", issue)).await;
-    record("Fall Kommentar", object("comment", comment)).await;
-    record("Fall Folge", object("fact", case.id)).await;
-    let save = async |old: &Page, change: &dyn Fn(&mut PageSaveInput)| {
-        let mut input = edit(old);
-        change(&mut input);
-        w.save(w.ada, input).await
-    };
-    save(&saved[0], &|p| {
-        p.evidence = Some(Proof {
-            note: "Notiz oben".into(),
-            ..proof(page_ref(&saved[1]), None)
-        });
-    })
-    .await;
-    // A page about one case, by its source or in its text, stays out, whatever its author
-    // approved. So does one with a credential anywhere.
-    let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----";
-    save(&saved[1], &|p| {
-        p.evidence = Some(proof(object("issue", issue), None));
-    })
-    .await;
-    save(&saved[2], &|p| {
-        p.evidence = Some(proof(object("fact", case.id), None));
-    })
-    .await;
-    save(&saved[3], &|p| {
-        p.markdown = portable(&format!("Siehe issue:{issue}."))
-    })
-    .await;
-    for (i, text) in [pem, &key, &token, "Bearer abc123def456", "password=hunter2"]
-        .iter()
-        .enumerate()
-    {
-        w.page(w.ada, &format!("key-{i}"), "Geheim", &portable(text))
-            .await;
-    }
-    w.page(
-        w.ada,
-        "key-title",
-        &format!("Geheim {cloud}"),
-        &portable(""),
-    )
-    .await;
-    // Evidence is not exported, but a credential in it makes the page suspect.
-    let vault = w.page(w.ada, "vault", "Tresor", &key).await;
-    let quoting = |note: &str, quote: Option<&str>| {
-        Some(Proof {
-            note: note.into(),
-            ..proof(page_ref(&vault), quote)
-        })
-    };
-    for (slug, evidence) in [
-        ("key-note", quoting(&key, None)),
-        ("key-quote", quoting("Zitat", Some(&key))),
-    ] {
-        let input = draft(slug, "Geheim", &portable("Harmlos"));
-        w.save(w.ada, PageSaveInput { evidence, ..input }).await;
-    }
-
-    let after = read!(w, w.bob, export::export, export_all()).unwrap();
-    let mut left = [&saved[0], &saved[4]].map(|p| format!("references/{}.md", p.id));
-    left.sort();
-    assert_eq!(paths(&after)[1..], left);
-    let text = text(&after);
-    // Page 1 now rests on an issue, so page 0 no longer names it as its source.
-    for kept in ["Allgemein", "Abgeleitet", "Done."] {
-        assert!(text.contains(kept), "{kept}");
-    }
-    for gone in [
-        "Meier",
-        "Kommentar",
-        "Folge",
-        "Schluessel",
-        "Geheim",
-        "Harmlos",
-        "Notiz oben",
-        "- Source:",
-        "[redacted]",
-    ] {
-        assert!(!text.contains(gone), "{gone}");
-    }
-    w.done().await;
-}
-
-#[tokio::test]
-async fn an_oversized_export_is_refused_before_it_is_built() {
-    let w = World::new().await;
-    let approval = portable("");
-    let fill = async |project: &str, prefix: &str, pages: u32, bytes: usize| {
-        let bytes = bytes.saturating_sub(approval.len());
-        w.sql(&format!(
-            "WITH p AS (INSERT INTO pages(workspace_id,slug,title,markdown,purpose,project_id,owner_id,author_id)
-             SELECT $1,'{prefix}-'||n,'P','{approval}'||repeat('x',{bytes}),'procedure',{project},'{ada}','{ada}'
-             FROM generate_series(1,{pages}) n RETURNING *)
-             INSERT INTO page_versions(workspace_id,page_id,rev,title,slug,markdown,author_id,owner_id)
-             SELECT workspace_id,id,rev,title,slug,markdown,author_id,owner_id FROM p",
-            ada = w.ada
-        ))
-        .await;
-    };
-    let run = async |project: Option<Id>| {
-        let input = SkillExportInput {
-            project,
-            ..export_all()
-        };
-        read!(w, w.ada, export::export, input)
-    };
-    let project = format!("'{}'", w.project);
-    fill(&project, "a", 47, 256 * 1024).await;
-    let bundle = run(Some(w.project)).await.unwrap();
-    assert_eq!(bundle.files.len(), 48);
-    // One line each, yet the entry does not take them all in a second time.
-    assert!(bundle.files[0].markdown.len() < 256 * 1024);
-    fill("NULL", "b", 1, 256 * 1024).await;
-    assert_eq!(run(None).await, Err(ErrorCode::TooLarge));
-    assert!(run(Some(w.project)).await.is_ok());
-
-    for table in ["pages", "page_versions"] {
-        w.sql(&format!(
-            "UPDATE {table} SET markdown='{approval}' WHERE workspace_id=$1"
-        ))
-        .await;
-    }
-    fill("NULL", "c", 1952, 0).await;
-    assert_eq!(run(None).await.unwrap().files.len(), 2002);
-    fill("NULL", "d", 1, 0).await;
-    assert_eq!(run(None).await, Err(ErrorCode::TooLarge));
-    w.done().await;
-}
-
-#[tokio::test]
-async fn model_dimensions_are_consistent_within_what_is_visible() {
-    let w = World::new().await;
-    let embed = async |actor: Id, page: &Page, values: &[f64]| {
-        let input = embedding(page, "m", values);
-        write!(w, actor, search::embed, true, input).map(|r| r.dimensions)
-    };
-    let hidden = w.save(w.ada, private("hidden", "Hidden", "a")).await;
-    let own = w.save(w.ada, private("own", "Own", "b")).await;
-    let open = w.page(w.ada, "open", "Open", "c").await;
-    let other = w.page(w.bob, "other", "Other", "d").await;
-    assert_eq!(embed(w.ada, &hidden, &[1.0, 0.0]).await, Ok(2));
-    // Private vectors bind their owner's private pages, and nobody can tell from outside.
-    assert_eq!(
-        embed(w.ada, &own, &[1.0, 0.0, 0.0]).await,
-        Err(ErrorCode::InvalidInput)
-    );
-    assert_eq!(embed(w.bob, &open, &[1.0, 0.0, 0.0]).await, Ok(3));
-    // The only shared vector of a model cannot change its dimension.
-    for actor in [w.ada, w.bob] {
-        assert_eq!(
-            embed(actor, &open, &[1.0, 0.0]).await,
-            Err(ErrorCode::InvalidInput)
-        );
-        assert_eq!(
-            embed(actor, &other, &[1.0, 0.0]).await,
-            Err(ErrorCode::InvalidInput)
-        );
-    }
-    assert_eq!(embed(w.ada, &open, &[0.0, 1.0, 0.0]).await, Ok(3));
-    assert_eq!(embed(w.bob, &other, &[0.0, 1.0, 0.0]).await, Ok(3));
     w.done().await;
 }
 
@@ -2520,12 +1707,8 @@ async fn links_follow_names_that_appear_move_and_change() {
     refresh(EntityKind::Comment, comment).await;
     let page = w.page(w.ada, "qualified", "Q", "[[telfo:later]]").await;
     let backlinks = async |r: Ref| {
-        let mut found: Vec<_> = read!(w, w.bob, graph::get, neighbours(r, Direction::In))
-            .unwrap()
-            .items
-            .into_iter()
-            .map(|e| e.from)
-            .collect();
+        let edges = w.edges(w.bob, &r).await.into_iter();
+        let mut found: Vec<_> = edges.filter(|e| e.2 == r).map(|e| e.1).collect();
         found.sort();
         found
     };
@@ -2582,16 +1765,18 @@ async fn links_follow_names_that_appear_move_and_change() {
 #[tokio::test]
 async fn backlinks_date_a_source_by_its_revision() {
     let w = World::new().await;
-    let hub = w.page(w.ada, "hub", "Hub", "").await;
-    let old = w.issue(1, "Old", "", "workspace", w.ada).await;
-    let new = w.issue(2, "New", "", "workspace", w.ada).await;
+    w.page(w.ada, "hub", "Hub", "").await;
+    let old = w.issue(1, "Old", "[[hub]]", "workspace", w.ada).await;
+    let new = w.issue(2, "New", "[[hub]]", "workspace", w.ada).await;
     w.sql("UPDATE issues SET updated_at='2026-01-01'::timestamptz+number*interval '1 day' WHERE workspace_id=$1")
         .await;
     // The older issue is recorded last.
     for issue in [new, old] {
-        let source = object("issue", issue);
-        let edge = relate(&source, &page_ref(&hub), "about", &source);
-        write!(w, w.ada, graph::link, edge).unwrap();
+        let mut tx = w.begin(w.ada, false).await;
+        index::refresh(&mut tx, w.workspace, EntityKind::Issue, issue)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
     }
     let order = async || {
         read!(w, w.bob, pages::get, get(wiki("hub")))
@@ -2824,10 +2009,9 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     let seen = async |actor: Id| {
         let facts = read!(w, actor, facts::list, listing(plan, None, true)).unwrap();
         let mut texts: Vec<_> = facts.items.into_iter().map(|f| f.text).collect();
-        let around = neighbours(object("page", plan), Direction::Both);
-        let edges = read!(w, actor, graph::get, around).unwrap().items;
-        texts.extend(edges.into_iter().map(|e| match e.predicate.as_str() {
-            "wikilink" => format!("wikilink {}", e.from),
+        let edges = w.edges(actor, &object("page", plan)).await;
+        texts.extend(edges.into_iter().map(|e| match e.0.as_str() {
+            "wikilink" => format!("wikilink {}", e.1),
             other => other.to_owned(),
         }));
         texts.sort();
@@ -3030,452 +2214,4 @@ async fn a_hidden_fact_id_is_no_obstacle_and_stays_untouched() {
         );
     }
     w.done().await;
-}
-
-fn references(ids: &[Id]) -> Vec<String> {
-    let mut paths: Vec<_> = ids.iter().map(|id| format!("references/{id}.md")).collect();
-    paths.sort();
-    paths
-}
-fn exported(bundle: &Bundle) -> Vec<String> {
-    assert_eq!(bundle.files[0].path, "SKILL.md");
-    bundle.files[1..].iter().map(|f| f.path.clone()).collect()
-}
-
-#[tokio::test]
-async fn pages_are_exported_only_while_their_current_version_opts_in() {
-    let w = World::new().await;
-    let run = async || read!(w, w.bob, export::export, export_all()).unwrap();
-    let incident = w
-        .page(
-            w.ada,
-            "incident",
-            "Refund outage",
-            "Meier was charged twice.",
-        )
-        .await;
-    w.fact(incident.id, "Meier called at nine", at("2026-01-01"))
-        .await;
-    assert_eq!(exported(&run().await), references(&[]));
-    // Naming the page is a selection, not an approval.
-    let picked = SkillExportInput {
-        pages: Some(vec![incident.id]),
-        ..export_all()
-    };
-    let bundle = read!(w, w.ada, export::export, picked).unwrap();
-    assert_eq!(exported(&bundle), references(&[]));
-    assert!(!text(&bundle).contains("Meier") && !text(&bundle).contains("Refund outage"));
-
-    let with = async |page: &Page, markdown: &str| {
-        let markdown = markdown.into();
-        w.save(
-            w.ada,
-            PageSaveInput {
-                markdown,
-                ..edit(page)
-            },
-        )
-        .await
-    };
-    // Each version decides for itself, in both directions. An old approval does not count.
-    let page = w.page(w.ada, "refunds", "Refunds", "Draft text.").await;
-    assert_eq!(exported(&run().await), references(&[]));
-    let page = with(&page, &portable("Clean text.")).await;
-    let bundle = run().await;
-    assert_eq!(exported(&bundle), references(&[page.id]));
-    assert!(
-        bundle.files[1]
-            .markdown
-            .contains("\n## Document\n\nClean text.\n")
-    );
-    assert!(bundle.files[1].markdown.contains("- Version: 2\n"));
-    assert!(!text(&bundle).contains("portable") && !text(&bundle).contains("Draft text"));
-    let page = with(&page, "Meier again.").await;
-    assert_eq!(exported(&run().await), references(&[]));
-    let page = with(&page, &portable("Clean again.")).await;
-    assert_eq!(exported(&run().await), references(&[page.id]));
-
-    // Text that differs from the stored version is not what was approved.
-    w.sql("UPDATE pages SET markdown='Meier' WHERE workspace_id=$1 AND slug='refunds'")
-        .await;
-    assert!(!text(&run().await).contains("Meier"));
-    w.sql("UPDATE pages SET rev=rev+1 WHERE workspace_id=$1 AND slug='refunds'")
-        .await;
-    assert_eq!(exported(&run().await), references(&[]));
-    w.done().await;
-}
-
-#[tokio::test]
-async fn the_portable_opt_in_is_read_strictly() {
-    let w = World::new().await;
-    for (i, markdown) in [
-        "",
-        "portable: true",
-        "Text\n---\nportable: true\n---\n",
-        "\n---\nportable: true\n---\n",
-        " ---\nportable: true\n---\n",
-        "\u{feff}---\nportable: true\n---\n",
-        "----\nportable: true\n---\n",
-        "---\nportable: true\n",
-        "---\nportable: true\n----\n",
-        "---\n---\nportable: true\n---\n",
-        "---\ntitle: x\n---\nportable: true\n---\n",
-        "---\ntitle: x\n--- \nportable: true\n---\n",
-        "---\ntitle: x\n...\nportable: true\n---\n",
-        "---\nportable: false\n---\n",
-        "---\nportable:\n---\n",
-        "---\nportable:true\n---\n",
-        "---\nportable: \"true\"\n---\n",
-        "---\nportable: true story\n---\n",
-        "---\nportable: true\n  story\n---\n",
-        "---\nportable: true\n\n  story\n---\n",
-        "---\nportable: truest\n---\n",
-        "---\nnot_portable: true\n---\n",
-        "---\n# portable: true\n---\n",
-        "---\nnote:\n  portable: true\n---\n",
-        "---\nportable: true\nportable: false\n---\n",
-        "---\nportable: false\nportable: true\n---\n",
-        "---\nportable: true\n\"portable\": false\n---\n",
-        "---\nportable: 'true'\n---\n",
-        "---\nportable: true\nportable: true\n---\n",
-        // The line belongs to a value that goes on at column zero.
-        "---\nsummary: \"hello\nportable: true\nworld\"\n---\n",
-        "---\nsummary: 'hello\nportable: true\nworld'\n---\n",
-        "---\r\nsummary: \"hello\r\nportable: true\r\nworld\"\r\n---\r\n",
-        "---\ntags: [a,\nportable: true\n]\n---\n",
-        "---\nmeta: {a: b,\nportable: true\n}\n---\n",
-        "---\nmeta:\n  note: \"x\nportable: true\n# \"\n---\n",
-        "---\ndescription: |\n  text\n  portable: true\n---\n",
-        "---\ndescription: >-\n  portable: true\n---\n",
-        // Broken or ambiguous elsewhere.
-        "---\nportable: true\ntitle: \"open\n---\n",
-        "---\nportable: true\ntitle: 'open\n---\n",
-        "---\nportable: true\ntags: [a\n---\n",
-        "---\nportable: true\nmeta: {a: b\n---\n",
-        "---\nportable: true\n<<: {a: b}\n---\n",
-        "---\nbase: &b {a: b}\n<<: *b\nportable: true\n---\n",
-        "---\nportable: true\nmeta:\n\ta: b\n---\n",
-        // Keys repeated in one mapping, at any depth and in any spelling.
-        "---\nmeta:\n  x: 1\n  x: 2\nportable: true\n---\n",
-        "---\nmeta: {x: 1, x: 2}\nportable: true\n---\n",
-        "---\nitems: [{k: 1, k: 2}]\nportable: true\n---\n",
-        "---\nitems:\n- deep:\n    k: 1\n    k: 2\nportable: true\n---\n",
-        "---\nmeta:\n  deep: [a, {b: {k: 1, \"k\": 2}}]\nportable: true\n---\n",
-        "---\na''b: 1\n\"a''b\": 2\nportable: true\n---\n",
-        "---\n'a''b': 1\n\"a'b\": 2\nportable: true\n---\n",
-        // Keys that readers may take for the same one.
-        "---\nmeta: {x\u{a0}: 1, \"x\u{a0}\": 2}\nportable: true\n---\n",
-        "---\nmeta:\n  x\u{a0}: 1\n  \"x\u{a0}\": 2\nportable: true\n---\n",
-        "---\nmeta: {11: 1, 0xB: 2}\nportable: true\n---\n",
-        "---\nmeta: {013: 1, 11: 2}\nportable: true\n---\n",
-        "---\nmeta:\n  11: 1\n  0xB: 2\nportable: true\n---\n",
-        "---\nitems: [\"\\x78\": 1]\nportable: true\n---\n",
-        // In flow collections `?` marks a key and is no part of it.
-        "---\nmeta: {?x: 1, x: 2}\nportable: true\n---\n",
-        "---\nmeta: {?11: 1, ?0xB: 2}\nportable: true\n---\n",
-        "---\nitems: [?\"\\x78\": 1]\nportable: true\n---\n",
-        "---\nportable: true\nmeta:\n  deep: [a, {b: 1,\n    ?x: 2}]\n---\n",
-    ]
-    .iter()
-    .enumerate()
-    {
-        w.page(w.ada, &format!("no-{i}"), &format!("Refused {i}"), markdown)
-            .await;
-    }
-    let accepted = [
-        ("---\nportable: true\n---", ""),
-        ("---\n\nportable:  true \n\n---\n\nBody\n", "Body\n"),
-        ("---\rportable: true\r---\rBody", "Body\n"),
-        (
-            "---\nportable: true\n---\n---\nÜber: é\n---\n",
-            "---\nÜber: é\n---\n",
-        ),
-        (
-            "---\nowner: Zoë\nportable: true\ntags: [a]\n---\nBody portable: true",
-            "---\nowner: Zoë\ntags: [a]\n---\nBody portable: true\n",
-        ),
-        ("---\nportable: true # reviewed\n---  \nBody", "Body\n"),
-        (
-            "---\n'a''b': 1\n\"a''b\": 2\nportable: true\n---\nBody",
-            "---\n'a''b': 1\n\"a''b\": 2\n---\nBody\n",
-        ),
-        (
-            "---\nitems: [{k: 1}, {k: 2}]\nmeta:\n  k: 1\nmore:\n- k: 1\n- k: 2\nportable: true\n---\nBody",
-            "---\nitems: [{k: 1}, {k: 2}]\nmeta:\n  k: 1\nmore:\n- k: 1\n- k: 2\n---\nBody\n",
-        ),
-        (
-            "---\nv2: a\n2026-notes: b\n\"11\": c\nitems: [k: 1, 0xB]\nportable: true\n---\nBody",
-            "---\nv2: a\n2026-notes: b\n\"11\": c\nitems: [k: 1, 0xB]\n---\nBody\n",
-        ),
-        (
-            "---\nmeta: {\"?x\": 1}\nportable: true\n---\nBody",
-            "---\nmeta: {\"?x\": 1}\n---\nBody\n",
-        ),
-        (
-            "---\nmeta: {'?x': 1, x: 2}\n?c: d\nportable: true\n---\nBody",
-            "---\nmeta: {'?x': 1, x: 2}\n?c: d\n---\nBody\n",
-        ),
-        (
-            "---\r\nowner: Zoë\r\nportable: true # ok\r\ntags:\r\n- a\r\n---\r\nBody",
-            "---\nowner: Zoë\ntags:\n- a\n---\nBody\n",
-        ),
-        (
-            "---\nüber: \"é\nportable: false\nz\"\nlist: ['b',\nc]\nportable: true\ntext: |\n  portable: true\n\n  \"x\nmeta:\n  portable: true\n---\nBödy",
-            "---\nüber: \"é\nportable: false\nz\"\nlist: ['b',\nc]\ntext: |\n  portable: true\n\n  \"x\nmeta:\n  portable: true\n---\nBödy\n",
-        ),
-    ];
-    let mut pages = Vec::new();
-    for (i, (markdown, _)) in accepted.iter().enumerate() {
-        pages.push(w.page(w.ada, &format!("yes-{i}"), "Yes", markdown).await.id);
-    }
-    let bundle = read!(w, w.bob, export::export, export_all()).unwrap();
-    let all = text(&bundle);
-    let refused: Vec<_> = all.lines().filter(|l| l.contains("Refused")).collect();
-    assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(exported(&bundle), references(&pages));
-    for (id, (_, body)) in pages.iter().zip(accepted) {
-        let path = format!("references/{id}.md");
-        let file = bundle.files.iter().find(|f| f.path == path).unwrap();
-        let (_, document) = file.markdown.split_once("\n## Document\n").unwrap();
-        assert_eq!(document.trim(), body.trim());
-    }
-    w.done().await;
-}
-
-#[tokio::test]
-async fn every_page_is_checked_for_its_opt_in() {
-    let w = World::new().await;
-    // More than are read at once, and every second one hides the flag in a value.
-    w.sql(&format!(
-        "WITH p AS (INSERT INTO pages(workspace_id,slug,title,markdown,purpose,owner_id,author_id)
-         SELECT $1,'p-'||n,'P',CASE WHEN n%2=0 THEN E'---\\nportable: true\\n---\\nOpen'
-            ELSE E'---\\na: \"\\nportable: true\\n\"\\n---\\nClosed' END,'knowledge','{ada}','{ada}'
-         FROM generate_series(1,300) n RETURNING *)
-         INSERT INTO page_versions(workspace_id,page_id,rev,title,slug,markdown,author_id,owner_id)
-         SELECT workspace_id,id,rev,title,slug,markdown,author_id,owner_id FROM p",
-        ada = w.ada
-    ))
-    .await;
-    let bundle = read!(w, w.bob, export::export, export_all()).unwrap();
-    let pages = exported(&bundle);
-    let pages = pages.iter().filter(|path| *path != "references/index.md");
-    assert_eq!(pages.count(), 150);
-    assert!(!text(&bundle).contains("Closed"));
-    w.done().await;
-}
-
-/// The opt-in is judged between two statements. A page that changes right there is exported
-/// as the snapshot has it, or not at all if the transaction takes a new one.
-#[tokio::test]
-async fn a_change_during_the_export_is_not_mixed_in() {
-    // The lock below would hold up the other tests.
-    let (pool, admin, name) = scratch().await;
-    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    let all = sqlx::migrate::Migrator::new(migrations).await.unwrap();
-    all.run(&pool).await.unwrap();
-    let w = World::seed(pool.clone()).await;
-    for (repeatable, slug) in [(true, "first"), (false, "second")] {
-        let page = w.page(w.ada, slug, "Page", &portable("Approved.")).await;
-        w.fact(page.id, "Old fact", at("2026-01-01")).await;
-        let input = SkillExportInput {
-            pages: Some(vec![page.id]),
-            ..export_all()
-        };
-
-        // Only the statement that builds the bundle reads facts, so it waits for the lock.
-        let mut change = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE memory_facts IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *change)
-            .await
-            .unwrap();
-        let auth = w.auth(w.bob);
-        let export = async {
-            let mut tx = pool.begin().await.unwrap();
-            if repeatable {
-                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY")
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
-            }
-            sqlx::query("SELECT set_config('role','zack_runtime',true),set_config('zack.workspace_id',$1,true),set_config('zack.actor_id',$2,true)")
-                .bind(w.workspace.to_string())
-                .bind(w.bob.to_string())
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            export::export(&mut tx, auth, input).await.unwrap()
-        };
-        let edit = async {
-            let waiting = "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation='memory_facts'::regclass AND $1::uuid IS NOT NULL";
-            let started = std::time::Instant::now();
-            while w.number(waiting).await == 0 {
-                assert!(started.elapsed().as_secs() < 20, "the export never waited");
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            // The same length, so the old verdict would fit the new text.
-            for sql in [
-                "UPDATE pages SET rev=2,markdown=$2 WHERE id=$1",
-                "INSERT INTO page_versions(workspace_id,page_id,rev,title,slug,markdown,author_id,owner_id)
-                 SELECT workspace_id,id,2,title,slug,$2,author_id,owner_id FROM pages WHERE id=$1",
-                "UPDATE memory_facts SET text='New fact' WHERE page_id=$1 AND $2<>''",
-            ] {
-                sqlx::query(sql)
-                    .bind(page.id)
-                    .bind("---\nportable: nope\n---\nWithdrawn")
-                    .execute(&mut *change)
-                    .await
-                    .unwrap();
-            }
-            change.commit().await.unwrap();
-        };
-        let (bundle, ()) = tokio::join!(export, edit);
-        let all = text(&bundle);
-        assert!(!all.contains("Withdrawn") && !all.contains("New fact"));
-        assert_eq!(all.contains("Approved."), repeatable);
-        assert_eq!(all.contains("Old fact"), repeatable);
-    }
-    drop(w);
-    drop_scratch(pool, admin, name).await;
-}
-
-#[tokio::test]
-async fn exports_carry_only_what_a_human_reviewed() {
-    let w = World::new().await;
-    let steps = PageSaveInput {
-        purpose: Purpose::Procedure,
-        ..draft("deploy", "Deploy", &portable("Stop, deploy, start."))
-    };
-    let deploy = w.save(w.ada, steps).await;
-    let notice = w
-        .page(w.bob, "notice", "Notice", &portable("Ab Dezember 14:00."))
-        .await;
-    let plain = w.page(w.ada, "plain", "Raw plain", "Raw incident.").await;
-    let leaky = portable("Login with password=hunter2.");
-    w.page(w.ada, "leaky", "Leaky", &leaky).await;
-    // Pages by an agent do not come from `page.save`, only from imports. All opt in.
-    let version = async |id: Id| {
-        w.sql(&format!(
-            "INSERT INTO page_versions(workspace_id,page_id,rev,title,slug,markdown,author_id)
-             SELECT workspace_id,id,rev,title,slug,markdown,author_id FROM pages WHERE workspace_id=$1 AND id='{id}'"
-        ))
-        .await;
-    };
-    let by_agent = async |slug: &str| {
-        let id = Uuid::new_v4();
-        w.sql(&format!(
-            "INSERT INTO pages(workspace_id,id,slug,title,markdown,purpose,owner_id,author_id)
-             VALUES ($1,'{id}','{slug}','{slug}','{}','procedure','{}','{}')",
-            portable(&format!("Text {slug}")),
-            w.ada,
-            w.agent
-        ))
-        .await;
-        version(id).await;
-        index_page(&w, id).await;
-        id
-    };
-    let scratch = by_agent("scratch").await;
-    let approved = by_agent("approved").await;
-    let decide = async |target: Id, base: i64, state: &str| {
-        w.sql(&format!(
-            "INSERT INTO proposals(workspace_id,kind,target_id,base_rev,op,frozen_input,author_id,reviewer_id,state,expires_at)
-             VALUES ($1,'suggestion','{target}',{base},'page.save','{{}}','{}','{}','{state}',now())",
-            w.agent, w.ada
-        ))
-        .await;
-    };
-    decide(approved, 0, "accepted").await;
-    decide(scratch, 0, "rejected").await;
-    decide(scratch, 0, "pending").await;
-    decide(scratch, 1, "accepted").await;
-
-    let record = async |actor: Id, page: Id, text: &str, source: Ref| {
-        let input = FactRecordInput {
-            source_ref: source,
-            ..fact(page, text, at("2026-01-01"))
-        };
-        write!(w, actor, facts::record, input).unwrap()
-    };
-    let on = deploy.id;
-    let cited = record(w.bob, on, "Kept cited", page_ref(&notice)).await;
-    record(w.ada, on, "Kept derived", object("fact", cited.id)).await;
-    record(w.ada, on, "Kept approved", object("page", approved)).await;
-    // Nobody has read what an agent records, however good its source is. It does not
-    // become reviewed by being cited either.
-    let agent = record(w.agent, on, "Raw agent", page_ref(&notice)).await;
-    record(w.agent, on, "Raw agent chain", object("fact", cited.id)).await;
-    record(w.ada, on, "Raw on agent", object("fact", agent.id)).await;
-    // A person's fact needs approved pages all the way.
-    record(w.bob, on, "Raw scratch", object("page", scratch)).await;
-    record(w.bob, on, "Raw plain source", page_ref(&plain)).await;
-    let elsewhere = record(w.ada, plain.id, "Raw home", page_ref(&notice)).await;
-    record(w.ada, on, "Raw via home", object("fact", elsewhere.id)).await;
-    let token = ["ghp_", "16C7e42F292c6912E7"].concat();
-    record(w.ada, on, &format!("Raw {token}"), page_ref(&deploy)).await;
-
-    let run = async || read!(w, w.bob, export::export, export_all()).unwrap();
-    let bundle = run().await;
-    assert_eq!(
-        exported(&bundle),
-        references(&[deploy.id, notice.id, approved])
-    );
-    let all = text(&bundle);
-    for kept in [
-        "Stop, deploy, start.",
-        "Ab Dezember 14:00.",
-        "Text approved",
-        "Kept cited",
-        "Kept derived",
-        "Kept approved",
-    ] {
-        assert!(all.contains(kept), "{kept}");
-    }
-    for gone in ["Text scratch", "hunter2", "Leaky", "Raw", &token] {
-        assert!(!all.contains(gone), "{gone}");
-    }
-    // Naming the page does not help.
-    let picked = SkillExportInput {
-        pages: Some(vec![scratch, plain.id]),
-        ..export_all()
-    };
-    let picked = read!(w, w.ada, export::export, picked).unwrap();
-    assert_eq!(exported(&picked), references(&[]));
-    // A review counts for one version only, even if the agent keeps the opt-in. Facts that
-    // cite the page go with it.
-    w.sql(&format!(
-        "UPDATE pages SET rev=2,markdown='{}' WHERE workspace_id=$1 AND id='{approved}'",
-        portable("Unread")
-    ))
-    .await;
-    version(approved).await;
-    let bundle = run().await;
-    assert_eq!(exported(&bundle), references(&[deploy.id, notice.id]));
-    assert!(!text(&bundle).contains("Unread") && !text(&bundle).contains("Kept approved"));
-    // A person who saves the agent's page with its opt-in has reviewed the page and what
-    // people recorded from it, but not the agent's facts.
-    let page = read!(w, w.ada, pages::get, get(object("page", scratch))).unwrap();
-    w.save(w.ada, edit(&page)).await;
-    let bundle = run().await;
-    assert_eq!(
-        exported(&bundle),
-        references(&[deploy.id, notice.id, scratch])
-    );
-    assert!(text(&bundle).contains("Raw scratch") && !text(&bundle).contains("Raw agent"));
-    // Once a source stops being portable, its facts stop too.
-    let closed = PageSaveInput {
-        markdown: "Ab Dezember 14:00.".into(),
-        ..edit(&notice)
-    };
-    w.save(w.ada, closed).await;
-    let bundle = run().await;
-    assert_eq!(exported(&bundle), references(&[deploy.id, scratch]));
-    assert!(!text(&bundle).contains("Kept cited") && !text(&bundle).contains("Kept derived"));
-    w.done().await;
-}
-async fn index_page(w: &World, id: Id) {
-    let mut tx = w.begin(w.ada, false).await;
-    index::refresh(&mut tx, w.workspace, EntityKind::Page, id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
 }

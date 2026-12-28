@@ -1,0 +1,52 @@
+# Zack, its Postgres and, on a server, Caddy for the certificate.
+# Start it with up.sh, which writes .env once.
+name: ${ZACK_NAME:?run up.sh first}
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zack
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run up.sh first}
+      POSTGRES_DB: zack
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the init phase answers only on the Unix socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U zack -d zack"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  zack:
+    image: ${ZACK_IMAGE:-ghcr.io/duozokker/zack:latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Only this computer reaches the port. From outside, Caddy is the way in.
+    # ZACK_LOCAL_ONLY below relies on the 127.0.0.1 here.
+    ports: ["127.0.0.1:${ZACK_PORT:?run up.sh first}:3000"]
+    # The keys and everything else in .env, also when the shell has another value.
+    env_file: .env
+    environment:
+      # Migrations run as the owner. Requests run under row security.
+      MIGRATION_DATABASE_URL: postgres://zack:${DB_PASSWORD}@db:5432/zack
+      DATABASE_URL: postgres://zack:${DB_PASSWORD}@db:5432/zack?options[role]=zack_runtime
+      # https://<domain>, or http://localhost:<port> without one
+      ZACK_PUBLIC_ORIGIN: ${ZACK_DOMAIN:+https://}${ZACK_DOMAIN:-http://localhost:${ZACK_PORT}}
+      # A localhost origin listens on loopback only, which Docker cannot reach.
+      ZACK_BIND_ADDR: 0.0.0.0
+      # Without a domain, whoever comes in came through the port above.
+      ZACK_LOCAL_ONLY: "1"
+      ZACK_TRUST_PROXY: ${ZACK_DOMAIN:+1}
+  caddy:
+    profiles: [server]
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${ZACK_DOMAIN:-localhost} --to zack:3000
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy:/data
+volumes:
+  db:
+  caddy:

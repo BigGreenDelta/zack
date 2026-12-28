@@ -193,7 +193,8 @@ impl Core {
             waits: false,
         };
         crate::issues::hand_over(&mut tx, call, &input).await?;
-        let (_, hint) = sync::publish(&mut tx, who, &[]).await?;
+        let key = format!("left:{}", input.run);
+        let (_, hint) = sync::publish(&mut tx, who, &key).await?;
         tx.commit().await.map_err(db)?;
         self.publish_hint(hint);
         Ok(())

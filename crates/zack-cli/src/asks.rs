@@ -17,8 +17,6 @@ const ASKS: &str = "asks";
 /// Of the files here and of those in `wakes`. A file with another one is left as it is, and wakes
 /// nobody.
 pub const VERSION: u32 = 1;
-/// At the end of a line about a question that no session here is known to have asked.
-const STRANGE: &str = "It is not known which session asked this. Only that one goes on with it";
 /// An answer that the agent has read, until the server knows it too.
 const READ: &str = ".read";
 /// The same before the reply is out. Between the two the process that writes it can end.
@@ -356,7 +354,6 @@ pub fn concerns(op: &str) -> bool {
         "prime",
         "request.ask",
         "request.handoff",
-        "request.takeover",
         "request.claim",
         "request.list",
         "request.wait",
@@ -604,8 +601,7 @@ impl Asks {
         Ok(young)
     }
     /// `prime` names what was answered for the whole connection, and only the newest. A session
-    /// hears of everything that it asked itself. What nobody here can place is shown to all, and
-    /// nobody is told to go on with it.
+    /// hears of everything that it asked itself. What nobody here can place is shown to all.
     pub async fn own_lines(&self, client: &Client, seat: Option<&Seat>, brief: &mut Value) {
         /// The server shows four, and fewer if they are long. With one there are no others.
         const CUT: usize = 2;
@@ -628,14 +624,10 @@ impl Asks {
             if self.holds(&format!("{id}{DONE}")).unwrap_or(false) {
                 return false;
             }
-            let text = line.as_str().unwrap_or_default();
             match (self.get(id).ok().flatten(), seat) {
                 (Some(ask), Some(seat)) if ask.seat.same(seat) => mine.push(line.clone()),
                 (Some(_), Some(_)) => {}
-                _ => {
-                    let what = text.rsplit_once(" -> ").map_or(text, |(what, _)| what);
-                    strange.push(Value::from(format!("{what} -> {STRANGE}")));
-                }
+                _ => strange.push(line.clone()),
             }
             false
         });
@@ -657,9 +649,7 @@ impl Asks {
                 let Ok(reply) = reply else { break };
                 let state = reply.data()["items"][0]["state"].as_str();
                 if let Some(state) = state.filter(|s| settled(ask.role, s) && !void(s)) {
-                    mine.push(Value::from(format!(
-                        "ANSWERED request {id} {state} -> request.list with this id. You asked it, go on with what waited for it"
-                    )));
+                    mine.push(Value::from(format!("ANSWERED request {id} {state}")));
                 }
             }
         }
@@ -776,7 +766,7 @@ pub fn say_lost(reply: &mut Value) {
 /// What a write operation makes a session wait for, before it is sent.
 fn waits_for(op: &str, input: &Value) -> Option<(Id, Role)> {
     let role = match op {
-        "request.ask" | "request.handoff" | "request.takeover" => Role::Asked,
+        "request.ask" | "request.handoff" => Role::Asked,
         "request.claim" => Role::Claimed,
         _ => return None,
     };

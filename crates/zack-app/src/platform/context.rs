@@ -3,13 +3,14 @@
 //!
 //! ```ignore
 //! context::menu(row, move |s| vec![
-//!     Entry::act("Open", Act::Open(id.clone())).keys("enter"),
+//!     Entry::act("Open", Act::Open(id.clone())).keys("ret"),
 //!     Entry::act("Copy link", Act::CopyLink(id.clone())),
 //!     Entry::Line,
 //!     Entry::more("Status", statuses(s, &id)),
 //!     Entry::act("Discard", Act::Discard(id.clone())).danger(),
 //! ])
 //! ```
+use crate::icons;
 use crate::state::{Act, State};
 use crate::theme::Tokens;
 use crate::views::widgets::*;
@@ -22,7 +23,7 @@ pub enum Entry {
     Act {
         title: String,
         act: Act,
-        keys: Option<&'static str>,
+        keys: Option<String>,
         on: bool,
         off: bool,
         danger: bool,
@@ -44,10 +45,14 @@ impl Entry {
     pub fn more(title: impl Into<String>, entries: Vec<Entry>) -> Self {
         Self::More(title.into(), entries)
     }
-    /// The key that does the same, as Rune spells it: `enter`, `mod+k`, `shift+v`.
+    /// The key that does the same, as the screen shows it: "ret", "Space", "S".
     pub fn keys(mut self, k: &'static str) -> Self {
         if let Self::Act { keys, .. } = &mut self {
-            *keys = Some(k);
+            *keys = match k {
+                "ret" => Some("enter".into()),
+                "" => None,
+                k => Some(k.to_lowercase()),
+            };
         }
         self
     }
@@ -124,32 +129,56 @@ fn build(entries: Vec<Entry>, acts: &mut Vec<Act>) -> PopupMenu {
     })
 }
 
-/// A menu we draw ourselves, and the entry the arrow keys are on.
+/// A menu we draw ourselves, the entry the arrow keys are on and the submenu that is unfolded.
 pub struct Open {
     menu: PopupMenuRequest,
     at: Option<usize>,
+    more: Option<usize>,
 }
 impl Open {
     /// Ids of everything that can be picked, top to bottom.
     fn ids(&self) -> Vec<String> {
-        fn walk(entries: &[PopupEntry], out: &mut Vec<String>) {
-            for e in entries {
-                match e {
-                    PopupEntry::Item(i) if i.is_enabled() => out.push(i.id().to_string()),
-                    PopupEntry::Submenu { menu, .. } => walk(menu.entries(), out),
-                    _ => {}
+        let mut out = vec![];
+        for (n, e) in self.menu.menu().entries().iter().enumerate() {
+            match e {
+                PopupEntry::Submenu { menu, .. } => {
+                    out.push(format!("{MORE}{n}"));
+                    if self.more == Some(n) {
+                        out.extend(menu.entries().iter().filter_map(id));
+                    }
                 }
+                e => out.extend(id(e)),
             }
         }
-        let mut out = vec![];
-        walk(self.menu.menu().entries(), &mut out);
         out
+    }
+}
+/// Marks the id of a submenu, which unfolds where it is.
+const MORE: &str = "more-";
+fn id(e: &PopupEntry) -> Option<String> {
+    match e {
+        PopupEntry::Item(i) if i.is_enabled() => Some(i.id().to_string()),
+        _ => None,
+    }
+}
+fn pick(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(n) = id.strip_prefix(MORE).and_then(|n| n.parse().ok()) else {
+        return tx.resolve_popup_menu(Some(id));
+    };
+    tx.instant();
+    if let Some(open) = &mut s.shell.menu {
+        open.more = (open.more != Some(n)).then_some(n);
+        open.at = open.ids().iter().position(|i| i == id);
     }
 }
 
 /// `App::on_popup_menu`: Linux asks us to draw every context menu, those of text fields too.
 pub(super) fn fallback(s: &mut State, menu: PopupMenuRequest, _: &mut Tx) {
-    s.shell.menu = Some(Open { menu, at: None });
+    s.shell.menu = Some(Open {
+        menu,
+        at: None,
+        more: None,
+    });
 }
 
 /// Arrows, Enter and Esc while such a menu is open. It takes every key, as a menu does.
@@ -165,7 +194,7 @@ pub fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up if n > 0 => open.at = Some(open.at.map_or(n - 1, |a| (a + n - 1) % n)),
         Key::Enter => {
             if let Some(id) = open.at.and_then(|a| ids.get(a)) {
-                tx.resolve_popup_menu(Some(id));
+                pick(s, id, tx);
             }
         }
         Key::Escape => tx.resolve_popup_menu(None),
@@ -179,7 +208,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
     let open = s.shell.menu.as_ref().filter(|m| m.menu.is_open())?;
     let t = &s.t;
     let on = open.at.and_then(|a| open.ids().into_iter().nth(a));
-    let (rows, height) = lines(t, open.menu.menu().entries(), 0, on.as_deref());
+    let (rows, height) = lines(t, open.menu.menu().entries(), open.more, 0.0, on.as_deref());
     let at = open.menu.point();
     let width = open.menu.min_width().max(200.0);
     // Below and right of the pointer, or as far as the window goes.
@@ -199,63 +228,71 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         });
     Some(e.absolute(x, y))
 }
-/// Submenus stand open and indented: one click less, and nothing to aim at.
-fn lines(t: &Tokens, entries: &[PopupEntry], deep: usize, on: Option<&str>) -> (Vec<El>, f32) {
+fn lines(
+    t: &Tokens,
+    entries: &[PopupEntry],
+    more: Option<usize>,
+    inset: f32,
+    on: Option<&str>,
+) -> (Vec<El>, f32) {
     let (mut out, mut high) = (vec![], 0.0);
-    let pad = 8.0 + 12.0 * deep as f32;
-    for e in entries {
+    let line = |id: &str, title: &str, ink, picks: bool| {
+        let r = row()
+            .key(format!("context-{id}"))
+            .h(28.0)
+            .pl(8.0 + inset)
+            .pr(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(6.0)
+            .role("menuitem")
+            .label(title)
+            .child(cut(title, BODY, ink).grow(1.0));
+        let r = if on == Some(id) {
+            r.fill(t.selected)
+        } else {
+            r
+        };
+        if !picks {
+            return r;
+        }
+        let id = id.to_string();
+        r.hover_fill(t.hover)
+            .on_press(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx))
+    };
+    for (n, e) in entries.iter().enumerate() {
         match e {
             PopupEntry::Separator => {
                 high += 9.0;
                 out.push(el().h(1.0).mx(4.0).my(4.0).fill(t.line));
             }
             PopupEntry::Submenu { title, menu, .. } => {
-                high += 24.0;
-                out.push(
-                    row()
-                        .h(24.0)
-                        .pl(pad)
-                        .items_center()
-                        .child(txt(title, META, t.ink3)),
-                );
-                let (rows, h) = lines(t, menu.entries(), deep + 1, on);
-                high += h;
-                out.extend(rows);
+                high += 28.0;
+                let open = more == Some(n);
+                let icon = if open { &icons::DOWN } else { &icons::CHEV };
+                let r = line(&format!("{MORE}{n}"), title, t.ink, true).expanded(open);
+                out.push(focusable(r.child(ic(icon, 14.0, t.ink3)), t));
+                if open {
+                    let (rows, h) = lines(t, menu.entries(), None, 12.0, on);
+                    high += h;
+                    out.extend(rows);
+                }
             }
             PopupEntry::Item(i) => {
                 high += 28.0;
                 let ink = match (i.is_enabled(), i.is_destructive()) {
                     (false, _) => t.ink3,
-                    (_, true) => t.blocked.glyph,
+                    (_, true) => t.needs.ink,
                     _ => t.ink,
                 };
-                let mut r = row()
-                    .key(format!("context-{}", i.id()))
-                    .h(28.0)
-                    .pl(pad)
-                    .pr(8.0)
-                    .gap(10.0)
-                    .items_center()
-                    .radius(6.0)
-                    .role("menuitem")
-                    .checked(i.is_checked())
-                    .label(i.title())
-                    .child(cut(i.title(), BODY, ink).grow(1.0));
-                if on == Some(i.id()) {
-                    r = r.fill(t.selected);
-                }
+                let mut r = line(i.id(), i.title(), ink, i.is_enabled()).checked(i.is_checked());
                 if i.is_checked() {
-                    r = r.child(ic(&crate::icons::CHECK, 14.0, t.ink3));
+                    r = r.child(ic(&icons::CHECK, 14.0, t.ink3));
                 } else if let Some(k) = i.key_equivalent_shortcut() {
-                    r = r.child(txt(k.to_string(), num(KEY), t.ink3));
-                }
-                if i.is_enabled() {
-                    let id = i.id().to_string();
-                    r = r
-                        .hover_fill(t.hover)
-                        .on_press(move |_: &mut State, tx: &mut Tx| {
-                            tx.resolve_popup_menu(Some(&id))
-                        });
+                    let k = k.to_string();
+                    let k = k.split('+').map(|k| k[..1].to_uppercase() + &k[1..]);
+                    let k = k.collect::<Vec<_>>().join(" ");
+                    r = r.child(txt(k, num(KEY), t.ink3));
                 }
                 out.push(focusable(r, t));
             }
@@ -275,7 +312,7 @@ mod tests {
             let row = el().key("row").size(200.0, 40.0).fill(s.t.panel);
             let row = menu(row, |_| {
                 vec![
-                    Entry::act("Open", Act::Open("Z-42".into())).keys("enter"),
+                    Entry::act("Open", Act::Open("Z-42".into())).keys("ret"),
                     Entry::act("Gone", Act::Close).enabled(false),
                     Entry::Line,
                     Entry::more(
@@ -320,8 +357,8 @@ mod tests {
             .find(|e| e.path.ends_with("context-menu"));
         let [x, y, w, h] = r.expect("no menu").rect;
         assert!(x + w <= 800.0 && y + h <= 600.0, "{x} {y} {w} {h}");
-        // Past the disabled entry, into the submenu.
-        for key in [Key::Down, Key::Down, Key::Enter] {
+        // Past the disabled entry, and into the submenu once it is unfolded.
+        for key in [Key::Down, Key::Down, Key::Enter, Key::Down, Key::Enter] {
             rt.key(KeyEvent {
                 key,
                 mods: Mods::default(),

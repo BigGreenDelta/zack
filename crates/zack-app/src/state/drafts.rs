@@ -115,7 +115,7 @@ impl State {
         json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text,
             "project": self.db.lasting_project(&d.project), "prio": d.prio,
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
-            "target": d.target, "proof": d.proof})
+            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof})
     }
     fn draft_of(&self, d: &Value) -> Draft {
         let s = |k: &str| d[k].as_str().unwrap_or_default();
@@ -129,6 +129,8 @@ impl State {
             who: person("who"),
             lead: person("lead"),
             target: s("target").into(),
+            kind: d["tier"].as_str().unwrap_or("firma").into(),
+            private: d["private"] == true,
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
         }
@@ -144,7 +146,7 @@ impl State {
         if let Some(i) = self.db.issue(id) {
             return (i.number().into(), i.title.clone());
         }
-        let here = |p: &&Page| p.remote.as_ref().is_some_and(|r| r.id == id);
+        let here = |p: &&Arc<Page>| p.remote.as_ref().is_some_and(|r| r.id == id);
         let page = self.db.pages.iter().find(here);
         (
             String::new(),
@@ -215,7 +217,7 @@ impl State {
                 };
                 all.add(kind, &[&d.to_string()]);
             }
-            for p in list("proofs") {
+            for p in list("proofs").into_iter().chain(list("fields")) {
                 all.add("change", &[&p.to_string()]);
             }
             for p in list("refused") {
@@ -446,6 +448,26 @@ impl State {
                 _ => None,
             })
     }
+    /// The form of a new issue that was not taken.
+    pub(super) fn issue_draft(&self, f: &Value) -> Draft {
+        let s = |k: &str| f[k].as_str().unwrap_or_default();
+        let prio = PRIORITY_WIRE.iter().position(|v| s("priority") == *v);
+        // One that is gone keeps its place, so the dialog can say so.
+        let project = self.db.project(s("project"));
+        Draft {
+            title: text(f, "title"),
+            desc: text(f, "body"),
+            private: s("scope") == "private",
+            prio: prio.unwrap_or(0) as u8,
+            who: self
+                .db
+                .person(s("assignee"))
+                .map_or(s("assignee"), |w| &w.id)
+                .into(),
+            project: project.map_or(s("project"), |p| &p.id).into(),
+            ..draft()
+        }
+    }
     /// The form of a new project that was not taken.
     pub(super) fn project_draft(&self, input: &Value) -> Draft {
         let mut d = draft();
@@ -453,6 +475,7 @@ impl State {
         // Somebody who is gone keeps their place, so the dialog can say so.
         let lead = input["lead_id"].as_str().unwrap_or_default();
         d.lead = self.db.person(lead).map_or(lead, |w| &w.id).into();
+        d.kind = input["tier"].as_str().unwrap_or("firma").into();
         let day = input["target_date"].as_str().unwrap_or_default();
         if let Ok(day) = day.parse::<chrono::NaiveDate>() {
             d.target = day.format("%b %d %Y").to_string();
@@ -512,7 +535,7 @@ impl State {
                 if let Err(why) = self.on_disk() {
                     self.laid.pop();
                     self.awaiting_proof = open_proof;
-                    self.say(format!("{why} The dialog stays open."), ToastAct::None);
+                    self.warn(format!("{why} The dialog stays open."), ToastAct::None);
                     self.ov = Some(open);
                     return false;
                 }
@@ -726,7 +749,7 @@ impl State {
         match self.keep_text() {
             Err(e) if !self.gone() || self.unsent().is_some() => {
                 if news {
-                    self.say(format!("{why} {e}"), ToastAct::None);
+                    self.warn(format!("{why} {e}"), ToastAct::None);
                 }
                 self.closing = Some(why);
                 self.after(2.0, Timer::Close);
@@ -851,7 +874,7 @@ mod tests {
             Act::OpenProject("import".into()),
             Act::OpenPage("payments".into()),
             Act::OpenPage("import".into()),
-            Act::Wiki(Do::New(None)),
+            Act::Wiki(Do::New(None, false)),
             Act::Wiki(Do::Archive("import".into())),
             Act::Wiki(Do::History),
             Act::Wiki(Do::More),

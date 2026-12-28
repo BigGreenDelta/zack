@@ -358,6 +358,7 @@ impl Mapper<'_> {
                 recommended: recommended.map(str::to_owned),
                 fallback: text(question, "fallback").map(str::to_owned),
                 notice: false,
+                several: false,
             };
             let issue = uuid(r, "task_id").filter(|t| self.imported.contains(t));
             let row = json!({"id":id,"created_at":r["created_at"],"updated_at":r["created_at"],"rev":1,"kind":"ask",
@@ -1039,7 +1040,7 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
     Ok(Outcome::Added(index))
 }
 
-/// The same edge `graph.link` would record, with the child as its source.
+/// The edge between an issue and its parent, with the child as its source.
 async fn link(
     tx: &mut crate::Tx<'_>,
     workspace: Id,

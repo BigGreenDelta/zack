@@ -119,6 +119,7 @@ fn binding(workspace: Id, id: Id, team: &str) -> Binding<'_> {
         object: id,
         name: team,
         version: 1,
+        r#use: None,
     }
 }
 fn parts(env: Envelope) -> Vec<Vec<u8>> {
