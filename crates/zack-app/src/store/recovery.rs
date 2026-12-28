@@ -684,6 +684,11 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Store {
+        fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
+            Self::write_drafts(&self.db, drafts, Value::Null)
+        }
+    }
     fn person(connection: &str) -> Identity {
         Identity {
             origin: "https://z.example".into(),
