@@ -38,7 +38,7 @@ impl Picture {
         std::fs::write(path, &self.png)
     }
     fn new(w: u32, h: u32, rgba: Vec<u8>, png: Vec<u8>) -> Self {
-        let colors = || rgba.chunks_exact(4).flat_map(|p| &p[..3]);
+        let colors = || rgba.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]);
         let low = colors().min().copied().unwrap_or(0);
         let high = colors().max().copied().unwrap_or(255);
         Self {
@@ -60,7 +60,7 @@ fn read(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
 }
 /// What is see-through in the file lies on black.
 fn flatten(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);
         for c in &mut p[..3] {
             *c = (u16::from(*c) * a / 255) as u8;

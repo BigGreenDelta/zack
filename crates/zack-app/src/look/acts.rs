@@ -399,9 +399,9 @@ mod tests {
         assert!(!kept.contains("run this command") && !kept.contains("# mine"));
         s.look_act(LookAct::Add(RAIN.into()));
         assert_ne!(s.t.choice.id, "own/rain", "nothing is overwritten");
-        let was = s.t.clone();
+        let was = s.t.text();
         s.look_act(LookAct::Add("name = \"../../x\"".into()));
         s.look_act(LookAct::Add("hello".into()));
-        assert_eq!(s.t, was);
+        assert_eq!(s.t.text(), was);
     }
 }
