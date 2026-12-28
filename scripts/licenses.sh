@@ -18,6 +18,7 @@ fi
 
 cargo-about about generate --workspace --all-features --locked --fail \
   -c scripts/licenses/about.toml scripts/licenses/about.hbs -o "$tmp/crates.txt"
+cargo metadata --locked --format-version 1 > "$tmp/metadata.json"
 
 {
   echo "Zack is under the MIT licence, see LICENSE. It contains the work of others, under the licences below."
@@ -29,6 +30,7 @@ cargo-about about generate --workspace --all-features --locked --fail \
       "$(basename "$font" .txt)" "--------------------------------------------------------------------------------"
     cat "$font"
   done
+  python3 -I scripts/licenses/notices.py "$tmp/crates.txt" < "$tmp/metadata.json"
 } > "$tmp/all.txt"
 mv "$tmp/all.txt" THIRD_PARTY_LICENSES.txt
 wc THIRD_PARTY_LICENSES.txt
