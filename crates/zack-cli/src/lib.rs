@@ -1,3 +1,5 @@
+// `door.rs` is for what runs on the computers of people.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 #[cfg(not(unix))]
 compile_error!("zack-cli relies on Unix file modes, file locks and domain sockets");
 
@@ -444,7 +446,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let id = store.select(profile.as_deref())?;
             if install_service {
                 let homes = adapters::Homes::from_env()?;
-                let path = daemon::install_service(&store, &id, &exe()?, &homes).await?;
+                let path = connect::install_listener(&store, &id, &exe()?, &homes).await?;
                 commands::print_line(&format!("Installed {}", path.display()))?;
             } else if foreground {
                 match daemon::run(&store, &id, socket).await {

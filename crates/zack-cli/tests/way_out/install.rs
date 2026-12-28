@@ -1,16 +1,18 @@
 //! What `install.sh` puts in its place with the real command, and how it takes that back.
 use super::{
     CURSOR, chmod,
-    home::{COMMAND, Life, Step, VIEWER, plist},
+    home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
-use std::{fs, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink};
 
 const APP: &str = "apps/Zack.app";
 impl Life {
     fn left(&self) -> Vec<String> {
         let tree = super::home::tree(&self.home);
-        tree.into_keys().filter(|p| p != "apps").collect()
+        tree.into_keys()
+            .filter(|p| !["", "apps"].contains(&p.as_str()))
+            .collect()
     }
     fn ok(&mut self, args: &[&str]) -> String {
         self.said.clear();
@@ -53,9 +55,9 @@ fn an_install_is_an_update_in_place_and_leaves_nothing_behind() {
     }
 }
 
-/// Edits that never left this computer stay, and the script says where they are.
+/// The app's own folder may hold edits that never left this computer. The person decides.
 #[test]
-fn unsent_edits_stay_and_are_named() {
+fn the_files_of_the_app_stay_and_are_named() {
     for (system, data) in [
         ("Linux", ".local/share/zack-app"),
         ("Darwin", "Library/Application Support/zack-app"),
@@ -64,24 +66,16 @@ fn unsent_edits_stay_and_are_named() {
         life.ok(&[]);
         let data = life.home.join(data);
         fs::create_dir_all(&data).unwrap();
-        for (name, text) in [
-            ("aa.sqlite3", "[]"),
-            ("aa.sqlite3-wal", ""),
-            ("bb.sqlite3", "[{\"op\":1}]"),
-            ("theme", "dark"),
-            ("notes.sqlite3", "[]"),
-        ] {
-            fs::write(data.join(name), text).unwrap();
+        for name in ["aa.sqlite3", "theme"] {
+            fs::write(data.join(name), "x").unwrap();
         }
-        let said = life.ok(&["--uninstall"]);
-        assert!(
-            said.contains("bb.sqlite3") && !said.contains("notes"),
-            "{said}"
-        );
-        let mut left: Vec<_> = fs::read_dir(&data).unwrap().collect();
-        left.sort_by_key(|e| e.as_ref().unwrap().file_name());
-        let left = left.into_iter().map(|e| e.unwrap().file_name());
-        assert_eq!(left.collect::<Vec<_>>(), ["bb.sqlite3", "notes.sqlite3"]);
+        // The second time nothing else is there, and that is no fault.
+        for _ in 0..2 {
+            let said = life.ok(&["--uninstall"]);
+            let line = format!("stay in {}. Delete", data.display());
+            assert!(said.contains(&line), "{said}");
+        }
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 2);
     }
 }
 
@@ -127,6 +121,101 @@ fn what_cannot_be_changed_is_named_and_a_second_try_finishes() {
     chmod(&apps, 0o755);
     life.ok(&["--uninstall"]);
     assert_eq!(life.left(), [".cursor", CURSOR]);
+
+    // And the command in one. It is not gone, so nobody says that it is.
+    for system in ["Linux", "Darwin"] {
+        let mut life = Life::new(system, &[]);
+        life.ok(&[]);
+        let bin = life.home.join(".local/bin");
+        chmod(&bin, 0o555);
+        let said = life.no(&["--uninstall"]);
+        assert!(said.contains(COMMAND), "{said}");
+        assert!(!said.contains("Zack is removed"), "{said}");
+        chmod(&bin, 0o755);
+        if system == "Linux" {
+            life.ok(&["--uninstall"]);
+        } else {
+            // Its app is gone, so the link leads nowhere.
+            life.no(&["--uninstall"]);
+            life.ok(&[]);
+            life.ok(&["--uninstall"]);
+        }
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
+}
+
+/// Stopped after the command went and before the list did.
+#[test]
+fn a_list_without_its_command_is_finished_by_one_more_install() {
+    for system in ["Linux", "Darwin"] {
+        let mut life = Life::new(system, &[]);
+        life.ok(&[]);
+        fs::remove_file(life.home.join(COMMAND)).unwrap();
+        let before = super::home::tree(&life.home);
+        let said = life.no(&["--uninstall"]);
+        assert!(said.contains("Run the install line once, then"), "{said}");
+        assert_eq!(super::home::tree(&life.home), before);
+        life.ok(&[]);
+        life.ok(&["--uninstall"]);
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
+}
+
+/// Nothing but these is left, and no list. Both kinds start Zack again after the next sign-in.
+#[test]
+fn a_listener_without_a_list_is_named_with_the_way_to_stop_it() {
+    for (file, line) in [
+        (
+            ".config/systemd/user/zack-local-12345678.service",
+            "systemctl --user disable --now zack-local-12345678.service",
+        ),
+        (
+            "Library/LaunchAgents/io.github.duozokker.zack.listener.test-00000001.plist",
+            "/io.github.duozokker.zack.listener.test-00000001\n",
+        ),
+    ] {
+        let mut life = Life::new("Linux", &[(file, "x".into())]);
+        let said = life.no(&["--uninstall"]);
+        assert!(said.contains(file) && said.contains(line), "{said}");
+        assert!(life.home.join(file).exists());
+    }
+}
+
+/// A list of a later version, half of one, or one with more in it than this version knows.
+#[test]
+fn a_list_that_is_not_understood_changes_nothing() {
+    let mut life = Life::new("Linux", &[]);
+    life.ok(&[]);
+    let path = life.home.join(".config/zack/receipt.json");
+    let whole: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let change = |name: &str, value: serde_json::Value| {
+        let mut list = whole.clone();
+        list[name] = value;
+        list.to_string()
+    };
+    let files = serde_json::json!({ "files": whole["files"] }).to_string();
+    let mut unversioned = whole.clone();
+    unversioned.as_object_mut().unwrap().remove("version");
+    for (text, why) in [
+        (change("version", 99.into()), "Update Zack first"),
+        (change("future", "x".into()), "unknown field"),
+        (change("files", ().into()), "invalid type"),
+        (unversioned.to_string(), "missing field"),
+        (files, "missing field"),
+        ("{".into(), "EOF"),
+    ] {
+        fs::write(&path, text).unwrap();
+        let before = super::home::tree(&life.home);
+        life.no(&["--uninstall"]);
+        life.no(&[]);
+        life.said.clear();
+        assert!(!life.zack(&["setup", "uninstall", "--data", "none"]));
+        assert!(life.said.contains(why), "{}", life.said);
+        assert_eq!(super::home::tree(&life.home), before);
+    }
+    fs::write(&path, whole.to_string()).unwrap();
+    life.ok(&["--uninstall"]);
+    assert!(life.left().is_empty(), "{:?}", life.left());
 }
 
 #[test]
@@ -138,8 +227,8 @@ fn two_installs_at_once_and_one_that_died_leave_one_whole_app() {
         said: String::new(),
         story: String::new(),
         own: Default::default(),
-        moved: vec![],
         edited: vec![],
+        wrong: vec![],
         home: life.home.clone(),
         ..life
     };
@@ -155,8 +244,14 @@ fn two_installs_at_once_and_one_that_died_leave_one_whole_app() {
     fs::create_dir(&staging).unwrap();
     fs::rename(life.home.join(APP), staging.join("old.app")).unwrap();
     let list = life.read(".config/zack/receipt.json");
-    let noted = format!("\"staging\": [\"{}\"]", staging.display());
-    let list = list.replace("\"staging\": []", &noted);
+    let other = life.home.join(".local/bin/.zack.0.tmp");
+    fs::write(&other, "half of a comm").unwrap();
+    let noted = format!(
+        "\"unfinished\": [\"{}\",\"{}\"]",
+        staging.display(),
+        other.display()
+    );
+    let list = list.replace("\"unfinished\": []", &noted);
     fs::write(life.home.join(".config/zack/receipt.json"), list).unwrap();
     life.ok(&[]);
     assert_eq!(super::home::tree(&life.home), whole);
@@ -187,18 +282,35 @@ fn a_folder_with_the_name_of_the_command_stops_the_install() {
     }
 }
 
-/// Somebody dragged the app out of its disk image before. It is Zack, so it is updated.
+/// Somebody dragged the app out of its disk image before. It is updated as long as its seal is
+/// whole. One more file in it is the person's, also in an app that the installer put there.
 #[test]
-fn an_app_from_the_disk_image_is_replaced_and_another_one_is_not() {
+fn an_app_from_the_disk_image_is_replaced_and_a_changed_one_is_not() {
     let info: &'static str = "apps/Zack.app/Contents/Info.plist";
     let mut life = Life::new("Darwin", &[(info, plist("io.github.duozokker.zack"))]);
+    let app = life.home.join(APP);
+    seal(&app);
     life.ok(&[]);
-    assert!(life.home.join(APP).join("Contents/MacOS/zack-app").exists());
+    assert!(app.join("Contents/MacOS/zack-app").exists());
+
+    let notes = app.join("Contents/notes.txt");
+    fs::write(&notes, "mine").unwrap();
+    let before = super::home::tree(&app);
+    assert!(life.no(&[]).contains("was changed or is not whole"));
+    assert_eq!(super::home::tree(&app), before);
+    let said = life.ok(&["--uninstall"]);
+    assert!(said.contains(APP), "{said}");
+    assert_eq!(super::home::tree(&app), before);
+    // The same without a list.
+    assert!(life.no(&[]).contains("was changed or is not whole"));
+    assert_eq!(super::home::tree(&app), before);
+
     // Now another app has its name.
-    fs::remove_dir_all(life.home.join(APP)).unwrap();
-    fs::create_dir_all(life.home.join(APP).join("Contents")).unwrap();
+    fs::remove_dir_all(&app).unwrap();
+    fs::create_dir_all(app.join("Contents")).unwrap();
     fs::write(life.home.join(info), plist("org.example")).unwrap();
+    seal(&app);
     let said = life.no(&[]);
     assert!(said.contains("is another app"), "{said}");
-    assert!(Path::new(&life.home.join(info)).exists());
+    assert!(life.home.join(info).exists());
 }

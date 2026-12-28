@@ -2,7 +2,8 @@
 use crate::{
     adapters::Homes,
     client::{Client, SseParser, backoff},
-    dir::{Access, Dir, atomic_write, effective_uid},
+    dir::{Access, Dir, effective_uid},
+    door::{Ours, take},
     error::{Context, Error, Result},
     keys::strip_credentials,
     mcp_stdio::purge_expired,
@@ -265,7 +266,7 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
     for (_, worker) in std::mem::take(&mut *held(&daemon.workers)) {
         worker.abort();
     }
-    let _ = std::fs::remove_file(&socket);
+    let _ = take(&socket, Ours::Socket);
     if result.is_ok() {
         // Tells people the truth right away instead of after the 90 s staleness limit.
         let _ = tokio::time::timeout(Duration::from_secs(3), daemon.beat_all(false)).await;
@@ -285,7 +286,7 @@ fn bind(path: &Path) -> Result<UnixListener> {
         if std::os::unix::net::UnixStream::connect(path).is_ok() {
             return Err(Error::invalid(format!("{} is in use.", path.display())));
         }
-        std::fs::remove_file(path).at(path.display())?;
+        take(path, Ours::Socket).at(path.display())?;
     }
     let listener = UnixListener::bind(path).at(path.display())?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).at(path.display())?;
@@ -789,16 +790,30 @@ pub fn unit_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
     ))
 }
 /// Writes the service, then enables it unless this is a test home. Returns its path.
-pub async fn install_service(
+pub async fn install_service(store: &Store, id: &str, homes: &Homes, changed: bool) -> Result<()> {
+    match cfg!(target_os = "macos") {
+        true => launch_agent(store, id, homes, changed, false, &launchctl).await,
+        false => service(id, homes, changed),
+    }
+}
+/// The file with which the service manager of this system finds the listener, and what is in it.
+/// Only the `door` writes and removes it.
+pub fn service_file(
     store: &Store,
     id: &str,
     exe: &Path,
     homes: &Homes,
-) -> Result<PathBuf> {
-    match cfg!(target_os = "macos") {
-        true => launch_agent(store, id, exe, homes, false, &launchctl).await,
-        false => service(store, id, exe, homes, false),
-    }
+) -> Result<(PathBuf, String)> {
+    let [agent, unit] = service_files(id, homes);
+    Ok(match cfg!(target_os = "macos") {
+        true => (agent, agent_text(store, id, exe)?),
+        false => (unit, unit_text(store, id, exe)?),
+    })
+}
+/// Those of both systems.
+pub fn service_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
+    let unit = format!("systemd/user/zack-{id}.service");
+    [agent_path(id, homes), homes.config.join(unit)]
 }
 
 fn agent_label(id: &str) -> String {
@@ -857,23 +872,15 @@ fn launchctl(args: &[&str]) -> bool {
 async fn launch_agent(
     store: &Store,
     id: &str,
-    exe: &Path,
     homes: &Homes,
+    changed: bool,
     restart: bool,
     launchctl: &Launchctl<'_>,
-) -> Result<PathBuf> {
-    let text = agent_text(store, id, exe)?;
-    let path = agent_path(id, homes);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).at(dir.display())?;
-    }
-    let changed = std::fs::read(&path).ok().as_deref() != Some(text.as_bytes());
-    if changed {
-        atomic_write(&path, text.as_bytes(), 0o644)?;
-    }
+) -> Result<()> {
     if homes.isolated {
-        return Ok(path);
+        return Ok(());
     }
+    let path = agent_path(id, homes);
     let domain = agent_domain();
     let target = format!("{domain}/{}", agent_label(id));
     let file = path.to_string_lossy();
@@ -886,7 +893,7 @@ async fn launch_agent(
     if loaded && !changed && !restart {
         // Does nothing while it runs.
         launchctl(&["kickstart", &target]);
-        return Ok(path);
+        return Ok(());
     }
     if loaded {
         launchctl(&["bootout", &target]);
@@ -895,31 +902,19 @@ async fn launch_agent(
     stop(store, id).await;
     for _ in 0..20 {
         if launchctl(&["bootstrap", &domain, &file]) {
-            return Ok(path);
+            return Ok(());
         }
         // After a bootout launchd needs a moment.
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     Err(Error::invalid(format!("launchctl did not load {file}.")))
 }
-fn service(store: &Store, id: &str, exe: &Path, homes: &Homes, restart: bool) -> Result<PathBuf> {
-    let text = unit_text(store, id, exe)?;
-    let dir = homes.config.join("systemd/user");
-    std::fs::create_dir_all(&dir).at(dir.display())?;
-    let name = format!("zack-{id}.service");
-    let path = dir.join(&name);
-    let changed = std::fs::read(&path).ok().as_deref() != Some(text.as_bytes());
-    if changed {
-        atomic_write(&path, text.as_bytes(), 0o644)?;
-    }
+fn service(id: &str, homes: &Homes, restart: bool) -> Result<()> {
     if homes.isolated {
-        return Ok(path);
+        return Ok(());
     }
-    let start = if changed || restart {
-        "restart"
-    } else {
-        "start"
-    };
+    let name = format!("zack-{id}.service");
+    let start = if restart { "restart" } else { "start" };
     for args in [&["daemon-reload"][..], &["enable", &name], &[start, &name]] {
         let output = std::process::Command::new("systemctl")
             .arg("--user")
@@ -934,7 +929,7 @@ fn service(store: &Store, id: &str, exe: &Path, homes: &Homes, restart: bool) ->
             )));
         }
     }
-    Ok(path)
+    Ok(())
 }
 /// An error says what is missing, for the connect report. A listener that starts on its own is
 /// the normal case and needs no words.
@@ -943,19 +938,17 @@ pub async fn ensure_running(
     id: &str,
     exe: &Path,
     homes: &Homes,
+    changed: bool,
 ) -> std::result::Result<(), String> {
     const LATER: &str = "New answers arrive when an agent starts its next session.";
     if homes.isolated {
-        return install_service(store, id, exe, homes)
-            .await
-            .map(drop)
-            .map_err(|e| format!("The listener is not installed. {LATER} {e}"));
+        return Ok(());
     }
     let socket = store.socket(id);
     let outdated = matches!(status(store, id, &socket).await, Ok(Listener::Outdated));
     let service = match cfg!(target_os = "macos") {
-        true => launch_agent(store, id, exe, homes, outdated, &launchctl).await,
-        false => service(store, id, exe, homes, outdated),
+        true => launch_agent(store, id, homes, changed, outdated, &launchctl).await,
+        false => service(id, homes, changed || outdated),
     };
     let ready = match &service {
         Ok(_) => wait_ready(store, id, &socket).await,
@@ -980,36 +973,27 @@ pub async fn stop(store: &Store, id: &str) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-/// Stops and removes the unit or the launch agent.
-pub fn remove_service(id: &str, homes: &Homes) {
-    let agent = agent_path(id, homes);
-    if agent.exists() {
+/// Stops what the service manager runs, and has it forget the file. `gone` takes the file away.
+pub fn end_service(id: &str, homes: &Homes, gone: impl FnOnce() -> Result<()>) -> Result<()> {
+    let call = |program: &str, args: &[&str]| {
         if !homes.isolated {
-            launchctl(&[
-                "bootout",
-                &format!("{}/{}", agent_domain(), agent_label(id)),
-            ]);
+            let _ = std::process::Command::new(program).args(args).output();
         }
-        let _ = std::fs::remove_file(agent);
-    }
-    let name = format!("zack-{id}.service");
-    let path = homes.config.join("systemd/user").join(&name);
-    if !path.exists() {
-        return;
-    }
-    let systemctl = |args: &[&str]| {
-        let _ = std::process::Command::new("systemctl")
-            .arg("--user")
-            .args(args)
-            .output();
     };
-    if !homes.isolated {
-        systemctl(&["disable", "--now", &name]);
+    let [agent, unit] = service_files(id, homes).map(|file| file.exists());
+    if agent {
+        let target = format!("{}/{}", agent_domain(), agent_label(id));
+        call("launchctl", &["bootout", &target]);
     }
-    let _ = std::fs::remove_file(path);
-    if !homes.isolated {
-        systemctl(&["daemon-reload"]);
+    if unit {
+        let name = format!("zack-{id}.service");
+        call("systemctl", &["--user", "disable", "--now", &name]);
     }
+    let done = gone();
+    if unit {
+        call("systemctl", &["--user", "daemon-reload"]);
+    }
+    done
 }
 
 #[cfg(test)]
@@ -1038,18 +1022,16 @@ mod tests {
                 _ => true,
             }
         };
-        let run = async |exe: &str, restart| {
+        let run = async |changed, restart| {
             held(&calls).clear();
-            let exe = Path::new(exe);
-            let path = launch_agent(&store, "p", exe, &homes, restart, &launchctl).await;
-            (path, held(&calls).join(" "))
+            let done = launch_agent(&store, "p", &homes, changed, restart, &launchctl).await;
+            (done, held(&calls).join(" "))
         };
-        // Over SSH nobody is at the screen. The file is there for the next sign-in.
-        let (result, called) = run("/x/zack", false).await;
+        // Over SSH nobody is at the screen. launchd reads the file at the next sign-in.
+        let (result, called) = run(true, false).await;
         assert!(result.is_err());
         assert_eq!(called, "print");
-        let path = agent_path("p", &homes);
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = agent_text(&store, "p", Path::new("/x/zack")).unwrap();
         for part in [
             "<string>io.github.duozokker.zack.listener.p</string>",
             "<key>RunAtLoad</key><true/>",
@@ -1059,14 +1041,14 @@ mod tests {
             assert!(text.contains(part), "{part} in {text}");
         }
         screen.store(true, Ordering::Relaxed);
-        for (exe, restart, want) in [
-            ("/x/zack", false, "print print bootstrap"),
-            ("/x/zack", false, "print print kickstart"),
-            ("/x/zack", true, "print print bootout bootstrap"),
-            ("/y/zack", false, "print print bootout bootstrap"),
+        for (changed, restart, want) in [
+            (true, false, "print print bootstrap"),
+            (false, false, "print print kickstart"),
+            (false, true, "print print bootout bootstrap"),
+            (true, false, "print print bootout bootstrap"),
         ] {
-            let (result, called) = run(exe, restart).await;
-            assert_eq!(result.unwrap(), path);
+            let (result, called) = run(changed, restart).await;
+            result.unwrap();
             assert_eq!(called, want);
         }
         std::fs::remove_dir_all(dir).unwrap();
