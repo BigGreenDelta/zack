@@ -14,6 +14,8 @@ use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 
 /// Private keys inside the stored body. The public body never carries them.
 const WANTED: &str = "_key_batch";
+/// Not only help with an issue: the issue itself goes to whoever takes this on.
+const GIVES: &str = "_gives_issue";
 const RELEASED: &str = "_released";
 /// Inside the stored outcome. An `Outcome` cannot carry it, older listeners refuse new fields there.
 const LATE: &str = "late_at";
@@ -114,6 +116,7 @@ impl Record {
         let mut body = self.body.clone();
         if let Some(fields) = body.as_object_mut() {
             fields.remove(WANTED);
+            fields.remove(GIVES);
             fields.remove(RELEASED);
             fields.remove(SHARED);
         }
@@ -121,6 +124,16 @@ impl Record {
     }
     fn text(&self, field: &str) -> Option<&str> {
         self.body[field].as_str()
+    }
+    /// This release is the yes to the whole issue.
+    async fn gives(&self, tx: &mut Tx<'_>, call: Call<'_>) -> Result<(), ErrorCode> {
+        let (Some(issue), Some(to)) = (self.issue, self.claimant) else {
+            return Ok(());
+        };
+        match self.body[GIVES] == true {
+            true => crate::issues::give(tx, call, issue, [self.requester, to]).await,
+            false => Ok(()),
+        }
     }
     fn wanted(&self) -> Result<Option<HandoffKeyBatch>, ErrorCode> {
         self.body.get(WANTED).map(|v| unjson(v.clone())).transpose()
@@ -528,6 +541,10 @@ async fn card(
                     ));
                     target = linked.map(|b| b.target);
                 }
+                let need = match r.body[GIVES] == true {
+                    true => format!("Take over the whole issue: {need}"),
+                    false => need,
+                };
                 (CardKind::Handoff, need, changes)
             }
             RequestBody::Key { batch_id } => {
@@ -1529,6 +1546,14 @@ pub async fn request_handoff(
     if let Some(issue) = input.issue {
         resolve(tx, &viewer, &object("issue", issue)).await?;
     }
+    let gives = input.gives_issue == Some(true);
+    // Only what it works on at this moment.
+    if gives {
+        let issue = input.issue.ok_or(InvalidInput)?;
+        if viewer.human || !crate::runner::runs(tx, &viewer, issue).await? {
+            return Err(InvalidTransition);
+        }
+    }
     let ctx = machine::Ctx {
         has_capability: input.capability.is_some(),
         ..context(viewer.context(now(tx).await?, true, Rev::ZERO, Rev::ZERO))
@@ -1555,6 +1580,9 @@ pub async fn request_handoff(
             return Err(Unavailable);
         }
         body[WANTED] = json(wanted)?;
+    }
+    if gives {
+        body[GIVES] = true.into();
     }
     let new = New {
         id: input.id,
@@ -1624,8 +1652,9 @@ pub async fn request_claim(
     // Release without a card needs the receiving owner's standing word. Keys always get a card.
     ctx.auto_release = wanted.is_none()
         && (viewer.human
-            || r.requester == viewer.owner
-            || r.requester_owner == viewer.owner && viewer.granted("auto_release"));
+            || r.body[GIVES] != true
+                && (r.requester == viewer.owner
+                    || r.requester_owner == viewer.owner && viewer.granted("auto_release")));
     let (next, _) = machine::step(Some(r.machine()?), machine::Event::Claim, ctx)?;
     let addressed = eligible(tx, viewer.workspace, &r).await?;
     r.state = next.state;
@@ -1637,6 +1666,7 @@ pub async fn request_claim(
         // A claim that needs no card is the release itself.
         r.decidable(tx, &viewer).await?;
         r.body[RELEASED] = true.into();
+        r.gives(tx, call).await?;
     }
 
     let mut frame = Frame::default();
@@ -1745,6 +1775,7 @@ pub async fn request_answer(
     let released = before != RequestState::Released && r.state == RequestState::Released;
     if released {
         r.body[RELEASED] = true.into();
+        r.gives(tx, call).await?;
     }
     if let Reply::Answer { text } = &input.reply {
         let mut outcome = serde_json::json!({ "text": text });

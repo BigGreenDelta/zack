@@ -106,7 +106,7 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     let shop = Shop::new().await;
     assert_eq!(
         shop.work().await,
-        json!({ "on": false, "issues": [], "known": null, "leaving": [] })
+        json!({ "on": false, "hands_over": true, "issues": [], "known": null, "leaving": [], "offers": [] })
     );
     // Looking at the question decides nothing.
     let page = shop
