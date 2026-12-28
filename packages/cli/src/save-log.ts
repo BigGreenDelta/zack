@@ -26,7 +26,10 @@ export function logRoots(home = homedir(), paths = { join }) {
   };
 }
 
-async function findLog(session?: string) {
+type ChatLog = { path: string; session: string; codex: boolean };
+const rolloutId = /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
+
+export async function findLog(session?: string) {
   const roots = logRoots();
   const { CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID } = process.env;
   // A nested agent can inherit its parent's id even when its own log is missing.
@@ -37,7 +40,7 @@ async function findLog(session?: string) {
   const id = session ?? (CODEX_THREAD_ID || CLAUDE_CODE_SESSION_ID);
   if (!id) throw new Error("No chat session here. Use --session <id>.");
   if (!/^[\w-]+$/.test(id)) throw new Error("Invalid session id.");
-  let found: { path: string; session: string; codex: boolean } | undefined;
+  let found: ChatLog | undefined;
   for (const codex of session ? [true, false] : [Boolean(CODEX_THREAD_ID)]) {
     const cwd = codex ? roots.codex : roots.claude;
     const pattern = codex ? `*/*/*/rollout-*-${id}.jsonl` : `*/${id}.jsonl`;
@@ -48,7 +51,9 @@ async function findLog(session?: string) {
         throw new Error(
           "Multiple matching chat logs. Use a unique --session <id>.",
         );
-      found = { path, session: id, codex };
+      // An explicit suffix and the full rollout id share a lock and cursor.
+      const full = codex ? rolloutId.exec(name)?.[1] : undefined;
+      found = { path, session: full ?? id, codex };
     }
   }
   if (!found) throw new Error("No readable log for this chat session.");
@@ -137,8 +142,9 @@ function words(content: unknown) {
   );
 }
 
-export async function readChat(id?: string) {
-  const { path, session, codex } = await findLog(id);
+export async function readChat(log?: ChatLog | string) {
+  const { path, session, codex } =
+    typeof log === "object" ? log : await findLog(log);
   const messages: Speech[] = [];
   const seen = new Set<string>();
   let title = "",

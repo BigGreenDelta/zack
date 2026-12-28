@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { Writable } from "node:stream";
+import { addAbortSignal, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { codePath, typesPath } from "@zack/client/source";
 import {
@@ -469,9 +469,11 @@ async function main(argv: string[]) {
         `Usage: zack ${builtins.save.usage}\n${builtins.save.summary}`,
       );
     const { saveChat } = await import("./save.ts");
-    const result = await saveChat(rest, async () =>
-      process.stdin.isTTY ? "" : stdin(),
-    );
+    const result = await saveChat(rest, async (signal) => {
+      if (process.stdin.isTTY) return "";
+      addAbortSignal(signal, process.stdin);
+      return stdin();
+    });
     print(result.data, result.text, [], json, result.text);
     return;
   }

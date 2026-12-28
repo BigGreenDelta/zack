@@ -15,7 +15,7 @@ import {
   withOwnedLock,
 } from "./client.ts";
 import { profile } from "./profile.ts";
-import { readChat, type Speech } from "./save-log.ts";
+import { findLog, readChat, type Speech } from "./save-log.ts";
 import { redactor } from "./save-scrub.ts";
 
 type Chat = Awaited<ReturnType<typeof readChat>>;
@@ -212,7 +212,10 @@ async function signIn(signal: AbortSignal) {
   }
 }
 
-export async function saveChat(args: string[], stdin: () => Promise<string>) {
+export async function saveChat(
+  args: string[],
+  stdin: (signal: AbortSignal) => Promise<string>,
+) {
   // Leave time to report a failure before the harness's 120 second limit.
   const signal = AbortSignal.timeout(90_000);
   try {
@@ -228,24 +231,32 @@ export async function saveChat(args: string[], stdin: () => Promise<string>) {
       },
     });
     const config = await settings();
-    const chat = await readChat(values.session);
-    if (!chat.messages.some((m) => m.note === undefined && !m.skip))
-      throw new Error("The log of this chat holds no messages.");
-    const last = chat.messages[chat.messages.length - 1];
-    const note = (
-      values["from-command"]
-        ? (chat.messages.findLast((m) => m.role === "User")?.note ?? "")
-        : positionals.length
-          ? positionals.join(" ")
-          : await stdin()
-    )
-      .trim()
-      .replace(/\r\n?/g, "\n");
-    const urgent =
-      values.urgent ||
-      urgentWord.test(note.split(/\s+/, 1)[0].replace(/[^\p{L}\p{N}_]/gu, ""));
-    const file = join(config.state, `${chat.session}.json`);
+    const log = await findLog(values.session);
+    const file = join(config.state, `${log.session}.json`);
+    const supplied = values["from-command"]
+      ? undefined
+      : positionals.length
+        ? positionals.join(" ")
+        : await stdin(signal);
+    signal.throwIfAborted();
     async function run(writable: boolean) {
+      // Another save can advance the cursor while we wait for the lock.
+      const chat = await readChat(log);
+      if (!chat.messages.some((m) => m.note === undefined && !m.skip))
+        throw new Error("The log of this chat holds no messages.");
+      const last = chat.messages[chat.messages.length - 1];
+      const note = (
+        supplied ??
+        chat.messages.findLast((m) => m.role === "User")?.note ??
+        ""
+      )
+        .trim()
+        .replace(/\r\n?/g, "\n");
+      const urgent =
+        values.urgent ||
+        urgentWord.test(
+          note.split(/\s+/, 1)[0].replace(/[^\p{L}\p{N}_]/gu, ""),
+        );
       const state = await checkpoint(file);
       const messages = newMessages(chat, state, note);
       if (state && !messages.length && !note && !urgent) {
@@ -333,10 +344,10 @@ export async function saveChat(args: string[], stdin: () => Promise<string>) {
     } catch (error) {
       if (answer) return answer;
       if (entered) throw error;
+      const code = (error as NodeJS.ErrnoException).code ?? "";
       if (
-        ["EACCES", "EPERM", "EROFS", "ENOTDIR", "ENOSPC"].includes(
-          (error as NodeJS.ErrnoException).code ?? "",
-        )
+        ["EACCES", "EROFS", "ENOTDIR", "ENOSPC"].includes(code) ||
+        (code === "EPERM" && process.platform !== "win32")
       )
         return await run(false);
       throw error;

@@ -264,6 +264,23 @@ it("never substitutes another program's log with the same id", async () => {
   expect(post).not.toHaveBeenCalled();
 });
 
+it("uses a single cursor for a Codex suffix and its full id", async () => {
+  vi.stubEnv("CODEX_HOME", join(home, "Codex logs"));
+  await write([codexQuestion], rollout(id));
+  const suffix = id.slice(-12);
+  await save(["--session", suffix], empty);
+  expect(sent().meta.session).toBe(id);
+  expect(await readdir(dirname(state))).toEqual([`${id}.json`]);
+  expect((await save(["--session", id], empty)).text).toContain(
+    "Saved already",
+  );
+  await write([codexQuestion], rollout(`aaaaaaaa${id.slice(8)}`));
+  await expect(save(["--session", suffix], empty)).rejects.toThrow(
+    /^NOT SAVED: Multiple/,
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
 it("finds the Codex rollout and continues from line ids used by the script", async () => {
   const file = rollout(id);
   vi.stubEnv("CODEX_HOME", join(home, "Codex logs"));
@@ -395,6 +412,38 @@ it("serializes overlapping saves of the same log", async () => {
   expect(post).toHaveBeenCalledTimes(1);
 });
 
+it("reads messages added before the waiting save acquired its lock", async () => {
+  const fs = await import("./home-fs.ts");
+  const create = fs.mkdir;
+  vi.spyOn(fs, "mkdir").mockImplementation(async (path, options) => {
+    if (path === `${state}.lock`)
+      await write([...chat, user(11, "Added while waiting")]);
+    return create(path, options);
+  });
+  await save(["note"], empty);
+  expect(sent().text).toContain("Added while waiting");
+  expect(JSON.parse(await readFile(state, "utf8")).last_id).toBe("11");
+});
+
+it("retries a Windows lock directory pending removal without bypassing the cursor", async () => {
+  const fs = await import("./home-fs.ts");
+  const create = fs.mkdir;
+  let attempts = 0;
+  vi.stubGlobal(
+    "process",
+    Object.create(process, { platform: { value: "win32" } }),
+  );
+  vi.spyOn(fs, "mkdir").mockImplementation(async (path, options) => {
+    if (path === `${state}.lock` && attempts++ === 0)
+      throw Object.assign(new Error("pending removal"), { code: "EPERM" });
+    return create(path, options);
+  });
+  await save([], empty);
+  expect(attempts).toBe(2);
+  expect(JSON.parse(await readFile(state, "utf8")).last_id).toBe("10");
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
 it("reports an accepted save even if it could not remember it", async () => {
   await mkdir(state, { recursive: true });
   expect((await save([], empty)).text).toContain("\nNot remembered:");
@@ -516,4 +565,20 @@ it("stops on its own deadline and reports an unconfirmed save", async () => {
   );
   expect(timer).toHaveBeenCalledWith(90_000);
   expect(post).not.toHaveBeenCalled();
+});
+
+it("passes the deadline to an open stdin and stops before locking", async () => {
+  const controller = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(controller.signal);
+  const read = async (signal: AbortSignal) => {
+    expect(signal).toBe(controller.signal);
+    controller.abort();
+    signal.throwIfAborted();
+    return "partial note";
+  };
+  await expect(save([], read)).rejects.toThrow(/^NOT SAVED: No confirmation/);
+  expect(post).not.toHaveBeenCalled();
+  await expect(readdir(dirname(state))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
