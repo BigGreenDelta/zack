@@ -93,7 +93,9 @@ pub async fn announce_issue(
              SELECT who FROM dependents WHERE who<>$3 UNION
              SELECT c.actor_id FROM dependents d JOIN agent_sessions s ON s.workspace_id=$1 AND s.issue_id=d.id
              JOIN connections c ON c.workspace_id=$1 AND c.id=s.connection_id
+             JOIN actors a ON a.workspace_id=$1 AND a.id=c.actor_id
              WHERE s.archived_at IS NULL AND c.revoked_at IS NULL AND s.state='waiting_for_human'
+               AND (a.kind='agent' OR c.actor_id<>$3)
              UNION SELECT who FROM assignment WHERE who<>assignee_id AND who<>$3"
         ).bind(workspace).bind(issue.id).bind(actor).fetch_all(&mut **tx).await.map_err(db)?;
         if !waiting.is_empty() {

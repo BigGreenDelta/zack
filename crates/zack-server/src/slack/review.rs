@@ -879,6 +879,7 @@ async fn own_completion_only_wakes_waiting_agent() {
         json!({"id":work,"to":blocked,"relation":"blocks","expected":"1","remove":false}),
     )
     .await;
+    l.op(l.a,"session.beat",json!({"session_id":Id::new_v4(),"state":"waiting_for_human","listener":true,"issue":blocked})).await;
     l.op(l.agent,"session.beat",json!({"session_id":Id::new_v4(),"state":"waiting_for_human","listener":true,"issue":blocked})).await;
     let since: i64 = sqlx::query_scalar("SELECT sync_seq FROM workspaces WHERE id=$1")
         .bind(l.ws)
@@ -891,6 +892,8 @@ async fn own_completion_only_wakes_waiting_agent() {
     assert_eq!(agent["items"][0]["subject"], format!("issue:{work}"));
     let owner = l.op(l.a, "request.wait", input).await;
     assert_eq!(owner["items"], json!([]));
+    l.drain().await;
+    assert!(l.fake.lock().unwrap().posts.is_empty());
 }
 
 #[path = "readiness.rs"]
