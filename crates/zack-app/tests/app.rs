@@ -218,6 +218,38 @@ fn an_answer_is_final_in_the_sample_as_well() {
 }
 
 #[test]
+fn a_free_answer_on_a_shared_issue_says_who_reads_it() {
+    const LINE: &str = "Everyone who can see Z-38 can read this.";
+    let shown = |ui: &Ui, line: &str| {
+        let all = ui.0.elements();
+        // What was just removed is still in the list while it fades.
+        all.iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(line))
+    };
+    let mut ui = Ui::new();
+    ui.keys("j");
+    assert!(shown(&ui, LINE), "a choice becomes a comment as well");
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(shown(&ui, LINE));
+    ui.0.update(|s, _| {
+        s.db.issue_mut("Z-38").unwrap().private = true;
+    });
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, LINE), "a private issue has no other readers");
+
+    // The answer to a handoff is no comment.
+    let mut ui = Ui::new();
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, "Everyone who can see Z-42 can read this."));
+}
+
+#[test]
 fn the_palette_searches_while_you_type() {
     let mut ui = Ui::new();
     ui.press(
@@ -2188,4 +2220,111 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     ui.words("Product");
     ui.run(Act::CreateProject);
     assert!(ui.s().db.projects.last().unwrap().product);
+}
+
+/// The key that works in every program. The system hands it to the app, not to the window.
+fn from_anywhere(ui: &mut Ui) {
+    ui.0.update(zack_app::platform::anywhere::pressed);
+    ui.rest();
+}
+#[test]
+fn the_key_from_any_program_opens_the_form_for_a_new_issue() {
+    type Before = fn(&mut Ui);
+    let ways: [(&str, Before); 6] = [
+        ("inbox", |_| {}),
+        ("an issue", |ui| ui.run(Act::Open("Z-42".into()))),
+        ("search", |ui| ui.run(Act::Palette)),
+        ("a menu", |ui| {
+            ui.run(Act::PropMenu(Prop::Priority, vec!["Z-42".into()]))
+        }),
+        ("shortcuts", |ui| ui.run(Act::Shortcuts)),
+        ("a comment", |ui| {
+            ui.run(Act::Open("Z-42".into()));
+            ui.click("comment");
+            ui.keys("half");
+        }),
+    ];
+    for (at, before) in ways {
+        let mut ui = Ui::new();
+        before(&mut ui);
+        from_anywhere(&mut ui);
+        assert!(matches!(ui.s().ov, Some(Overlay::NewIssue)), "{at}");
+        ui.keys("Call the bank");
+        assert_eq!(ui.s().draft.title.text, "Call the bank", "{at}");
+        let kept = if at == "a comment" { "half" } else { "" };
+        assert_eq!(ui.s().comment.text, kept, "{at}");
+        let had = ui.s().db.issues.len();
+        ui.key(Key::Enter);
+        assert_eq!(ui.s().db.issues.len(), had + 1, "{at}");
+    }
+}
+#[test]
+fn the_key_from_any_program_keeps_an_open_form() {
+    let mut ui = Ui::new();
+    from_anywhere(&mut ui);
+    ui.keys("Call the bank");
+    ui.click("new-details");
+    ui.keys("Before noon");
+    from_anywhere(&mut ui);
+    // The caret stays where it was as well.
+    ui.keys(", twice");
+    let draft = &ui.s().draft;
+    assert_eq!(draft.title.text, "Call the bank");
+    assert_eq!(draft.desc.text, "Before noon, twice");
+    // A menu of the form is part of it.
+    ui.run(Act::DraftMenu(Prop::Priority));
+    from_anywhere(&mut ui);
+    assert!(matches!(ui.s().ov, Some(Overlay::Menu(_))));
+    assert_eq!(ui.s().draft.title.text, "Call the bank");
+}
+#[test]
+fn the_key_from_any_program_opens_nothing_over_another_dialog() {
+    let page = Pending {
+        key: "one".into(),
+        op: "page.save".into(),
+        input: serde_json::json!({"id": "x", "title": "Mine", "markdown": "My words"}),
+        base_rev: "1".into(),
+    };
+    let issue = "Z-42".to_string();
+    for ov in [
+        Overlay::NewProject,
+        Overlay::Connect,
+        Overlay::Evidence,
+        Overlay::Question { issue },
+        Overlay::Conflict(Box::new(page.into())),
+    ] {
+        let mut ui = Ui::new();
+        ui.0.update(|s, _| s.ov = Some(ov));
+        ui.rest();
+        let before = format!("{:?}", ui.s().ov);
+        from_anywhere(&mut ui);
+        assert_eq!(format!("{:?}", ui.s().ov), before);
+        assert_eq!(ui.said(), "", "{before}");
+    }
+    let mut ui = Ui::of(State::welcome(None, None), 1440.0, 900.0);
+    from_anywhere(&mut ui);
+    assert!(ui.s().welcome.is_some() && ui.s().ov.is_none() && ui.said().is_empty());
+}
+#[test]
+fn the_key_from_any_program_is_written_where_people_look() {
+    use zack_app::platform::anywhere::KEYS;
+    for look in [Act::Palette, Act::Shortcuts] {
+        let mut ui = Ui::new();
+        let shown = |ui: &Ui| {
+            let all = ui.0.elements();
+            all.iter()
+                .filter(|e| e.text.as_deref() == Some(KEYS))
+                .count()
+        };
+        let palette = matches!(look, Act::Palette);
+        ui.run(look);
+        if palette {
+            ui.keys("new issue");
+        }
+        // Where the system gave Zack no key, none is promised.
+        assert_eq!(shown(&ui), 0);
+        ui.0.update(|s, _| s.shell.anywhere = true);
+        ui.rest();
+        assert_eq!(shown(&ui), 1);
+    }
 }

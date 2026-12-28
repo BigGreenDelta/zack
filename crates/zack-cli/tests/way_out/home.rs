@@ -162,7 +162,8 @@ allowed) if [ -e "$HOME/ask" ]; then echo '[false,false,false,false]'; else echo
 trash)
   if [ -e "$HOME/locked" ]; then echo '{"why":"You have no permission."}'; exit; fi
   mkdir -p "$HOME/.Trash"; to=$HOME/.Trash/${1##*/}; while [ -e "$to" ]; do to=$to.2; done
-  mv "$1" "$to" && echo "{\"to\":\"$to\"}";;
+  mv "$1" "$to" && [ ! -e "$HOME/dies" ] || kill -SEGV $$
+  echo "{\"to\":\"$to\"}";;
 esac"#;
         program(&bin.join("osascript"), script);
         let found = r#"[ ! -d "$HOME/Downloads" ] || find "$HOME/Downloads" -name Zack.app"#;

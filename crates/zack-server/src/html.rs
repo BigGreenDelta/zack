@@ -7,6 +7,7 @@ pub(crate) mod mark;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod runner;
 mod tools;
 
 use crate::{
@@ -99,6 +100,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/agents", routing::get(agents::show).post(agents::save))
+        .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
             "/desktop-app",
@@ -379,12 +381,16 @@ struct Form {
     agent: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,
+    /// Sent by a page that says who reads the answer.
+    told: Option<String>,
     /// What the other computer shows.
     code: String,
     collection: String,
     name: String,
     role: String,
     value: Option<zack_proto::Secret>,
+    connection: Option<Id>,
+    folder: String,
     /// Where Zack may use the key itself, how it is sent, and the user or header for that.
     host: String,
     place: String,
@@ -1031,6 +1037,7 @@ struct Issue {
     number: i64,
     title: String,
     stand: Option<Value>,
+    private: bool,
 }
 struct Decision {
     id: Id,
@@ -1608,7 +1615,7 @@ async fn visible_issue(
     id: Id,
 ) -> Result<Option<Issue>, ErrorCode> {
     let row = sqlx::query(&format!(
-        "SELECT i.number,i.title,i.stand FROM issues i
+        "SELECT i.number,i.title,i.stand,i.scope='private' AS private FROM issues i
          WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND {open}",
         open = open_sql("'issue'", "i.id")
     ))
@@ -1625,6 +1632,7 @@ async fn visible_issue(
         number: r.get("number"),
         title: r.get("title"),
         stand: r.get("stand"),
+        private: r.get("private"),
     }))
 }
 /// A read through Core, which decides what this person may see.
@@ -2059,6 +2067,16 @@ fn card(
             out.push_str(&button("", "reject", "Reject"));
         }
         Kind::Ask if agreed => {
+            // The answer becomes a comment on the issue, that of a button as well.
+            let mut told = "";
+            if let Some(issue) = d.issue.as_ref().filter(|i| !i.private) {
+                told = "<input type=\"hidden\" name=\"told\" value=\"1\">";
+                let _ = write!(
+                    out,
+                    "<p class=\"fine\">Everyone who can see Z-{} can read this.</p>{told}",
+                    issue.number
+                );
+            }
             if !d.opens.is_empty() {
                 out.push_str(&button("p", "open", "Give access"));
                 out.push_str(&button("", "no", "No"));
@@ -2080,7 +2098,7 @@ fn card(
                 out.push_str(&button("p", "several", "Send answer"));
             }
             // Its own form: Enter in the field must not press the first option.
-            let _ = write!(out, "</form>{form}");
+            let _ = write!(out, "</form>{form}{told}");
             let _ = write!(
                 out,
                 "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
@@ -2149,6 +2167,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             id: d.id,
             expected,
             reply,
+            told: form.told.is_some(),
         }))
     };
     let review = match action {

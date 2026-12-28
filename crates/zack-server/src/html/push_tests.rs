@@ -314,6 +314,25 @@ async fn many_questions_ring_once_in_two_minutes() {
     assert!(lab.told().await.is_empty());
 }
 
+/// Nobody is assigned, and it is accepted on the page of the issue.
+#[tokio::test]
+async fn finished_work_rings_and_opens_its_issue() {
+    let lab = Lab::with_phone().await;
+    let id = Id::new_v4();
+    let input = json!({"id":id,"mode":"commit","fields":{"title":"SECRET plan"}});
+    lab.op(lab.me, "issue.create", input).await;
+    let input = json!({"id":id,"expected":"1","status":"in_review"});
+    lab.op(lab.me, "issue.transition", input).await;
+    tick(&lab.app, lab.me.workspace).await.unwrap();
+    let said = std::mem::take(&mut *lab.app.push.said.lock().unwrap());
+    let [message] = &said[..] else {
+        panic!("{said:?}")
+    };
+    let message = message.to_string();
+    assert!(message.contains("Finished work") && !message.contains("SECRET"));
+    assert!(message.contains(&format!("/issues/{id}")), "{message}");
+}
+
 #[tokio::test]
 async fn a_push_service_that_fails_is_handled_by_what_it_says() {
     let lab = Lab::with_phone().await;

@@ -27,6 +27,8 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Notify,
 };
+#[cfg(unix)]
+use zack_cli::runner::Runner;
 use zack_cli::{
     adapters::{self, Homes, Launch, Outcome},
     asks::{self, Asks, Left, Noted, Role, What},
@@ -4100,6 +4102,9 @@ struct Desk {
     meanwhile: Meanwhile,
     /// The server is older and does not know this reason.
     old: Arc<Mutex<Option<&'static str>>>,
+    /// How the issue stands that the runner has at work. Without it the server cannot say.
+    #[cfg_attr(windows, allow(dead_code))]
+    known: Arc<Mutex<Value>>,
 }
 /// Returns a request that only this one page of signals has something about.
 type Meanwhile = Arc<Mutex<Option<(&'static str, Box<dyn FnOnce() -> String + Send>)>>>;
@@ -4123,6 +4128,8 @@ impl Desk {
         };
         let old: Arc<Mutex<Option<&'static str>>> = Default::default();
         let strict = old.clone();
+        let known: Arc<Mutex<Value>> = Default::default();
+        let stands = known.clone();
         let mock = bench
             .mock(move |call| {
                 let input = || call.json();
@@ -4174,6 +4181,11 @@ impl Desk {
                         ids if ids.is_empty() => ok(json!({"id":Id::from_u128(7)})),
                         ids => ok(json!({"id":Id::from_u128(7),"undecided":ids})),
                     },
+                    "/api/v1/runner/stop" => ok(json!({"on":false})),
+                    at if at.starts_with("/api/v1/runner") => match &*stands.lock().unwrap() {
+                        Value::Null => refused(503, "unavailable"),
+                        known => Answer::Json(200, json!({"on":true,"issues":[],"known":known})),
+                    },
                     _ => refused(404, "not_found"),
                 }
             })
@@ -4193,7 +4205,30 @@ impl Desk {
             news,
             meanwhile,
             old,
+            known,
         }
+    }
+    /// The runner started this session, and its first client has ended. Returns its file.
+    #[cfg(unix)]
+    fn runs(&self, seat: &seat::Seat) -> PathBuf {
+        let run = json!({"profile":PROFILE,"issue":Id::from_u128(50),"number":50,"repo":"/till",
+            "seat":seat,"prepared":true,"client":"999999999 1"});
+        let file = self.bench.store.root().join("runner/run.json");
+        system::private_folder(file.parent().unwrap());
+        fs::write(&file, run.to_string()).unwrap();
+        chmod(&file, 0o600);
+        file
+    }
+    /// Its client. Whoever started it waits for it. Until then its group is still there.
+    #[cfg(unix)]
+    fn at_work(&self, file: &Path) -> tokio::task::JoinHandle<()> {
+        let mut client = tokio::process::Command::new("/bin/sleep");
+        let client = client.arg("300").process_group(0).kill_on_drop(true);
+        let mut client = client.spawn().unwrap();
+        let born = seat::born(client.id().unwrap()).unwrap();
+        let run = fs::read_to_string(file).unwrap();
+        fs::write(file, run.replace("999999999 1", &born)).unwrap();
+        tokio::spawn(async move { drop(client.wait().await) })
     }
     /// Something happened to this request, and the server says so to whoever listens.
     fn signal(&self, request: &str) {
@@ -4356,6 +4391,150 @@ async fn answers_wake_the_closed_session_that_asked_once() {
         !env.contains(CANARY) && !env.contains("CLAUDE_CODE_"),
         "{env}"
     );
+}
+
+/// How an issue stands that this computer has at work in the folder `/till`.
+#[cfg(unix)]
+fn at_work(mine: bool) -> Value {
+    json!({"status":"in_progress","folder":"/till","mine":mine,"changed":false,"asked":true})
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_wakes_the_runners_session_only_while_the_issue_is_here() {
+    // Nobody can say whose it is, another computer has it, another folder is allowed now, or it is here.
+    let mut moved = at_work(true);
+    moved["folder"] = json!("/other");
+    for (known, wakes) in [
+        (Value::Null, false),
+        (at_work(false), false),
+        (moved, false),
+        (at_work(true), true),
+    ] {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        *desk.known.lock().unwrap() = known.clone();
+        desk.runs(&desk.seat(1));
+        let request = desk.answered(101, true, desk.seat(1));
+        let (mut child, _) = listener(&desk.bench).await;
+        if wakes {
+            until("the receipt", || desk.told(&request, "resumed")).await;
+            // What it starts can be found again, by one mark for all its turns.
+            let env = fs::read_to_string(desk.bench.home.0.join("env")).unwrap();
+            let mark = format!("ZACK_RUN={}", Id::from_u128(1));
+            assert!(env.lines().any(|l| l == mark), "{env}");
+        } else {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        child.kill().await.unwrap();
+        assert_eq!(desk.starts().len(), usize::from(wakes), "{known}");
+    }
+}
+
+/// Nobody else clears the place that all profiles of this computer share.
+/// A stop finds the work by the number of its session, so each of these tests has `own` one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_without_a_listener_leaves_no_work_behind() {
+    let own = Id::new_v4().as_u128();
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let mut known = at_work(true);
+    known["folder"] = Value::Null;
+    *desk.known.lock().unwrap() = known;
+    let file = desk.runs(&desk.seat(own));
+    assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
+    assert!(!file.exists());
+    let cards = desk.mock.op("request.ask");
+    assert_eq!(cards.len(), 1);
+    let said = cards[0].json()["question"].to_string();
+    assert!(said.contains("Z-50: It was stopped."), "{said}");
+}
+
+/// The other one is at work. Nobody reads "Stopped." while its agent goes on or its server says On.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_for_every_profile_of_the_computer() {
+    let own = Id::new_v4().as_u128();
+    const OTHER: &str = "other-0a1b2c3d";
+    for reachable in [true, false] {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        let mut known = at_work(true);
+        known["folder"] = Value::Null;
+        *desk.known.lock().unwrap() = known;
+        let mut other = desk.bench.store.load(PROFILE).unwrap();
+        other.profile_id = OTHER.into();
+        other.access_token = "at-other".into();
+        if !reachable {
+            other.origin = "http://127.0.0.1:9".into();
+        }
+        desk.bench.store.save(&other).unwrap();
+        let file = desk.runs(&desk.seat(own));
+        let client = desk.at_work(&file);
+
+        let stop = ["--profile", OTHER, "runner", "stop"];
+        let stop = desk.bench.zack(&stop, "").await;
+        let said = out(&stop);
+        if reachable {
+            assert_eq!(said, "Stopped.\n", "{}", err(&stop));
+        } else {
+            let left = format!("The server of {OTHER} does not know it yet");
+            assert!(
+                said.starts_with("Stopped here.") && said.contains(&left),
+                "{said}"
+            );
+            assert!(!said.contains(PROFILE), "{said}");
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(5), client).await;
+        assert!(ended.is_ok(), "the agent of the other profile goes on");
+        let told = desk.mock.to("/api/v1/runner/stop");
+        assert_eq!(told.len(), 1 + usize::from(reachable));
+        assert!(!file.exists());
+        assert_eq!(desk.mock.op("request.ask").len(), 1);
+    }
+}
+
+/// Not every one of them carries the mark, or shows it. Then it goes with its group.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_what_every_turn_left_in_its_group() {
+    let own = Id::new_v4().as_u128();
+    let desk = Desk::new(CLAUDE_LINE).await;
+    *desk.known.lock().unwrap() = at_work(true);
+    desk.runs(&desk.seat(own));
+    let left = desk.bench.home.write("leaves", "");
+    let (mut child, _) = listener(&desk.bench).await;
+    for n in [101, 102] {
+        let request = desk.answered(n, true, desk.seat(own));
+        desk.signal(&request);
+        until("the receipt", || desk.told(&request, "resumed")).await;
+    }
+    child.kill().await.unwrap();
+    let left = fs::read_to_string(left).unwrap();
+    let left: Vec<u32> = left.lines().map(|pid| pid.parse().unwrap()).collect();
+    assert_eq!(left.len(), 4);
+    assert!(left.iter().all(|pid| seat::born(*pid).is_some()));
+    assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
+    assert!(
+        left.iter().all(|pid| seat::born(*pid).is_none()),
+        "{left:?}"
+    );
+}
+
+/// Nobody could stop it after that: its number and its sign-in are gone.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_ends_an_agent_that_started_by_itself() {
+    let own = Id::new_v4().as_u128();
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let file = desk.runs(&desk.seat(own));
+    let client = desk.at_work(&file);
+    let output = desk.bench.zack(&["disconnect"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let ended = tokio::time::timeout(Duration::from_secs(5), client).await;
+    assert!(ended.is_ok(), "it goes on without a sign-in");
+    assert!(!file.exists());
+    let cards = desk.mock.op("request.ask");
+    assert_eq!(cards.len(), 1);
+    let said = cards[0].json()["question"].to_string();
+    assert!(said.contains("Z-50: It was stopped."), "{said}");
 }
 
 /// They name the sessions of this computer, so they go with the sign-in. A file of the person stays.

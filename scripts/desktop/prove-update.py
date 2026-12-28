@@ -259,6 +259,8 @@ def broken(at, old, bad, new):
             now, alive = version(program, env), running(program)
             print(f"broken: {before} -> {now}, asked for {asked}, running {len(alive)}")
             if now != number or asked != want or len(alive) != 1:
+                for journal in sorted(updates(home).glob("work-*/apply*")):
+                    print(journal.relative_to(home), journal.read_text().strip(), sep="\n")
                 raise SystemExit(why)
 
         first = start()

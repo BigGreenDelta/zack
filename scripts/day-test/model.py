@@ -6,14 +6,17 @@
 A user text with `DO {"name":...,"arguments":{...}}` becomes that tool call. The line with which Zack
 wakes a session becomes a read of that request, or of all requests if it says so. An answer `THEN touch PATH`
 becomes a command in the client's shell, if the client offers one. `THINK 9` takes nine seconds. Everything else is
-answered with `ok`. LOG gets one JSON line per request: who asked, what the user said last and what came back.
+answered with `ok`. The line with which the runner starts a session makes it read that issue, and then do what
+stands there as `STEPS <base64 of a JSON list> END`, one call at a time. `null` ends the turn, and the next one goes on
+after it. LOG gets one JSON line per request: who asked, what the user said last and what came back.
 """
-import json, re, sys, threading, time, uuid
+import base64, json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG, PORTFILE = sys.argv[1], sys.argv[2]
 LOCK = threading.Lock()
 WAKE = re.compile(r"Zack: requests? ([0-9a-f-]{36})")
+RUN = re.compile(r"Zack: a person gave you issue Z-\d+ \(issue:([0-9a-f-]{36})\)")
 MULTI = re.compile(r"Zack: requests ([0-9a-f-]{36}(?:,\s*[0-9a-f-]{36})+)")
 ALL = re.compile(r"Zack: \d+ requests changed")
 SHELLS = ("Bash", "bash", "shell", "exec_command", "shell_command")
@@ -77,9 +80,45 @@ def after(body, text):
     return None
 
 
+def scripted(body, seen):
+    """The next step of an issue that the runner started, or None if this session has no such issue."""
+    said = [t for t in seen if t[0] in ("user", "tool")]
+    started = next((RUN.search(text) for _, text, result in said if not result and RUN.search(text)), None)
+    if not started:
+        return None
+    steps, at, woken = None, 0, False
+    for _, text, result in said:
+        if not result:
+            woken = bool(WAKE.search(text))
+        elif woken:
+            # It has read the answer, and goes on behind the end of the last turn.
+            woken, at = False, at + 1
+        elif steps is None:
+            found = re.search(r"STEPS ([A-Za-z0-9+/=]+) END", text)
+            steps = json.loads(base64.b64decode(found[1])) if found else []
+        else:
+            at += 1
+    if woken:
+        return None
+    if steps is None:
+        return {"name": "zack_read", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{started[1]}"}}}
+    return (steps[at] if at < len(steps) else None) or {}
+
+
+def named(body, want):
+    for space, name in tools(body):
+        if name == want["name"] or name.endswith("__" + want["name"]):
+            return {**want, "space": space, "name": name}
+    return None
+
+
 def plan(body):
     """The tool call that the last user text asks for, unless it is already answered."""
     seen = [t for t in turns(body) if t[0] in ("user", "assistant", "tool")]
+    step = scripted(body, seen)
+    if step is not None:
+        time.sleep(step.get("think", 0))
+        return named(body, step) if step.get("name") else None, seen[0][1], False
     said = ""
     for role, text, result in reversed(seen):
         if result:
