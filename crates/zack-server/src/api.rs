@@ -511,7 +511,7 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
     }
     if why() == Some(Why::Giver) {
         error.message =
-            "Only an owner or admin can open this, and the person in to is neither.".into();
+            "The person in to cannot decide this. An owner or admin can.".into();
         error.next_step = "Ask one of them instead.".into();
         return;
     }

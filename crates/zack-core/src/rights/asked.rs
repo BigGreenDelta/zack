@@ -13,7 +13,7 @@ pub fn says(who: &str, name: &str, level: Level, issue: Option<i64>) -> String {
         }
     };
     match issue {
-        Some(number) => format!("{what}, until Z-{number} is closed."),
+        Some(number) => format!("{what}. It ends when Z-{number} is closed."),
         None => format!("{what}."),
     }
 }

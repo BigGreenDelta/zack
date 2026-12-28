@@ -1019,7 +1019,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
         .unwrap();
     let refused = sends(&ask(ben, both.clone())).await.is(403);
     let error = refused.json()["error"].clone();
-    let says = "Only an owner or admin can open this, and the person in to is neither.";
+    let says = "The person in to cannot decide this. An owner or admin can.";
     assert_eq!(error["message"], says);
 
     // Nobody answers it for the person: no agent, and not the sign-in of the app.
@@ -1056,12 +1056,12 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let number = issue["number"].as_i64().unwrap();
     for name in ["Railway", "Context7"] {
         let line = format!(
-            "may look at everything in {name}, and change nothing, until Z-{number} is closed."
+            "may look at everything in {name}, and change nothing. It ends when Z-{number} is closed."
         );
         assert!(card.body.contains(&line), "{line} {}", card.body);
     }
     assert_eq!(lab.count(given).await, 2);
-    let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%, until Z-% is closed.'
+    let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%. It ends when Z-% is closed.'
         AND issue_id IS NOT NULL AND to_kind='agent'";
     assert_eq!(lab.count(kept).await, 2);
     let read = json!({ "id": asked["id"] });
