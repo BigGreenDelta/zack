@@ -174,8 +174,9 @@ async fn search_stays_fast_in_a_large_workspace() {
         "{ISSUES} issues, {PAGES} pages, {passages} passages"
     ));
 
-    let words = times(&w, &asked).await;
-    p95("by words", &words);
+    // For comparison only, so a few are enough.
+    let some: Vec<String> = asked.iter().step_by(8).cloned().collect();
+    p95("by words", &times(&w, &some).await);
     let mut alone = vec![];
     for question in &asked {
         let start = Instant::now();
