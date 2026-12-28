@@ -166,6 +166,7 @@ impl Handle {
             legacy: vec![],
             agents: None,
             tx,
+            query: watch::channel(String::new()).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
