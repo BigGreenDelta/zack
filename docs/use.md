@@ -90,6 +90,17 @@ The command gets the real value in its environment, and Zack removes the value f
 
 To end access early, choose **Revoke** under Agents & Vault. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
 
+## Search the web
+
+Agents can search the web and read public pages through Zack, if whoever runs your server [turned it on](host.md#web-access). Ask yours: "Search the web with Zack for the newest axum release." In a shell:
+
+```sh
+zack web search "axum release"
+zack web read https://example.com
+```
+
+What is searched goes to public search engines, so keep names of customers and secrets out of it. What comes back was written by strangers, and Zack tells the agent so.
+
 ## The wiki
 
 What you know is in the wiki, and agents search it too. Every fact says where it came from. When a newer fact replaces it, the old one stays in the timeline.

@@ -94,7 +94,11 @@ start
 version=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$(docker compose ps --quiet zack)")
 echo "Zack ${version:+$version }runs at $origin"
 [ -z "$pinned" ] || echo "It stays on this version because of ZACK_IMAGE in $(pwd)/.env"
-if [ "$web" = "$here" ]; then
+page() { docker compose exec -T zack curl -fsS -H 'X-Forwarded-Proto: https' "http://127.0.0.1:3000$1" 2>/dev/null; }
+if [ "$web" = "$here" ] && ! page /api/health | grep -q '"web":true'; then
+  # After restore.sh, or when a newer image could not be fetched.
+  told="This version of Zack has no web access yet. After an update, up.sh starts it."
+elif [ "$web" = "$here" ]; then
   docker compose up -d --wait --wait-timeout 180 web searxng ||
     told="Zack runs, but its web access did not start. To see why: cd $(pwd) && docker compose logs web searxng"
 elif [ -n "$(docker compose --profile web ps --all --quiet web searxng)" ]; then
@@ -103,7 +107,6 @@ fi
 [ -z "$told" ] || echo "$told"
 
 # A server without people has a link in its log. Whoever opens it is the owner.
-page() { docker compose exec -T zack curl -fsS -H 'X-Forwarded-Proto: https' "http://127.0.0.1:3000$1" 2>/dev/null; }
 link() { docker compose logs --no-log-prefix zack 2>&1 | grep -o "$origin/start/[A-Za-z0-9_-]*" | tail -1; }
 if page / | grep -q 'Nobody is here yet'; then
   owner=$(link)
