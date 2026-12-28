@@ -535,6 +535,12 @@ fn revoking_asks_once_and_a_key_is_added_elsewhere() {
         ui.s().toast.as_ref().unwrap().text,
         "Add it in your browser"
     );
+    ui.click("services");
+    assert!(ui.s().ov.is_none());
+    assert_eq!(
+        ui.s().toast.as_ref().unwrap().text,
+        "Connect them in your browser"
+    );
 }
 
 #[test]
