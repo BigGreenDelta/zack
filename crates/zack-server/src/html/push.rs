@@ -564,7 +564,7 @@ async fn notes(app: &App, device: &Device, since: i64, upto: i64) -> Result<Vec<
            SELECT s->>'kind' AS what,s->>'subject' AS subject,l.sync_seq AS seq
            FROM sync_log l,jsonb_array_elements(l.signals) s
            WHERE l.workspace_id=$1 AND l.sync_seq>$3 AND l.sync_seq<=$4 AND l.created_at>now()-interval '1 day'
-             AND s->'to' ? $2::text AND s->>'kind' IN ('approval','answer','outcome')
+             AND s->'to' ? $2::uuid::text AND s->>'kind' IN ('approval','answer','outcome')
            UNION ALL
            SELECT 'assigned',e.subjects[1],e.sync_seq FROM audit_events e
            JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id AND a.kind='human'
