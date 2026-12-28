@@ -361,13 +361,12 @@ impl Bench {
     }
     async fn zack(&self, args: &[&str], stdin: &str) -> Output {
         let mut child = self.command(args).stdin(Stdio::piped()).spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .await
-            .unwrap();
+        // One that has ended already takes nothing.
+        let mut input = child.stdin.take().unwrap();
+        if let Err(e) = input.write_all(stdin.as_bytes()).await {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        drop(input);
         child.wait_with_output().await.unwrap()
     }
 }
@@ -1560,6 +1559,33 @@ fn base_skill_is_installed_byte_for_byte() {
     install_skills(&homes, &bench.store);
     assert_eq!(fs::read_to_string(&claude).unwrap(), "edited");
 }
+/// Only Windows has this one so far.
+#[cfg(windows)]
+#[test]
+fn opencode_alone_has_the_skill_too() {
+    let (bench, other) = (Bench::new(), Bench::new());
+    let homes = Homes::at(&bench.home.0);
+    bench.home.write(".config/opencode/opencode.json", "{}");
+    let skill = bench.home.0.join(".config/opencode/skills/zack/SKILL.md");
+    for outcome in [Outcome::Installed, Outcome::Unchanged] {
+        let reports = install_skills(&homes, &bench.store);
+        assert_eq!((reports.len(), &reports[0].outcome), (1, &outcome));
+        assert_eq!(
+            fs::read(&skill).unwrap(),
+            zack_proto::BASE_SKILL_MD.as_bytes()
+        );
+    }
+    adapters::remove_clients(&Receipt::of(&bench.store).unwrap()).unwrap();
+    assert!(!bench.home.0.join(".config/opencode/skills").exists());
+
+    let mine = other
+        .home
+        .write(".config/opencode/skills/zack/SKILL.md", "my own skill");
+    let reports = install_skills(&Homes::at(&other.home.0), &other.store);
+    assert!(!reports[0].ok());
+    adapters::remove_clients(&Receipt::of(&other.store).unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "my own skill");
+}
 
 // Keys
 
@@ -1839,6 +1865,25 @@ async fn a_typed_or_piped_value_arrives_whole() {
     // What PowerShell makes of a line for a program.
     bench.zack(&set, "\u{feff}p\u{e4}ss\r\n").await;
     assert_eq!(value(1), "p\u{e4}ss");
+    // Neither the mark nor the line break counts, and nothing is cut.
+    let mut stored = 2;
+    for size in [8191, 8192, 8193] {
+        for (mark, end) in [
+            ("", ""),
+            ("\u{feff}", ""),
+            ("", "\r\n"),
+            ("\u{feff}", "\r\n"),
+        ] {
+            let text = "x".repeat(size);
+            let output = bench.zack(&set, &format!("{mark}{text}{end}")).await;
+            assert_eq!(output.status.success(), size <= 8192, "{size}");
+            if size <= 8192 {
+                assert!(value(stored) == *text, "{size}");
+                stored += 1;
+            }
+            assert_eq!(mock.op("key.set").len(), stored, "{size}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -4091,7 +4136,11 @@ async fn windows_has_the_listener_until_disconnect() {
         .unwrap();
     let first = next(detached).await;
     let line = system::at_login(&id).unwrap();
-    assert!(line.contains(BIN) && line.contains("--headless"), "{line}");
+    let quiet = match Path::new(BIN).with_file_name("zack-app.exe").is_file() {
+        true => r#"\zack-app.exe" --listener --profile"#.to_owned(),
+        false => format!(r#"conhost.exe" --headless "{BIN}" --profile"#),
+    };
+    assert!(line.contains(&quiet), "{line}");
 
     // Killed, it comes back by itself.
     os::end(first, true).await;
@@ -4108,15 +4157,39 @@ async fn windows_has_the_listener_until_disconnect() {
     os::end(keeper, true).await;
     until("the end", || os::born(second).is_none()).await;
     let mut agent = bench.command(&["--profile", &id, "daemon"]);
+    // Codex does not hand this on. PowerShell then looks through every module on the computer.
+    agent.env_remove("PSModulePath");
     let output = system::in_a_job(agent.as_std_mut());
     assert!(output.status.success(), "{}", err(&output));
     let third = next(second).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(pid().await, Some(third), "it ended with the agent");
 
-    os::service::end_service(&bench.store, &id, &homes).unwrap();
+    // Somebody made something else of the line, once also as another kind of value.
+    let file = bench.store.root().join(format!("listener-{id}.txt"));
+    let install =
+        async || connect::install_listener(&bench.store, &id, Path::new(BIN), &homes).await;
+    let end = || os::service::end_service(&bench.store, &id, &homes);
+    let launcher = format!(r#"C:\my\launcher.exe {line}"#);
+    for (kind, theirs) in [("REG_SZ", &launcher), ("REG_EXPAND_SZ", &line)] {
+        system::set_at_login(&id, kind, theirs);
+        assert!(install().await.unwrap_err().to_string().contains("Run key"));
+        assert!(end().unwrap_err().contains("Run key"));
+        assert_eq!(system::at_login(&id).as_ref(), Some(theirs), "{kind}");
+    }
+    // The line of a command in another place is ours, also without the file that knows it.
+    let old = format!(
+        r#""{}\System32\conhost.exe" --headless "C:\old\zack.exe" --profile{}"#,
+        std::env::var("SYSTEMROOT").unwrap(),
+        line.split_once("--profile").unwrap().1
+    );
+    system::set_at_login(&id, "REG_SZ", &old);
+    install().await.unwrap();
+    assert_eq!(system::at_login(&id).as_ref(), Some(&line));
+    fs::remove_file(&file).unwrap();
+    end().unwrap();
     assert_eq!(system::at_login(&id), None);
-    fs::remove_file(bench.store.root().join(format!("listener-{id}.txt"))).unwrap();
+    end().unwrap();
     daemon::stop(&bench.store, &id).await.unwrap();
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(pid().await, None);

@@ -41,6 +41,11 @@ if ($round -ge 2) {
     # The one console is the one of this script.
     $consoles = @($windows | Where-Object { $_ -match '^(ConsoleWindowClass|CASCADIA)' })
     check "no window of Zack: $($consoles -join '; ')" (-not ($consoles | Where-Object { $_ -match 'zack|conhost' }) -and $consoles.Count -le 1)
+    if (Test-Path C:\probe\zack-app.exe) {
+        $app = @($windows | Where-Object { $_ -match '\| Zack' })
+        check "the app starts it and shows nothing: $($app -join '; ')" (-not $app -and -not (Get-Process zack-app -ErrorAction SilentlyContinue))
+        say "the line: $((Get-ItemProperty $run)."Zack listener $id")"
+    }
 }
 if ($round -eq 2) {
     say "a line of more than 260 characters runs at login: $(Test-Path "$env:USERPROFILE\long.txt")"

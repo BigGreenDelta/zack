@@ -266,6 +266,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked -p zack-cli
       - name: Clients
         run: |
@@ -303,6 +305,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `migrate_v1` needs Postgres and belongs to the server, which does not run on Windows.
       - run: cargo test --locked -p zack-cli --no-fail-fast
       # The other lint job never sees the files for Windows.

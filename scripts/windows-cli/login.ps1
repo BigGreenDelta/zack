@@ -1,11 +1,12 @@
 ﻿# A real login of a person without rights on this machine, through its own remote desktop.
-# login.ps1 <folder with zack.exe and cli_flows.exe>: a login, one that starts the listener, and one where that is off.
+# login.ps1 <folder with zack.exe, cli_flows.exe and, if there is one, zack-app.exe>: a login, one that starts the listener, and one where that is off.
 param([string]$Programs)
 $Rounds = 3
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 New-Item -ItemType Directory -Force C:\probe\out | Out-Null
 Copy-Item "$PSScriptRoot\inside.ps1", "$PSScriptRoot\Seen.cs", "$Programs\zack.exe", "$Programs\cli_flows.exe" C:\probe
+if (Test-Path "$Programs\zack-app.exe") { Copy-Item "$Programs\zack-app.exe" C:\probe }
 # Stands for the server. It takes every token back and knows nothing else.
 @'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
