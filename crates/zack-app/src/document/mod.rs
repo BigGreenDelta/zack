@@ -552,10 +552,16 @@ impl Doc {
         // Whatever the parser passes over in silence, such as link definitions, is content too.
         let mut all: Vec<Leaf> = vec![];
         let mut at = 0;
-        let end = [s.len()];
-        let starts: Vec<usize> = list.iter().map(|l| l.start).skip(1).chain(end).collect();
+        // It stands as deep as what follows it, or that would lose its parent.
+        let place = |l: &Leaf| {
+            let column = s[line_start(s, l.start)..l.start].chars().count();
+            let column = if l.kind.is_item() { column } else { l.indent };
+            (l.start, l.depth, if l.depth == 0 { 0 } else { column })
+        };
+        let end = [(s.len(), 0, 0)];
+        let starts: Vec<_> = list.iter().skip(1).map(place).chain(end).collect();
         let first = list.first().map_or(s.len(), |l| l.start);
-        let gap = |from: usize, to: usize| {
+        let gap = |from: usize, (to, depth, indent): (usize, usize, usize)| {
             let to = if to == s.len() {
                 to
             } else {
@@ -567,15 +573,15 @@ impl Doc {
                 close: text.end,
                 text,
                 kind: Kind::Raw,
-                depth: 0,
-                indent: 0,
+                depth,
+                indent,
             })
         };
-        all.extend(gap(0, first));
-        for (l, next) in list.into_iter().zip(starts) {
+        all.extend(gap(0, (first, 0, 0)));
+        for (l, (next, depth, column)) in list.into_iter().zip(starts) {
             at = l.close.max(at);
             all.push(l);
-            all.extend(gap(at, next.max(at)));
+            all.extend(gap(at, (next.max(at), depth, column)));
         }
         let mut from = 0;
         for n in 0..all.len() {

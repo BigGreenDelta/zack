@@ -478,7 +478,10 @@ pub fn words(s: &State, b: &Block, prev: Option<&Block>) -> El {
     let body = match &b.kind {
         Part::Heading(l) => words(heading(*l)),
         Part::Rule => line().h(25.0).items_center().child(hair(t.line2)),
-        k if k.is_verbatim() => plate(t).child(flow(&text, CODE, t.ink)),
+        k if k.is_verbatim() => {
+            let code = flow(&text, CODE, t.ink);
+            plate(t).child(code.grow(1.0).w(0.0).min_w(0.0))
+        }
         _ => words(READ),
     };
     let (above, below) = space(b, prev);

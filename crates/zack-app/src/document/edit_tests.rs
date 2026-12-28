@@ -520,6 +520,15 @@ fn code_keeps_the_indentation_of_a_paste() {
     assert_eq!(e.doc.markdown(), "Aone\ntwo\n\nB");
 }
 
+#[test]
+fn a_heading_right_below_a_link_definition_is_pasted_as_it_was() {
+    let md = "- eins\r\n- zwei\r\n\n  [ref]: https://example.com 'Titel'\n  # Zahlungen";
+    let mut e = Editor::open("");
+    e.place(Caret::at(e.doc.blocks[0].id, 0));
+    e.paste_from(md, Source::Zack);
+    assert_eq!(e.doc.markdown(), md, "{:#?}", Doc::parse(md).blocks);
+}
+
 /// Every kind of block, cut out and put back.
 #[tear_pbt::test]
 fn cut_and_paste_gives_every_byte_back() {

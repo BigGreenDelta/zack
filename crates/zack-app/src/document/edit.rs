@@ -1399,7 +1399,7 @@ impl Editor {
             self.settle_in(&mut new, r.start);
             let known = 0..new.len();
             let ids = self.put(r, new, false, known);
-            self.repair(steps);
+            self.mend(steps, &ids);
             return self.land_on(ids[ids.len() - 1]);
         }
         let Some(c) = self.caret() else { return };
@@ -1432,7 +1432,7 @@ impl Editor {
             // In front of a block that stays as it is.
             let known = 0..new.len();
             let ids = self.put(n..n, new, false, known);
-            self.repair(steps);
+            self.mend(steps, &ids);
             return self.land_on(ids[ids.len() - 1]);
         }
         // In an empty block the paste takes its place, otherwise it goes between the two halves.
@@ -1469,8 +1469,8 @@ impl Editor {
             x.tail.push_str(trailing(&b.tail));
         }
         // Children of a list item stay behind everything that was pasted.
-        let ids = self.put(n..n + 1, all, false, known);
-        self.repair(steps);
+        let ids = self.put(n..n + 1, all, false, known.clone());
+        self.mend(steps, &ids[known]);
         self.land_on(ids[last]);
     }
     /// Make blocks from elsewhere stand as deep as block `n`.
@@ -1500,6 +1500,11 @@ impl Editor {
     }
     /// Blocks whose parent is gone move up until they have one.
     fn repair(&mut self, steps: usize) {
+        self.mend(steps, &[]);
+    }
+    /// [`Self::repair`], except for the blocks in `well`: they came with their parents.
+    fn mend(&mut self, steps: usize, well: &[u64]) {
+        let well: HashSet<u64> = well.iter().copied().collect();
         // Only what the last steps changed, and what stood nested below that, can have another
         // parent now. However odd the rest of the page is, it stays as it was written.
         let all = self.doc.blocks.len();
@@ -1519,6 +1524,9 @@ impl Editor {
             (0, all)
         };
         for n in from..to {
+            if well.contains(&self.doc.blocks[n].id) {
+                continue;
+            }
             // Once to a parent and once to its column. An item behind another marker in the same line,
             // as in `* *`, has no column of its own to move to.
             for _ in 0..2 {

@@ -656,15 +656,15 @@ fn words_of_a_page_that_is_gone_are_found_again() {
     let board = ui.board();
     ui.press_button("Copy");
     let copied = board.text().unwrap().to_string();
-    assert!(copied.contains("base and mine"), "{copied}");
-    assert!(!copied.contains("secret"), "{copied}");
+    // Only what this person wrote. The rest of the page may not be for them any more.
+    assert_eq!(copied.trim(), "and mine");
     ui.press_button("Discard");
     assert!(ui.0.find("not-saved").is_none());
     ui.0.state.undo(true);
     ui.frames();
     ui.press_button("Save as a new page");
     assert!(ui.0.find("not-saved").is_none());
-    assert_eq!(ui.md().trim_end(), "base and mine");
+    assert_eq!(ui.md().trim_end(), "and mine");
 }
 
 #[test]
@@ -770,8 +770,9 @@ impl Ui {
             .overflow_warnings()
             .into_iter()
             .map(|w| w.message)
-            // The handle of a block stands in the margin on purpose.
-            .filter(|w| !w.contains("/handle-"))
+            // The handle of a block stands in the margin on purpose, and so does the plate behind
+            // a link to another page.
+            .filter(|w| !w.contains("/handle-") && !w.contains("/back/"))
             .collect();
         assert_eq!(warnings, Vec::<String>::new(), "{what}");
         let (w, h) = self.0.viewport();
