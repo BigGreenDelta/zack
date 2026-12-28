@@ -129,3 +129,60 @@ async fn visibility_read_and_unredaction_share_the_workspace_lock() {
     let (result, ()) = tokio::join!(deliver(&l.app, &job), check);
     result.unwrap();
 }
+
+#[tokio::test]
+async fn narrower_replica_leaves_new_pilot_work_and_presses_for_its_peer() {
+    let mut l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    l.fake.lock().unwrap().fail_member = true;
+    assert_eq!(l.press(&msg, "UA", "1").await.0, 503);
+    l.sql("UPDATE connector_deliveries SET slack_next_attempt=now() WHERE workspace_id=$1")
+        .await;
+    l.ask().await;
+    Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = Some(l.b.actor.to_string());
+    assert!(claim(&l.app, l.ws).await.unwrap().is_none());
+    webhooks::recover_answer(&l.app, l.ws).await.unwrap();
+    l.enable().await;
+    webhooks::recover_answer(&l.app, l.ws).await.unwrap();
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 2);
+    assert_eq!(l.fake.lock().unwrap().edits.len(), 1);
+}
+
+#[tokio::test]
+async fn incomplete_history_delays_but_never_discards_decisions_and_summaries() {
+    for case in ["handoff", "takeover", "key", "summary"] {
+        let l = setup().await;
+        l.ask().await;
+        match case{
+            "handoff"=>l.sql("UPDATE requests r SET kind='handoff',state='pending_release',claimed_by=r.target_id WHERE workspace_id=$1").await,
+            "takeover"=>l.sql("WITH parent AS (INSERT INTO requests(workspace_id,kind,requester_id,state,body)
+                SELECT workspace_id,'handoff',requester_id,'released','{}' FROM requests WHERE workspace_id=$1 RETURNING id)
+                UPDATE requests SET kind='takeover',parent_id=(SELECT id FROM parent),deadline=NULL WHERE workspace_id=$1").await,
+            "key"=>l.sql("UPDATE requests SET kind='key' WHERE workspace_id=$1").await,
+            _=>{
+                l.ask().await;l.ask().await;
+                l.sql("UPDATE notification_outbox SET attempts=4 WHERE workspace_id=$1").await;
+            }
+        }
+        let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+        let mut tx = l.app.scoped(l.ws, l.a.actor).await.unwrap();
+        reserve(&mut tx, &job, 1, "DA", true).await.unwrap();
+        tx.commit().await.unwrap();
+        l.fake.lock().unwrap().truncated = true;
+        l.pending().await;
+        l.drain().await;
+        assert_eq!(
+            l.count("reason='unknown_delivery' AND status IN ('pending','claimed')")
+                .await,
+            if case == "summary" { 3 } else { 1 },
+            "{case}"
+        );
+        assert!(l.fake.lock().unwrap().posts.is_empty());
+        l.fake.lock().unwrap().truncated = false;
+        l.pending().await;
+        l.drain().await;
+        assert_eq!(l.fake.lock().unwrap().posts.len(), 1, "{case}");
+    }
+}

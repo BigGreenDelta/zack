@@ -670,7 +670,7 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
     l.drain().await;
     assert!(l.fake.lock().unwrap().posts.is_empty());
     assert_eq!(
-        l.count("status='parked' AND reason='unknown_delivery'")
+        l.count("status='pending' AND reason='unknown_delivery'")
             .await,
         1
     );

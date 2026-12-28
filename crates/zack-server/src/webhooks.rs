@@ -1194,10 +1194,12 @@ pub(crate) async fn recover_answer(app: &App, ws: Id) -> Result<(), ErrorCode> {
          WHERE workspace_id=$1 AND id=(
            SELECT d.id FROM connector_deliveries d JOIN connectors c ON c.workspace_id=d.workspace_id AND c.id=d.connector_id
            WHERE d.workspace_id=$1 AND d.state='pending' AND d.safe_payload->>'type'='answer'
+           AND EXISTS(SELECT FROM notification_outbox o WHERE o.workspace_id=d.workspace_id
+             AND o.id=(d.safe_payload->'tap'->>'outbox')::uuid AND o.recipient=ANY($2))
            AND coalesce(d.slack_next_attempt,d.received_at+interval '15 seconds')<=now()
            AND (c.slack_retry_at IS NULL OR c.slack_retry_at<=now())
            ORDER BY received_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED) RETURNING id")
-        .bind(ws).fetch_optional(&mut *tx).await.map_err(db)?;
+        .bind(ws).bind(crate::slack::audience(app).unwrap_or_default()).fetch_optional(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
     if let Some(id) = pending {
         let _ = process_answer(app, ws, id).await;

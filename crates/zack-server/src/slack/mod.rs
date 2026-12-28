@@ -4,7 +4,7 @@ mod delivery;
 mod settings;
 
 use crate::{App, db, keys::sha256, sync::advance};
-pub(crate) use delivery::{enabled_for, health, run, verify_answer};
+pub(crate) use delivery::{audience, enabled_for, health, run, verify_answer};
 use reqwest::Client;
 use serde_json::{Value, json};
 pub(crate) use settings::{save, settings};

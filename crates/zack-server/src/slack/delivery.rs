@@ -4,7 +4,7 @@ use super::{Failure::*, *};
 use std::sync::{Arc, atomic::Ordering};
 use tokio::sync::watch;
 
-fn audience(app: &App) -> Option<Vec<Id>> {
+pub(crate) fn audience(app: &App) -> Option<Vec<Id>> {
     let mut ids = app
         .config
         .slack_delivery
@@ -196,6 +196,7 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
         "WITH candidate AS (
            SELECT o.id FROM notification_outbox o JOIN workspaces w ON w.id=o.workspace_id
            WHERE o.workspace_id=$1 AND w.slack_active AND o.item IS NOT NULL AND
+           (o.recipient=ANY($2) OR o.template_args ? 'redact' OR o.uncertain) AND
            (o.slack_batch IS NULL OR o.slack_batch=o.id) AND
            NOT EXISTS(SELECT FROM connectors c WHERE c.workspace_id=$1 AND c.id=o.connector_id AND c.slack_retry_at>now()) AND
            ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
@@ -213,7 +214,7 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
             AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND 'request:'||r.id::text=o.item
               AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state IN ('pending','pending_release')
                  AND (r.deadline IS NULL OR r.deadline>now())))) AS expired")
-        .bind(ws).fetch_optional(&mut *tx).await.map_err(db)?;
+        .bind(ws).bind(audience(app).unwrap_or_default()).fetch_optional(&mut *tx).await.map_err(db)?;
     let Some(r) = row else { return Ok(None) };
     let mut job = Job {
         ws,
@@ -410,7 +411,7 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
     };
     let mut tx = app.scoped(j.ws, j.person).await?;
     super::lock(&mut tx, j.ws).await?;
-    let mut message = if open_question(&mut tx, j).await? {
+    let mut message = if open_decision(&mut tx, j).await? {
         let id = j.item.trim_start_matches("request:");
         card(
             app,
@@ -431,11 +432,14 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
     Ok(ts)
 }
 
-async fn open_question(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
+async fn open_decision(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
     let issue: Option<Option<Id>> = sqlx::query_scalar(
-        "SELECT issue_id FROM requests WHERE workspace_id=$1
-      AND 'request:'||id::text=$2 AND kind='ask' AND target_id=$3 AND archived_at IS NULL
-      AND (state='fallback' OR (state='pending' AND deadline>now()))",
+        "SELECT r.issue_id FROM requests r LEFT JOIN actors c ON c.workspace_id=r.workspace_id AND c.id=r.claimed_by
+      WHERE r.workspace_id=$1 AND 'request:'||r.id::text=$2 AND r.archived_at IS NULL
+        AND ((r.kind='ask' AND r.state='fallback' AND r.target_id=$3)
+        OR ((r.deadline IS NULL OR r.deadline>now()) AND (
+          (r.kind IN ('ask','takeover','key') AND r.state='pending' AND r.target_id=$3)
+          OR (r.kind='handoff' AND r.state='pending_release' AND coalesce(c.owner_id,c.id)=$3))))",
     )
     .bind(j.ws)
     .bind(&j.item)
@@ -605,18 +609,29 @@ async fn history_receipt(
 async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<String, Failure> {
     if j.uncertain {
         let dm = j.dm.as_deref().ok_or(Permanent("unknown_delivery"))?;
-        if let Some(ts) =
-            history_receipt(app, bot, installation.get("slack_bot"), dm, &j.oldest, j.id).await?
-        {
-            return Ok(ts);
-        }
-        // Only a complete negative lookup permits retrying a lost open
-        // question. Render checks its state again immediately before posting.
-        if !j.batch && j.post_outcome.as_deref() != Some("post_5xx") {
+        let history =
+            history_receipt(app, bot, installation.get("slack_bot"), dm, &j.oldest, j.id).await;
+        let complete = match history {
+            Ok(Some(ts)) => return Ok(ts),
+            Ok(None) => true,
+            Err(Permanent("unknown_delivery")) => false,
+            Err(failure) => return Err(failure),
+        };
+        // Incomplete history never authorizes a new post. Keep checking
+        // until the decision closes or the original outcome is known.
+        if !complete || j.post_outcome.as_deref() != Some("post_5xx") {
             let mut tx = app.scoped(j.ws, j.person).await?;
-            if j.event != "request.opened" || !open_question(&mut tx, j).await? {
+            let open =
+                j.batch || (j.event == "request.opened" && open_decision(&mut tx, j).await?);
+            if !open {
                 return Err(Permanent("unknown_delivery"));
             }
+            if !complete {
+                return Err(Retry("unknown_delivery", 0));
+            }
+        }
+        if j.batch && !enabled_for(app, j.person) {
+            return Err(Retry("pilot_changed", 0));
         }
         if !j.batch {
             // Resolve all ambiguous posts before grouping the due retries.
