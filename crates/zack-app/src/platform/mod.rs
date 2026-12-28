@@ -106,10 +106,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         });
     })
     .on_ready(|_| rune::handoff::signal_ready())
-    .on_focus(|s, focused, _| {
-        s.shell.focused = focused;
-        s.shell.update.focused(focused);
-    })
+    .on_focus(|s, focused, _| focus(s, focused))
     .on_placement(window::moved)
     .on_quit(|s, _| {
         window::save(s);
@@ -117,8 +114,19 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     })
 }
 
+fn focus(s: &mut State, focused: bool) {
+    s.shell.focused = focused;
+    s.shell.update.focused(focused);
+}
+
 /// Runs after every poll of the state, also while the window is hidden.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    // macOS says nothing about the focus of a window the red button hides. Without this question
+    // Zack would believe somebody is looking and keep every notification to itself.
+    let asks = cfg!(target_os = "macos") && s.shell.window.is_some();
+    if asks && s.shell.focused && !rune_notify::app_focused() {
+        focus(s, false);
+    }
     window::poll(s, now);
     frame::dress(s, tx);
     let linked = links::poll(s, tx);

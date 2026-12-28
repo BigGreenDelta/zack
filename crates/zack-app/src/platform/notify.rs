@@ -227,6 +227,8 @@ pub(super) fn rehearse(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     r.due = None;
+    println!("asking: focused {}", s.shell.focused);
+    let r = &mut s.shell.rehearsal;
     r.look = Some(now + 5.0);
     tx.wake_after(Duration::from_secs(5));
     let Some(first) = s.db.inbox.first().cloned() else {
