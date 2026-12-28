@@ -243,6 +243,7 @@ pub(crate) async fn found(
 /// Looks up only the nearest texts, a quarter of `most`, among the `most` nearest passages. `None`
 /// when the list could differ from the one among all: fewer than 100 visible texts are nearer
 /// than the cut.
+#[allow(clippy::too_many_arguments)]
 async fn found_among(
     tx: &mut Tx<'_>,
     viewer: &Viewer,

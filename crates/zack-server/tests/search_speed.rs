@@ -193,7 +193,7 @@ async fn search_stays_fast_in_a_large_workspace() {
             both = p95("by words and meaning, again", &times(&w, &asked).await);
         }
     }
-    // Compares letters with every text that shares some, so it is slower. Not in the limit.
+    // One word that no text has is looked up among all words of the workspace. Not in the limit.
     let misspelled = [
         "Rufbereitschfat",
         "Urlaubsantarg",
