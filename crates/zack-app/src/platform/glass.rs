@@ -142,3 +142,39 @@ pub fn below(s: &State, size: (f32, f32), root: El) -> El {
         .system_material(SystemMaterial::Sidebar)
         .child(root)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Act;
+    use crate::{keys, views};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn a_system_without_glass_says_why_and_leaves_the_setting_alone() {
+        let s = State::mock();
+        s.shell.glass.why.set(Some("X11 cannot blur windows"));
+        let mut rt = Runtime::new(s, views::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.hooks.on_key_capture = Some(keys::capture);
+        rt.update(|s, tx| s.run(Act::ThemePicker, tx));
+        rt.frame(0.0);
+        let said = |rt: &Runtime<State>| {
+            let all = rt.elements();
+            all.iter()
+                .any(|e| e.text.as_deref() == Some("X11 cannot blur windows"))
+        };
+        assert!(said(&rt));
+        let before = rt.state.t.seeds.glass;
+        rt.key(KeyEvent {
+            key: Key::Up,
+            mods: Mods::default(),
+        });
+        rt.frame(0.1);
+        assert_eq!(rt.state.t.seeds.glass, before);
+        let (x, y) = rt.find("glass").expect("the slider stays in its place");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert_eq!(rt.state.t.seeds.glass, before);
+    }
+}

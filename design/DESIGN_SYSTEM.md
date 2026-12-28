@@ -33,6 +33,8 @@ Reference implementation: `approved.html`. All sizes are logical points. Rune na
 
 **Glass ground.** The window root paints `gradient(#2E3746, #12161E)` top to bottom. Sidebar has no fill of its own. The ground never moves. The panel is a 54% tint, so the ground stays visible through it from top to bottom. That is what sets Glass apart from Obsidian Dark. `backdrop_blur(22)` on `overlay` and `drawer` only. With reduced transparency Rune skips the blur; the 0.8 and 0.88 tints keep text readable without it.
 
+**Real glass.** The values above are glass at 0, a painted ground. `Glass` in the theme popover goes from 0 (solid) to 100 (as clear as text allows) in steps of 5, for each theme by itself: 60 for Subtle Glass, 0 for the other three. Above 0 the system blurs the desktop behind the window (macOS material, Windows 11 Acrylic, blur of a Wayland desktop) and `look.rs` works out every colour: ground and panel become tints, the ground goes deeper, and each text colour moves until it reaches 4.5:1 on the worst surface over the worst wallpaper, glyphs 3:1. A colour gets vivid before it gets pale, so the orange of "needs you" stays orange. The list, the issue and the wiki lie on the panel, which covers more than the sidebar. Without a blur, with "Reduce transparency" and on Windows behind another window the solid values apply, and the popover says why the slider rests.
+
 **Glass edge.** Main panel, decision card, connect box, drawer, overlays and the selection capsule get one child on the top edge, 1 pt high, inset 10 pt left and right: `linear_gradient(PI/2, [(0.0, white@0), (0.1, white@.44), (0.36, white@.34), (0.62, white@.52), (0.88, white@.38), (1.0, white@0)])`. That is the only metal in the app.
 
 ### 1.2 Ink

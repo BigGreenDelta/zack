@@ -18,6 +18,7 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool paint);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string path, uint how);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
@@ -76,6 +77,31 @@ foreach ($theme in 'dark', 'light', 'black', 'glass') {
   Start-Sleep 1.5
   Check "closing the $theme window ends Zack" ($null -eq (Get-Process zack-app -ErrorAction SilentlyContinue))
   Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+
+# Glass over a loud wallpaper. A server without a graphics card has no Acrylic: then the window is solid
+# and the theme popover says why.
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' EnableTransparency 1
+python (Join-Path $PSScriptRoot 'loud.py') "$env:TEMP\loud.png"
+[void][Win]::SystemParametersInfo(20, 0, "$env:TEMP\loud.png", 3)
+Note "graphics: $((Get-CimInstance Win32_VideoController).Name -join ', '), build $([Environment]::OSVersion.Version.Build)"
+foreach ($look in 'glass 0', 'glass 50', 'glass 100', 'light 0', 'light 50', 'light 100') {
+  $theme, $n = $look -split ' '
+  Set-Content "$data\theme" "$theme steel ${theme}:$n"
+  Start-Process $target -ArgumentList '--mock'
+  $h = Window
+  Check "the $theme window opens at glass $n" ($null -ne $h)
+  if (-not $h) { continue }
+  [void][Win]::MoveWindow($h, 60, 40, [Math]::Min(1300, $screen.Width - 120), [Math]::Min(820, $screen.Height - 120), $true)
+  [void][Win]::SetForegroundWindow($h); Start-Sleep 2
+  Shot "glass-$theme-$n-active"
+  if ($n -eq '100') {
+    [Windows.Forms.SendKeys]::SendWait('+v'); Start-Sleep 1; Shot "glass-$theme-$n-popover"
+    $other = Start-Process notepad -PassThru; Start-Sleep 2; Shot "glass-$theme-$n-inactive"
+    Stop-Process $other -Force
+  }
+  Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 1
 }
 
 Remove-Item "$data\theme"

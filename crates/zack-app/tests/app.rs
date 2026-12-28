@@ -158,6 +158,28 @@ fn shift_v_changes_theme_and_accent_live() {
 }
 
 #[test]
+fn glass_belongs_to_a_look_and_moves_with_keys_and_pointer() {
+    let mut ui = Ui::new();
+    ui.keys("V2");
+    assert_eq!(ui.s().t.seeds.glass, 0, "Obsidian Dark starts solid");
+    ui.key(Key::Up);
+    ui.key(Key::Up);
+    assert_eq!(ui.s().t.seeds.glass, 20);
+    ui.keys("4");
+    assert_eq!(ui.s().t.seeds.glass, 60, "Subtle Glass is glass by itself");
+    ui.keys("2");
+    assert_eq!(ui.s().t.seeds.glass, 20, "and each look keeps its own");
+    for _ in 0..3 {
+        ui.key(Key::Down);
+    }
+    assert_eq!(ui.s().t.seeds.glass, 0);
+    // The middle of the slider is half.
+    ui.click("glass");
+    assert_eq!(ui.s().t.seeds.glass, 50);
+    assert!(ui.has("theme-popover"));
+}
+
+#[test]
 fn space_peeks_and_v_toggles_the_board() {
     let mut ui = Ui::new();
     ui.keys("ga");
