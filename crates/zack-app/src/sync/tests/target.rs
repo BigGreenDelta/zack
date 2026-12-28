@@ -1174,7 +1174,7 @@ fn a_result_is_meant_by_name_not_by_place() {
         db.issues.insert(0, Issue::new(id, title, Stored::Todo));
     };
     // The news and Enter wait together. Somebody else's new issue is first now.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     assert_eq!(d.marked(), Some(0));
     d.down(Key::Enter);
     d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
@@ -1182,7 +1182,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
 
     // One frame later the mark went down with its row, and a click takes the row it is on.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
     d.wait(0.0);
     assert_eq!(d.marked(), Some(1));
@@ -1190,7 +1190,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
 
     // A pointer that rests marks nothing by itself, one that moves does.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     let (x, y) = d.ui.find("pal-Open(\"Z-214\")").unwrap();
     d.ui.pointer_move(x, y);
     d.wait(0.0);
@@ -1202,7 +1202,7 @@ fn a_result_is_meant_by_name_not_by_place() {
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
 
     // It went away: Enter runs nothing until something is marked again.
-    let mut d = ask("more work 4");
+    let mut d = ask("work 4");
     d.down(Key::Enter);
     d.sync(|db| db.issues.retain(|i| i.id != "Z-204"));
     d.next(1.0 / 60.0);
