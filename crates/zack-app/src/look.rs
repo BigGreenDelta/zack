@@ -209,6 +209,16 @@ pub fn readable(ink: Color, grounds: &[Color], least: f32, dark: bool) -> Color 
         .unwrap_or(end)
 }
 
+/// Half way to the fullest colour of the same hue. Dark brown on a light look reads as black, a
+/// richer brown does not. Only half, or "blocked" would turn into the amber of "working".
+fn richer(c: Color) -> Color {
+    let all = [encode(c.r), encode(c.g), encode(c.b)];
+    let hi = all.iter().fold(0.0, |a: f32, b| a.max(*b));
+    let lo = all.iter().fold(1.0, |a: f32, b| a.min(*b));
+    let full = all.map(|x| ((x - lo) / (hi - lo).max(0.01) * hi * 255.0).round() as u8);
+    blend(c, Color::srgb_u8(full[0], full[1], full[2]), 0.5)
+}
+
 // ── Glass ──────────────────────────────────────────────────────────────────
 
 /// A little above 4.5 and 3, because the screen rounds.
@@ -269,9 +279,13 @@ pub fn thin(s: &Tokens, glass: u8, behind: Behind) -> Tokens {
     let dark = s.theme.is_dark();
     let text = |c: Color| readable(c, &grounds.text, TEXT, dark);
     let glyph = |c: Color| readable(c, &grounds.text, GLYPH, dark);
+    let word = |c: Color| match text(c) {
+        same if dark || same == c => same,
+        _ => text(blend(c, richer(c), k)),
+    };
     let status = |x: Status| Status {
         glyph: glyph(x.glyph),
-        ink: text(x.ink),
+        ink: word(x.ink),
         ..x
     };
     let b = &mut t.base;
@@ -457,6 +471,16 @@ mod tests {
                 let d = (hues[a] - hues[b]).abs();
                 assert!(d.min(360.0 - d) > 12.0, "{name}: {hues:?}");
             }
+            // The same hue: blocked is the quiet one of the two.
+            let spread = |c: Color| {
+                let all = [encode(c.r), encode(c.g), encode(c.b)];
+                all.iter().fold(0.0, |a: f32, b| a.max(*b))
+                    - all.iter().fold(1.0, |a: f32, b| a.min(*b))
+            };
+            let (quiet, loud) = (spread(t.blocked.ink), spread(t.working.ink));
+            assert!(quiet < 0.85 * loud, "{name}: {quiet} next to {loud}");
+            let solid = spread(Tokens::new(t.theme, Accent::Steel).blocked.ink);
+            assert!(quiet > 0.9 * solid, "{name}: {quiet}, solid {solid}");
         });
     }
     fn hue(c: Color) -> f32 {
