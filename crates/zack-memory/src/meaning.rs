@@ -206,6 +206,27 @@ pub(crate) async fn found(
     kinds: &Option<Vec<String>>,
     at: Time,
 ) -> Result<Vec<Found>, ErrorCode> {
+    // The nearest few hundred are enough, unless the reader may not see most of them.
+    match found_among(tx, viewer, question, input, kinds, at, 300).await? {
+        Some(found) => Ok(found),
+        None => {
+            let all = found_among(tx, viewer, question, input, kinds, at, i64::MAX).await?;
+            all.ok_or(ErrorCode::Unavailable)
+        }
+    }
+}
+
+/// Looks up only the `most` nearest texts. `None` when the list could differ from the one
+/// among all texts: a rank up to 100 is missing, or its score is not above the cut.
+async fn found_among(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    question: &Question,
+    input: &SearchInput,
+    kinds: &Option<Vec<String>>,
+    at: Time,
+    most: i64,
+) -> Result<Option<Vec<Found>>, ErrorCode> {
     let (_, excluded) = split_query(&input.query);
     // A match has all words of the query as one of the dictionaries reads them. So it has the
     // longest, which few texts share. With an operator a text can match without it.
@@ -223,38 +244,43 @@ pub(crate) async fn found(
     } else {
         ""
     };
+    // One row without an object says that nothing was found.
     type Columns = (
-        String,
-        Id,
-        i64,
-        String,
-        Time,
+        bool,
+        Option<i64>,
+        Option<i64>,
         Option<String>,
+        Option<Id>,
         Option<i64>,
-        Option<i64>,
+        Option<String>,
+        Option<Time>,
+        Option<String>,
     );
     let rows: Vec<Columns> = sqlx::query_as(&format!(
         "WITH RECURSIVE {HIDDEN}, {OBJECTS}, q AS MATERIALIZED (
             SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
                 websearch_to_tsquery('simple',$6) AS plain,
                 websearch_to_tsquery('german',$10)||websearch_to_tsquery('english',$10)||websearch_to_tsquery('simple',$10) AS excluded
+         ), nearest AS MATERIALIZED (
+            SELECT document_id AS doc,max(near) AS near FROM (SELECT document_id,-(embedding <#> (SELECT $8::vector)) AS near
+                FROM search_passages WHERE workspace_id=$1 AND model=$7 AND embedding IS NOT NULL) p
+                WHERE near>=$9 GROUP BY document_id ORDER BY near DESC LIMIT $11
          ), texts AS MATERIALIZED (
             SELECT doc,max(words) AS words,max(near) AS near FROM (
                 SELECT d.id AS doc,ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain) AS words,NULL::float8 AS near
                     FROM q,search_documents d WHERE d.workspace_id=$1 AND {sharing} d.ts_multi @@ q.multi
                 UNION ALL
-                SELECT document_id,NULL,near FROM (SELECT document_id,-(embedding <#> (SELECT $8::vector)) AS near
-                    FROM search_passages WHERE workspace_id=$1 AND model=$7 AND embedding IS NOT NULL) p WHERE near>=$9
+                SELECT doc,NULL,near FROM nearest
             ) x GROUP BY doc
          ), known AS MATERIALIZED (
             SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.words,t.near FROM q,texts t
-                JOIN search_documents d ON d.workspace_id=$1 AND d.id=t.doc
+                JOIN LATERAL (SELECT * FROM search_documents WHERE workspace_id=$1 AND id=t.doc LIMIT 1) d ON true
                 JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
                 WHERE $10='' OR NOT d.ts_multi @@ q.excluded
             UNION ALL
             SELECT kind,object_id,NULL,NULL,NULL FROM search_sources
                 WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
-         ), visible AS (
+         ), visible AS MATERIALIZED (
             SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,coalesce(k.words,unread.words) AS words,k.near
             FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
             LEFT JOIN LATERAL (
@@ -272,8 +298,11 @@ pub(crate) async fn found(
                 CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY words DESC NULLS LAST,kind='fact',kind,id) END AS words,
                 CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
             FROM visible
-         ) SELECT kind,id,rev,title,at,source_ref,CASE WHEN words<=100 THEN words END,CASE WHEN near<=100 THEN near END
-            FROM ranked WHERE words<=100 OR near<=100"
+         ) SELECT (SELECT count(*) FROM nearest)<$11
+                OR (SELECT count(*) FROM visible WHERE near>(SELECT min(near) FROM nearest))>=100 AS complete,
+                CASE WHEN words<=100 THEN words END AS words,CASE WHEN near<=100 THEN near END AS near,
+                kind,id,rev,title,at,source_ref
+            FROM (SELECT) one LEFT JOIN ranked ON words<=100 OR near<=100"
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)
@@ -285,13 +314,18 @@ pub(crate) async fn found(
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
     .bind(&excluded)
+    .bind(most)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let split = |(kind, id, rev, title, at, source, words, near)| {
-        ((kind, id, rev, title, at, source, vec![]), words, near)
+    if rows.iter().any(|row| !row.0) {
+        return Ok(None);
+    }
+    let object = |(_, words, near, kind, id, rev, title, at, source): Columns| {
+        let row = (kind?, id?, rev?, title?, at?, source, vec![]);
+        Some((row, words, near))
     };
-    Ok(rows.into_iter().map(split).collect())
+    Ok(Some(rows.into_iter().filter_map(object).collect()))
 }
 
 #[derive(Debug, PartialEq)]
