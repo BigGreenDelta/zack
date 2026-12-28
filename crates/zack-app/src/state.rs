@@ -11,6 +11,7 @@ use zack_proto::{KeyName, Secret};
 
 pub mod contacts;
 mod drafts;
+mod shown;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
 
@@ -382,6 +383,7 @@ pub struct State {
     ids: u64,
     pending: Vec<(f64, Timer)>,
     timers: Vec<(f64, Timer)>,
+    sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
 }
@@ -504,6 +506,7 @@ impl State {
             ids: 0,
             pending: vec![],
             timers: vec![],
+            sight: Default::default(),
             chord: None,
             prefs: None,
         };
@@ -772,10 +775,10 @@ impl State {
             );
         }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return;
+            return self.say("Pick at least one answer first.", ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return;
+            return self.say("Select a key first.", ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
             return;
@@ -1291,7 +1294,8 @@ impl State {
         self.repair_contacts();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
-    pub fn replace_db(&mut self, db: Db) {
+    pub fn replace_db(&mut self, mut db: Db) {
+        shown::keep_ticks(&self.db, &mut db);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -1383,6 +1387,9 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
+        if self.stops(&act, tx) {
+            return;
+        }
         if let Act::CopyDraft = act
             && let Some(Overlay::Conflict(p)) = &self.ov
             && let Some(text) = p.draft_text()
@@ -1483,15 +1490,19 @@ impl State {
         for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
             changed |= self.fire(t);
         }
+        changed |= self.window(tx.window_visible());
         changed |= self.hear();
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
+        self.close_stale_menu(tx);
         self.arm(tx);
         changed
     }
     /// What the worker says since the last time. True if there was something.
     pub(crate) fn hear(&mut self) -> bool {
+        let before = self.before_news();
+        let mut closed = false;
         let news = self.live.as_mut().map(|l| l.drain()).unwrap_or_default();
         let changed = !news.is_empty();
         for n in news {
@@ -1501,7 +1512,7 @@ impl State {
                     self.replace_db(*db);
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => self.close(text),
+                sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
                     offline,
@@ -1596,6 +1607,7 @@ impl State {
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
+        self.after_news(before, closed);
         changed
     }
     /// Scenes are still pictures: nothing in them expires.
@@ -1616,7 +1628,9 @@ impl State {
             }
             Timer::Close => {
                 if let Some(why) = self.closing.clone() {
-                    self.close(why);
+                    let before = self.before_news();
+                    let closed = self.close(why);
+                    self.after_news(before, closed);
                 }
                 true
             }
@@ -1890,7 +1904,9 @@ impl State {
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
-                let remote = self.ask(&id).and_then(|a| a.remote.clone());
+                let Some(remote) = self.ask(&id).map(|a| a.remote.clone()) else {
+                    return;
+                };
                 let msg = match z {
                     Snooze::Hour => "Snoozed for 1 hour",
                     Snooze::Tomorrow => "Snoozed until tomorrow",

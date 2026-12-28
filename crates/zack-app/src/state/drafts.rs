@@ -288,11 +288,12 @@ impl State {
     }
 
     /// The login ended. The screen is cleared once every word on it is on the disk, and not before.
-    pub(crate) fn close(&mut self, why: String) {
+    /// True if it is cleared.
+    pub(crate) fn close(&mut self, why: String) -> bool {
         // Nothing of the workspace is on screen, only what somebody typed over the empty window.
         if !self.drafts_known && self.db.who.is_empty() {
             self.locked = Some(why);
-            return;
+            return true;
         }
         let news = self.closing.as_ref() != Some(&why) || self.toast.is_none();
         match self.keep_text() {
@@ -302,11 +303,13 @@ impl State {
                 }
                 self.closing = Some(why);
                 self.after(2.0, Timer::Close);
+                false
             }
             _ => {
                 let last = self.drafts();
                 self.lock(why);
                 self.typed_last = Some(last);
+                true
             }
         }
     }

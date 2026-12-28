@@ -1122,9 +1122,11 @@ pub fn team(s: &State) -> El {
                 .children(rows);
         }
     }
-    let e = overlay(t, e)
-        .raise()
-        .modal(true, |s: &mut State| s.team = false);
+    let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
+        if s.team {
+            s.run(Act::Team, tx);
+        }
+    });
     grow(s, e.pin(Some(8.0), None, None, Some(58.0)))
 }
 
