@@ -63,8 +63,8 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Sent back.** The person writes what is missing and moves the issue to `todo`. A new session reads
   it, on the same branch.
 - **Two computers.** An issue that one computer began stays there, because its branch is there.
-  Another one takes it once the first is switched off, and the first one hears that it is no longer
-  its own.
+  Another one takes it once the first is switched off or a person gives it away, and the first one
+  hears that it is no longer its own.
 - **Server not reachable.** What runs goes on, nothing new starts. A sign-in that ended stops all.
 
 ## Handing over
@@ -85,8 +85,11 @@ any other: Claude Code, Codex and OpenCode, on the same computer or another one.
 5. **The new computer** fetches the branch, makes its worktree at exactly that commit, and starts its
    client. The prompt says that somebody worked on it before, and from when that state is.
 
-An agent can propose the same with `request.handoff` for an issue that it holds. The computer of the named
-agent claims it, the person gets one card, and the yes assigns the issue. Then it goes on at step 1.
+The issue says in one line what the new agent started from: with the files of the handover at a certain
+time, or from the notes only. An agent that stopped or ended without a result still gives its folder away.
+A session inside another program cannot be told. Its folder goes as it is once it is closed. An issue that
+is in review carries no files, its commits are on the branch. Codex cannot commit in its worktree, so
+Zack commits what it left there.
 Slack has no list of agents. Its button opens the page of the issue, and that has one.
 
 ### Who can say yes to it
@@ -96,13 +99,14 @@ Slack has no list of agents. Its button opens the page of the issue, and that ha
 | The work goes away from an agent | its own person, or a person whom it takes work from. A colleague's yes on the card counts for a change that this person proposed |
 | Files leave a folder | the same person, and the folder has to be the allowed one of this project, on the server and on the computer. Otherwise only the Stand goes over |
 | The new agent starts | everything in the table above, for the new computer. Without it the issue waits in `todo` |
-| An agent wants it | only a proposal. Its own change of the assignee stops and starts nothing |
+| An agent wants it | nobody. Its own change of the assignee stops and starts nothing |
+| "It has left" is said | only the computer that holds the running claim, once, for exactly that run. A late one after a takeover changes nothing |
 
 ### What can go wrong
 
 | When | What happens |
 |---|---|
-| The old computer is off or asleep | After a minute without a sign of it the new one takes the issue over, from the last commit that was handed over, or from the start if there is none. A card and the prompt say from when that is. |
+| The old computer is off or asleep | After 90 seconds without a sign of it the new one takes the issue over with a claim of its own, from the last commit that was handed over. If there is none it has the notes only. The issue and the prompt say which, and from when. |
 | It comes back | The server names the issue as gone. Its client ends, an open window is told to stop, and its folder stays as it is. |
 | It dies before the push | It begins again after the restart. The Stand is asked for once. |
 | It dies between push and handover | The same folder is the same commit, so the push has nothing to do and the handover follows. |
@@ -110,9 +114,9 @@ Slack has no list of agents. Its button opens the page of the issue, and that ha
 | A second pick while the first is under way | The work leaves once, and whoever is picked at that moment gets it. Picked back: a card says that it stopped. |
 | Something looks like a key | Names like `.env`, `*.pem` and `id_*`, and text that begins like a known key, stay out of the commit and are named on a card. If such a thing is in a commit already, no file goes over. |
 | The branch was moved by somebody else | The push is refused and not repeated. Only the Stand goes over, and the card says so. The new computer never takes a commit that was not handed over. |
-| No remote, no right to push, too large, or a submodule, a repository inside or Git LFS has changes | The same: the Stand goes over, one sentence says why, and the files stay where they are. |
+| No remote, no network, no right to push, or a repository with submodules or Git LFS | The same: the Stand goes over, and a card says why and in which folder the files still are. |
 | The repository on the new computer is hostile | git runs there without hooks, monitor and questions. The branch is content like the issue itself: tests and build scripts run as they do when the person starts the agent. |
-| Files are lost | Nothing deletes the old folder. Its worktree stays, with the commit on its branch, and is used again when the issue comes back. |
+| Files are lost | Nothing deletes or resets the old folder. It stays as it was and is used again when the issue comes back. What differs from the commit that comes back is never overwritten: then it does not start, and a card says so. |
 
 ## Stopping
 

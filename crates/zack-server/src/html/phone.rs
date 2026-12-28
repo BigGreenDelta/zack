@@ -155,14 +155,22 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
 // Forms
 
 /// Who can take an issue and where it can go: the field, the id and the name. What is chosen now is always among it.
+/// An agent says where it is and whether it can begin.
 async fn choices(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     chosen: [&str; 2],
 ) -> Result<Vec<(String, Id, String)>, ErrorCode> {
     sqlx::query_as(
-        "(SELECT 'assignee' AS field,a.id,a.name||' @'||a.handle||coalesce(', agent of '||o.name,'') AS name FROM actors a
-          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND a.kind='agent'
+        "(SELECT 'assignee' AS field,a.id,a.name||' @'||a.handle||coalesce(', agent of '||o.name,'')||
+            CASE WHEN a.kind='agent' THEN coalesce(' · '||s.machine||' · '||s.state,' · offline') ELSE '' END AS name FROM actors a
+          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND o.id<>$2 AND a.kind='agent'
+          LEFT JOIN LATERAL (SELECT c.device_label AS machine,
+              CASE WHEN n.here AND s.state<>'idle' THEN 'working' WHEN n.here AND s.listener THEN 'ready' ELSE 'offline' END AS state
+            FROM agent_sessions s JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id
+            CROSS JOIN LATERAL (SELECT s.last_seen>now()-interval '90 seconds' AS here) n
+            WHERE s.workspace_id=a.workspace_id AND c.actor_id=a.id AND s.archived_at IS NULL AND c.revoked_at IS NULL
+            ORDER BY n.here AND s.state<>'idle' DESC,n.here AND s.listener DESC,s.last_seen DESC LIMIT 1) s ON true
           WHERE a.workspace_id=$1 AND (a.enabled AND a.archived_at IS NULL OR a.id::text=$3)
           ORDER BY a.id::text=$3 DESC,a.id=$2 DESC,coalesce(a.owner_id=$2,false) DESC,a.kind='agent',lower(a.name),a.id LIMIT 50)
          UNION ALL
@@ -182,12 +190,12 @@ async fn choices(
 async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String, ErrorCode> {
     let all = choices(tx, viewer, [&form.assignee, &form.project]).await?;
     let select = |label: &str, field: &str, chosen: &str, options: &[(String, &str)]| {
-        let mut out = Bounded::new(3_500);
+        let mut out = Bounded::new(4_500);
         for (id, name) in options {
             let on = if id == chosen { " selected" } else { "" };
             out.push(&format!(
                 "<option value=\"{id}\"{on}>{}</option>",
-                cut(name, 60)
+                cut(name, 90)
             ));
         }
         format!(

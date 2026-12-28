@@ -1498,7 +1498,7 @@ impl State {
             Prop::Who => (
                 "Assign to",
                 self.helpers()
-                    .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
+                    .map(|w| item(Glyph::Badge(w.id.clone()), &d.place(w), &w.id))
                     .collect(),
             ),
             Prop::Project => (
@@ -2796,6 +2796,7 @@ impl State {
                     on: String::new(),
                     machine: "Mac Studio".into(),
                     wake: "Instantly".into(),
+                    here: true,
                     access: "issues".into(),
                     target: None,
                     heard: None,

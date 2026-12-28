@@ -233,3 +233,45 @@ async fn an_issue_is_sorted_and_closed_on_the_phone() {
     }
     press("status:nonsense", "").await.is(400);
 }
+
+/// Where an agent is and whether it can begin, before somebody gives it the issue.
+#[tokio::test]
+async fn the_choice_says_where_an_agent_is() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex on Studio", "zack-cli").await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let shows = async |text: &str| {
+        let page = lab.get(&format!("/issues/{id}"), &cookie).await.is(200);
+        let option = format!("<option value=\"{}\">", agent.id("actor_id"));
+        let after = page.body.split(&option).nth(1).expect("the agent");
+        let name = after.split("</option>").next().unwrap();
+        assert!(name.ends_with(text) && !name.contains("agent of"), "{name}");
+    };
+    shows(" · offline").await;
+    lab.exec(&format!(
+        "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,listener,last_seen,acked_seq)
+         SELECT $1,'{}','{}','idle',true,now(),0",
+        agent.id("connection_id"),
+        Id::new_v4()
+    ))
+    .await;
+    for (change, text) in [
+        ("listener=true", " · Codex on Studio · ready"),
+        ("state='working'", " · Codex on Studio · working"),
+        (
+            "listener=false,state='idle'",
+            " · Codex on Studio · offline",
+        ),
+        (
+            "listener=true,last_seen=now()-interval '2 minutes'",
+            " · Codex on Studio · offline",
+        ),
+    ] {
+        lab.exec(&format!(
+            "UPDATE agent_sessions SET {change} WHERE workspace_id=$1"
+        ))
+        .await;
+        shows(text).await;
+    }
+}
