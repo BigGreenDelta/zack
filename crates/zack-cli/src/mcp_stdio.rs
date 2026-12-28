@@ -202,19 +202,35 @@ impl Server {
                         Ok((result, reads)) => (success(&id, &result.to_string()), reads),
                         Err(why) => (failure(&id, -32602, &why), vec![]),
                     };
-                    done.lock()
+                    let bridge = server.bridge().filter(|_| !reads.is_empty());
+                    // Until its turn has come and its note is made, a call can be cancelled. From the
+                    // first byte on a line goes out whole.
+                    let mut output = output.lock().await;
+                    let sent = match &bridge {
+                        Some(bridge) => bridge.sending(&message["params"], reads),
+                        None => Ok(vec![]),
+                    };
+                    let (sent, reply) = match sent {
+                        Ok(sent) => (sent, reply),
+                        Err(e) => {
+                            let error = tool_result(&json!({"error":e.to_api()}), true);
+                            (vec![], success(&id, &error.to_string()))
+                        }
+                    };
+                    let mine = done
+                        .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&name);
-                    let bridge = server.bridge().filter(|_| !reads.is_empty());
-                    let Some(bridge) = bridge else {
-                        let _ = write_line(&output, &reply).await;
+                    if mine.is_none() {
+                        sent.into_iter().for_each(Sending::failed);
                         return;
-                    };
-                    let sent = bridge.sending(&message["params"], reads);
+                    }
+                    let written = put_line(&mut *output, &reply).await;
+                    drop(output);
                     // An agent has read only what reached its client.
-                    match write_line(&output, &reply).await {
-                        Ok(()) => bridge.read(sent).await,
-                        Err(_) => sent.into_iter().for_each(Sending::failed),
+                    match (written, bridge) {
+                        (Ok(()), Some(bridge)) => bridge.read(sent).await,
+                        _ => sent.into_iter().for_each(Sending::failed),
                     }
                 }
             });
@@ -508,7 +524,9 @@ async fn write_line(
     output: &tokio::sync::Mutex<impl AsyncWrite + Unpin>,
     line: &str,
 ) -> std::io::Result<()> {
-    let mut output = output.lock().await;
+    put_line(&mut *output.lock().await, line).await
+}
+async fn put_line(output: &mut (impl AsyncWrite + Unpin), line: &str) -> std::io::Result<()> {
     output.write_all(format!("{line}\n").as_bytes()).await?;
     output.flush().await
 }

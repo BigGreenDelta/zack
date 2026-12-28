@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
+    time::Duration,
 };
 use zack_proto::{Id, Presence};
 
@@ -210,6 +211,28 @@ impl Seat {
                 Some(born(pid).as_deref() == Some(known))
             }
         }
+    }
+    /// Whether a running Claude Code is in the middle of writing its entry. It can be this session,
+    /// so nobody starts it now. What nobody has touched for long is only broken.
+    pub fn unsure(&self) -> bool {
+        const LONG: Duration = Duration::from_secs(100);
+        let dir = self.config_dir().map(|dir| dir.join("sessions"));
+        let files = dir.filter(|_| self.host == Host::Claude);
+        let files = files.and_then(|dir| fs::read_dir(dir).ok());
+        files.into_iter().flatten().flatten().any(|file| {
+            let path = file.path();
+            let pid = path
+                .file_stem()
+                .and_then(|name| name.to_str()?.parse().ok());
+            let new = || {
+                let at = file.metadata().and_then(|meta| meta.modified()).ok();
+                at.is_some_and(|at| at.elapsed().is_ok_and(|age| age < LONG))
+            };
+            path.extension().is_some_and(|e| e == "json")
+                && pid.is_some_and(|pid| !matches!(started(pid), Started::No))
+                && new()
+                && entry(&path).is_none()
+        })
     }
     /// Whether a person opened it in Claude Code beside the client that Zack started, see `born`.
     /// `claude -p` is on the same list, and a wrapper can have started it under another number.
@@ -612,7 +635,7 @@ fn entry(file: &Path) -> Option<Entry> {
         if let Ok(entry) = serde_json::from_slice(&fs::read(file).ok()?) {
             return Some(entry);
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
     }
     None
 }
@@ -994,7 +1017,7 @@ mod tests {
         assert!(entry(&file).is_none());
         let late = file.clone();
         let write = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(3));
             fs::write(late, whole).unwrap();
         });
         let read = entry(&file);

@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 use zack_proto::{ErrorCode, Id, NotStarted, Time};
 
 const ASKS: &str = "asks";
@@ -157,6 +157,10 @@ impl Read {
     pub fn requests(&self) -> impl Iterator<Item = Id> + '_ {
         let ids = self.receipts.iter().map(|r| r.request);
         ids.chain(self.also.iter().copied())
+    }
+    pub fn age(&self) -> Duration {
+        let age = self.at.and_then(|at| (crate::now() - at).to_std().ok());
+        age.unwrap_or(Duration::MAX)
     }
 }
 /// A reply with an answer in it, on its way to the client. If it is dropped in the middle, the note
@@ -478,7 +482,8 @@ impl Asks {
     }
     /// Called right before the reply is written out. Clients end this process as soon as they have
     /// it, so what the server should hear is on the disk by then, and only its name is missing.
-    pub fn reply(&self, mut read: Read, call: Option<String>) -> Sending {
+    /// If it cannot be, an answer does not go out: the session would be started for it again.
+    pub fn reply(&self, mut read: Read, call: Option<String>) -> Result<Sending> {
         let now = crate::now();
         read.receipts.iter_mut().for_each(|r| r.at = now);
         (read.at, read.call) = (Some(now), call);
@@ -486,13 +491,18 @@ impl Asks {
         // One file for all of it, and none of them replaces another.
         let name = Id::new_v4().to_string();
         let bytes = serde_json::to_vec(&read).unwrap_or_default();
-        // On a full disk only the word about it can get lost. The answer is read all the same.
-        let noted = own::write(&self.0, &format!("{name}{SENT}"), &bytes).is_ok();
-        Sending {
-            asks: self.clone(),
-            name: noted.then_some(name),
-            read,
+        let noted = own::write(&self.0, &format!("{name}{SENT}"), &bytes);
+        // A write has taken effect already, and nobody may repeat it for this.
+        if read.also.is_empty() {
+            noted.as_ref().map_err(|e| {
+                Error::Network(format!("Zack cannot note that you read this, so it keeps the answer for now. Is the disk full? {e}"))
+            })?;
         }
+        Ok(Sending {
+            asks: self.clone(),
+            name: noted.is_ok().then_some(name),
+            read,
+        })
     }
     /// The replies that are on their way, or were when their process ended.
     pub fn on_the_way(&self) -> Result<Vec<(String, Read)>> {
@@ -691,6 +701,7 @@ pub async fn report(
     listener: bool,
     receipts: &mut Vec<Receipt>,
 ) -> Result<()> {
+    let unclear = |r: &Receipt| r.why == Some(NotStarted::Unclear);
     let mut from = 0;
     while from < receipts.len() {
         let part = from..receipts.len().min(from + REPORT);
@@ -699,6 +710,15 @@ pub async fn report(
         let undecided: Vec<Id> = match client.call_op("session.beat", &input, None).await {
             Ok(reply) => {
                 serde_json::from_value(reply.data()["undecided"].clone()).unwrap_or_default()
+            }
+            // An older server does not know this reason. The card is worth more than that.
+            Err(e)
+                if e.api_code() == Some(ErrorCode::InvalidInput)
+                    && receipts[part.clone()].iter().any(unclear) =>
+            {
+                let part = receipts[part].iter_mut().filter(|r| unclear(r));
+                part.for_each(|r| r.why = None);
+                continue;
             }
             // An older server has no place for receipts.
             Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => vec![],

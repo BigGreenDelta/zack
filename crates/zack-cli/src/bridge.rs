@@ -162,9 +162,18 @@ impl Bridge {
         self.asks.waiting_for(&self.client, &seat).await
     }
     /// Called right before the reply is written out.
-    pub fn sending(&self, params: &Value, reads: Vec<Read>) -> Vec<Sending> {
-        let note = |read| self.asks.reply(read, seat::call(self.host, params));
-        reads.into_iter().map(note).collect()
+    pub fn sending(&self, params: &Value, reads: Vec<Read>) -> Result<Vec<Sending>> {
+        let mut sent = vec![];
+        for read in reads {
+            match self.asks.reply(read, seat::call(self.host, params)) {
+                Ok(one) => sent.push(one),
+                Err(e) => {
+                    sent.into_iter().for_each(Sending::failed);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(sent)
     }
     /// Called at once when it is out.
     pub async fn read(&self, sent: Vec<Sending>) {
