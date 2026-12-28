@@ -1295,6 +1295,31 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     assert_eq!(sent::<Value>(&fake, "contact.save").len(), 1);
     drop(ui);
 }
+/// The answer to the last save is still on its way, for up to half a minute, and the person types on
+/// in the same field. The disk does not wait for the network.
+#[test]
+fn what_is_typed_after_a_save_is_on_the_disk_before_its_answer() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Open("Z-42".into()));
+    fake.lock().unwrap().hold = Some("issue.update");
+    types_and_pauses(&mut ui, "issue-desc", " SecondLastWord");
+    ui.update(|s, _| s.commit_inspector());
+    wait(&mut ui, "the first save on its way", |_| {
+        !fake.lock().unwrap().hung.is_empty()
+    });
+    types_and_pauses(&mut ui, "issue-desc", " NowAfter");
+    lands(&device, "the words after the save", |d| {
+        d.contains("SecondLastWord NowAfter")
+    });
+    fake.lock().unwrap().hold = None;
+    let mut ui = died(&device, ui);
+    let last = |f: &Mutex<Fake>| sent::<Value>(f, "issue.update").pop();
+    wait(&mut ui, "both saves", |s| {
+        s.queued == 0 && last(&fake).is_some_and(|w| w["patch"].to_string().contains("NowAfter"))
+    });
+    lands(&device, "nothing twice", str::is_empty);
+}
 /// The words are what the issue says by now, because another window saved them. Nothing is sent, and
 /// they do not wait for a later start, when the issue may say something newer.
 #[test]

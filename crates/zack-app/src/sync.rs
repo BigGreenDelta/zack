@@ -238,7 +238,9 @@ impl Handle {
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
-        let _ = self.tx.send(Cmd::Drafts(drafts));
+        if self.tx.send(Cmd::Drafts(drafts)).is_ok() {
+            self.hurry.notify_one();
+        }
     }
     /// The worker ended, so waiting any longer saves nothing.
     pub fn gone(&self) -> bool {
