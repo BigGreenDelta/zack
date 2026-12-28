@@ -27,5 +27,6 @@ tracing-subscriber.workspace = true
 
 # `tests/full_stack_e2e.rs` drives the real server with the real clients.
 [dev-dependencies]
+tear-pbt.workspace = true
 ed25519-dalek.workspace = true
 zack-app = { path = "../zack-app" }
