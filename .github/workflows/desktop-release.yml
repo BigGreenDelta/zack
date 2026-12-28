@@ -47,6 +47,38 @@ jobs:
               print(f"version={version}", file=out)
           PY
 
+  licenses:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: scripts/licenses.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: THIRD_PARTY_LICENSES.txt
+          if-no-files-found: error
+
+  attach-licenses:
+    if: startsWith(github.ref, 'refs/tags/v2-desktop-')
+    needs: [licenses, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+      - run: gh release upload "$GITHUB_REF_NAME" THIRD_PARTY_LICENSES.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
   build:
     needs: version
     name: ${{ matrix.target }}

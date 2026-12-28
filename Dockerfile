@@ -17,6 +17,8 @@ ARG ZACK_GIT_SHA
 ARG RAILWAY_GIT_COMMIT_SHA
 ENV ZACK_COMMIT=${ZACK_GIT_SHA:-$RAILWAY_GIT_COMMIT_SHA} \
     MIGRATIONS_DIR=/app/migrations
+# The release workflow puts the list of licences here. The pattern lets a build without it pass.
+COPY LICENSE THIRD_PARTY_LICENSES.tx[t] ./
 USER 65532:65532
 EXPOSE 3000
 # The start period covers startup migrations.
