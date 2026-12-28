@@ -276,7 +276,7 @@ pub(crate) async fn own_thread(
         return Ok(());
     }
     let own: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND $3 IN (id,owner_id))",
+        "SELECT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND owner_id=$3)",
     )
     .bind(viewer.workspace)
     .bind(session.actor)

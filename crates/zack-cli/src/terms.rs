@@ -122,13 +122,29 @@ impl Allowed {
         Ok(Self { seat, args })
     }
     /// A new session for an issue that a person gave to it. It has the person's own settings, and may
-    /// edit and commit in its folder on top. What would ask a person is refused.
-    pub fn first(seat: &Seat) -> Self {
-        const FIRST: &str = "--permission-mode=acceptEdits;--allowedTools;Bash(git add:*);Bash(git commit:*);mcp__zack";
-        Self {
-            seat: seat.clone(),
-            args: FIRST.split(';').map(String::from).collect(),
+    /// edit in its folder on top, and commit there. What would ask a person is refused. Codex cannot
+    /// commit: whoever may write into `.git` can leave there what runs outside of the sandbox.
+    pub async fn first(seat: &mut Seat) -> Result<Self> {
+        let first = match seat.host {
+            Host::Claude => {
+                "--permission-mode=acceptEdits;--allowedTools;Bash(git add:*);Bash(git commit:*);mcp__zack"
+            }
+            Host::Codex => "--json;--skip-git-repo-check;--sandbox=workspace-write",
+            Host::Opencode => "",
+        };
+        let args: Vec<String> = first.split_terminator(';').map(String::from).collect();
+        if seat.host == Host::Codex {
+            codex_daemon(seat).await.map_err(Error::invalid)?;
         }
+        // For its next turn.
+        let env = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+        let env: Vec<_> = env
+            .filter(|(k, _)| k == "HOME" || k.starts_with("XDG_"))
+            .collect();
+        seat.terms = Some(Terms::new(seat.host, &seat.dir, &args, &env));
+        let seat = seat.clone();
+        Ok(Self { seat, args })
     }
     /// What the client is told about the limits.
     pub fn args(&self) -> &[String] {

@@ -5,7 +5,7 @@
 //! stays unread and the card asks a person to open the session: a wake-up that is missing is an
 //! annoyance, a second start is damage.
 use crate::{
-    asks::{self, Answered, Ask, Asks, Left, Read, Receipt, Role, What},
+    asks::{self, Answered, Ask, Asks, Leaves, Left, Read, Receipt, Role, What},
     bridge::{Open, Posted, Prompt},
     client::{Client, backoff},
     dir::Dir,
@@ -23,7 +23,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -217,8 +217,10 @@ enum Place {
 
 pub struct Waker {
     client: Arc<Client>,
-    asks: Asks,
+    pub(crate) asks: Asks,
     desks: Dir,
+    /// This computer may start work, so it is there also without a session.
+    pub(crate) on: AtomicBool,
     peers: Mutex<HashMap<u64, Peer>>,
     replies: Mutex<HashMap<Id, tokio::sync::oneshot::Sender<Posted>>>,
     started: Instant,
@@ -262,6 +264,7 @@ impl Waker {
             asks: Asks::open(store, id)?,
             desks: store.profile_dir(id)?.private_child("wakes")?,
             client,
+            on: Default::default(),
             peers: Default::default(),
             replies: Default::default(),
             started: Instant::now(),
@@ -725,13 +728,26 @@ impl Waker {
             if ask.role != Role::Stand {
                 continue;
             }
+            if let Some(leaves) = ask.leaves {
+                if !leaves.told && !self.part(&ask, leaves).await? {
+                    next = next.min(CHECK);
+                }
+                continue;
+            }
+            if crate::now() - ask.at > chrono::Duration::days(4 * RECENT_DAYS) {
+                self.asks.forget(ask.request);
+                continue;
+            }
+            if ask.known {
+                continue;
+            }
             if !matches!(self.place(&ask.seat), Place::Closed) {
                 self.asks.change(ask.request, |ask| ask.answered = None)?;
                 continue;
             }
             let desk = self.desk(&ask.seat)?;
             let Some(mut desk) = desk.filter(|d| !d.stood && !d.stopped && !ask.seat.hosted) else {
-                self.asks.forget(ask.request);
+                self.asks.change(ask.request, |ask| ask.known = true)?;
                 continue;
             };
             // It may write it now that it was started for something else, or come back at once.
@@ -756,7 +772,7 @@ impl Waker {
             desk.seat = ask.seat.clone();
             if let Some(why) = Allowed::of(&desk.seat).await.err() {
                 eprintln!("Nobody writes the Stand of {}: {why}", ask.request);
-                self.asks.forget(ask.request);
+                self.asks.change(ask.request, |ask| ask.known = true)?;
                 continue;
             }
             desk.stood = true;
@@ -772,6 +788,75 @@ impl Waker {
             next = next.min(self.send(&mut desk, wake).await?);
         }
         Ok(next)
+    }
+    /// Tells a session once that its issue went to another agent. Returns whether that is over.
+    async fn part(&self, ask: &Ask, leaves: Leaves) -> Result<bool> {
+        let (seat, issue) = (&ask.seat, ask.request);
+        let place = self.place(seat);
+        if let Some(mut desk) = self.desk(seat)? {
+            if desk.wake.is_some() || !self.free(&desk) {
+                return Ok(false);
+            }
+            let starts = !leaves.gone && !desk.stopped && !seat.hosted;
+            let route = match (seat.host, place) {
+                (Host::Codex, _) if seat.open() == Some(true) => Some(Route::Queue),
+                (_, Place::Here(_)) if self.fades(seat) => return Ok(false),
+                (Host::Claude | Host::Opencode, Place::Here(_)) => Some(Route::Inbox),
+                (_, Place::Closed) if starts => Some(Route::Resume),
+                _ => None,
+            };
+            if let Some(route) = route {
+                let say = match leaves.gone {
+                    true => "Another agent is at it already. Stop working on it.",
+                    false => {
+                        "Save your files, write its Stand with issue.update (what is done, what is next, what to watch out for), and stop. Do not commit or push. Zack takes the files along."
+                    }
+                };
+                let text = format!("Zack: a person gave issue {issue} to another agent. {say}");
+                desk.seat = seat.clone();
+                let wake = Wake {
+                    stand: true,
+                    ..Wake::new(text, vec![issue], route, seat.mark())
+                };
+                self.send(&mut desk, wake).await?;
+            }
+        }
+        let told = true;
+        let told = Some(Leaves { told, ..leaves });
+        self.asks.change(issue, |ask| ask.leaves = told)?;
+        Ok(true)
+    }
+    /// The issues that sessions here took on.
+    pub(crate) fn held(&self) -> Result<Vec<Id>> {
+        let mut asks = self.asks.list()?;
+        asks.retain(|ask| ask.role == Role::Stand);
+        Ok(asks.iter().map(|ask| ask.request).collect())
+    }
+    /// A person gave this issue to another agent, and that one may be at it already. Returns whether
+    /// there is nothing left to wait for from the session that had it.
+    pub(crate) fn leaves(&self, issue: Id, gone: bool) -> Result<bool> {
+        let Some(ask) = self.asks.get(issue)? else {
+            return Ok(true);
+        };
+        let closed = matches!(self.place(&ask.seat), Place::Closed);
+        if closed && (gone || ask.known && ask.leaves.is_none()) {
+            return Ok(true);
+        }
+        if let Some(leaves) = ask.leaves.filter(|l| l.gone == gone) {
+            let same = |o: &Open| o.seat.same(&ask.seat) && o.state == Presence::Working;
+            let busy = self.state(&ask.seat)? == Presence::Working
+                || held(&self.peers).values().any(|p| p.open.iter().any(same));
+            let done = leaves.told && !busy && (closed || gone || ask.known);
+            return Ok(done || crate::now() - leaves.since > chrono::Duration::minutes(3));
+        }
+        let (since, told) = (crate::now(), false);
+        self.asks.change(issue, |ask| {
+            ask.known = false;
+            ask.leaves = Some(Leaves { since, gone, told });
+        })?;
+        self.nudge.notify_one();
+        self.moved.notify_one();
+        Ok(false)
     }
     async fn session(&self, seat: Seat, ready: Vec<Ask>) -> Result<Duration> {
         let Some(mut desk) = self.desk(&seat)? else {
@@ -1354,14 +1439,14 @@ impl Waker {
         args.push(text);
         let nudge = self.nudge.clone();
         let ended = move || nudge.notify_one();
-        let ours = runner::started(&self.client, &seat)?.is_some();
-        let mark = if ours { &*seat.session } else { "" };
+        let ours = runner::started(&self.client, &seat)?;
+        let mark = ours.as_ref().map_or("", |run| run.mark());
         for group in std::mem::take(&mut desk.groups) {
             if sweep(&group, mark, "0").await {
                 desk.groups.push(group);
             }
         }
-        let posted = launch(mark, &allowed, &args, ended, |runner| {
+        let posted = launch(mark, &allowed, &args, Stdio::null(), ended, |runner| {
             desk.groups.push(runner.clone());
             desk.runner = Some(runner);
             self.save(desk)?;
@@ -1388,13 +1473,17 @@ impl Waker {
         })
     }
     /// Signals what was started here for this session. No answer starts it again. Whether it runs.
-    pub async fn halt(&self, seat: &Seat, signal: &str) -> Result<bool> {
+    pub async fn halt(&self, seat: &Seat, mark: &str, signal: &str) -> Result<bool> {
         for ask in self.asks.list()?.iter().filter(|a| a.seat.same(seat)) {
-            self.asks.done(ask.request);
+            match ask.role {
+                // The issue can come back.
+                Role::Stand => self.asks.forget(ask.request),
+                _ => self.asks.done(ask.request),
+            }
         }
         let mut runs = false;
         for group in self.desk(seat)?.iter().flat_map(|desk| &desk.groups) {
-            runs |= sweep(group, &seat.session, signal).await;
+            runs |= sweep(group, mark, signal).await;
         }
         Ok(runs)
     }
@@ -1505,6 +1594,12 @@ impl Waker {
         for open in held(&self.peers).values().flat_map(|p| &p.open) {
             now.insert(open.seat.id(), (open.state, true));
         }
+        for ask in self.asks.list()?.iter().filter(|a| a.leaves.is_some()) {
+            now.insert(ask.seat.id(), (Presence::HandingOff, true));
+        }
+        if now.is_empty() && self.on.load(Relaxed) {
+            now.insert(self.client.profile().connection_id, (Presence::Idle, true));
+        }
         for (id, (state, _)) in &mut now {
             if *state == Presence::Idle
                 && let Some((person, _)) = waits.get(id)
@@ -1550,7 +1645,7 @@ impl Waker {
         if let Some((host, thread)) = open {
             let mut named = input.clone();
             named["client"] = json!(host);
-            let known = !self.no_threads.load(Ordering::Relaxed);
+            let known = !self.no_threads.load(Relaxed);
             if let Some(thread) = thread.filter(|_| known)
                 && let Some(t3) = self.shown_at(thread).await
             {
@@ -1558,7 +1653,7 @@ impl Waker {
                 led["t3"] = json!(t3);
                 match self.client.call_op("session.beat", &led, None).await {
                     Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {
-                        self.no_threads.store(true, Ordering::Relaxed);
+                        self.no_threads.store(true, Relaxed);
                     }
                     told => return told.map(drop),
                 }
@@ -1707,15 +1802,13 @@ pub(crate) async fn launch(
     mark: &str,
     allowed: &Allowed,
     args: &[&str],
+    out: Stdio,
     ended: impl FnOnce() + Send + 'static,
     note: impl FnOnce(String) -> Result<bool>,
 ) -> Result<Posted> {
     use crate::error::Context;
     let mut command = allowed.command(os::GATE)?;
-    command
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    command.args(args).stdout(out).stderr(Stdio::null());
     if !mark.is_empty() {
         command.env("ZACK_RUN", mark);
     }

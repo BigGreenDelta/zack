@@ -670,6 +670,7 @@ const OWN: [(&str, Holds); 26] = [
     ("clients.lock", Holds::Nothing),
     ("runner/runner.lock", Holds::Nothing),
     ("runner/run.json", Holds::Object),
+    ("runner/said.jsonl", Holds::Lines("type")),
     ("default-profile", Holds::ProfileId),
     (T3_FILE, Holds::Object),
     ("daemon-<profile>.sock", Holds::Socket),
