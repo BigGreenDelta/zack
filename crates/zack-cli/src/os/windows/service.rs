@@ -107,9 +107,10 @@ async fn launch(store: &Store, id: &str, known: &Known) -> Result<()> {
     if status.is_ok_and(|status| status.success()) {
         return Ok(());
     }
-    // By its path, or PowerShell looks for it in every module of this computer. That takes longer
-    // than anybody waits where a client does not hand on `PSModulePath`, as Codex.
-    const ASK: &str = "Import-Module $PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1; $r = Invoke-CimMethod Win32_Process Create -Arguments @{ CommandLine = $env:ZACK_LINE }; exit $r.ReturnValue";
+    // `Invoke-CimMethod` takes up to 25 seconds below Codex, which hands on few variables: its
+    // module loads that long. This needs none and takes 0.3.
+    const ASK: &str =
+        "$r = ([wmiclass]'Win32_Process').Create($env:ZACK_LINE); exit $r.ReturnValue";
     let mut command = std::process::Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
     command.args(["-NoProfile", "-NonInteractive", "-Command", ASK]);
     terms::clean(&mut command).env("ZACK_LINE", &known.line);

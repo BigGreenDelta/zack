@@ -3997,7 +3997,7 @@ async fn windows_has_the_listener_until_disconnect() {
     os::end(keeper, true).await;
     until("the end", || os::born(second).is_none()).await;
     let mut agent = bench.command(&["--profile", &id, "daemon"]);
-    // Codex does not hand this on. PowerShell then looks through every module on the computer.
+    // Codex does not hand this on, and then PowerShell needs up to 25 seconds for a module.
     agent.env_remove("PSModulePath");
     let output = system::in_a_job(agent.as_std_mut());
     assert!(output.status.success(), "{}", err(&output));

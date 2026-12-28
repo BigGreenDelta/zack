@@ -323,8 +323,10 @@ def start():
         text = file.read_text(encoding="utf8")
         if "[mcp_servers.zack]\n" not in text.replace("\r", ""):
             raise Wrong(f"zack connect did not write into Codex's file:\n{text}")
-        # A person would say so in the window. And Codex does not tell its tools of a folder that was moved, as it is here.
-        more = '[mcp_servers.zack]\ndefault_tools_approval_mode = "approve"\nenv_vars = ["CODEX_HOME"]\n'
+        # A person would say so in the window. The rest is for the folders that were moved, only here: Codex does not tell its
+        # tools of its own, and a helper that Windows starts knows the real ones.
+        root = HOME / "AppData/Roaming/zack"
+        more = f"[mcp_servers.zack]\ndefault_tools_approval_mode = 'approve'\nenv_vars = ['CODEX_HOME']\nenv = {{ ZACK_HOME = '{root}' }}\n"
         file.write_text(re.sub(r"\[mcp_servers\.zack\]\r?\n", lambda _: more, text), encoding="utf8")
     out = open(OUT / f"{CLIENT}-listener.log", "w")
     listener = subprocess.Popen([str(ZACK), "daemon", "--foreground"], env=ENV, cwd=HOME, stdin=subprocess.DEVNULL, stdout=out,
