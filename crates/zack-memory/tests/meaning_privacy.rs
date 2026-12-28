@@ -225,9 +225,9 @@ async fn private_content_changes_nothing_for_others() {
     let (bob, agent) = (w.view(w.bob).await, w.view(w.agent).await);
     assert!(bob[0].contains("Vorstand"), "{}", bob[0]);
 
-    // More private pages than a channel holds, each one a better match than anything open.
+    // More private pages than are looked up at first, each a better match than anything open.
     let mut hidden = vec![];
-    for n in 0..130 {
+    for n in 0..330 {
         let text = format!("Abfindung Teamleitung {n}. Regeln am Standort, Kantine.");
         let id = w.page(w.ada, "private", "Abfindung Teamleitung", &text);
         hidden.push((EntityKind::Page, id.await));
