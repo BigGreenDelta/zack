@@ -36,21 +36,16 @@ On Linux it needs `libxkbcommon-dev` and `libwayland-dev`.
 ```sh
 zack prime --since last                 # what changed since the last briefing
 zack search "release mail"              # issues, pages and facts with sources
-zack ops --name request.handoff         # exact schema of one operation
+zack ops --name request.handoff         # what one operation takes
 zack keys set mail/MAIL_API_KEY         # hidden prompt, never an argument
 zack keys run mail/MAIL_API_KEY -- ./send   # runs with the key, output is scrubbed
 ```
 
-Each of the 58 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
+Each of the 53 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
 
-## MCP and Code Mode
+## MCP
 
-| Endpoint | Tools | Catalog |
-|---|---|---|
-| `/mcp`, `zack mcp` | Operations grouped by area | 2,866 bytes |
-| `/mcp/code`, `zack mcp --code` | `execute` for up to 20 reads, `apply` for up to 20 writes | 830 bytes |
-
-`apply` is atomic: if one write fails, none is saved, and the error names the one that failed. Both catalogs are frozen and checked in CI, so an agent's prompt cache stays valid. Results above 8,000 bytes are stored and returned as a reference.
+`zack mcp` and `/mcp` have two tools: `zack_read` changes nothing, so a client can allow it once for good, and `zack_write` does the rest. Tools, instruction and skill are together under 2,000 bytes, and a test keeps them there. An agent asks `ops` for the fields of one operation when it needs them. Results above 8,000 bytes are stored and returned as a reference.
 
 ## Architecture
 
@@ -58,7 +53,7 @@ Each of the 58 operations also works as words: `zack issue list`, `zack proposal
 |---|---|
 | `zack-proto` | Operations, types, JSON schemas and state machines. No I/O |
 | `zack-core` | Dispatcher, transactions, inbox, sync, expiry and the v1 importer |
-| `zack-memory` | Page history, dated facts, graph and search |
+| `zack-memory` | Page history, dated facts and search |
 | `zack-vault` | Encrypted values and timed access |
 | `zack-server` | HTTP, sign-in, MCP, live updates and webhooks in one process |
 | `zack-cli` | The `zack` command, its listener and MCP over stdin |
