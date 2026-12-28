@@ -61,8 +61,15 @@ export async function inMeetingHistory(
  * meeting is named by a literal alias: inside a relational query drizzle
  * qualifies every column with the outer table's alias.
  */
-export function sourceVisible(actorId: string): SQL {
-  return sql`not exists (select 1 from meeting m where m.source_id = ${s.source.id} and not (m.owner_id = ${actorId} or m.shared_at is not null))`;
+export function sourceVisible(
+  actorId: string,
+  sourceId: SQLWrapper = s.source.id,
+): SQL {
+  return sql`not exists (select 1 from meeting m where m.source_id = ${sourceId} and not (m.owner_id = ${actorId} or m.shared_at is not null))`;
+}
+
+export function timelineVisible(actor: { id: string; ownerId: string | null }) {
+  return sourceVisible(actor.ownerId ?? actor.id, s.timelineEntry.sourceId);
 }
 
 /** History events the actor may read: those for everyone, or naming them. */
