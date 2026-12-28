@@ -164,11 +164,63 @@ pub(super) fn merge(base: &str, now: &str, range: Range<usize>, mine: &str) -> M
             Merge::Clash(here)
         };
     }
-    let mut places = now.match_indices(old);
-    match (places.next(), places.next()) {
-        (Some((at, _)), None) if !old.trim().is_empty() => put(at..at + old.len()),
+    if let Some(at) = only(now, old) {
+        return put(at..at + old.len());
+    }
+    // Both sides changed these lines, and something else changed too. The place is between the
+    // lines around it, as long as each of them is there once.
+    let start = if before.is_empty() {
+        Some(0)
+    } else {
+        ends(before).find_map(|near| Some(place(base, now, near)? + near.len()))
+    };
+    let end = if after.is_empty() {
+        Some(now.len())
+    } else {
+        starts(after).find_map(|near| place(base, now, near))
+    };
+    match (start, end) {
+        (Some(start), Some(end)) if start <= end => {
+            if now[start..end] == *mine {
+                put(start..end)
+            } else {
+                Merge::Clash(start..end)
+            }
+        }
         _ => Merge::Lost,
     }
+}
+/// Where `part` is in `text`, if it is there exactly once and says anything.
+fn only(text: &str, part: &str) -> Option<usize> {
+    let mut places = text.match_indices(part);
+    match (places.next(), places.next()) {
+        (Some((at, _)), None) if !part.trim().is_empty() => Some(at),
+        _ => None,
+    }
+}
+fn place(base: &str, now: &str, near: &str) -> Option<usize> {
+    only(base, near).and_then(|_| only(now, near))
+}
+/// How many lines around an edit help to find it again.
+const NEAR: usize = 12;
+/// The first line of a text, the first two, and so on.
+fn starts(text: &str) -> impl Iterator<Item = &str> {
+    let ends = text.split_inclusive('\n').scan(0, |at, line| {
+        *at += line.len();
+        Some(*at)
+    });
+    ends.take(NEAR).map(|at| &text[..at])
+}
+/// The last line of a text, the last two, and so on.
+fn ends(text: &str) -> impl Iterator<Item = &str> {
+    let starts = text
+        .split_inclusive('\n')
+        .rev()
+        .scan(text.len(), |at, line| {
+            *at -= line.len();
+            Some(*at)
+        });
+    starts.take(NEAR).map(|at| &text[at..])
 }
 
 #[cfg(test)]
@@ -232,6 +284,22 @@ mod tests {
             merge(base, "one\n2\nthree\n", two.clone(), "2\n"),
             clean("one\n2\nthree\n")
         );
+        // Both changed the same line, and somebody wrote above and below it as well.
+        let busy = "zero\none\nTWO!\nthree\nfour\n";
+        assert_eq!(merge(base, busy, two.clone(), "2\n"), Merge::Clash(9..14));
+        assert_eq!(merge(base, busy, two.clone(), "TWO!\n"), clean(busy));
+        // The same at the first and the last line.
+        assert_eq!(merge(base, "1\ntwo\n3\n", 0..4, "I\n"), Merge::Clash(0..2));
+        assert_eq!(
+            merge(base, "1\ntwo\n3\n", 8..14, "3!\n"),
+            Merge::Clash(6..8)
+        );
+        // A line next to it that is there twice says nothing, the two together do.
+        let twins = "a\nx\nold\nx\nb\n";
+        let now = "a!\nx\nnew\nx\nb\nc\n";
+        assert_eq!(merge(twins, now, 4..8, "mine\n"), Merge::Lost);
+        let now = "0\na\nx\nnew\nx\nb\n";
+        assert_eq!(merge(twins, now, 4..8, "mine\n"), Merge::Clash(6..10));
         assert_eq!(merge(base, "else", two.clone(), "2\n"), Merge::Lost);
         assert_eq!(merge(base, "a\ntwo\ntwo\nb\n", two, "2\n"), Merge::Lost);
         assert_eq!(merge("é", "é", 1..2, "x"), Merge::Lost);

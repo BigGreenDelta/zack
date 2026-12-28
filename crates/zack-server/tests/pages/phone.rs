@@ -531,7 +531,7 @@ async fn the_search_finds_what_this_person_may_see() {
     let issue = lab.put_issue(mara, 12, "Refund webhook", "workspace").await;
     lab.put_issue(noor, 13, "Refund NOORSECRET", "private")
         .await;
-    lab.put_comment(issue, mara, "The zeppelin <lands> today")
+    lab.put_comment(issue, mara, "The zeppelin < lands & goes")
         .await;
     let page = lab
         .put_page(mara, "refunds", "Refund runbook", "workspace", "Ask first")
@@ -559,7 +559,9 @@ async fn the_search_finds_what_this_person_may_see() {
     assert_eq!(links(&found, &format!("/wiki/{page}")).len(), 1);
     let found = find("zeppelin").await;
     assert!(
-        found.body.contains("<mark>zeppelin</mark> &lt;lands&gt;"),
+        found
+            .body
+            .contains("<mark>zeppelin</mark> &lt; lands &amp; goes"),
         "{}",
         found.body
     );

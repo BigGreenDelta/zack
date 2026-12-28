@@ -81,8 +81,15 @@ impl Sheet<'_> {
         if let Some(theirs) = self.theirs {
             let _ = write!(
                 main,
-                "<h2>What is stored now</h2><pre class=\"wrap\">{}</pre>",
-                fit(theirs, 4_000)
+                "<h2>What is stored now</h2><pre class=\"wrap\">{}</pre>{}",
+                fit(theirs, 4_000),
+                if fits(theirs, 4_000) {
+                    String::new()
+                } else {
+                    format!(
+                        "<p class=\"fine\">This is only the beginning. <a href=\"/wiki/{id}\">Read all of it</a> before you replace it.</p>"
+                    )
+                }
             );
         }
         main.push_str(&turn(&path, self.number, self.of));
@@ -182,12 +189,15 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
                     lost: false,
                 }
             };
+            // Without a valid token nothing is written, wherever the text would go.
+            let valid = csrf_valid(&app, &holder(&caller), &path, &entry.csrf);
+            let refused = if valid { 409 } else { 403 };
             let markdown = match merged {
                 Merge::Clean(text) => text,
                 Merge::Clash(here) => {
                     let mut sheet = sheet(
                         here.clone(),
-                        409,
+                        refused,
                         "Somebody else changed the same lines while you were writing. Nothing was saved. Save again to replace theirs, which you see below.",
                     );
                     sheet.theirs = Some(&now.markdown[here]);
@@ -196,7 +206,7 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
                 Merge::Lost => {
                     let mut sheet = sheet(
                         0..0,
-                        409,
+                        refused,
                         "This page changed too much while you were writing, so nothing was saved. Copy your text, then open the page again.",
                     );
                     sheet.lost = true;
@@ -215,7 +225,7 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
                 };
                 form.show(&app, &caller)
             };
-            if !csrf_valid(&app, &holder(&caller), &path, &entry.csrf) {
+            if !valid {
                 return Ok(again(403, STALE_FORM));
             }
             if title.is_empty() || title.chars().count() > 180 {

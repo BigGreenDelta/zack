@@ -588,7 +588,11 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     let path = format!("/approve/{id}");
     let page = stack.get(&path).await.is(200);
     println!("BYTES /approve/:id: {}", page.body.len());
-    assert!(!page.body.to_lowercase().contains("<script"));
+    // Our own file is the only script, nothing runs from inside the page.
+    let low = page.body.to_lowercase();
+    assert_eq!(low.matches("<script").count(), 1);
+    assert_eq!(low.matches("<script src=\"/assets/app-").count(), 1);
+    assert_eq!(low.matches(".js\" defer></script>").count(), 1);
     assert!(page.body.contains("Release with key") && page.body.contains("MAIL_API_KEY"));
     assert!(!page.body.contains(CANARY));
     tokio::time::sleep(Duration::from_millis(500)).await;

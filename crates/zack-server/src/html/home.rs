@@ -11,6 +11,8 @@ const COMMENTS: i64 = 10;
 const FACTS: u32 = 8;
 /// Bytes of markup for the comments of one page.
 const TALK: usize = 5_500;
+/// Bytes of markup for an issue and its comments together.
+const ISSUE: usize = 12_500;
 
 /// Collects whole pieces of markup up to a size in bytes, so no stored text can push a
 /// page over its limit or cut it inside a tag.
@@ -707,7 +709,10 @@ pub(super) async fn issue_page(
         } else {
             String::new()
         };
-        main.push_str(&talk(&path, &form, &comments));
+        // What was typed comes back whole, whatever it weighs.
+        let taken = main.len() + form.len() - exact(&written.text).len();
+        let room = ISSUE.saturating_sub(taken).clamp(600, TALK);
+        main.push_str(&talk(&path, &form, &comments, room));
     }
     let title = format!("Z-{number}");
     Ok(shell(
@@ -752,33 +757,39 @@ fn facts(issue: &PgRow) -> String {
     }
     out
 }
-/// The comments, newest first, below the field for a new one.
-fn talk(path: &str, form: &str, comments: &[PgRow]) -> String {
+/// The comments, newest first, below the field for a new one. They get `room` bytes of markup.
+fn talk(path: &str, form: &str, comments: &[PgRow], mut room: usize) -> String {
     let mut out = format!(
         "<section class=\"card\" id=\"comments\"><h2>Comments{}</h2>{form}",
         count(comments.first().map_or(0, |c| c.get("total")))
     );
-    let mut left = TALK;
     let mut shown = 0_usize;
     for comment in comments.iter().take(COMMENTS as usize) {
         let id: Id = comment.get("id");
         let body: &str = comment.get("body");
         let leaves = leaves(body);
-        let text = markdown_part(body, leaves[0].clone());
-        // The first one is always shown, so every page leads further.
-        if shown > 0 && text.len() > left {
-            break;
+        let whole = format!("/comments/{id}");
+        let mut text = markdown_part(body, leaves[0].clone());
+        text.push_str(&turn(&whole, 1, leaves.len()));
+        if text.len() > room {
+            // The first one is always there, so every page leads further.
+            if shown > 0 {
+                break;
+            }
+            text = format!(
+                "<p>{}</p><p class=\"turn\"><a href=\"{whole}\">Read on →</a></p>",
+                fit(body, room)
+            );
         }
-        left = left.saturating_sub(text.len() + 160);
-        let _ = write!(
-            out,
-            "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{text}{}</div>",
+        let said = format!(
+            "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{text}</div>",
             fit(comment.get("name"), 160),
             comment
                 .get::<Time, _>("created_at")
-                .format("%b %-d, %Y, %H:%M UTC"),
-            turn(&format!("/comments/{id}"), 1, leaves.len())
+                .format("%b %-d, %Y, %H:%M UTC")
         );
+        room = room.saturating_sub(said.len());
+        out.push_str(&said);
         shown += 1;
     }
     if let Some(last) = shown.checked_sub(1).map(|n| &comments[n]) {
