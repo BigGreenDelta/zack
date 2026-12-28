@@ -209,12 +209,21 @@ impl Seen {
             Ok(Held::new(file))
         };
         let _held = held().map_err(|e: std::io::Error| UpdateError::io(e.to_string()))?;
+        // What cannot be read is put aside, or Zack would never update itself again. A version below
+        // the installed one is no update anyway.
+        let aside = |path: &Path| std::fs::rename(path, path.with_extension("broken"));
+        if self.file.load().is_err() {
+            let _ = aside(self.file.path());
+        }
+        if self.floor().is_err() {
+            let _ = aside(&self.newest());
+        }
         act()
     }
     fn newest(&self) -> PathBuf {
         self.lock.with_file_name("newest")
     }
-    /// The highest version so far. What cannot be read is no reason to start over.
+    /// The highest version so far.
     fn floor(&self) -> Result<Option<String>, UpdateError> {
         match std::fs::read_to_string(self.newest()) {
             Ok(v) if compare_semver(&v, &v).is_some() => Ok(Some(v)),
@@ -842,10 +851,13 @@ mod tests {
         *c.named.lock().unwrap() = Some((10, "9.0.0".into()));
         c.write_ready("0.10.0").unwrap();
         assert!(c.still("0.10.0"));
-        // What cannot be read is no fresh start.
+        // A damaged store costs the count, not the version.
+        std::fs::write(c.file.path(), "{ not").unwrap();
+        assert!(accept(&c, 11, "0.9.0").is_err() && accept(&c, 11, "0.11.0").is_ok());
+        // Without the version it goes on all the same.
         std::fs::remove_file(c.newest()).unwrap();
         std::fs::create_dir(c.newest()).unwrap();
-        assert!(!c.still("0.10.0") && accept(&c, 11, "0.11.0").is_err());
+        assert!(accept(&c, 12, "0.12.0").is_ok() && !c.still("0.11.0"));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
