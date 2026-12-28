@@ -755,7 +755,7 @@ impl Store {
                     let data = input.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)?;
                     for (field, value) in current.as_object().unwrap() {
                         if !changes.contains_key(field) {
-                            if value.is_null() {
+                            if value.is_null() || full_fields(&p.op).is_empty() {
                                 data.remove(field);
                             } else {
                                 data.insert(field.clone(), value.clone());
@@ -1112,7 +1112,17 @@ impl Store {
     /// Requeue and remove the conflict in one transaction. If the disk fills up,
     /// the original edit is still available.
     pub fn retry(&mut self, key: &str, new_key: &str) -> Result<bool> {
-        let tx = self.db.transaction()?;
+        self.retry_reviewed(key, new_key, None)
+    }
+    pub(crate) fn retry_reviewed(
+        &mut self,
+        key: &str,
+        new_key: &str,
+        reviewed: Option<&Value>,
+    ) -> Result<bool> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = tx
             .query_row(
                 "DELETE FROM conflicts WHERE key=?1 RETURNING local,remote",
@@ -1132,9 +1142,12 @@ impl Store {
             input: local["input"].clone(),
             base_rev: String::new(),
         };
-        let before = local
-            .get("before")
+        let before = reviewed
+            .or_else(|| local.get("before"))
             .filter(|v| write.is_save() && v.is_object());
+        if write.is_save() && before.is_none() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         // The refusal may be older than this replica. Without the row there
         // is no safe replacement. Roll back, leaving the conflict intact.
         write.base_rev = if before.is_some() {

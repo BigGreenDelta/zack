@@ -110,13 +110,33 @@ impl From<Pending> for Conflict {
 
 impl Conflict {
     pub(crate) fn remaining(&self, s: &State) -> Option<serde_json::Map<String, Value>> {
-        self.changes(self.before.as_ref()?, s.live.as_ref()?.current(self)?)
+        let current = s.live.as_ref()?.current(self)?;
+        if let Some(before) = &self.before {
+            return self.changes(before, current);
+        }
+        // Older versions saved the request without its starting row. Each
+        // difference needs explicit consent, even for an optional field.
+        if !self.is_save() {
+            return None;
+        }
+        let mut fields = self.patch()?;
+        fields.retain(|key, mine| current[key] != *mine);
+        Some(fields)
+    }
+
+    /// Keep the set of fields the person actually reviewed. Even if a second
+    /// window edits an unlisted field before SQLite answers, it stays theirs.
+    pub(crate) fn reviewed(&self, s: &State) -> Option<Value> {
+        let row = s.live.as_ref()?.current(self)?;
+        let mut fields = self.remaining(s)?;
+        for (key, value) in &mut fields {
+            *value = row[key].clone();
+        }
+        Some(Value::Object(fields))
     }
 
     pub(crate) fn copy_text(&self, s: &State) -> Option<String> {
-        if self.op != "page.save"
-            && let Some(fields) = self.remaining(s)
-        {
+        if let Some(fields) = self.remaining(s) {
             let mut draft = self.write.clone();
             draft.input = Value::Object(fields);
             return draft.draft_text();
@@ -2865,11 +2885,20 @@ impl State {
                 (self.t, self.prefs, self.shell) = (t, prefs, shell);
             }
             Act::Retry(key) => {
-                if matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == key) {
+                let mut reviewed = None;
+                if let Some(Overlay::Conflict(p)) = &self.ov
+                    && p.key == key
+                {
+                    if p.is_save() {
+                        reviewed = p.reviewed(self);
+                        if reviewed.is_none() {
+                            return;
+                        }
+                    }
                     self.ov = None;
                 }
                 if let Some(live) = &mut self.live {
-                    let sent = live.retry(key);
+                    let sent = live.retry_reviewed(key, reviewed);
                     self.change("", |_| {});
                     self.undo.last_mut().unwrap().2.push(sent);
                 }
