@@ -2,7 +2,7 @@
 use crate::state::State;
 use crate::sync::Login;
 use crate::{keys, scenes, store, sync, views};
-use rune::{App, AppSpec, Tx, Waker};
+use rune::{App, AppSpec, CloseResponse, QuitResponse, Tx, Waker};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -235,6 +235,24 @@ fn export(file: &Path) -> Result<String, String> {
     serde_json::to_string_pretty(&edits).map_err(|e| broken(&e))
 }
 
+/// The person closes the window.
+pub(crate) fn close(s: &mut State, tx: &mut Tx) -> CloseResponse {
+    let may = s.may_leave();
+    s.arm(tx);
+    if may {
+        CloseResponse::Close
+    } else {
+        CloseResponse::Defer
+    }
+}
+/// The person or the system ends the app.
+pub(crate) fn quit(s: &mut State, tx: &mut Tx) -> QuitResponse {
+    match close(s, tx) {
+        CloseResponse::Defer => QuitResponse::Defer,
+        _ => QuitResponse::Quit,
+    }
+}
+
 pub fn run(args: Args) -> Result<(), String> {
     if let Some(file) = &args.unsent {
         // A closed pipe is an error like any other, not a panic.
@@ -263,6 +281,8 @@ pub fn run(args: Args) -> Result<(), String> {
     App::new(spec())
         .with_state(state)
         .on_key_capture(keys::capture)
+        .on_close_request(close)
+        .on_quit_request(quit)
         .on_quit(State::quit)
         .run();
     Ok(())

@@ -1330,7 +1330,7 @@ impl State {
             _ => None,
         }
     }
-    fn arm(&mut self, tx: &mut Tx) {
+    pub(crate) fn arm(&mut self, tx: &mut Tx) {
         let now = tx.clock();
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));

@@ -284,6 +284,100 @@ async fn a_page_edited_twice_over_a_hidden_change_keeps_it() {
     assert_eq!(text(&read().await["markdown"]).trim_end(), all);
 }
 
+/// Somebody brings a page back and does not know what the others wrote before it was put away.
+/// Everything they wrote is there, and so is what was typed since.
+#[tokio::test]
+async fn a_page_that_comes_back_has_the_newest_text() {
+    let stack = Stack::new().await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    let save = async |id: Id, rev: &str, slug: &str, title: &str, md: &str, archived: bool| {
+        let page = json!({"id": id, "expected": rev, "slug": slug, "title": title, "markdown": md,
+            "purpose": "knowledge", "scope": "workspace", "archived": archived});
+        stack.op("page.save", page).await
+    };
+    let new = "eins\n\nzwei NEW\n";
+    for (n, typed) in [false, true, false].into_iter().enumerate() {
+        let (id, slug) = (Id::new_v4(), format!("back-{n}"));
+        save(id, "0", &slug, "Old", "eins\n\nzwei\n", false).await;
+        a.open(&slug).await;
+        if n < 2 {
+            // Put away and brought back without a connection, while somebody else puts it away.
+            a.cut().await;
+            a.until("offline", |s| s.offline).await;
+            a.act(Do::Archive(slug.clone()));
+            a.queue();
+            save(id, "1", &slug, "Updated", new, true).await;
+            a.ui.state.undo(true);
+        } else {
+            // Put away, and somebody else had it back and wrote in it.
+            a.act(Do::Archive(slug.clone()));
+            a.saved().await;
+            save(id, "2", &slug, "Old", "", false).await;
+            save(id, "3", &slug, "Updated", new, false).await;
+            save(id, "4", &slug, "Updated", new, true).await;
+            a.until("gone", |s| s.db.page(&slug).is_none()).await;
+            a.ui.state.undo(true);
+        }
+        if typed {
+            a.open(&slug).await;
+            a.write(0, " mine");
+        }
+        a.plug(&stack).await;
+        a.saved().await;
+        let md = if typed {
+            "eins mine\n\nzwei NEW\n"
+        } else {
+            new
+        };
+        let page = stack
+            .op("page.get", json!({"ref": format!("page:{id}")}))
+            .await;
+        assert_eq!(
+            (&page["title"], &page["markdown"]),
+            (&json!("Updated"), &json!(md)),
+            "{n}"
+        );
+        a.until("the newest text", |s| {
+            s.db.page(&slug)
+                .is_some_and(|p| p.md == md && p.name == "Updated")
+        })
+        .await;
+    }
+}
+
+/// An old version comes back while somebody else writes in another paragraph. Their words stay.
+#[tokio::test]
+async fn an_old_version_goes_over_nothing_somebody_just_wrote() {
+    let stack = Stack::new().await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    a.act(Do::New(None));
+    a.title("Versions");
+    a.write(0, "eins");
+    a.saved().await;
+    let read = || stack.op("page.get", json!({"ref": "wiki:versions"}));
+    overwrite(&stack, &read().await, "eins\n\nzwei\n").await;
+    overwrite(&stack, &read().await, "eins A\n\nzwei\n").await;
+    a.until("their text", |s| {
+        s.db.page("versions")
+            .is_some_and(|p| p.md.starts_with("eins A"))
+    })
+    .await;
+    a.ui.frame(0.0);
+    a.act(Do::History);
+    a.until("versions", |s| {
+        s.wiki.history.as_ref().is_some_and(|h| h.list.len() >= 3)
+    })
+    .await;
+    a.cut().await;
+    overwrite(&stack, &read().await, "eins A\n\nzwei NEW\n").await;
+    let list = &a.ui.state.wiki.history.as_ref().unwrap().list;
+    let at = list.iter().position(|v| v.md == "eins\n\nzwei\n").unwrap();
+    a.act(Do::Restore(at));
+    a.plug(&stack).await;
+    a.saved().await;
+    assert_eq!(read().await["markdown"], "eins\n\nzwei NEW\n");
+}
+
 const NASTY: &str = "---\nowner: ops\n---\n# Größe #\n\nEins  \nzwei\\\ndrei 🦀\n\n* a\n\t* b\n\n1) x\n1) y\n\n~~~js\n\n  a\t\n~~~\n\n|a|b|\n|-|:-:|\n|1|`x|\n\n> q\nlazy\n\n<!-- keep -->\n\n[1]: https://a.example \"t\"\n\n\n";
 
 #[tokio::test]

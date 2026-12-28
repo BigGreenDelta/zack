@@ -808,3 +808,110 @@ impl Ui {
         }
     }
 }
+
+/// A click into something nobody was in before puts the caret there, whatever it looks like without
+/// one. The next letter is text and never a shortcut: "c" opens a new issue elsewhere.
+#[test]
+fn a_first_click_into_any_block_takes_the_next_letter() {
+    let table = "| a | b |\n|---|---|\n| 1 | 2 |\n";
+    let kinds = [
+        "# Heading",
+        "Text",
+        "- item",
+        "1. number",
+        "- [ ] open",
+        "- [x] done",
+        "> quote",
+        "```rust\nfn main() {}\n```",
+        "```\nplain\n```",
+        "<div>\nraw\n</div>",
+        "```mermaid\nno diagram\n```",
+        "```mermaid\nflowchart LR\n  A --> B\n```",
+        "![pic](a.png)",
+        "{Z-1}",
+        table,
+    ];
+    for md in kinds {
+        for between in [false, true] {
+            let page = format!("Above\n\n{md}\n\nBelow\n");
+            // Without a focus, and with one that goes away.
+            for from in [false, true] {
+                let mut ui = Ui::of(&page);
+                if from {
+                    ui.enter(0);
+                }
+                let id = ui.block(1);
+                if md.contains("flowchart") {
+                    // The diagram is a picture. Its source is one click away.
+                    ui.0.state.apply(Act::Wiki(Do::Source(id, true)));
+                    ui.frames();
+                }
+                let cells = ui.0.state.wiki.ed.doc.blocks[1].cells();
+                let spots: Vec<String> = if md == table {
+                    let all =
+                        |r: usize| (0..cells[r].len()).map(move |c| format!("cell-{id}-{r}-{c}"));
+                    (0..2).flat_map(all).collect()
+                } else {
+                    let ways = ["text", "image", "chips"].map(|k| format!("{k}-{id}"));
+                    let way = ways.into_iter().find(|k| ui.0.find(k).is_some());
+                    vec![way.unwrap_or_else(|| panic!("{md}: nothing to click"))]
+                };
+                for (n, key) in spots.iter().enumerate() {
+                    let at = ui.middle(key);
+                    ui.0.pointer_move(at.0, at.1);
+                    ui.frames();
+                    ui.0.pointer_down(at.0, at.1);
+                    if between {
+                        ui.frames();
+                    }
+                    ui.0.pointer_up(at.0, at.1);
+                    ui.frames();
+                    ui.key(Key::End);
+                    ui.write(&format!("9{n}c"));
+                    let now = ui.md();
+                    assert!(now.contains(&format!("9{n}c")), "{key} of {md}: {now}");
+                    assert!(ui.0.state.ov.is_none(), "{key} of {md}");
+                    assert!(
+                        now.starts_with("Above\n\n") && now.ends_with("\n\nBelow\n"),
+                        "{now}"
+                    );
+                }
+            }
+        }
+    }
+    let mut ui = Ui::of("Text\n");
+    let title = ui.middle(zack_app::state::wiki::TITLE);
+    ui.0.pointer_down(title.0, title.1);
+    ui.0.pointer_up(title.0, title.1);
+    ui.frames();
+    ui.key(Key::End);
+    ui.write("9c");
+    assert!(ui.0.state.wiki.title.text.ends_with("9c") && ui.0.state.ov.is_none());
+}
+
+/// Source that turns into a diagram while somebody writes it stays the field they write in.
+#[test]
+fn a_diagram_does_not_close_while_it_is_written() {
+    let mut ui = Ui::of("```mermaid\nflowchart LR\n  A -->\n```\n\nBelow\n");
+    let key = format!("text-{}", ui.block(0));
+    let at = ui.middle(&key);
+    ui.0.pointer_down(at.0, at.1);
+    ui.0.pointer_up(at.0, at.1);
+    ui.frames();
+    let end = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    ui.press(Key::End, end);
+    ui.write(" Bc");
+    assert_eq!(
+        ui.md(),
+        "```mermaid\nflowchart LR\n  A --> Bc\n```\n\nBelow\n"
+    );
+    assert!(ui.0.state.ov.is_none());
+    ui.enter(1);
+    assert!(
+        ui.0.find(&key).is_none(),
+        "it is drawn once nobody writes it"
+    );
+}

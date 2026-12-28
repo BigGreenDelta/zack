@@ -173,9 +173,6 @@ fn renames(input: &Value) -> bool {
 fn next(rev: &str) -> String {
     (rev.parse::<u64>().unwrap_or(0) + 1).to_string()
 }
-fn follows(rev: &str, now: &Value) -> bool {
-    now.as_str() == Some(&next(rev))
-}
 
 /// The page out of a reply. `None` when it only became a proposal.
 fn page_of(reply: &Value) -> Option<&Value> {
@@ -291,12 +288,13 @@ impl Worker {
                 {
                     let body = json!({"ref": format!("page:{id}")}).to_string();
                     match self.read("page.get", body).await {
-                        // It is in the archive, and only one save ahead of what we know: the one that
-                        // put it there. Its reply was lost, or came to a window that is gone.
+                        // It is in the archive, and we never heard of the save that put it there: its
+                        // reply was lost, or came to a window that is gone. The server brings back
+                        // what it has, so nothing can be written over.
                         Err(Fail::No(gone))
                             if gone["code"] == "not_found"
                                 && p.input["archived"] == false
-                                && follows(&p.base_rev, &e["current_rev"]) =>
+                                && e["current_rev"].is_string() =>
                         {
                             let mut new = p.clone();
                             new.base_rev = e["current_rev"].as_str().unwrap_or("0").into();
@@ -328,11 +326,24 @@ impl Worker {
                     self.changed(p, new, &mut attempt)?;
                 }
                 reply => {
-                    if let Some(page) = reply.as_ref().ok().and_then(page_of) {
+                    let page = reply.as_ref().ok().and_then(page_of);
+                    if let Some(page) = page {
                         if p.input["archived"] == true {
                             self.away.insert(id.clone(), page.clone());
                         }
-                        known.insert(id, page.clone());
+                        known.insert(id.clone(), page.clone());
+                        // It came back as it was put away. What was written since is another edit.
+                        let own = Text::of(&p.input);
+                        if p.input["archived"] == false
+                            && own != Text::of(&p.input["base"])
+                            && own != Text::of(page)
+                        {
+                            let mut new = p.clone();
+                            new.input.as_object_mut().and_then(|o| o.remove("archived"));
+                            self.changed(p, new, &mut attempt)?;
+                            now = Some(page.clone());
+                            continue;
+                        }
                     }
                     return reply;
                 }

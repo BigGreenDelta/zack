@@ -592,8 +592,11 @@ fn table(s: &State, b: &Block, here: bool) -> El {
         .border(1.0, t.line)
         .clip_rounded(8.0)
         .children(rows);
+    // The grid stands in the same box with and without a caret in it. In a new one the cell somebody
+    // just clicked would be another cell, and the click would go nowhere.
+    let whole = col().child(grid);
     let Some(spot) = s.wiki.ed.focus.filter(|_| here) else {
-        return grid;
+        return whole;
     };
     let tool = |label: &str, a: Do| ghost(t, label, t.ink3, act(a)).preserve_focus_on_press(true);
     let mut tools = line()
@@ -606,7 +609,7 @@ fn table(s: &State, b: &Block, here: bool) -> El {
     if wide > 1 {
         tools = tools.child(tool("Delete column", Do::Column(spot, false)));
     }
-    col().child(grid).child(tools)
+    whole.child(tools)
 }
 
 /// Width a diagram has in the reading column.
@@ -614,7 +617,9 @@ const ROOM: f32 = 582.0;
 fn figure(s: &State, b: &Block) -> El {
     let t = &s.t;
     let id = b.id;
-    let raw = s.wiki.source.contains(&id);
+    // Source that becomes a diagram stays source for whoever is writing it.
+    let here = s.wiki.ed.focus.is_some_and(|f| f.block == id);
+    let raw = here || s.wiki.source.contains(&id);
     let part = |v: bool, l: &str| (None, l.to_string(), raw == v, act(Do::Source(id, v)));
     let tabs = segment(
         t,

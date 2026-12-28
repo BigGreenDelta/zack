@@ -987,11 +987,25 @@ async fn undo_restores_and_refuses() {
     }
     let archived = w.last_event(w.ada, "page.save").await;
     assert_eq!(archived["undoable"], false);
-    w.ok(w.ada, "page.save", with("4", false)).await;
+    // Bringing it back changes nothing else, also when somebody still has an older version of it.
+    let mut old = with("4", false);
+    (old["title"], old["markdown"]) = (json!("Old"), json!("old"));
+    (old["slug"], old["scope"]) = (json!("old"), json!("private"));
+    let answer = w.ok(w.ada, "page.save", old).await;
     let back = w.ok(w.ada, "page.get", json!({"ref":"wiki:notes"})).await;
+    for page in [&answer["value"], &back] {
+        assert_eq!(
+            (&page["title"], &page["markdown"], &page["slug"]),
+            (&json!("Notes"), &json!("one"), &json!("notes"))
+        );
+        assert_eq!(
+            (&page["scope"], &page["rev"]),
+            (&json!("workspace"), &json!("5"))
+        );
+    }
     assert_eq!(
-        (&back["markdown"], &back["rev"]),
-        (&json!("one"), &json!("5"))
+        w.err(w.ada, "page.get", json!({"ref":"wiki:old"})).await,
+        NotFound
     );
 
     // Access changes are never undone.

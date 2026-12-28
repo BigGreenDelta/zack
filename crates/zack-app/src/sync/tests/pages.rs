@@ -144,6 +144,29 @@ fn a_lock_clears_no_page_the_disk_refuses() {
     }
 }
 
+/// The disk refuses the last word, and somebody closes the window or ends the app. Both wait until the
+/// word is on the disk.
+#[test]
+fn a_window_stays_while_the_disk_refuses_the_last_word() {
+    use rune::{CloseResponse::*, QuitResponse};
+    let (_fake, device, mut ui) = open_window();
+    let disk = full_disk(&device);
+    type_words(&mut ui, "Typed ");
+    let ask = |ui: &mut Window| {
+        let mut said = None;
+        ui.update(|s, tx| said = Some((crate::app::close(s, tx), crate::app::quit(s, tx))));
+        said.unwrap()
+    };
+    assert_eq!(ask(&mut ui), (Defer, QuitResponse::Defer));
+    assert!(toasted(&ui.state, "The window stays open"));
+    assert!(ui.state.wiki.ed.doc.markdown().starts_with("Typed "));
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_kept")
+        .unwrap();
+    assert_eq!(ask(&mut ui), (Close, QuitResponse::Quit));
+    drop(ui);
+    assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
+}
+
 /// A full disk for a while is no reason to lose the page or to say it is saved.
 #[test]
 fn a_page_the_disk_refuses_is_saved_once_there_is_room() {

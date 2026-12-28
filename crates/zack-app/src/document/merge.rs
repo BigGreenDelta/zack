@@ -2,7 +2,7 @@
 //! where both touched the same place both versions come out, for a person to choose. A place that
 //! could be one of two, such as the second of three equal lines, is shown instead of guessed.
 use super::{Block, Doc};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 /// Both sides changed the same place. The merged text has `mine` there, at `at`.
@@ -189,6 +189,32 @@ struct Change {
     old: Range<usize>,
     new: Range<usize>,
 }
+/// The blocks a side took somewhere else, by what they say: the change they left and the one they came
+/// with. Lines that stand more than once could be any of them.
+fn moves<'a>(
+    all: &[Change],
+    side: usize,
+    old: &'a [Block],
+    new: &'a [Block],
+) -> BTreeMap<&'a str, (usize, usize)> {
+    let mut found: BTreeMap<&str, [Vec<usize>; 2]> = BTreeMap::new();
+    for (n, c) in all.iter().enumerate().filter(|x| x.1.side == side) {
+        for (at, blocks) in [&old[c.old.clone()], &new[c.new.clone()]]
+            .iter()
+            .enumerate()
+        {
+            for b in blocks.iter().filter(|b| !b.text.trim().is_empty()) {
+                found.entry(b.text.trim()).or_default()[at].push(n);
+            }
+        }
+    }
+    let both = found.into_iter().filter_map(|(word, [from, to])| {
+        // A block changed in its own place is still there.
+        let (from, to) = (*from.first()?, *to.last()?);
+        (from != to).then_some((word, (from, to)))
+    });
+    both.collect()
+}
 /// The changes of a side, as small as they get. An insertion has an empty `old`.
 fn changes(side: usize, pairs: &[(usize, usize)], old: usize, new: usize) -> Vec<Change> {
     let mut out = vec![];
@@ -261,6 +287,66 @@ fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
         a.side != b.side && words(a).iter().any(|w| other.contains(w))
     };
 
+    // Everything that overlaps belongs together, and so does what stands next to its twin.
+    let mut groups: Vec<Range<usize>> = vec![];
+    let mut next = 0;
+    while next < all.len() {
+        let from = next;
+        let mut end = all[from].old.end;
+        while let Some(c) = all.get(next) {
+            let near = c.old.start == end && all[from..next].iter().any(|x| twin(x, c));
+            if next > from && c.old.start >= end && !near {
+                break;
+            }
+            end = end.max(c.old.end);
+            next += 1;
+        }
+        groups.push(from..next);
+    }
+    // The stretch of the old page a group is about.
+    let span = |g: &Range<usize>| {
+        let end = all[g.clone()].iter().map(|c| c.old.end).max();
+        all[g.start].old.start..end.unwrap_or_default()
+    };
+    // What a side has in the stretch `over`, or nothing when it left it alone.
+    let part = |g: &Range<usize>, side: usize| {
+        let over = span(g);
+        let mut of = all[g.clone()].iter().filter(|c| c.side == side);
+        let first = of.next()?;
+        let last = of.next_back().unwrap_or(first);
+        let start = first.new.start - (first.old.start - over.start);
+        Some(start..last.new.end + (over.end - last.old.end))
+    };
+    let text = |x: &[Block]| x.iter().map(Block::source).collect::<String>();
+    let open = |g: &Range<usize>| match (part(g, 0), part(g, 1)) {
+        (Some(y), Some(z)) => text(&m[y]).trim_end() != text(&t[z]).trim_end(),
+        _ => false,
+    };
+    // A block that went from one place to another is in two changes of its side. When both sides took
+    // it somewhere, or when it went into a place that has to be decided, everything between its places
+    // is one question. Two answers could leave it twice on the page, or not at all.
+    let moves = [0, 1].map(|s| moves(&all, s, &b, sides[s]));
+    loop {
+        let at = |c: usize| groups.partition_point(|g| g.end <= c);
+        let twice = moves[0].iter().filter_map(|(word, (_, to))| {
+            let (_, other) = moves[1].get(word)?;
+            Some((at(*to), at(*other)))
+        });
+        let into = moves
+            .iter()
+            .flat_map(|m| m.values())
+            .filter_map(|(from, to)| {
+                let (from, to) = (at(*from), at(*to));
+                (from != to && open(&groups[to])).then_some((from, to))
+            });
+        let far = twice.chain(into).find(|(x, y)| x != y);
+        let Some((x, y)) = far.map(|(x, y)| (x.min(y), x.max(y))) else {
+            break;
+        };
+        let whole = groups[x].start..groups[y].end;
+        groups.splice(x..=y, [whole]);
+    }
+
     let mut out: Vec<Out> = vec![];
     let mut clashes: Vec<Clash> = vec![];
     // Where a clash has nothing of mine to stand on.
@@ -270,19 +356,8 @@ fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
         starts.push(starts[starts.len() - 1] + x.source().len());
     }
     let mut at = 0;
-    let mut next = 0;
-    while at < b.len() || next < all.len() {
-        // Everything that overlaps the next change belongs to it.
-        let from = next;
-        let mut over = all.get(next).map_or(b.len()..b.len(), |c| c.old.clone());
-        while let Some(c) = all.get(next) {
-            let near = c.old.start == over.end && all[from..next].iter().any(|x| twin(x, c));
-            if next > from && c.old.start >= over.end && !near {
-                break;
-            }
-            over.end = over.end.max(c.old.end);
-            next += 1;
-        }
+    for group in groups.iter().map(Some).chain([None]) {
+        let over = group.map_or(b.len()..b.len(), span);
         for (n, both) in b.iter().enumerate().take(over.start).skip(at) {
             let (Some(y), Some(z)) = (find(0, n), find(1, n)) else {
                 continue;
@@ -296,14 +371,6 @@ fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
             });
         }
         at = over.end;
-        // What a side has in this stretch, or nothing when it left it alone.
-        let part = |side: usize| {
-            let mut of = all[from..next].iter().filter(|c| c.side == side);
-            let first = of.next()?;
-            let last = of.next_back().unwrap_or(first);
-            let start = first.new.start - (first.old.start - over.start);
-            Some(start..last.new.end + (over.end - last.old.end))
-        };
         let mut add = |side: usize, part: Range<usize>, clash: Option<usize>| {
             let edited = part.len() == over.len();
             for (i, n) in part.enumerate() {
@@ -318,12 +385,12 @@ fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
                 });
             }
         };
+        let part = |side| group.and_then(|g| part(g, side));
         match (part(0), part(1)) {
             (None, None) => {}
             (Some(p), None) => add(0, p, None),
             (None, Some(p)) => add(1, p, None),
             (Some(my), Some(their)) => {
-                let text = |x: &[Block]| x.iter().map(Block::source).collect::<String>();
                 let theirs = text(&t[their.clone()]);
                 if text(&m[my.clone()]).trim_end() == theirs.trim_end() {
                     add(1, their, None);

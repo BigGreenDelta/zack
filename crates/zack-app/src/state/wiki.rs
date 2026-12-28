@@ -537,6 +537,18 @@ impl State {
             self.wiki_close(why);
         }
     }
+    /// Whether the window may go. It stays while the disk refuses what was typed, because then it is
+    /// the only place that has it.
+    pub fn may_leave(&mut self) -> bool {
+        match self.wiki_keep() {
+            Err(e) if self.live.as_ref().is_some_and(|l| !l.gone()) => {
+                let text = format!("{e} The window stays open until it is saved.");
+                self.say(text, ToastAct::None);
+                false
+            }
+            _ => true,
+        }
+    }
     /// The window closes: what was typed last has to reach the disk.
     pub fn quit(&mut self, _tx: &mut Tx) {
         if let Err(e) = self.wiki_keep() {

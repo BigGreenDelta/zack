@@ -2898,7 +2898,8 @@ pub struct PageSaveInput {
     )]
     #[schemars(with = "Proof")]
     pub evidence: Option<Proof>,
-    /// True puts the page away, false brings it back. Only a person may do that.
+    /// True puts the page away. False brings it back as it was put away, whatever the other fields
+    /// say. Only a person may do that.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

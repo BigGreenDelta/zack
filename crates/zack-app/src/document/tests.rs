@@ -485,6 +485,81 @@ fn what_could_be_two_places_is_shown() {
     );
 }
 
+/// Both took the same paragraph somewhere else. It is one question, and it stands on the page once.
+#[test]
+fn a_paragraph_both_moved_stands_once() {
+    for (base, mine, theirs) in [
+        ("A|B|C|D", "B|C|A|D", "B|C|D|A"),
+        ("A|B|C|D|E", "D|A|B|C|E", "A|B|C|E|D"),
+        ("A|B|C|D|E", "B|C|A|D|E!", "B|C|D|E|A"),
+    ] {
+        let [base, mine, theirs] = [base, mine, theirs].map(|s| s.replace('|', "\n\n"));
+        let (md, clashes) = merge(&base, &mine, &theirs);
+        assert_eq!((&md, clashes.len()), (&mine, 1), "{base:?} {theirs:?}");
+        let mut taken = md.clone();
+        taken.replace_range(clashes[0].at.clone(), clashes[0].theirs.trim_end());
+        for word in ["A", "B", "C", "D", "E"]
+            .iter()
+            .filter(|w| base.contains(**w))
+        {
+            assert_eq!(taken.matches(word).count(), 1, "{word}: {taken:?}");
+        }
+    }
+    // Only one of them moved it, or both to the same place: nobody is asked.
+    let same = merge("A\n\nB\n\nC", "B\n\nC\n\nA", "B\n\nC\n\nA\n\nD");
+    assert_eq!(same, ("B\n\nC\n\nA\n\nD".into(), vec![]));
+    let one = merge("A\n\nB\n\nC\n\nD", "B\n\nC\n\nA\n\nD", "A\n\nB\n\nC\n\nD!");
+    assert_eq!(one, ("B\n\nC\n\nA\n\nD!".into(), vec![]));
+}
+
+/// Two people move, edit and delete paragraphs. None of them ever stands twice, and none is gone that
+/// nobody deleted, whichever version somebody takes in the end.
+#[tear_pbt::test]
+fn moved_paragraphs_stand_once_whatever_somebody_takes() {
+    let side = || {
+        let n = || gens::usize_range(0..=11);
+        gens::vec(gens::tuple((n(), n(), n())), 1..=3)
+    };
+    let all = gens::tuple((gens::usize_range(2..=7), side(), side()));
+    property(all, |_, (n, a, b)| {
+        let base: Vec<String> = (0..n).map(|n| format!("wort{n}")).collect();
+        let change = |edits: Vec<(usize, usize, usize)>, name: &str| {
+            let (mut l, mut gone) = (base.clone(), vec![]);
+            for (what, from, to) in edits {
+                if l.is_empty() {
+                    break;
+                }
+                let from = from % l.len();
+                match what {
+                    0 => gone.push(l.remove(from)[..5].to_string()),
+                    1..=3 => l[from] += name,
+                    _ => {
+                        let x = l.remove(from);
+                        l.insert(to % (l.len() + 1), x);
+                    }
+                }
+            }
+            (l.join("\n\n"), gone)
+        };
+        let ((mine, x), (theirs, y)) = (change(a, " mein"), change(b, " dein"));
+        let (md, clashes) = merge(&base.join("\n\n"), &mine, &theirs);
+        let mut taken = md.clone();
+        for c in clashes.iter().rev() {
+            taken.replace_range(c.at.clone(), &format!("\n\n{}\n\n", c.theirs));
+        }
+        for page in [&md, &taken] {
+            for w in &base {
+                let times = page.matches(&**w).count();
+                assert!(times <= 1, "{w} {times} times: {page:?} {clashes:?}");
+                let deleted = x.contains(w) || y.contains(w);
+                assert!(times == 1 || deleted, "{w} is gone: {page:?} {clashes:?}");
+            }
+        }
+    })
+    .runs(runs(3000))
+    .check();
+}
+
 /// A line can only be gone when somebody took it out.
 #[tear_pbt::test]
 fn a_merge_drops_only_what_somebody_deleted() {

@@ -184,8 +184,15 @@ pub async fn save(
             None => ErrorCode::NotFound,
         });
     }
+    // Whoever brings a page back may never have seen what was in it when it was put away.
+    let back = stored.as_ref().is_some_and(|s| s.archived);
+    let input = if back {
+        as_put_away(tx, viewer, input).await?
+    } else {
+        input
+    };
     let new_name = claim(tx, viewer, &input).await?;
-    if let Some(project) = input.project {
+    if let Some(project) = input.project.filter(|_| !back) {
         scope::resolve(tx, viewer, &object_ref("project", project)).await?;
     }
     if caller.kind == ActorKind::Agent {
@@ -228,6 +235,32 @@ pub async fn save(
     let mut saved = load_many(tx, viewer, &[input.id], None, worst).await?;
     let value = saved.pop().ok_or(ErrorCode::NotFound)?;
     Ok(PageOrProposal::Page { value })
+}
+
+/// The save that brings a page back, with everything the page had when it went away.
+async fn as_put_away(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    input: PageSaveInput,
+) -> Result<PageSaveInput, ErrorCode> {
+    type Row = (String, String, String, Option<Id>, String, String);
+    let (slug, title, markdown, project, purpose, scope): Row = sqlx::query_as(
+        "SELECT slug,title,markdown,project_id,purpose,scope FROM pages WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(viewer.workspace)
+    .bind(input.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(PageSaveInput {
+        slug,
+        title,
+        markdown,
+        project,
+        purpose: unword(purpose)?,
+        scope: unword(scope)?,
+        ..input
+    })
 }
 
 /// Checks that the page may use the slug. Only names the caller can know about count as

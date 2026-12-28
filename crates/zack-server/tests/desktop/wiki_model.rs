@@ -1,6 +1,7 @@
 //! Two people and a program in one page, in every order: they type, take back, move and archive,
 //! while connections end, answers get lost, logins run out and windows crash. The one rule: every word
-//! anybody typed and did not take back is in a page, or its writer finds it under "Not saved".
+//! anybody typed and did not take back is in a page, or its writer finds it under "Not saved". And none
+//! stands there twice, unless somebody asked for that.
 //! `WIKI_SCHEDULES` says how many orders, `WIKI_SEED` which one comes first.
 use super::*;
 use rune::{Key, KeyEvent, Mods};
@@ -86,6 +87,17 @@ impl Writer {
             self.typed.insert(word.into());
         }
         there
+    }
+    /// Take a block to another place.
+    fn move_block(&mut self, dice: &mut Dice) {
+        let (from, to) = (dice.roll(100), dice.roll(100));
+        self.d.ui.update(|s, tx| {
+            let blocks = &s.wiki.ed.doc.blocks;
+            let (id, gap) = (blocks[from % blocks.len()].id, to % (blocks.len() + 1));
+            s.wiki_grab(id);
+            s.wiki.gap = Some(gap);
+            s.wiki_drop(tx);
+        });
     }
     /// One undo, of a letter or of what was done to a page. It may only take back own words.
     fn undo(&mut self) -> Result<(), String> {
@@ -199,7 +211,7 @@ async fn schedule(stack: &Stack, seed: u64) -> Result<(), String> {
         let w = &mut both[who];
         let there = w.d.ui.state.locked.is_none() && w.on(&page);
         let at = w.d.ui.state.db.page_by(&page).map(|p| p.id.clone());
-        let what = dice.roll(24);
+        let what = dice.roll(28);
         let word = format!("w{n}");
         let did = match what {
             0..=8 if there => {
@@ -229,6 +241,10 @@ async fn schedule(stack: &Stack, seed: u64) -> Result<(), String> {
             15 if there && w.d.ui.state.disputed() => {
                 w.d.act(Do::Settle(0, Pick::Both));
                 "takes both".into()
+            }
+            24..=27 if there => {
+                w.move_block(&mut dice);
+                "moves a block".into()
             }
             16 => {
                 if w.d.line.is_some() {
@@ -303,6 +319,24 @@ async fn schedule(stack: &Stack, seed: u64) -> Result<(), String> {
         for (n, w) in both.iter_mut().enumerate() {
             let quiet = w.rest().await;
             quiet.map_err(|e| format!("seed {seed}, {n}: {e}\n{log:#?}"))?;
+        }
+    }
+    // Whoever keeps both versions of a place has asked for its words twice.
+    if !log.iter().any(|l| l.ends_with("takes both")) {
+        let md: String =
+            sqlx::query_scalar("SELECT markdown FROM pages WHERE workspace_id=$1 AND id=$2::uuid")
+                .bind(stack.ws)
+                .bind(&page)
+                .fetch_one(&stack.pool)
+                .await
+                .unwrap();
+        let mut seen = HashSet::new();
+        for word in md.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if !word.is_empty() && !seen.insert(word) {
+                return Err(format!(
+                    "seed {seed}: {word} stands twice in {md:?}\n{log:#?}"
+                ));
+            }
         }
     }
     let server = stored(stack).await;
