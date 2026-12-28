@@ -67,6 +67,16 @@ const fn default_interval() -> u32 {
 }
 
 pub async fn run(store: &Store, options: Options) -> Result<()> {
+    let json = options.json;
+    let result = set_up(store, options).await;
+    // The app does not see the error output. Without `done` it knows that this is not the end.
+    if let (true, Err(e)) = (json, &result) {
+        let event = json!({"event":"problem","text":e.to_string()});
+        commands::print_line(&event.to_string())?;
+    }
+    result
+}
+async fn set_up(store: &Store, options: Options) -> Result<()> {
     let origin = normalize_origin(&match &options.url {
         Some(url) => url.clone(),
         None => match store.select(None) {
@@ -146,8 +156,9 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
     let launch = Launch::new(&options.exe, &id, options.code)?;
     let (lines, runner) = {
         let _lock = store.lock_clients().await?;
-        let reports = adapters::install_clients(&options.homes, store, &launch);
-        let cleaned = legacy::clean(&options.homes);
+        let copies = adapters::Copies::of(store);
+        let reports = adapters::install_clients(&options.homes, store, &copies, &launch);
+        let cleaned = legacy::clean(&options.homes, &copies);
         let skills = adapters::install_skills(&options.homes, store);
         let runner = legacy::retire(&options.homes, store.home());
         (summary(&reports, &cleaned, &skills), runner)
@@ -348,13 +359,24 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
         .collect()
 }
 
-/// Ends the sign-ins of this computer and removes everything `zack connect` put on it.
+/// Ends the sign-ins of this computer and removes everything `zack connect` put on it. An error
+/// means that something is still there, and that the same command can finish later.
 pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
+    let mut stays = false;
     let app = store.home().child(APP_DIR).ok();
     // Before the sign-in ends, or the listener would go on with one that is gone.
     for id in store.list()? {
         daemon::remove_service(&id, homes);
         daemon::stop(store, &id).await;
+        for file in listener_files(&id, homes) {
+            if file.symlink_metadata().is_ok() {
+                stays = true;
+                commands::print_line(&format!(
+                    "The listener is still set up in {}. Remove that file",
+                    file.display()
+                ))?;
+            }
+        }
     }
     let mut profiles: Vec<Profile> = store
         .list()?
@@ -373,15 +395,9 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     }
     {
         let _lock = store.lock_clients().await?;
-        for report in adapters::remove_clients(homes, store) {
-            match report.outcome {
-                Outcome::Failed(why) => commands::print_line(&format!(
-                    "{} still has its Zack entry. {}: {why}",
-                    report.name,
-                    report.path.display()
-                ))?,
-                _ => commands::print_line(&format!("{} disconnected", report.name))?,
-            }
+        for gone in adapters::remove_clients(homes, store) {
+            stays |= gone.stays;
+            commands::print_line(&gone.text)?;
         }
     }
     let home = store.home();
@@ -402,7 +418,21 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
             place.display()
         ))?;
     }
-    commands::print_line("This computer is signed out of Zack.")
+    commands::print_line("This computer is signed out of Zack.")?;
+    if stays {
+        return Err(Error::invalid(
+            "Not everything of Zack is gone, see above. Then run zack disconnect again.",
+        ));
+    }
+    Ok(())
+}
+/// Where `daemon` sets up the listener of a profile.
+fn listener_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
+    let agent = format!("io.github.duozokker.zack.listener.{id}.plist");
+    [
+        homes.home.join("Library/LaunchAgents").join(agent),
+        homes.config.join(format!("systemd/user/zack-{id}.service")),
+    ]
 }
 async fn revoke(profile: &Profile) -> Result<()> {
     let http = http_client(&profile.origin)?;

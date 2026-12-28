@@ -300,24 +300,61 @@ pub fn prune(text: &str, gone: &dyn Fn(&[&str], &Value) -> bool) -> Parsed<(Stri
     let mut cut = Cut {
         text,
         gone,
+        emptied: true,
         edits: vec![],
         count: 0,
     };
     cut.inside(&root, &mut vec![]);
-    cut.edits.sort_by_key(|e| std::cmp::Reverse(e.start));
-    let mut out = text.to_owned();
-    for edit in cut.edits {
-        out.replace_range(edit, "");
+    let count = cut.count;
+    Ok((cut.done(), count))
+}
+/// Removes `section.key` and nothing else. With `made`, the section goes too once not even a
+/// comment is in it.
+pub fn remove(text: &str, section: &str, key: &str, made: bool) -> Parsed<String> {
+    let one = |text: &str, path: &[&str]| -> Parsed<String> {
+        let mut cut = Cut {
+            text,
+            gone: &|at, _| at == path,
+            emptied: false,
+            edits: vec![],
+            count: 0,
+        };
+        cut.inside(&parse(text)?, &mut vec![]);
+        Ok(cut.done())
+    };
+    let out = one(text, &[section, key])?;
+    let root = parse(&out)?;
+    let Kind::Object(members) = &root.kind else {
+        return Ok(out);
+    };
+    let bare = members.iter().any(|m| {
+        let object = matches!(m.value.kind, Kind::Object(_));
+        let inside = out[m.value.start..m.value.end].trim_matches(['{', '}']);
+        m.key == section && object && inside.trim().is_empty()
+    });
+    if made && bare {
+        one(&out, &[section])
+    } else {
+        Ok(out)
     }
-    Ok((out, cut.count))
 }
 struct Cut<'a> {
     text: &'a str,
     gone: &'a dyn Fn(&[&str], &Value) -> bool,
+    /// Whether an object or a list goes too once nothing is left in it.
+    emptied: bool,
     edits: Vec<std::ops::Range<usize>>,
     count: usize,
 }
 impl Cut<'_> {
+    fn done(mut self) -> String {
+        self.edits.sort_by_key(|e| std::cmp::Reverse(e.start));
+        let mut out = self.text.to_owned();
+        for edit in self.edits {
+            out.replace_range(edit, "");
+        }
+        out
+    }
     /// Whether this value goes as a whole.
     fn all<'n>(&mut self, node: &'n Node, path: &mut Vec<&'n str>) -> bool {
         if (self.gone)(path, &node.to_value()) {
@@ -358,7 +395,8 @@ impl Cut<'_> {
         }
         let last = children.iter().rposition(|c| !c.2);
         // The document itself stays, even with nothing in it.
-        if !path.is_empty() && (handlers || (last.is_none() && !children.is_empty())) {
+        let nothing = last.is_none() && !children.is_empty();
+        if self.emptied && !path.is_empty() && (handlers || nothing) {
             return true;
         }
         let comma = |end: usize| {
