@@ -289,6 +289,16 @@ fn every_kind_of_suggestion_is_a_card_with_what_changes() {
             }
         }
     }
+    // No text can pass for another line of the card, or hide something.
+    let mut sly = suggested(
+        "issue.update",
+        json!({"id": I1, "expected": "4", "patch": {"title": "Pay\u{202e}out"}}),
+    );
+    sly.data["evidence"]["note"] = json!("Typo\nStatus: todo → done");
+    let lines = asks(sly).remove(0).cx;
+    let (reason, title) = lines.split_once('\n').unwrap();
+    assert_eq!(reason, "Reason: Typo Status: todo → done");
+    assert_eq!(title, "Title: Verify webhooks → Pay\\u{202e}out");
     // A text that does not fit is no reason to approve it unseen.
     let long = json!({"id": I1, "expected": "4", "patch": {"body": "x".repeat(20_001)}});
     let mine = asks(suggested("issue.update", long));

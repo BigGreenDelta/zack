@@ -49,8 +49,8 @@ pub(super) fn card(
         v["title"]
             .as_str()
             .or(v["name"].as_str())
+            .map(plain)
             .unwrap_or_default()
-            .to_owned()
     };
     let (new, was) = (title(fields), old.map(title).unwrap_or_default());
     let q = match op {
@@ -66,7 +66,7 @@ pub(super) fn card(
 
     let mut lines = vec![];
     if let Some(why) = d["evidence"]["note"].as_str() {
-        lines.push(format!("Reason: {why}"));
+        lines.push(format!("Reason: {}", plain(why)));
     }
     // These are saved whole, so what the suggestion leaves out is cleared.
     let cleared: &[&str] = match op {
@@ -165,13 +165,27 @@ fn heading(field: &str) -> String {
         }
     }
 }
+/// On one line, so no text can pass for another line of the card, and with nothing invisible in it.
+fn plain(s: &str) -> String {
+    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(words.len());
+    for c in words.chars() {
+        let hidden = matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+        if hidden || c.is_control() {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 /// A value in words. An id becomes the name of what it stands for.
 fn shown(by: &Rows, v: &Value) -> String {
     let text = match v {
         Value::Null => String::new(),
         Value::String(s) => match s.parse::<Id>().ok().and_then(|_| named(by, s)) {
             Some(name) => name,
-            None => s.clone(),
+            None => plain(s),
         },
         Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
         Value::Array(l) => l
