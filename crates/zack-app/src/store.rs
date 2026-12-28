@@ -617,6 +617,11 @@ impl Store {
             .exists([])
     }
 
+    /// Another number whenever somebody else wrote to this file, and not after a write of our own.
+    pub(crate) fn others(&self) -> Result<i64> {
+        self.db.query_row("PRAGMA data_version", [], |r| r.get(0))
+    }
+
     /// Read one consistent frame even if another window is syncing to this file.
     pub(crate) fn view(&self) -> Result<View> {
         let tx = self.db.unchecked_transaction()?;

@@ -78,6 +78,8 @@ impl Cmd {
     }
 }
 
+/// How often a window without work looks for what another one wrote.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 const UNSAVED: &str = "Not saved. Check disk space and try again.";
 /// How long a window may wait for its own disk before it says so.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
@@ -685,6 +687,8 @@ struct Worker {
     unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
     stale: bool,
+    /// `Store::others` when the window was last told.
+    others: i64,
     /// The confirmed login, for the hint stream.
     logins: watch::Sender<Option<Login>>,
 }
@@ -760,6 +764,7 @@ impl Worker {
             locked: false,
             unanswered: false,
             stale: false,
+            others: 0,
             logins: watch::Sender::new(None),
         }
     }
@@ -937,11 +942,17 @@ impl Worker {
             refused => Err(Fail::Lost(refusal(&refused))),
         }
     }
+    /// Whether another window of the same person changed the disk since the last look.
+    fn written_elsewhere(&mut self) -> bool {
+        let now = self.store.others().unwrap_or(self.others);
+        std::mem::replace(&mut self.others, now) != now
+    }
     fn publish(&mut self) {
         if !self.shown || !self.owned() {
             return;
         }
         self.stale = false;
+        self.written_elsewhere();
         let Ok(store::View {
             mut rows,
             mut pending,
@@ -1042,12 +1053,13 @@ impl Worker {
             if !ok {
                 self.answer(false).await;
             }
+            // A round that failed has shown nothing of what was done meanwhile, here or in another
+            // window, and the next one may fail as well.
+            if self.written_elsewhere() || (!ok && self.seen != seen) {
+                self.publish();
+            }
             // An edit may have arrived after the last flush, during the pull.
             if self.seen != seen {
-                // A round that failed has shown nothing of it, and the next one may fail as well.
-                if !ok {
-                    self.publish();
-                }
                 continue;
             }
             // A closed window should not stay closed for a minute after the CLI renewed the token.
@@ -1075,6 +1087,12 @@ impl Worker {
                     }
                     Some(()) = hints.recv() => break,
                     () = &mut pause => break,
+                    () = tokio::time::sleep(LOOK) => {
+                        if self.written_elsewhere() {
+                            self.publish();
+                            self.link();
+                        }
+                    }
                 }
             }
         }
