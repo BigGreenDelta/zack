@@ -305,7 +305,15 @@ impl Server {
 
     async fn run(&self, tool: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
-        let (op, input) = item(arguments)?;
+        let (op, mut input) = item(arguments)?;
+        // A file part must fit inline. A saved offload could outlive the parent.
+        if op.name == "file.get" && input.is_object() {
+            match input.get("limit") {
+                None => input["limit"] = json!(3072),
+                Some(n) if n.as_u64().is_some_and(|n| n > 3072) => input["limit"] = json!(3072),
+                _ => {}
+            }
+        }
         refuse_private(op, &input)?;
         if let Some(own) = op.tool().filter(|own| *own != tool) {
             return Err(Error::invalid(format!("{} belongs to {own}.", op.name)));

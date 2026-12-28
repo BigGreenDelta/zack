@@ -75,6 +75,10 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Files
 
+In a browser choose Attach a file on a new issue or a comment. Wait for the link to appear and submit the form. On the command line, `zack file add photo.png` prints the link. To save a copy, use `zack file get <id> <new-path>`. If the download stops partway through, the partial file remains. The command never replaces a file.
+
+Over MCP use `zack_write` with `file.add` and `zack_read` with `file.get`. These operations take bytes, never paths on the caller's computer.
+
 Send standard base64 in `file.add`. Give the name on the first part. Send exactly 196608 raw bytes per part except the last, which takes 1 to 196608 bytes and sets `last` to true. Continue with the returned id and offset. Give each part its own idempotency key. Repeat a lost call with the same key.
 
 Save the returned Markdown with the same connection in an issue body, comment or page. The first such save attaches the file. Until then it is unreadable. A different parent needs a fresh upload. A copied URL never grants access. The ordinary save publishes the link through sync. File bytes never enter sync.

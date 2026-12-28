@@ -137,7 +137,7 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
 }
 fn inline(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find(['`', '*', '[']) {
+    while let Some(at) = rest.find(['`', '*', '[', '!']) {
         out.push_str(&prose(&rest[..at]));
         rest = &rest[at..];
         let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
@@ -162,6 +162,30 @@ fn span(text: &str) -> Option<(String, usize)> {
         let (slug, label) = link.split_once('|').unwrap_or((link, link));
         let path = wiki_path(slug)?;
         return Some((format!("<a href=\"{path}\">{}</a>", prose(label)), used));
+    }
+    // Only the local file route may load a picture. An external image
+    // would tell a third party who opened this page.
+    let image = text.starts_with("![");
+    if let Some((label, _)) = between(if image { "![" } else { "[" }, "](")
+        && !label.contains(['[', ']'])
+    {
+        let at = label.len() + 3 + usize::from(image);
+        if let Some((url, _)) = text[at..].split_once(')')
+            && let Some(raw) = url.strip_prefix("/api/v1/files/")
+            && let Ok(id) = raw.parse::<Id>()
+            && raw == id.to_string()
+        {
+            let label = prose(label);
+            let inside = if image {
+                format!(r#"<img loading="lazy" src="{url}" alt="{label}">"#)
+            } else {
+                label
+            };
+            return Some((
+                format!(r#"<a href="{url}">{inside}</a>"#),
+                at + url.len() + 1,
+            ));
+        }
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;

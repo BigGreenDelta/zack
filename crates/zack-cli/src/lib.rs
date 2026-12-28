@@ -13,6 +13,7 @@ pub mod document;
 pub mod door;
 pub mod error;
 pub mod export_workspace;
+pub mod files;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
@@ -114,6 +115,11 @@ pub enum Command {
     },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
+    /// Attach or download a file.
+    File {
+        #[command(subcommand)]
+        action: files::Action,
+    },
     /// Compact briefing.
     Prime {
         /// "last" or a sequence number.
@@ -544,6 +550,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 daemon::lasting(&status)?;
             }
         }
+        Command::File { action } => files::run(&open()?, action).await?,
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
             let since =
