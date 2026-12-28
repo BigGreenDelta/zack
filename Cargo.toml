@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
   "crates/zack-proto", "crates/zack-memory", "crates/zack-vault",
-  "crates/zack-embed", "crates/zack-core", "crates/zack-server", "crates/zack-cli", "crates/zack-app"
+  "crates/zack-embed", "crates/zack-hands", "crates/zack-core", "crates/zack-server", "crates/zack-cli", "crates/zack-app"
 ]
 
 [workspace.package]

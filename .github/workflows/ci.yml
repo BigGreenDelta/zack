@@ -66,7 +66,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The two tests of `zack export` need Postgres and a server. The job `test` has both.
       - run: >-
-          cargo test --locked -p zack-cli --no-fail-fast -- --test-threads=4
+          cargo test --locked -p zack-cli -p zack-hands --no-fail-fast -- --test-threads=4
           --skip a_half_export_never_takes_the_final_name --skip the_folder_reads_without_zack_and_is_complete
 
   test:
@@ -335,9 +335,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # `migrate_v1` needs Postgres and belongs to the server, which does not run on Windows.
-      - run: cargo test --locked -p zack-cli --no-fail-fast
+      - run: cargo test --locked -p zack-cli -p zack-hands --no-fail-fast
       # The other lint job never sees the files for Windows.
-      - run: cargo clippy --locked -p zack-cli --all-targets -- -D warnings
+      - run: cargo clippy --locked -p zack-cli -p zack-hands --all-targets -- -D warnings
         if: ${{ !cancelled() }}
       - name: What a person sees
         if: ${{ !cancelled() }}
@@ -363,6 +363,22 @@ jobs:
             C:\probe\out
             C:\probe\look
           if-no-files-found: ignore
+
+  # What stops a session's programs differs on each system. The other jobs have Linux and Windows.
+  hands-mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p zack-hands --no-fail-fast
+      - run: cargo clippy --locked -p zack-hands --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
 
   # The image builds from a filtered context (.dockerignore), so a file the
   # build reads can be present in the other jobs and missing in production.
@@ -394,7 +410,7 @@ jobs:
   # cancelled, because GitHub counts a skipped required check as passed. A draft
   # leaves out the image, so this fails on a draft until a full run has passed.
   check:
-    needs: [lint, arm, test, windows, image, day, day-windows]
+    needs: [lint, arm, test, windows, hands-mac, image, day, day-windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -402,7 +418,7 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} day-windows=${{ needs.day-windows.result }}
+          RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} hands-mac=${{ needs.hands-mac.result }} day-windows=${{ needs.day-windows.result }}
         run: |
           echo "$RESULTS"
-          [ "$RESULTS" = "lint=success arm=success test=success image=success day=success windows=success day-windows=success" ]
+          [ "$RESULTS" = "lint=success arm=success test=success image=success day=success windows=success hands-mac=success day-windows=success" ]
