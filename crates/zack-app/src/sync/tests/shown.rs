@@ -1128,3 +1128,28 @@ fn a_replaced_workspace_starts_unseen_and_works_again() {
     assert_eq!(d.sent().len(), 1);
     assert_eq!(d.ui.state.db.inbox[0].kind, AskKind::Single);
 }
+
+#[test]
+fn escape_only_closes_the_drawn_conflict() {
+    let mut d = Desk::new("i3");
+    let conflict = |key: &str| {
+        Overlay::Conflict(Box::new(
+            Pending {
+                key: key.into(),
+                op: "contact.save".into(),
+                base_rev: "1".into(),
+                input: json!({"id":C1,"expected":"1","company":key}),
+            }
+            .into(),
+        ))
+    };
+    d.ui.update(|s, _| s.ov = Some(conflict("first")));
+    d.wait(0.5);
+    d.down(Key::Escape);
+    d.ui.state.ov = Some(conflict("second"));
+    d.next(0.016);
+    assert!(matches!(&d.ui.state.ov,Some(Overlay::Conflict(p)) if p.key=="second"));
+    d.wait(0.5);
+    d.key(Key::Escape);
+    assert!(!matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+}

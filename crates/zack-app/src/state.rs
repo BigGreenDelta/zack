@@ -84,6 +84,7 @@ pub(crate) enum DeliveryQuestion {
 
 #[derive(Clone, Debug)]
 pub struct Conflict {
+    restored: bool,
     pub(crate) delivery: Option<DeliveryQuestion>,
     write: Pending,
     pub(crate) before: Option<Value>,
@@ -103,12 +104,28 @@ impl From<Pending> for Conflict {
         Self {
             write,
             before,
+            restored: false,
             delivery: None,
         }
     }
 }
 
 impl Conflict {
+    pub(crate) fn create_again(&self, s: &State) -> bool {
+        self.restored
+            && self.restored_creation()
+            && s.live
+                .as_ref()
+                .is_some_and(|live| live.current(self).is_none())
+    }
+    pub(crate) fn archived(&self, s: &State) -> bool {
+        self.is_save()
+            && s.live
+                .as_ref()
+                .and_then(|live| live.current(self))
+                .is_some_and(|row| row["archived"] == true)
+    }
+
     pub(crate) fn remaining(&self, s: &State) -> Option<serde_json::Map<String, Value>> {
         let current = s.live.as_ref()?.current(self)?;
         if let Some(before) = &self.before {
@@ -1225,7 +1242,9 @@ impl State {
 
     /// The store says it again whenever the workspace opens.
     fn keep_conflict(&mut self, write: Conflict) {
-        if !self.conflicts.iter().any(|p| p.key == write.key) {
+        if !matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == write.key)
+            && !self.conflicts.iter().any(|p| p.key == write.key)
+        {
             self.conflicts.push_back(write);
         }
     }
@@ -1686,6 +1705,7 @@ impl State {
                     self.keep_conflict(Conflict {
                         write,
                         before: original.map(Value::String),
+                        restored: false,
                         delivery: Some(question),
                     });
                 }
@@ -1708,6 +1728,7 @@ impl State {
                         self.keep_conflict(Conflict {
                             write,
                             before,
+                            restored,
                             delivery: None,
                         });
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
@@ -1729,6 +1750,7 @@ impl State {
                             self.keep_conflict(Conflict {
                                 write,
                                 before,
+                                restored,
                                 delivery: None,
                             });
                         }
@@ -2901,9 +2923,9 @@ impl State {
                 if let Some(Overlay::Conflict(p)) = &self.ov
                     && p.key == key
                 {
-                    if p.is_save() {
+                    if p.is_save() && !p.create_again(self) {
                         reviewed = p.reviewed(self);
-                        if reviewed.is_none() {
+                        if reviewed.is_none() || p.archived(self) {
                             return;
                         }
                     }

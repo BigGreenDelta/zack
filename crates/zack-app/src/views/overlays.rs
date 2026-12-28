@@ -77,9 +77,17 @@ fn layer(size: (f32, f32), e: El) -> El {
         .raise()
         .child(e)
 }
+fn drawn_conflict(s: &State) -> Option<(String, Option<serde_json::Value>, bool)> {
+    let Some(Overlay::Conflict(p)) = &s.ov else {
+        return None;
+    };
+    Some((p.key.clone(), p.reviewed(s), p.archived(s)))
+}
+
 /// Centered dialog over the scrim, 14 % from the top.
 fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     let t = &s.t;
+    let drawn = drawn_conflict(s);
     // The clip sits inside the shell, so it never cuts the shell's top edge.
     let body = col()
         .key("dialog")
@@ -87,7 +95,11 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
         .child(body.max_h((size.1 * 0.72).round()).clip_rounded(12.0))
         .role("dialog")
         .label(name.to_string())
-        .modal_tx(true, close);
+        .modal_tx(true, move |s: &mut State, tx| {
+            if drawn_conflict(s) == drawn {
+                close(s, tx);
+            }
+        });
     let scrim = col()
         .absolute(0.0, 0.0)
         .size(size.0, size.1)
@@ -738,14 +750,10 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     // A sync between pointer down and pointer up can retire a question.
     // Bind both the control and the answer to the version that was drawn.
     let choice = |id: &str, kind: Kind, label: &str, act: Act| {
-        let key = p.key.clone();
-        let reviewed = p.reviewed(s);
+        let drawn = drawn_conflict(s);
         let run = on(act);
         button_press(t, kind, None, label, "", move |s, tx| {
-            if let Some(Overlay::Conflict(now)) = &s.ov
-                && now.key == key
-                && now.reviewed(s) == reviewed
-            {
+            if drawn_conflict(s) == drawn {
                 run(s, tx);
             }
         })
@@ -812,6 +820,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let row = s.live.as_ref().and_then(|live| live.current(p));
     let name = |field: &str| {
         row.and_then(|r| r[field].as_str())
+            .or_else(|| p.before.as_ref().and_then(|b| b[field].as_str()))
             .or_else(|| p.input[field].as_str())
     };
     let subject = match p.op.as_str() {
@@ -823,6 +832,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         _ => current.map(|i| format!("{}  {}", i.id, i.title)),
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
+    let archived = p.archived(s);
     let heading = subject.map_or_else(
         || "Edit not saved".to_owned(),
         |name| format!("{name} · Edit not saved"),
@@ -837,7 +847,11 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let mut bar = foot(s).child(choice(
         "keep",
         Kind::Quiet,
-        if missing { "Close" } else { "Keep current" },
+        if missing || archived {
+            "Close"
+        } else {
+            "Keep current"
+        },
         Act::CloseOverlay,
     ));
     if p.has_command() {
@@ -848,7 +862,15 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         bar = bar.child(choice("copy", Kind::Quiet, "Copy draft", Act::CopyDraft));
     }
     if missing {
-        let why = if p.input["expected"] == "0" {
+        let why = if p.create_again(s) {
+            bar = bar.child(choice(
+                "retry",
+                Kind::Primary,
+                "Create again",
+                Act::Retry(p.key.clone()),
+            ));
+            "The workspace was restored. Create this draft in the restored workspace?"
+        } else if p.input["expected"] == "0" {
             if draft.is_some() {
                 "Could not create it. Copy your draft to try again."
             } else {
@@ -865,12 +887,21 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     }
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
         let changes = p.remaining(s);
-        let can_retry = !p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty());
+        let can_retry = !archived
+            && (!p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty()));
+        if archived {
+            let why = match p.op.as_str() {
+                "project.save" => "This project was archived.",
+                "contact.save" => "This contact was removed from the project.",
+                _ => "This note was removed.",
+            };
+            body = body.child(para(why, BODY, t.ink3));
+        }
         if let (Some(fields), Some(row)) = (changes, row) {
             if fields.is_empty() {
                 body = body.child(para("Waiting for sync…", BODY, t.ink3));
             }
-            if !fields.is_empty() && p.before.is_none() {
+            if can_retry && p.before.is_none() {
                 body = body.child(para(
                     "The original version is unavailable. Use mine applies only the differences below.",
                     BODY,
@@ -878,12 +909,26 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 ));
             }
             for (key, mine) in fields {
-                if key == "markdown" {
+                if key == "markdown" || key == "text" {
+                    let label = if key == "text" {
+                        "Current note"
+                    } else {
+                        "Current page"
+                    };
                     body = body
-                        .child(para("Current page", BODY, t.ink3))
+                        .child(para(label, BODY, t.ink3))
                         .child(para(row[&key].as_str().unwrap_or_default(), SECTION, t.ink))
                         .child(para("Your draft", BODY, t.ink3))
                         .child(para(mine.as_str().unwrap_or_default(), SECTION, t.ink));
+                } else if p.op == "contact.save" && key == "archived" && mine == true {
+                    body = body.child(para("Remove from project", SECTION, t.ink));
+                } else if p.op == "contact.save" && key == "scope" {
+                    let action = if mine == "private" {
+                        "Make private"
+                    } else {
+                        "Share with everyone"
+                    };
+                    body = body.child(para(action, SECTION, t.ink));
                 } else {
                     body = body.child(para(
                         comparison(&s.db, &key, &row[&key], &mine),

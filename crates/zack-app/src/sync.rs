@@ -1264,7 +1264,15 @@ impl Worker {
             Cmd::Undo(keys) => self.undo(keys),
             Cmd::Retry(key, new_key, reviewed) => {
                 let done = self.store.retry_reviewed(&key, &new_key, reviewed.as_ref());
-                self.noted(done);
+                if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
+                    self.publish();
+                    self.restore_conflicts();
+                    self.tell(News::Say(
+                        "This changed again. Check the latest version.".into(),
+                    ));
+                } else {
+                    self.noted(done);
+                }
             }
             // Text the disk refused was never there. Then there is nothing to take away either.
             Cmd::Keep(key, kept) => {
@@ -1451,8 +1459,10 @@ impl Worker {
                             self.tell(News::Retired(p.key));
                             continue;
                         }
-                        store::Resolution::Rebase => {
-                            self.store.rebase(&p, rev.unwrap()).map_err(sql)?;
+                        store::Resolution::Rebase { input, before } => {
+                            self.store
+                                .rebase(&p, rev.unwrap(), &input, &before)
+                                .map_err(sql)?;
                             continue;
                         }
                         store::Resolution::Compare => {}

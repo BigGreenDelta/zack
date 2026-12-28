@@ -211,7 +211,7 @@ pub(crate) struct Delivery {
 
 pub(crate) enum Resolution {
     Done(Option<String>),
-    Rebase,
+    Rebase { input: Value, before: Value },
     Compare,
 }
 
@@ -275,6 +275,36 @@ impl Pending {
         let mut fields = self.patch()?;
         fields.retain(|k, v| before.get(k).is_some_and(|old| old != v) && current[k] != *v);
         Some(fields)
+    }
+
+    /// Keep the original bytes for the fields we mean to change. A project
+    /// or page replaces a whole row, while a contact or note is a patch.
+    fn apply_changes(
+        &self,
+        input: &mut Value,
+        changes: &serde_json::Map<String, Value>,
+        current: &Value,
+    ) {
+        let data = input.as_object_mut().expect("patch has an object input");
+        data.retain(|k, _| matches!(k.as_str(), "id" | "expected") || changes.contains_key(k));
+        for &key in full_fields(&self.op) {
+            if !changes.contains_key(key) && !current[key].is_null() {
+                data.insert(key.into(), current[key].clone());
+            }
+        }
+    }
+
+    pub(crate) fn restored_creation(&self) -> bool {
+        self.input["expected"] == "0"
+            && self.input["id"].is_string()
+            && match self.op.as_str() {
+                "contact.save" => {
+                    self.input["project"].is_string() && self.input["name"].is_string()
+                }
+                "note.save" => self.input["contact"].is_string() && self.input["text"].is_string(),
+                "project.save" => self.input["name"].is_string(),
+                _ => false,
+            }
     }
 
     /// Only user-authored text can be copied out of a refused edit.
@@ -743,6 +773,10 @@ impl Store {
                     )
                     .optional()?,
             };
+            // Sparse contact writes still need a subject if the row disappears.
+            if p.op == "contact.save" {
+                fields.entry("name").or_insert(Value::Null);
+            }
             if retry_from.is_some() {
                 for &k in full_fields(&p.op) {
                     fields.entry(k).or_insert(Value::Null);
@@ -778,16 +812,7 @@ impl Store {
                     if changes.is_empty() {
                         return Ok(());
                     }
-                    let data = input.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)?;
-                    for (field, value) in current.as_object().unwrap() {
-                        if !changes.contains_key(field) {
-                            if value.is_null() || full_fields(&p.op).is_empty() {
-                                data.remove(field);
-                            } else {
-                                data.insert(field.clone(), value.clone());
-                            }
-                        }
-                    }
+                    p.apply_changes(&mut input, &changes, &current);
                 }
                 before = Some(current.to_string());
             }
@@ -846,6 +871,7 @@ impl Store {
         let Some(fields) = p.patch().filter(|m| !m.is_empty() || p.has_command()) else {
             return Ok(Resolution::Compare);
         };
+        let mut resolution = Resolution::Compare;
         if let Some(rev) = rev {
             let values = self
                 .db
@@ -869,16 +895,40 @@ impl Store {
                 return Ok(Resolution::Done(None));
             }
             // Old queues have no saved base. Never guess what the user saw.
-            if (replacement(&p.op) == Some("issue")
-                || (matches!(p.op.as_str(), "contact.save" | "note.save")
-                    && p.draft_text().is_some()))
-                && before.is_some_and(|old| {
-                    fields
+            if let Some(old) = before {
+                if replacement(&p.op) == Some("issue")
+                    && fields
                         .iter()
                         .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
-                })
-            {
-                return Ok(Resolution::Rebase);
+                {
+                    return Ok(Resolution::Rebase {
+                        input: p.input.clone(),
+                        before: old,
+                    });
+                }
+                if matches!(p.op.as_str(), "contact.save" | "note.save" | "project.save")
+                    && current["archived"] != true
+                    && let Some(changes) = p.changes(&old, &current)
+                    && changes.keys().all(|k| current[k] == old[k])
+                {
+                    let mut input = p.input.clone();
+                    p.apply_changes(&mut input, &changes, &current);
+                    // Carry the new baseline through another refusal. A copied
+                    // field must never become our own edit on the next attempt.
+                    let mut base = old;
+                    for &key in full_fields(&p.op) {
+                        base[key] = current[key].clone();
+                    }
+                    if p.op == "contact.save" {
+                        base["name"] = current["name"].clone();
+                    }
+                    // A later queued save can already contain the whole edit.
+                    // Give it the original baseline before deciding to resend.
+                    resolution = Resolution::Rebase {
+                        input,
+                        before: base,
+                    };
+                }
             }
         }
         if p.has_command() {
@@ -899,7 +949,7 @@ impl Store {
                 ));
             }
         }
-        Ok(Resolution::Compare)
+        Ok(resolution)
     }
 
     pub(crate) fn retire(&mut self, p: &Pending, successor: Option<String>) -> Result<()> {
@@ -940,11 +990,17 @@ impl Store {
 
     /// The original attempt was definitively refused. Keep the local undo key
     /// and queue position, but commit a new idempotency key with the new bytes.
-    pub fn rebase(&self, p: &Pending, rev: &str) -> Result<()> {
+    pub(crate) fn rebase(
+        &self,
+        p: &Pending,
+        rev: &str,
+        input: &Value,
+        before: &Value,
+    ) -> Result<()> {
         self.db.execute(
-            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3,sent_on=''
+            "UPDATE pending SET base_rev=?2,input=json_set(?5,'$.expected',?2),attempt=?3,sent_on='',before_json=?6
              WHERE key=?1 AND base_rev=?4 AND undo_after=0",
-            params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev],
+            params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev,input.to_string(),before.to_string()],
         )?;
         Ok(())
     }
@@ -1186,17 +1242,25 @@ impl Store {
         let before = reviewed
             .or_else(|| local.get("before"))
             .filter(|v| write.is_save() && v.is_object());
-        if write.is_save() && before.is_none() {
+        let create =
+            remote["code"] == "cursor_expired" && write.restored_creation() && before.is_none();
+        if write.is_save() && before.is_none() && !create {
             return Err(rusqlite::Error::InvalidQuery);
         }
         // The refusal may be older than this replica. Without the row there
         // is no safe replacement. Roll back, leaving the conflict intact.
-        write.base_rev = if before.is_some() {
-            tx.query_row(
-                "SELECT rev FROM replica WHERE kind=?1 AND id=?2",
+        write.base_rev = if write.is_save() {
+            // The row may have appeared or been archived after the click.
+            let row = tx.query_row(
+                "SELECT rev, json_extract(json,'$.archived') FROM replica WHERE kind=?1 AND id=?2",
                 params![replacement(&write.op), write.subject()],
-                |r| r.get(0),
-            )?
+                |r| Ok((r.get(0)?, r.get::<_,Option<bool>>(1)?)),
+            ).optional()?;
+            match (create, row) {
+                (true, None) => "0".into(),
+                (false, Some((rev, None | Some(false)))) => rev,
+                _ => return Err(rusqlite::Error::QueryReturnedNoRows),
+            }
         } else {
             remote["current_rev"]
                 .as_str()
@@ -1554,7 +1618,7 @@ mod tests {
         // Another window has already refreshed the file before this edit arrives.
         s.push_replacing(&p, None, shown.restores.as_deref())
             .unwrap();
-        s.rebase(&p, "2").unwrap();
+        s.rebase(&p, "2", &p.input, &json!({"title":A})).unwrap();
         let next = s.next_write(&Default::default()).unwrap().unwrap();
         assert_eq!(next.restores.as_deref(), Some("8"));
         s.conflict(&next.write, &json!({"code":"cursor_expired"}))
@@ -1588,7 +1652,7 @@ mod tests {
         s.replace(MAIN, &[remote.clone()], "2", "1").unwrap();
         assert!(matches!(
             s.resolve(&first, Some("2")).unwrap(),
-            Resolution::Rebase
+            Resolution::Rebase { .. }
         ));
         remote.data["title"] = json!("Two");
         s.replace(MAIN, &[remote], "2", "1").unwrap();

@@ -3154,30 +3154,13 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         f.more = vec![lena("9", "Vogt & Sons")];
     }
     act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
-    wait(
-        &mut ui,
-        "compare stages",
-        |s| matches!(&s.ov,Some(crate::state::Overlay::Conflict(p)) if p.op=="contact.save"),
-    );
-    wait(&mut ui, "theirs", |s| {
-        s.db.contact(C1)
-            .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
-    });
-    let labels = words(&mut ui);
-    assert!(
-        labels
-            .iter()
-            .any(|label| label == "Stage: now Lead, yours Offer")
-    );
-    assert!(labels.iter().any(|label| label == "Retry"));
-    let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
-        unreachable!()
-    };
-    let key = p.key.clone();
-    ui.update(|s, tx| s.run(Act::Retry(key), tx));
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
+    assert!(!matches!(
+        ui.state.ov,
+        Some(crate::state::Overlay::Conflict(_))
+    ));
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
     let last = saved.last().unwrap();
     assert_eq!(last.company, None, "theirs stays theirs");
@@ -3542,6 +3525,13 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
             .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:")),
         "{phone:#?}"
     );
+    for (field, value, expected) in [
+        ("scope", json!("private"), "Make private"),
+        ("archived", json!(true), "Remove from project"),
+    ] {
+        let action = show("contact.save", json!({"id":C1,field:value}));
+        assert!(action.iter().any(|label| label == expected), "{action:?}");
+    }
     let lead = show(
         "project.save",
         json!({"id":P1,"lead_id":I9,"target_date":"2027-01-31"}),
