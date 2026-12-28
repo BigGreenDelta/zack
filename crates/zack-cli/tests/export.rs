@@ -847,16 +847,33 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         .collect();
     assert!(!without.contains("Mara keeps this"));
     assert!(without.contains("Fix the printer"));
+
+    // An issue that changes under the export keeps no proof that may belong to another state.
+    let (origin, reached) = gate(&stack, Gate::Change).await;
+    cli.point_at(&origin);
+    cli.export(&["later"]).await;
+    assert!(*reached.lock().unwrap());
+    let later = home.join("later");
+    let (_, done) = read(&later, "issues/Z-3 ");
+    assert!(
+        done.contains("## Proof\n\nChanged while this was exported.\n"),
+        "{done}"
+    );
+    assert!(!done.contains("The paper is on the shelf"), "{done}");
+    assert!(!files(&later).contains_key("data/proof.json"));
 }
 
-/// What the gate between `zack` and the server does with the second page of the list.
+/// What the gate between `zack` and the server does: with the second page of the list, or for
+/// `Change` when an issue is asked for.
 #[derive(Clone, Copy, PartialEq)]
 enum Gate {
     Hold,
     SignOut,
+    Empty,
+    Change,
 }
 
-/// Forwards to the server, and on the second page does what `gate` says.
+/// Forwards to the server, and does what `gate` says on the way.
 async fn gate(stack: &Stack, gate: Gate) -> (String, Arc<Mutex<bool>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -876,18 +893,27 @@ async fn gate(stack: &Stack, gate: Gate) -> (String, Arc<Mutex<bool>>) {
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 while let Some((method, target, headers, body)) = receive(&mut stream).await {
-                    if target.contains("cursor=") {
+                    let at = if gate == Gate::Change {
+                        "/issue.get"
+                    } else {
+                        "cursor="
+                    };
+                    let hit = target.contains(at);
+                    if hit {
                         *seen.lock().unwrap() = true;
-                        if gate == Gate::Hold {
-                            std::future::pending::<()>().await;
+                        let change = match gate {
+                            Gate::Hold => std::future::pending().await,
+                            Gate::SignOut => Some(
+                                "UPDATE connections SET revoked_at=now() WHERE workspace_id=$1",
+                            ),
+                            Gate::Change => Some(
+                                "UPDATE issues SET rev=rev+1 WHERE workspace_id=$1 AND status='done'",
+                            ),
+                            Gate::Empty => None,
+                        };
+                        if let Some(change) = change {
+                            sqlx::query(change).bind(ws).execute(&pool).await.unwrap();
                         }
-                        sqlx::query(
-                            "UPDATE connections SET revoked_at=now() WHERE workspace_id=$1",
-                        )
-                        .bind(ws)
-                        .execute(&pool)
-                        .await
-                        .unwrap();
                     }
                     let mut request = http.request(method, format!("{upstream}{target}"));
                     for (name, value) in headers {
@@ -897,7 +923,10 @@ async fn gate(stack: &Stack, gate: Gate) -> (String, Arc<Mutex<bool>>) {
                     }
                     let reply = request.body(body).send().await.unwrap();
                     let status = reply.status().as_u16();
-                    let body = reply.bytes().await.unwrap();
+                    let mut body = reply.bytes().await.unwrap();
+                    if hit && gate == Gate::Empty {
+                        body = "{}".into();
+                    }
                     let head = format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
                         body.len()
@@ -1013,9 +1042,17 @@ async fn a_half_export_never_takes_the_final_name() {
     );
     assert!(cli.refused(&["."]).await.contains("folder of its own"));
 
-    // Signed out halfway. This ends the sign-in, so it comes last.
+    // A page of the list that is not whole must not end the list.
     fs::remove_dir_all(home.join("zack-backup")).unwrap();
     fs::remove_file(home.join("backup-file")).unwrap();
+    let (origin, reached) = gate(&stack, Gate::Empty).await;
+    cli.point_at(&origin);
+    let why = cli.refused(&["zack-backup"]).await;
+    assert!(*reached.lock().unwrap());
+    assert!(why.contains("Nothing was exported"), "{why}");
+    assert_eq!(beside(&home), Vec::<String>::new());
+
+    // Signed out halfway. This ends the sign-in, so it comes last.
     let (origin, reached) = gate(&stack, Gate::SignOut).await;
     cli.point_at(&origin);
     let why = cli.refused(&["zack-backup"]).await;

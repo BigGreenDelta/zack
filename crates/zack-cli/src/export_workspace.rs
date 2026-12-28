@@ -24,8 +24,9 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
-    Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, Milestone, Page, PageVersion,
-    Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope, Status, Time, Vouched,
+    Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
+    Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
+    Status, Time, Vouched,
 };
 
 #[derive(clap::Args)]
@@ -69,6 +70,15 @@ const MISSING: &str = "Not in it: the log of changes, key values, linked files, 
                        pages, other people's private things, and your private ones if zack connect \
                        did not allow them.";
 
+/// A page of the list. Every field but the cursor is required: a reply that is not whole must
+/// never end the list.
+#[derive(Deserialize)]
+struct Listing {
+    more: bool,
+    cursor: Option<String>,
+    objects: Vec<Value>,
+}
+
 /// Writes the whole export. Returns what is in it.
 async fn fill(client: &Client, root: Dir) -> Result<String> {
     let mut data = Data {
@@ -77,17 +87,23 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
     };
     let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
     loop {
-        let page: Value =
+        let page: Listing =
             serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
-        for row in page["objects"].as_array().into_iter().flatten() {
+        for row in &page.objects {
             data.add(row)?;
         }
-        let Some(cursor) = page["cursor"].as_str().filter(|_| page["more"] == true) else {
+        if !page.more {
             break;
-        };
-        let cursor = client::form(&[("cursor", cursor)]);
+        }
+        let cursor = page.cursor.ok_or_else(unreadable)?;
+        let cursor = client::form(&[("cursor", &cursor)]);
         let cursor = String::from_utf8_lossy(&cursor);
+        let before = target;
         target = format!("/api/v1/sync?since=0&limit=200&{cursor}");
+        // The same place again would never end.
+        if target == before {
+            return Err(unreadable());
+        }
     }
     let counts = Book::default().write(client, &mut data, &root).await?;
     data.close()?;
@@ -95,42 +111,48 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
 }
 
 /// The answer of a read operation.
-async fn read(client: &Client, op: &str, input: &Value) -> Result<Value> {
-    Ok(client.call_op(op, input, None).await?.body["data"].take())
+async fn read<T: DeserializeOwned>(client: &Client, op: &str, input: &Value) -> Result<T> {
+    let data = client.call_op(op, input, None).await?.body["data"].take();
+    serde_json::from_value(data).map_err(|_| unreadable())
 }
 
 /// Every version of a page that may be read, newest first. They go into `data/` on the way.
 async fn versions(client: &Client, data: &mut Data, page: Id) -> Result<Vec<PageVersion>> {
     let (mut all, mut input) = (vec![], json!({ "page": page }));
     loop {
-        let mut list = read(client, "page.history", &input).await?;
-        for item in list["items"].as_array().into_iter().flatten() {
+        let list: List<Value> = read(client, "page.history", &input).await?;
+        for item in &list.items {
             data.append("page_version", item)?;
             all.push(PageVersion::deserialize(item).map_err(|_| unreadable())?);
         }
-        if list["cursor"].is_null() {
+        let Some(cursor) = list.cursor else {
             return Ok(all);
-        }
-        input["cursor"] = list["cursor"].take();
+        };
+        input["cursor"] = cursor.into();
     }
 }
 
-/// What an issue was handed in, finished or canceled on. The list does not carry it.
-async fn proof(client: &Client, data: &mut Data, id: Id) -> Result<Option<Vouched>> {
+/// What an issue was handed in, finished or canceled on. `Some(None)`: the issue has changed since
+/// the list was read, so what it says now is not about what is exported.
+type Closing = Option<Option<Vouched>>;
+async fn proof(client: &Client, data: &mut Data, id: Id) -> Result<Closing> {
     let issue: Issue = data.get("issue", id)?;
     if let Status::Triage | Status::Backlog | Status::Todo | Status::InProgress = issue.status {
         return Ok(None);
     }
     let input = json!({ "ref": format!("Z-{}", issue.number), "limit": 1 });
-    let proof = read(client, "issue.get", &input).await?["proof"].take();
-    if !proof.is_null() {
+    let now: IssueDetail = read(client, "issue.get", &input).await?;
+    if now.rev != issue.rev {
+        return Ok(Some(None));
+    }
+    if let Some(proof) = &now.proof {
         data.append("proof", &json!({ "issue": id, "proof": proof }))?;
     }
-    serde_json::from_value(proof).map_err(|_| unreadable())
+    Ok(now.proof.map(Some))
 }
 
 fn unreadable() -> Error {
-    Error::Network("The server sent something this version cannot read. Update zack.".into())
+    Error::Network("The server sent a reply that is not whole or that this zack cannot read. Nothing was exported.".into())
 }
 
 // ---- The rows ----
@@ -429,8 +451,7 @@ impl Book {
         for row in data.each::<Milestone>("milestone") {
             let (_, m) = row?;
             let due = m.due_on.map_or_else(String::new, |d| format!(" · due {d}"));
-            let line = format!("{}{due}", plain(&m.name));
-            self.list(m.project, "Milestones", line);
+            self.list(m.project, "Milestones", format!("{}{due}", plain(&m.name)));
         }
         for row in data.each::<Cycle>("cycle") {
             let (_, c) = row?;
@@ -489,9 +510,8 @@ impl Book {
             let head: Vec<String> = head.into_iter().flatten().map(|v| plain(&v)).collect();
             let mut entry = format!("**{}**", head.join(" · "));
             let next = contact.next.map(|next| format!("issue:{next}"));
-            if let Some(next) = next.and_then(|next| self.to(&from, &next)) {
-                entry.push_str(&format!(" · next: {next}"));
-            }
+            let next = next.and_then(|next| self.to(&from, &next));
+            entry.extend(next.map(|next| format!(" · next: {next}")));
             for (_, note) in notes.iter().filter(|(_, note)| note.contact == id) {
                 let with = plain(&note.attendees.join(", "));
                 let text = self.markdown(&from, &note.text);
@@ -535,7 +555,7 @@ impl Book {
         format!("\n> Evidence: {} ({source})\n{quote}", plain(&proof.note))
     }
 
-    fn issue(&self, data: &Data, id: Id, from: &str, proof: Option<Vouched>) -> Result<String> {
+    fn issue(&self, data: &Data, id: Id, from: &str, proof: Closing) -> Result<String> {
         let issue: Issue = data.get("issue", id)?;
         let name = |id| self.names.get(&id).cloned();
         let linked = |kind, id| self.to(from, &format!("{kind}:{id}"));
@@ -543,17 +563,14 @@ impl Book {
         let mut labels: Vec<String> = labels.collect();
         labels.sort();
         let mut text = format!("# Z-{} {}\n", issue.number, plain(&issue.title));
+        let status = word(&issue.status).replace("In progress", "Working");
+        let priority = issue.priority.map(|p| word(&p)).filter(|p| p != "None");
+        let private = issue.scope == Some(Scope::Private);
         fields(
             &mut text,
             [
-                (
-                    "Status",
-                    Some(word(&issue.status).replace("In progress", "Working")),
-                ),
-                (
-                    "Priority",
-                    issue.priority.map(|p| word(&p)).filter(|p| p != "None"),
-                ),
+                ("Status", Some(status)),
+                ("Priority", priority),
                 ("Person", issue.assignee.map(|a| self.person(a))),
                 ("Project", issue.project.and_then(|p| linked("project", p))),
                 ("Labels", (!labels.is_empty()).then(|| labels.join(", "))),
@@ -561,10 +578,7 @@ impl Book {
                 ("Milestone", issue.milestone.and_then(name)),
                 ("Cycle", issue.cycle.and_then(name)),
                 ("Parent", issue.parent.and_then(|p| linked("issue", p))),
-                (
-                    "Private",
-                    (issue.scope == Some(Scope::Private)).then(|| "only you".into()),
-                ),
+                ("Private", private.then(|| "only you".into())),
             ],
         );
         if let Some(body) = issue.body.filter(|b| !b.trim().is_empty()) {
@@ -577,7 +591,10 @@ impl Book {
             let line = |n: usize| (names[n], Some(said[n].clone()).filter(|v| !v.is_empty()));
             fields(&mut text, std::array::from_fn::<_, 5, _>(line));
         }
-        if let Some(p) = proof {
+        if let Some(None) = proof {
+            text.push_str("\n## Proof\n\nChanged while this was exported.\n");
+        }
+        if let Some(Some(p)) = proof {
             let who = p.who.map_or_else(|| word(&p.by), |who| self.person(who));
             let (note, source) = (plain(&p.note), self.source(from, &p.source_ref));
             let quote = plain(&p.quote.or(p.cites).unwrap_or_default());
