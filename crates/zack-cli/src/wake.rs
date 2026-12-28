@@ -5,7 +5,7 @@
 //! stays unread and the card asks a person to open the session: a wake-up that is missing is an
 //! annoyance, a second start is damage.
 use crate::{
-    asks::{self, Answered, Ask, Asks, Left, Receipt, Role, What},
+    asks::{self, Answered, Ask, Asks, Left, Read, Receipt, Role, What},
     bridge::{Open, Posted, Prompt},
     client::{Client, backoff},
     dir::Dir,
@@ -222,6 +222,8 @@ pub struct Waker {
     noted: Mutex<HashSet<(u64, Id)>>,
     /// Since when a session with unread news is not open any more.
     gone: Mutex<HashMap<Id, Instant>>,
+    /// Since when a line leads to a session that no client has open, see `fades`.
+    fading: Mutex<HashMap<Id, Instant>>,
     /// Cards that this process has already sent without a note on the disk.
     warned: Mutex<HashSet<Id>>,
     /// There may be something to deliver.
@@ -253,6 +255,7 @@ impl Waker {
             came: Default::default(),
             noted: Default::default(),
             gone: Default::default(),
+            fading: Default::default(),
             warned: Default::default(),
             nudge: Default::default(),
             moved: Default::default(),
@@ -400,16 +403,21 @@ impl Waker {
             }
         }
     }
+    /// The questions of which nobody here knows an answer yet.
+    fn waiting(&self) -> Result<Vec<Id>> {
+        let asks = self.asks.list()?.into_iter();
+        let open = asks.filter(|a| a.answered.is_none() && a.role != Role::Stand);
+        let mut waiting: Vec<Id> = open.map(|a| a.request).collect();
+        for strange in self.asks.strange()? {
+            if !held(&self.warned).contains(&strange.request) {
+                waiting.push(strange.request);
+            }
+        }
+        Ok(waiting)
+    }
     async fn signals(&self, cursor: &mut Option<Seq>) -> Result<()> {
         loop {
-            let asks = self.asks.list()?.into_iter();
-            let open = asks.filter(|a| a.answered.is_none() && a.role != Role::Stand);
-            let mut waiting: Vec<Id> = open.map(|a| a.request).collect();
-            for strange in self.asks.strange()? {
-                if !held(&self.warned).contains(&strange.request) {
-                    waiting.push(strange.request);
-                }
-            }
+            let waiting = self.waiting()?;
             if waiting.is_empty() {
                 *cursor = None;
                 return Ok(());
@@ -432,6 +440,9 @@ impl Waker {
                     }
                     reply => reply?.parse()?,
                 };
+                // Looked at after the page. A question can come and be answered while it is under
+                // way, and the next page does not have its answer any more.
+                let waiting = self.waiting()?;
                 let hit: HashSet<Id> = page
                     .items
                     .iter()
@@ -554,6 +565,7 @@ impl Waker {
     }
     /// Looks at every session with something to deliver. Returns when to look again.
     async fn round(&self) -> Result<Duration> {
+        let torn = self.torn().await?;
         let young = self.asks.unreported(|read| {
             // Without a desk only the word about it is lost.
             let Some(mut desk) = self.desk(&read.seat)? else {
@@ -581,7 +593,7 @@ impl Waker {
             }
         }
         let mut next = self.stands().await?;
-        if young {
+        if young || torn {
             next = next.min(5 * CHECK);
         }
         for (seat, ready) in sessions.into_values() {
@@ -596,10 +608,10 @@ impl Waker {
                 next = next.min(BEAT);
             }
             let done = self.session(seat.clone(), ready).await;
+            let reading = self.asks.in_reading()?;
             let still = |id: &Id| {
-                self.asks
-                    .get(*id)
-                    .is_ok_and(|a| a.is_some_and(|a| a.ready()))
+                let ask = self.asks.get(*id);
+                ask.is_ok_and(|a| a.is_some_and(|a| a.ready())) && !reading.contains(id)
             };
             match self.warn(&seat, late.into_iter().filter(still)).await {
                 Err(e) if e.is_final() => return Err(e),
@@ -617,6 +629,53 @@ impl Waker {
             next = next.min(wait);
         }
         Ok(next)
+    }
+    /// Replies whose process ended before it could say that they are out. The client's own record
+    /// says whether they arrived. Until that is decided nobody is started or told for them. Returns
+    /// whether one is left for later.
+    async fn torn(&self) -> Result<bool> {
+        let mut left = false;
+        for (name, read) in self.asks.on_the_way()? {
+            // It can have come to the end between these two looks.
+            if read.writer.as_deref().is_some_and(seat::runs) || !self.asks.is_sent(&name)? {
+                left = true;
+                continue;
+            }
+            match got(&read).await {
+                Proof::Told => {
+                    let _ = self.asks.arrived(&name);
+                }
+                // The answer still waits for the session, as if nobody had asked for it.
+                Proof::NotTold => self.asks.unsent(&name),
+                Proof::Unknown if self.unclear(&read)? => self.asks.unsent(&name),
+                Proof::Unknown => left = true,
+            }
+        }
+        Ok(left)
+    }
+    /// Nobody can say whether this session has read it, so a person looks. `false` as long as the
+    /// record can still say it.
+    fn unclear(&self, read: &Read) -> Result<bool> {
+        let mut asks = vec![];
+        for id in read.requests() {
+            asks.extend(self.asks.get(id)?);
+        }
+        let Some(mut desk) = self.desk(&read.seat)?.filter(|_| !asks.is_empty()) else {
+            return Ok(true);
+        };
+        let age = read.at.and_then(|at| (crate::now() - at).to_std().ok());
+        let age = age.unwrap_or(LIMIT);
+        // What was started for it is over, or its window is gone.
+        let ours = !desk.started.is_empty() && self.free(&desk);
+        let over = ours || matches!(self.place(&read.seat), Place::Closed);
+        if desk.wake.is_some() || age < LIMIT && !(over && age >= 5 * CHECK) {
+            return Ok(false);
+        }
+        let other = |id: &Id| asks.iter().all(|ask| ask.request != *id);
+        desk.started.retain(other);
+        desk.told.retain(other);
+        self.leave(&mut desk, &asks, Some(NotStarted::Unclear))?;
+        Ok(true)
     }
     /// Sessions that ended in the middle of an issue, without a word for whoever comes next.
     async fn stands(&self) -> Result<Duration> {
@@ -694,7 +753,8 @@ impl Waker {
         let idle = if owed { BEAT } else { 20 * BEAT };
         // Some may have been part of the wake-up that just ended, or read in the meantime.
         let mut now = vec![];
-        for ask in ready {
+        let reading = self.asks.in_reading()?;
+        for ask in ready.iter().filter(|a| !reading.contains(&a.request)) {
             now.extend(self.asks.get(ask.request)?.filter(Ask::ready));
         }
         let Some(newest) = now.iter().filter_map(|a| a.answered.map(|x| x.at)).max() else {
@@ -807,8 +867,9 @@ impl Waker {
             return Ok(Proof::Told);
         }
         let mut unread = wake.stand;
+        let reading = self.asks.in_reading()?;
         for id in &wake.requests {
-            unread |= self.asks.get(*id)?.is_some();
+            unread |= !reading.contains(id) && self.asks.get(*id)?.is_some();
         }
         if !unread {
             return Ok(Proof::Told);
@@ -858,19 +919,24 @@ impl Waker {
     /// example because its client may not call Zack without asking.
     fn ended(&self, desk: &mut Desk) -> Result<()> {
         let mut over = vec![];
-        if self.free(desk) {
-            over.append(&mut desk.started);
-        }
+        let free = self.free(desk);
         let mut told = vec![];
         for id in std::mem::take(&mut desk.told) {
             if self.asks.get(id)?.is_some() {
                 told.push(id);
             }
         }
+        let closed = !told.is_empty() && self.closed(&desk.seat);
         if told.is_empty() {
             held(&self.gone).remove(&desk.seat.id());
-        } else if self.closed(&desk.seat) {
-            over.append(&mut told);
+        }
+        // Looked at after the end of the client. It asks for nothing any more.
+        let reading = self.asks.in_reading()?;
+        if free {
+            over.extend(desk.started.extract_if(.., |id| !reading.contains(id)));
+        }
+        if closed {
+            over.extend(told.extract_if(.., |id| !reading.contains(id)));
         }
         desk.told = told;
         if over.is_empty() {
@@ -924,6 +990,18 @@ impl Waker {
         desk.shut.clear();
         self.save(desk)
     }
+    /// Whether the client behind this line has ended, and only its Zack process still runs. That one
+    /// takes a text and nobody reads it. It ends soon, so whoever is still there later is open after
+    /// all, and its list says something that this version does not understand.
+    fn fades(&self, seat: &Seat) -> bool {
+        let mut fading = held(&self.fading);
+        if seat.open() != Some(false) {
+            fading.remove(&seat.id());
+            return false;
+        }
+        let since = fading.entry(seat.id()).or_insert_with(Instant::now);
+        since.elapsed() < GATHER
+    }
     async fn start(&self, desk: &mut Desk, asks: &[Ask]) -> Result<Duration> {
         if desk.failed >= TRIES {
             return self.leave(desk, asks, None);
@@ -939,6 +1017,7 @@ impl Waker {
         let seat = desk.seat.clone();
         let mark = blocking(move || seat.mark()).await;
         let route = match (desk.seat.host, self.place(&desk.seat)) {
+            (Host::Claude, Place::Here(_)) if self.fades(&desk.seat) => return Ok(CHECK),
             (Host::Claude, Place::Here(_)) => Route::Inbox,
             // It may be about to find this listener again.
             (Host::Claude, Place::Elsewhere) if self.started.elapsed() < GATHER => {
@@ -996,7 +1075,18 @@ impl Waker {
         if now.is_empty() {
             return Ok(CHECK);
         }
-        let requests: Vec<Id> = now.iter().map(|a| a.request).collect();
+        // Before it ended or while this looked around, it can have read them itself.
+        let reading = self.asks.in_reading()?;
+        let mut requests = vec![];
+        for ask in now {
+            let ready = self.asks.get(ask.request)?.is_some_and(|a| a.ready());
+            if ready && !reading.contains(&ask.request) {
+                requests.push(ask.request);
+            }
+        }
+        if requests.is_empty() {
+            return Ok(5 * CHECK);
+        }
         let wake = Wake::new(text(&requests), requests, route, mark);
         desk.log.push(wake.at);
         let excess = desk.log.len().saturating_sub(ROW);
@@ -1060,7 +1150,7 @@ impl Waker {
     }
     /// Whether the client that was started last has ended. The listener that started it can be gone.
     fn free(&self, desk: &Desk) -> bool {
-        !desk.runner.as_deref().is_some_and(runs)
+        !desk.runner.as_deref().is_some_and(seat::runs)
     }
     async fn resume(&self, desk: &mut Desk, text: &str, allowed: Allowed) -> Result<Posted> {
         /// Waits until its number is on the disk. If this listener dies before that, it ends.
@@ -1374,14 +1464,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
-/// Whether this is still the same process.
-fn runs(runner: &str) -> bool {
-    let pid = runner.split(' ').next().and_then(|pid| pid.parse().ok());
-    pid.is_some_and(|pid| seat::born(pid).as_deref() == Some(runner))
-}
 /// Ends a client that was started here, with everything it started.
 async fn stop(runner: &str, hard: bool) {
-    if !runs(runner) {
+    if !seat::runs(runner) {
         return;
     }
     let pid = runner.split(' ').next().unwrap_or_default();
@@ -1434,6 +1519,41 @@ fn took(said: &[Value], text: &str, since: Time) -> bool {
                 && m["text"].as_str().is_some_and(|t| t.trim() == text)
                 && new
         })
+}
+/// Whether the client got this reply.
+async fn got(read: &Read) -> Proof {
+    let Some(call) = read.call.clone() else {
+        return Proof::Unknown;
+    };
+    let seat = read.seat.clone();
+    if seat.host != Host::Opencode {
+        return blocking(move || seat.heard(&call)).await;
+    }
+    match (record(&seat).await, read.at) {
+        (Some(said), Some(at)) => answered(&said, &call, at),
+        _ => Proof::Unknown,
+    }
+}
+/// What became of the calls with this input that ended after `since`. OpenCode can put several of
+/// them into one of its own.
+fn answered(said: &[Value], call: &str, since: Time) -> Proof {
+    let blocks = said.iter().filter(|m| m["type"] == "assistant");
+    let blocks = blocks.flat_map(|m| m["content"].as_array().into_iter().flatten());
+    let ended = |b: &&Value| b["time"]["completed"].as_i64() >= Some(since.timestamp_millis());
+    let mut proof = Proof::Unknown;
+    for block in blocks.filter(|b| b["type"] == "tool").filter(ended) {
+        let state = &block["state"];
+        let inner = state["metadata"]["toolCalls"].as_array();
+        let calls = inner.map_or(std::slice::from_ref(state), Vec::as_slice);
+        for one in calls.iter().filter(|c| seat::called(&c["input"]) == call) {
+            match one["status"].as_str() {
+                Some("completed") => return Proof::Told,
+                Some("error") => proof = Proof::NotTold,
+                _ => {}
+            }
+        }
+    }
+    proof
 }
 async fn said(seat: &Seat, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = terms::client_command(seat).ok()?;
@@ -1491,6 +1611,41 @@ mod tests {
         assert!(!is(&[&ours, &reply, &old]));
         assert!(!is(&[&reply, &old]));
         assert!(!is(&[]));
+    }
+    #[test]
+    fn opencode_says_what_became_of_a_call() {
+        let since = crate::now();
+        let input = json!({"op":"request.list","input":{"id":"1"}});
+        let call = seat::called(&input);
+        let row = |state: Value, after: i64| {
+            let at = since.timestamp_millis() + after;
+            json!({"type":"assistant","content":[{"type":"text","text":"x"},
+                {"type":"tool","state":state,"time":{"completed":at}}]})
+        };
+        let own = |status: &str| json!({"status":status,"input":input});
+        // One call of its own can hold several, and it ends well also if they did not.
+        let inner = |status: &str| {
+            json!({"status":"completed","input":{"code":"x"},
+                "metadata":{"toolCalls":[{"status":"completed","input":{}},own(status)]}})
+        };
+        for (state, after, proof) in [
+            (own("completed"), 1, Proof::Told),
+            (own("error"), 1, Proof::NotTold),
+            (own("running"), 1, Proof::Unknown),
+            (own("completed"), -1, Proof::Unknown),
+            (inner("completed"), 1, Proof::Told),
+            (inner("error"), 1, Proof::NotTold),
+            (json!({"status":"completed","input":{}}), 1, Proof::Unknown),
+        ] {
+            assert_eq!(
+                answered(&[row(state.clone(), after)], &call, since),
+                proof,
+                "{state}"
+            );
+        }
+        let both = [row(own("error"), 1), row(own("completed"), 2)];
+        assert_eq!(answered(&both, &call, since), Proof::Told);
+        assert_eq!(answered(&[], &call, since), Proof::Unknown);
     }
     #[test]
     fn the_line_for_a_session_names_requests_and_nothing_else() {

@@ -1,6 +1,6 @@
 //! MCP over stdin and stdout, one JSON-RPC message per line.
 use crate::{
-    asks::{self, Read},
+    asks::{self, Read, Sending},
     bridge::Bridge,
     client::{Client, MAX_RESULT, Reply},
     dir::{Dir, effective_uid},
@@ -205,13 +205,16 @@ impl Server {
                     done.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&name);
+                    let bridge = server.bridge().filter(|_| !reads.is_empty());
+                    let Some(bridge) = bridge else {
+                        let _ = write_line(&output, &reply).await;
+                        return;
+                    };
+                    let sent = bridge.sending(&message["params"], reads);
                     // An agent has read only what reached its client.
-                    if write_line(&output, &reply).await.is_ok()
-                        && let Some(bridge) = server.bridge()
-                    {
-                        for read in reads {
-                            bridge.read(read).await;
-                        }
+                    match write_line(&output, &reply).await {
+                        Ok(()) => bridge.read(sent).await,
+                        Err(_) => sent.into_iter().for_each(Sending::failed),
                     }
                 }
             });
