@@ -25,7 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
     Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
     Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
-    Status, Time, Vouched,
+    Status, Time, TimeEntry, TimeProject, Vouched, csv, phrase,
 };
 
 #[derive(clap::Args)]
@@ -281,6 +281,10 @@ impl Book {
             write(root, place, &self.project(data, *id, place)?)?;
         }
         write(root, "memory/facts.md", &self.facts(data)?)?;
+        let times = self.times(data)?;
+        if times.lines().count() > 1 {
+            write(root, "time.csv", &times)?;
+        }
         let counts = [
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
@@ -465,6 +469,63 @@ impl Book {
         }
         self.requests(data)?;
         self.contacts(data)
+    }
+
+    /// Worked time as one table for a spreadsheet. Money is in it for whom the server sends it.
+    fn times(&self, data: &Data) -> Result<String> {
+        let worths = data.each::<TimeProject>("time_project");
+        let worths: HashMap<Id, TimeProject> = worths.collect::<Result<_>>()?;
+        let label = |kind: &str, id: Option<Id>| {
+            let found = id.and_then(|id| self.refs.get(&format!("{kind}:{id}")));
+            found.map(|(label, _)| label.clone()).unwrap_or_default()
+        };
+        let entries = data.each::<TimeEntry>("time_entry");
+        let mut entries = entries.collect::<Result<Vec<_>>>()?;
+        entries.sort_by_key(|(id, e)| (e.start, *id));
+        let mut table = csv::line([
+            "Day",
+            "Person",
+            "Agent",
+            "Project",
+            "Issue",
+            "Note",
+            "Start",
+            "End",
+            "Minutes",
+            "Billable",
+            "Hourly rate",
+            "Currency",
+        ]);
+        for (_, e) in entries {
+            let worth = e.project.and_then(|p| worths.get(&p));
+            let rate = e.rate_cents.or(worth.and_then(|w| w.rate_cents));
+            let rate = rate.filter(|_| e.billable);
+            let cells = [
+                e.day.to_string(),
+                self.person(e.person),
+                if e.agent {
+                    self.person(e.author)
+                } else {
+                    String::new()
+                },
+                label("project", e.project),
+                label("issue", e.issue),
+                e.note.unwrap_or_default(),
+                e.start.to_rfc3339(),
+                e.end.map(|end| end.to_rfc3339()).unwrap_or_default(),
+                e.end
+                    .map(|end| phrase::between(e.start, end).to_string())
+                    .unwrap_or_default(),
+                if e.billable { "yes" } else { "no" }.into(),
+                rate.map(|r| format!("{}.{:02}", r / 100, r % 100))
+                    .unwrap_or_default(),
+                rate.and(worth)
+                    .map(|w| w.currency.clone())
+                    .unwrap_or_default(),
+            ];
+            table += &csv::line(cells.iter().map(String::as_str));
+        }
+        Ok(table)
     }
 
     /// Questions and their answers, under their issue or in the first file.
