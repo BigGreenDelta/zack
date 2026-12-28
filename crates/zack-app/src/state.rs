@@ -3261,7 +3261,7 @@ impl State {
                         _ => self.sel.extend(ids),
                     }
                 }
-                self.query = TextEdit::new(&format!("{} ", t!("state.due")));
+                self.query = TextEdit::new(format!("{} ", t!("state.due")));
                 self.pick_first();
             }
             Act::Cancel(ids) => {

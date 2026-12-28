@@ -36,9 +36,13 @@ pub fn tag() -> &'static str {
 /// give it what a person wrote. Where one English word has two German ones, use its key.
 pub fn worded(en: &str) -> Cow<'_, str> {
     static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
-        let keys = KEYS.iter().map(|k| Key::named(KEYS, k));
+        // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
+        let (card, rest): (Vec<_>, Vec<_>) = KEYS.iter().partition(|k| k.starts_with("card."));
         let mut all = HashMap::new();
-        keys.for_each(|k| _ = all.entry(I18N.text_in(0, k)).or_insert(k));
+        for name in card.into_iter().chain(rest) {
+            let k = Key::named(KEYS, name);
+            all.entry(I18N.text_in(0, k)).or_insert(k);
+        }
         all
     });
     match now() {
@@ -47,7 +51,7 @@ pub fn worded(en: &str) -> Cow<'_, str> {
             Some(key) => I18N.text_in(other, *key).into(),
             None => age(en)
                 .or_else(|| date(en))
-                .or_else(|| day_name(en, NameWidth::Wide).map(Into::into))
+                .or_else(|| day_name(en, NameWidth::Wide))
                 .or_else(|| filled(en))
                 .map_or(en.into(), Cow::from),
         },
@@ -243,6 +247,7 @@ mod tests {
         SPOKEN.set(Some(1));
         for (en, de) in [
             ("Done", "Fertig"),
+            ("Open", "Offen"),
             ("now", "jetzt"),
             ("4m", "4 Min."),
             ("2d", "2 T."),

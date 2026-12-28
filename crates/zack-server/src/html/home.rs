@@ -331,7 +331,6 @@ async fn computers(
                 "<span class=\"chip\">{w0}</span>",
                 w0 = t!("home.this_browser")
             )
-            .into()
         } else {
             format!(
                 "<button name=\"action\" value=\"end:{id}\">{w0}</button>",

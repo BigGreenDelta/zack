@@ -249,7 +249,7 @@ fn notices_height(s: &State, width: f32) -> f32 {
     let old = old.map(|l| notice_height(&l.notice(), &how_to_read(l), 28.0, width));
     let agents = s.agents_open.as_deref().map(|text| {
         let button = rune::text::measure(&worded(AGAIN), &[], MEDIUM, None).0 + 20.0;
-        notice_height(text, &worded(ONCE_MORE), button, width)
+        notice_height(&worded(text), &worded(ONCE_MORE), button, width)
     });
     old.chain(agents).sum()
 }
@@ -303,7 +303,7 @@ fn agents_open(t: &Tokens, text: &str) -> El {
     notice(
         t,
         "agents-open".into(),
-        text,
+        &worded(text),
         worded(ONCE_MORE).into(),
         again,
     )

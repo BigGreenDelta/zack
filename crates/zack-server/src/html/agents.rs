@@ -71,7 +71,7 @@ async fn list(
         );
     }
     let rows = if rows.is_empty() {
-        format!("<p>{w0}</p>", w0 = t!("agents.no_agent_is_connected_for")).into()
+        format!("<p>{w0}</p>", w0 = t!("agents.no_agent_is_connected_for"))
     } else {
         format!("<ul class=\"rows\">{rows}</ul>")
     };

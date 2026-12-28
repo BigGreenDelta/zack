@@ -149,8 +149,7 @@ impl Place {
             return format!(
                 "<small>{w0}</small>",
                 w0 = t!("keys.closed_because_nobody_is_left")
-            )
-            .into();
+            );
         }
         let mut lines = vec![];
         let mut line = |label: &str, who: Vec<&Also>| {
@@ -179,8 +178,7 @@ impl Place {
             return format!(
                 "<small>{w0}</small>",
                 w0 = t!("keys.nobody_else_can_replace_its")
-            )
-            .into();
+            );
         }
         lines.concat()
     }

@@ -291,8 +291,7 @@ fn sized(
             "<!doctype html><title>{w0}</title><p>{w1}",
             w0 = t!("app.zack"),
             w1 = t!("html.this_page_is_too_large")
-        )
-        .into();
+        );
     }
     Response::builder()
         .status(status)
@@ -459,9 +458,14 @@ impl SignIn<'_> {
             });
         let form = match magic {
             Some(magic) => format!(
-                "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">{w0}</button>", w0 = t!("actions.sign_in")
+                "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">{w0}</button>",
+                w0 = t!("actions.sign_in")
             ),
-            None => format!("<label class=\"f\">{w0}<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" enterkeyhint=\"send\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">{w1}</button>", w0 = t!("html.your_email"), w1 = t!("html.send_sign_in_code")).into(),
+            None => format!(
+                "<label class=\"f\">{w0}<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" enterkeyhint=\"send\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">{w1}</button>",
+                w0 = t!("html.your_email"),
+                w1 = t!("html.send_sign_in_code")
+            ),
         };
         self.wrap(app, status, message, &pre, &token, &form)
     }
@@ -901,7 +905,6 @@ async fn consent(
             "<p>{w0}</p>",
             w0 = t!("html.this_request_belongs_to_another")
         )
-        .into()
     } else {
         format!(
             "{ask}{private}<button class=\"p\" name=\"action\" value=\"approve\">{w0}</button><button name=\"action\" value=\"deny\">{w1}</button>",

@@ -393,7 +393,7 @@ fn person_page(app: &App, caller: &Caller, who: &Person, last: bool) -> Response
         ));
         let keys = match who.closes {
             0 => String::new(),
-            1 => format!("<p>{w0}</p>", w0 = t!("people.1_key_collection_that_only")).into(),
+            1 => format!("<p>{w0}</p>", w0 = t!("people.1_key_collection_that_only")),
             n => format!(
                 "<p>{w0}</p>",
                 w0 = t!("people.key_collections_that_only_they", n = n)
