@@ -142,6 +142,8 @@ pub struct Wiki {
     pub(super) closing: Option<String>,
     /// Edits the server did not take, by page.
     pub kept: HashMap<String, Kept>,
+    /// Kept edits nobody was told about yet, because the pages are not here yet.
+    untold: Vec<String>,
     /// The page whose kept edit is on screen because the page itself is gone.
     pub lost: Option<String>,
     /// Pages written in before, with their undo, for as long as the app runs.
@@ -283,7 +285,7 @@ impl State {
         let kept = std::mem::take(&mut old.kept);
         let mut asleep = std::mem::take(&mut old.asleep);
         let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
-        let closing = old.closing.take();
+        let (closing, untold) = (old.closing.take(), std::mem::take(&mut old.untold));
         if !old.page.is_empty() && (old.ed.has_steps() || old.seen.is_some()) {
             old.ed.rest();
             let old = Wiki {
@@ -319,6 +321,7 @@ impl State {
             replaces,
             clip,
             closing,
+            untold,
             ..new
         };
     }
@@ -658,16 +661,37 @@ impl State {
             // Everything since that base is ours again. What comes next is merged against it.
             w.base = k.base.clone();
         }
+        let page = k.page.clone();
+        if self.wiki.kept.insert(page.clone(), k).is_some() {
+            return;
+        }
+        if self.db.pages.is_empty() {
+            // After a start the edits come first. Whether the page is still there is not known yet.
+            self.wiki.untold.push(page);
+        } else {
+            self.tell_kept(&page);
+        }
+    }
+    /// The pages are here now.
+    pub(super) fn wiki_told(&mut self) {
+        for page in std::mem::take(&mut self.wiki.untold) {
+            self.tell_kept(&page);
+        }
+    }
+    fn tell_kept(&mut self, page: &str) {
+        let Some(k) = self.wiki.kept.get(page) else {
+            return;
+        };
+        let open = self.wiki.page == page;
+        let slug = self.db.page_by(page).map(|p| p.id.clone());
         let title = k.mine.title.clone();
         let text = match (&k.why, &slug) {
             (Some(w), _) => format!("{title} is not saved. {w}"),
             (None, None) => format!("{title} is not saved. {GONE}"),
             (None, _) => format!("Someone else changed {title} too"),
         };
-        let page = k.page.clone();
-        let new = self.wiki.kept.insert(page.clone(), k).is_none();
-        if new && !(open && slug.is_some() && self.screen == Screen::Wiki) {
-            let act = slug.map_or(ToastAct::Lost(page), ToastAct::Page);
+        if !(open && slug.is_some() && self.screen == Screen::Wiki) {
+            let act = slug.map_or(ToastAct::Lost(page.into()), ToastAct::Page);
             self.say(text, act);
         }
     }

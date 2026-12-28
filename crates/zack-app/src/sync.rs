@@ -953,7 +953,10 @@ impl Worker {
                 }
             }
             self.link();
-            self.answer(false).await;
+            // What was asked during a round that went well is answered in the next one, right below.
+            if !ok {
+                self.answer(false).await;
+            }
             for cmd in std::mem::take(&mut self.deferred) {
                 self.take(cmd).await;
                 self.stale = true;

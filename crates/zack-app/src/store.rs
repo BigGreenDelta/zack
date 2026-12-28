@@ -557,6 +557,19 @@ impl Store {
         rows.collect()
     }
 
+    /// The page as this replica has it.
+    pub(crate) fn page(&self, id: &str) -> Result<Option<Value>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT json,rev FROM replica WHERE kind='page' AND id=?1")?;
+        let row = q.query_row([id], |r| {
+            let mut page = json(r.get(0)?);
+            page["rev"] = Value::String(r.get(1)?);
+            Ok(page)
+        });
+        row.optional()
+    }
+
     /// Replace the whole replica and move the checkpoint, all or nothing.
     pub fn replace(&mut self, ws: &str, rows: &[Row], seq: &str, epoch: &str) -> Result<()> {
         self.replace_from(ws, rows, seq, epoch, None)

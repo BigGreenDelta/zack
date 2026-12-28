@@ -255,8 +255,15 @@ impl Worker {
         let stale = || Fail::No(json!({"code": "stale_revision"}));
         let mut now = known.get(&id).cloned();
         // The same words again when we do not know whether they arrived.
-        if now.is_none() && attempt.first && p.input["archived"] == false {
-            now = self.away.get(&id).cloned();
+        if now.is_none() && attempt.first && p.input["base"].is_object() {
+            now = match self.away.get(&id) {
+                Some(page) if p.input["archived"] == false => Some(page.clone()),
+                // The window wrote this before it heard of its own last save.
+                _ => self.store.page(&id).map_err(sql)?.filter(|page| {
+                    let rev = |v: &str| v.parse::<u64>().unwrap_or(0);
+                    rev(page["rev"].as_str().unwrap_or("0")) > rev(&p.base_rev)
+                }),
+            };
         }
         let mut named = false;
         for _ in 0..5 {

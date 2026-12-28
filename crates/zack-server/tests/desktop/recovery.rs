@@ -69,7 +69,10 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                             serde_json::from_slice(&body).unwrap();
                         r.note_bases.push(input.expected.to_string());
                     }
-                    if r.block.is_some_and(|op| path.ends_with(op)) {
+                    // Without a pull nobody reads a single page either.
+                    if r.block.is_some_and(|op| {
+                        path.ends_with(op) || op == "/sync" && path.ends_with("/page.get")
+                    }) {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
                     if r.cut_snapshot
@@ -532,6 +535,40 @@ fn edit_title(ui: &mut Window, id: &str, title: &str) {
     ui.state.apply(Act::Close);
 }
 
+/// Somebody opens the history while the app is reading what is new. It has a connection, so the
+/// versions come.
+#[tokio::test]
+async fn the_history_is_answered_also_when_it_is_asked_for_during_a_pull() {
+    let stack = Stack::new().await;
+    let id = Id::new_v4();
+    let page = |rev: &str, md: &str| {
+        json!({"id": id, "expected": rev, "slug": "notes",
+        "title": "Notes", "markdown": md, "purpose": "knowledge", "scope": "workspace"})
+    };
+    stack.op("page.save", page("0", "One")).await;
+    stack.op("page.save", page("1", "Two")).await;
+    let home = Temp::new();
+    let (login, rules) = intercept(&stack).await;
+    let mut ui = window(&login, &home.0.join("db"));
+    until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
+    ui.state.apply(Act::OpenPage("notes".into()));
+    ui.frame(0.);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    rules.lock().unwrap().hold_pull = Some(gate.clone());
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "a pull", |_| rules.lock().unwrap().waiting > 0).await;
+    ui.state.apply(Act::Wiki(Do::History));
+    ui.state.live.as_mut().unwrap().settle().unwrap();
+    rules.lock().unwrap().hold_pull = None;
+    gate.notify_one();
+    until(&mut ui, "versions", |s| {
+        let h = s.wiki.history.as_ref().unwrap();
+        assert_eq!(h.problem, None);
+        h.list.len() == 2
+    })
+    .await;
+}
+
 /// Replace one paragraph of the page and leave it.
 fn paragraph(ui: &mut Window, index: usize, text: &str) {
     ui.state.apply(Act::OpenPage("notes".into()));
@@ -818,6 +855,9 @@ async fn e_refused_draft_after_escape_and_restart() {
     drop(ui);
     let mut ui = window(&login, &file);
     until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
+    // The page is there, so nobody is told that it is gone.
+    let told = ui.state.toast.as_ref().unwrap();
+    assert_eq!(told.act, ToastAct::Page("notes".into()), "{}", told.text);
     ui.state.apply(Act::OpenPage("notes".into()));
     until(&mut ui, "page restored", |s| {
         s.kept().is_some_and(|k| k.mine.md.contains("My notes"))

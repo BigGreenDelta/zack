@@ -1357,6 +1357,7 @@ impl State {
                     self.locked = None;
                     self.wiki.closing = None;
                     self.replace_db(*db);
+                    self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => self.wiki_close(text),

@@ -855,7 +855,7 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
     ui.state.contacts.phone.text = "555123".into();
     ui.state.apply(Act::Contact(ContactAct::Close));
-    until(&mut ui, "second three", |s| s.offline && s.queued == 5).await;
+    until(&mut ui, "second three", |s| s.offline && s.queued == 6).await;
     rules.lock().unwrap().block = None;
     wake(&mut ui);
 
@@ -892,7 +892,7 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
             && p.name == "My shop"
             && p.health == Health::Risk
             && p.remote.as_ref().unwrap().rev == "3"
-            && s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "3"
+            && s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "4"
     })
     .await;
     assert_eq!(
