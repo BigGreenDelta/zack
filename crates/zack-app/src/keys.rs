@@ -516,12 +516,12 @@ fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     };
     let cur = s.meant();
     let to = if step(k) != 0 {
-        let order = s.contact_order();
+        let order = s.contact_rows();
         let at = order.iter().position(|x| *x == cur);
         let next = at.map_or(0, |n| n as i32 + step(k));
         usize::try_from(next)
             .ok()
-            .and_then(|n| order.get(n).cloned())
+            .and_then(|n| order.get(n).map(|id| id.to_string()))
     } else if s.contacts.board && matches!(k, K::Left | K::Right) {
         let lists = s.stage_lists();
         let at = lists.iter().position(|l| l.iter().any(|c| c.id == cur));

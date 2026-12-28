@@ -154,7 +154,7 @@ impl State {
     pub fn ordered(&self) -> Vec<&Issue> {
         let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
         open.flat_map(|(_, list)| list)
-            .map(|n| &self.db.issues[n])
+            .map(|n| &*self.db.issues[n])
             .collect()
     }
     /// The IDs of [`State::ordered`].

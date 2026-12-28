@@ -23,14 +23,14 @@ impl Desk {
                     Stored::Todo,
                 );
                 i.project = "checkout".into();
-                db.issues.push(i);
+                db.issues.push(i.into());
             }
-            let first = db.contacts[0].clone();
+            let first = (*db.contacts[0]).clone();
             for n in 0..80 {
                 let mut c = first.clone();
                 (c.id, c.name) = (format!("c{n}"), format!("Person {n:02}"));
                 (c.stage, c.project) = (Stage::Lead, "checkout".into());
-                db.contacts.push(c);
+                db.contacts.push(c.into());
             }
             let known = |id: &str| {
                 Some(Remote {
@@ -38,8 +38,14 @@ impl Desk {
                     rev: "1".into(),
                 })
             };
-            db.issues.iter_mut().for_each(|i| i.remote = known(&i.id));
-            db.contacts.iter_mut().for_each(|c| c.remote = known(&c.id));
+            db.issues
+                .iter_mut()
+                .map(Arc::make_mut)
+                .for_each(|i| i.remote = known(&i.id));
+            db.contacts
+                .iter_mut()
+                .map(Arc::make_mut)
+                .for_each(|c| c.remote = known(&c.id));
         });
         d.act(Act::Go(Screen::Issues));
         d.act(Act::Board(board));
@@ -295,7 +301,7 @@ fn contacts_follow_the_same_rule() {
             for n in 0..60 {
                 let mut c = first.clone();
                 (c.id, c.name) = (format!("a{n}"), format!("Another {n:02}"));
-                db.contacts.insert(0, c);
+                db.contacts.insert(0, c.into());
             }
         });
         d.wait(0.0);
@@ -452,7 +458,7 @@ fn a_row_that_is_not_built_follows_the_same_rule() {
                     id: i.id.clone(),
                     rev: "1".into(),
                 });
-                db.issues.push(i);
+                db.issues.push(i.into());
             }
         });
         d.wait(0.0);
@@ -568,7 +574,7 @@ fn stage_news(d: &mut Desk, stage: &str, more: impl FnOnce(&mut Db)) {
     };
     let frame = Frame {
         confirmed: true,
-        rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
+        rows: vec![Arc::new(row)],
         restores: None,
     };
     let mut db = d.ui.state.db.clone();
@@ -1284,9 +1290,10 @@ fn an_opposite_title_is_never_marked() {
         let mut d = Desk::issues(false);
         d.sync(|db| {
             for (row, title) in [opposite, right].into_iter().enumerate() {
-                db.issues[row].title = title.into();
-                db.pages[row].name = title.into();
-                db.pages[row].remote = db.issues[row].remote.clone();
+                Arc::make_mut(&mut db.issues[row]).title = title.into();
+                let page = Arc::make_mut(&mut db.pages[row]);
+                page.name = title.into();
+                page.remote = db.issues[row].remote.clone();
             }
         });
         d.act(Act::Palette);
@@ -1334,7 +1341,8 @@ fn a_result_is_meant_by_name_not_by_place() {
         d
     };
     let add = |db: &mut Db, id: &str, title: &str| {
-        db.issues.insert(0, Issue::new(id, title, Stored::Todo));
+        db.issues
+            .insert(0, Issue::new(id, title, Stored::Todo).into());
     };
     // The news and Enter wait together. Somebody else's new issue is first now.
     let mut d = ask("work 4");
@@ -1417,10 +1425,11 @@ fn fill(db: &mut Db, n: usize) {
             .collect();
     }
     copies(&mut db.contacts, n, |c, id| {
+        let c = Arc::make_mut(c);
         (c.name, c.id) = (id.clone(), id);
         (c.stage, c.project) = (Stage::Lead, "n00".into());
     });
-    if let Some(c) = db.contacts.first_mut() {
+    if let Some(c) = db.contacts.first_mut().map(Arc::make_mut) {
         let note = Note {
             id: String::new(),
             rev: "1".into(),
@@ -1438,7 +1447,7 @@ fn fill(db: &mut Db, n: usize) {
             let mut i = Issue::new(&format!("n{n:02}"), "Work", Stored::Todo);
             // Every second one is for the filter.
             i.draft = n % 2 == 1;
-            i
+            i.into()
         })
         .collect();
     copies(&mut db.inbox, n, |a, id| a.id = id);
@@ -1447,6 +1456,7 @@ fn fill(db: &mut Db, n: usize) {
         (p.name, p.id) = (id.clone(), id)
     });
     copies(&mut db.pages, n, |p, id| {
+        let p = Arc::make_mut(p);
         (p.name, p.id) = (id.clone(), id);
         p.parent = None;
     });

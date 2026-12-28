@@ -3,6 +3,7 @@ use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
+pub use std::sync::Arc;
 use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
@@ -365,7 +366,7 @@ pub struct Agent {
 impl Agent {
     /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
     pub fn quiet(&self, db: &Db) -> Option<String> {
-        let (then, since) = db.clock?;
+        let (then, since) = db.clock.0?;
         let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
         let min = (now - self.heard?).num_minutes();
         let time = match min {
@@ -611,6 +612,10 @@ impl Page {
     pub fn key(&self) -> &str {
         self.remote.as_ref().map_or(&self.id, |r| &r.id)
     }
+    /// Stands below `page` or is linked from it.
+    pub(crate) fn names(&self, page: &str) -> bool {
+        self.parent.iter().chain(&self.back).any(|x| x == page)
+    }
 }
 
 /// How far a contact is. The words are also the columns of the board.
@@ -688,14 +693,14 @@ pub struct Contact {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Archived {
     pub project: Option<Project>,
-    pub issues: Vec<Issue>,
-    pub contacts: Vec<Contact>,
+    pub issues: Vec<Arc<Issue>>,
+    pub contacts: Vec<Arc<Contact>>,
 }
 impl Row for Archived {
     fn id(&self) -> &str {
         match &self.project {
             Some(p) => lasting(p.remote.as_ref(), &p.id),
-            None => self.issues.first().map_or("", Issue::lasting),
+            None => self.issues.first().map_or("", |i| i.lasting()),
         }
     }
 }
@@ -758,7 +763,9 @@ pub struct Db {
     pub who: Table<Who>,
     pub projects: Table<Project>,
     pub agents: Table<Agent>,
-    pub issues: Table<Issue>,
+    /// The window, its undo steps and the sync worker hold the same issue, page or contact until
+    /// somebody writes to it.
+    pub issues: Table<Arc<Issue>>,
     pub inbox: Table<Ask>,
     pub snoozed: Table<Ask>,
     pub quiet: Table<Quiet>,
@@ -766,16 +773,24 @@ pub struct Db {
     pub leases: Table<Lease>,
     pub views: Table<SavedView>,
     pub label_ids: HashMap<String, String>,
-    pub pages: Table<Page>,
-    pub contacts: Table<Contact>,
+    pub pages: Table<Arc<Page>>,
+    pub contacts: Table<Arc<Contact>>,
     pub archived: Table<Archived>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
-    /// What the server's clock said, and when. The one of this computer may be wrong.
-    pub clock: Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>,
+    pub clock: Clock,
+}
+/// What the server's clock said, and when. The one of this computer may be wrong. It is no part of
+/// what the workspace says, so two workspaces never differ in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock(pub Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>);
+impl PartialEq for Clock {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 macro_rules! named {
@@ -852,7 +867,7 @@ impl Db {
             cycle: None,
             earlier: vec![],
             in_cycle: HashSet::new(),
-            clock: None,
+            clock: Clock::default(),
         }
     }
     /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
@@ -881,10 +896,10 @@ impl Db {
     /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
     /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
     pub fn issue(&self, id: &str) -> Option<&Issue> {
-        self.issues.iter().find(|i| i.is(id))
+        self.issues.iter().map(|i| &**i).find(|i| i.is(id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.row(|i| i.is(id))
+        self.issues.row(|i| i.is(id)).map(Arc::make_mut)
     }
     /// How a sentence names an issue.
     pub fn called(&self, id: &str) -> String {
@@ -895,7 +910,7 @@ impl Db {
         all.find(|p| p.id == id || is(p.remote.as_ref(), id))
     }
     pub fn archive_issues(&mut self, which: impl Fn(&Issue) -> bool) {
-        let gone: Vec<Issue> = self.issues.iter().filter(|i| which(i)).cloned().collect();
+        let gone: Vec<_> = self.issues.iter().filter(|i| which(i)).cloned().collect();
         self.issues.retain(|i| !which(i));
         self.archived.extend(gone.into_iter().map(|i| Archived {
             project: None,
@@ -968,20 +983,20 @@ impl Db {
         self.person(id).is_some_and(|w| w.human)
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
-        self.pages.iter().find(|p| p.id == id)
+        self.pages.iter().map(|p| &**p).find(|p| p.id == id)
     }
     /// By what never changes about a page, see [`Page::key`].
     pub fn page_by(&self, key: &str) -> Option<&Page> {
-        self.pages.iter().find(|p| p.key() == key)
+        self.pages.iter().map(|p| &**p).find(|p| p.key() == key)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.pages.row(|p| p.id == id)
+        self.pages.row(|p| p.id == id).map(Arc::make_mut)
     }
     pub fn contact(&self, id: &str) -> Option<&Contact> {
-        self.contacts.iter().find(|c| c.id == id)
+        self.contacts.iter().map(|c| &**c).find(|c| c.id == id)
     }
     pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.row(|c| c.id == id)
+        self.contacts.row(|c| c.id == id).map(Arc::make_mut)
     }
     /// The step that is still ahead. A finished one is history.
     pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
@@ -991,6 +1006,7 @@ impl Db {
     pub fn blockers(&self, id: &str) -> Vec<&Issue> {
         self.issues
             .iter()
+            .map(|b| &**b)
             .filter(|b| b.st != St::Done && b.blocks.iter().any(|x| x == id))
             .collect()
     }
@@ -1049,35 +1065,25 @@ impl Db {
             .map(|a| a.issue.as_str())
             .filter(|s| !s.is_empty())
             .collect();
-        let closed: HashMap<&str, bool> = self
-            .issues
-            .iter()
-            .map(|i| (i.id.as_str(), i.stored.plain() == St::Done))
-            .collect();
-        let mut blocked: HashSet<&str> = HashSet::new();
-        for i in self.issues.iter().filter(|i| !closed[i.id.as_str()]) {
-            blocked.extend(i.blocks.iter().map(String::as_str));
-        }
-        let next: Vec<St> = self
-            .issues
-            .iter()
-            .map(|i| {
-                let plain = i.stored.plain();
-                if plain == St::Done || i.draft {
-                    plain
-                } else if asked.contains(i.id.as_str())
-                    || (i.stored == Stored::InReview && i.who == self.me)
-                {
-                    St::Needs
-                } else if i.unmet || blocked.contains(i.id.as_str()) {
-                    St::Blocked
-                } else {
-                    plain
-                }
-            })
-            .collect();
-        for (i, st) in self.issues.iter_mut().zip(next) {
-            i.st = st;
+        let open = self.issues.iter().filter(|i| i.stored.plain() != St::Done);
+        let blocked: HashSet<String> = open.flat_map(|i| i.blocks.iter().cloned()).collect();
+        for i in &mut self.issues {
+            let plain = i.stored.plain();
+            let st = if plain == St::Done || i.draft {
+                plain
+            } else if asked.contains(i.id.as_str())
+                || (i.stored == Stored::InReview && i.who == self.me)
+            {
+                St::Needs
+            } else if i.unmet || blocked.contains(i.id.as_str()) {
+                St::Blocked
+            } else {
+                plain
+            };
+            // Writing makes a row of its own, so only where something changes.
+            if i.st != st {
+                Arc::make_mut(i).st = st;
+            }
         }
     }
 }
@@ -1089,7 +1095,7 @@ mod tests {
     fn db(list: Vec<Issue>) -> Db {
         let mut d = Db::empty();
         d.me = "leo".into();
-        d.issues = list.into();
+        d.issues = list.into_iter().map(Arc::new).collect();
         d
     }
 
@@ -1101,7 +1107,8 @@ mod tests {
         let was = d.clone();
         let before = d.changed(|d| {
             d.issue_mut("Z-42").unwrap().prio = 1;
-            d.issues.insert(0, Issue::new("Z-new", "New", Stored::Todo));
+            d.issues
+                .insert(0, Issue::new("Z-new", "New", Stored::Todo).into());
         });
         assert_ne!(d, was);
         assert_eq!(before.rows.issues.len(), 1);
@@ -1130,7 +1137,7 @@ mod tests {
     #[test]
     fn review_needs_the_reviewer() {
         let mut d = db(vec![Issue::new("Z-1", "x", Stored::InReview)]);
-        d.issues[0].who = "leo".into();
+        Arc::make_mut(&mut d.issues[0]).who = "leo".into();
         d.derive();
         assert_eq!(d.issues[0].st, St::Needs);
     }
@@ -1142,7 +1149,7 @@ mod tests {
         let mut d = db(vec![a, Issue::new("Z-2", "b", Stored::Todo)]);
         d.derive();
         assert_eq!(d.issues[1].st, St::Blocked);
-        d.issues[0].stored = Stored::Done;
+        Arc::make_mut(&mut d.issues[0]).stored = Stored::Done;
         d.derive();
         assert_eq!(d.issues[1].st, St::Todo);
     }

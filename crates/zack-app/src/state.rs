@@ -927,7 +927,12 @@ impl State {
     }
     /// The issues the current screen is about.
     pub fn pool(&self) -> Vec<&Issue> {
-        self.db.issues.iter().filter(|i| self.shows(i)).collect()
+        self.db
+            .issues
+            .iter()
+            .map(|i| &**i)
+            .filter(|i| self.shows(i))
+            .collect()
     }
     fn first(&self) -> String {
         self.ordered()
@@ -1070,12 +1075,13 @@ impl State {
     }
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
-    fn finally(&mut self, f: impl Fn(&mut Db)) {
-        let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
-        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
-            f(db);
+    fn finally<T>(&mut self, f: impl Fn(&mut Db) -> T) -> T {
+        for b in self.undo.iter_mut().filter_map(|u| u.0.as_mut()) {
+            f(&mut b.rows);
         }
+        let out = f(&mut self.db);
         self.db.derive();
+        out
     }
     /// Queue the matching server operation. Does nothing in the demo.
     fn send(&mut self, op: &str, remote: Option<Remote>, input: Value) {
@@ -1103,7 +1109,7 @@ impl State {
             && matches!(input["status"].as_str(), Some("done" | "canceled"))))
             && self.db.person(&self.db.me).is_some_and(|p| !p.human)
         {
-            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(id)));
+            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(op, id)));
             // `page_step` makes no step while a page waits for evidence.
             if self.awaiting_proof.is_empty() {
                 if !page {
@@ -1246,19 +1252,13 @@ impl State {
         let tag = self.id("l");
         let me = self.db.me.clone();
         let effects = |db: &mut Db| answer(db, &ask, choice, text.as_deref(), min, &tag, &me);
-        let msg = {
-            let mut probe = self.db.clone();
-            effects(&mut probe)
-        };
+        let msg = self.finally(effects);
         if grant {
-            self.secure(|db| {
-                effects(db);
-            });
+            (self.guard, self.sure) = (Some(Final::Key), None);
             self.say(msg, ToastAct::Vault);
         } else {
-            self.settled(msg, |db| {
-                effects(db);
-            });
+            self.guard = Some(Final::Decision);
+            self.say(msg, ToastAct::None);
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
         self.sound(Sound::Answer);
@@ -1974,12 +1974,6 @@ impl State {
             self.keep_pages(pages);
         }
         self.item = item;
-        let known = |id: &String| {
-            self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
-        };
-        if !self.item.as_ref().is_some_and(known) {
-            self.item = self.db.inbox.first().map(|a| a.id.clone());
-        }
         self.repair();
         self.say("Undone", ToastAct::None);
     }
@@ -2017,6 +2011,12 @@ impl State {
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
         let db = &self.db;
+        let known = |id: &String| {
+            db.inbox.iter().any(|a| a.id == *id) || db.quiet.iter().any(|q| q.id == *id)
+        };
+        if !self.item.as_ref().is_some_and(known) {
+            self.item = db.inbox.first().map(|a| a.id.clone());
+        }
         self.sel.retain(|i| db.issue(i).is_some());
         if self.open.as_ref().is_some_and(|i| db.issue(i).is_none()) {
             self.open = None;
@@ -2069,12 +2069,6 @@ impl State {
         let old = std::mem::replace(&mut self.db, db);
         self.follow(&old);
         self.unfold();
-        let known = |id: &String| {
-            self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
-        };
-        if !self.item.as_ref().is_some_and(known) {
-            self.item = self.db.inbox.first().map(|a| a.id.clone());
-        }
         if self.cols.is_empty() {
             self.cols
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
@@ -2474,7 +2468,14 @@ impl State {
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        let changed = !news.is_empty();
+        // Every round tells these two, and mostly nothing new.
+        let quiet = |n: &_| matches!(n, sync::News::Link { .. } | sync::News::VaultUnavailable(_));
+        let told = |s: &Self| {
+            let failed = matches!(s.proof, Some((_, Looked::Failed)));
+            let link = (s.offline, s.queued, s.unconfirmed, s.current);
+            (link, s.vault_unavailable, failed)
+        };
+        let (was, changed) = (told(self), !news.iter().all(quiet));
         for n in news {
             match n {
                 sync::News::Db(db) => {
@@ -2628,7 +2629,7 @@ impl State {
             }
         }
         self.after_news(before, closed);
-        changed
+        changed || was != told(self)
     }
     /// The questions and the agents there are.
     fn known(&self) -> [HashSet<String>; 2] {
@@ -2721,11 +2722,10 @@ impl State {
             }
             Timer::Quiet => self.shows_quiet(),
             Timer::Lease => {
-                let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
-                for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
+                self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
-                }
+                });
                 self.after(60.0, Timer::Lease);
                 self.screen == Screen::Agents && self.vault_tab
             }
@@ -3281,7 +3281,7 @@ impl State {
                     }
                     (None, Some(i)) => {
                         let input = json!({"patch": {"archived": false}});
-                        self.send("issue.update", i.remote, input);
+                        self.send("issue.update", i.remote.clone(), input);
                     }
                     _ => {}
                 }
@@ -3904,7 +3904,9 @@ impl State {
                     remote: remote.clone(),
                     ..Issue::new(&id, &title, stored)
                 };
-                self.create(&issue.new_name("Issue"), |db| db.issues.insert(0, issue));
+                self.create(&issue.new_name("Issue"), |db| {
+                    db.issues.insert(0, issue.into())
+                });
                 self.go_to(id);
                 let mut fields = json!({
                     "title": title, "body": desc, "project": project,
@@ -4451,6 +4453,7 @@ impl State {
             .db
             .issues
             .iter()
+            .map(|i| &**i)
             .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
         // The whole name comes before names that contain it, or six of those would hide it.

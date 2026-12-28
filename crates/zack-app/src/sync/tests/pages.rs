@@ -315,7 +315,7 @@ fn the_queue_lets_go_of_nothing_that_was_not_sent() {
     assert_ne!(left[0].key, "a", "the server knows that request");
     assert_eq!(left[0].input["markdown"], "base one two");
     assert_eq!(left[0].input["base"], was);
-    assert_eq!(first.rows().unwrap(), std::slice::from_ref(&row));
+    assert_eq!(first.rows().unwrap(), [Arc::new(row)]);
 }
 
 /// The program ends, or the disk is full, in the middle of a step: either all of it happened or
@@ -885,6 +885,25 @@ async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
     // From here on it can be answered, so a start without a connection asks at once.
     worker.tell_kept();
     assert_eq!(told(), ["Mine"]);
+}
+
+/// Nothing here says who may read the page: its row is gone, and an issue has the same id. The save
+/// asks the server before it sends a word, and never makes up an audience.
+#[tokio::test]
+async fn a_page_without_its_row_asks_before_it_is_sent() {
+    let (_device, fake, mut worker, other) = recovery_worker().await;
+    worker.undo(vec![other.key]);
+    deny(&fake, "page.get", 429, "rate_limited");
+    let mut p = edit("a", "eins", "zwei");
+    let issue = rows().into_iter().find(|r| r.kind == "issue").unwrap();
+    p.input["id"] = json!(issue.id);
+    let mut one = (p, None, crate::sync::Seen::default());
+    assert!(worker.enqueue(&mut one));
+    assert_eq!(one.0.input["scope"], Value::Null);
+    worker.round().await;
+    let f = fake.lock().unwrap();
+    let sent = |op| f.seen.iter().any(|s| s.line.contains(op));
+    assert!(sent("page.get") && !sent("page.save"));
 }
 
 /// The first save, one that waited without a connection, and that one on top of what somebody else wrote
