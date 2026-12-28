@@ -190,7 +190,7 @@ fn five_thousand_issues_cost_what_fifty_do() {
             |_| {},
             |ui| {
                 let mut db = ui.s().db.clone();
-                db.issue_mut("Z-1021").unwrap().title = "Another title".into();
+                db.issue_mut("Z-1049").unwrap().title = "Another title".into();
                 ui.0.update(|s, _| s.replace_db(db));
             },
         ),
@@ -207,7 +207,8 @@ fn five_thousand_issues_cost_what_fifty_do() {
         if many.elements > few.elements * 2
             || many.allocations > few.allocations * 2
             // The first frame shows everything. A new list may take two more for what is out of sight.
-            || many.frames > 3
+            // Some move, as a toast does, and then they do so among fifty too.
+            || many.frames > few.frames.max(3)
         {
             slow.push(name);
         }
@@ -238,10 +239,10 @@ fn a_hundred_undo_steps_among_five_thousand_issues_stay_light() {
     let grown = (heap() - from) >> 10;
     println!("{grown} KiB more");
     assert!(grown < 12 << 10, "{grown} KiB");
-    let st = |ui: &Ui| ui.s().db.issue(&ui.s().cur).unwrap().st;
-    assert_eq!(st(&ui), St::Backlog);
+    let stored = |ui: &Ui| ui.s().db.issue(&ui.s().cur).unwrap().stored;
+    assert_eq!(stored(&ui), Stored::Backlog);
     ui.keys("z");
-    assert_eq!(st(&ui), St::Todo, "they are steps");
+    assert_eq!(stored(&ui), Stored::Todo, "they are steps");
 }
 
 #[test]

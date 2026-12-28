@@ -448,7 +448,7 @@ fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         let next = at.map_or(0, |n| n as i32 + step(k));
         usize::try_from(next)
             .ok()
-            .and_then(|n| order.get(n).map(|id| id.to_string()))
+            .and_then(|n| order.get(n).cloned())
     } else if s.contacts.board && matches!(k, K::Left | K::Right) {
         let lists = s.stage_lists();
         let at = lists.iter().position(|l| l.iter().any(|c| c.id == cur));
