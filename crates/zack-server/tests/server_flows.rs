@@ -30,6 +30,8 @@ use zack_server::{
 };
 use zack_vault::VaultRoot;
 
+#[path = "flows/key_doors.rs"]
+mod key_doors;
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -189,7 +191,13 @@ impl Lab {
             .await
             .unwrap();
     }
-    async fn send(&self, request: Request<Body>) -> Res {
+    /// Sends it from this computer, unless the test names another one.
+    async fn send(&self, mut request: Request<Body>) -> Res {
+        let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000)));
+        request.extensions_mut().get_or_insert(peer);
+        self.send_as_is(request).await
+    }
+    async fn send_as_is(&self, request: Request<Body>) -> Res {
         let reply = self.router.clone().oneshot(request).await.unwrap();
         let (parts, body) = reply.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
@@ -204,7 +212,9 @@ impl Lab {
         self.send(request.body(Body::empty()).unwrap()).await
     }
     async fn post_json(&self, path: &str, body: Value) -> Res {
-        let request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("sec-fetch-site", "same-origin");
         self.send(request.body(Body::from(body.to_string())).unwrap())
             .await
     }
@@ -332,12 +342,12 @@ impl Lab {
     async fn connect(&self, cookie: &str, label: &str, client: &'static str) -> Device {
         let key = keypair();
         let asked = self.request_device(&key, label, client).await;
-        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+        let path = link(&asked);
         let page = self.get(&path, cookie).await.is(200);
         let csrf = page.hidden("csrf");
-        self.submit(&path, cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        self.submit(&path, cookie, &press).await.is(303);
         let code = asked["device_code"].as_str().unwrap();
         let tokens = self.poll(&key, client, code, VERIFIER).await.is(200).json();
         Device { key, tokens }
@@ -436,6 +446,11 @@ impl Device {
     }
 }
 
+/// The path of the page where this request is approved, as the asking computer shows it.
+fn link(asked: &Value) -> String {
+    let link = asked["verification_uri_complete"].as_str().unwrap();
+    link.strip_prefix(ORIGIN).unwrap().into()
+}
 fn keypair() -> Ed25519KeyPair {
     let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap()
@@ -482,10 +497,27 @@ fn hmac_hex(secret: &str, parts: &[&[u8]]) -> String {
 /// Size, no script, no foreign resource, and the headers every page carries.
 #[track_caller]
 fn check_page(name: &str, page: &Res) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    let low = page.body.to_lowercase();
+    // The page for keys has one script of ours, and its policy lets no other one run.
+    let ours = page.body.split_once("<script>").map(|(_, rest)| {
+        let script = rest.split("</script>").next().unwrap();
+        let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
+        let policy = page.header("content-security-policy");
+        assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
+        format!("<script>{script}</script>")
+    });
+    assert_eq!(
+        ours.is_some(),
+        page.body.contains("<h1>Add key</h1>"),
+        "{name}"
+    );
+    let low = page
+        .body
+        .replacen(&ours.unwrap_or_default(), "", 1)
+        .to_lowercase();
     for bad in [
         "<script",
         "javascript:",
@@ -775,9 +807,7 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
     };
 
     // Making a collection names who approves, just like changing it.
-    let next = format!(
-        "Decide it with a browser session at {ORIGIN}, or let an agent make a collection that names you as writer and approver."
-    );
+    let next = format!("Make or change the collection in the browser: {ORIGIN}/keys");
     let says = "A saved sign-in cannot decide who releases a key.";
     let mut fresh = sharing.clone();
     (fresh["id"], fresh["expected"]) = (json!(Id::new_v4()), json!("0"));
@@ -858,7 +888,7 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
     assert_eq!(lab.count(versions).await, stored);
     lab.add_key(&p.cookie, "payments/NEW_KEY", CANARY)
         .await
-        .is(200);
+        .is(303);
     assert_eq!(lab.count(versions).await, stored + 1);
     decided.insert("key.set");
 
@@ -912,7 +942,7 @@ async fn a_person_stores_a_key_in_the_browser() {
     check_page("keys, sign in", &lab.get("/keys", "").await.is(200));
     let page = lab.get("/keys", &p.cookie).await.is(200);
     check_page("keys", &page);
-    assert!(page.body.contains("<option>payments</option>"));
+    assert!(page.body.contains("value=\"payments\" required"));
 
     // The same form twice stores one version, and the name is written the way agents ask for it.
     let csrf = page.hidden("csrf");
@@ -924,7 +954,8 @@ async fn a_person_stores_a_key_in_the_browser() {
         ("value", CANARY),
     ];
     for _ in 0..2 {
-        let done = lab.submit("/keys", &p.cookie, &fields).await.is(200);
+        let done = lab.submit("/keys", &p.cookie, &fields).await.is(303);
+        let done = lab.get(done.header("location"), &p.cookie).await.is(200);
         check_page("keys, saved", &done);
         assert!(done.body.contains("payments/MAIL_API_KEY"));
         assert!(!done.body.contains(CANARY));
@@ -947,7 +978,7 @@ async fn a_person_stores_a_key_in_the_browser() {
         ("value", CANARY),
         ("rev", &rev),
     ];
-    lab.submit("/keys", &p.cookie, &fields).await.is(200);
+    lab.submit("/keys", &p.cookie, &fields).await.is(303);
     assert_eq!(version("MAIL_API_KEY").await, Some(2));
 
     // No value, an old page, somebody else's collection.
@@ -1009,7 +1040,7 @@ async fn cleartext_from_elsewhere_is_refused() {
             if let Some(peer) = peer {
                 request = request.extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
             }
-            server.send(request.body(Body::empty()).unwrap())
+            server.send_as_is(request.body(Body::empty()).unwrap())
         };
         let reply = ask("/api/v1/ops?limit=1").await;
         assert_eq!(reply.status, status, "{peer:?} {proto:?}: {}", reply.body);
@@ -1270,6 +1301,7 @@ async fn attempts_are_limited_behind_a_proxy() {
     let attempt = |forwarded: Option<String>| {
         let mut request = Request::post("/api/auth/verify")
             .header(header::CONTENT_TYPE, "application/json")
+            .header("sec-fetch-site", "same-origin")
             .header("x-forwarded-proto", "https");
         if let Some(forwarded) = forwarded {
             request = request.header("x-forwarded-for", forwarded);
@@ -1875,23 +1907,25 @@ async fn device_grant_needs_approval_pkce_and_proof() {
     assert_eq!(asked["interval"], 2);
     assert_eq!(asked["expires_in"], 600);
     let user = asked["user_code"].as_str().unwrap();
-    let path = format!("/connect/{user}");
-    assert_eq!(
-        asked["verification_uri_complete"],
-        format!("{ORIGIN}{path}")
-    );
+    let path = link(&asked);
+    assert!(path.starts_with("/connect/") && !path.contains(user));
     let code = asked["device_code"].as_str().unwrap();
     let pending = lab.poll(&key, "zack-cli", code, VERIFIER).await.is(400);
     assert_eq!(pending.json()["error"], "authorization_pending");
 
-    // Signed out, the page explains the request and offers only a sign-in.
+    // Signed out, the page offers only a sign-in.
     let page = lab.get(&path, "").await.is(200);
-    assert!(page.body.contains("Mara&#39;s MacBook") && page.body.contains(user));
+    assert!(!page.body.contains("MacBook") && !page.body.contains(user));
     assert!(!page.body.contains("Approve connection"));
     let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("Mara&#39;s MacBook") && !page.body.contains(user));
     assert!(page.body.contains("Approve connection") && page.body.contains(">Deny<"));
     let csrf = page.hidden("csrf");
-    let approve = [("csrf", csrf.as_str()), ("action", "approve")];
+    let approve = [
+        ("csrf", csrf.as_str()),
+        ("action", "approve"),
+        ("code", user),
+    ];
     // A forged token and a foreign origin decide nothing.
     let forged = [("csrf", "AAAA"), ("action", "approve")];
     lab.submit(&path, &cookie, &forged).await.is(403);
@@ -1945,7 +1979,7 @@ async fn device_grant_needs_approval_pkce_and_proof() {
     // A denied request ends with access_denied.
     let key = keypair();
     let asked = lab.request_device(&key, "Unknown", "zack-cli").await;
-    let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+    let path = link(&asked);
     let csrf = lab.get(&path, &cookie).await.hidden("csrf");
     lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "deny")])
         .await
@@ -1969,7 +2003,7 @@ async fn people_sign_in_on_the_connect_page() {
     let lab = Lab::new().await;
     let (_, email) = lab.human("mara", "owner").await;
     let asked = lab.request_device(&keypair(), "Codex", "zack-cli").await;
-    let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+    let path = link(&asked);
     let page = lab.get(&path, "").await.is(200);
     let pre = page.cookie();
     let mail = [
@@ -2033,7 +2067,7 @@ async fn one_approval_connects_the_app_and_the_agents() {
         let with = agents["device_code"].as_str().unwrap();
         let asked = request_app(&lab, &app, with).await.is(200).json();
         assert_eq!(asked["linked"], true);
-        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+        let path = link(&asked);
         let page = lab.get(&path, &cookie).await.is(200);
         check_page("connect, app and agents", &page);
         for text in [
@@ -2045,7 +2079,12 @@ async fn one_approval_connects_the_app_and_the_agents() {
         }
         assert_eq!(page.body.matches("class=\"p\"").count(), 1);
         let csrf = page.hidden("csrf");
-        let mut press = vec![("csrf", csrf.as_str()), ("action", "approve")];
+        let user = asked["user_code"].as_str().unwrap();
+        let mut press = vec![
+            ("csrf", csrf.as_str()),
+            ("action", "approve"),
+            ("code", user),
+        ];
         press.extend(private.then_some(("private", "1")));
         // A second tap changes nothing.
         let (a, b) = tokio::join!(
@@ -2085,7 +2124,7 @@ async fn one_approval_connects_the_app_and_the_agents() {
     let agents = lab.request_device(&cli, "Unknown", "zack-cli").await;
     let with = agents["device_code"].as_str().unwrap();
     let asked = request_app(&lab, &app, with).await.is(200).json();
-    let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+    let path = link(&asked);
     let csrf = lab.get(&path, &cookie).await.hidden("csrf");
     lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "deny")])
         .await
@@ -2105,11 +2144,16 @@ async fn one_approval_connects_the_app_and_the_agents() {
 async fn a_typed_code_leads_to_its_request() {
     let lab = Lab::new().await;
     check_page("connect", &lab.get("/connect", "").await.is(200));
-    for typed in ["bcdf1234", "BCDF-1234", "BCDF+1234", "bcdf%201234"] {
-        let moved = lab.get(&format!("/connect?code={typed}"), "").await.is(303);
-        assert_eq!(moved.header("location"), "/connect/BCDF-1234");
+    let asked = lab.request_device(&keypair(), "Codex", "zack-cli").await;
+    let code = asked["user_code"].as_str().unwrap();
+    let (small, bare) = (code.to_lowercase(), code.replace('-', ""));
+    let spaced = code.replace('-', " ");
+    for typed in [code, &small, &bare, &spaced] {
+        let moved = lab.submit("/connect", "", &[("code", typed)]).await.is(303);
+        assert_eq!(moved.header("location"), link(&asked), "{typed}");
     }
-    let wrong = lab.get("/connect?code=%3Cb%3Ex", "").await.is(404);
+    let wrong = lab.submit("/connect", "", &[("code", "<b>x")]).await;
+    let wrong = wrong.is(404);
     check_page("connect, wrong code", &wrong);
     assert!(wrong.body.contains("name=\"code\""));
 }
@@ -2554,11 +2598,11 @@ async fn sign_ins_wait_without_holding_a_family() {
     for step in ["refresh", "redeem", "revoke", "sign out"] {
         let device = lab.connect(&cookie, step, "zack-cli").await;
         let asked = lab.request_device(&device.key, step, "zack-cli").await;
-        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+        let path = link(&asked);
         let csrf = lab.get(&path, &cookie).await.is(200).hidden("csrf");
-        lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        lab.submit(&path, &cookie, &press).await.is(303);
         let mut held = lab.pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
             .bind(lab.ws)
@@ -3136,11 +3180,12 @@ async fn every_page_is_small_and_scriptless() {
     let (_, cookie) = lab.owner().await;
     let hostile = "<script>alert(1)</script>\"'&";
     let asked = lab.request_device(&keypair(), hostile, "zack-cli").await;
-    let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+    let path = link(&asked);
     let page = lab.get(&path, "").await.is(200);
-    assert!(page.body.contains("&lt;script&gt;"));
     check_page("connect, signed out", &page);
-    check_page("connect, signed in", &lab.get(&path, &cookie).await.is(200));
+    let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("&lt;script&gt;"));
+    check_page("connect, signed in", &page);
     check_page(
         "connect, unknown",
         &lab.get("/connect/ZZZZ-0000", "").await.is(404),
@@ -3745,7 +3790,7 @@ async fn key_request(lab: &Lab) -> Pending {
         .await
         .is(200);
     let key = "payments/STRIPE_RESTRICTED_KEY";
-    let stored = lab.add_key(&cookie, key, CANARY).await.is(200);
+    let stored = lab.add_key(&cookie, key, CANARY).await.is(303);
     assert!(!stored.body.contains(CANARY));
     let issue = Id::new_v4();
     sqlx::query(
@@ -3787,7 +3832,7 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "For use on Codex",
+        "<b>Codex</b> (@codex), your agent on Codex, receives this value.",
         "STRIPE_RESTRICTED_KEY",
         "Z-42",
         "Refund webhook",
@@ -3855,7 +3900,7 @@ async fn a_key_is_released_from_the_approval_page() {
     assert_eq!(lab.count(leases).await, 1);
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, decided", &page);
-    assert!(page.body.contains("This was approved."));
+    assert!(page.body.contains("You approved this."));
     assert!(!page.body.contains("<form"));
 
     // The lease reaches the approved installation only, and only with a proof.
@@ -3874,6 +3919,7 @@ async fn a_key_is_released_from_the_approval_page() {
     assert_eq!(value.header("cache-control"), "no-store");
     let bare = Request::post("/api/v1/op/key.redeem")
         .header(header::AUTHORIZATION, p.agent.bearer())
+        .header(header::CONTENT_TYPE, "application/json")
         .header("idempotency-key", "key-redeem-0000002");
     let bare = lab
         .send(bare.body(Body::from(redeem.to_string())).unwrap())
@@ -3939,7 +3985,7 @@ async fn a_handoff_is_released_with_its_key() {
         assert!(page.body.contains(text), "{text}");
     }
     assert!(!page.body.contains("<b>\"") && !page.body.contains(CANARY));
-    // The agent carries the name of its machine, so the route says it once.
+    // The route says who, the sentence below it says where.
     assert!(page.body.contains("<span>to</span><b>Claude</b></div>"));
     lab.get(&path, &noor).await.is(404);
     // The key card itself defers to the handoff.
@@ -4051,6 +4097,18 @@ async fn questions_are_answered_from_the_page() {
         .unwrap();
     let path = format!("/approve/{late}");
     let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("so the agent goes on with: I wait"));
+    // Nobody may believe that an agent hears what comes after it went on.
+    let read = json!({ "session_id": Id::new_v4(), "state": "working", "listener": true, "receipts": [
+        { "request": late, "state": "working", "at": Utc::now(), "client": "codex", "fallback": true }] });
+    agent
+        .op(&lab, "session.beat", read, "beat-000000000001")
+        .await
+        .is(200);
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, after the fallback", &page);
+    assert!(page.body.contains("already went on with “I wait”"));
+    assert!(page.body.contains("does not reach it by itself"));
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
     let own = [
         ("csrf", csrf.as_str()),
@@ -4059,6 +4117,17 @@ async fn questions_are_answered_from_the_page() {
         ("answer", "Go ahead"),
     ];
     lab.submit(&path, &cookie, &own).await.is(303);
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, answered too late", &page);
+    for text in [
+        "already went on with “I wait”",
+        "Go ahead",
+        "came too late",
+        "under Handled",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    assert!(!page.body.contains("This is answered."));
 }
 
 /// The text of a request is as private as the issue it belongs to, also after the fact.
@@ -4109,7 +4178,7 @@ async fn cards_hide_what_belongs_to_a_private_issue() {
         .await
         .is(200);
     let key = "payments/STRIPE";
-    lab.add_key(&cookie, key, CANARY).await.is(200);
+    lab.add_key(&cookie, key, CANARY).await.is(303);
     let request = json!({ "refs": [{ "ref": key, "version": "1" }], "minutes": 60, "reason": "KEYREASON", "issue": issue,
         "target": { "actor": agent.text("actor_id"), "connection": agent.text("connection_id") } });
     let batch = agent
@@ -4403,17 +4472,23 @@ async fn download_links_name_released_files() {
     println!("downloads: {files:?}");
     assert_eq!(files.len(), 9);
     let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
-    // The names are agreed with the packaging, which may arrive after this page.
-    let packaged = workflow.contains("Zack.dmg");
+    // The list of the job that signs them.
+    let list = workflow.split_once("files=(").unwrap().1;
+    let list = list.split_once("\n          )").unwrap().0;
+    let sums = ["SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sshsig"];
+    let mut built = HashSet::from(sums.map(String::from));
+    assert!(sums.iter().all(|s| workflow.contains(s)));
+    for word in list.split_whitespace() {
+        match word.split_once('{') {
+            Some((before, rest)) => {
+                let (all, after) = rest.split_once('}').unwrap();
+                built.extend(all.split(',').map(|one| format!("{before}{one}{after}")));
+            }
+            None => _ = built.insert(word.to_owned()),
+        }
+    }
     for file in files {
-        let built = match file.strip_prefix("zack-") {
-            Some(target) => workflow
-                .lines()
-                .any(|l| l.contains(&format!("target: {target}")) && l.contains("cli: true")),
-            None if file.starts_with("SHA256SUMS") => workflow.contains(file),
-            None => !packaged || workflow.contains(file),
-        };
-        assert!(built, "{file} is never released");
+        assert!(built.contains(file), "{file} is never released");
     }
 }
 

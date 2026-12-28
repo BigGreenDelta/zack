@@ -4,8 +4,9 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    json,
+    is_json, json,
     keys::sha256,
+    not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -280,6 +281,9 @@ fn framed(id: &Value, outcome: Result<String, RpcError>) -> String {
 }
 
 async fn post(State(app): AppRef, surface: Surface, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     let peer = peer(&app, surface, &parts, &body).await?;
     let batch = body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[');
@@ -883,7 +887,7 @@ fn typed(
         error.next_step = format!("Call {group} with op {name}.");
         return Err(error);
     }
-    let input = op
+    let mut input = op
         .parse(input.as_bytes(), false)
         .map_err(|code| match code {
             ErrorCode::InvalidInput => api::explain(op, input.as_bytes()),
@@ -898,6 +902,10 @@ fn typed(
             }
             code => problem(code, None),
         })?;
+    // A model reads this one, not a program.
+    if let Input::Prime(prime) = &mut input {
+        prime.lines.get_or_insert(true);
+    }
     Ok((op, input))
 }
 fn entry(reply: Reply) -> Result<Value, ErrorCode> {
