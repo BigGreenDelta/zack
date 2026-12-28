@@ -100,7 +100,11 @@ impl From<Pending> for Conflict {
     /// Without the version it was written for.
     fn from(write: Pending) -> Self {
         let before = None;
-        Self { write, before }
+        Self {
+            write,
+            before,
+            delivery: None,
+        }
     }
 }
 
