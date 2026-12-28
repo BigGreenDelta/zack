@@ -26,6 +26,7 @@ impl Address {
                 && url.port().is_none()
                 && url.username().is_empty()
                 && url.password().is_none()
+                && !host.split('.').any(str::is_empty)
                 && (matches!(
                     host,
                     "fcm.googleapis.com" | "updates.push.services.mozilla.com"
@@ -301,6 +302,8 @@ pub(crate) mod tests {
             ("https://fcm.googleapis.com@127.0.0.1/a", false),
             ("https://a:b@fcm.googleapis.com/a", false),
             ("https://evilpush.apple.com/a", false),
+            ("https://.push.apple.com/a", false),
+            ("https://a..notify.windows.com/a", false),
             ("https://127.0.0.1/a", false),
             ("https://postgres.internal/a", false),
             ("", false),

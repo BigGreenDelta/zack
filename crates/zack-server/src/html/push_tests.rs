@@ -229,6 +229,7 @@ impl Lab {
             "sync_log SET created_at=created_at",
             "audit_events SET created_at=created_at",
             "connections SET used_at=used_at",
+            "push_devices SET told_at=told_at",
         ] {
             self.sql(&format!(
                 "UPDATE {change}-interval '{seconds} seconds' WHERE workspace_id=$1"
@@ -323,7 +324,9 @@ async fn private_work_is_announced_without_its_words() {
             .unwrap();
         let viewer = Viewer::load(&mut tx, lab.me).await.unwrap();
         let needs = find_needs(&mut tx, &viewer, None, 10).await.unwrap().rows;
-        let note = decide(&mut tx, lab.me.workspace, &needs[0]).await.unwrap();
+        let note = decide(&mut tx, lab.me.workspace, &needs[0], 1)
+            .await
+            .unwrap();
         let text = format!("{} {}", note.title, note.body);
         assert_eq!(text.contains("Pay Jonas out?"), public, "{text}");
         assert!(!text.contains("Severance"), "{text}");
@@ -386,6 +389,7 @@ async fn a_push_service_that_fails_is_handled_by_what_it_says() {
     lab.told().await;
     // Busy: later, and not lost.
     for busy in [429, 503] {
+        lab.pass(120).await;
         lab.fake.lock().unwrap().status = busy;
         lab.ask("Still there?", None).await;
         lab.told().await;
@@ -401,12 +405,14 @@ async fn a_push_service_that_fails_is_handled_by_what_it_says() {
         assert_eq!(lab.count("attempts=0 AND reached_at IS NOT NULL").await, 1);
     }
     // Refused: the page says so, and nothing is sent again and again.
+    lab.pass(120).await;
     lab.fake.lock().unwrap().status = 403;
     lab.ask("Refused?", None).await;
     assert_eq!(lab.told().await.len(), 1);
     assert!(lab.told().await.is_empty());
     assert!(lab.page(&lab.cookie).await.contains("did not arrive"));
     // Gone: forgotten.
+    lab.pass(120).await;
     lab.fake.lock().unwrap().status = 410;
     lab.ask("Gone?", None).await;
     lab.told().await;
@@ -565,6 +571,93 @@ async fn two_devices_ring_together_and_stay_quiet_together() {
     lab.op(tablet, "request.answer", input).await;
     lab.pass(120).await;
     assert!(lab.told().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_device_is_forgotten_with_its_sign_in() {
+    // One answer for the page and for the phone, whatever ended the sign-in.
+    for (what, end) in [
+        (
+            "removed person",
+            "INSERT INTO removed_logins(workspace_id,email) VALUES($1,'MARA@example.test')",
+        ),
+        (
+            "switched off person",
+            "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND kind='human'",
+        ),
+        (
+            "revoked connection",
+            "UPDATE connections SET revoked_at=now() WHERE workspace_id=$1",
+        ),
+        (
+            "revoked session",
+            "UPDATE token_families SET revoked_at=now() WHERE workspace_id=$1",
+        ),
+        (
+            "expired session",
+            "UPDATE token_families SET expires_at=now()-interval '1 second' WHERE workspace_id=$1",
+        ),
+    ] {
+        let lab = with_phone().await;
+        lab.ask("Still for me?", None).await;
+        lab.sql(end).await;
+        assert!(lab.told().await.is_empty(), "{what}");
+        assert_eq!(lab.count("true").await, 0, "{what}");
+        let request = Request::get(PATH).header("cookie", &lab.cookie);
+        let (_, page) = lab.call(request.body(Body::empty()).unwrap()).await;
+        assert!(page.contains("Sign in to Zack"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn one_message_and_then_two_quiet_minutes() {
+    let lab = with_phone().await;
+    lab.ask("First?", None).await;
+    let told = lab.told().await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["body"], "Question · From Codex");
+    // An agent that asks and asks rings once more, and only for what still waits then.
+    let mut asked = vec![];
+    for n in 0..10 {
+        asked.push(lab.ask(&format!("More {n}?"), None).await);
+        assert!(lab.told().await.is_empty());
+    }
+    for id in &asked[..7] {
+        let input = json!({"id":id,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+        lab.op(lab.me, "request.answer", input).await;
+    }
+    lab.pass(120).await;
+    let told = lab.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["title"], "4 decisions wait for you");
+    assert!(lab.told().await.is_empty());
+    // One alone says what it is, and how many there are.
+    lab.ask("Last?", None).await;
+    lab.pass(120).await;
+    let told = lab.told().await;
+    assert_eq!(told[0]["title"], "Last?");
+    assert_eq!(told[0]["body"], "Question · From Codex · 5 wait for you");
+}
+
+#[tokio::test]
+async fn a_test_goes_out_once_in_ten_seconds_and_holds_nothing_back() {
+    let lab = Lab::new().await;
+    let sent = || lab.app.push.said.lock().unwrap().len();
+    // Switching it on is the first test.
+    lab.switch_on(&lab.cookie, &Browser::new(PHONE)).await;
+    assert_eq!(sent(), 1);
+    for _ in 0..12 {
+        let (status, body) = lab.press(&lab.cookie, &[("action", "test")]).await;
+        assert_eq!(status, 429);
+        assert!(body.contains("One test every ten seconds"));
+    }
+    let (status, body) = lab.switch_on(&lab.cookie, &Browser::new(PHONE)).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("On for this device"));
+    assert_eq!(sent(), 1);
+    lab.told().await;
+    lab.ask("At once?", None).await;
+    assert_eq!(lab.told().await.len(), 1);
 }
 
 #[test]

@@ -81,6 +81,8 @@ To rotate, and to retire the old key:
 
 Sign-ins depend on the same keys. After step 3, browsers and agents that still hold a token from before step 1 have to sign in or run `zack connect` again. Browser sessions last 30 days. If the old key leaked, do not wait for them.
 
+Step 2 leaves out the key behind notifications on phones. After step 3 the server makes a new one, and everybody has to switch notifications on again.
+
 ### Background work
 
 The server expires due proposals, backlog entries, requests and leases on startup and then every hour. It also finishes GitHub transitions that were postponed. `SIGTERM` ends the current run before the database connections close.

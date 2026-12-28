@@ -18,6 +18,43 @@ const STALE_SECONDS: i64 = 90;
 /// v1 desktop sessions end after 30 days without use.
 const APP_SESSION_IDLE_DAYS: i64 = 30;
 
+/// Whether the person or agent `actor` may still come in, as part of a statement. `actor` is the
+/// alias of a row of `actors`. Sign-in, Slack and notifications all ask here.
+pub fn welcome_sql(actor: &str) -> String {
+    format!(
+        "({actor}.enabled AND {actor}.archived_at IS NULL AND NOT EXISTS(SELECT FROM actors boss
+             WHERE boss.workspace_id={actor}.workspace_id AND boss.id={actor}.owner_id
+               AND NOT (boss.enabled AND boss.archived_at IS NULL))
+           AND NOT EXISTS(SELECT FROM removed_logins gone
+             WHERE gone.workspace_id={actor}.workspace_id AND (lower(gone.email)=lower({actor}.verified_email)
+               OR lower(gone.email)=(SELECT lower(boss.verified_email) FROM actors boss
+                 WHERE boss.workspace_id={actor}.workspace_id AND boss.id={actor}.owner_id))))"
+    )
+}
+/// Whether somebody is still signed in with `connection`, the alias of a row of `connections`:
+/// they may come in, nobody ended the connection, and its session or token is not over.
+pub fn signed_in_sql(connection: &str) -> String {
+    let welcome = welcome_sql("holder");
+    let live = live_token_sql("token");
+    format!(
+        "({connection}.revoked_at IS NULL AND {connection}.archived_at IS NULL
+           AND EXISTS(SELECT FROM actors holder WHERE holder.workspace_id={connection}.workspace_id
+             AND holder.id={connection}.actor_id AND {welcome})
+           AND (EXISTS(SELECT FROM token_families running WHERE running.workspace_id={connection}.workspace_id
+               AND running.connection_id={connection}.id AND running.revoked_at IS NULL
+               AND running.expires_at>clock_timestamp())
+             OR EXISTS(SELECT FROM api_tokens token WHERE token.workspace_id={connection}.workspace_id
+               AND token.id={connection}.id AND {live})))"
+    )
+}
+/// Whether the row `token` of `api_tokens` still counts. App sessions end when nobody uses them.
+pub fn live_token_sql(token: &str) -> String {
+    format!(
+        "({token}.revoked_at IS NULL AND NOT ({token}.app_session
+           AND coalesce({token}.last_used_at,{token}.created_at)<now()-interval '{APP_SESSION_IDLE_DAYS} days'))"
+    )
+}
+
 /// Everybody sees who is present. What they work on is named only to those who may read it.
 pub(crate) async fn sessions(
     tx: &mut Tx<'_>,
@@ -640,19 +677,15 @@ pub async fn verify_v1_api_token(pool: &PgPool, token: &str) -> Result<Principal
         return Err(Unauthenticated);
     }
     crate::access::all_workspaces(pool).await?;
-    let row = sqlx::query(
+    let row = sqlx::query(&format!(
         "SELECT t.workspace_id,t.id,t.actor_id,t.name,t.token_hash,
-                t.revoked_at IS NULL AND a.enabled AND a.archived_at IS NULL
-                  AND (a.kind='human' OR (o.enabled AND o.archived_at IS NULL))
-                  AND NOT EXISTS(SELECT FROM removed_logins r WHERE r.workspace_id=t.workspace_id
-                        AND lower(r.email) IN (lower(a.verified_email),lower(o.verified_email)))
-                  AND NOT (t.app_session AND COALESCE(t.last_used_at,t.created_at)<now()-make_interval(days=>$2)) AS live
+                {} AND {} AND (a.kind='human' OR a.owner_id IS NOT NULL) AS live
          FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
-         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND a.kind='agent'
          WHERE t.prefix=$1",
-    )
+        live_token_sql("t"),
+        welcome_sql("a")
+    ))
     .bind(&token[..15])
-    .bind(APP_SESSION_IDLE_DAYS as i32)
     .fetch_optional(pool)
     .await
     .map_err(db)?;

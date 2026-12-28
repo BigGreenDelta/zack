@@ -9,12 +9,14 @@ use crate::webpush::{Address, Failure, Identity};
 use sqlx::postgres::PgRow;
 use std::time::Duration;
 use tokio::sync::watch;
-use zack_core::Principal;
+use zack_core::{Principal, auth::signed_in_sql};
 use zeroize::Zeroizing;
 
 const PATH: &str = "/notifications";
-/// More news than this at once becomes one message.
-const SINGLE: usize = 3;
+/// After a message a device is left alone for this long. What comes meanwhile is one message.
+const PAUSE: &str = "interval '2 minutes'";
+/// Somebody who presses the button again and again gets one test in this time.
+const TEST_PAUSE: Duration = Duration::from_secs(10);
 
 pub(super) fn routes() -> Router<Arc<App>> {
     let worker = async || {
@@ -220,14 +222,19 @@ struct Switch {
 async fn switch(State(app): AppRef, request: Request) -> Response {
     let run = async {
         let (parts, body) = posted(&app, request).await?;
+        let entry: Result<Form, _> = fields(&parts.headers, &body).await;
+        let form: Result<Switch, _> = fields(&parts.headers, &body).await;
+        // The address of a browser and its secret are nobody else's business.
+        api::clear(body);
+        let (entry, form) = (entry?, form?);
         let Some(caller) = person(&app, &parts).await? else {
-            let form: Form = fields(&parts.headers, &body).await?;
-            if matches!(form.action.as_str(), "email" | "verify") {
-                return Ok(front(PATH).post(&app, &parts, &form).await);
+            if matches!(entry.action.as_str(), "email" | "verify" | "restart") {
+                return Ok(front(PATH).post(&app, &parts, &entry).await);
             }
-            return Ok(asleep(&app, &parts, PATH, ""));
+            let text = "You were signed out and nothing was changed.";
+            return Ok(front(PATH).show(&app, &parts, 401, Some(text)));
         };
-        let form: Switch = fields(&parts.headers, &body).await?;
+        super::settle(&app, &caller).await;
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             let text = "This page was open too long. Try again.";
             return settings(&app, &caller, 403, Some(text)).await;
@@ -243,12 +250,14 @@ async fn switch(State(app): AppRef, request: Request) -> Response {
         };
         match trouble {
             None => Ok(redirect(PATH)),
-            Some(text) => settings(&app, &caller, 400, Some(text)).await,
+            Some((status, text)) => settings(&app, &caller, status, Some(text)).await,
         }
     };
     run.await.unwrap_or_else(failed)
 }
-async fn on(app: &App, caller: &Caller, form: &Switch) -> Result<Option<&'static str>, ErrorCode> {
+/// What a page has to say after a button was pressed, with its status.
+type Trouble = Option<(u16, &'static str)>;
+async fn on(app: &App, caller: &Caller, form: &Switch) -> Result<Trouble, ErrorCode> {
     let bytes = |text: &str| crate::keys::unb64(text).unwrap_or_default();
     let address = Address {
         endpoint: form.endpoint.clone(),
@@ -256,7 +265,7 @@ async fn on(app: &App, caller: &Caller, form: &Switch) -> Result<Option<&'static
         secret: bytes(&form.secret),
     };
     if !address.usable() {
-        return Ok(Some("Zack does not know how to reach this browser."));
+        return Ok(Some((400, "Zack does not know how to reach this browser.")));
     }
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -284,7 +293,12 @@ async fn on(app: &App, caller: &Caller, form: &Switch) -> Result<Option<&'static
     .await
     .map_err(db)?;
     tx.commit().await.map_err(db)?;
-    hello(app, caller).await
+    Ok(hello(app, caller)
+        .await?
+        .map(|(status, text)| match status {
+            429 => (200, "On again. You can send a test in a few seconds."),
+            _ => (status, text),
+        }))
 }
 async fn off(app: &App, caller: &Caller, device: Option<Id>) -> Result<(), ErrorCode> {
     let p = caller.principal;
@@ -303,8 +317,13 @@ async fn off(app: &App, caller: &Caller, device: Option<Id>) -> Result<(), Error
     tx.commit().await.map_err(db)
 }
 /// The first message proves that the way is open, or says what is wrong while somebody looks.
-async fn hello(app: &App, caller: &Caller) -> Result<Option<&'static str>, ErrorCode> {
+async fn hello(app: &App, caller: &Caller) -> Result<Trouble, ErrorCode> {
     let p = caller.principal;
+    let key = format!("push test {}", p.connection);
+    if app.limiter.hit(key, 1, TEST_PAUSE).is_err() {
+        let text = "One test every ten seconds. Wait a moment and try again.";
+        return Ok(Some((429, text)));
+    }
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let row = sqlx::query(
         "SELECT * FROM push_devices WHERE workspace_id=$1 AND actor_id=$2 AND connection_id=$3",
@@ -317,7 +336,7 @@ async fn hello(app: &App, caller: &Caller) -> Result<Option<&'static str>, Error
     .map_err(db)?;
     drop(tx);
     let Some(row) = row else {
-        return Ok(Some("Notifications are off on this device."));
+        return Ok(Some((400, "Notifications are off on this device.")));
     };
     let device = Device::of(&row);
     let note = Note {
@@ -329,14 +348,16 @@ async fn hello(app: &App, caller: &Caller) -> Result<Option<&'static str>, Error
     let who = identity(app, p.workspace).await?;
     let sent = send(app, &who, &device, &note).await;
     settle(app, &device, sent.map(|()| true), None).await?;
-    Ok(match sent {
-        Ok(()) => None,
-        Err(Failure::Later(_)) => {
-            Some("The test did not get through. Zack keeps trying with the next message.")
-        }
-        Err(Failure::Gone) => Some("This browser no longer takes messages. Turn them on again."),
-        Err(Failure::Refused) => Some("The test was refused. Turn notifications off and on again."),
-    })
+    Ok(sent.err().map(|failure| {
+        let text = match failure {
+            Failure::Later(_) => {
+                "The test did not get through. Zack keeps trying with the next message."
+            }
+            Failure::Gone => "This browser no longer takes messages. Turn them on again.",
+            Failure::Refused => "The test was refused. Turn notifications off and on again.",
+        };
+        (400, text)
+    }))
 }
 
 // Messages
@@ -377,7 +398,8 @@ async fn send(app: &App, who: &Identity, device: &Device, note: &Note) -> Result
         )
         .await
 }
-/// Writes down how it went, `Ok(false)` when there was nothing to send. `upto` is how far the log is read after a success.
+/// Writes down how it went, `Ok(false)` when there was nothing to send. `upto` is how far the log
+/// is read after a success. A test has none, and nothing real has to wait for a test.
 async fn settle(
     app: &App,
     device: &Device,
@@ -403,6 +425,7 @@ async fn settle(
             "UPDATE push_devices SET due_at=now()+make_interval(secs=>$4),
                seen=CASE WHEN $4>0 THEN seen ELSE greatest(seen,coalesce($5,seen)) END,
                attempts=CASE WHEN $4>0 THEN attempts ELSE 0 END,
+               told_at=CASE WHEN $5::bigint IS NOT NULL AND ($6 OR $7) THEN now() ELSE told_at END,
                reached_at=CASE WHEN $6 THEN now() ELSE reached_at END,
                failed_at=CASE WHEN $6 THEN NULL WHEN $7 THEN now() ELSE failed_at END
              WHERE workspace_id=$1 AND id=$2 AND endpoint=$3",
@@ -483,32 +506,29 @@ pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
 /// Serves the one device that waits longest. False when no device has news.
 async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
+    let signed_in = signed_in_sql("c");
     // Two servers never take the same device, and a server that dies gives it back.
-    let claimed = sqlx::query(concat!(
+    let claimed = sqlx::query(&format!(
         "UPDATE push_devices t SET attempts=t.attempts+1,due_at=now()+interval '60 seconds' FROM (
            SELECT d.id,here.upto,here.busy FROM push_devices d JOIN workspaces w ON w.id=d.workspace_id
-           JOIN actors a ON a.workspace_id=d.workspace_id AND a.id=d.actor_id AND a.enabled AND a.archived_at IS NULL
-           JOIN connections c ON c.workspace_id=d.workspace_id AND c.id=d.connection_id
-             AND c.revoked_at IS NULL AND c.archived_at IS NULL
-           CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE a.slack_zone)::time AS clock,",
-        at_computer!("d.actor_id"),
-        " AS busy,",
-        until!("d.actor_id"),
-        " AS upto) here
-           WHERE d.workspace_id=$1 AND d.due_at<=now()
+           JOIN actors a ON a.workspace_id=d.workspace_id AND a.id=d.actor_id
+           JOIN connections c ON c.workspace_id=d.workspace_id AND c.id=d.connection_id AND {signed_in}
+           CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE a.slack_zone)::time AS clock,{busy} AS busy,{until} AS upto) here
+           WHERE d.workspace_id=$1 AND d.due_at<=now() AND (d.told_at IS NULL OR d.told_at<=now()-{PAUSE})
              AND NOT CASE WHEN a.slack_start<=a.slack_end THEN clock>=a.slack_start AND clock<a.slack_end
                           ELSE clock>=a.slack_start OR clock<a.slack_end END
-             AND ",
-        news!(),
-        " ORDER BY d.due_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED) next
-         WHERE t.workspace_id=$1 AND t.id=next.id RETURNING t.*,next.upto,next.busy"
+             AND {news} ORDER BY d.due_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED) next
+         WHERE t.workspace_id=$1 AND t.id=next.id RETURNING t.*,next.upto,next.busy",
+        busy = at_computer!("d.actor_id"),
+        until = until!("d.actor_id"),
+        news = news!(),
     ))
     .bind(workspace)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
     let Some(row) = claimed else {
-        // Keep the next look short, and forget browsers that were signed out.
+        // Keep the next look short, and forget browsers in which nobody is signed in any more.
         sqlx::query(concat!(
             "UPDATE push_devices d SET seen=next.upto FROM (
                SELECT d.id,here.upto FROM push_devices d JOIN workspaces w ON w.id=d.workspace_id
@@ -522,10 +542,10 @@ async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        sqlx::query(
+        sqlx::query(&format!(
             "DELETE FROM push_devices d USING connections c WHERE d.workspace_id=$1 AND c.workspace_id=$1
-             AND c.id=d.connection_id AND (c.revoked_at IS NOT NULL OR c.archived_at IS NOT NULL)",
-        )
+             AND c.id=d.connection_id AND NOT {signed_in}"
+        ))
         .bind(workspace)
         .execute(&mut *tx)
         .await
@@ -536,27 +556,26 @@ async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
     tx.commit().await.map_err(db)?;
     let device = Device::of(&row);
     let upto: i64 = row.get("upto");
-    let mut notes = notes(app, &device, row.get("seen"), upto).await?;
-    if row.get("busy") {
-        // They had their time to answer at the computer. What needs no answer was shown there.
-        notes.retain(|note| note.urgent);
-    }
-    let mut sent = Ok(false);
-    if !notes.is_empty() {
-        let who = identity(app, workspace).await?;
-        for note in &notes {
-            sent = send(app, &who, &device, note).await.map(|()| true);
-            if sent.is_err() {
-                break;
-            }
+    let sent = match news_for(app, &device, row.get("seen"), upto, row.get("busy")).await? {
+        Some(note) => {
+            let who = identity(app, workspace).await?;
+            send(app, &who, &device, &note).await.map(|()| true)
         }
-    }
+        None => Ok(false),
+    };
     settle(app, &device, sent, Some(upto)).await?;
     Ok(true)
 }
 
-/// What this person should hear about between two places in the log, as it stands now.
-async fn notes(app: &App, device: &Device, since: i64, upto: i64) -> Result<Vec<Note>, ErrorCode> {
+/// The one message about everything between two places in the log, as it stands now. Nothing
+/// that was settled in the meantime is in it.
+async fn news_for(
+    app: &App,
+    device: &Device,
+    since: i64,
+    upto: i64,
+    busy: bool,
+) -> Result<Option<Note>, ErrorCode> {
     let p = device.who;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
@@ -591,11 +610,11 @@ async fn notes(app: &App, device: &Device, since: i64, upto: i64) -> Result<Vec<
         let note = match (what.as_str(), kind) {
             ("approval", "request" | "proposal") => {
                 if needs.is_none() {
-                    needs = Some(find_needs(&mut tx, &viewer, None, 200).await?.rows);
+                    needs = Some(find_needs(&mut tx, &viewer, None, 200).await?);
                 }
-                let rows = needs.as_deref().unwrap_or_default();
-                match rows.iter().find(|r| r.get::<Id, _>("id") == id) {
-                    Some(row) => Some(decide(&mut tx, p.workspace, row).await?),
+                let Some(found) = &needs else { continue };
+                match found.rows.iter().find(|r| r.get::<Id, _>("id") == id) {
+                    Some(row) => Some(decide(&mut tx, p.workspace, row, found.total).await?),
                     None => None,
                 }
             }
@@ -608,25 +627,34 @@ async fn notes(app: &App, device: &Device, since: i64, upto: i64) -> Result<Vec<
             out.push(note);
         }
     }
-    if out.len() > SINGLE {
-        let urgent = out.iter().filter(|n| n.urgent).count();
-        let title = match urgent {
-            0 => format!("{} updates for you", out.len()),
-            1 => "1 decision waits for you".into(),
-            n => format!("{n} decisions wait for you"),
-        };
-        return Ok(vec![Note {
-            title,
-            body: "Open your inbox to see them all.".into(),
-            path: "/".into(),
-            urgent: urgent > 0,
-        }]);
+    if busy {
+        // They had their time to answer at the computer. What needs no answer was shown there.
+        out.retain(|note| note.urgent);
     }
-    Ok(out)
+    if out.len() < 2 {
+        return Ok(out.pop());
+    }
+    let urgent = out.iter().any(|note| note.urgent);
+    let title = match needs.filter(|_| urgent).map(|found| found.total) {
+        None => format!("{} updates for you", out.len()),
+        Some(1) => "1 decision waits for you".into(),
+        Some(n) => format!("{n} decisions wait for you"),
+    };
+    Ok(Some(Note {
+        title,
+        body: "Open your inbox to see them all.".into(),
+        path: "/".into(),
+        urgent,
+    }))
 }
 /// A question or a change to approve. Only what the whole workspace may read is quoted, and
-/// anything that cannot be told for sure counts as private.
-async fn decide(tx: &mut Tx<'_>, workspace: Id, row: &PgRow) -> Result<Note, ErrorCode> {
+/// anything that cannot be told for sure counts as private. `waiting` is how many there are.
+async fn decide(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    row: &PgRow,
+    waiting: i64,
+) -> Result<Note, ErrorCode> {
     let id: Id = row.get("id");
     let open: bool = sqlx::query_scalar(
         "SELECT coalesce((SELECT r.issue_id IS NULL OR i.scope='workspace' FROM requests r
@@ -642,14 +670,17 @@ async fn decide(tx: &mut Tx<'_>, workspace: Id, row: &PgRow) -> Result<Note, Err
     .await
     .map_err(db)?;
     let (chip, title, detail) = need_words(row);
-    let (title, body) = if open {
+    let (title, mut body) = if open {
         (title, format!("{chip} · {detail}"))
     } else {
         (
             "Something waits for your decision".into(),
-            "It is about private work. Open Zack to read it.".into(),
+            "Private work · Open Zack to read it".into(),
         )
     };
+    if waiting > 1 {
+        let _ = write!(body, " · {waiting} wait for you");
+    }
     Ok(Note {
         title,
         body,

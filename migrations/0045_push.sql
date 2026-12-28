@@ -1,7 +1,8 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '5s';
 -- Browsers in which a person switched notifications on. `seen` is how far the log was read
--- for them, so nothing else has to queue. The endpoint and both keys come from the browser.
+-- for them, so nothing else has to queue. `told_at` is the
+-- last message that was no test. The endpoint and both keys come from the browser.
 CREATE TABLE push_devices (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -18,6 +19,7 @@ CREATE TABLE push_devices (
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts>=0),
     due_at timestamptz NOT NULL DEFAULT now(),
     reached_at timestamptz,
+    told_at timestamptz,
     failed_at timestamptz,
     UNIQUE (workspace_id,connection_id),
     UNIQUE (workspace_id,endpoint)

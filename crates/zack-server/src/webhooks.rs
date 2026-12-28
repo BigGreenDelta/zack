@@ -451,17 +451,14 @@ async fn source_ended(
     actor: Id,
     source: Id,
 ) -> Result<Option<&'static str>, ErrorCode> {
-    let row: Option<(bool, bool)> = sqlx::query_as(
+    let row: Option<(bool, bool)> = sqlx::query_as(&format!(
         "SELECT c.revoked_at IS NULL AND c.archived_at IS NULL AND NOT EXISTS(SELECT FROM api_tokens t
                   WHERE t.workspace_id=c.workspace_id AND t.id=c.id AND t.revoked_at IS NOT NULL),
-                'write'=ANY(c.scopes) AND a.enabled AND a.archived_at IS NULL
-                  AND (a.kind='human' OR coalesce(o.enabled AND o.archived_at IS NULL,false))
-                  AND NOT EXISTS(SELECT FROM removed_logins r WHERE r.workspace_id=c.workspace_id
-                    AND lower(r.email) IN (lower(a.verified_email),lower(o.verified_email)))
+                'write'=ANY(c.scopes) AND (a.kind='human' OR a.owner_id IS NOT NULL) AND {}
          FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
-         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
          WHERE c.workspace_id=$1 AND c.id=$2 AND c.actor_id=$3",
-    )
+        zack_core::auth::welcome_sql("a")
+    ))
     .bind(workspace)
     .bind(source)
     .bind(actor)
@@ -1252,16 +1249,16 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
     if !pending {
         return Ok(status("duplicate"));
     }
-    let row=sqlx::query(
+    let row=sqlx::query(&format!(
         "SELECT r.id,r.rev,r.state,r.body,r.deadline<=clock_timestamp() AS expired,a.id AS person FROM notification_outbox o
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
-         JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+         JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.kind='human' AND {}
          JOIN requests r ON r.workspace_id=o.workspace_id AND o.item='request:'||r.id::text AND r.target_id=a.id
          WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
-           AND NOT EXISTS(SELECT FROM removed_logins l WHERE l.workspace_id=a.workspace_id AND lower(l.email)=lower(a.verified_email))
            AND lower(a.verified_email)=lower($5) AND o.dm=$6 AND o.provider_receipt=$7 AND o.status='sent'
            AND r.kind='ask' AND r.archived_at IS NULL AND (r.issue_id IS NULL OR EXISTS(
-             SELECT FROM issues i WHERE i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.scope='workspace' AND i.archived_at IS NULL))")
+             SELECT FROM issues i WHERE i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.scope='workspace' AND i.archived_at IS NULL))",
+        zack_core::auth::welcome_sql("a")))
         .bind(ws).bind(outbox).bind(team).bind(uid).bind(email).bind(channel).bind(ts)
         .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
     let actor: Id = row.get("person");
