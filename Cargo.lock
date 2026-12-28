@@ -4100,6 +4100,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
  "zack-memory",
  "zack-proto",

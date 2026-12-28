@@ -71,23 +71,15 @@ impl Pieces {
 
     pub fn ids(&self, text: &str) -> Vec<i32> {
         let mut out = vec![BEGIN];
-        // Runs of blanks mean nothing here, single line breaks do.
-        let mut word = String::from("▁");
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if word.len() > '▁'.len_utf8() {
-                word.push('\n');
+        // Runs of blanks mean nothing here. A line break is a piece of its own.
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        for (n, line) in lines.enumerate() {
+            if n > 0 {
+                self.word("\n", &mut out);
             }
-            for (n, part) in line.split_whitespace().enumerate() {
-                if n > 0 {
-                    self.word(&word, &mut out);
-                    word.clear();
-                    word.push('▁');
-                }
-                word.push_str(part);
+            for part in line.split_whitespace() {
+                self.word(&format!("▁{part}"), &mut out);
             }
-        }
-        if word.len() > '▁'.len_utf8() {
-            self.word(&word, &mut out);
         }
         out.truncate(MOST - 1);
         out.push(END);

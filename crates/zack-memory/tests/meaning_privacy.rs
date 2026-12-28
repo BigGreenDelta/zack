@@ -154,20 +154,28 @@ impl World {
         seen
     }
     async fn done(self) {
-        for sql in [
-            "DELETE FROM search_documents WHERE workspace_id=$1",
-            "DELETE FROM memory_edges WHERE workspace_id=$1",
-            "DELETE FROM memory_entities WHERE workspace_id=$1",
-            "DELETE FROM memory_facts WHERE workspace_id=$1",
-            "DELETE FROM pages WHERE workspace_id=$1",
-            "DELETE FROM comments WHERE workspace_id=$1",
-            "DELETE FROM issues WHERE workspace_id=$1",
-            "DELETE FROM actors WHERE workspace_id=$1 AND kind='agent'",
-            "DELETE FROM actors WHERE workspace_id=$1",
-            "DELETE FROM workspaces WHERE id=$1",
-        ] {
-            self.sql(sql).await;
+        let mut tx = self.pool.begin().await.unwrap();
+        // Versions of pages cannot be deleted otherwise.
+        let mode = "SET LOCAL session_replication_role=replica";
+        sqlx::query(mode).execute(&mut *tx).await.unwrap();
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT c.table_name::text FROM information_schema.columns c JOIN information_schema.tables t
+             USING (table_schema,table_name) WHERE c.table_schema='public' AND c.column_name='workspace_id'
+             AND t.table_type='BASE TABLE'",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let mut all: Vec<_> = tables
+            .iter()
+            .map(|t| format!("DELETE FROM {t} WHERE workspace_id=$1"))
+            .collect();
+        all.push("DELETE FROM workspaces WHERE id=$1".into());
+        for sql in all {
+            let query = sqlx::query(&sql).bind(self.workspace);
+            query.execute(&mut *tx).await.unwrap();
         }
+        tx.commit().await.unwrap();
     }
 }
 
