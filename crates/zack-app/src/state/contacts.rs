@@ -1112,7 +1112,7 @@ impl State {
                     .db
                     .who
                     .iter()
-                    .filter(|w| w.human && (!c.private || self.db.is_mine(&w.id)))
+                    .filter(|w| !w.gone && w.human && (!c.private || self.db.is_mine(&w.id)))
                     .map(|w| {
                         let act = ToOwner(id.clone(), w.id.clone());
                         row(Glyph::Badge(w.id.clone()), &w.name, w.id == *now, act)

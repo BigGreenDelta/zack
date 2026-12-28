@@ -45,7 +45,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_PUBLIC_ORIGIN` | yes | `https://` origin people use. Replaces `BETTER_AUTH_URL` |
 | `ZACK_PREVIOUS_REQUEST_SECRET_KEY` | only during a rotation in v2 | The key before the current one. **Leave it unset for the import**, see [Vault keys](#vault-keys) |
 | `ZACK_KEY_EPOCH` | from the first rotation in v2 on | Number of the current key. Default 1, or 2 while a previous key is set. Keep it after the previous key is gone |
-| `ZACK_WORKSPACE_ID` | only with several workspaces | When it starts, the server takes the workspace that has people, or makes one. With several in use it does not start until this names one. `--rewrap-root` with the runtime login needs it too. A value that is not a UUID stops the start |
+| `ZACK_WORKSPACE_ID` | only with several workspaces | When it starts, the server takes the workspace that has people, or makes one. With several in use it does not start until this names one. `--rewrap-root` and `--sign-in-link` follow the same rule. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
 | `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |

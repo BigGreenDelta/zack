@@ -797,7 +797,7 @@ pub(crate) async fn start_login(
         subject: &format!("{code} is your Zack code"),
         title: &code,
         line: "Your code for Zack. It works once, for 10 minutes. Not you? Ignore this mail.",
-        button: "Sign in",
+        button: link.as_ref().map_or("Open Zack", |_| "Sign in"),
         link: link.as_deref().unwrap_or(&app.core.public_origin),
     };
     mail::send(app, id, &email, &code_mail);

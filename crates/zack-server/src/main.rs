@@ -25,11 +25,14 @@ fn root(dev: bool) -> Result<VaultRoot, String> {
 }
 
 /// A typo must not read as no workspace, or the vault check would look at nothing.
-fn workspace() -> Result<Option<Id>, String> {
-    setting("ZACK_WORKSPACE_ID")
-        .map(|id| id.trim().parse())
-        .transpose()
-        .map_err(|_| "ZACK_WORKSPACE_ID must be a UUID".into())
+async fn workspace(pool: &PgPool) -> Result<Id, String> {
+    match setting("ZACK_WORKSPACE_ID") {
+        Some(id) => id
+            .trim()
+            .parse()
+            .map_err(|_| "ZACK_WORKSPACE_ID must be a UUID".into()),
+        None => people::home(pool).await,
+    }
 }
 
 fn migrations() -> PathBuf {
@@ -84,7 +87,6 @@ async fn serve() -> Result<(), String> {
         is_loopback(&origin),
     )?;
     let root = root(dev)?;
-    let workspace = workspace()?;
     let url = setting("DATABASE_URL").ok_or("missing DATABASE_URL")?;
     // The runtime role should not own the schema. Without a separate URL the
     // same credentials migrate, which suits local development.
@@ -95,11 +97,8 @@ async fn serve() -> Result<(), String> {
     run_migrations(&pool, &migrations())
         .await
         .map_err(|error| format!("migration failed: {error}"))?;
-    vault::check_root(&pool, &root, workspace).await?;
-    let workspace = match workspace {
-        Some(id) => id,
-        None => people::home(&pool).await?,
-    };
+    let workspace = workspace(&pool).await?;
+    vault::check_root(&pool, &root, Some(workspace)).await?;
     pool.close().await;
     let pool = zack_server::pool::runtime()
         .connect(&url)
@@ -182,12 +181,11 @@ async fn serve() -> Result<(), String> {
 /// `--rewrap-root`: moves stored values from the previous root key to the current one.
 async fn rewrap() -> Result<u64, String> {
     let root = root(false)?;
-    let workspace = workspace()?;
     let url = setting("DATABASE_URL").ok_or("missing DATABASE_URL")?;
     let pool = PgPool::connect(&url)
         .await
         .map_err(|_| "database unavailable")?;
-    let count = vault::rewrap(&pool, &root, workspace).await?;
+    let count = vault::rewrap(&pool, &root, Some(workspace(&pool).await?)).await?;
     pool.close().await;
     Ok(count)
 }
@@ -198,10 +196,7 @@ async fn sign_in_link(email: &str) -> Result<String, String> {
     let pool = PgPool::connect(&url)
         .await
         .map_err(|_| "database unavailable")?;
-    let workspace = match workspace()? {
-        Some(id) => id,
-        None => people::home(&pool).await?,
-    };
+    let workspace = workspace(&pool).await?;
     let port = setting("PORT").unwrap_or_else(|| "3000".into());
     let origin =
         setting("ZACK_PUBLIC_ORIGIN").unwrap_or_else(|| format!("http://127.0.0.1:{port}"));

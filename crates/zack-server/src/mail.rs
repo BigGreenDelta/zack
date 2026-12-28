@@ -16,11 +16,12 @@ pub(crate) fn ready(app: &App) -> bool {
 }
 /// Sends in the background. Waiting here would reveal who is a member.
 pub(crate) fn send(app: &App, id: Id, to: &str, mail: &Mail<'_>) {
-    let Some(key) = app.config.resend_api_key.clone() else {
+    let config = &app.config;
+    let (Some(key), Some(from)) = (config.resend_api_key.clone(), &config.mail_from) else {
         return;
     };
     let body = serde_json::json!({
-        "from": app.config.mail_from, "to": [to], "subject": mail.subject,
+        "from": from, "to": [to], "subject": mail.subject,
         "text": format!("{}\n\n{}\n\n{}:\n{}", mail.title, mail.line, mail.button, mail.link),
         "html": html(&app.core.public_origin, mail),
     });

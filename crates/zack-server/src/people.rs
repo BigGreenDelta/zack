@@ -569,17 +569,26 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
     // Links they handed out as well: one of these could be a way back in.
     end_links(tx, workspace, "actor_id", id).await?;
     end_links(tx, workspace, "created_by", id).await?;
-    // Nobody is left to answer these, or to hear the answer. A takeover ends with its handoff.
-    sqlx::query(
+    for sql in [
+        // Nobody is left to answer these, or to hear the answer. The sweep ends them, and a takeover
+        // ends with its handoff.
         "UPDATE requests SET deadline=clock_timestamp() WHERE workspace_id=$1 AND kind<>'takeover'
            AND state IN ('pending','open','pending_release','released')
            AND (requester_id=ANY($2) OR target_id=ANY($2) OR claimed_by=ANY($2))",
-    )
-    .bind(workspace)
-    .bind(&all)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
+        "UPDATE proposals SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND state='pending'
+           AND (author_id=ANY($2) OR reviewer_id=ANY($2))",
+        "UPDATE api_tokens SET revoked_at=clock_timestamp()
+         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(&all)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    // Agents, sessions and leases ended as well, so every app loads again.
+    zack_core::sync::bump_epoch(tx, workspace).await?;
     let open = sqlx::query(
         "SELECT c.id,f.id AS family FROM connections c LEFT JOIN token_families f
            ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
