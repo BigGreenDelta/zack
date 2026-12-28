@@ -938,6 +938,51 @@ describe("policy", () => {
     });
   });
 
+  it("accepts an already matching suggestion without touching the task", async () => {
+    const { id, num, updatedAt } = await callOp(context(), "task.create", {
+      title: "A",
+    });
+    const { suggestion } = await callOp(context(agent), "task.update", {
+      id: num,
+      title: "B",
+    });
+    // Simulate a matching edit made before automatic resolution existed.
+    await database.db
+      .update(schema.task)
+      .set({ title: "B" })
+      .where(eq(schema.task.id, id));
+    const resolved = await callOp(
+      context(owner, after(1)),
+      "suggestion.apply",
+      {
+        id: suggestion?.id ?? "",
+      },
+    );
+    expect(resolved.resolvedAt).toBeTruthy();
+    expect(await callOp(context(), "task.get", { id: num })).toMatchObject({
+      title: "B",
+      updatedAt,
+    });
+  });
+
+  it("applies only the remaining fields, including clearing text", async () => {
+    const { num: id } = await callOp(context(), "task.create", {
+      title: "First",
+      body: "Old",
+    });
+    const { suggestion } = await callOp(context(agent), "task.update", {
+      id,
+      title: "Second",
+      body: null,
+    });
+    await callOp(context(), "task.update", { id, title: "Second" });
+    await callOp(context(), "suggestion.apply", { id: suggestion?.id ?? "" });
+    expect(await callOp(context(), "task.get", { id })).toMatchObject({
+      title: "Second",
+      body: null,
+    });
+  });
+
   it("stores suggestions, dismisses them and reverts an applied suggestion atomically", async () => {
     const task = await callOp(context(), "task.create", {
       title: "Original",

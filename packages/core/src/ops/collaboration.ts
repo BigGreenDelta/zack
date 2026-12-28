@@ -43,6 +43,7 @@ import {
 } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { taskLabels } from "../task-keys.ts";
+import { taskSuggestionState } from "../task-suggestion.ts";
 import { commentReferences } from "../task-text.ts";
 import { assetUpdate } from "./assets.ts";
 import { editableComment } from "./comment-edit.ts";
@@ -294,17 +295,12 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       if (apply) {
         if (task.status === "trash")
           conflict("Restore the task before applying this suggestion.");
-        const { base, title, body, side } = suggestion.patch ?? {};
-        if (
-          (base?.title !== undefined && task.title !== base.title) ||
-          (base?.body !== undefined && task.body !== base.body) ||
-          (side !== undefined &&
-            (task.side !== base?.side || task.projectId !== base?.projectId))
-        )
+        const state = taskSuggestionState(task, suggestion.patch);
+        if (state.conflict)
           conflict(
             "The suggested fields changed after this suggestion was filed.",
           );
-        if (side !== undefined) {
+        if (state.pending.side !== undefined) {
           const [project] = task.projectId
             ? await ctx.db
                 .select()
@@ -314,13 +310,13 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
           if (project?.tier !== "produkt")
             conflict("Only product projects have a side.");
         }
-        await ctx.audit.update("task", task, {
-          title,
-          body,
-          side,
-          updatedAt: stamp(ctx),
-        });
-        await unsnoozeInboxForTarget(ctx.db, { taskId: task.id });
+        if (!state.matches) {
+          await ctx.audit.update("task", task, {
+            ...state.pending,
+            updatedAt: stamp(ctx),
+          });
+          await unsnoozeInboxForTarget(ctx.db, { taskId: task.id });
+        }
       }
       const result = await ctx.audit.update("comment", suggestion, {
         resolvedAt: stamp(ctx),
