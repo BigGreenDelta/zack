@@ -881,12 +881,26 @@ impl State {
         s.live = Some(handle);
         s
     }
-    /// Remember theme, accent and the sound switch on this device, and be heard.
+    /// Remember the look, the sound switch and how lists are shown on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
         self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text);
-            self.sounds = !text.split_whitespace().any(|w| w == "silent");
+            let by = |name| {
+                By::ALL
+                    .map(|b| b.0)
+                    .into_iter()
+                    .find(|b| format!("{b:?}") == name)
+            };
+            for w in text.split_whitespace().skip(1) {
+                match w.split_once(':').unwrap_or((w, "")) {
+                    ("silent", _) => self.sounds = false,
+                    ("board", _) => self.board = true,
+                    ("group", name) => self.group = by(name).unwrap_or(self.group),
+                    ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
+                    _ => {}
+                }
+            }
         }
         self.prefs = Some(path);
         self.play = crate::sound::play;
@@ -914,7 +928,12 @@ impl State {
     }
     /// The issues the current screen is about.
     pub fn pool(&self) -> Vec<&Issue> {
-        self.db.issues.iter().filter(|i| self.shows(i)).collect()
+        self.db
+            .issues
+            .iter()
+            .map(|i| &**i)
+            .filter(|i| self.shows(i))
+            .collect()
     }
     fn first(&self) -> String {
         self.ordered()
@@ -1059,12 +1078,13 @@ impl State {
     }
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
-    fn finally(&mut self, f: impl Fn(&mut Db)) {
-        let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
-        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
-            f(db);
+    fn finally<T>(&mut self, f: impl Fn(&mut Db) -> T) -> T {
+        for b in self.undo.iter_mut().filter_map(|u| u.0.as_mut()) {
+            f(&mut b.rows);
         }
+        let out = f(&mut self.db);
         self.db.derive();
+        out
     }
     /// Queue the matching server operation. Does nothing in the demo.
     fn send(&mut self, op: &str, remote: Option<Remote>, input: Value) {
@@ -1092,7 +1112,7 @@ impl State {
             && matches!(input["status"].as_str(), Some("done" | "canceled"))))
             && self.db.person(&self.db.me).is_some_and(|p| !p.human)
         {
-            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(id)));
+            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(op, id)));
             // `page_step` makes no step while a page waits for evidence.
             if self.awaiting_proof.is_empty() {
                 if !page {
@@ -1235,19 +1255,13 @@ impl State {
         let tag = self.id("l");
         let me = self.db.me.clone();
         let effects = |db: &mut Db| answer(db, &ask, choice, text.as_deref(), min, &tag, &me);
-        let msg = {
-            let mut probe = self.db.clone();
-            effects(&mut probe)
-        };
+        let msg = self.finally(effects);
         if grant {
-            self.secure(|db| {
-                effects(db);
-            });
+            (self.guard, self.sure) = (Some(Final::Key), None);
             self.say(msg, ToastAct::Vault);
         } else {
-            self.settled(msg, |db| {
-                effects(db);
-            });
+            self.guard = Some(Final::Decision);
+            self.say(msg, ToastAct::None);
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
         self.sound(Sound::Answer);
@@ -1981,12 +1995,6 @@ impl State {
             self.keep_pages(pages);
         }
         self.item = item;
-        let known = |id: &String| {
-            self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
-        };
-        if !self.item.as_ref().is_some_and(known) {
-            self.item = self.db.inbox.first().map(|a| a.id.clone());
-        }
         self.repair();
         self.say("Undone", ToastAct::None);
     }
@@ -2024,6 +2032,12 @@ impl State {
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
         let db = &self.db;
+        let known = |id: &String| {
+            db.inbox.iter().any(|a| a.id == *id) || db.quiet.iter().any(|q| q.id == *id)
+        };
+        if !self.item.as_ref().is_some_and(known) {
+            self.item = db.inbox.first().map(|a| a.id.clone());
+        }
         self.sel.retain(|i| db.issue(i).is_some());
         if self.open.as_ref().is_some_and(|i| db.issue(i).is_none()) {
             self.open = None;
@@ -2076,12 +2090,6 @@ impl State {
         let old = std::mem::replace(&mut self.db, db);
         self.follow(&old);
         self.unfold();
-        let known = |id: &String| {
-            self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
-        };
-        if !self.item.as_ref().is_some_and(known) {
-            self.item = self.db.inbox.first().map(|a| a.id.clone());
-        }
         if self.cols.is_empty() {
             self.cols
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
@@ -2094,19 +2102,24 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini) = (self.t.clone(), self.mini);
+        s.on_this_device(self);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
-        s.prefs = self.prefs.take();
-        (s.sounds, s.play) = (self.sounds, self.play);
         s.live = self.live.take();
-        s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
         *self = s;
     }
 
+    /// What belongs to this device and not to a workspace.
+    fn on_this_device(&mut self, old: &mut Self) {
+        self.t = old.t.clone();
+        self.prefs = old.prefs.take();
+        self.shell = std::mem::take(&mut old.shell);
+        (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+    }
     fn look_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.prefs.as_ref()?.with_file_name("looks"))
     }
@@ -2135,12 +2148,21 @@ impl State {
         self.save_prefs();
     }
     fn save_prefs(&self) {
-        let silent = if self.sounds { "" } else { " silent" };
+        let mut text = self.t.text();
+        let mut word = |said: bool, w: String| {
+            if said {
+                text = format!("{text} {w}");
+            }
+        };
+        word(!self.sounds, "silent".into());
+        word(self.board, "board".into());
+        word(self.group != By::Status, format!("group:{:?}", self.group));
+        word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(p, format!("{}{silent}\n", self.t.text())) {
+            if let Err(e) = std::fs::write(p, text + "\n") {
                 tracing::warn!("theme not saved: {e}");
             }
         }
@@ -2467,7 +2489,14 @@ impl State {
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        let changed = !news.is_empty();
+        // Every round tells these two, and mostly nothing new.
+        let quiet = |n: &_| matches!(n, sync::News::Link { .. } | sync::News::VaultUnavailable(_));
+        let told = |s: &Self| {
+            let failed = matches!(s.proof, Some((_, Looked::Failed)));
+            let link = (s.offline, s.queued, s.unconfirmed, s.current);
+            (link, s.vault_unavailable, failed)
+        };
+        let (was, changed) = (told(self), !news.iter().all(quiet));
         for n in news {
             match n {
                 sync::News::Db(db) => {
@@ -2630,7 +2659,7 @@ impl State {
             }
         }
         self.after_news(before, closed);
-        changed
+        changed || was != told(self)
     }
     /// The questions and the agents there are.
     fn known(&self) -> [HashSet<String>; 2] {
@@ -2723,11 +2752,10 @@ impl State {
             }
             Timer::Quiet => self.shows_quiet(),
             Timer::Lease => {
-                let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
-                for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
+                self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
-                }
+                });
                 self.after(60.0, Timer::Lease);
                 self.screen == Screen::Agents && self.vault_tab
             }
@@ -2858,10 +2886,8 @@ impl State {
         };
         let before = self.before_news();
         let mut s = Self::live(handle);
-        (s.t, s.mini, s.ids) = (self.t.clone(), self.mini, self.ids);
-        (s.sounds, s.play) = (self.sounds, self.play);
-        s.prefs = self.prefs.take();
-        s.shell = std::mem::take(&mut self.shell);
+        s.on_this_device(self);
+        s.ids = self.ids;
         *self = s;
         self.after_news(before, true);
         let names = |ok: bool| -> Vec<&str> {
@@ -3254,7 +3280,7 @@ impl State {
                     }
                     (None, Some(i)) => {
                         let input = json!({"patch": {"archived": false}});
-                        self.send("issue.update", i.remote, input);
+                        self.send("issue.update", i.remote.clone(), input);
                     }
                     _ => {}
                 }
@@ -3485,8 +3511,14 @@ impl State {
                 }
             }
             Act::Mention(n) => self.write_mention(n),
-            Act::GroupBy(by) => self.group = by,
-            Act::SortBy(by) => self.sort = by,
+            Act::GroupBy(by) => {
+                self.group = by;
+                self.save_prefs();
+            }
+            Act::SortBy(by) => {
+                self.sort = by;
+                self.save_prefs();
+            }
             Act::Fold(s) => {
                 if !self.fold.remove(&s) {
                     self.fold.insert(s);
@@ -3496,6 +3528,7 @@ impl State {
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
             Act::Board(b) => {
                 self.board = b;
+                self.save_prefs();
                 if !self.ordered().iter().any(|i| i.id == self.cur) {
                     self.cur = self.first();
                 }
@@ -3871,7 +3904,9 @@ impl State {
                     remote: remote.clone(),
                     ..Issue::new(&id, &title, stored)
                 };
-                self.create(&issue.new_name("Issue"), |db| db.issues.insert(0, issue));
+                self.create(&issue.new_name("Issue"), |db| {
+                    db.issues.insert(0, issue.into())
+                });
                 self.go_to(id);
                 let mut fields = json!({
                     "title": title, "body": desc, "project": project,
@@ -3910,12 +3945,10 @@ impl State {
                 }
             }
             Act::ResetDemo => {
-                let (t, prefs, demo) = (self.t.clone(), self.prefs.take(), self.demo);
-                let shell = std::mem::take(&mut self.shell);
-                let heard = (self.sounds, self.play);
-                *self = Self::mock();
-                (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
-                (self.sounds, self.play) = heard;
+                let mut s = Self::mock();
+                s.on_this_device(self);
+                s.demo = self.demo;
+                *self = s;
             }
             Act::Connect => {
                 // Nobody is signed in there, so an address stays in this window and on no disk.
@@ -3932,12 +3965,9 @@ impl State {
                 }
             }
             Act::Sample => {
-                let (t, prefs) = (self.t.clone(), self.prefs.take());
-                let shell = std::mem::take(&mut self.shell);
-                let heard = (self.sounds, self.play);
-                *self = Self::demo();
-                (self.t, self.prefs, self.shell) = (t, prefs, shell);
-                (self.sounds, self.play) = heard;
+                let mut s = Self::demo();
+                s.on_this_device(self);
+                *self = s;
             }
             Act::Retry(key) => {
                 let mut reviewed = None;
@@ -4423,6 +4453,7 @@ impl State {
             .db
             .issues
             .iter()
+            .map(|i| &**i)
             .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
         // The whole name comes before names that contain it, or six of those would hide it.

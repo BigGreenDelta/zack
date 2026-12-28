@@ -638,3 +638,43 @@ async fn the_wiki_never_loses_a_word() {
     let again = b.ui.state.page.clone();
     assert_eq!(page(&again).await["markdown"], "neu");
 }
+
+/// A page only its writer can read has the same id as an issue. New words in it stay as private as
+/// the page was, and the issue stays what it was: with a connection, and after a restart without one.
+#[tokio::test]
+async fn words_in_a_private_page_never_share_it() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Same id").await;
+    let page = json!({"id": issue["id"], "expected": "0", "slug": "mine", "title": "Mine",
+        "markdown": "eins", "purpose": "knowledge", "scope": "private"});
+    stack.op("page.save", page).await;
+    let read = async |op, kind| {
+        let named = format!("{kind}:{}", text(&issue["id"]));
+        stack.op(op, json!({"ref": named})).await
+    };
+    let before = read("issue.get", "issue").await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    a.open("mine").await;
+    a.write(0, " online");
+    a.saved().await;
+    let page = read("page.get", "page").await;
+    assert_eq!(
+        (&page["scope"], &page["rev"]),
+        (&json!("private"), &json!("2"))
+    );
+    a.until("its own words", |s| {
+        s.db.page("mine").unwrap().md == "eins online"
+    })
+    .await;
+    a.cut().await;
+    a.write(0, " offline");
+    a.restart().await;
+    a.plug(&stack).await;
+    a.saved().await;
+    let page = read("page.get", "page").await;
+    assert_eq!(
+        (&page["scope"], &page["markdown"]),
+        (&json!("private"), &json!("eins online offline"))
+    );
+    assert_eq!(read("issue.get", "issue").await, before);
+}

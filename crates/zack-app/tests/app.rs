@@ -235,8 +235,7 @@ fn a_free_answer_on_a_shared_issue_says_who_reads_it() {
     ui.0.frame(1.0 / 60.0);
     assert!(shown(&ui, LINE));
     ui.0.update(|s, _| {
-        let issue = s.db.issues.iter_mut().find(|i| i.id == "Z-38").unwrap();
-        issue.private = true;
+        s.db.issue_mut("Z-38").unwrap().private = true;
     });
     ui.0.frame(1.0 / 60.0);
     assert!(!shown(&ui, LINE), "a private issue has no other readers");
@@ -1437,7 +1436,7 @@ fn a_next_step_is_an_ordinary_issue() {
 
     // Done, and the line is free for what follows.
     let id = step.id.clone();
-    ui.0.update(|s, _| s.db.issues.iter_mut().find(|i| i.id == id).unwrap().st = St::Done);
+    ui.0.update(|s, _| s.db.issue_mut(&id).unwrap().st = St::Done);
     ui.0.frame(0.0);
     assert!(ui.has("contact-step"));
 }
@@ -1464,7 +1463,9 @@ fn a_name_in_the_palette_finds_the_person_first() {
         ..Mods::default()
     };
     ui.key(Key::Escape);
-    ui.0.update(|s, _| s.db.issues[0].title = "Sofia Marin: Send the offer".into());
+    ui.0.update(|s, _| {
+        Arc::make_mut(&mut s.db.issues[0]).title = "Sofia Marin: Send the offer".into()
+    });
     for (typed, first) in [("sofia", "Sofia Marin, Marin Books"), ("offer", "Z-")] {
         ui.press(Key::Command('k'), cmd);
         ui.0.frame(1.0 / 60.0);
@@ -1755,7 +1756,7 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
     for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
         for (board, open) in [(false, false), (true, false), (false, true)] {
             let mut s = State::mock();
-            for c in &mut s.db.contacts {
+            for c in s.db.contacts.iter_mut().map(Arc::make_mut) {
                 if c.id == "lena" {
                     (c.name, c.company) = (long.trim().into(), long.trim().into());
                 } else {
@@ -1805,11 +1806,15 @@ fn how_long_a_frame_takes_with_two_thousand_contacts() {
             stage: Stage::ALL[n % 5],
             ..one.clone()
         })
+        .map(Arc::new)
         .collect();
     let issue = s.db.issues[0].clone();
-    s.db.issues.extend((0..5000).map(|n| Issue {
-        id: format!("Z-{}", 1000 + n),
-        ..issue.clone()
+    s.db.issues.extend((0..5000).map(|n| {
+        let id = format!("Z-{}", 1000 + n);
+        Arc::new(Issue {
+            id,
+            ..(*issue).clone()
+        })
     }));
     s.apply(Act::OpenProject("checkout".into()));
     use zack_app::state::contacts::ContactAct::*;
@@ -1899,8 +1904,8 @@ fn the_value_a_thing_already_has_is_no_change() {
     let i = ui.s().db.issue("Z-40").unwrap().clone();
     let (st, id) = (i.stored.plain(), vec![i.id.clone()]);
     let p = ui.s().db.project("checkout").unwrap().clone();
-    let c = ui.s().db.contacts[0].clone();
-    let page = ui.s().db.pages[0].clone();
+    let c = (*ui.s().db.contacts[0]).clone();
+    let page = (*ui.s().db.pages[0]).clone();
     ui.run(Act::OpenProject(p.id.clone()));
     ui.run(Act::Block("Z-40".into(), "Z-38".into()));
     let prio = |ui: &Ui| ui.s().db.issue("Z-38").unwrap().prio;
