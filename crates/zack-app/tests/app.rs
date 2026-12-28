@@ -222,7 +222,7 @@ fn a_free_answer_on_a_shared_issue_says_who_reads_it() {
     };
     let mut ui = Ui::new();
     ui.keys("j");
-    assert!(!shown(&ui, LINE), "nothing is written yet");
+    assert!(shown(&ui, LINE), "a choice becomes a comment as well");
     ui.keys("r");
     ui.0.frame(1.0 / 60.0);
     ui.keys("Later");
