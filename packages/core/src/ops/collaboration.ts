@@ -557,6 +557,8 @@ async function inboxReader(
         >`case when ${s.comment.kind} = 'blocker' and ${s.comment.body} is distinct from ${s.task.blocker} then 'comment' else ${s.comment.kind} end`,
         comment: long(s.comment.body),
         patch: s.comment.patch,
+        taskSide: s.task.side,
+        taskProjectId: s.task.projectId,
         ideaId: s.inboxItem.ideaId,
         meetingId: s.inboxItem.meetingId,
         meetingState: s.meeting.state,
@@ -697,6 +699,8 @@ async function inboxReader(
           portfolioInput,
           portfolioBase,
           taskRecord: isTaskRecord,
+          taskSide,
+          taskProjectId,
           requestFound,
           requestQuestion,
           requestAnsweredAt,
@@ -763,6 +767,18 @@ async function inboxReader(
             viewerLanguage,
           ),
           ...(row.task && { taskKey: key(row.task) }),
+          ...(row.kind === "suggestion" &&
+            row.patch && {
+              suggestionConflict: taskSuggestionState(
+                {
+                  title: row.title ?? "",
+                  body: row.body,
+                  side: taskSide,
+                  projectId: taskProjectId,
+                },
+                row.patch,
+              ).conflict,
+            }),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(

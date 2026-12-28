@@ -19,6 +19,7 @@ import {
   taskId,
   timeAgo,
 } from "../../tasks/model";
+import { suggestionConflict } from "../../tasks/suggestion";
 import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
@@ -589,6 +590,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             }),
         }),
       ];
+      if (lead.suggestionConflict) options = options.slice(1);
     } else if (blocker) {
       // The task stands still until this is resolved: opening it does not
       // clear the card.
@@ -810,7 +812,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         : null,
       title: kind === "suggestion" && patch?.title ? patch.title : title,
       body: body || undefined,
-      ask,
+      ask: lead.suggestionConflict ? suggestionConflict(t) : ask,
       why,
       question: !!question?.length,
       // Under Notiert, an agent's own drafts (inbox-cards.ts ownAgentDraft)
