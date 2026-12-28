@@ -1227,7 +1227,8 @@ async fn a_handoff_that_is_cut_is_not_released() {
             .map(|i| format!("{}_{i:03}", "K".repeat(len)))
             .collect()
     };
-    let (some, many) = (names(100, 80), names(100, 300));
+    // Every key names the agent again, here with 566 bytes, so the page has room for about 20 of them.
+    let (some, many) = (names(20, 60), names(100, 300));
     for (slug, names) in [("fits", &some), ("wide", &many)] {
         let id = lab.shared(&mara, slug, &sees, &[mara.id]).await;
         lab.named(id, names).await;
@@ -1295,7 +1296,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
     }
     // One that fits is not cut and sends nobody anywhere.
     for text in ["short".to_owned(), "x".repeat(1_500)] {
-        let path = ask("fits", &some[..20], &text).await;
+        let path = ask("fits", &some, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, a handoff that fits", &page);
         let last = format!("Finished when: SUCCESS {text}</p>");
