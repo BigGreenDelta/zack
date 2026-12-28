@@ -381,7 +381,13 @@ export async function withOwnedLock<T>(
       await mkdir(lock, { mode: 0o700 });
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      // Windows can return EPERM while the previous owner removes the directory.
+      if (
+        code !== "EEXIST" &&
+        !(process.platform === "win32" && code === "EPERM")
+      )
+        throw error;
       if (await recoverLock(lock)) continue;
       if (Date.now() >= deadline)
         throw new ProfileBusy(
@@ -869,7 +875,7 @@ async function noteVersion(url: string, version: string | null) {
 }
 
 export class NetworkError extends Error {}
-class TokenExpired extends NetworkError {}
+export class TokenExpired extends NetworkError {}
 /** The server asked to be left alone for a while; nothing was sent. */
 export class RetryLater extends NetworkError {
   constructor(readonly at: number) {

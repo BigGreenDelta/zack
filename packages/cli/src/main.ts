@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { Writable } from "node:stream";
+import { addAbortSignal, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { codePath, typesPath } from "@zack/client/source";
 import {
@@ -20,7 +20,12 @@ import {
   formatResult,
 } from "@zack/core/output";
 import { versionLabel } from "@zack/core/version";
-import { availableBuiltins, isBuiltin, isFileTransfer } from "./builtins.ts";
+import {
+  availableBuiltins,
+  builtins,
+  isBuiltin,
+  isFileTransfer,
+} from "./builtins.ts";
 import {
   bridgeCredentials,
   fetchApi,
@@ -450,7 +455,7 @@ async function main(argv: string[]) {
   // Refresh before it answers that check: connect terminates the bridge afterwards.
   if (first === "mcp" || first === "runner")
     await updateStandingBlocks(true, "hooks").catch(() => undefined);
-  if (!["connect", "update", "hook", "logout"].includes(first))
+  if (!["connect", "update", "hook", "logout", "save"].includes(first))
     void updateStandingBlocks(true, "background").catch(() => undefined);
   // Zack's own flags end at "--": after it come a program's arguments
   // (zack keys run PGPASSWORD -- psql -h db) or literal values.
@@ -458,6 +463,20 @@ async function main(argv: string[]) {
   const help =
     args.length === 0 || own.includes("--help") || own.includes("-h");
   const json = globalJson || own.includes("--json");
+  if (first === "save") {
+    if (help)
+      return console.log(
+        `Usage: zack ${builtins.save.usage}\n${builtins.save.summary}`,
+      );
+    const { saveChat } = await import("./save.ts");
+    const result = await saveChat(rest, async (signal) => {
+      if (process.stdin.isTTY) return "";
+      addAbortSignal(signal, process.stdin);
+      return stdin();
+    });
+    print(result.data, result.text, [], json, result.text);
+    return;
+  }
   if (first === "--licenses") {
     process.stdout.write(`${embeddedNotices.trimEnd()}\n`);
     return;

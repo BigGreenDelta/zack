@@ -1,6 +1,6 @@
 # Zack Agent Skill Set
 
-Zack ships one compact base skill (`zack`), ten optional workflow skills, and ten reusable starter prompts so teams can standardize agent habits without forcing process skills on anyone unasked.
+Zack ships one compact base skill (`zack`), twelve optional workflow skills, and ten reusable starter prompts so teams can standardize agent habits without forcing process skills on anyone unasked.
 
 ## Install
 
@@ -18,6 +18,8 @@ zack skills install
 
 | Skill | Default | Job |
 | --- | --- | --- |
+| [`save`](skills/save/SKILL.md) | Opt-in | Save the current Claude Code or Codex chat and an optional note for filing in Zack. |
+| [`save-asap`](skills/save-asap/SKILL.md) | Opt-in | Save the same chat for urgent filing. |
 | [`zack`](skill/SKILL.md) | Yes | Base skill: call `prime`, search Zack before asking, send structured Inbox requests, write short plain text, keep secrets out of chat. |
 | [`zack-orchestrate`](skills/zack-orchestrate/SKILL.md) | Opt-in | Split multi-part work, research inside and outside first, route by semantic model tier, run one bounded review, hand off at `review`. |
 | [`zack-idea`](skills/zack-idea/SKILL.md) | Opt-in | No-code office hours: challenge premises, compare 2–3 approaches, write a one-page record with a dated falsifiable test, and file in Ideenbörse. |

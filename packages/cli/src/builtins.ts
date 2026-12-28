@@ -2,6 +2,13 @@ import type { ManifestEntry } from "@zack/core/contract";
 import { lineBuiltin } from "./line-text.ts";
 
 export const builtins = {
+  save: {
+    usage:
+      "save [--urgent] [--session <id>] [--dry-run] [--from-command | note]",
+    summary:
+      "Save this Claude Code or Codex chat. Read the note from stdin or use --from-command for the last save command. Uses the default profile unless --profile, ZACK_PROFILE or FAST_SAVE_ZACK_PROFILE selects another.",
+    example: "zack save --dry-run",
+  },
   line: lineBuiltin,
   connect: {
     usage:

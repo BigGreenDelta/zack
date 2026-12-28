@@ -71,7 +71,8 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
             ? { "mcp-method": message.method }
             : {}),
           ...(revision &&
-          message.method === "tools/call" &&
+          (message.method === "tools/call" ||
+            message.method === "prompts/get") &&
           message.params?.name
             ? { "mcp-name": message.params.name }
             : {}),

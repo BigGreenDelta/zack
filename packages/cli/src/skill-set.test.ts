@@ -57,6 +57,8 @@ describe("bundled skill set guards", () => {
   it("ships all skills with valid front matter, top-loaded stop rules, and under the byte cap", () => {
     const names = Object.keys(bundle.skills).sort();
     expect(names).toEqual([
+      "save",
+      "save-asap",
       "zack",
       "zack-catchup",
       "zack-handoff",
@@ -461,6 +463,35 @@ describe("skill-set ledger installer", () => {
     expect(written).not.toContain("evil.test");
     expect(written).not.toContain("PreToolUse");
     expect(installed[0].advisory).toContain("run zack update");
+  });
+
+  it("installs shell-independent save commands for both log formats", async () => {
+    const home = await withTempHome();
+    const result = await changeSkillSet(
+      "install",
+      undefined,
+      ["claude-code", "codex"],
+      {
+        only: ["save", "save-asap"],
+        checkServer: false,
+      },
+    );
+    for (const row of result) expect(row.state).toBe("installed");
+    for (const dir of [".claude", ".codex"]) {
+      for (const name of ["save", "save-asap"]) {
+        const text = await readFile(
+          join(home, dir, "skills", name, "SKILL.md"),
+          "utf8",
+        );
+        expect(text).toContain(
+          name === "save"
+            ? "zack save --from-command"
+            : "zack save --urgent --from-command",
+        );
+        expect(text).toContain("NOT SAVED");
+        expect(text).not.toMatch(/<<|\$ARGUMENTS/);
+      }
+    }
   });
 
   it("installs only base skill `zack` by default; --all and --only opt in to workflow skills", async () => {
