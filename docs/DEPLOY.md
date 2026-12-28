@@ -195,23 +195,34 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 ## Complete an earlier import
 
-The first released importer gave every old version, name and fact of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind what v2 keeps in another shape. Two steps repair that, in this order:
+The first released importer gave every old version and name of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind what v2 keeps in another shape. The release with migrations `0009` and `0025` repairs the first, a command the second.
 
-1. Deploy, at a quiet time. Migration `0009` leaves other people only what an imported page says in public today: versions with its current name, title and text, its current name, and facts that stand in the current text word for word, with their source. Everything else goes back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing gives these rows back to others later. Text links that use a former name lead nowhere for others until somebody writes the current one.
+1. Before the deployment, restore a backup of the v2 database into a scratch database next to it and get the numbers there. `V2_COPY` is the v1 copy the workspace was imported from:
 
-   `0009` and `0025` wait at most five seconds for a lock. If somebody holds a table longer, the migration fails with `55P03`, the new container stops, nothing has changed and the old one keeps running. Start the deployment again.
-2. Run the command once, as the owner of the tables. `V2_COPY` is the v1 copy the workspace was imported from:
+   ```sh
+   DATABASE_URL="$SCRATCH" zack migrate-v1-rest --from "$V2_COPY" --before-deploy > /tmp/rest-before.json; echo "status $?"
+   ```
+
+   This runs the two migrations and the whole work in one transaction and takes everything back. `newly_held_back` is what `0009` takes from other people, `kinds` and `archive` are what the command adds. It locks the database until it is done, so never point it at the live one.
+2. Stop writes, back up, and deploy. `0009` leaves other people only what an imported page says in public today: versions with its current name, title and text, and its current name. Everything else goes back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing gives these rows back to others later. Text links that use a former name lead nowhere for others until somebody writes the current one. Facts keep the audience of their page.
+
+   Each migration waits at most five seconds for a lock. If somebody holds a table longer, it fails with `55P03` and the new container stops. `0009` and `0025` commit one by one, so the database can be left between them: old texts are held back already and `legacy_records` is missing. Nothing is lost or half written. Keep the write stop and start **the same release** again, it goes on with the migration that failed. Do not start the old image: once one new migration is in, it refuses to start. The command below refuses to run until both are in.
+3. Run the command, as the owner of the tables. The dry run ends with the digest of the v1 copy, and only a copy with that digest can be applied:
 
    ```sh
    export DATABASE_URL="$MIGRATION_DATABASE_URL"
    zack migrate-v1-rest --from "$V2_COPY" > /tmp/rest-dry.json; echo "status $?"; cat /tmp/rest-dry.json
-   # Only when the report is clean:
-   zack migrate-v1-rest --from "$V2_COPY" --apply > /tmp/rest.json; echo "status $?"; cat /tmp/rest.json
+   # Only when the report is clean and has the numbers of step 1. DIGEST is `copy.digest` in it:
+   zack migrate-v1-rest --from "$V2_COPY" --apply "$DIGEST" > /tmp/rest.json; echo "status $?"; cat /tmp/rest.json
    ```
 
 Without `--apply` it does all the work and takes it back, so the counts are the real ones. Everything is one transaction: a run that stops writes nothing, and a second run finds nothing left to do. Other writes to the workspace wait while it runs and can time out, so choose a quiet time. It needs no vault key.
 
-The command compares ids and digests of everything the first import recorded with the copy, in both directions, and stops before it writes when anything differs. The first import recorded nothing about questions, page suggestions, history and the other tables that only the archive keeps. For those, `copy.digest` has to be the same in the dry run and in the real run, and the copy has to come from the dump that was imported.
+Three comparisons stand before the first write, and each stops the run:
+
+- The digest covers the name of the source database and the columns, the number and the content of the rows of every table. It has to be the one that was previewed.
+- A workspace that was completed once takes nothing from another copy: `already repaired from copy ...`.
+- Ids and digests of everything the first import recorded have to match the copy, in both directions. It recorded nothing about questions, page suggestions, history and the other tables that only the archive keeps. That these are the ones of the import, only the dump the copy was made from can show.
 
 | v1 | v2 |
 |---|---|
@@ -222,17 +233,31 @@ The command compares ids and digests of everything the first import recorded wit
 | Pending page suggestion | A proposal to the same reviewer, for shared pages. It expires after seven days |
 | Everything else, such as history, time entries, clients and sources | `legacy_records` |
 
-`legacy_records` is an archive with row security. Workspace owners read it, except what belongs to one person: everything about a page goes to the owner of the page, a question to the person asked, and history with a list of readers to the people on that list. If nobody of them is left, the row is left out and counted, and nobody stands in. Agents read nothing. No screen or operation shows the archive yet. Sessions, tokens and stored keys stay in v1, and anything that looks like a token or a password is cut out of the texts.
+`legacy_records` is an archive with row security. Workspace owners read it, except what belongs to one person: everything about a page goes to the owner of the page, a question to the person asked, and history with a list of readers to the people on that list. If nobody of them is left, the row is left out and counted, and nobody stands in. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. No screen or operation shows the archive yet. Sessions, tokens and stored keys stay in v1, and anything that looks like a token or a password is cut out of the texts.
 
 | Field | Meaning |
 |---|---|
 | `blockers` | Has to be `[]`. Anything here stops the run, for example a v1 copy other than the imported one |
-| `copy` | Tables, rows and a digest of the v1 copy |
+| `copy` | Database, tables, rows and a digest of the v1 copy |
 | `kinds` | Per kind `found`, `taken_over`, `already_there`, `changed_in_v2` (somebody changed the record, left or moved it, so it is left alone) and `archive_only` with the reason |
-| `held_back` | Old versions, names and facts that only the owner of their page reads |
+| `held_back` | Old versions, names, facts and links that only the owner of their page reads |
+| `newly_held_back` | Only with `--before-deploy`: how many of them the migrations add |
 | `archive` | `found`, `written` and `already_there` per v1 table |
-| `not_possible` | Rows that stay in v1, by reason and table |
+| `not_possible` | What stays in v1 on purpose, by reason and table or `table.column` |
 | `removed_secrets` | Values cut out of archived texts |
+
+### Facts
+
+v1 showed the accepted facts of a page to every member and agent who opened it, and had no mark for one person on a fact. So an imported fact has the audience of its page: everybody on a shared page, the owner on a private one, and it follows the page when that changes. Facts that were never accepted are only in the archive of the page's owner.
+
+A fact can be older than the publication of its page. These are the imported facts that others read and that the page itself does not say word for word, for a later decision about them:
+
+```sql
+SELECT f.id, f.page_id, f.owner_id FROM memory_facts f
+JOIN migration_map m ON m.workspace_id=f.workspace_id AND m.source_table='doc_entry' AND m.source_id=f.id::text
+JOIN pages p ON p.workspace_id=f.workspace_id AND p.id=f.page_id
+WHERE p.scope='workspace' AND f.scope='workspace' AND strpos(p.markdown,f.text)=0;
+```
 
 ### Back to an older image
 
