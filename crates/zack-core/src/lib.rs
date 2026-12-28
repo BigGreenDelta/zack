@@ -4,6 +4,7 @@ pub mod auth;
 mod backlinks;
 pub mod connectors;
 mod index;
+pub use index::catch_up_redactions;
 pub mod issues;
 pub mod migrate_v1;
 pub mod projects;

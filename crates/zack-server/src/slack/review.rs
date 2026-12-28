@@ -883,3 +883,6 @@ async fn own_completion_only_wakes_waiting_agent() {
     let owner = l.op(l.a, "request.wait", input).await;
     assert_eq!(owner["items"], json!([]));
 }
+
+#[path = "readiness.rs"]
+mod readiness;

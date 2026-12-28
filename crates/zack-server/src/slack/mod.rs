@@ -326,6 +326,7 @@ async fn connect(
          UPDATE actors SET slack_user_id=m.uid FROM members m JOIN people USING(email)
          WHERE workspace_id=$1 AND enabled AND kind='human' AND archived_at IS NULL AND lower(verified_email)=m.email")
       .bind(ws).bind(emails).bind(users).execute(&mut *tx).await.map_err(db)?;
+    zack_core::catch_up_redactions(&mut tx, ws).await?;
     let hint = advance(&mut tx, ws, &[("connector", id, rev)], None).await?;
     tx.commit().await.map_err(db)?;
     app.core.publish_hint(hint);

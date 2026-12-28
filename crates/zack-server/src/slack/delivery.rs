@@ -51,6 +51,9 @@ async fn activate(app: &App, ws: Id, on: bool) -> Result<(), ErrorCode> {
             .await
             .map_err(db)?;
     }
+    if on {
+        zack_core::catch_up_redactions(&mut tx, ws).await?;
+    }
     tx.commit().await.map_err(db)
 }
 
@@ -91,7 +94,10 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
        SELECT o.id FROM notification_outbox o JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
        WHERE o.workspace_id=$1 AND o.available_at<now()-interval '30 days'
          AND o.status IN ('skipped','canceled','sent')
-         AND (o.status<>'sent' OR ((NOT e.undoable OR o.template_args->>'event'='edit')
+         AND (o.status<>'sent' OR ((o.slack_redacted OR o.template_args->>'event'='edit'
+              OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
+                AND o.item='request:'||r.id::text AND r.issue_id IS NOT NULL)))
+          AND (NOT e.undoable OR o.template_args->>'event'='edit')
           AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=$1 AND p.item=o.item AND p.status IN ('pending','claimed'))
           AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item='request:'||r.id::text
              AND r.state IN ('pending','fallback','pending_release','released','open'))
@@ -254,14 +260,23 @@ async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
     }
     // Only an explicit rejection releases a post intent. After a timeout,
     // a dropped response or a lost commit, reconcile before any further POST.
-    sqlx::query("UPDATE notification_outbox SET status=$4,reason=$5,provider_receipt=$6,
+    let finished = sqlx::query("UPDATE notification_outbox SET status=$4,reason=$5,provider_receipt=$6,
         claim_until=NULL,lease=NULL,available_at=now()+make_interval(secs=>$7),
         post_outcome=CASE WHEN $5='post_5xx' THEN $5 ELSE post_outcome END,
         uncertain=uncertain AND NOT $8,attempts=attempts-CASE WHEN $5='quiet_hours' THEN 1 ELSE 0 END
         WHERE workspace_id=$1 AND id=$2 AND lease=$3 AND status='claimed'")
-      .bind(ws).bind(j.id).bind(j.lease).bind(state).bind(why).bind(ts)
+      .bind(ws).bind(j.id).bind(j.lease).bind(state).bind(why).bind(&ts)
       .bind(seconds as f64).bind(state=="sent" || why==Some("post_rate_limited"))
       .execute(&mut *tx).await.map_err(db)?;
+    if finished.rows_affected() == 1 && j.event == "edit" && ts.is_some() {
+        // A subsequent ordinary update can make the original card public again.
+        sqlx::query("UPDATE notification_outbox src SET slack_redacted=$3 FROM notification_outbox edit
+          WHERE edit.workspace_id=$1 AND edit.id=$2 AND src.workspace_id=edit.workspace_id
+            AND src.item=edit.item AND src.recipient=edit.recipient AND src.dm=edit.dm
+            AND src.provider_receipt=edit.provider_receipt AND src.template_args->>'event'<>'edit'
+            AND (src.id=(edit.template_args->>'redact')::uuid OR (NOT $3 AND src.connector_id=edit.connector_id))")
+          .bind(ws).bind(j.id).bind(j.redaction).execute(&mut *tx).await.map_err(db)?;
+    }
     tx.commit().await.map_err(db)?;
     Ok(true)
 }
@@ -282,7 +297,7 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
     if j.person.is_nil() {
         return Err(Permanent("invalid_recipient"));
     }
-    if !enabled_for(app, j.person) {
+    if audience(app).is_none() || (!j.redaction && !enabled_for(app, j.person)) {
         return Err(Skip("not_enabled"));
     }
     if j.expired && !j.uncertain {
@@ -339,7 +354,10 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
     let (dm, ts): (String, String) = sqlx::query_as(
         "SELECT src.dm,src.provider_receipt FROM notification_outbox o JOIN notification_outbox src
           ON src.workspace_id=o.workspace_id AND src.id=(o.template_args->>'redact')::uuid
-          AND src.connector_id=o.connector_id AND src.recipient=o.recipient AND src.item=o.item
+          AND src.recipient=o.recipient AND src.item=o.item
+          JOIN connectors old ON old.workspace_id=o.workspace_id AND old.id=src.connector_id
+          JOIN connectors current_bot ON current_bot.workspace_id=o.workspace_id AND current_bot.id=o.connector_id
+           AND current_bot.slack_bot=old.slack_bot AND current_bot.external_account_id=old.external_account_id
           WHERE o.workspace_id=$1 AND o.id=$2 AND src.status='sent'
           AND src.dm IS NOT NULL AND src.provider_receipt IS NOT NULL",
     )
