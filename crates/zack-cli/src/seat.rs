@@ -212,27 +212,20 @@ impl Seat {
             }
         }
     }
-    /// Whether a running Claude Code is in the middle of writing its entry. It can be this session,
-    /// so nobody starts it now. What nobody has touched for long is only broken.
-    pub fn unsure(&self) -> bool {
-        const LONG: Duration = Duration::from_secs(100);
-        let dir = self.config_dir().map(|dir| dir.join("sessions"));
-        let files = dir.filter(|_| self.host == Host::Claude);
-        let files = files.and_then(|dir| fs::read_dir(dir).ok());
-        files.into_iter().flatten().flatten().any(|file| {
+    /// A running Claude Code whose entry nobody can read, for example because it is in the middle of
+    /// writing it. Returns how long that is so. It can be this session.
+    pub fn unlisted(&self) -> Option<Duration> {
+        let dir = self.config_dir().filter(|_| self.host == Host::Claude)?;
+        let files = fs::read_dir(dir.join("sessions")).ok()?.flatten();
+        let ages = files.filter_map(|file| {
             let path = file.path();
-            let pid = path
-                .file_stem()
-                .and_then(|name| name.to_str()?.parse().ok());
-            let new = || {
-                let at = file.metadata().and_then(|meta| meta.modified()).ok();
-                at.is_some_and(|at| at.elapsed().is_ok_and(|age| age < LONG))
-            };
-            path.extension().is_some_and(|e| e == "json")
-                && pid.is_some_and(|pid| !matches!(started(pid), Started::No))
-                && new()
-                && entry(&path).is_none()
-        })
+            path.extension().filter(|end| *end == "json")?;
+            let pid = path.file_stem()?.to_str()?.parse().ok()?;
+            let at = file.metadata().and_then(|meta| meta.modified()).ok()?;
+            let runs = !matches!(started(pid), Started::No);
+            (runs && entry(&path).is_none()).then(|| at.elapsed().unwrap_or(Duration::MAX))
+        });
+        ages.min()
     }
     /// Whether a person opened it in Claude Code beside the client that Zack started, see `born`.
     /// `claude -p` is on the same list, and a wrapper can have started it under another number.

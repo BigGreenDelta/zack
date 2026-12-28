@@ -847,9 +847,12 @@ impl Waker {
         {
             stop(runner, age > 15 * CHECK).await;
         }
-        // The session may be getting the answer right now. `torn` says what became of that.
-        if !self.pending(&wake)?.is_empty() {
-            return Ok(Some(CHECK));
+        // The session may be getting an answer right now. `torn` says what became of that.
+        let reading = self.asks.in_reading()?;
+        for id in wake.requests.iter().filter(|id| reading.contains(id)) {
+            if self.asks.get(*id)?.is_some() {
+                return Ok(Some(CHECK));
+            }
         }
         if early {
             let next = match wake.route {
@@ -879,19 +882,6 @@ impl Waker {
         }
         Ok(None)
     }
-    /// The answers of this wake-up that are on their way to the session in another reply. Nobody
-    /// knows yet whether they arrive.
-    fn pending(&self, wake: &Wake) -> Result<HashSet<Id>> {
-        let mut ids = HashSet::new();
-        for (_, read) in self.asks.on_the_way()? {
-            for id in read.requests().filter(|id| wake.requests.contains(id)) {
-                if self.asks.get(id)?.is_some() {
-                    ids.insert(id);
-                }
-            }
-        }
-        Ok(ids)
-    }
     /// The text is in the session's own record, or the agent has read every answer.
     async fn proof(&self, seat: &Seat, wake: &Wake) -> Result<Proof> {
         // OpenCode confirms each message. The others say nothing.
@@ -899,12 +889,9 @@ impl Waker {
             return Ok(Proof::Told);
         }
         let mut unread = wake.stand;
-        // In this order, because a reply that arrives gets its other name in between.
-        let pending = self.pending(wake)?;
-        let reading = self.asks.in_reading()?;
+        let read = self.asks.have_read()?;
         for id in &wake.requests {
-            let read = reading.contains(id) && !pending.contains(id);
-            unread |= !read && self.asks.get(*id)?.is_some();
+            unread |= !read.contains(id) && self.asks.get(*id)?.is_some();
         }
         if !unread {
             return Ok(Proof::Told);
@@ -1049,8 +1036,14 @@ impl Waker {
         if !self.free(desk) {
             return Ok(5 * CHECK);
         }
-        if desk.seat.unsure() {
-            return Ok(CHECK);
+        if !matches!(self.place(&desk.seat), Place::Here(_))
+            && let Some(age) = desk.seat.unlisted()
+        {
+            // It can be this session, and one that stays unreadable can be open all the same.
+            return match age < LIMIT {
+                true => Ok(CHECK),
+                false => self.leave(desk, asks, None),
+            };
         }
         let seat = desk.seat.clone();
         let mark = blocking(move || seat.mark()).await;
@@ -1195,7 +1188,9 @@ impl Waker {
         const GATE: &str = "read -r go && exec \"$@\" </dev/null";
         let seat = desk.seat.clone();
         // A person can open it at any moment.
-        let opened = || seat.host == Host::Claude && (seat.unsure() || seat.open() != Some(false));
+        let opened = || {
+            seat.host == Host::Claude && (seat.unlisted().is_some() || seat.open() != Some(false))
+        };
         if opened() {
             return Ok(Posted::Gone);
         }

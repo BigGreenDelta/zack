@@ -536,10 +536,18 @@ impl Asks {
     /// The requests in all these notes. A session is reading them, or has read them, or it is not
     /// decided yet. Nobody may be started or told for them meanwhile.
     pub fn in_reading(&self) -> Result<HashSet<Id>> {
+        self.noted(&[SENT, READ])
+    }
+    /// Only those that a session has read. A reply on its way proves nothing.
+    pub fn have_read(&self) -> Result<HashSet<Id>> {
+        self.noted(&[READ])
+    }
+    /// From one look at the folder. Two of them do not see the same, so nobody compares them.
+    fn noted(&self, ends: &[&str]) -> Result<HashSet<Id>> {
         let mut ids = HashSet::new();
         for name in self.0.names()? {
             let Some(name) = name.to_str() else { continue };
-            if !name.ends_with(SENT) && !name.ends_with(READ) {
+            if !ends.iter().any(|end| name.ends_with(end)) {
                 continue;
             }
             // It can get its other name in this moment.
