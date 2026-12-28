@@ -932,7 +932,8 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
     }
     let draft = p.copy_text(s);
-    if draft.is_some() && settled.is_none() {
+    // Also when somebody else was faster: closing would lose the own words.
+    if draft.is_some() {
         bar = bar.child(choice("copy", Kind::Quiet, "Copy draft", Act::CopyDraft));
     }
     if missing {

@@ -1187,6 +1187,8 @@ fn escape_only_closes_the_drawn_conflict() {
 }
 #[test]
 fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
+    const LATE: &str = "On the second shelf, behind the blue box.\n\nThe key hangs next to the door, and \
+        whoever takes it writes the day into the list.\n\nAsk again if the box is gone.";
     for (op, input, data, subject, action) in [
         (
             "proposal.resolve",
@@ -1211,10 +1213,10 @@ fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
         ),
         (
             "request.answer",
-            json!({"reply":{"type":"answer","text":"Here"}}),
+            json!({"reply":{"type":"answer","text":LATE}}),
             json!({"body":{"question":"Where?"}}),
             "Where?",
-            "Here",
+            LATE,
         ),
         (
             "request.answer",
@@ -1308,6 +1310,19 @@ fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
         let labels = words(&mut d.ui);
         assert!(labels.iter().any(|label| label == "Rejected"), "{labels:?}");
         assert!(!labels.iter().any(|label| label == "Retry"));
+        // Somebody else was faster. The own answer can still be taken along, and nothing else is left
+        // to do than to close.
+        assert!(labels.iter().any(|label| label == "Close"));
+        assert!(d.ui.find("retry-decision").is_none());
+        let own = action == LATE;
+        assert_eq!(labels.iter().any(|label| label == "Copy draft"), own);
+        if own {
+            let clip = rune::clipboard::memory();
+            d.ui.use_clipboard(&clip);
+            d.click("copy-decision");
+            d.wait(0.0);
+            assert_eq!(clip.text().unwrap().as_str(), LATE);
+        }
         d.ui.state.apply(Act::Retry("decision".into()));
         assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
         assert!(
