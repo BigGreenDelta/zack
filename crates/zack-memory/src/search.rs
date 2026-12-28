@@ -209,9 +209,8 @@ pub async fn search(
     }
 
     let number = numbered(tx, viewer, &input.query).await?;
-    // A number has no meaning beside the issue it names.
     let question = match question {
-        Some(q) if number.is_none() && meaning::available(tx).await? => Some(q),
+        Some(q) if meaning::available(tx).await? => Some(q),
         _ => None,
     };
     let mut found = match question {

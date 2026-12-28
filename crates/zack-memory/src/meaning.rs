@@ -28,11 +28,15 @@ pub struct Question {
     pub(crate) floor: f32,
 }
 impl Question {
-    /// Quotes ask for exact words, and a query without a word has no meaning to compare.
+    /// Quotes ask for exact words, a number for its issue, and a query without a word has no
+    /// meaning to compare. Only the text decides, or a number would tell that a hidden issue exists.
     pub fn new(model: &dyn Model, input: &SearchInput) -> Option<Self> {
         let (words, _) = split_query(&input.query);
         let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 2;
-        if input.query.contains(['"', '\0']) || !words.split_whitespace().any(word) {
+        if input.query.contains(['"', '\0'])
+            || Ref::typed_issue(&input.query).is_some()
+            || !words.split_whitespace().any(word)
+        {
             return None;
         }
         Some(Self {

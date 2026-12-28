@@ -4,8 +4,8 @@
 //! under the single sequence number the dispatcher allocates before commit.
 
 use crate::access::{
-    Cursor, Viewer, accountable, canonical, concealed, concealed_among, db, json, object,
-    provenance, redact, resolve_many, unjson, visible, visible_facts, withheld,
+    Cursor, Viewer, accountable, concealed, concealed_among, db, json, object, provenance, redact,
+    resolve_many, unjson, visible, visible_facts, withheld,
 };
 use crate::backlinks::{self, Around};
 use crate::{Call, Output, Tx, human_of, issue_visible};

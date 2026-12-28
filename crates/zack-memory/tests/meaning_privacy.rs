@@ -525,3 +525,24 @@ async fn a_slower_server_leaves_the_newer_result_alone() {
     found("after the next start").await;
     w.done().await;
 }
+
+/// The way through the search depends on the typed text alone. If it asked whether the issue
+/// exists, the answer to a number would tell that a private one does.
+#[test]
+fn a_number_is_never_a_question() {
+    for (query, asks) in [
+        ("ZCK-42", false),
+        ("zck-42", false),
+        ("ZCK-42 screws", true),
+    ] {
+        let input = SearchInput {
+            query: query.into(),
+            project: None,
+            kinds: None,
+            as_of: None,
+            limit: None,
+            cursor: None,
+        };
+        assert_eq!(Question::new(&Triples, &input).is_some(), asks, "{query}");
+    }
+}

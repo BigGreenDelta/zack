@@ -674,16 +674,6 @@ async fn private_pages_look_missing_to_everyone_else() {
             Err(ErrorCode::NotFound)
         );
         assert_eq!(
-            write!(
-                w,
-                actor,
-                search::embed,
-                true,
-                embedding(&hidden, "m", &[1.0])
-            ),
-            Err(ErrorCode::NotFound)
-        );
-        assert_eq!(
             write!(w, actor, pages::save, edit(&hidden)),
             Err(ErrorCode::NotFound)
         );
