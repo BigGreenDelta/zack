@@ -104,13 +104,7 @@ async fn a_house_page_stays_where_it_was_made() {
     let mut put_away = elsewhere("1", HOUSE);
     put_away["archived"] = json!(true);
     // Moved away, moved in, put below, hidden, archived.
-    for refused in [
-        elsewhere("1", "notes-2"),
-        into,
-        below,
-        private,
-        put_away,
-    ] {
+    for refused in [elsewhere("1", "notes-2"), into, below, private, put_away] {
         let code = w.err(w.ada, "page.save", refused.clone()).await;
         assert_eq!(code, InvalidInput, "{refused}");
     }

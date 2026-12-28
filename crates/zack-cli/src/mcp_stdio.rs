@@ -78,7 +78,10 @@ impl Server {
         let asked = async || {
             let input = json!({"rules": true});
             match self.client()?.call_op("prime", &input, None).await {
-                Ok(reply) => Ok(reply.data()["rules"].as_str().unwrap_or_default().to_owned()),
+                Ok(reply) => Ok(reply.data()["rules"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()),
                 Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => Ok(String::new()),
                 Err(e) => Err(e),
             }

@@ -2256,10 +2256,16 @@ async fn a_session_keeps_the_house_rules_it_started_with() {
     assert!(told.ends_with("\n\nShip on Friday."), "{told}");
     let (running, error) = result(&lines, 2);
     assert!(!error, "{running}");
-    assert!(running.contains("Friday") && !running.contains("Monday"), "{running}");
+    assert!(
+        running.contains("Friday") && !running.contains("Monday"),
+        "{running}"
+    );
     // It asked for the rules once, and afterwards says it has them.
     let inputs: Vec<_> = mock.op("prime").iter().map(|c| c.json()).collect();
-    assert_eq!(inputs, [json!({"rules":true}), json!({"lines":true,"rules":false})]);
+    assert_eq!(
+        inputs,
+        [json!({"rules":true}), json!({"lines":true,"rules":false})]
+    );
 }
 
 #[tokio::test]

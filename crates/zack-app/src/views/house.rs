@@ -20,7 +20,8 @@ pub fn page(s: &State) -> El {
         .child(para(TITLE, PAGE, t.ink))
         .child(para(SAY, BODY, t.ink2).mt(8.0));
     if s.house.handed_on == Some(false) {
-        let old = "Your server is older and does not hand this to agents yet. Update Zack on the server.";
+        let old =
+            "Your server is older and does not hand this to agents yet. Update Zack on the server.";
         e = e.child(para(old, BODY, t.blocked.ink).mt(12.0).role("status"));
     }
     if s.needs_proof() {
@@ -28,7 +29,9 @@ pub fn page(s: &State) -> El {
         e = e.child(para(only, BODY, t.ink2).mt(12.0).role("status"));
     }
     // One filled button on the screen: the first box that has something to save.
-    let first = [false, true].into_iter().find(|&own| s.house_box(own).changed());
+    let first = [false, true]
+        .into_iter()
+        .find(|&own| s.house_box(own).changed());
     e = e.child(section(s, false, first == Some(false)));
     e = e.child(examples(s));
     if s.house_slug(true).is_some() {
@@ -101,7 +104,11 @@ fn section(s: &State, own: bool, filled: bool) -> El {
         .min_h(84.0)
         .py(8.0);
     let mut e = col()
-        .key(if own { "house-own-part" } else { "house-team-part" })
+        .key(if own {
+            "house-own-part"
+        } else {
+            "house-team-part"
+        })
         .mt(28.0)
         .child(head)
         .child(para(whom, META, t.ink3).mt(2.0).mb(8.0))
@@ -112,9 +119,17 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     if !rules.changed() {
         return e;
     }
-    let kind = if filled { Kind::Primary } else { Kind::Secondary };
+    let kind = if filled {
+        Kind::Primary
+    } else {
+        Kind::Secondary
+    };
     let save = button(t, kind, None, "Save", "cmd ret", act(Do::Save(own)));
-    let save = save.key(if own { "house-own-save" } else { "house-team-save" });
+    let save = save.key(if own {
+        "house-own-save"
+    } else {
+        "house-team-save"
+    });
     let back = button(t, Kind::Quiet, None, "Discard", "", act(Do::Revert(own)));
     let why = s.house_refused(own);
     let state = match why {

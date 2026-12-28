@@ -1,9 +1,10 @@
 //! "How we work": the team's house rules and your own, as two plain texts with a budget. They are wiki
 //! pages at the addresses of [`zack_proto::House`], and saving one is an ordinary page save.
-use super::{State, ToastAct};
+use super::{State, ToastAct, caret};
 use crate::model::{Page, Remote};
 use crate::sync::{PageCmd, Text};
 use rune::TextEdit;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use zack_proto::{House, Id, OWN_BYTES, TEAM_BYTES};
 
@@ -29,11 +30,6 @@ impl Rules {
     pub fn changed(&self) -> bool {
         self.text.text != self.filled || self.refused.is_some()
     }
-    /// Other words in the same box. It keeps the focus, and the caret goes behind them.
-    fn put(&mut self, text: String) {
-        self.text.replace_text_recorded(text);
-        self.text.set_caret(self.text.text.len());
-    }
 }
 
 #[derive(Default)]
@@ -44,6 +40,27 @@ pub struct Form {
     pub own_last: bool,
     /// Whether the server hands the rules to agents. None until it has said.
     pub handed_on: Option<bool>,
+}
+impl Form {
+    /// What is typed and not saved, so a restart has it: the words it started from, what stands
+    /// there, and the refused edit they are from.
+    pub(super) fn unsaved(&self) -> Value {
+        let both = [("team", &self.team), ("own", &self.own)].into_iter();
+        let typed = both.filter(|(_, r)| r.changed() && !r.text.text.trim().is_empty());
+        let typed = typed.map(|(k, r)| (k.into(), json!([r.filled, r.text.text, r.refused])));
+        Value::Object(typed.collect())
+    }
+    pub(super) fn bring_back(&mut self, kept: &Value) {
+        for (k, rules) in [("team", &mut self.team), ("own", &mut self.own)] {
+            if let Some(words) = kept[k][1].as_str()
+                && !rules.changed()
+            {
+                caret::put(&mut rules.text, words);
+                rules.filled = kept[k][0].as_str().unwrap_or_default().into();
+                rules.refused = kept[k][2].as_str().map(String::from);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +87,11 @@ impl State {
         Some(House::Own(id.unwrap_or_else(Id::nil)).slug())
     }
     pub fn house_box(&self, own: bool) -> &Rules {
-        if own { &self.house.own } else { &self.house.team }
+        if own {
+            &self.house.own
+        } else {
+            &self.house.team
+        }
     }
     fn house_box_mut(&mut self, own: bool) -> &mut Rules {
         if own {
@@ -104,7 +125,7 @@ impl State {
             let rules = self.house_box_mut(own);
             match kept {
                 Some((key, mine, base)) if rules.refused.as_ref() != Some(&key) => {
-                    rules.put(mine);
+                    caret::put(&mut rules.text, &mine);
                     (rules.filled, rules.refused) = (base, Some(key));
                 }
                 Some(_) => {}
@@ -112,7 +133,7 @@ impl State {
                     rules.refused = None;
                     let untouched = rules.text.text == rules.filled;
                     if untouched && rules.text.text != md {
-                        rules.put(md.clone());
+                        caret::put(&mut rules.text, &md);
                     }
                     if rules.text.text == md {
                         rules.filled = md;
@@ -152,7 +173,7 @@ impl State {
                     text.push('\n');
                 }
                 text.push_str(words);
-                rules.put(text);
+                caret::put(&mut rules.text, &text);
             }
         }
     }
@@ -179,7 +200,7 @@ impl State {
         let started = rules.filled.clone();
         let refused = rules.refused.take();
         if md != rules.text.text {
-            rules.put(md.clone());
+            caret::put(&mut rules.text, &md);
         }
         rules.filled = md.clone();
         let base = match self.db.page(&slug) {

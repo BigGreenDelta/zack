@@ -8,8 +8,8 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, ErrorCode, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Brief, Delivery, ErrorCode, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref,
+    RequestDeliverInput, Rev, Seq, card::spelled_json, described,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.

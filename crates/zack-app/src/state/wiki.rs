@@ -608,7 +608,13 @@ impl State {
         self.write_page(&p.id, Some(&base), &text, rename.as_deref());
     }
     /// Change a page here and on the server.
-    pub(super) fn write_page(&mut self, page: &str, base: Option<&Text>, text: &Text, slug: Option<&str>) {
+    pub(super) fn write_page(
+        &mut self,
+        page: &str,
+        base: Option<&Text>,
+        text: &Text,
+        slug: Option<&str>,
+    ) {
         let Some(p) = self.db.page_mut(page) else {
             return;
         };
@@ -1922,6 +1928,10 @@ impl State {
 
     /// Keys on the wiki screen, before anything else sees them. True when the key is used up.
     pub fn wiki_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        // The editor behind the house rules is not on screen, so no key is for it.
+        if zack_proto::House::reserved(&self.page) {
+            return false;
+        }
         let typing = tx.text_focused();
         let title = typing && tx.focused() == Some(TITLE);
         let spot = self.wiki.ed.focus.filter(|_| typing && !title);

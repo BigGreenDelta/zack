@@ -4613,7 +4613,11 @@ impl State {
                         (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.lasting().into())))
                     }
                     "page" => {
-                        let p = self.db.pages.iter().find(|p| same(&p.remote) && !p.house())?;
+                        let p = self
+                            .db
+                            .pages
+                            .iter()
+                            .find(|p| same(&p.remote) && !p.house())?;
                         let icon = Glyph::Icon(&icons::PAGE);
                         (!hit(&p.name)).then(|| plain(icon, &p.name, Act::OpenPage(p.id.clone())))
                     }

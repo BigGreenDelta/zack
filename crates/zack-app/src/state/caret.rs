@@ -97,6 +97,10 @@ impl State {
             }
         }
         match self.screen {
+            Screen::Wiki if zack_proto::House::reserved(&self.page) => {
+                all.push(("house-team", "", self.house.team.text.focused));
+                all.push(("house-own", "", self.house.own.text.focused));
+            }
             Screen::Wiki => all.push(("page", &self.wiki.page, self.wiki.title.focused)),
             Screen::Inbox => {
                 if let Some(id) = self.item.as_ref().filter(|id| self.ask(id).is_some()) {

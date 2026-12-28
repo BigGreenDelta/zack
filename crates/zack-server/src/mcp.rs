@@ -124,7 +124,9 @@ impl Hub {
         }
     }
     fn rules(&self, id: Id) -> Option<String> {
-        crate::lock(&self.sessions).get(&id).map(|s| s.rules.clone())
+        crate::lock(&self.sessions)
+            .get(&id)
+            .map(|s| s.rules.clone())
     }
     fn close(&self, id: Id) {
         crate::lock(&self.sessions).remove(&id);

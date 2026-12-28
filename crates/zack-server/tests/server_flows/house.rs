@@ -10,7 +10,10 @@ async fn refused(lab: &Lab, tokens: [&str; 2], op: &str, input: &Value) {
     for token in tokens {
         let reply = lab.bare_op(token, op, input).await;
         let code = reply.json()["error"]["code"].clone();
-        assert!(code == "forbidden" || code == "invalid_transition", "{code} for {op}");
+        assert!(
+            code == "forbidden" || code == "invalid_transition",
+            "{code} for {op}"
+        );
     }
 }
 
@@ -39,7 +42,12 @@ async fn only_a_signed_in_person_changes_the_house_rules() {
         let code = lab.bare_op(token, "page.save", &moved).await.json();
         assert_eq!(code["error"]["code"], "invalid_input", "{code}");
     }
-    let events = person.op(&lab, "event.list", json!({"limit":50}), "read-the-events-01");
+    let events = person.op(
+        &lab,
+        "event.list",
+        json!({"limit":50}),
+        "read-the-events-01",
+    );
     let events = events.await.is(200).json();
     let event = events["data"]["items"]
         .as_array()
@@ -77,7 +85,10 @@ async fn a_session_keeps_the_rules_it_started_with() {
     let open = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":version});
     let start = async || {
         let reply = agent.mcp(&lab, "/mcp", open.clone()).await.is(200);
-        let told = reply.json()["result"]["instructions"].as_str().unwrap().to_owned();
+        let told = reply.json()["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         (reply.header("mcp-session-id").to_owned(), told)
     };
     let (session, told) = start().await;
@@ -96,11 +107,21 @@ async fn a_session_keeps_the_rules_it_started_with() {
         serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap()["data"].clone()
     };
     let running = prime(&session).await;
-    assert!(running["rules"].as_str().unwrap().ends_with("Ship on Friday."));
+    assert!(
+        running["rules"]
+            .as_str()
+            .unwrap()
+            .ends_with("Ship on Friday.")
+    );
     assert!(!running.to_string().contains("Monday"), "{running}");
     let (next, told) = start().await;
     assert!(told.ends_with("Ship on Monday."), "{told}");
-    assert!(prime(&next).await["rules"].as_str().unwrap().ends_with("Ship on Monday."));
+    assert!(
+        prime(&next).await["rules"]
+            .as_str()
+            .unwrap()
+            .ends_with("Ship on Monday.")
+    );
 }
 
 #[tokio::test]

@@ -1012,7 +1012,10 @@ fn how_we_work_is_written_on_top_of_the_wiki() {
     assert!(ui.0.state.db.page("zack_house").is_none());
     ui.click("house-team-save");
     let team = ui.0.state.db.page("zack_house").unwrap();
-    assert_eq!((&*team.name, &*team.md), ("How we work", "Roll out without asking."));
+    assert_eq!(
+        (&*team.name, &*team.md),
+        ("How we work", "Roll out without asking.")
+    );
     assert!(ui.0.find("house-team-save").is_none());
 
     // Yours is a page of its own. An example goes to the box somebody last wrote in.
@@ -1028,7 +1031,10 @@ fn how_we_work_is_written_on_top_of_the_wiki() {
     let own = ui.0.state.house_slug(true).unwrap();
     let md = &ui.0.state.db.page(&own).unwrap().md;
     assert_eq!(&**md, "Small steps.\nOnly plan, let subagents build.");
-    assert_eq!(&*ui.0.state.db.page("zack_house").unwrap().md, "Roll out without asking.");
+    assert_eq!(
+        &*ui.0.state.db.page("zack_house").unwrap().md,
+        "Roll out without asking."
+    );
 
     // Past its budget it says so and keeps every word.
     ui.click("house-own");
@@ -1036,4 +1042,17 @@ fn how_we_work_is_written_on_top_of_the_wiki() {
     ui.click("house-own-save");
     assert_eq!(ui.0.state.db.page(&own).unwrap().md.len(), 44);
     assert!(ui.0.state.house.own.text.text.len() > 600);
+}
+
+#[test]
+fn no_key_on_how_we_work_reaches_the_page_behind_it() {
+    let mut ui = Ui::of("First\n\nSecond");
+    // A block stays picked, and somebody goes to read the rules.
+    ui.enter(0);
+    ui.key(Key::Escape);
+    ui.click("how-we-work");
+    ui.key(Key::Backspace);
+    ui.0.state.wiki_save();
+    let page = ui.0.state.db.page("payments").unwrap();
+    assert_eq!(&*page.md, "First\n\nSecond");
 }
