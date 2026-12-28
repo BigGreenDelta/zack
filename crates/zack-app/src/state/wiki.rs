@@ -295,7 +295,7 @@ impl Wiki {
             self.ed.merge(&now.md, &all.md);
         }
         if all.title != now.title {
-            self.title = TextEdit::new(all.title);
+            caret::put(&mut self.title, &all.title);
         }
         // What was disputed is asked again as soon as the page of the others comes.
         (self.seen, self.their_title) = (None, None);
@@ -468,7 +468,7 @@ impl State {
         w.their_title = None;
         match document::field(&w.base.title, &title, &now.title) {
             Some(t) if t == title => {}
-            Some(t) => w.title = TextEdit::new(t),
+            Some(t) => caret::put(&mut w.title, &t),
             None => w.their_title = Some(now.title.clone()),
         }
         w.popup = None;
@@ -1180,7 +1180,7 @@ impl State {
                 if let Some(t) = self.wiki.their_title.take()
                     && pick == Pick::Theirs
                 {
-                    self.wiki.title = TextEdit::new(t);
+                    caret::put(&mut self.wiki.title, &t);
                 }
                 self.wiki_settled();
             }
@@ -1423,9 +1423,21 @@ impl State {
         }
         self.arm(tx);
     }
+    /// The caret is in the page, or its next letter takes the place of what is picked there.
+    pub(super) fn writing_page(&self) -> bool {
+        let ed = &self.wiki.ed;
+        let shown = |s: Spot| ed.block(s.block).is_some_and(|b| !self.still(b));
+        self.wiki.title.focused || ed.picked.is_some() || ed.focus.is_some_and(shown)
+    }
+    /// The block shows something else than its text.
+    fn still(&self, b: &document::Block) -> bool {
+        b.kind == Kind::Rule
+            || b.is_mermaid() && !self.wiki.source.contains(&b.id)
+            || inline::image(&b.text).is_some()
+    }
     /// Take the caret out of the text.
-    fn leave(&mut self, tx: &mut Tx) {
-        (self.wiki.want, self.wiki.asked) = (None, None);
+    pub(super) fn leave(&mut self, tx: &mut Tx) {
+        (self.wiki.want, self.wiki.asked, self.wiki.back) = (None, None, None);
         tx.blur();
     }
     pub fn wiki_typed(&mut self, spot: Spot, tx: &mut Tx) {
@@ -1885,10 +1897,7 @@ impl State {
         let Some(b) = self.wiki.ed.doc.blocks.get(n).cloned() else {
             return;
         };
-        let still = b.kind == Kind::Rule
-            || b.is_mermaid() && !self.wiki.source.contains(&b.id)
-            || inline::image(&b.text).is_some();
-        if still {
+        if self.still(&b) {
             self.wiki.ed.pick(b.id, b.id);
             return;
         }

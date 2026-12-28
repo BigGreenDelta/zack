@@ -225,7 +225,7 @@ impl State {
         if !typed(&self.comment)
             && let Some(words) = self.comments.remove(&self.comment_on)
         {
-            self.comment = words;
+            caret::put(&mut self.comment, &words.text);
         }
         for p in list("refused").iter().map(write_of) {
             // The store may have brought it already, without what was typed since.
@@ -238,8 +238,9 @@ impl State {
         for p in list("proofs").iter().map(write_of) {
             let same = |key: &str| !key.is_empty() && key == p.key;
             if self.refused_proof.as_deref().is_some_and(same) {
-                self.evidence = text(&p.input["evidence"], "note");
-                self.source_ref = text(&p.input["evidence"], "source_ref");
+                let of = |k: &str| p.input["evidence"][k].as_str().unwrap_or_default();
+                caret::put(&mut self.evidence, of("note"));
+                caret::put(&mut self.source_ref, of("source_ref"));
             } else if let Some(x) = self.refused_proofs.iter_mut().find(|x| same(&x.key)) {
                 x.input = p.input;
             } else {
@@ -260,7 +261,7 @@ impl State {
             let lines = list("contact_lines");
             let lines = lines.iter().filter_map(Value::as_str).collect::<Vec<_>>();
             if !lines.is_empty() {
-                self.contacts.add = TextEdit::new(lines.join("\n"));
+                caret::put(&mut self.contacts.add, &lines.join("\n"));
             }
         }
         self.offer_comment();

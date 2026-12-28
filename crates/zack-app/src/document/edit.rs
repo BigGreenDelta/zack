@@ -3,6 +3,7 @@
 //! Every change replaces a run of blocks by another run. A block nobody touches keeps its bytes. Its
 //! neighbours only get a missing line end or blank line, never a different one.
 use super::{Block, Doc, Kind};
+use crate::state::caret::put;
 use rune::TextEdit;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -1603,10 +1604,17 @@ impl Editor {
             }
             (x, y) = (a + 1, b + 1);
         }
-        let caret = self.caret();
+        // The field with the caret stays that field, also with another text in it.
+        let here = self.focus.take();
         let fields = std::mem::take(&mut self.fields);
-        for (spot, f) in fields {
-            if self.text(spot).is_some_and(|t| t == f.text) {
+        for (spot, mut f) in fields {
+            let Some(text) = self.text(spot) else {
+                continue;
+            };
+            if here == Some(spot) {
+                put(&mut f, &text);
+            }
+            if text == f.text {
                 self.fields.insert(spot, f);
             }
         }
@@ -1619,9 +1627,9 @@ impl Editor {
         if self.picked.is_some_and(|(a, b)| !known(a) || !known(b)) {
             self.picked = None;
         }
-        self.focus = None;
-        if let Some(c) = caret.filter(|c| known(c.spot.block)) {
-            self.place(c);
+        self.focus = here.filter(|s| self.fields.contains_key(s));
+        if self.focus.is_some() {
+            self.picked = None;
         }
     }
     /// Merge what somebody else saved into the open page. `base` is what both started from.

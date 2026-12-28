@@ -9,6 +9,7 @@ use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
 mod shown;
@@ -376,6 +377,8 @@ pub struct State {
     pub sel: BTreeSet<String>,
     /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
+    /// News took the field away in which somebody was writing: when, or the last key since.
+    cut_off: Option<f64>,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
@@ -420,6 +423,8 @@ pub struct State {
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
     inspector_seen: Option<sync::Seen>,
+    /// The issue both belong to.
+    inspector_of: Option<String>,
     pub title_edit: TextEdit,
     pub desc_edit: TextEdit,
     pub question: TextEdit,
@@ -539,6 +544,7 @@ impl State {
             board: false,
             sel: BTreeSet::new(),
             menu_lost: false,
+            cut_off: None,
             fold: HashSet::from([St::Done]),
             fold_quiet: true,
             listing: false,
@@ -571,6 +577,7 @@ impl State {
             query: TextEdit::default(),
             inspector_base: None,
             inspector_seen: None,
+            inspector_of: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
             question: TextEdit::default(),
@@ -1182,17 +1189,6 @@ impl State {
         self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
         self.load_inspector();
     }
-    pub fn load_inspector(&mut self) {
-        self.inspector_base = self
-            .open
-            .as_ref()
-            .and_then(|id| self.db.issue(id))
-            .map(|i| (i.title.clone(), i.desc.clone(), i.remote.clone()));
-        let (t, d, remote) = self.inspector_base.clone().unwrap_or_default();
-        self.inspector_seen = remote.and_then(|r| self.live.as_ref().map(|h| h.seen(&r.id)));
-        self.title_edit = TextEdit::new(t);
-        self.desc_edit = TextEdit::new(d);
-    }
 
     /// The dialog on screen, also while one of its menus is open.
     fn dialog(&self) -> Option<&Overlay> {
@@ -1316,7 +1312,8 @@ impl State {
                 .iter()
                 .find(|p| p.input["issue"] == r.id)
         {
-            self.comment = TextEdit::new(p.input["body"].as_str().unwrap_or_default());
+            let words = p.input["body"].as_str().unwrap_or_default();
+            caret::put(&mut self.comment, words);
             self.editing_comment = Some(p.key.clone());
         }
         let count = self.refused_comments.len();
@@ -1411,7 +1408,7 @@ impl State {
         if db.issue(&self.cur).is_none() {
             self.cur = self.first();
         }
-        self.load_inspector();
+        self.follow_inspector();
         self.repair_contacts();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
@@ -1432,18 +1429,6 @@ impl State {
             self.commit_inspector();
         }
         self.follow_page(&db);
-        let edits = self.inspector_base.take().map(|(title, desc, remote)| {
-            let typing = [self.title_edit.text != title, self.desc_edit.text != desc];
-            (
-                typing,
-                title,
-                desc,
-                remote,
-                self.inspector_seen.take(),
-                std::mem::take(&mut self.title_edit),
-                std::mem::take(&mut self.desc_edit),
-            )
-        });
         self.db = db;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1457,24 +1442,6 @@ impl State {
         }
         self.tidy(place);
         self.repair();
-        if let Some((typing, title, desc, remote, mut seen, title_edit, desc_edit)) = edits
-            && typing.contains(&true)
-            && let Some(base) = &mut self.inspector_base
-        {
-            if typing[0] {
-                self.title_edit = title_edit;
-                base.0 = title;
-            }
-            if typing[1] {
-                self.desc_edit = desc_edit;
-                base.1 = desc;
-            }
-            base.2 = remote;
-            if let (Some(old), Some(latest)) = (&mut seen, &self.inspector_seen) {
-                old.follow(latest, ["title", "body"], typing);
-            }
-            self.inspector_seen = seen;
-        }
         self.wiki_sync();
     }
 
@@ -1564,6 +1531,7 @@ impl State {
             tracing::warn!("link not opened: {e:?}");
         }
         self.menu_lost = false;
+        self.cut_off = None;
         let rows = self.layout();
         let before = (
             self.screen,
@@ -1649,12 +1617,14 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
+        let writing = self.writing();
         let heard = self.hear();
         changed |= heard;
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
         self.follow_menu(heard, tx);
+        self.after_caret(writing, tx);
         self.arm(tx);
         changed
     }
@@ -2292,6 +2262,9 @@ impl State {
                     self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
                 self.go_to(id.clone());
+                if self.open.as_ref() != Some(&id) {
+                    self.inspector_of = None;
+                }
                 self.open = Some(id);
                 self.ov = None;
                 self.team = false;
@@ -3042,6 +3015,7 @@ impl State {
         });
         if self.open.as_deref() == Some(id) {
             self.open = Some(new.clone());
+            self.inspector_of.clone_from(&self.open);
         }
         if self.comment_on == id {
             self.comment_on = new.clone();
