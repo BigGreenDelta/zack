@@ -160,6 +160,17 @@ pub struct Pending {
     pub base_rev: String,
 }
 
+impl Pending {
+    /// Comments must wait for the issue they belong to. Keep operations
+    /// without a known object in their own ordered lane.
+    pub fn subject(&self) -> &str {
+        self.input["issue"]
+            .as_str()
+            .or_else(|| self.input["id"].as_str())
+            .unwrap_or_default()
+    }
+}
+
 /// A cache from before replicas were bound to an identity. It says nothing about its owner, so its
 /// writes are only ever shown, never sent and never moved to another store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,6 +421,8 @@ impl Store {
     fn insert(db: &Connection, p: &Pending) -> Result<()> {
         // Each edit needs its own base. A pull can replace the replica before
         // this write gets its turn, including between two delivery attempts.
+        let mut input = p.input.clone();
+        let mut base = p.base_rev.clone();
         let before = if matches!(p.op.as_str(), "issue.update" | "issue.transition") {
             db.query_row(
                 "SELECT json FROM replica WHERE kind='issue' AND id=?1 AND rev=?2",
@@ -427,18 +440,24 @@ impl Store {
                     // A second offline edit to the same field starts from the
                     // first local value, even if neither has been sent yet.
                     let mut earlier = db.prepare_cached(
-                        "SELECT input FROM pending WHERE op IN ('issue.update','issue.transition')
+                        "SELECT input,base_rev FROM pending WHERE op IN ('issue.update','issue.transition')
                          AND json_extract(input,'$.id')=?1 AND json_type(input,'$.evidence') IS NULL
                          ORDER BY order_no",
                     )?;
                     let edits =
-                        earlier.query_map([p.input["id"].as_str()], |r| Ok(json(r.get(0)?)))?;
+                        earlier.query_map([p.input["id"].as_str()], |r| Ok((json(r.get(0)?),r.get::<_, String>(1)?)))?;
                     for edit in edits {
-                        let edit = edit?;
+                        let (edit,rev) = edit?;
                         let patch = edit.get("patch").unwrap_or(&edit);
                         for (k, value) in &mut fields {
                             if let Some(previous) = patch.get(k) {
                                 *value = previous.clone();
+                                // The overlay hid this field. The user has never seen
+                                // the newer revision underneath it.
+                                if rev.parse::<u64>().ok() < base.parse::<u64>().ok() {
+                                    base.clone_from(&rev);
+                                    input["expected"] = Value::String(rev.clone());
+                                }
                             }
                         }
                     }
@@ -452,19 +471,26 @@ impl Store {
         db.execute(
             "INSERT INTO pending(key,op,input,base_rev,before_json,order_no)
              VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending))",
-            params![p.key, p.op, p.input.to_string(), p.base_rev, before],
+            params![p.key, p.op, input.to_string(), base, before],
         )?;
         Ok(())
     }
 
-    pub fn first(&self) -> Result<Option<(Pending, String)>> {
-        self.db
-            .query_row(
-                "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending ORDER BY order_no LIMIT 1",
-                [],
-                |r| Ok((pending_row(r)?, r.get(4)?)),
-            )
-            .optional()
+    pub fn next_write(
+        &self,
+        blocked: &std::collections::HashSet<String>,
+    ) -> Result<Option<(Pending, String)>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending ORDER BY order_no",
+        )?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let p = pending_row(row)?;
+            if !blocked.contains(p.subject()) {
+                return Ok(Some((p, row.get(4)?)));
+            }
+        }
+        Ok(None)
     }
     /// Older queues have no saved fields. Never guess in that case.
     pub fn unchanged(&self, p: &Pending, rev: &str) -> Result<bool> {

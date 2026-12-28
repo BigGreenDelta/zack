@@ -291,6 +291,7 @@ pub struct State {
     pub mini: bool,
     pub offline: bool,
     pub queued: usize,
+    pub unconfirmed: bool,
     /// 0 nothing copied, 1 prompt copied, 2 agent connected.
     pub conn: u8,
     /// Element a scene scrolls to on its first frame.
@@ -407,6 +408,7 @@ impl State {
             mini: false,
             offline: false,
             queued: 0,
+            unconfirmed: false,
             conn: 0,
             scene_scroll: None,
             accent_over: None,
@@ -1304,7 +1306,12 @@ impl State {
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => self.lock(text),
-                sync::News::Link { offline, queued } => {
+                sync::News::Link {
+                    offline,
+                    queued,
+                    unconfirmed,
+                } => {
+                    self.unconfirmed = unconfirmed;
                     (self.offline, self.queued) = (offline, queued)
                 }
                 sync::News::Rejected { write, text, stale } => {

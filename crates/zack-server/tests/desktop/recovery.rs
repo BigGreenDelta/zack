@@ -469,6 +469,13 @@ async fn unconfirmed_writes_do_not_block_other_issues() {
                 .any(|r| r.data["body"] == "Behind it")
     })
     .await;
+    assert!(ui.state.unconfirmed);
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("unconfirmed")))
+    );
     assert_eq!(
         stack.op("issue.get", json!({"ref":"Z-2"})).await["comments"]["items"][0]["body"],
         "Behind it"

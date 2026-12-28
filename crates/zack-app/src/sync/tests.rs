@@ -930,7 +930,8 @@ fn a_start_with_credentials_of_somebody_else_shows_and_sends_nothing() {
                 n,
                 News::Link {
                     offline: true,
-                    queued: 1
+                    queued: 1,
+                    ..
                 }
             )
         });
@@ -1646,7 +1647,8 @@ fn a_refused_pull_after_a_sent_write_shows_nothing_more() {
                 n,
                 News::Link {
                     offline: true,
-                    queued: 0
+                    queued: 0,
+                    ..
                 }
             )
         });
@@ -1756,7 +1758,8 @@ fn a_cache_with_an_older_proof_waits_for_the_server_and_keeps_its_edits() {
                         n,
                         News::Link {
                             offline: true,
-                            queued: 1
+                            queued: 1,
+                            ..
                         }
                     )
                 });

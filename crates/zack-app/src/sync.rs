@@ -23,6 +23,7 @@ pub enum News {
     Link {
         offline: bool,
         queued: usize,
+        unconfirmed: bool,
     },
     Rejected {
         write: Pending,
@@ -451,6 +452,7 @@ struct Worker {
     vault_open: bool,
     leases_dirty: bool,
     offline: bool,
+    unconfirmed: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
     actor: Option<Id>,
@@ -519,6 +521,7 @@ impl Worker {
             vault_open: false,
             leases_dirty: true,
             offline: false,
+            unconfirmed: false,
             proven: false,
             actor,
             shown: false,
@@ -543,6 +546,7 @@ impl Worker {
         self.tell(News::Link {
             offline: self.offline,
             queued,
+            unconfirmed: self.unconfirmed,
         });
     }
     fn owned(&self) -> bool {
@@ -698,6 +702,7 @@ impl Worker {
         tokio::spawn(stream(self.logins.subscribe(), self.http.clone(), hint));
         let mut wait = 1;
         loop {
+            self.unconfirmed = false;
             let ok = self.round().await;
             self.offline = !ok;
             self.link();
@@ -753,6 +758,7 @@ impl Worker {
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
+            self.unconfirmed = matches!(flushed, Err(Fail::Uncertain));
             if self.vault_open || self.leases_dirty {
                 self.leases_dirty = false;
                 // Access to this optional read says nothing about workspace access.
@@ -910,7 +916,8 @@ impl Worker {
     async fn flush(&mut self) -> Res<()> {
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
-        while let Some((p, attempt)) = self.store.first().map_err(sql)? {
+        let mut blocked = HashSet::new();
+        while let Some((p, attempt)) = self.store.next_write(&blocked).map_err(sql)? {
             let id = p.input["id"].as_str().unwrap_or_default();
             match self.call(&p, &attempt).await {
                 Ok(v) => {
@@ -992,12 +999,16 @@ impl Worker {
                 }
                 Err(Fail::Uncertain) => {
                     self.uncertain.insert(p.key.clone());
-                    return Err(Fail::Later("delivery not confirmed".into()));
+                    blocked.insert(p.subject().to_owned());
                 }
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        if blocked.is_empty() {
+            Ok(())
+        } else {
+            Err(Fail::Uncertain)
+        }
     }
 
     async fn live_leases(&self) -> Res<HashMap<String, Value>> {

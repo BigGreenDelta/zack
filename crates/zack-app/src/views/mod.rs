@@ -397,7 +397,13 @@ fn sidebar(s: &State) -> El {
                 format!("{n} changes queued")
             };
             o = o.child(cut(
-                if n == 0 {
+                if s.unconfirmed && n > 0 {
+                    if n == 1 {
+                        "1 change unconfirmed. Retrying…".into()
+                    } else {
+                        format!("{n} changes unconfirmed. Retrying…")
+                    }
+                } else if n == 0 {
                     "Offline".into()
                 } else {
                     format!("Offline, {queue}")
