@@ -2,6 +2,7 @@ pub mod dto;
 pub mod fixtures;
 pub mod fork;
 pub mod fsm;
+pub mod loopback;
 pub mod place;
 pub mod registry;
 pub mod types;
