@@ -162,12 +162,12 @@ const SCREEN: [(&str, &str); 1] = [("DISPLAY", ":0")];
 const CONNECT: &str = "zack connect --url https://zack.example";
 
 /// The new command puts everything in its place, so it gets every place the script knows.
-fn setup(lab: &Lab, from: &str, shell: &str, data: &str) -> String {
+fn setup(lab: &Lab, from: &str, shell: &str) -> String {
     let home = lab.dir.join("home");
     let home = home.display();
     let apps = lab.dir.join("apps");
     format!(
-        "zack setup install {from} --bin {home}/.local/bin --apps {} --shell {home}/{shell} --data {home}/{data}/zack-app --origin https://zack.example",
+        "zack setup install {from} --bin {home}/.local/bin --apps {} --shell {home}/{shell} --origin https://zack.example",
         apps.display()
     )
 }
@@ -187,29 +187,23 @@ fn calls(lab: &Lab) -> Vec<String> {
 }
 #[test]
 fn the_new_command_installs_and_connects_and_the_app_opens() {
-    let linux = ".local/share";
     let lab = Lab::new("Linux");
     lab.ok(&[], &SCREEN);
     let app = format!("nohup {}/home/.local/bin/zack-app", lab.dir.display());
-    let install = setup(&lab, "Zack", ".profile", linux);
+    let install = setup(&lab, "Zack", ".profile");
     assert_eq!(calls(&lab), ["zack --version", &install, CONNECT, &app]);
 
     // A server without a screen gets only the command.
     let ssh = [("DISPLAY", ":0"), ("SSH_CONNECTION", "1 2 3 4")];
     lab.ok(&[], &ssh);
-    let install = setup(&lab, "zack-x86_64-unknown-linux-gnu", ".profile", linux);
+    let install = setup(&lab, "zack-x86_64-unknown-linux-gnu", ".profile");
     assert_eq!(calls(&lab), ["zack --version", &install, CONNECT]);
 
     // A stock Mac: its openssl cannot check Ed25519, ssh-keygen can.
     let lab = Lab::new("Darwin");
     program(&lab.dir.join("bin/openssl"), "exit 1");
     lab.ok(&[], &[]);
-    let install = setup(
-        &lab,
-        "new/Zack.app",
-        ".zprofile",
-        "Library/Application Support",
-    );
+    let install = setup(&lab, "new/Zack.app", ".zprofile");
     let open = format!("open -a {}/apps/Zack.app", lab.dir.display());
     assert_eq!(calls(&lab), ["zack --version", &install, CONNECT, &open]);
 }
