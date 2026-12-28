@@ -12,8 +12,8 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc;
-use tokio::sync::{mpsc as chan, watch};
+use std::sync::{Arc, mpsc};
+use tokio::sync::{Notify, mpsc as chan, watch};
 use zack_proto::{Id, Seq};
 
 /// Worker to UI.
@@ -23,10 +23,13 @@ pub enum News {
     Link {
         offline: bool,
         queued: usize,
+        unconfirmed: bool,
     },
+    Retired(String),
     Rejected {
         write: Pending,
         stale: bool,
+        restored: bool,
         text: String,
     },
     Say(String),
@@ -35,10 +38,48 @@ pub enum News {
 }
 enum Cmd {
     Vault(bool),
-    Write(Pending, Option<String>),
+    Write(Pending, Option<String>, Seen),
     Retry(String, String),
     Keep(String, bool),
     Undo(Vec<String>),
+}
+
+/// Only editable rows travel back with their projection. Editors keep the
+/// exact row they opened, even after its pending overlay is acknowledged.
+#[derive(Default)]
+struct Frame {
+    rows: HashMap<String, Arc<Row>>,
+    restores: Option<String>,
+}
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Seen {
+    row: Option<Arc<Row>>,
+    restores: Option<String>,
+}
+
+impl Seen {
+    /// Keep the revision from the start of typing, but follow every other
+    /// field the editor has just displayed. A later edit may touch both.
+    pub(crate) fn follow<const N: usize>(
+        &mut self,
+        latest: &Self,
+        fields: [&str; N],
+        typing: [bool; N],
+    ) {
+        if !typing.contains(&true) {
+            self.clone_from(latest);
+            return;
+        }
+        if let (Some(old), Some(new)) = (&mut self.row, &latest.row)
+            && old.id == new.id
+        {
+            for (field, busy) in fields.into_iter().zip(typing) {
+                if !busy && old.data[field] != new.data[field] {
+                    Arc::make_mut(old).data[field] = new.data[field].clone();
+                }
+            }
+        }
+    }
 }
 
 /// The UI's end of the worker.
@@ -49,15 +90,22 @@ pub struct Handle {
     /// What the last sign-in left open about the agents on this computer.
     pub agents: Option<String>,
     tx: chan::UnboundedSender<Cmd>,
-    rx: mpsc::Receiver<(u64, News)>,
+    hurry: Arc<Notify>,
+    rx: mpsc::Receiver<(u64, News, Frame)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
+    // The last replica actually delivered to this window.
+    frame: Frame,
     reported_stop: bool,
 }
 impl Handle {
     fn submit(&mut self, cmd: Cmd) {
+        let urgent = matches!(&cmd, Cmd::Write(..) | Cmd::Retry(..) | Cmd::Undo(..));
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
+            if urgent {
+                self.hurry.notify_one();
+            }
         } else {
             self.reported_stop = false;
         }
@@ -72,16 +120,50 @@ impl Handle {
         input: Value,
         replaces: Option<String>,
     ) -> String {
+        self.send_seen(op, base_rev, input, replaces, None)
+    }
+    pub(crate) fn seen(&self, id: &str) -> Seen {
+        Seen {
+            row: self.frame.rows.get(id).cloned(),
+            restores: self.frame.restores.clone(),
+        }
+    }
+    pub(crate) fn send_seen(
+        &mut self,
+        op: &str,
+        mut base_rev: String,
+        mut input: Value,
+        replaces: Option<String>,
+        seen: Option<Seen>,
+    ) -> String {
+        let id = input["id"].as_str().unwrap_or_default();
+        let mut seen = seen.unwrap_or_else(|| self.seen(id));
+        seen.row = seen
+            .row
+            .filter(|r| r.id == id && Some(r.kind.as_str()) == store::replacement(op));
+        if let Some(row) = &seen.row
+            && row.rev.parse::<u64>().ok() < base_rev.parse::<u64>().ok()
+        {
+            base_rev.clone_from(&row.rev);
+            input["expected"] = json!(base_rev);
+        }
         let key = uuid::Uuid::new_v4().to_string();
-        self.submit(Cmd::Write(
-            Pending {
-                key: key.clone(),
-                op: op.into(),
-                input,
-                base_rev,
-            },
-            replaces,
-        ));
+        let write = Pending {
+            key: key.clone(),
+            op: op.into(),
+            input,
+            base_rev,
+        };
+        // Another editor may open before the worker publishes the queued overlay.
+        if let Some(fields) = write.patch()
+            && let Some(row) = self.frame.rows.get_mut(write.subject())
+        {
+            let row = Arc::make_mut(row);
+            for (name, value) in fields {
+                row.data[name] = value;
+            }
+        }
+        self.submit(Cmd::Write(write, replaces, seen));
         key
     }
     pub fn retry(&mut self, key: String) -> String {
@@ -104,6 +186,7 @@ impl Handle {
                 return vec![];
             }
             self.reported_stop = true;
+            self.frame = Frame::default();
             return vec![News::Locked(
                 "Sync stopped. Restart Zack and check your last change before retrying.".into(),
             )];
@@ -111,8 +194,17 @@ impl Handle {
         let sent = self.sent;
         self.rx
             .try_iter()
-            .filter(|(seen, n)| *seen >= sent || !matches!(n, News::Db(_)))
-            .map(|x| x.1)
+            .filter_map(|(seen, n, frame)| {
+                if matches!(n, News::Db(_)) {
+                    if seen < sent {
+                        return None;
+                    }
+                    self.frame = frame;
+                } else if matches!(n, News::Locked(_)) {
+                    self.frame = Frame::default();
+                }
+                Some(n)
+            })
             .collect()
     }
 }
@@ -324,6 +416,7 @@ impl Login {
         http: &reqwest::Client,
         op: &str,
         key: Option<&str>,
+        restores: Option<&str>,
         body: Vec<u8>,
     ) -> Res<Value> {
         let target = format!("/api/v1/op/{op}");
@@ -334,6 +427,9 @@ impl Login {
             .timeout(std::time::Duration::from_secs(30));
         if let Some(key) = key {
             r = r.header("Idempotency-Key", key);
+        }
+        if let Some(restores) = restores {
+            r = r.header("If-Zack-Restore", restores);
         }
         response(r.body(body), Some(op)).await
     }
@@ -408,6 +504,8 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
+    let hurry = Arc::new(Notify::new());
+    let hurried = hurry.clone();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -415,8 +513,9 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let w = Worker::new(login, http, store, out, Box::new(wake));
-            rt.block_on(w.run(cmds));
+            let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
+            rt.block_on(w.run());
+            w.store.close();
         })
         .map_err(|e| e.to_string())?;
     Ok(Handle {
@@ -426,6 +525,8 @@ pub fn start(
         tx,
         rx,
         sent: 0,
+        hurry,
+        frame: Frame::default(),
         reported_stop: false,
     })
 }
@@ -435,19 +536,23 @@ struct Worker {
     login: Login,
     http: reqwest::Client,
     store: Store,
-    out: mpsc::Sender<(u64, News)>,
+    out: mpsc::Sender<(u64, News, Frame)>,
     wake: Box<dyn Fn() + Send>,
     seen: u64,
+    cmds: chan::UnboundedReceiver<Cmd>,
+    hurry: Arc<Notify>,
+    rejected: Vec<News>,
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, String>,
     uncertain: HashSet<String>,
     // A second command can arrive while the first is already in flight.
-    own_revs: HashMap<String, (String, String)>,
+    own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     vault_open: bool,
     leases_dirty: bool,
     offline: bool,
+    unconfirmed: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
     actor: Option<Id>,
@@ -498,8 +603,10 @@ impl Worker {
         login: Login,
         http: reqwest::Client,
         store: Store,
-        out: mpsc::Sender<(u64, News)>,
+        out: mpsc::Sender<(u64, News, Frame)>,
         wake: Box<dyn Fn() + Send>,
+        cmds: chan::UnboundedReceiver<Cmd>,
+        hurry: Arc<Notify>,
     ) -> Self {
         let actor = login.profile.as_ref().map(|p| p.actor_id);
         Self {
@@ -509,6 +616,9 @@ impl Worker {
             out,
             wake,
             seen: 0,
+            cmds,
+            hurry,
+            rejected: Vec::new(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
             own_revs: HashMap::new(),
@@ -516,6 +626,7 @@ impl Worker {
             vault_open: false,
             leases_dirty: true,
             offline: false,
+            unconfirmed: false,
             proven: false,
             actor,
             shown: false,
@@ -526,7 +637,10 @@ impl Worker {
         }
     }
     fn tell(&self, n: News) {
-        if self.out.send((self.seen, n)).is_ok() {
+        self.tell_at(n, Frame::default());
+    }
+    fn tell_at(&self, n: News, frame: Frame) {
+        if self.out.send((self.seen, n, frame)).is_ok() {
             (self.wake)();
         }
     }
@@ -540,6 +654,7 @@ impl Worker {
         self.tell(News::Link {
             offline: self.offline,
             queued,
+            unconfirmed: self.unconfirmed,
         });
     }
     fn owned(&self) -> bool {
@@ -561,16 +676,18 @@ impl Worker {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
+            let http = self.http.clone();
             let mut new = new;
-            let mut confirmed = new.confirm(&self.http).await;
+            let mut confirmed = self.receiving(new.confirm(&http)).await;
             // The clock may be wrong, or the server ended this token early.
             if matches!(&confirmed, Err(Fail::No(e)) if signed_out(e))
                 && let Some(file) = &file
             {
-                crate::signin::renew(&self.http, file, Some(&new.token)).await;
+                self.receiving(crate::signin::renew(&http, file, Some(&new.token)))
+                    .await;
                 if let Some(next) = self.login.reload().filter(|n| n.token != new.token) {
                     new = next;
-                    confirmed = new.confirm(&self.http).await;
+                    confirmed = self.receiving(new.confirm(&http)).await;
                 }
             }
             if matches!(confirmed, Ok(None) | Err(Fail::No(_))) {
@@ -630,21 +747,24 @@ impl Worker {
             let input = &local["input"];
             let op = local["op"].as_str().unwrap_or_default();
             let stale = error["code"] == "stale_revision";
-            if op == "issue.comment"
-                || (stale
-                    && op == "issue.update"
-                    && (input["patch"].get("title").is_some()
-                        || input["patch"].get("body").is_some()))
-            {
+            let write = Pending {
+                key,
+                op: op.into(),
+                input: input.clone(),
+                base_rev: input["expected"].as_str().unwrap_or("0").into(),
+            };
+            let restored = error["code"] == "cursor_expired";
+            if restored || write.draft_text().is_some() {
                 self.tell(News::Rejected {
-                    write: Pending {
-                        key,
-                        op: op.into(),
-                        input: input.clone(),
-                        base_rev: input["expected"].as_str().unwrap_or("0").into(),
-                    },
+                    write,
                     stale,
-                    text: "Not saved. Edit and resend.".into(),
+                    restored,
+                    text: if restored {
+                        "Workspace changed. Review your unsaved edit before retrying."
+                    } else {
+                        "Not saved. Review your edit."
+                    }
+                    .into(),
                 });
             }
         }
@@ -669,8 +789,9 @@ impl Worker {
     }
     /// The server refused one request. Ask it again whose login this is: only when it still names
     /// this identity was the refusal about the request alone.
-    async fn recheck(&self) -> Res<()> {
-        match self.login.confirm(&self.http).await {
+    async fn recheck(&mut self) -> Res<()> {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        match self.receiving(login.confirm(&http)).await {
             Ok(Some(actor)) if self.actor == Some(actor) => Ok(()),
             Err(e @ (Fail::Later(_) | Fail::Reset)) => Err(e),
             refused => Err(Fail::Lost(refusal(&refused))),
@@ -681,7 +802,12 @@ impl Worker {
             return;
         }
         self.stale = false;
-        let (Ok(mut rows), Ok(pending)) = (self.store.rows(), self.store.pending()) else {
+        let Ok(store::View {
+            mut rows,
+            pending,
+            restores,
+        }) = self.store.view()
+        else {
             self.stale = true;
             return self.tell(News::Say(
                 "Cannot read local changes. Check disk space and restart Zack.".into(),
@@ -692,14 +818,51 @@ impl Worker {
                 r.data["leases"] = leases.clone();
             }
         }
-        self.tell(News::Db(Box::new(project(
-            overlay(rows, &pending),
-            Local::now().date_naive(),
-            self.actor,
-        ))));
+        let rows = overlay(rows, &pending);
+        let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        let mut editable: HashMap<_, _> = rows
+            .into_iter()
+            .filter(|r| store::REPLACEMENTS.iter().any(|&(_, kind)| r.kind == kind))
+            .map(|r| (r.id.clone(), Arc::new(r)))
+            .collect();
+        // An optimistic value never grants consent to a newer revision underneath it.
+        for p in &pending {
+            if store::replacement(&p.op).is_some()
+                && p.input.get("evidence").is_none()
+                && let Some(row) = editable.get_mut(p.subject())
+                && p.base_rev.parse::<u64>().ok() < row.rev.parse::<u64>().ok()
+            {
+                Arc::make_mut(row).rev.clone_from(&p.base_rev);
+            }
+        }
+        self.tell_at(
+            News::Db(Box::new(db)),
+            Frame {
+                rows: editable,
+                restores,
+            },
+        );
     }
 
-    async fn run(mut self, mut cmds: chan::UnboundedReceiver<Cmd>) {
+    // Keep the request alive. Cancelling a POST loses its receipt, and
+    // publishing during a pull can show rows before access is confirmed.
+    async fn receiving<T>(&mut self, reply: impl Future<Output = T>) -> T {
+        tokio::pin!(reply);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut reply => return result,
+                () = self.hurry.notified(), if self.shown => {
+                    while self.shown && let Ok(c) = self.cmds.try_recv() {
+                        Box::pin(self.take(c)).await;
+                        self.stale = true;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run(&mut self) {
         // Without a connection, only an installation the server confirmed before sees its rows.
         let known = self.login.reload().map(|l| l.installation());
         self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
@@ -710,18 +873,31 @@ impl Worker {
         tokio::spawn(stream(self.logins.subscribe(), self.http.clone(), hint));
         let mut wait = 1;
         loop {
+            self.unconfirmed = false;
+            let seen = self.seen;
             let ok = self.round().await;
             self.offline = !ok;
+            // Deliver the comparison after the refreshed projection. A locked
+            // window will recover it from SQLite only after readmission.
+            for rejection in std::mem::take(&mut self.rejected) {
+                if self.shown {
+                    self.tell(rejection);
+                }
+            }
             self.link();
+            // An edit may have arrived after the last flush, during the pull.
+            if self.seen != seen {
+                continue;
+            }
             // A closed window should not stay closed for a minute after the CLI renewed the token.
             wait = if ok { 1 } else { (wait * 2).min(60) };
             let pause = if ok { 60 } else { wait };
             let pause = tokio::time::sleep(std::time::Duration::from_secs(pause));
             tokio::select! {
-                c = cmds.recv() => {
+                c = self.cmds.recv() => {
                     let Some(c) = c else { return };
                     self.take(c).await;
-                    while let Ok(c) = cmds.try_recv() {
+                    while let Ok(c) = self.cmds.try_recv() {
                         self.take(c).await;
                     }
                     self.publish();
@@ -753,7 +929,8 @@ impl Worker {
             // login was never confirmed for are not on screen, and stay as they are until then.
             match self.confirmed() {
                 Ok(true) => {
-                    if let Err(e) = self.store.reset() {
+                    self.own_revs.clear();
+                    if let Err(e) = self.store.refresh_snapshot() {
                         return self.failed(sql(e));
                     }
                 }
@@ -765,6 +942,7 @@ impl Worker {
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
+            self.unconfirmed = matches!(flushed, Err(Fail::Uncertain));
             if self.vault_open || self.leases_dirty {
                 self.leases_dirty = false;
                 // Access to this optional read says nothing about workspace access.
@@ -773,6 +951,10 @@ impl Worker {
                 let leases = result.unwrap_or_default();
                 self.stale |= self.leases != leases;
                 self.leases = leases;
+            }
+            // Locked by a command since `admit`: this round may not open the window again.
+            if !self.proven {
+                return false;
             }
             self.show();
             if changed || self.stale {
@@ -844,8 +1026,10 @@ impl Worker {
                 self.vault_open = open;
                 return;
             }
-            Cmd::Write(mut p, replaces) => {
-                if matches!(p.op.as_str(), "page.save" | "project.save") {
+            Cmd::Write(mut p, replaces, seen) => {
+                if let Some(row) = seen.row.as_deref() {
+                    complete(&mut p, std::slice::from_ref(row));
+                } else if matches!(p.op.as_str(), "page.save" | "project.save") {
                     let Ok(rows) = self.store.rows() else {
                         return self.tell(News::Say(
                             "Not saved. Cannot read the local copy. Restart Zack and try again."
@@ -856,12 +1040,21 @@ impl Worker {
                 }
                 if let Some(id) = p.input["id"].as_str()
                     && let Some((from, to)) = self.own_revs.get(id)
-                    && p.input["expected"] == *from
+                    && from.iter().any(|rev| p.input["expected"] == *rev)
                 {
                     p.input["expected"] = json!(to);
                     p.base_rev = to.clone();
                 }
-                if self.store.push_replacing(&p, replaces.as_deref()).is_err() {
+                if self
+                    .store
+                    .push_seen(
+                        &p,
+                        replaces.as_deref(),
+                        seen.restores.as_deref(),
+                        seen.row.as_deref(),
+                    )
+                    .is_err()
+                {
                     let text = "Not saved. Check disk space and try again.".to_string();
                     if matches!(p.op.as_str(), "issue.create" | "issue.comment")
                         || p.input.get("evidence").is_some()
@@ -870,6 +1063,7 @@ impl Worker {
                             write: p,
                             text,
                             stale: false,
+                            restored: false,
                         });
                     }
                     return self.tell(News::Say(text));
@@ -905,12 +1099,31 @@ impl Worker {
     async fn flush(&mut self) -> Res<()> {
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
-        while let Some((p, attempt)) = self.store.first().map_err(sql)? {
+        let mut blocked = HashSet::new();
+        // A command taken during a request can lock the window. Then nothing more is sent.
+        while self.proven
+            && let Some(store::Delivery {
+                write: p,
+                attempt,
+                restores,
+            }) = self.store.next_write(&blocked).map_err(sql)?
+        {
             let id = p.input["id"].as_str().unwrap_or_default();
-            match self.call(&p, &attempt).await {
+            let fresh = self.uncertain.insert(p.key.clone());
+            let response = self.call(&p, &attempt, restores.as_deref()).await;
+            if fresh && !matches!(response, Err(Fail::Uncertain)) {
+                self.uncertain.remove(&p.key);
+            }
+            match response {
                 Ok(v) => {
                     self.stale = true;
-                    let rev = find_rev(&v["data"], id);
+                    if let Some((at, _)) = self.store.checkpoint(store::MAIN).map_err(sql)?
+                        && let Some(seq) = v["seq"].as_str().and_then(|v| v.parse::<Seq>().ok())
+                        && at.parse::<Seq>().is_ok_and(|at| seq <= at)
+                    {
+                        self.store.refresh_snapshot().map_err(sql)?;
+                    }
+                    let rev = own_revision(&p, &v);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
@@ -921,7 +1134,14 @@ impl Worker {
                     let event = v["event_id"].as_str();
                     let inverse = self.store.settle(&p.key, event, advance).map_err(sql)?;
                     if let Some(to) = rev {
-                        self.own_revs.insert(id.into(), (p.base_rev.clone(), to));
+                        // A window can still show the start of several of our own
+                        // writes. A gap means somebody else's change intervened.
+                        let own = self.own_revs.entry(id.into()).or_default();
+                        if own.1 != p.base_rev {
+                            own.0.clear();
+                        }
+                        own.0.push(p.base_rev.clone());
+                        own.1 = to;
                     }
                     if inverse && event.is_none() {
                         self.tell(News::Say(
@@ -952,20 +1172,37 @@ impl Worker {
                         return Err(lost);
                     }
                     self.stale = true;
-                    if e["code"] == "stale_revision"
-                        && matches!(p.op.as_str(), "issue.update" | "issue.transition")
-                        && let Some(rev) = e["current_rev"].as_str().filter(|r| *r != p.base_rev)
-                    {
-                        // The current revision may already have arrived on a previous pull.
+                    if e["code"] == "cursor_expired" {
+                        self.store.refresh_snapshot().map_err(sql)?;
+                        self.own_revs.clear();
+                    }
+                    let rev = e["current_rev"].as_str().filter(|r| {
+                        e["code"] == "stale_revision"
+                            && *r != p.base_rev
+                            && store::replacement(&p.op).is_some()
+                    });
+                    if rev.is_some() {
                         self.pull().await?;
-                        if self.store.unchanged(&p, rev).map_err(sql)? {
-                            self.store.rebase(&p.key, rev).map_err(sql)?;
+                    }
+                    match self.store.resolve(&p, rev).map_err(sql)? {
+                        store::Resolution::Done => {
+                            self.store.retire(&p).map_err(sql)?;
+                            self.uncertain.remove(&p.key);
+                            self.tell(News::Retired(p.key));
                             continue;
                         }
+                        store::Resolution::Rebase => {
+                            self.store.rebase(&p, rev.unwrap()).map_err(sql)?;
+                            continue;
+                        }
+                        store::Resolution::Compare => {}
                     }
                     let why = match e["code"].as_str() {
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
+                        }
+                        Some("cursor_expired") => {
+                            "Workspace changed. Review your unsaved edit before retrying.".into()
                         }
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
@@ -977,24 +1214,32 @@ impl Worker {
                     };
                     self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
-                    self.publish();
-                    self.tell(News::Rejected {
-                        write: p,
-                        stale: e["code"] == "stale_revision",
-                        text: why,
-                    });
+                    if self.shown {
+                        self.rejected.push(News::Rejected {
+                            write: p,
+                            stale: e["code"] == "stale_revision",
+                            restored: e["code"] == "cursor_expired",
+                            text: why,
+                        });
+                    }
                 }
                 Err(Fail::Uncertain) => {
-                    self.uncertain.insert(p.key.clone());
-                    return Err(Fail::Later("delivery not confirmed".into()));
+                    blocked.insert(p.subject().to_owned());
+                    if let Some(id) = p.input["id"].as_str() {
+                        blocked.insert(id.into());
+                    }
                 }
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        if blocked.is_empty() {
+            Ok(())
+        } else {
+            Err(Fail::Uncertain)
+        }
     }
 
-    async fn live_leases(&self) -> Res<HashMap<String, Value>> {
+    async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
         let mut leases = HashMap::new();
         if !self.store.has_collections().map_err(sql)? {
             return Ok(leases);
@@ -1009,7 +1254,10 @@ impl Worker {
             };
             let body =
                 serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid key list".into()))?;
-            let reply = self.login.post(&self.http, "key.list", None, body).await?;
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self
+                .receiving(login.post(&http, "key.list", None, None, body))
+                .await?;
             let data = &reply["data"];
             for item in data["items"].as_array().into_iter().flatten() {
                 if let Some(id) = item["id"].as_str() {
@@ -1023,7 +1271,7 @@ impl Worker {
         }
     }
 
-    async fn call(&self, p: &Pending, attempt: &str) -> Res<Value> {
+    async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
@@ -1044,11 +1292,9 @@ impl Worker {
             };
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
-        self.post(&p.op, attempt, body).await
-    }
-
-    async fn post(&self, op: &str, key: &str, body: Vec<u8>) -> Res<Value> {
-        self.login.post(&self.http, op, Some(key), body).await
+        let (login, http) = (self.login.clone(), self.http.clone());
+        self.receiving(login.post(&http, &p.op, Some(attempt), restores, body))
+            .await
     }
 
     /// Whether the server confirmed this login for the rows the store has.
@@ -1078,6 +1324,8 @@ impl Worker {
         let mut staged: Option<(Seq, Seq, Vec<Row>)> = None;
         // The commit that all pages of a delta lead up to.
         let mut pinned: Option<Seq> = None;
+        let saved_restores = self.store.restore_counter().map_err(sql)?;
+        let mut page_restores = None;
         let mut changed = false;
         loop {
             let mut target = format!("/api/v1/sync?since={since}&limit=500");
@@ -1092,7 +1340,7 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let v = match reply(r).await {
+            let v = match self.receiving(reply(r)).await {
                 Err(Fail::No(e))
                     if e["code"] == "cursor_expired"
                         && (since != Seq::ZERO || cursor.is_some()) =>
@@ -1102,6 +1350,9 @@ impl Worker {
                 x => x?,
             };
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
+            if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
+                return Err(invalid());
+            }
             // The same place again would never end.
             if page.next.is_some() && page.next == cursor {
                 return Err(invalid());
@@ -1117,7 +1368,12 @@ impl Worker {
                     all.extend(rows);
                     if page.next.is_none() {
                         let (through, epoch) = (page.through.to_string(), page.epoch.to_string());
-                        self.store.replace(WS, all, &through, &epoch).map_err(sql)?;
+                        if saved_restores != page.restores {
+                            self.own_revs.clear();
+                        }
+                        self.store
+                            .replace_from(WS, all, &through, &epoch, page.restores.as_deref())
+                            .map_err(sql)?;
                         self.leases_dirty = true;
                         return Ok(true);
                     }
@@ -1138,10 +1394,20 @@ impl Worker {
                         }
                         Delta::Remove { kind, .. } => kind == "key_collection",
                     });
-                    changed |= !deltas.is_empty();
+                    if saved_restores.is_some() && page.restores != saved_restores {
+                        return Err(Fail::Reset);
+                    }
+                    // A server upgrade can introduce the counter on an empty delta.
+                    changed |= !deltas.is_empty() || page.restores != saved_restores;
                     since = page.through;
                     self.store
-                        .apply(WS, &deltas, &since.to_string(), &epoch.to_string())
+                        .apply_from(
+                            WS,
+                            &deltas,
+                            &since.to_string(),
+                            &epoch.to_string(),
+                            page.restores.as_deref(),
+                        )
                         .map_err(sql)?;
                     // The next page may fail, and the next pull starts after this one.
                     self.stale |= changed;
@@ -1158,6 +1424,7 @@ impl Worker {
 /// Check commit boundaries and envelope fields, leaving the row payload extensible.
 struct SyncPage {
     epoch: Seq,
+    restores: Option<String>,
     through: Seq,
     high_water: Seq,
     /// Where the listing continues. None on its last page, and only there.
@@ -1234,6 +1501,10 @@ impl SyncPage {
         };
         let page = Self {
             epoch: seq(v, "epoch")?,
+            restores: match given("restores") {
+                Some(_) => Some(seq(v, "restores")?.to_string()),
+                None => None,
+            },
             through,
             high_water,
             next,
@@ -1428,18 +1699,22 @@ fn escape(s: &str) -> String {
         })
         .collect()
 }
-/// The new revision of `id` anywhere in a reply.
-fn find_rev(v: &Value, id: &str) -> Option<String> {
-    match v {
-        Value::Object(m) => {
-            if m.get("id").and_then(Value::as_str) == Some(id) {
-                return m.get("rev").and_then(Value::as_str).map(Into::into);
-            }
-            m.values().find_map(|v| find_rev(v, id))
-        }
-        Value::Array(l) => l.iter().find_map(|v| find_rev(v, id)),
-        _ => None,
+/// Only an exact successor can lend its revision to edits still based on
+/// our old screen. A merge, even a successful one, needs a fresh comparison.
+fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
+    let data = &reply["data"];
+    let row = data.get("value").unwrap_or(data);
+    let to = row["rev"].as_str()?;
+    if row["id"].as_str()? != p.input["id"].as_str()?
+        || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
+        || data["type"] == "proposal"
+        || [reply, data, row].iter().any(|v| v["merged"] == true)
+        || p.patch()
+            .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
+    {
+        return None;
     }
+    Some(to.into())
 }
 
 fn slug(s: &str) -> String {
@@ -1662,9 +1937,12 @@ fn ago(at: &str) -> String {
 
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
+    project_rows(&rows, today, actor)
+}
+fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     let mut db = Db::empty();
     let mut by: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-    for r in &rows {
+    for r in rows {
         by.entry(r.kind.as_str()).or_default().push(r);
     }
     let all = |k: &str| by.get(k).into_iter().flatten().copied();
