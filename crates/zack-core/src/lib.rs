@@ -7,6 +7,7 @@ mod index;
 pub mod issues;
 pub mod migrate_v1;
 pub mod projects;
+pub mod ready;
 pub mod requests;
 pub mod sweep;
 pub mod sync;

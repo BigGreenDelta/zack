@@ -92,6 +92,7 @@ fn review(mut value: Value) -> Result<Value, ErrorCode> {
         changes,
         target: None,
         expires_at: Some(p.expires_at),
+        waiting: None,
         url: format!("/requests/{}", p.id),
     })
     .map_err(lost)
@@ -292,6 +293,17 @@ pub(crate) async fn failure(
         error.message = "Only a signed-in person can decide this.".into();
         error.next_step = "Ask them to decide in the browser or in the Zack app.".into();
     }
+    let p = caller.principal;
+    // The blocker may be hidden from this caller, so it stays unnamed.
+    if code == ErrorCode::InvalidTransition
+        && op.name == "issue.transition"
+        && let Some(id) = id
+        && let Ok(mut tx) = app.scoped(p.workspace, p.actor).await
+        && zack_core::ready::blocked(&mut tx, p.workspace, id).await == Ok(true)
+    {
+        error.message = "Another open issue blocks this one.".into();
+        error.next_step = "Take other work. This can start once its blocker is done.".into();
+    }
     if code != ErrorCode::StaleRevision {
         return error;
     }
@@ -312,7 +324,6 @@ pub(crate) async fn failure(
         _ => return error,
     };
     let Some(id) = id else { return error };
-    let p = caller.principal;
     if let Ok(mut tx) = app.scoped(p.workspace, p.actor).await {
         let rev: Result<Option<i64>, _> = sqlx::query_scalar(&format!(
             "SELECT rev FROM {table} WHERE workspace_id=$1 AND id=$2"

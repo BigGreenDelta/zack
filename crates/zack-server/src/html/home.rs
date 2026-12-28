@@ -2,7 +2,7 @@
 //! Issues and pages open read-only. Hidden and missing records give the same answer.
 use super::*;
 use sqlx::postgres::PgRow;
-use zack_core::page_visible;
+use zack_core::{issue_acceptor, page_visible};
 use zack_proto::{Fact, FactListInput, List, Page};
 
 /// Rows per list on the front page.
@@ -368,6 +368,14 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         issue_visible!(),
         "  WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
+           UNION ALL
+           SELECT i.id,'review',i.updated_at,who.name,NULL,i.number,0,i.title,NULL FROM issues i
+           LEFT JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=i.assignee_id
+           WHERE i.workspace_id=$1 AND i.status='in_review' AND i.archived_at IS NULL AND ",
+        issue_visible!(),
+        " AND ",
+        issue_acceptor!(),
+        "=$2
          ) waiting ORDER BY at DESC,id LIMIT $5"
     ))
     .bind(viewer.workspace)
@@ -390,11 +398,17 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             "ask" => ("Question", title),
             "takeover" => ("Takeover", title),
             "approval" => ("Approval", APPROVAL_QUESTION.into()),
+            "review" => ("Finished work", title),
             op => ("Proposal", proposal_question(op, &title)),
         };
         let number = row.get::<Option<i64>, _>("number");
+        // Accepting work happens in the app. The page of the issue shows it.
+        let page = match row.get("kind") {
+            "review" => "issues",
+            _ => "approve",
+        };
         Item {
-            href: format!("/approve/{}", row.get::<Id, _>("id")),
+            href: format!("/{page}/{}", row.get::<Id, _>("id")),
             title,
             detail: joined(&[
                 text("requester").map(|name| format!("From {name}")),

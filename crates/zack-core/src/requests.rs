@@ -5,8 +5,9 @@ use crate::access::{
     page_size, person, redact, resolve, total, unjson, visible, wire,
 };
 use crate::auth::{mac, process_key};
+use crate::ready::issues_waiting;
 use crate::sync::{Audience, Frame, batch_changed};
-use crate::{Call, Core, Deadline, Tx, human_of, request_visible};
+use crate::{Call, Core, Deadline, Tx, human_of, issue_acceptor, request_visible};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
@@ -429,6 +430,7 @@ fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
         subject,
         target: Some(batch.target),
         expires_at: Some(batch.expires_at),
+        waiting: None,
         url: format!("/requests/{}", batch.id),
     }
 }
@@ -550,6 +552,7 @@ async fn card(
         changes,
         target,
         expires_at: r.deadline,
+        waiting: None,
         url: format!("/requests/{}", r.id),
     })
 }
@@ -889,8 +892,8 @@ pub async fn inbox_list(
     let viewer = Viewer::load(tx, call.auth).await?;
     let limit = page_size(input.limit)?;
     let resolved = input.resolved.unwrap_or(false);
-    let cursors = Cursor::new(call.auth, &("inbox.list", resolved))?;
-    let after: Option<Keyset> = cursors.read(input.cursor.as_deref())?;
+    let cursors = Cursor::new(call.auth, &("inbox.list", "waiting", resolved))?;
+    let after: Option<(i64, Time, Id)> = cursors.read(input.cursor.as_deref())?;
     let rows = sqlx::query(concat!(
         "WITH mine AS (
            SELECT r.*,",
@@ -899,7 +902,7 @@ pub async fn inbox_list(
         human_of!("r.workspace_id", "r.claimed_by"),
         " AS claimant_owner FROM requests r WHERE r.workspace_id=$1 AND r.archived_at IS NULL
          ), cards AS (
-           SELECT 'request' AS source,m.id,m.created_at AS at FROM mine m WHERE
+           SELECT 'request' AS source,m.id,m.created_at AS at,m.issue_id AS issue FROM mine m WHERE
              NOT (m.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=m.id AND h.id<>m.id
                     AND h.kind='handoff' AND h.state IN ('open','pending_release')))
              AND (($3 AND (m.target_id=$2 OR $4 AND m.claimant_owner=$2))
@@ -911,33 +914,47 @@ pub async fn inbox_list(
                    OR m.effective='open' AND (m.target_id=$2 OR m.target_id IS NULL AND m.requester_id<>$2 AND m.body->>'capability'=ANY($5))
                  ELSE m.target_id=$2 AND m.effective='pending' END))
            UNION ALL
-           SELECT 'proposal',p.id,p.created_at FROM proposals p WHERE p.workspace_id=$1 AND p.reviewer_id=$2
+           SELECT 'proposal',p.id,p.created_at,p.target_id FROM proposals p WHERE p.workspace_id=$1 AND p.reviewer_id=$2
              AND ($3 OR p.state='pending' AND p.expires_at>clock_timestamp())
            UNION ALL
-           SELECT 'issue',i.id,i.expires_at-interval '24 hours' FROM issues i
+           SELECT 'issue',i.id,i.expires_at-interval '24 hours',i.id FROM issues i
            WHERE i.workspace_id=$1 AND i.status='backlog' AND i.archived_at IS NULL
              AND i.expires_at>clock_timestamp() AND i.expires_at<=clock_timestamp()+interval '24 hours'
              AND (COALESCE(i.assignee_id,i.creator_id)=$2 OR $4 AND (SELECT a.owner_id FROM actors a
                     WHERE a.workspace_id=$1 AND a.id=COALESCE(i.assignee_id,i.creator_id))=$2)
-         ), counted AS (SELECT *,count(*) OVER () AS total FROM cards)
-         SELECT * FROM counted WHERE $6::timestamptz IS NULL OR (at,id)<($6,$7) ORDER BY at DESC,id DESC LIMIT $8"
+           UNION ALL
+           SELECT 'review',i.id,i.updated_at,i.id FROM issues i
+           WHERE i.workspace_id=$1 AND i.status='in_review' AND i.archived_at IS NULL AND $4
+             AND (i.scope='workspace' OR $10) AND ",
+        issue_acceptor!(),
+        "=$2
+         ), counted AS (SELECT *,count(*) OVER () AS total,",
+        // What holds up the most comes first.
+        issues_waiting!("cards.issue"),
+        " AS waiting FROM cards)
+         SELECT * FROM counted WHERE $6::timestamptz IS NULL OR (waiting,at,id)<($9,$6,$7)
+         ORDER BY waiting DESC,at DESC,id DESC LIMIT $8"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
     .bind(resolved)
     .bind(viewer.human)
     .bind(&viewer.capabilities)
-    .bind(after.map(|a| a.0))
     .bind(after.map(|a| a.1))
+    .bind(after.map(|a| a.2))
     .bind(limit + 1)
+    .bind(after.map(|a| a.0))
+    .bind(viewer.delegated)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut items = vec![];
-    let mut last: Option<Keyset> = None;
+    let mut items: Vec<Card> = vec![];
+    let mut last = None;
     for row in rows.iter().take(limit as usize) {
         let id: Id = row.get("id");
-        last = Some((row.get("at"), id));
+        let waiting: i64 = row.get("waiting");
+        last = Some((waiting, row.get::<Time, _>("at"), id));
+        let known = items.len();
         match row.get::<&str, _>("source") {
             "request" => {
                 let r = one(tx, viewer.workspace, id).await?;
@@ -950,6 +967,7 @@ pub async fn inbox_list(
                     .map(proposal_card)
                     .collect::<Result<Vec<_>, _>>()?,
             ),
+            "review" => items.extend(crate::issues::review_card(tx, &viewer, id).await?),
             _ => items.extend(
                 crate::issues::issues(tx, &viewer, &[id])
                     .await?
@@ -970,9 +988,13 @@ pub async fn inbox_list(
                         }],
                         target: None,
                         expires_at: i.expires_at,
+                        waiting: None,
                         url: format!("/issues/{}", Ref::Issue(i.number)),
                     }),
             ),
+        }
+        for card in &mut items[known..] {
+            card.waiting = u32::try_from(waiting).ok().filter(|n| *n > 0);
         }
     }
     Ok(List {
@@ -1022,6 +1044,7 @@ fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
         subject,
         target: None,
         expires_at: Some(p.expires_at),
+        waiting: None,
         url: format!("/requests/{}", p.id),
     })
 }

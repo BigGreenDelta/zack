@@ -6,7 +6,7 @@ use crate::access::{
 };
 use crate::backlinks::refresh;
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
-use crate::{Call, Tx, human_of, index, issue_visible};
+use crate::{Call, Tx, human_of, index, issue_blocked, issue_ready, issue_visible, ready};
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{ErrorCode::*, fsm, *};
 
@@ -34,13 +34,16 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         creator: row.get("creator_id"),
         expires_at: row.get("expires_at"),
         updated_at: row.get("updated_at"),
+        blocked: Some(true).filter(|_| row.get("blocked")),
+        ready: Some(true).filter(|_| row.get("ready")),
     })
 }
 macro_rules! issue_columns {
     () => {
-        "i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
+        concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,
-         ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels"
+         ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
+         issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
 }
 
@@ -57,6 +60,10 @@ impl Loaded {
     /// The audited projection. It includes the proof, which the public record leaves out.
     pub fn snapshot(&self) -> Result<serde_json::Value, ErrorCode> {
         let mut value = json(&self.issue)?;
+        // These follow from other records. Nobody changed them here, and an undo cannot set them.
+        if let Some(fields) = value.as_object_mut() {
+            fields.retain(|name, _| !matches!(name.as_str(), "blocked" | "ready"));
+        }
         if let Some(proof) = &self.evidence {
             value["evidence"] = proof.clone();
         }
@@ -367,6 +374,85 @@ pub(crate) async fn pr_links(
     links(tx, viewer, "p.id", ids).await
 }
 
+/// Finished work as the person who accepts it sees it: the state it is in, where it is, and the
+/// proof together with the name of whoever gave it. Nothing here says that Zack checked it.
+pub(crate) async fn review_card(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    id: Id,
+) -> Result<Option<Card>, ErrorCode> {
+    let Some(i) = issues(tx, viewer, &[id]).await?.pop() else {
+        return Ok(None);
+    };
+    // Moves that were taken back do not count, and neither does a proof from before the work was
+    // sent back the last time.
+    let given: Option<(Option<Id>, Option<Id>, Option<serde_json::Value>)> = sqlx::query_as(
+        "WITH moves AS (
+           SELECT e.sync_seq,e.actor_id,c->>'before' AS was,c->>'after' AS became,
+                  e.safe_changes @> '[{\"field\":\"evidence\"}]'::jsonb AS proven
+           FROM audit_events e CROSS JOIN LATERAL jsonb_array_elements(e.safe_changes) c
+           WHERE e.workspace_id=$1 AND e.subjects[1]='issue:'||$2::text
+             AND e.safe_changes @> '[{\"field\":\"status\"}]'::jsonb AND c->>'field'='status'
+             AND e.op<>'event.undo' AND e.op<>'issue.create'
+             AND NOT EXISTS(SELECT FROM audit_events u WHERE u.workspace_id=$1 AND u.inverse_of=e.id)
+         ), proof AS (
+           SELECT actor_id FROM moves WHERE proven
+             AND sync_seq>(SELECT COALESCE(max(sync_seq),-1) FROM moves WHERE was='in_review')
+           ORDER BY sync_seq DESC LIMIT 1
+         )
+         SELECT (SELECT actor_id FROM moves WHERE became='in_review' ORDER BY sync_seq DESC LIMIT 1),
+                (SELECT actor_id FROM proof),
+                (SELECT i.evidence FROM issues i WHERE i.workspace_id=$1 AND i.id=$2 AND EXISTS(SELECT FROM proof))",
+    )
+    .bind(viewer.workspace)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (by, prover, proof) = given.unwrap_or_default();
+    let mut proof: Option<Proof> = proof.map(unjson).transpose()?;
+    redact(tx, viewer, &mut proof).await?;
+    let subject = object("issue", i.id);
+    let mut changes = vec![Change {
+        subject: subject.clone(),
+        field: "status".into(),
+        before: Some(json(&i.status)?),
+        after: Some(json(&Status::Done)?),
+    }];
+    let mut add = |field: &str, value: serde_json::Value| {
+        changes.push(Change {
+            subject: subject.clone(),
+            field: field.into(),
+            before: None,
+            after: Some(value),
+        });
+    };
+    if let Some(stand) = &i.stand {
+        add("stand", json(stand)?);
+    }
+    if let (Some(proof), Some(prover)) = (&proof, prover) {
+        add("proof", json(proof)?);
+        add("proof_by", json(&prover)?);
+    }
+    for (_, _, link) in links(tx, viewer, "p.issue_id", &[id]).await? {
+        add("pr", json(&link)?);
+    }
+    Ok(Some(Card {
+        id: i.id,
+        rev: i.rev,
+        kind: CardKind::Review,
+        subject,
+        requester: by.or(i.assignee).unwrap_or(i.creator),
+        recipient: viewer.actor,
+        summary: i.title,
+        changes,
+        target: None,
+        expires_at: None,
+        waiting: None,
+        url: format!("/issues/{}", Ref::Issue(i.number)),
+    }))
+}
+
 // ---- Reads ----
 
 /// One typed filter as JSON. An absent field matches everything, labels must all be present.
@@ -382,6 +468,7 @@ macro_rules! filter_matches {
              AND (",$f,"->>'cycle' IS NULL OR cycle_id=(",$f,"->>'cycle')::uuid)
              AND (",$f,"->>'scope' IS NULL OR scope=",$f,"->>'scope')
              AND (",$f,"->>'side' IS NULL OR side=",$f,"->>'side')
+             AND (",$f,"->'ready' IS NULL OR ready=(",$f,"->>'ready')::boolean)
              AND (",$f,"->'status' IS NULL OR ",$f,"->'status' ? status)
              AND (",$f,"->'priority' IS NULL OR ",$f,"->'priority' ? priority)
              AND (",$f,"->'labels' IS NULL OR labels @> ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'labels') x))"
@@ -397,7 +484,7 @@ const LIST: &str = concat!(
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
          f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,
-         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x)
+         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
          AND ($2 IN (p.author_id,p.reviewer_id) OR ($4 AND $3 IN (p.reviewer_id,", human_of!("p.workspace_id", "p.author_id"), ")))
@@ -544,6 +631,8 @@ pub async fn issue_get(
         creator: i.creator,
         expires_at: i.expires_at,
         updated_at: i.updated_at,
+        blocked: i.blocked,
+        ready: i.ready,
         relations: relations.into_iter().map(|r| r.1).collect(),
         comments: List {
             cursor: match items.last() {
@@ -834,6 +923,8 @@ async fn from_fields(
         creator,
         expires_at: None,
         updated_at: now(tx).await?,
+        blocked: None,
+        ready: None,
     })
 }
 
@@ -925,6 +1016,11 @@ async fn record(
     let mut frame = Frame::default();
     let event = frame.event(op, vec![subject], changes, true, audience);
     frame.upsert("issue", after.issue.id, after.issue.rev);
+    if let Some(parent) = before.and_then(|b| b.issue.parent)
+        && after.issue.parent != Some(parent)
+    {
+        ready::follow(tx, call.auth.workspace, &mut frame, &[parent], None).await?;
+    }
     frame.stage(tx, call.auth).await?;
     announce(
         tx,
@@ -1232,21 +1328,7 @@ pub async fn issue_transition(
         (_, Status::Canceled) => Event::Cancel,
         (_, to) => Event::Move(to),
     };
-    let blocked = sqlx::query_scalar(concat!(
-        "SELECT EXISTS(SELECT FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.from_id
-          WHERE r.workspace_id=$1 AND r.to_id=$5 AND r.relation='blocks' AND i.archived_at IS NULL
-            AND i.status NOT IN ('done','canceled') AND ",
-        issue_visible!(),
-        ")"
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(input.id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
+    let blocked = ready::blocked(tx, viewer.workspace, input.id).await?;
     let ctx = fsm::issue::Ctx {
         auth: viewer.context(
             now(tx).await?,
@@ -1370,6 +1452,9 @@ pub async fn issue_relate(
         frame.upsert("issue_relation", id, Rev::from(1));
     }
     frame.upsert("issue", input.id, Rev::new(rev)?);
+    if input.remove && input.relation == Relation::Blocks {
+        ready::follow(tx, viewer.workspace, &mut frame, &[to], None).await?;
+    }
     frame.stage(tx, call.auth).await?;
     Ok(edge)
 }
@@ -1398,6 +1483,13 @@ pub(crate) async fn restore(
             && !old.completable(viewer)
     {
         return Err(Forbidden);
+    }
+    // Undo is no way around a blocker that was added since.
+    if issue.status == Status::InProgress
+        && old.issue.status != Status::InProgress
+        && ready::blocked(tx, viewer.workspace, id).await?
+    {
+        return Err(InvalidTransition);
     }
     // A backlog entry comes back with a full week, never with a deadline that already ran out.
     let time = now(tx).await?;
