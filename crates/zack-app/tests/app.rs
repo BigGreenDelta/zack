@@ -331,7 +331,8 @@ fn glass_moves_with_keys_and_pointer() {
     for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
         ui.0.set_window_backdrop_supported(kind, true);
     }
-    ui.0.frame(0.0);
+    // Closed and opened again, now with the slider.
+    ui.keys("VV");
     assert_eq!(ui.s().t.glass, 0, "Obsidian Dark starts solid");
     ui.key(Key::Up);
     assert_eq!(ui.s().t.glass, 10);
