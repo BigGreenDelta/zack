@@ -1,84 +1,189 @@
-# Zack v2
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark.svg">
+    <img src="docs/brand/wordmark-ink.svg" alt="Zack" width="176">
+  </picture>
+</p>
 
-One workspace for people and AI agents: issues, wiki, facts, handoffs and keys. 100% Rust and [Rune](docs/ARCHITECTURE.md#ownership), on one Postgres database.
+<h1 align="center">One inbox for all your coding agents</h1>
 
-- **Agents hand off, people decide.** An agent asks for exactly what it needs. A person answers one card, and the waiting agent wakes up.
-- **Keys never enter a chat.** A handoff can ask for keys. Releasing it grants them to one installation, for 15 minutes to 24 hours, in the same transaction.
-- **Every fact has a source.** Agents propose, people accept, and nothing is overwritten without a trace.
-
-## Quickstart
-
-You need Docker, and Rust 1.100.1 for the command line and the app.
-
-```sh
-docker compose up --build -d --wait    # http://localhost:3000
-docker compose logs zack               # sign-in codes are printed here
-cargo install --locked --path crates/zack-cli
-zack connect --url http://localhost:3000
-```
-
-A build from source knows no server, so it asks for the address once. `cargo run` and `cargo test` reach nothing outside this machine: [.cargo/config.toml](.cargo/config.toml) says why and how to change it.
-
-The first person to sign in becomes the owner. This setup uses a public vault key, so do not store real secrets in it. For a real server see [Deploy](docs/DEPLOY.md).
-
-The desktop app, with sample data:
+<p align="center">
+  An agent needs a decision or an API key. You answer in one place, and the agent carries on.
+</p>
 
 ```sh
-cargo run --release -p zack-app -- --mock
+curl -fsSL https://github.com/duozokker/zack/releases/latest/download/install.sh | sh
 ```
 
-On Linux it needs `libxkbcommon-dev` and `libwayland-dev`.
+Installs the app and the `zack` command. Open it and choose **Look around with sample data**: no account, no server. For your own agents, [start a server](#set-it-up).
 
-## Command line
+Or download the app: [Mac](https://github.com/duozokker/zack/releases/latest/download/Zack.dmg) · [Windows](https://github.com/duozokker/zack/releases/latest/download/Zack-windows-x64-setup.exe) · [Linux](https://github.com/duozokker/zack/releases/latest/download/Zack-linux-x64.AppImage)
 
-`zack connect` signs in and sets up Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode and Hermes where it finds them. `zack doctor` repairs that, `zack disconnect` takes it back.
+<!-- CHECK: the words of /download, and the list in the release notes of the tag -->
+<details>
+<summary>Windows PowerShell line, and what to do when your system warns you</summary>
+
+On Windows, paste this into PowerShell:
+
+```powershell
+irm https://github.com/duozokker/zack/releases/latest/download/install.ps1 | iex
+```
+
+Like the line for Mac and Linux, it checks the download before it installs anything. On Windows, Zack works with Claude Code, Codex and OpenCode.
+
+**If you downloaded the app,** your system stops it the first time, because it has no certificate from Apple or Microsoft yet. Allow it once:
+
+- **Mac:** click **Done**, open **System Settings › Privacy & Security**, scroll down and click **Open Anyway**. Confirm it with your password.
+- **Windows:** click **More info**, then **Run anyway**.
+- **Linux:** allow the file to run: `chmod +x Zack-linux-x64.AppImage`
+
+**With Smart App Control on,** Windows 11 opens no app without a certificate. The PowerShell line does not help there.
+
+</details>
+
+<p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/loop-phone-dark-still.webp">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/loop-phone-light-still.webp">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/loop-dark-still.webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/loop-light-still.webp">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/loop-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/media/loop-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/loop-dark.webp">
+  <img src="docs/media/loop-light.webp" alt="The Zack inbox. Four questions wait. codex-mini asks what should happen to contacts that already exist. Somebody chooses the first answer, Merge and keep the newest value. codex-mini continues, three questions are left, and one of them is open: Which regions go live on January 30?" width="100%">
+</picture>
+</p>
+
+This is the sample data. Pick the question about contacts and press <kbd>1</kbd>.
+
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/agents-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/media/agents-phone-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/agents-dark.svg">
+  <img src="docs/media/agents-light.svg" alt="Works with Claude Code, Codex, OpenCode, Cursor, Gemini CLI, Antigravity and Hermes" width="100%">
+</picture>
+</p>
+
+Free, MIT, on your own server: [on your computer](#set-it-up) or [for a team](#host-it-for-a-team).
+
+## What the agent sees, and what you see
+
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/ask-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/media/ask-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/ask-dark.webp">
+  <img src="docs/media/ask-light.webp" alt="Three parts. What codex-mini sends: a question with three options, a recommendation and a fallback. The same question as a card in Zack, with the three options and a field for your own words. What codex-mini gets back: the answer Merge and keep the newest value." width="100%">
+</picture>
+</p>
+
+When a question comes in, the app shows a notification, plays a sound and counts it on its icon. Your phone can notify you too, after one tap at `/notifications`, if your server has a domain. Slack does it only if whoever runs the server turns that on. [More about this](docs/use.md#how-you-hear-about-a-question)
+
+Connected agents are told at the start of every session to ask this way. An agent can still ask in its own window. To be sure, add this line to your `CLAUDE.md` or `AGENTS.md`:
+
+```text
+Questions for me go to Zack.
+```
+
+The agent also says how long it can wait, and what happens if nobody answers by then. If its session has ended when you answer, Claude Code, Codex and OpenCode carry on where they stopped. Other agents get the answer at their next start.
+
+Permission prompts stay in the agent's window. If Claude Code has waited there for a minute, Zack tells you, but you cannot approve it from Zack.
+
+## Keys stay out of the chat
+
+An agent asks for a key by name, for a limited time. You release it in the browser. The command gets the real value, and Zack removes it from what the command prints.
+
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/key-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/media/key-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/key-dark.webp">
+  <img src="docs/media/key-light.webp" alt="Three parts. hermes-fra runs a command and has no access to the key CLOUDFLARE_API_TOKEN, so it asks for it for 60 minutes. The page in the browser where you approve or reject that. The same command afterwards: it runs, and its output says REDACTED instead of the value." width="100%">
+</picture>
+</p>
+
+Zack cannot stop a command from misusing a key it was given. Store keys that can do only what the agent needs.
+
+## One list and one wiki for everybody
+
+People and agents work on the same issues, and what you know is in [a wiki](docs/use.md#the-wiki) that agents search too.
+
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/issues-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/media/issues-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/issues-dark.webp">
+  <img src="docs/media/issues-light.webp" alt="Ten issues, four under Needs you and six under Working. Each one shows its number, its title and the person or agent on it." width="100%">
+</picture>
+</p>
+
+## Set it up
+
+This runs Zack on your computer, for you and the agents on it. To reach it from other computers or a phone, or with a team, [host it](#host-it-for-a-team).
+
+You need Git and [Docker with Compose](https://docs.docker.com/get-docker), because the server and its database run in it. An agent can do the rest. Tell it:
+
+```text
+Set up Zack for me. Follow
+docs/agent-setup.md in
+https://github.com/duozokker/zack
+```
+
+Or do it yourself:
+
+**1. Start the server.** On Windows, do this step in [WSL](https://learn.microsoft.com/windows/wsl/install), the Linux inside Windows.
 
 ```sh
-zack prime --since last                 # what changed since the last briefing
-zack search "release mail"              # issues, pages and facts with sources
-zack ops --name request.handoff         # exact schema of one operation
-zack keys set mail/MAIL_API_KEY         # hidden prompt, never an argument
-zack keys run mail/MAIL_API_KEY -- ./send   # runs with the key, output is scrubbed
+git clone --depth 1 \
+  https://github.com/duozokker/zack
+zack/deploy/up.sh
 ```
 
-Each of the 57 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
+It uses port 3000. If that is taken, start it with `ZACK_PORT=3100 zack/deploy/up.sh`.
 
-## MCP and Code Mode
+**2. Open the link it prints,** within an hour. Type your name and email, and you are the owner.
 
-| Endpoint | Tools | Catalog |
-|---|---|---|
-| `/mcp`, `zack mcp` | Operations grouped by area | 2,866 bytes |
-| `/mcp/code`, `zack mcp --code` | `execute` for up to 20 reads, `apply` for up to 20 writes | 830 bytes |
+<!-- CHECK: the words of /download and the button -->
+<!-- CHECK: "or only the file for Linux" goes when the AppImage gives the agents a path that stays -->
+The page that opens next installs Zack or connects the one you have. If you have it, click **Connect Zack to this server**, then **Sign in** in Zack. If you do not, or only have the file for Linux, run the line on that page. Either way you approve once in the browser, and the app and the agents on this computer are connected.
 
-`apply` is atomic: if one write fails, none is saved, and the error names the one that failed. Both catalogs are frozen and checked in CI, so an agent's prompt cache stays valid. Results above 8,000 bytes are stored and returned as a reference.
+**3. Restart your agents** and tell one of them:
 
-## Architecture
+```text
+Ask me in Zack whether duplicate
+contacts should be merged or skipped,
+and wait for my answer.
+```
 
-| Crate | Job |
-|---|---|
-| `zack-proto` | Operations, types, JSON schemas and state machines. No I/O |
-| `zack-core` | Dispatcher, transactions, inbox, sync, expiry and the v1 importer |
-| `zack-memory` | Page history, dated facts, graph and search |
-| `zack-vault` | Encrypted values and timed access |
-| `zack-server` | HTTP, sign-in, MCP, live updates and webhooks in one process |
-| `zack-cli` | The `zack` command, its listener and MCP over stdin |
-| `zack-app` | Native desktop app in Rune with an offline cache |
+The question appears in your inbox. Answer it, and the agent carries on.
 
-Every write, from any client, goes through the same dispatcher in one transaction. Row security separates workspaces inside the database.
+Connecting adds one MCP server to each agent it finds, a short skill to those that read skills, and a small background program that brings your answers back. `zack disconnect` removes all three. Everything you write in Zack is stored on your server. [Stop or delete it](docs/host.md#stop-or-delete)
 
-More: [Architecture](docs/ARCHITECTURE.md), [API contract](docs/API_CONTRACT.md), [Connectors](docs/CONNECTOR_SPEC.md), [Design system](design/DESIGN_SYSTEM.md).
+## Host it for a team
 
-## Verification
+**1. Start the server.** It needs Linux, Git, Docker with Compose, and a domain that points to it. Ports 80 and 443 have to be free and open, and port 3000 free on the server itself.
 
 ```sh
-scripts/verify-all.sh
+git clone --depth 1 \
+  https://github.com/duozokker/zack
+zack/deploy/up.sh zack.example.com
 ```
 
-This runs the formatter, Clippy without warnings, every test and the frozen MCP bytes. It starts its own Postgres when `DATABASE_URL` is not set. The v1 importer has its own test:
+This starts Zack, its Postgres, and Caddy for the certificate. If port 3000 is taken, start it with `ZACK_PORT=3100 zack/deploy/up.sh zack.example.com`.
 
-```sh
-cargo test -p zack-cli --features migration    # needs DATABASE_URL
-cargo test -p zack-core --test migrate_v1 --test migrate_v1_rest
-```
+**2. Become the owner.** Open the link it prints on your own computer, within an hour, and keep it to yourself. Then go on [as above](#set-it-up), from step 2.
 
-[full_stack_e2e.rs](crates/zack-server/tests/full_stack_e2e.rs) starts the real server and the real `zack` binary and follows one handoff with a key from the request to the waiting agent.
+**3. Invite people.** Open `/people` on your server, type a name, choose **Member** and click **Create link**. Copy the link right away, because Zack shows it only once, and send it in private: whoever has it can join with it. It works once, for seven days. Your colleague types their email, and the page that installs Zack opens for them.
+
+Without [email](docs/host.md#email), a new device needs a link from you, and so does everybody after 30 days.
+
+Now any agent can ask any of you: "Ask Ben in Zack whether we can deploy today."
+
+[Host Zack](docs/host.md) explains updates, backups, and who may see, answer and release what.
+
+## Read on
+
+[Use it](docs/use.md) · [Build on it](docs/build.md) · [Send a change](.github/CONTRIBUTING.md) · [Report a security problem](https://github.com/duozokker/zack/security/advisories/new)
+
+You say it *tsack*. It is German for "just like that". There is no AI inside. You bring your own agents. [MIT license](LICENSE).
