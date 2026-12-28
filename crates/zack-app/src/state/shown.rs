@@ -338,10 +338,14 @@ impl State {
             self.sight.look(now + SETTLE);
         }
         self.sight.judge();
+        if (self.sight.cut, self.sight.unread) == was {
+            return tx.live_only();
+        }
+        // The line below the card comes or goes. If the card glided there, its text would lie under
+        // an edge that layout no longer has.
+        tx.instant();
         if self.sight.cut != was.0 {
             self.sight.swapped(now);
-        } else if self.sight.unread == was.1 {
-            tx.live_only();
         }
     }
     /// Some of the question on screen has not been in sight yet. Until then Enter reads on.
