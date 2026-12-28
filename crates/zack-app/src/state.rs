@@ -296,6 +296,10 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
+    /// The last day of a project, counted as in [`Timeline`].
+    Target(String, i32),
+    /// Which one of these issues to open: title, anchor, issues.
+    DueMenu(String, String, Vec<String>),
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
@@ -497,6 +501,9 @@ pub struct State {
     pub open: Option<String>,
     pub proj: Option<String>,
     pub ptab: PTab,
+    pub span: Span,
+    /// The end of a project while it is dragged.
+    pub drag: Option<(String, i32)>,
     pub side: Side,
     pub page: String,
     pub facts: bool,
@@ -693,6 +700,8 @@ impl State {
             open: None,
             proj: None,
             ptab: PTab::Overview,
+            span: Span::OPENS,
+            drag: None,
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
@@ -885,6 +894,26 @@ impl State {
     }
     pub fn is_board(&self) -> bool {
         self.board && matches!(self.screen, Screen::Issues | Screen::My)
+    }
+    pub fn on_roadmap(&self) -> bool {
+        self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
+    }
+    /// The middle of the roadmap never leaves the days on which something is planned.
+    pub fn show_span(&mut self, mut to: Span) {
+        let db = &self.db;
+        let ends = db.projects.iter().flat_map(|p| {
+            let marks = p.ms.iter().map(|m| m.day);
+            marks.chain(p.to).chain([p.from])
+        });
+        let due = db.issues.iter().filter_map(|i| Some(i.due.as_ref()?.day));
+        let (first, last) = ends
+            .chain(due)
+            .fold((0, Span::OPENS.days as i32), |(a, b), d| {
+                (a.min(d), b.max(d))
+            });
+        let half = to.days / 2.0;
+        to.from = to.from.clamp(first as f32 - half, last as f32 - half);
+        self.span = to;
     }
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
@@ -3239,6 +3268,32 @@ impl State {
                 });
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
             }
+            Act::Target(id, day) => {
+                let Some(p) = self.db.project(&id).cloned() else {
+                    return;
+                };
+                let date = self.db.timeline.date(day);
+                self.change(format!("{} ends {}", p.name, date.format("%b %-d")), |db| {
+                    let all = db.projects.iter_mut();
+                    all.filter(|x| x.id == id).for_each(|x| {
+                        x.to = Some(day);
+                        x.target = date.format("%b %-d %Y").to_string();
+                    });
+                });
+                let input = json!({"target_date": date.to_string()});
+                self.send("project.save", p.remote, input);
+            }
+            Act::DueMenu(title, anchor, ids) => {
+                let issues = ids.iter().filter_map(|id| self.db.issue(id));
+                let items = issues.map(|i| MenuItem {
+                    glyph: Glyph::Ring(i.st),
+                    text: format!("{} {}", i.number(), i.title),
+                    on: false,
+                    act: Act::Open(i.lasting().into()),
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, &title, &anchor, items);
+            }
             Act::Facts => self.facts = !self.facts,
             Act::Jump(k) => {
                 if k == "facts" {
@@ -3718,10 +3773,10 @@ impl State {
         let used: Vec<Bead> = self.db.projects.iter().map(|p| p.bead).collect();
         let target = chrono::NaiveDate::parse_from_str(&d.target, "%b %d %Y").ok();
         let day = match d.target.as_str() {
-            "Jan 30" => 90,
-            "Feb 27" => 118,
-            "Mar 27" => 146,
-            _ => target.map_or(0, |date| {
+            "Jan 30" => Some(90),
+            "Feb 27" => Some(118),
+            "Mar 27" => Some(146),
+            _ => target.map(|date| {
                 self.db.timeline.today
                     + (date - chrono::Local::now().date_naive()).num_days() as i32
             }),
