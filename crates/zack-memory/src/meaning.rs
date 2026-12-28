@@ -282,6 +282,7 @@ async fn found_among(
         Option<f64>,
         Option<i64>,
     );
+    // `OFFSET 0` keeps Postgres from reading texts that the condition before it leaves out.
     // Letters are compared with the 100 nearest texts: one that differs from the query by a typo
     // is among them. What the model has not read, or never reads, is compared as a whole.
     let rows: Vec<Columns> = sqlx::query_as(&format!(
@@ -320,7 +321,7 @@ async fn found_among(
             FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
             LEFT JOIN LATERAL (
                 SELECT body,to_tsvector('german',title||' '||body)||to_tsvector('english',title||' '||body)||to_tsvector('simple',title||' '||body) AS ts
-                    FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL
+                    FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL OFFSET 0
             ) f ON true
             WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8='' OR NOT f.ts @@ q.excluded)
             AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
@@ -336,7 +337,7 @@ async fn found_among(
                             WHEN v.whole THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
                         END AS body) t
-                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=100
+                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=100 OFFSET 0
             ) l ON l.alike>=0.35::float8 OR l.title>=0.3::float8
          ), ranked AS (
             SELECT kind,id,rev,title,at,source_ref,named,words IS NOT NULL AS said,alike,

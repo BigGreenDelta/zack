@@ -439,8 +439,7 @@ async fn a_passage_counts_only_for_the_text_it_was_made_from() {
     while w.read(16).await > 0 {}
     w.sql("UPDATE search_passages SET digest=NULL WHERE workspace_id=$1")
         .await;
-    let found = ask("Output must stay below", EntityKind::Page).await;
-    assert_eq!(found[0].excerpt.replace("**", ""), last);
+    assert_eq!(calibrate().await, last, "shown from the page itself");
     let mut tx = w.begin(Id::nil(), false).await;
     meaning::renew(&mut tx, w.workspace, "triples")
         .await
