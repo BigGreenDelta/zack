@@ -94,7 +94,7 @@ fn handled(s: &State) -> El {
             .role("button")
             .label(format!("Handled, {n}"))
             .expanded(open)
-            .on_press(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.pointer = !tx.by_keys();
                 // By pointer the chevron turns. All else in the list is told to stand still.
                 if !s.pointer {

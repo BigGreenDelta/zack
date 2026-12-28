@@ -413,7 +413,7 @@ pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
         .child(txt(label, META_M, t.ink));
     focusable(e.role("button").label(name).on_press(on(act)), t)
 }
-/// Quiet action in a table row or header. Its edge shows under the pointer only.
+/// Quiet action in a table row or header. No edge at all, a fill under the pointer.
 pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
     let e = motion::press(row())
         .h(24.0)
