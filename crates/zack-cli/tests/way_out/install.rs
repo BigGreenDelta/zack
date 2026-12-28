@@ -503,6 +503,9 @@ fn an_app_of_somebody_else_is_never_replaced_or_removed() {
     assert_eq!(super::home::tree(&life.home), before);
 }
 
+/// Paths and what is in them.
+type Files = Vec<(&'static str, String)>;
+
 fn version_1() -> String {
     plist("io.github.duozokker.zack").replace("zack-app", "zack-desktop")
 }
@@ -529,7 +532,7 @@ fn unpacked(dir: &str) -> Vec<(&'static str, String)> {
 const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Zack\nExec=zack-desktop %u\nIcon=io.github.duozokker.zack\nCategories=Office;\nTerminal=false\nMimeType=x-scheme-handler/zack;\n";
 const MENU: &str = ".local/share/applications/io.github.duozokker.zack.desktop";
 /// Copies of version 1 in the places where people had them, and things that only look like one.
-fn earlier(system: &str) -> (Vec<(&'static str, String)>, Vec<(&'static str, String)>) {
+fn earlier(system: &str) -> (Files, Files) {
     let mut theirs = vec![
         ("Downloads/zack/.git/HEAD", "ref".into()),
         (

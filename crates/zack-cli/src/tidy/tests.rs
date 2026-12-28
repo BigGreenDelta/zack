@@ -209,7 +209,7 @@ fn copies_go_to_the_trash_and_what_nobody_knows_is_not_even_named() {
     let all = ["Desktop/Zack", "Downloads/Zack"].map(|p| pc.at(p));
     let (moved, stays) = pc.rest();
     // The link went, too, but it is no copy.
-    let all = [&[before][..], &all, &[unpacked.clone()]].concat();
+    let all = [&[before][..], &all, std::slice::from_ref(&unpacked)].concat();
     assert_eq!((moved, stays), (all, vec![]));
     assert_eq!(pc.trash(), ["Zack", "Zack.2", "zack", "zack.2", "zack.3"]);
     for (path, text) in mine.iter().zip(texts) {
