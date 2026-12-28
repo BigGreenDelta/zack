@@ -9,7 +9,6 @@ zack-memory.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-hex.workspace = true
 tracing.workspace = true
 rten = "=0.28.0"
 rten-tensor = "=0.28.0"

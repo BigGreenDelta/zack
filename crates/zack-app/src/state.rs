@@ -3842,9 +3842,20 @@ impl State {
     pub fn results(&self) -> Vec<PalRow> {
         let raw = self.query.text.trim();
         let q = raw.to_lowercase();
+        // Of several words each is a whole one, the last may still be typed: "on" is not in
+        // "notifications".
+        let last = q.split_whitespace().count().saturating_sub(1);
         let hit = |t: &str| {
             let t = t.to_lowercase();
-            q.split_whitespace().all(|w| t.contains(w))
+            let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            q.split_whitespace().enumerate().all(|(n, w)| {
+                t.match_indices(w).any(|(at, _)| {
+                    let (before, after) = (&t[..at], &t[at + w.len()..]);
+                    last == 0
+                        || !letter(before.chars().next_back())
+                            && (n == last || !letter(after.chars().next()))
+                })
+            })
         };
         let mut out: Vec<PalRow> = vec![];
         let mut group = |title, items: Vec<PalItem>| {

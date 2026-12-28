@@ -12,7 +12,7 @@ pub use room::free_memory;
 use rten::{Model, NodeId, RunOptions, ThreadPool};
 use rten_tensor::{NdTensor, prelude::*};
 use sha2::{Digest, Sha256};
-use std::{fmt, io::Read, path::Path, sync::Arc};
+use std::{fmt, path::Path, sync::Arc};
 
 /// Stored beside every vector. Change it with the files or with the way text is prepared,
 /// and the server reads every document again.
@@ -165,13 +165,9 @@ fn unreadable(error: impl fmt::Display) -> Missing {
 }
 fn digest(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
-    let (mut hash, mut part) = (Sha256::new(), vec![0; 1 << 16]);
-    loop {
-        match file.read(&mut part)? {
-            0 => return Ok(hex::encode(hash.finalize())),
-            n => hash.update(&part[..n]),
-        }
-    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]

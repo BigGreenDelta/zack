@@ -23,12 +23,11 @@ pub async fn refresh(
     id: Id,
 ) -> Result<Id, ErrorCode> {
     let word = word(kind);
-    type Row = (i64, Time, String, String, String, String, String);
-    let (rev, changed_at, name, markdown, title, body, own): Row =
+    type Row = (i64, Time, String, String, String, String);
+    let (rev, changed_at, name, markdown, title, body): Row =
         sqlx::query_as(&format!(
             "WITH {OBJECTS} SELECT o.rev,o.changed_at,CASE WHEN o.kind='fact' THEN left(o.body,180) ELSE o.title END,
-             coalesce(o.body,''),f.title,f.body,CASE WHEN o.kind IN ('fact','comment') THEN '' ELSE o.title END
-             FROM objects o CROSS JOIN LATERAL (SELECT {FOLDED}) f
+             coalesce(o.body,''),f.title,f.body FROM objects o CROSS JOIN LATERAL (SELECT {FOLDED}) f
              WHERE o.kind=$2 AND o.id=$3"
         ))
         .bind(workspace)
@@ -53,7 +52,7 @@ pub async fn refresh(
     .await
     .map_err(db)?;
     // As written: `MW` and `mW` fold to the same words and mean something else.
-    let digest = Sha256::digest(format!("{own}\0{markdown}")).to_vec();
+    let digest = Sha256::digest(format!("{title}\0{markdown}")).to_vec();
     let first = document(tx, workspace, entity, rev, &title, &body, digest).await?;
     match kind {
         EntityKind::Page | EntityKind::Issue | EntityKind::Comment | EntityKind::Contact => {
