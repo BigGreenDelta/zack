@@ -4,13 +4,10 @@ DELETE FROM notification_outbox WHERE workspace_id=$1 AND id IN (
        SELECT o.id FROM notification_outbox o JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
        WHERE o.workspace_id=$1 AND o.available_at<now()-interval '30 days'
          AND o.status IN ('skipped','canceled','sent') AND (NOT o.uncertain OR o.slack_redacted)
-         AND (o.status<>'sent' OR ((o.slack_batch IS NOT NULL OR o.slack_redacted OR o.template_args->>'event'='edit'
+         AND (o.status<>'sent' OR ((o.slack_redacted OR o.template_args->>'event'='edit'
               OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
                 AND o.item='request:'||r.id::text AND r.issue_id IS NOT NULL)))
           AND (NOT e.undoable OR o.template_args->>'event'='edit')
-          AND NOT (o.id=o.slack_batch AND EXISTS(SELECT FROM notification_outbox m JOIN requests r
-             ON r.workspace_id=m.workspace_id AND r.id=split_part(m.item,':',2)::uuid
-             WHERE m.workspace_id=$1 AND m.slack_batch=o.id AND r.state IN ('pending','pending_release','fallback')))
           AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=$1 AND p.item=o.item AND p.status IN ('pending','claimed'))
           AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item='request:'||r.id::text
              AND r.state IN ('pending','fallback','pending_release','released','open'))

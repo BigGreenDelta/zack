@@ -198,6 +198,7 @@ impl Lab {
             home: Default::default(),
             limiter: Default::default(),
             mcp: Default::default(),
+            taps: Default::default(),
             core,
             slack: Api { base, ..Api::new() },
             config: ServerConfig {
@@ -340,6 +341,7 @@ impl Lab {
             .router()
             .oneshot(
                 Request::post(path)
+                    .header("content-type", "application/json")
                     .header("x-slack-request-timestamp", now)
                     .header(
                         "x-slack-signature",
@@ -355,12 +357,7 @@ impl Lab {
             serde_json::from_slice(&to_bytes(result.into_body(), 8192).await.unwrap()).unwrap(),
         )
     }
-    async fn finish_assignment_window(&self) {
-        self.sql("UPDATE notification_outbox SET available_at=now() WHERE workspace_id=$1 AND status='pending'
-            AND template_args->>'event'='issue.assigned' AND attempts=0 AND reason IS NULL").await;
-    }
     async fn drain(&self) {
-        self.finish_assignment_window().await;
         for _ in 0..15 {
             if !tick(&self.app, self.ws).await.unwrap() {
                 return;
@@ -417,7 +414,6 @@ async fn oauth_cutover_blocker_and_one_tap_answer() {
     )
     .await;
     l.op(l.agent,"session.beat",json!({"session_id":Id::new_v4(),"state":"waiting_for_human","listener":true,"issue":blocked})).await;
-    l.finish_assignment_window().await;
     let (one, two) = tokio::join!(tick(&l.app, l.ws), tick(&l.app, l.ws));
     assert_ne!(one.unwrap(), two.unwrap());
     assert_eq!(l.fake.lock().unwrap().posts[0].1["channel"], "DB");
@@ -501,6 +497,7 @@ async fn oauth_cutover_blocker_and_one_tap_answer() {
         .oneshot(
             Request::post("/slack")
                 .header("cookie", &l.cookie)
+                .header("sec-fetch-site", "same-origin")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(body))
                 .unwrap(),
@@ -600,6 +597,7 @@ async fn restricted_rollout_quiet_hours_and_private_cards() {
         l.router().oneshot(
             Request::post("/slack")
                 .header("cookie", &l.cookie)
+                .header("sec-fetch-site", "same-origin")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(body))
                 .unwrap(),
@@ -747,3 +745,23 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
 
 #[path = "review.rs"]
 mod review;
+
+/// The agent can have gone on without the person. Slack does not repeat with what.
+#[tokio::test]
+async fn a_question_past_its_deadline_says_so() {
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
+    let mut l = Lab::new(&url).await;
+    l.install().await;
+    l.enable().await;
+    l.ask().await;
+    l.sql(
+        "UPDATE requests SET state='fallback',body=body||'{\"fallback\":\"I wait\"}' WHERE workspace_id=$1",
+    )
+    .await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 1);
+    let post = f.posts[0].1.to_string();
+    assert!(post.contains("Proceed? The deadline has passed. If the agent already went on"));
+    assert!(!post.contains("I wait"), "{post}");
+}

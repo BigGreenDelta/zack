@@ -1,5 +1,3 @@
-#[path = "summary.rs"]
-mod summary;
 use super::{Failure::*, *};
 use std::sync::{Arc, atomic::Ordering};
 use tokio::sync::watch;
@@ -135,18 +133,14 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
 }
 
 pub(crate) async fn health(app: &App, tx: &mut Tx<'_>, ws: Id) -> Result<Value, ErrorCode> {
-    // Compare on every health or settings read. Reporting a mismatch must
-    // never reactivate a worker or discard another replica's backlog.
-    let people = audience(app).unwrap_or_default();
-    let (active,age,mismatch):(bool,Option<i64>,bool)=sqlx::query_as(
+    let (active,age):(bool,Option<i64>)=sqlx::query_as(
         "SELECT slack_active AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND enabled AND slack_bot IS NOT NULL AND archived_at IS NULL),
          (SELECT floor(extract(epoch FROM now()-min(CASE WHEN status='pending' THEN available_at ELSE claim_until END)))::bigint
           FROM notification_outbox WHERE workspace_id=$1 AND item IS NOT NULL AND
-          ((status='pending' AND available_at<=now()) OR (status='claimed' AND claim_until<=now()))),
-          slack_active<>(cardinality($2::uuid[])>0) OR slack_people<>$2
-          FROM workspaces WHERE id=$1").bind(ws).bind(people).fetch_one(&mut **tx).await.map_err(db)?;
+          ((status='pending' AND available_at<=now()) OR (status='claimed' AND claim_until<=now())))
+          FROM workspaces WHERE id=$1").bind(ws).fetch_one(&mut **tx).await.map_err(db)?;
     let live = app.slack.heartbeat.load(Ordering::Acquire) > chrono::Utc::now().timestamp() - 60;
-    Ok(json!({"running":active&&live,"oldest_due_seconds":age,"audience_mismatch":mismatch}))
+    Ok(json!({"running":active&&live,"oldest_due_seconds":age}))
 }
 
 pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
@@ -209,7 +203,6 @@ struct Job {
     expired: bool,
     redaction: bool,
     tap_failed: bool,
-    batch: bool,
     uncertain: bool,
     post_outcome: Option<String>,
     oldest: String,
@@ -226,7 +219,7 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
         .await
         .map_err(db)?;
     let Some(r) = row else { return Ok(None) };
-    let mut job = Job {
+    let job = Job {
         ws,
         id: r.get("id"),
         lease: r.get("lease"),
@@ -241,20 +234,11 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
         expired: r.get("expired"),
         tap_failed: r.get::<Value, _>("template_args")["tap_failed"] == true,
         redaction: r.get::<Value, _>("template_args").get("redact").is_some(),
-        batch: r.get::<Option<Id>, _>("slack_batch").is_some(),
         uncertain: r.get("uncertain"),
         post_outcome: r.get("post_outcome"),
         oldest: r.get("oldest"),
         dm: r.get("dm"),
     };
-    if job.batch
-        || (job.event != "edit"
-            && !job.uncertain
-            && (job.event == "issue.assigned" || r.get::<bool, _>("delayed")))
-    {
-        let morning = r.get::<Option<&str>, _>("reason") == Some("quiet_hours");
-        job.batch = summary::group(&mut tx, &job, morning).await?;
-    }
     tx.commit().await.map_err(db)?;
     Ok(Some(job))
 }
@@ -304,9 +288,6 @@ async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
       .bind(ws).bind(j.id).bind(j.lease).bind(state).bind(why).bind(&ts)
       .bind(seconds as f64).bind(state=="sent" || matches!(why,Some("post_rate_limited"|"reconciled")))
       .execute(&mut *tx).await.map_err(db)?;
-    if finished.rows_affected() == 1 && j.batch {
-        summary::finish(&mut tx, &j).await?;
-    }
     if finished.rows_affected() == 1 && j.redaction && ts.is_some() {
         sqlx::query(
             "UPDATE notification_outbox src SET slack_redacted=true FROM notification_outbox edit
@@ -342,7 +323,7 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
     if audience(app).is_none() || (!j.redaction && !j.uncertain && !enabled_for(app, j.person)) {
         return Err(Skip("not_enabled"));
     }
-    if j.expired && !j.batch && !j.uncertain {
+    if j.expired && !j.uncertain {
         return Err(Skip("expired"));
     }
     let mut tx = app.scoped(j.ws, j.person).await?;
@@ -640,8 +621,7 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         // until the decision closes or the original outcome is known.
         if !complete || j.post_outcome.as_deref() != Some("post_5xx") {
             let mut tx = app.scoped(j.ws, j.person).await?;
-            let open =
-                j.batch || (j.event == "request.opened" && open_decision(&mut tx, j).await?);
+            let open = j.event == "request.opened" && open_decision(&mut tx, j).await?;
             if !open {
                 return Err(Permanent("unknown_delivery"));
             }
@@ -649,13 +629,7 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
                 return Err(Retry("unknown_delivery", 0));
             }
         }
-        if j.batch && !enabled_for(app, j.person) {
-            return Err(Retry("pilot_changed", 0));
-        }
-        if !j.batch {
-            // Resolve all ambiguous posts before grouping the due retries.
-            return Err(Retry("reconciled", 0));
-        }
+        return Err(Retry("reconciled", 0));
     }
     if !enabled_for(app, j.person) {
         return Err(Skip("not_enabled"));
@@ -674,7 +648,7 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         return Err(Permanent("dm_changed"));
     }
     // Resolve a possible prior post before suppressing an obsolete retry.
-    if j.expired && !j.batch {
+    if j.expired {
         return Err(Skip("expired"));
     }
     if recipient(app, j, bot, team).await? != (uid, email) {
@@ -684,31 +658,13 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
     // Serialize the visibility read and the receipt update with a competing
     // privacy transition. Release the workspace before contacting Slack.
     super::lock(&mut tx, j.ws).await?;
-    let mut refresh = None;
-    let previous: Option<String> = if j.batch {
-        None
-    } else if j.event == "edit" {
-        // A grouped item has no individual card. Refresh the original
-        // summary in its DM and never replace it with a single item.
-        let (ts, batch): (String, Option<Id>) = sqlx::query_as(
-            "SELECT original.provider_receipt,src.slack_batch FROM notification_outbox src
-             JOIN notification_outbox original ON original.workspace_id=src.workspace_id
-               AND original.id=coalesce(src.slack_batch,src.id)
-             WHERE src.workspace_id=$1 AND src.connector_id=$2 AND src.item=$3 AND src.recipient=$4
-               AND src.status='sent' AND src.template_args->>'event'<>'edit' AND original.dm=$5
-               AND original.provider_receipt IS NOT NULL
-             ORDER BY src.commit_seq DESC LIMIT 1",
-        )
-        .bind(j.ws)
-        .bind(j.connector)
-        .bind(&j.item)
-        .bind(j.person)
-        .bind(channel)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Skip("no_message"))?;
-        refresh = batch;
-        Some(ts)
+    let previous: Option<String> = if j.event == "edit" {
+        Some(sqlx::query_scalar("SELECT provider_receipt FROM notification_outbox
+            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent'
+            AND template_args->>'event'<>'edit' AND provider_receipt IS NOT NULL
+            ORDER BY commit_seq DESC LIMIT 1")
+            .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
+            .fetch_optional(&mut *tx).await?.ok_or(Skip("no_message"))?)
     } else {
         let newer:bool=sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM notification_outbox o JOIN notification_outbox n
@@ -722,11 +678,7 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         }
         None
     };
-    let mut message = if j.batch || refresh.is_some() {
-        summary::render(app, &mut tx, j, refresh).await?
-    } else {
-        render(app, &mut tx, j, previous.is_some()).await?
-    };
+    let mut message = render(app, &mut tx, j, previous.is_some()).await?;
     if let Some(ts) = &previous {
         // An ordinary update can expose a previously redacted title. Record
         // this before the network call so a crash cannot hide the receipt.
@@ -806,62 +758,13 @@ pub(crate) fn verify_answer(
     ))
 }
 
-fn decision_context(r: &PgRow, body: &Value, buttons: bool) -> String {
-    let mut lines = vec![r.get::<String, _>("requester")];
-    if let Some(number) = r.get::<Option<i64>, _>("number") {
-        lines.push(format!("Z-{number} · {}", r.get::<&str, _>("title")));
-    }
-    let minutes = r.get::<i64, _>("minutes");
-    if minutes > 0 && r.get::<&str, _>("state") == "pending" && r.get::<bool, _>("timely") {
-        lines.push(format!("Waiting {minutes} min"));
-    }
-    let mut text = lines.join(" · ");
-    if let Some(when) = r.get::<Option<&str>, _>("local_deadline") {
-        if let Some(fallback) = body["fallback"].as_str() {
-            text.push_str(&format!("\nNo answer by {when} → {fallback}"));
-        } else {
-            text.push_str(&format!("\nAnswer by {when}"));
-        }
-    }
-    if !buttons {
-        if let Some(recommended) = body["recommended"].as_str() {
-            text.push_str(&format!("\nRecommended · {recommended}"));
-        }
-        for option in body["options"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if text.len() + option.len() > 24000 {
-                text.push_str("\nSee all choices in Zack.");
-                break;
-            }
-            text.push_str(&format!("\n• {option}"));
-        }
-    }
-    text
-}
-
 async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<Value, Failure> {
     let (kind, id) = j.item.split_once(':').ok_or(Skip("invalid_item"))?;
     let id: Id = id.parse().map_err(|_| Skip("invalid_item"))?;
     let mut buttons = vec![];
-    let mut context = None;
     let (text, path, fallback) = if kind == "issue" {
-        let r = sqlx::query(
-            "SELECT i.number,i.title,i.assignee_id,i.status,i.scope,a.name AS author
-            FROM issues i JOIN notification_outbox o ON o.workspace_id=i.workspace_id AND o.id=$3
-            JOIN audit_events e ON e.workspace_id=i.workspace_id AND e.id=o.event_id
-            JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
-            WHERE i.workspace_id=$1 AND i.id=$2 AND i.archived_at IS NULL",
-        )
-        .bind(j.ws)
-        .bind(id)
-        .bind(j.id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Skip("removed"))?;
+        let r=sqlx::query("SELECT number,title,assignee_id,status,scope FROM issues WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
+          .bind(j.ws).bind(id).fetch_optional(&mut **tx).await?.ok_or(Skip("removed"))?;
         let assigned = r.get::<Option<Id>, _>("assignee_id") == Some(j.person);
         let status = r.get::<&str, _>("status");
         if r.get::<&str, _>("scope") != "workspace" {
@@ -888,38 +791,26 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             _ if assigned => "Assigned to you",
             _ => "Assignment changed",
         };
-        let author = r.get::<&str, _>("author");
-        let label = match j.event.as_str() {
-            "issue.assigned" => format!("{author} assigned you"),
-            "issue.done" => format!("{author} completed"),
-            _ => label.to_owned(),
-        };
-        let text = format!(
-            "{label} · Z-{} · {}",
-            r.get::<i64, _>("number"),
-            r.get::<&str, _>("title")
-        );
-        (text.clone(), format!("issues/{id}"), text)
+        (
+            format!(
+                "{label} · Z-{} · {}",
+                r.get::<i64, _>("number"),
+                r.get::<&str, _>("title")
+            ),
+            format!("issues/{id}"),
+            if status == "done" {
+                "Zack work completed"
+            } else {
+                "Zack assignment"
+            },
+        )
     } else {
         let r = sqlx::query(&format!(
             "SELECT r.*,coalesce(r.deadline>clock_timestamp(),true) AS timely,
-            i.number,i.title,author.name AS requester,k.minutes AS key_minutes,
-            to_char(r.deadline AT TIME ZONE recipient.slack_zone,'YYYY-MM-DD HH24:MI')||' '||recipient.slack_zone AS local_deadline,
-            to_char(answer.created_at AT TIME ZONE recipient.slack_zone,'YYYY-MM-DD HH24:MI')||' '||recipient.slack_zone AS local_answer,
-            floor(extract(epoch from clock_timestamp()-r.created_at)/60)::bigint AS minutes,
-            answer.name AS answered_by,answer.choice,
             coalesce(claimant.owner_id,claimant.id) AS releaser,
-            {public} AS public, {visible} AS visible
-            FROM requests r JOIN actors author ON author.workspace_id=r.workspace_id AND author.id=r.requester_id
+            recipient.name, i.id AS open_issue, {public} AS public, {visible} AS visible
+            FROM requests r LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
             JOIN actors recipient ON recipient.workspace_id=r.workspace_id AND recipient.id=$3
-            LEFT JOIN key_batches k ON k.workspace_id=r.workspace_id AND k.request_id=r.id AND r.kind='key'
-            LEFT JOIN LATERAL (
-                SELECT a.name,m.created_at,m.reply->>'text' AS choice FROM request_messages m
-                JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.author_id
-                WHERE m.workspace_id=r.workspace_id AND m.request_id=r.id AND m.reply->>'type'='answer'
-                ORDER BY m.sync_seq DESC LIMIT 1
-            ) answer ON r.state='answered'
-            LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
             LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.archived_at IS NULL
             WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL",
             public = zack_core::slack_request_visible_sql(None),
@@ -952,7 +843,15 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             "key" => "Zack key request",
             _ => return Err(Skip("unsupported")),
         };
-        let text = if target
+        let choice = r.get::<Option<Value>, _>("outcome").and_then(|v| {
+            body["options"]
+                .as_array()?
+                .iter()
+                .find(|o| **o == v["text"])?
+                .as_str()
+                .map(str::to_owned)
+        });
+        let mut text = if target
             && category == "ask"
             && (state == "fallback" || (state == "pending" && r.get::<bool, _>("timely")))
         {
@@ -961,23 +860,22 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                if options.len() <= 24
-                    && options
-                        .iter()
-                        .all(|o| o.as_str().is_some_and(|s| s.chars().count() <= 75))
+                // Drawn as on every card, and nobody agrees here to what cannot be seen either.
+                let labels: Option<Vec<_>> = options
+                    .iter()
+                    .map(|o| o.as_str().map(crate::spelled))
+                    .collect();
+                if let Some(labels) = labels
+                    && labels.len() <= 24
+                    && labels.iter().all(|s| s.chars().count() <= 75)
+                    && !crate::hides(&body)
                     && app.config.slack_signing_secret.is_some()
                 {
-                    let primary = options.iter().position(|o| o == &body["recommended"]);
-                    for (i, label) in options.iter().enumerate() {
-                        let mut button = json!({"type":"button","text":{"type":"plain_text","text":label},
-                          "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)});
-                        if primary == Some(i) {
-                            button["style"] = json!("primary");
-                        }
-                        buttons.push(button);
+                    for (i, label) in labels.iter().enumerate() {
+                        buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
+                          "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
                     }
                 }
-                context = Some(decision_context(&r, &body, !buttons.is_empty()));
                 body["question"]
                     .as_str()
                     .ok_or(Skip("invalid_question"))?
@@ -991,20 +889,11 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             && state == "answered"
             && r.get::<bool, _>("public")
         {
-            if let (Some(name), Some(at)) = (
-                r.get::<Option<&str>, _>("answered_by"),
-                r.get::<Option<&str>, _>("local_answer"),
-            ) {
-                context = Some(format!(
-                    "Answered by {name} at {} · {}",
-                    at,
-                    r.get::<&str, _>("choice")
-                ));
+            let name = r.get::<&str, _>("name");
+            match choice {
+                Some(answer) => format!("Answered by {name} · {answer}"),
+                None => format!("Answered by {name}"),
             }
-            body["question"]
-                .as_str()
-                .unwrap_or("Question answered.")
-                .to_owned()
         } else if target
             && r.get::<bool, _>("timely")
             && matches!(
@@ -1012,25 +901,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 ("handoff", "pending_release") | ("key" | "takeover", "pending")
             )
         {
-            if r.get::<bool, _>("public") {
-                context = Some(decision_context(&r, &body, true));
-                match category {
-                    "handoff" => format!(
-                        "Release handoff · {}",
-                        body["need"].as_str().unwrap_or("Review work")
-                    ),
-                    "takeover" => format!(
-                        "Take over · {}",
-                        body["instruction"].as_str().unwrap_or("Review request")
-                    ),
-                    _ => match r.get::<Option<i32>, _>("key_minutes") {
-                        Some(minutes) => format!("Approve key access for {minutes} min"),
-                        None => "Approve key access".into(),
-                    },
-                }
-            } else {
-                "A private request needs your answer.".into()
-            }
+            format!("{fallback} needs your decision.")
         } else if r.get::<Id, _>("requester_id") == j.person
             && matches!(state, "answered" | "delivered")
         {
@@ -1040,11 +911,10 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 ("Your question was answered.", "question")
             };
             match body[field].as_str().filter(|_| r.get::<bool, _>("public")) {
-                Some(context) if state == "answered" => format!(
-                    "{summary} {context} · {}",
-                    r.get::<Option<&str>, _>("choice").unwrap_or_default()
-                ),
-                Some(context) => format!("{summary} {context}"),
+                Some(context) => match choice {
+                    Some(answer) => format!("{summary} {context} · {answer}"),
+                    None => format!("{summary} {context}"),
+                },
                 None => summary.to_owned(),
             }
         } else if existing {
@@ -1052,49 +922,29 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         } else {
             return Err(Skip("superseded"));
         };
-        let text = if j.tap_failed && target && state != "answered" && r.get::<bool, _>("public") {
-            if state == "pending" && r.get::<bool, _>("timely") || state == "fallback" {
+        if target && category == "ask" && state == "fallback" {
+            // Without the words of the fallback, as for every other detail here.
+            text.push_str(" The deadline has passed. If the agent already went on, an answer now does not reach it by itself.");
+        }
+        if j.tap_failed && target && state != "answered" && r.get::<bool, _>("public") {
+            text = if state == "fallback" || (state == "pending" && r.get::<bool, _>("timely")) {
                 format!("Your answer did not arrive. Please try again.\n{text}")
             } else {
                 "Your answer did not arrive. This question has closed.".into()
-            }
-        } else {
-            text
-        };
+            };
+        }
         // The approval page belongs to the target, not the requester.
         let path = if target {
             format!("approve/{id}")
         } else {
-            r.get::<Option<Id>, _>("issue_id")
-                .filter(|_| {
-                    r.get::<bool, _>("public") && r.get::<Option<i64>, _>("number").is_some()
-                })
+            r.get::<Option<Id>, _>("open_issue")
+                .filter(|_| r.get::<bool, _>("public"))
                 .map(|issue| format!("issues/{issue}"))
                 .unwrap_or_default()
         };
-        let author = r.get::<&str, _>("requester");
-        let preview = if !r.get::<bool, _>("public") {
-            if target && matches!(state, "pending" | "fallback" | "pending_release") {
-                format!("{author} needs your answer")
-            } else {
-                "Private request updated".into()
-            }
-        } else if target && category == "ask" && state == "answered" {
-            context
-                .clone()
-                .unwrap_or_else(|| "Question answered".into())
-        } else if target && matches!(state, "pending" | "fallback" | "pending_release") {
-            format!("{author} asks: {text}")
-        } else {
-            text.clone()
-        };
-        (text, path, preview)
+        (text, path, fallback)
     };
-    let mut message = card(app, j, &text, &path, &fallback, buttons);
-    if let Some(details) = context {
-        sections(message["blocks"].as_array_mut().unwrap(), &details);
-    }
-    Ok(message)
+    Ok(card(app, j, &text, &path, fallback, buttons))
 }
 
 fn card(
@@ -1110,24 +960,7 @@ fn card(
         "action_id":"zack.open","url":format!("{}/{path}",app.core.public_origin)}),
     );
     let mut blocks = vec![];
-    sections(&mut blocks, text);
-    blocks[0]["block_id"] = json!(j.id);
-    blocks.push(json!({"type":"actions","elements":buttons}));
-    let preview: String = fallback
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(240)
-        .collect();
-    let preview = preview
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    json!({"text":preview,"mrkdwn":false,"parse":"none","blocks":blocks,"unfurl_links":false,"unfurl_media":false})
-}
-
-fn sections(blocks: &mut Vec<Value>, text: &str) {
+    let text = crate::spelled(text);
     let mut chars = text.chars();
     loop {
         let part: String = chars.by_ref().take(2900).collect();
@@ -1136,6 +969,9 @@ fn sections(blocks: &mut Vec<Value>, text: &str) {
         }
         blocks.push(json!({"type":"section","text":{"type":"plain_text","text":part}}));
     }
+    blocks[0]["block_id"] = json!(j.id);
+    blocks.push(json!({"type":"actions","elements":buttons}));
+    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
 }
 
 #[cfg(test)]

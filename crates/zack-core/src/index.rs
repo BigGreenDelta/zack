@@ -40,13 +40,12 @@ async fn enqueue(
 ) -> Result<(), ErrorCode> {
     sqlx::query(
         "INSERT INTO notification_outbox(workspace_id,event_id,connector_id,destination,template_args,
-                                        recipient,item,commit_seq,status,reason,available_at)
+                                        recipient,item,commit_seq,status,reason)
          SELECT c.workspace_id,e.id,c.id,a.id::text||':'||$3,jsonb_build_object('event',$4::text),
                 a.id,$3,e.sync_seq,CASE WHEN w.slack_active AND a.id=ANY(w.slack_people)
                   THEN 'pending' ELSE 'skipped' END,
                 CASE WHEN NOT w.slack_active THEN 'disabled'
-                  WHEN NOT a.id=ANY(w.slack_people) THEN 'not_enabled' END,
-                CASE WHEN $4='issue.assigned' THEN clock_timestamp()+interval '3 seconds' ELSE now() END
+                  WHEN NOT a.id=ANY(w.slack_people) THEN 'not_enabled' END
          FROM connectors c JOIN workspaces w ON w.id=c.workspace_id
          JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
          JOIN actors a ON a.workspace_id=w.id AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
@@ -78,14 +77,7 @@ pub async fn announce_issue(
     if name == "issue.done" {
         // A prerequisite can unblock several issues owned by the same person.
         // Include agents working on the dependent issue even with Slack off.
-        let actor: Id =
-            sqlx::query_scalar("SELECT actor_id FROM audit_events WHERE workspace_id=$1 AND id=$2")
-                .bind(workspace)
-                .bind(event)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(db)?;
-        let waiting:Vec<Id>=sqlx::query_scalar(
+        let mut waiting:Vec<Id>=sqlx::query_scalar(
             "WITH dependents AS (
                SELECT i.id,coalesce(i.assignee_id,i.creator_id) AS who FROM issue_relations r
                JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.to_id
@@ -98,15 +90,22 @@ pub async fn announce_issue(
                WHERE i.workspace_id=$1 AND i.id=$2 AND i.assignee_id IS NOT NULL
                  AND e.safe_changes @> jsonb_build_array(jsonb_build_object('field','assignee','after',i.assignee_id))
                ORDER BY e.sync_seq DESC LIMIT 1)
-             SELECT who FROM dependents WHERE who<>$3 UNION
+             SELECT who FROM dependents UNION
              SELECT c.actor_id FROM dependents d JOIN agent_sessions s ON s.workspace_id=$1 AND s.issue_id=d.id
              JOIN connections c ON c.workspace_id=$1 AND c.id=s.connection_id
-             JOIN actors a ON a.workspace_id=$1 AND a.id=c.actor_id
              WHERE s.archived_at IS NULL AND c.revoked_at IS NULL AND s.state='waiting_for_human'
-               AND (a.kind='agent' OR c.actor_id<>$3)
-             UNION SELECT who FROM assignment WHERE who<>assignee_id AND who<>$3"
-        ).bind(workspace).bind(issue.id).bind(actor).fetch_all(&mut **tx).await.map_err(db)?;
+             UNION SELECT who FROM assignment WHERE who<>assignee_id"
+        ).bind(workspace).bind(issue.id).fetch_all(&mut **tx).await.map_err(db)?;
         if !waiting.is_empty() {
+            let actor: Id = sqlx::query_scalar(
+                "SELECT actor_id FROM audit_events WHERE workspace_id=$1 AND id=$2",
+            )
+            .bind(workspace)
+            .bind(event)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+            waiting.retain(|person| *person != actor);
             let mut frame = crate::sync::Frame::default();
             frame.signal(
                 event,
@@ -244,7 +243,7 @@ async fn queue_redactions(
          JOIN connectors c ON c.workspace_id=w.id AND c.enabled AND c.archived_at IS NULL
            AND c.slack_bot=src.slack_bot AND c.external_account_id=src.external_account_id
          LEFT JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
-         WHERE w.id=$1 AND o.template_args->>'event'<>'edit' AND NOT o.slack_redacted AND o.slack_batch IS NULL
+         WHERE w.id=$1 AND o.template_args->>'event'<>'edit' AND NOT o.slack_redacted
            AND ((o.status='sent' AND o.provider_receipt IS NOT NULL)
              OR o.uncertain OR (o.connector_id=c.id AND o.status='claimed'))
          ON CONFLICT DO NOTHING"
