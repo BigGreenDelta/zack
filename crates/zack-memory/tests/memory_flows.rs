@@ -1133,6 +1133,50 @@ async fn lexical_search_stems_german_and_recovers_typos() {
 }
 
 #[tokio::test]
+async fn russian_forms_find_only_what_the_reader_can_open() {
+    let w = World::new().await;
+    let page = w
+        .page(w.ada, "garden", "Garden", "В саду растут Ёлки.")
+        .await;
+    let hidden = w.save(w.ada, private("park", "Парк", "Под ёлкой.")).await;
+    let fact = w.fact(hidden.id, "Здесь ёлка.", at("2026-01-01")).await;
+    let issue = w.issue(1, "Посадить ёлку", "", "private", w.ada).await;
+
+    // No shared trigrams. The page and fact need the new postings, the issue has none yet.
+    let query = "елками";
+    let hits = w.find(w.bob, query).await;
+    assert_eq!(sources(&hits), [page_ref(&page)]);
+    assert_eq!(hits[0].found_by, FoundBy::Similarity);
+    assert!(hits[0].excerpt.contains("**Ёлки**"), "{}", hits[0].excerpt);
+    assert!(w.find(w.bob, "Garden -елками").await.is_empty());
+    assert_eq!(w.find(w.bob, "ёлки").await[0].found_by, FoundBy::Words);
+
+    let mut expected = vec![
+        page_ref(&page),
+        page_ref(&hidden),
+        object("fact", fact.id),
+        object("issue", issue),
+    ];
+    expected.sort();
+    let check = async || {
+        let mut found = sources(&w.find(w.ada, query).await);
+        found.sort();
+        assert_eq!(found, expected);
+        for actor in [w.bob, w.agent] {
+            assert_eq!(sources(&w.find(actor, query).await), [page_ref(&page)]);
+        }
+    };
+    check().await;
+    let mut tx = w.begin(w.ada, false).await;
+    index::refresh(&mut tx, w.workspace, EntityKind::Issue, issue)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    check().await;
+    w.done().await;
+}
+
+#[tokio::test]
 async fn search_covers_every_visible_kind_with_filters_and_pages() {
     let w = World::new().await;
     let page = PageSaveInput {
@@ -1990,6 +2034,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
+        "9008_russian_search.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)

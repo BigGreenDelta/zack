@@ -1,0 +1,33 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
+-- Russian also reads Latin words as English. Keep its positions separate so
+-- an English query scores a mixed text exactly as it did before.
+CREATE FUNCTION zack_russian(body text) RETURNS tsvector
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT CASE WHEN body ~ '[А-Яа-яЁё]' THEN to_tsvector('russian',body) ELSE ''::tsvector END
+$$;
+ALTER TABLE search_documents ADD COLUMN ts_ru tsvector GENERATED ALWAYS AS (
+    zack_russian(title||' '||normalized_text)
+) STORED;
+
+CREATE OR REPLACE FUNCTION zack_search_terms(d search_documents) RETURNS SETOF text
+LANGUAGE sql STABLE AS $$
+    SELECT 'w' || word FROM unnest(tsvector_to_array(d.ts_multi)) word
+    UNION SELECT 'w' || word FROM unnest(tsvector_to_array(d.ts_ru)) word
+    UNION SELECT 'w' || word FROM unnest(tsvector_to_array(d.search)) word
+    UNION SELECT 't' || gram FROM unnest(show_trgm(lower(d.title)||' '||d.normalized_text)) gram
+$$;
+
+-- Existing documents need only the new words. Leave passages and revisions alone.
+ALTER TABLE search_documents NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE search_postings NO FORCE ROW LEVEL SECURITY;
+INSERT INTO search_postings
+    SELECT d.workspace_id,d.id,'w'||word FROM search_documents d
+    CROSS JOIN LATERAL (
+        SELECT unnest(tsvector_to_array(d.ts_ru))
+        EXCEPT SELECT unnest(tsvector_to_array(d.ts_multi))
+        EXCEPT SELECT unnest(tsvector_to_array(d.search))
+    ) added(word) WHERE d.ts_ru <> ''::tsvector;
+ALTER TABLE search_postings FORCE ROW LEVEL SECURITY;
+ALTER TABLE search_documents FORCE ROW LEVEL SECURITY;
