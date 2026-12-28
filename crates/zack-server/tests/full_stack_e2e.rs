@@ -753,7 +753,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
     let stack = Stack::new().await;
     let cli = stack.cli("Codex").await;
     for (path, catalog, bytes) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_918),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_904),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830),
     ] {
         let reply = cli.rpc(&stack, path, "tools/list", json!({})).await;

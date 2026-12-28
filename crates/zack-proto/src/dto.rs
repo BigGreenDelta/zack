@@ -1873,19 +1873,6 @@ pub struct WaitPage {
     )]
     #[schemars(with = "Outcome")]
     pub current: Option<Outcome>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "String")]
-    pub receipt: Option<String>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Ack {
-    pub session_id: Id,
-    pub through: Seq,
 }
 #[derive(
     Debug, Clone, PartialEq, PartialOrd, Ord, Eq, Hash, Serialize, Deserialize, JsonSchema,
@@ -3474,23 +3461,8 @@ pub struct RequestWaitInput {
     #[schemars(range(min = 1, max = 100))]
     #[schemars(with = "u32")]
     pub limit: Option<u32>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Id")]
-    pub session_id: Option<Id>,
 }
 pub type RequestWaitOutput = WaitPage;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RequestAckInput {
-    pub session_id: Id,
-    pub through: Seq,
-    pub receipt: String,
-}
-pub type RequestAckOutput = Ack;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeyListInput {

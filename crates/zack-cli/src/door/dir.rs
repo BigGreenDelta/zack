@@ -44,7 +44,6 @@ mod sys {
             target_arch = "powerpc64"
         ));
         pub type Mode = u32;
-        pub const O_APPEND: c_int = 0x400;
         pub const O_CREAT: c_int = 0x40;
         pub const O_EXCL: c_int = 0x80;
         pub const O_NONBLOCK: c_int = 0x800;
@@ -61,7 +60,6 @@ mod sys {
     mod os {
         use std::ffi::c_int;
         pub type Mode = u16;
-        pub const O_APPEND: c_int = 0x8;
         pub const O_CREAT: c_int = 0x200;
         pub const O_EXCL: c_int = 0x800;
         pub const O_NONBLOCK: c_int = 0x4;
@@ -102,8 +100,6 @@ pub enum Access {
     Read,
     /// Creates the file when it is missing.
     Lock,
-    /// Creates the file when it is missing.
-    Append,
     /// The file must not exist yet.
     New,
 }
@@ -112,7 +108,6 @@ impl Access {
         match self {
             Self::Read => sys::O_RDONLY,
             Self::Lock => sys::O_RDWR | sys::O_CREAT,
-            Self::Append => sys::O_WRONLY | sys::O_APPEND | sys::O_CREAT,
             Self::New => sys::O_WRONLY | sys::O_CREAT | sys::O_EXCL,
         }
     }

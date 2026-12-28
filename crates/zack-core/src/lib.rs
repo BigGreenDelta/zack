@@ -361,12 +361,8 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat and an acknowledgment change no shared state, so they wake nobody.
-        let quiet = match op {
-            "session.beat" => sync::progress(tx, p.workspace).await? == start,
-            "request.ack" => true,
-            _ => false,
-        };
+        // A repeated heartbeat changes no shared state, so it wakes nobody.
+        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {
@@ -503,9 +499,6 @@ impl Core {
             }
             Input::RequestWait(v) => {
                 serde_json::to_value(requests::request_wait(tx, call, *v).await?)
-            }
-            Input::RequestAck(v) => {
-                serde_json::to_value(requests::request_ack(tx, call, *v).await?)
             }
             Input::KeyList(v) => {
                 serde_json::to_value(zack_vault::store::list(tx, root()?, auth, *v).await?)

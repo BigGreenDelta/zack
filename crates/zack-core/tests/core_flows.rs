@@ -1354,7 +1354,7 @@ async fn handoffs_are_claimed_released_and_delivered() {
     let first = w
         .wait(
             w.ada_agent,
-            json!({"since":"0","seconds":0,"session_id":session}),
+            json!({"since":"0","seconds":0}),
         )
         .await;
     assert_eq!(first["items"][0]["text"], "Half way");
@@ -1363,7 +1363,7 @@ async fn handoffs_are_claimed_released_and_delivered() {
     let (woken, delivered) = tokio::join!(
         w.wait(
             w.ada_agent,
-            json!({"since":since,"seconds":10,"session_id":session})
+            json!({"since":since,"seconds":10})
         ),
         async {
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1384,50 +1384,6 @@ async fn handoffs_are_claimed_released_and_delivered() {
         .ok(w.ada_agent, "prime", json!({"session_id":session}))
         .await;
     assert_eq!(brief["unread"], json!([made["id"]]));
-
-    // Acknowledging needs the exact page, in order.
-    let ack = |page: &Value, receipt: &str| json!({"session_id":session,"through":page["cursor"],"receipt":receipt});
-    let receipt = s(&woken["receipt"]).to_owned();
-    assert_eq!(
-        w.err(w.ada_agent, "request.ack", ack(&woken, &receipt))
-            .await,
-        InvalidInput,
-        "the page before it was never acknowledged"
-    );
-    let head = w.head().await;
-    w.ok(
-        w.ada_agent,
-        "request.ack",
-        ack(&first, s(&first["receipt"])),
-    )
-    .await;
-    assert_eq!(
-        w.err(
-            w.ada_agent,
-            "request.ack",
-            ack(&woken, &format!("{receipt}x"))
-        )
-        .await,
-        InvalidInput
-    );
-    assert_eq!(
-        w.err(w.bob_agent, "request.ack", ack(&woken, &receipt))
-            .await,
-        NotFound
-    );
-    let acked = w
-        .ok(w.ada_agent, "request.ack", ack(&woken, &receipt))
-        .await;
-    assert_eq!(acked["through"], woken["cursor"]);
-    assert_eq!(
-        w.head().await,
-        head,
-        "an acknowledgment changes nothing shared"
-    );
-    let brief = w
-        .ok(w.ada_agent, "prime", json!({"session_id":session}))
-        .await;
-    assert_eq!(brief["unread"], json!([]));
 
     // A filtered wait on something finished answers at once.
     let started = Instant::now();
@@ -2798,96 +2754,6 @@ async fn request_details_follow_the_linked_issue() {
 }
 
 #[tokio::test]
-async fn a_session_catches_up_after_its_frames_are_gone() {
-    let w = World::new().await;
-    let session = json!(id());
-    let beat = json!({"session_id":session,"state":"working","listener":true});
-    w.ok(w.ada_agent, "session.beat", beat).await;
-    let ask = |text: &str| json!({"id":id(),"to":w.bob.actor,"question":text,"deadline":soon(60)});
-    let first = w.ok(w.ada_agent, "request.ask", ask("One?")).await;
-    let open = w.ok(w.ada_agent, "request.ask", ask("Two?")).await;
-    let reply = |r: &Value, kind: &str, text: &str| json!({"id":r["id"],"expected":r["rev"],"reply":{"type":kind,"text":text}});
-    w.ok(w.bob, "request.answer", reply(&first, "answer", "Yes"))
-        .await;
-    let answered = w.head().await;
-    let busy = w
-        .handoff(w.ada_agent, json!({"target":w.bob_agent.actor}))
-        .await;
-    let claim = json!({"id":busy["id"],"expected":"1"});
-    w.ok(w.bob_agent, "request.claim", claim).await;
-    let approve = json!({"id":busy["id"],"expected":"2","reply":{"type":"approve"}});
-    let busy = w.ok(w.bob, "request.answer", approve).await;
-    let news = reply(&busy, "progress", "Looking");
-    w.ok(w.bob_agent, "request.answer", news).await;
-    let work = w.handoff(w.bob, json!({"capability":"build"})).await;
-    let offered = w.head().await;
-    w.issue(w.ada, "Unrelated").await;
-    w.sql("UPDATE workspaces SET retained_from=sync_seq WHERE id=$1")
-        .await;
-    w.sql("DELETE FROM sync_log WHERE workspace_id=$1").await;
-    let floor = w.head().await;
-
-    let look = |since: Seq, limit: u32| json!({"since":since,"session_id":session,"seconds":0,"limit":limit});
-    let bare = json!({"since":"0","seconds":0});
-    assert_eq!(
-        w.err(w.ada_agent, "request.wait", bare).await,
-        CursorExpired
-    );
-
-    let page = w.wait(w.ada_agent, look(Seq::ZERO, 1)).await;
-    assert_eq!(
-        (&page["more"], page.get("receipt")),
-        (&json!(true), None),
-        "{page}"
-    );
-    let item = &page["items"][0];
-    assert_eq!(
-        (&item["kind"], &item["text"], &item["seq"]),
-        (&json!("answer"), &json!("Yes"), &json!(answered))
-    );
-    assert_eq!(item["outcome"]["state"], "answered");
-    let rest = w.wait(w.ada_agent, look(answered, 10)).await;
-    let kinds: Vec<_> = rest["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| s(&i["kind"]))
-        .collect();
-    assert_eq!(kinds, ["progress", "handoff"], "{rest}");
-    assert_eq!(
-        rest["items"][1]["subject"],
-        format!("request:{}", s(&work["id"]))
-    );
-    assert_eq!(rest["items"][1]["seq"], json!(offered));
-    assert_eq!(
-        (&rest["more"], &rest["cursor"]),
-        (&json!(false), &json!(floor))
-    );
-    assert_eq!(
-        rest,
-        w.wait(w.ada_agent, look(answered, 10)).await,
-        "repeating it is safe"
-    );
-
-    let ack = json!({"session_id":session,"through":floor,"receipt":rest["receipt"]});
-    assert_eq!(
-        w.ok(w.ada_agent, "request.ack", ack).await["through"],
-        json!(floor)
-    );
-    let page = w.wait(w.ada_agent, look(Seq::ZERO, 10)).await;
-    assert_eq!(
-        (&page["items"], &page["cursor"]),
-        (&json!([]), &json!(floor)),
-        "nothing twice"
-    );
-    let open = w.request(w.bob, &open).await;
-    w.ok(w.bob, "request.answer", reply(&open, "answer", "Two"))
-        .await;
-    let page = w.wait(w.ada_agent, look(floor, 10)).await;
-    assert_eq!(page["items"][0]["text"], "Two");
-}
-
-#[tokio::test]
 async fn a_batch_happens_completely_or_not_at_all() {
     let w = World::new().await;
     let (one, two) = (w.issue(w.ada, "One").await, w.issue(w.ada, "Two").await);
@@ -3235,36 +3101,6 @@ async fn quiet_writes_keep_receipts_of_their_own() {
         "a late retry changes nothing"
     );
 
-    // An acknowledgment does not hang on whoever wrote last.
-    w.issue_with(w.bob, json!({"title":"Quiet","scope":"private"}))
-        .await;
-    let page = w
-        .wait(
-            w.ada_agent,
-            json!({"since":"0","session_id":session,"seconds":0}),
-        )
-        .await;
-    let ack = json!({"session_id":session,"through":page["cursor"],"receipt":page["receipt"]});
-    let key = id();
-    let first = w
-        .again(w.ada_agent, "request.ack", &key, &ack)
-        .await
-        .unwrap();
-    assert_eq!(first["through"], json!(w.head().await));
-    assert_eq!(
-        w.again(w.ada_agent, "request.ack", &key, &ack)
-            .await
-            .unwrap(),
-        first
-    );
-
-    // Another session starts with nothing acknowledged. The known one keeps its place.
-    let other = json!({"session_id":id(),"state":"working","listener":true});
-    assert_eq!(w.ok(w.ada_agent, "session.beat", other).await["acked"], "0");
-    assert_eq!(
-        w.ok(w.ada_agent, "session.beat", beat("idle")).await["acked"],
-        first["through"]
-    );
 }
 
 /// The person who answered sees what became of it, and only people who know the request do.

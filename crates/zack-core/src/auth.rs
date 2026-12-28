@@ -443,7 +443,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         GraphGet GraphLink MemoryEmbed SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
-        RequestTakeover RequestDeliver RequestStop RequestWait RequestAck KeyList KeyGet KeyCollection KeySet
+        RequestTakeover RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
@@ -620,10 +620,6 @@ async fn replayed(
                 session.issue = None;
             }
             json(&session)
-        }
-        Input::RequestAck(v) => {
-            crate::requests::own_session(tx, viewer, v.session_id).await?;
-            Ok(result)
         }
         Input::IssueCreate(_) | Input::IssueUpdate(_) => match unjson(result)? {
             IssueOrProposal::Proposal { mut value } => {
