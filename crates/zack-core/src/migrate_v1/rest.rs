@@ -3,10 +3,9 @@
 //! earlier importer brought over, [`migrate_v1_rest`] adds it later, together with the archive.
 //!
 //! Everything here is additive. Each row is written once under an entry in `migration_map`, so a
-//! second run changes nothing, and what somebody changed or deleted in v2 is left alone. The only
-//! rows that change are old versions, names and facts of the import, and only who may read them.
+//! second run changes nothing, and what somebody changed or deleted in v2 is left alone. No row that
+//! is there changes, and neither does who may read it.
 
-use super::history::Shown;
 use super::{
     Item, Mapper, MigrationReport, archive, code, compile, derived, digest, fail, insert, list,
     open, text, time, uuid,
@@ -16,7 +15,7 @@ use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
 use chrono::Duration;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use zack_proto::*;
 
 const DONE: &str = "done dates";
@@ -40,14 +39,6 @@ pub struct Kind {
     /// Kept only in the archive, by reason.
     pub archive_only: BTreeMap<String, u64>,
 }
-/// Old rows of shared pages whose readers were corrected with the publish times of v1.
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Readers {
-    /// Written while the page was a draft, so back to its owner.
-    pub withheld: u64,
-    /// Held back by migration 0009, but published in v1.
-    pub released: u64,
-}
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Archived {
     pub found: u64,
@@ -61,7 +52,8 @@ pub struct RestReport {
     /// True only after a commit, or when there was nothing left to do.
     pub applied: bool,
     pub kinds: BTreeMap<String, Kind>,
-    pub readers: BTreeMap<String, Readers>,
+    /// Imported rows of shared pages that only the owner of the page reads. No run changes that.
+    pub held_back: BTreeMap<String, u64>,
     pub archive: BTreeMap<String, Archived>,
     /// Neither taken over nor archived: rows by reason and v1 table.
     pub not_possible: BTreeMap<String, BTreeMap<String, u64>>,
@@ -84,21 +76,10 @@ impl RestReport {
     /// Rows this run wrote or changed.
     pub fn changes(&self) -> u64 {
         self.kinds.values().map(|k| k.taken_over).sum::<u64>()
-            + self
-                .readers
-                .values()
-                .map(|r| r.withheld + r.released)
-                .sum::<u64>()
             + self.archive.values().map(|a| a.written).sum::<u64>()
     }
 }
 
-/// Who could read one imported row in v1.
-pub(super) struct Verdict {
-    pub table: &'static str,
-    pub id: Id,
-    pub shown: Shown,
-}
 /// What has to hold in v2 before a row may be added.
 pub(super) enum Want {
     Issue(Id),
@@ -123,7 +104,6 @@ pub(super) struct Extra {
 }
 pub(super) struct Plan<'a> {
     pub extras: Vec<Extra>,
-    pub verdicts: Vec<Verdict>,
     pub archive: archive::Plan<'a>,
 }
 impl Plan<'_> {
@@ -184,7 +164,7 @@ impl Mapper<'_> {
         let Some(at) = time(task, "done_at").filter(|_| task["status"] == "done") else {
             return;
         };
-        let who = self.source.history.finished.get(&id).copied();
+        let who = self.source.finished.get(&id).copied();
         let who = who
             .filter(|a| self.owners.contains_key(a))
             .unwrap_or(person);
@@ -516,7 +496,7 @@ pub(super) async fn fill(
     plan: Plan<'_>,
     report: &mut RestReport,
 ) -> Result<(), String> {
-    readers(tx, workspace, &plan.verdicts, report).await?;
+    held_back(tx, workspace, report).await?;
     let instance = workspace.to_string();
     let known: HashSet<(String, String)> = sqlx::query_as::<_, (String, String)>(
         "SELECT source_table,source_id FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
@@ -561,73 +541,24 @@ pub(super) async fn fill(
     archive::write(tx, snapshot, workspace, plan.archive, &known, report).await
 }
 
-/// Correct who may read old rows, in both directions. Rows v2 wrote have other ids.
-async fn readers(
+async fn held_back(
     tx: &mut crate::Tx<'_>,
     workspace: Id,
-    verdicts: &[Verdict],
     report: &mut RestReport,
 ) -> Result<(), String> {
-    let mut names = BTreeSet::new();
-    for table in ["page_versions", "page_aliases", "memory_facts"] {
-        let ids = |shown: Shown| -> Vec<Id> {
-            verdicts
-                .iter()
-                .filter(|v| v.table == table && v.shown == shown)
-                .map(|v| v.id)
-                .collect()
-        };
-        // A name that somebody shared the page under in v2 is shared on purpose, and one that
-        // another page took over in the meantime stays with that page.
-        let (kept, free, name) = if table == "page_aliases" {
-            (
-                "AND NOT EXISTS (SELECT FROM page_versions v WHERE v.workspace_id=$1 AND v.page_id=t.page_id AND v.slug=t.slug AND v.scope='workspace')
-                 AND NOT EXISTS (SELECT FROM page_aliases o WHERE o.workspace_id=$1 AND o.slug=t.slug AND o.scope='private' AND o.owner_id=t.owner_id)",
-                "AND NOT EXISTS (SELECT FROM page_aliases o WHERE o.workspace_id=$1 AND o.slug=t.slug AND o.scope='workspace')",
-                "t.slug",
-            )
-        } else {
-            ("", "", "NULL::text")
-        };
-        let entry = report.readers.entry(table.into()).or_default();
-        for (shown, sql) in [
-            (
-                Shown::Draft,
-                format!(
-                    "UPDATE {table} t SET scope='private',audience_verified=true
-                     WHERE t.workspace_id=$1 AND t.id=ANY($2) AND t.scope='workspace' {kept} RETURNING {name}"
-                ),
-            ),
-            (
-                Shown::Shared,
-                format!(
-                    "UPDATE {table} t SET scope='workspace',audience_verified=true FROM pages p
-                     WHERE t.workspace_id=$1 AND t.id=ANY($2) AND t.scope='private' AND NOT t.audience_verified
-                     AND p.workspace_id=$1 AND p.id=t.page_id AND p.scope='workspace' {free} RETURNING {name}"
-                ),
-            ),
-        ] {
-            let changed: Vec<Option<String>> = sqlx::query_scalar(&sql)
-                .bind(workspace)
-                .bind(ids(shown))
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|e| fail("correcting who reads old rows", &e))?;
-            let rows = changed.len() as u64;
-            if shown == Shown::Draft {
-                entry.withheld = rows;
-            } else {
-                entry.released = rows;
-            }
-            names.extend(changed.into_iter().flatten());
-        }
-    }
-    if !names.is_empty() {
-        // Text that uses one of these names now leads somewhere, or no longer does.
-        let names: Vec<String> = names.into_iter().collect();
-        zack_memory::links::revisit(tx, workspace, &names, None)
-            .await
-            .map_err(code("deriving links"))?;
+    for (table, what) in [
+        ("page_versions", "versions"),
+        ("page_aliases", "names"),
+        ("memory_facts", "facts"),
+    ] {
+        let rows: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {table} WHERE workspace_id=$1 AND NOT audience_verified"
+        ))
+        .bind(workspace)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| fail("counting what is held back", &e))?;
+        report.held_back.insert(what.into(), rows.unsigned_abs());
     }
     Ok(())
 }

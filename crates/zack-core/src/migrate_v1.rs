@@ -9,13 +9,11 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
-mod history;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
 use chrono::Duration;
-use history::{History, Shown};
-use rest::{Extra, RestReport, Verdict};
+use rest::{Extra, RestReport};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool, postgres::PgConnectOptions};
@@ -105,7 +103,8 @@ struct Source {
     values: HashMap<&'static str, Vec<Value>>,
     /// Every table the v1 database has.
     tables: HashSet<String>,
-    history: History,
+    /// Who finished each task, by the log of v1.
+    finished: HashMap<Id, Id>,
     now: Time,
 }
 impl Source {
@@ -261,10 +260,10 @@ async fn read(
         values.insert(*table, rows);
     }
     let tables: HashSet<String> = tables.into_iter().collect();
-    let history = if tables.contains("event") {
-        History::read(connection).await?
+    let finished = if tables.contains("event") {
+        finished(connection).await?
     } else {
-        History::default()
+        HashMap::new()
     };
     let now = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
@@ -273,9 +272,23 @@ async fn read(
     Ok(Source {
         values,
         tables,
-        history,
+        finished,
         now,
     })
+}
+async fn finished(connection: &mut PgConnection) -> Result<HashMap<Id, Id>, String> {
+    let done: Vec<(String, Id)> = sqlx::query_as(
+        "SELECT c.value->>'id',e.actor_id FROM event e CROSS JOIN LATERAL jsonb_array_elements(e.changes) c
+         WHERE c.value->>'entity'='task' AND c.value->'after'->>'status'='done'
+           AND c.value->'before'->>'status' IS DISTINCT FROM 'done' AND e.actor_id IS NOT NULL ORDER BY e.at,e.id",
+    )
+    .fetch_all(connection)
+    .await
+    .map_err(|e| fail("reading who finished what", &e))?;
+    Ok(done
+        .into_iter()
+        .filter_map(|(task, who)| Some((task.parse().ok()?, who)))
+        .collect())
 }
 
 struct Mapper<'a> {
@@ -296,7 +309,6 @@ struct Mapper<'a> {
     imported: HashSet<Id>,
     drafts: HashMap<Id, Id>,
     extras: Vec<Extra>,
-    verdicts: Vec<Verdict>,
 }
 impl Mapper<'_> {
     fn push(
@@ -923,19 +935,6 @@ impl Mapper<'_> {
                     continue;
                 }
                 let last = n + 1 == history.len();
-                let shown = match (
-                    time(v, "at"),
-                    history.get(n + 1).and_then(|n| time(n, "at")),
-                ) {
-                    _ if last && same.is_some() => Shown::Shared,
-                    (Some(from), Some(until)) => self.source.history.during(id, from, until),
-                    (Some(from), None) => {
-                        let until = time(d, "updated_at").unwrap_or(from);
-                        self.source.history.during(id, from, until)
-                    }
-                    _ => Shown::Unknown,
-                };
-                let shown = self.judge(d, "page_versions", version, shown);
                 if last && same.is_some() {
                     self.report.skip(
                         "doc_version",
@@ -943,9 +942,11 @@ impl Mapper<'_> {
                     );
                     continue;
                 }
-                let mut row = json!({"id":version,"created_at":v["at"],"page_id":id,"rev":n + 1,"title":self::title(v,&name),
-                    "slug":name,"markdown":compile(v),"author_id":v["actor_id"]});
-                audience(&mut row, shown);
+                let (was, text) = (self::title(v, &name), compile(v));
+                let public = was == title && text == markdown;
+                let mut row = json!({"id":version,"created_at":v["at"],"page_id":id,"rev":n + 1,"title":was,
+                    "slug":name,"markdown":text,"author_id":v["actor_id"]});
+                self.audience(d, &mut row, public, "old versions");
                 self.push(
                     "doc_version",
                     v,
@@ -975,10 +976,8 @@ impl Mapper<'_> {
                 let alias = slug(alias, true, 120);
                 if self.pages.insert(alias.clone()) {
                     let entry = derived(self.workspace, "page-alias", &alias);
-                    let shown = self.source.history.name(id, &alias);
-                    let shown = self.judge(d, "page_aliases", entry, shown);
                     let mut row = json!({"id":entry,"slug":alias,"page_id":id});
-                    audience(&mut row, shown);
+                    self.audience(d, &mut row, false, "further names");
                     self.push(
                         "doc#aliases",
                         d,
@@ -999,26 +998,25 @@ impl Mapper<'_> {
         self.facts(&pages)
     }
 
-    /// Who may read one old row of a page that is shared today. `None` when its page decides.
-    fn judge(&mut self, doc: &Value, table: &'static str, id: Id, shown: Shown) -> Option<Shown> {
-        if doc["draft"] == true {
-            return None;
+    /// v1 let pages begin as drafts, and nothing proves which old rows were ever published. Others read
+    /// what the page says in public now, the rest stays with its owner. Migration 0009 does the same
+    /// for earlier imports. A page that is still a draft gives all its rows its own audience.
+    fn audience(&mut self, doc: &Value, row: &mut Value, public: bool, what: &str) {
+        if doc["draft"] == true || public {
+            return;
         }
-        self.verdicts.push(Verdict { table, id, shown });
-        // Without a log, the rule of migration 0009: only pages of agents began as drafts.
-        let agent = uuid(doc, "created_by").is_some_and(|a| self.owners.get(&a) != Some(&a));
-        Some(match shown {
-            Shown::Unknown if !agent => Shown::Shared,
-            shown => shown,
-        })
+        row["scope"] = "private".into();
+        row["audience_verified"] = false.into();
+        self.report
+            .note(&format!("{what} that only the owner of their page reads"));
     }
 
     fn facts(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
-        let docs: HashMap<Id, &Value> = self
+        let docs: HashMap<Id, (&Value, String)> = self
             .source
             .rows("doc")
             .iter()
-            .filter_map(|d| Some((uuid(d, "id")?, d)))
+            .filter_map(|d| Some((uuid(d, "id")?, (d, compile(d)))))
             .collect();
         let rows = self.source.rows("doc_entry");
         let accepted: HashMap<Id, &Value> = rows
@@ -1085,16 +1083,10 @@ impl Mapper<'_> {
             let mut row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":object("page",page),"valid_from":from,
                 "valid_until":until,"superseded_by":linked});
-            if let (Some(doc), Some(at)) = (docs.get(&page), time(e, "created_at")) {
-                let shown = match self.source.history.at(page, at) {
-                    // Since the last text, the page was what it is now.
-                    Shown::Unknown if time(doc, "updated_at").is_some_and(|t| at >= t) => {
-                        Shown::Shared
-                    }
-                    shown => shown,
-                };
-                let shown = self.judge(doc, "memory_facts", id, shown);
-                audience(&mut row, shown);
+            if let Some((doc, markdown)) = docs.get(&page) {
+                // The row says all of this, so all of it has to stand there.
+                let public = row["text"].as_str().is_some_and(|t| markdown.contains(t));
+                self.audience(doc, &mut row, public, "facts");
             }
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
@@ -1242,14 +1234,6 @@ impl Mapper<'_> {
             self.report.block("key_version", "", reason);
         }
         Ok(())
-    }
-}
-/// The database gives a row the audience of its page. Only what was recorded in the time of a draft
-/// says otherwise.
-fn audience(row: &mut Value, shown: Option<Shown>) {
-    if matches!(shown, Some(Shown::Draft | Shown::Unknown)) {
-        row["scope"] = "private".into();
-        row["audience_verified"] = (shown == Some(Shown::Draft)).into();
     }
 }
 struct PageRow {
@@ -1424,7 +1408,6 @@ fn map<'a>(
         imported: HashSet::new(),
         drafts: HashMap::new(),
         extras: vec![],
-        verdicts: vec![],
     };
     mapper.actors()?;
     mapper.projects()?;
@@ -1443,7 +1426,6 @@ fn map<'a>(
         items: mapper.items,
         plan: rest::Plan {
             extras: mapper.extras,
-            verdicts: mapper.verdicts,
             archive,
         },
     })

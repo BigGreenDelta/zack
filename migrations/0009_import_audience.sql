@@ -1,14 +1,15 @@
--- The v1 import gave every old version, name and fact of a shared page the audience the page has
--- today. 0008 could not judge them, because the import ran after it. v1 let every page of an agent
--- begin as a draft, so what such a page held before its last v1 text may never have been published:
--- it goes back to the owner of the page.
+-- The v1 import gave every old version, name and fact of a page the audience the page had on that
+-- day. 0008 could not judge them, because the import ran after it. v1 let pages begin as drafts, and
+-- nothing in the imported rows proves which of the old ones were ever published.
 --
--- The database alone cannot tell when a page was published. This rule therefore holds back too much
--- rather than too little. `zack migrate-v1-rest` reads the publish times from the v1 copy and
--- corrects both directions.
+-- So this does not guess. Of what the import wrote, others keep only what the page says in public
+-- today: a version with its current name, title and text, its current name itself, and a fact that stands in the
+-- current text word for word, with its source. Everything else goes back to the owner of the page, who
+-- still reads all of it. Nothing is deleted, and nothing releases these rows later.
 --
--- Only rows the import wrote are touched. What was written in v2 stays as it is, a workspace without
--- an import is left alone, and a second run changes nothing.
+-- What was written in v2 stays as it is, a workspace without an import is left alone, and a second
+-- run changes nothing.
+
 DO $$ DECLARE t text; BEGIN
     FOREACH t IN ARRAY ARRAY['workspaces','actors','pages','page_versions','page_aliases','issues','comments',
                              'memory_facts','memory_entities','memory_edges','migration_map'] LOOP
@@ -16,39 +17,34 @@ DO $$ DECLARE t text; BEGIN
     END LOOP;
 END $$;
 
--- The text a page had when it was imported is its first version that is not an old v1 version. A page
--- that somebody made private since then counts too: sharing it again must not publish its drafts.
+-- Every imported page with the revision the import ended at. That is its first version that is not
+-- an old one of v1. Pages that are private today count too: sharing one must not publish its past.
 CREATE TEMP TABLE imported_0009 ON COMMIT DROP AS
-    SELECT p.workspace_id,p.id,p.slug,p.owner_id,c.rev,c.title,c.markdown,c.created_at FROM pages p
-    JOIN migration_map m ON m.workspace_id=p.workspace_id AND m.source_table='doc#current' AND m.source_id=p.id::text
-    JOIN LATERAL (SELECT v.* FROM page_versions v WHERE v.workspace_id=p.workspace_id AND v.page_id=p.id
-        AND NOT EXISTS (SELECT FROM migration_map o WHERE o.workspace_id=v.workspace_id AND o.source_table='doc_version' AND o.source_id=v.id::text)
-        ORDER BY v.rev LIMIT 1) c ON c.scope='workspace'
-    WHERE EXISTS (SELECT FROM actors a WHERE a.workspace_id=p.workspace_id AND a.kind='agent'
-        AND a.id=(SELECT f.author_id FROM page_versions f WHERE f.workspace_id=p.workspace_id AND f.page_id=p.id ORDER BY f.rev LIMIT 1));
+    SELECT p.workspace_id,p.id,p.slug,p.owner_id,p.scope='workspace' AS shared,p.title,p.markdown,
+        (SELECT min(v.rev) FROM page_versions v WHERE v.workspace_id=p.workspace_id AND v.page_id=p.id
+            AND NOT EXISTS (SELECT FROM migration_map o WHERE o.workspace_id=v.workspace_id
+                AND o.source_table='doc_version' AND o.source_id=v.id::text)) AS rev
+    FROM pages p JOIN migration_map m ON m.workspace_id=p.workspace_id AND m.source_table='doc#current' AND m.source_id=p.id::text;
 
 CREATE TEMP TABLE versions_0009 ON COMMIT DROP AS
     SELECT v.workspace_id,v.id FROM imported_0009 i
-    JOIN page_versions v ON v.workspace_id=i.workspace_id AND v.page_id=i.id AND v.rev<i.rev
-    -- v1 stored the current text as its last version as well. That one is published.
-    WHERE v.scope='workspace' AND v.audience_verified AND (v.title,v.markdown) IS DISTINCT FROM (i.title,i.markdown);
+    JOIN page_versions v ON v.workspace_id=i.workspace_id AND v.page_id=i.id AND v.rev<=i.rev
+    WHERE v.scope='workspace' AND NOT (i.shared AND v.slug=i.slug AND v.title=i.title AND v.markdown=i.markdown);
 
 -- A name somebody shared the page under in v2 is shared on purpose.
 CREATE TEMP TABLE names_0009 ON COMMIT DROP AS
     SELECT a.workspace_id,a.id,a.page_id,a.slug,i.owner_id FROM imported_0009 i
     JOIN page_aliases a ON a.workspace_id=i.workspace_id AND a.page_id=i.id AND a.slug<>i.slug
-    JOIN migration_map m ON m.workspace_id=a.workspace_id AND m.source_table='doc#aliases' AND m.source_id=a.id::text
-    WHERE a.scope='workspace' AND a.audience_verified
-    AND NOT EXISTS (SELECT FROM page_versions v WHERE v.workspace_id=a.workspace_id AND v.page_id=a.page_id
-        AND v.slug=a.slug AND v.scope='workspace' AND v.rev>=i.rev);
+    WHERE a.scope='workspace' AND NOT EXISTS (SELECT FROM page_versions v WHERE v.workspace_id=a.workspace_id
+        AND v.page_id=a.page_id AND v.slug=a.slug AND v.scope='workspace' AND v.rev>i.rev);
 
 CREATE TEMP TABLE facts_0009 ON COMMIT DROP AS
     SELECT f.workspace_id,f.id FROM imported_0009 i
-    JOIN memory_facts f ON f.workspace_id=i.workspace_id AND f.page_id=i.id AND f.created_at<i.created_at
+    JOIN memory_facts f ON f.workspace_id=i.workspace_id AND f.page_id=i.id
     JOIN migration_map m ON m.workspace_id=f.workspace_id AND m.source_table='doc_entry' AND m.source_id=f.id::text
-    WHERE f.scope='workspace' AND f.audience_verified;
+    WHERE f.scope='workspace' AND NOT (i.shared AND strpos(i.markdown,f.text)>0);
 
--- Each row already carries the owner its page had.
+-- Each row already carries the owner its page had, and pages do not change hands.
 UPDATE page_versions v SET scope='private',audience_verified=false FROM versions_0009 h
     WHERE v.workspace_id=h.workspace_id AND v.id=h.id;
 UPDATE memory_facts f SET scope='private',audience_verified=false FROM facts_0009 h
