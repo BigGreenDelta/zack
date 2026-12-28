@@ -613,6 +613,8 @@ pub struct State {
     undo: Vec<Undo>,
     /// Handled cards that were put away. Their receipts still arrive.
     dismissed: HashSet<String>,
+    /// The agents that were on the page before the last news, from top to bottom.
+    roster: Vec<String>,
     /// The newest change was a key change, which has no undo.
     guard: Option<Final>,
     seq: u32,
@@ -774,6 +776,7 @@ impl State {
             shell: Default::default(),
             undo: vec![],
             dismissed: HashSet::new(),
+            roster: vec![],
             guard: None,
             seq: demo::LAST_NUMBER,
             ids: 0,
@@ -1877,15 +1880,20 @@ impl State {
         self.follow_inspector();
         self.repair_contacts();
     }
+    /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
+    /// where it is, and a new agent goes below.
+    pub fn agents(&self) -> Vec<&Agent> {
+        let mut all: Vec<_> = self.db.agents.iter().collect();
+        let place = |a: &&Agent| self.roster.iter().position(|id| *id == a.id);
+        all.sort_by_key(|a| place(a).unwrap_or(self.roster.len()));
+        all
+    }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
         let place = self.place();
         keep_handled(&mut db, &self.db, &self.dismissed);
         shown::keep_ticks(&self.db, &mut db);
-        // A new agent goes below the ones you look at, so their rows stay where they are.
-        let old = &self.db.agents;
-        db.agents
-            .sort_by_key(|a| old.iter().position(|b| b.id == a.id).unwrap_or(old.len()));
+        self.roster = self.agents().iter().map(|a| a.id.clone()).collect();
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -3218,7 +3226,7 @@ impl State {
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
             Act::Board(b) => {
                 self.board = b;
-                if !self.order().contains(&self.cur) {
+                if !self.ordered().iter().any(|i| i.id == self.cur) {
                     self.cur = self.first();
                 }
             }

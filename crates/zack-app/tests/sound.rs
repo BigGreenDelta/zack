@@ -235,13 +235,23 @@ fn a_new_agent_and_a_refusal_are_heard() {
     let mut db = demo::db();
     let mut agent = db.agents[0].clone();
     agent.id = "newcomer".into();
-    // The server sorts by itself. On screen a new agent goes below the ones that are there.
+    // The server puts the latest sign first. On screen a new agent goes below the ones that are there.
     db.agents.insert(0, agent);
+    db.agents.reverse();
+    let mut rows: Vec<_> = s.db.agents.iter().map(|a| a.id.clone()).collect();
+    rows.push("newcomer".into());
     s.receive(vec![News::Db(Box::new(db.clone()))], 20.0);
     assert_eq!(heard(), [Sound::Connected]);
     assert_eq!(s.newcomer.as_deref(), Some("newcomer"));
-    assert_eq!(s.db.agents.last().unwrap().id, "newcomer");
+    let shown = |s: &State| -> Vec<_> { s.agents().iter().map(|a| a.id.clone()).collect() };
+    assert_eq!(shown(&s), rows);
+    assert_eq!(
+        s.db.agents, db.agents,
+        "what the server said stays as it is"
+    );
+    db.agents.reverse();
     s.receive(vec![News::Db(Box::new(db))], 40.0);
+    assert_eq!(shown(&s), rows, "a row moved");
     assert_eq!(heard(), []);
     let write = Pending {
         key: "k".into(),

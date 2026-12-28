@@ -47,7 +47,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             .key("filter"),
         );
     }
-    tools.push(arrange(s));
+    // In little room Cmd K groups and sorts.
+    tools.extend((!tight).then(|| arrange(s)));
     let part = |i, name: &str, board| {
         let c = if s.board == board { t.ink } else { t.ink3 };
         (
@@ -65,9 +66,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let title = if my { "My Issues" } else { "All Issues" };
     // Beside the views stand the title, a divider, the tools and the space between them.
     let beside = match (tight, s.open.is_some()) {
-        (false, _) => 424.0,
-        (true, false) => 274.0,
-        (true, true) => 214.0,
+        (false, _) => 426.0,
+        (true, false) => 240.0,
+        (true, true) => 180.0,
     };
     let left = room.list() - beside;
     let head = header_in(t, title, tabs, tools, left).pr(10.0 + room.covered);
@@ -640,7 +641,10 @@ fn board(s: &State, width: f32) -> El {
             of,
             120.0,
             move |s, l| match l {
-                Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line)),
+                // The card's own margin becomes part of the row.
+                Line::Issue(at, _) => {
+                    col().children(s.db.issues.get(*at).map(|i| card(s, i, line)))
+                }
                 _ => el(),
             },
         );
