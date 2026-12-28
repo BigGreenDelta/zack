@@ -613,6 +613,7 @@ pub struct Page {
     /// The exact Markdown. What nobody edits is saved back byte for byte.
     pub md: String,
     pub facts: Vec<Fact>,
+    pub review: Option<zack_proto::PageReview>,
     pub back: Vec<String>,
     pub remote: Option<Remote>,
 }

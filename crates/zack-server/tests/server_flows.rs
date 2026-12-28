@@ -725,6 +725,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "proposal.list",
     "page.get",
     "page.save",
+    "page.review",
     "page.history",
     "fact.list",
     "fact.record",
@@ -5699,4 +5700,39 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
     assert!(second.status.is_client_error());
     assert_ne!(first.body, second.body);
     assert!(Arc::strong_count(&lab.core) > 0);
+}
+
+#[tokio::test]
+async fn wiki_review_uses_the_revision_and_person_of_the_form() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let id = lab
+        .put_page(p.owner, "hours", "Hours", "workspace", "Monday")
+        .await;
+    let note = lab
+        .put_fact(id, p.owner, "Open until noon", &format!("page:{id}"))
+        .await;
+    lab.exec_with("UPDATE memory_facts SET valid_until=now()+interval '1 hour' WHERE workspace_id=$1 AND id=$2", note).await;
+    lab.put_fact(id, p.owner, "Bring a key", &format!("fact:{note}"))
+        .await;
+    let path = format!("/wiki/{id}");
+    let form = lab.get(&path, &p.cookie).await.is(200);
+    assert!(form.body.contains("Open until noon"));
+    assert!(form.body.contains(&format!("href=\"{path}\">fact:{note}")));
+    let post = async |csrf: &str, rev: &str, action: &str| {
+        lab.submit(
+            &path,
+            &p.cookie,
+            &[("csrf", csrf), ("rev", rev), ("action", action)],
+        )
+        .await
+    };
+    post("wrong", "1", "check").await.is(403);
+    post(&form.hidden("csrf"), "1", "check").await.is(303);
+    let form = lab.get(&path, &p.cookie).await.is(200);
+    assert!(form.body.contains("Last checked"));
+    post(&form.hidden("csrf"), "1", "due").await.is(409);
+    post(&form.hidden("csrf"), "2", "due").await.is(303);
+    let page = lab.get(&path, &p.cookie).await.is(200);
+    assert!(page.body.contains("Due for review"));
 }

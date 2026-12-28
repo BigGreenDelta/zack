@@ -596,7 +596,46 @@ fn title(s: &State) -> El {
     };
     let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
     let note = row().mt(4.0).gap(8.0).items_center().child(note);
-    column(e.child(note.children(lock(t, hidden))))
+    e = e.child(note.children(lock(t, hidden)));
+    if let Some(p) = s.db.page(&s.page)
+        && let Some(remote) = p.remote.as_ref().filter(|r| r.rev != "0")
+    {
+        use zack_proto::PageAction::*;
+        let review = p.review.as_ref();
+        let fixed = review.is_some_and(|r| r.fixed);
+        let due = review.is_some_and(|r| r.due);
+        let mut status = review
+            .and_then(|r| r.checked_at)
+            .map(|at| format!("Last checked {}", at.format("%b %-d, %Y")))
+            .unwrap_or_else(|| "Not checked".into());
+        if due {
+            status.push_str(" · Due for review");
+        }
+        if fixed {
+            status.push_str(" · Fixed · Agents can only suggest edits");
+        }
+        e = e.child(flow(status, META, t.ink2).mt(6.0));
+        if !s.needs_proof()
+            && !s.wiki_unsaved()
+            && !s.disputed()
+            && s.kept().is_none()
+            && s.queued == 0
+        {
+            let button =
+                |label, action| ghost(t, label, t.ink2, act(Do::Review(remote.clone(), action)));
+            let mut buttons = row().gap(8.0).child(button("Mark checked", Check));
+            if !due {
+                buttons = buttons.child(button("Request review", Due));
+            }
+            buttons = buttons.child(if fixed {
+                button("Unfix", Unfix)
+            } else {
+                button("Fix page", Fix)
+            });
+            e = e.child(buttons);
+        }
+    }
+    column(e)
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.

@@ -487,7 +487,7 @@ impl Named {
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
-            "page.get" | "page.save" => Some("page"),
+            "page.get" | "page.save" | "page.review" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
             name if name.starts_with("request.") => Some("request"),

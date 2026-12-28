@@ -213,7 +213,7 @@ async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String,
         + &select("Project", "project", &form.project, &projects)
         + &select("Priority", "priority", &form.priority, &priorities))
 }
-fn opening(app: &App, caller: &Caller, path: &str) -> String {
+pub(super) fn opening(app: &App, caller: &Caller, path: &str) -> String {
     format!(
         "<form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"by\" value=\"{}\">",
         csrf(app, &holder(caller), path),

@@ -22,6 +22,7 @@ pub enum Do {
     Rename(String),
     Move(String, Option<String>),
     Archive(String),
+    Review(Remote, zack_proto::PageAction),
     /// Close or open the list of versions.
     History,
     More,
@@ -1071,6 +1072,17 @@ impl State {
                 let text = format!("{} archived", p.name);
                 self.drop_page(&page);
                 self.page_step(Did::Archived(Box::new(p), below), text);
+            }
+            Do::Review(page, action) => {
+                if !self.wiki_unsaved()
+                    && !self.disputed()
+                    && !self.needs_proof()
+                    && let Some(live) = &mut self.live
+                {
+                    // Send exactly the revision on screen, without merging into a text edit.
+                    let input = json!({"id":page.id, "expected":page.rev, "action":action});
+                    live.send("page.review", page.rev, input);
+                }
             }
             Do::History => {
                 self.wiki_save();

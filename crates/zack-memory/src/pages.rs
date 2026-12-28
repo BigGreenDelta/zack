@@ -7,6 +7,9 @@ use crate::{
 use std::collections::HashMap;
 use zack_proto::*;
 
+mod review;
+pub use review::review;
+
 const MAX_MARKDOWN: usize = 256 * 1024;
 
 pub async fn get(
@@ -66,10 +69,12 @@ async fn load_many(
         String,
         Id,
         Time,
+        Option<sqlx::types::Json<PageReview>>,
     );
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT p.id,coalesce(v.rev,p.rev),coalesce(v.slug,p.slug),coalesce(v.title,p.title),coalesce(v.markdown,p.markdown),
-            p.project_id,p.purpose,p.scope,coalesce(v.author_id,p.author_id),coalesce(v.created_at,p.updated_at)
+            p.project_id,p.purpose,p.scope,coalesce(v.author_id,p.author_id),coalesce(v.created_at,p.updated_at),
+            CASE WHEN v.rev IS NULL THEN p.review ELSE v.review END
          FROM pages p LEFT JOIN page_versions v ON v.workspace_id=$1 AND v.page_id=p.id AND v.rev=$3
             AND (v.scope='workspace' OR v.owner_id=$4)
          WHERE p.workspace_id=$1 AND p.id=ANY($2) AND {}<=$5
@@ -89,7 +94,9 @@ async fn load_many(
         return Ok(pages);
     }
     let mut incoming = backlinks(tx, viewer, ids).await?;
-    for (id, number, slug, title, markdown, project, purpose, scope, author, updated_at) in rows {
+    for (id, number, slug, title, markdown, project, purpose, scope, author, updated_at, review) in
+        rows
+    {
         pages.push(Page {
             id,
             rev: rev(number)?,
@@ -101,6 +108,7 @@ async fn load_many(
             scope: unword(scope)?,
             author,
             updated_at,
+            review: review.map(|r| r.0),
             links: Vec::new(),
             backlinks: incoming.remove(&id).unwrap_or_default(),
         });
@@ -351,7 +359,12 @@ async fn write(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)"
     } else {
         "UPDATE pages SET slug=$3,title=$4,markdown=$5,project_id=$6,purpose=$7,scope=$8,author_id=$9,
-         archived_at=CASE WHEN $10 THEN now() END,rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2"
+         archived_at=CASE WHEN $10 THEN now() END,rev=rev+1,updated_at=now(),
+         review=CASE
+           WHEN scope='private' AND $8='workspace' THEN review-'checked_by'-'checked_at'
+           WHEN review ? 'checked_at' AND (title<>$4 OR markdown<>$5) THEN review || '{\"due\":true}'::jsonb
+           ELSE review END
+         WHERE workspace_id=$1 AND id=$2"
     };
     let query = sqlx::query(sql)
         .bind(viewer.workspace)
@@ -369,12 +382,21 @@ async fn write(
         query.bind(input.archived == Some(true))
     };
     query.execute(&mut **tx).await.map_err(db)?;
+    snapshot(tx, viewer, input.id, evidence).await
+}
+
+async fn snapshot(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    id: Id,
+    evidence: Option<Proof>,
+) -> Result<(), ErrorCode> {
     sqlx::query(
-        "INSERT INTO page_versions(workspace_id,page_id,rev,title,slug,markdown,author_id,evidence)
-         SELECT workspace_id,id,current_rev,title,slug,markdown,author_id,$3 FROM pages WHERE workspace_id=$1 AND id=$2",
+        "INSERT INTO page_versions(workspace_id,page_id,rev,title,slug,markdown,author_id,evidence,review)
+         SELECT workspace_id,id,current_rev,title,slug,markdown,author_id,$3,review FROM pages WHERE workspace_id=$1 AND id=$2",
     )
     .bind(viewer.workspace)
-    .bind(input.id)
+    .bind(id)
     .bind(evidence.map(sqlx::types::Json))
     .execute(&mut **tx)
     .await
@@ -491,11 +513,12 @@ pub async fn history(
         Id,
         Time,
         Option<serde_json::Value>,
+        Option<sqlx::types::Json<PageReview>>,
     );
     // Older forms of a reference the migration could not resolve name no record, so they stay out.
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT v.rev,v.title,v.slug,v.markdown,v.author_id,v.created_at,
-            CASE WHEN v.evidence IS NULL THEN NULL WHEN {} THEN v.evidence END
+            CASE WHEN v.evidence IS NULL THEN NULL WHEN {} THEN v.evidence END,v.review
          FROM page_versions v WHERE v.workspace_id=$1 AND v.page_id=$3 AND (v.scope='workspace' OR v.owner_id=$2)
             AND ($4::bigint IS NULL OR v.rev<$4)
          ORDER BY v.rev DESC LIMIT $5",
@@ -513,18 +536,21 @@ pub async fn history(
     let items = rows
         .into_iter()
         .take(size)
-        .map(|(number, title, slug, markdown, author, at, evidence)| {
-            Ok(PageVersion {
-                page: input.page,
-                rev: rev(number)?,
-                title,
-                slug,
-                markdown,
-                author,
-                at,
-                evidence: evidence.map(json).transpose()?,
-            })
-        })
+        .map(
+            |(number, title, slug, markdown, author, at, evidence, review)| {
+                Ok(PageVersion {
+                    page: input.page,
+                    rev: rev(number)?,
+                    title,
+                    slug,
+                    markdown,
+                    author,
+                    at,
+                    evidence: evidence.map(json).transpose()?,
+                    review: review.map(|r| r.0),
+                })
+            },
+        )
         .collect::<Result<Vec<_>, ErrorCode>>()?;
     Ok(List {
         cursor: items

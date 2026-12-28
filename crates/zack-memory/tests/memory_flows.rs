@@ -2230,3 +2230,98 @@ async fn a_hidden_fact_id_is_no_obstacle_and_stays_untouched() {
     }
     w.done().await;
 }
+
+#[tokio::test]
+async fn only_a_person_can_review_a_visible_version() {
+    let w = World::new().await;
+    let page = w.page(w.ada, "guide", "Guide", "Open on Monday").await;
+    let change = |expected, action| PageReviewInput {
+        id: page.id,
+        expected,
+        action,
+    };
+    for action in [
+        PageAction::Check,
+        PageAction::Due,
+        PageAction::Fix,
+        PageAction::Unfix,
+    ] {
+        assert_eq!(
+            write!(w, w.agent, pages::review, change(page.rev, action)),
+            Err(ErrorCode::Forbidden)
+        );
+    }
+    let fixed = write!(w, w.ada, pages::review, change(page.rev, PageAction::Fix)).unwrap();
+    assert!(fixed.review.fixed);
+    let saved = read!(w, w.ada, pages::get, get(page_ref(&page))).unwrap();
+    let suggestion = PageSaveInput {
+        markdown: "Open on Tuesday".into(),
+        evidence: Some(proof(page_ref(&page), Some("Open"))),
+        ..edit(&saved)
+    };
+    assert!(matches!(
+        write!(w, w.agent, pages::save, suggestion),
+        Ok(PageOrProposal::Proposal { .. })
+    ));
+    assert_eq!(
+        write!(w, w.ada, pages::review, change(page.rev, PageAction::Check)),
+        Err(ErrorCode::StaleRevision)
+    );
+    let checked = write!(
+        w,
+        w.bob,
+        pages::review,
+        change(fixed.rev, PageAction::Check)
+    )
+    .unwrap();
+    assert_eq!(checked.review.checked_by, Some(w.bob));
+    assert!(checked.review.checked_at.is_some() && checked.review.fixed && !checked.review.due);
+    let current = read!(w, w.ada, pages::get, get(page_ref(&page))).unwrap();
+    assert_eq!(current.markdown, page.markdown);
+    let changed = w
+        .save(
+            w.ada,
+            PageSaveInput {
+                markdown: "New hours".into(),
+                ..edit(&current)
+            },
+        )
+        .await;
+    assert!(changed.review.as_ref().unwrap().due);
+    let history = read!(w, w.bob, pages::history, past(&page)).unwrap();
+    assert_eq!(history.items.len(), 4);
+    assert_eq!(history.items[1].review, Some(checked.review));
+    assert_eq!(history.items[2].review, Some(fixed.review));
+    assert_eq!(history.items[3].review, None);
+    let original = read!(w, w.bob, pages::get, version(&page, page.rev)).unwrap();
+    assert_eq!(original.review, None);
+    let unpublished = w.save(w.ada, rescope(&changed, Scope::Private)).await;
+    let request = change(unpublished.rev, PageAction::Due);
+    assert_eq!(
+        write!(w, w.bob, pages::review, request.clone()),
+        Err(ErrorCode::NotFound)
+    );
+    let delegated = w.connect(w.agent, "'private'").await;
+    assert_eq!(
+        write!(w, delegated, pages::review, request),
+        Err(ErrorCode::Forbidden)
+    );
+    let checked = write!(
+        w,
+        w.ada,
+        pages::review,
+        change(unpublished.rev, PageAction::Check)
+    )
+    .unwrap();
+    let shared = w
+        .save(
+            w.ada,
+            PageSaveInput {
+                expected: checked.rev,
+                ..rescope(&unpublished, Scope::Workspace)
+            },
+        )
+        .await;
+    assert!(shared.review.unwrap().checked_by.is_none());
+    w.done().await;
+}

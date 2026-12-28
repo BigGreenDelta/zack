@@ -3568,6 +3568,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 ago(d["updated_at"].as_str().unwrap_or_default())
             ),
             md: s(&d["markdown"]),
+            review: serde_json::from_value(d["review"].clone()).ok(),
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),

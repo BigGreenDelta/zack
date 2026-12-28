@@ -631,10 +631,34 @@ pub(super) async fn wiki_post(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    match wiki_path(&slug) {
-        Some(path) => enter(&app, &path, request).await,
-        None => missing(),
-    }
+    let run = async {
+        let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
+        let (parts, form) = submitted(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(front(&path).post(&app, &parts, &form).await);
+        };
+        if form.action.is_empty() {
+            return Ok(redirect(&path));
+        }
+        if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let input = zack_proto::PageReviewInput {
+            id: slug.parse().map_err(|_| ErrorCode::NotFound)?,
+            expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
+            action: zack_core::access::unwire(&form.action).map_err(|_| ErrorCode::InvalidInput)?,
+        };
+        match phone::write(&app, &caller, &form, Input::PageReview(Box::new(input))).await {
+            Ok(_) => Ok(redirect(&path)),
+            Err(ErrorCode::StaleRevision) => Ok(notice(
+                409,
+                "This page changed",
+                "Read the latest version before reviewing it. Nothing was changed.",
+            )),
+            Err(code) => Err(code),
+        }
+    };
+    run.await.unwrap_or_else(unread)
 }
 
 pub(super) async fn issue(
@@ -958,6 +982,30 @@ async fn wiki_page(
         cut(&page.title, 180),
         text.html,
         if text.full { part(full) } else { "" }
+    );
+    let review = page.review.as_ref();
+    let checked = review
+        .and_then(|r| r.checked_at)
+        .map(|at| format!("Last checked {}", at.format("%b %-d, %Y")))
+        .unwrap_or_else(|| "Not checked".into());
+    let (fixed, toggle, label) = if review.is_some_and(|r| r.fixed) {
+        (" · Fixed · Agents can only suggest edits", "unfix", "Unfix")
+    } else {
+        ("", "fix", "Fix page")
+    };
+    let (due, request) = if review.is_some_and(|r| r.due) {
+        (" · Due for review", "")
+    } else {
+        (
+            "",
+            "<button name=\"action\" value=\"due\">Request review</button>",
+        )
+    };
+    let open = phone::opening(app, caller, &format!("/wiki/{}", page.id));
+    let _ = write!(
+        main,
+        "<section class=\"card\"><p>{checked}{due}{fixed}</p>{open}<input type=\"hidden\" name=\"rev\" value=\"{}\"><div class=\"moves\"><button name=\"action\" value=\"check\">Mark checked</button>{request}<button name=\"action\" value=\"{toggle}\">{label}</button></div></form></section>",
+        page.rev
     );
     let mut facts = Bounded::new(room(10_000));
     let parents = parents(app, caller, &known.items).await?;

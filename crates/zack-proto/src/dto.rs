@@ -893,7 +893,32 @@ pub enum Purpose {
     Knowledge,
     Procedure,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAction {
+    Check,
+    Due,
+    Fix,
+    Unfix,
+}
 record! {
+    pub struct PageReview {
+        pub checked_at: Option<Time>,
+        pub checked_by: Option<Id>,
+        pub fixed: bool,
+        pub due: bool,
+    }
+    pub struct PageReviewInput {
+        pub id: Id,
+        pub expected: Rev,
+        /// Only a person may check a page, flag it for review, fix it or unfix it.
+        pub action: PageAction,
+    }
+    pub struct PageReviewOutput {
+        pub id: Id,
+        pub rev: Rev,
+        pub review: PageReview,
+    }
     pub struct Page {
         pub id: Id,
         pub rev: Rev,
@@ -908,6 +933,7 @@ record! {
         pub updated_at: Time,
         pub links: Vec<Ref>,
         pub backlinks: Vec<Ref>,
+        pub review: Option<PageReview>,
     }
     pub struct PageVersion {
         pub page: Id,
@@ -919,6 +945,7 @@ record! {
         pub author: Id,
         pub at: Time,
         pub evidence: Option<Proof>,
+        pub review: Option<PageReview>,
     }
 }
 #[derive(
