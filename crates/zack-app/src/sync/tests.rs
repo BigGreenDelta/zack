@@ -2498,6 +2498,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         origin: String::new(),
         bound: false,
         legacy: vec![],
+        agents: None,
         tx,
         rx,
         sent: 0,
