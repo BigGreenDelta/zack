@@ -808,7 +808,7 @@ pub(super) async fn issue_page(
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><p><a href=\"/issues/{id}/edit\">Edit handover and links</a></p><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),

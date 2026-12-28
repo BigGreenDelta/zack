@@ -11,6 +11,7 @@ use zack_proto::{
 };
 
 mod edit;
+mod task;
 
 const FIND: &str = "/find";
 const NEW: &str = "/issues/new";
@@ -20,6 +21,10 @@ const TEXT: usize = 4_000;
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .merge(edit::routes())
+        .route(
+            "/issues/{id}/edit",
+            routing::get(task::edit).post(task::edit),
+        )
         .route(FIND, routing::get(find).post(find_post))
         .route(NEW, routing::get(blank).post(create))
         .route("/issues/{id}", routing::get(issue).post(issue_post))
@@ -287,6 +292,7 @@ impl Form {
             ("by", &self.by),
         ];
         let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
+        let fields = fields.chain(task::kept(self));
         fields.fold(String::new(), |out, (name, value)| {
             out + &format!(
                 "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
@@ -306,9 +312,10 @@ pub(super) async fn back_in(
     let reply = door.post(app, parts, form).await;
     let cookie = reply.headers().get(header::SET_COOKIE).cloned();
     let typed = [&form.title, &form.text, &form.answer];
-    let Some(cookie) =
-        cookie.filter(|_| reply.status() == 303 && typed.iter().any(|t| !t.is_empty()))
-    else {
+    let Some(cookie) = cookie.filter(|_| {
+        reply.status() == 303
+            && (typed.iter().any(|t| !t.is_empty()) || task::kept(form).next().is_some())
+    }) else {
         return Ok(reply);
     };
     parts.headers.insert(header::COOKIE, cookie.clone());

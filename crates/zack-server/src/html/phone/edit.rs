@@ -4,7 +4,7 @@ use zack_proto::CommentEditInput;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new().route(
-        "/issues/{issue}/comments/{id}",
+        "/issues/{id}/comments/{comment}",
         routing::get(comment).post(comment),
     )
 }

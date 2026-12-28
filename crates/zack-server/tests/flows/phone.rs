@@ -289,3 +289,110 @@ async fn only_the_writer_can_edit_and_a_stale_form_keeps_both_texts() {
     let (saved, error) = change(mine).await;
     assert!(!error && saved["data"]["body"] == "Correction", "{saved}");
 }
+
+#[tokio::test]
+async fn handover_is_one_change_and_preserves_the_other_fields() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let path = format!("/issues/{id}/edit");
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("handover", &page);
+    let save = async |page: &Res, goal: &str| {
+        let fields = [
+            ("csrf", page.hidden("csrf")),
+            ("rev", page.hidden("rev")),
+            ("action", "handover".into()),
+            ("goal", goal.into()),
+            ("done", "Full".into()),
+            ("next", "Check".into()),
+            ("where", "Office".into()),
+            ("open", "Blue?".into()),
+        ];
+        let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        lab.submit(&path, &cookie, &fields).await
+    };
+    let other = lab.get(&path, &cookie).await.is(200);
+    save(&page, &"a".repeat(301)).await.is(413);
+    save(&page, "<Refill>").await.is(303);
+    let stale = save(&other, "My draft").await.is(409);
+    assert!(stale.body.contains("My draft") && stale.body.contains("&lt;Refill&gt;"));
+    let saved: (String, String, Value) =
+        sqlx::query_as("SELECT title,body,stand FROM issues WHERE id=$1")
+            .bind(id)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        saved,
+        (
+            "Ink".into(),
+            "Body of Ink".into(),
+            json!({"goal":"<Refill>","done":"Full","next":"Check","where":"Office","open":"Blue?"})
+        )
+    );
+}
+
+#[tokio::test]
+async fn links_use_the_source_revision_and_both_issues_must_be_visible() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let (noor, email) = lab.human("noor", "member").await;
+    let theirs = lab.sign_in(&email).await;
+    let a = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let b = lab.put_issue(noor, 2, "Printer", "workspace").await;
+    let hidden = lab.put_issue(noor, 3, "Hidden", "private").await;
+    let path = |id| format!("/issues/{id}/edit");
+    lab.get(&path(hidden), &cookie).await.is(404);
+    let link = async |cookie: &str, id: Id, target: &str, kind: &str, remove: bool| {
+        let page = lab.get(&path(id), cookie).await.is(200);
+        let form = if remove {
+            page.body
+                .split("<form ")
+                .find(|s| s.contains("value=\"unlink\""))
+                .unwrap()
+        } else {
+            page.body
+                .split("<form ")
+                .find(|s| s.contains("value=\"link\""))
+                .unwrap()
+        };
+        let field = |name| {
+            form.split_once(&format!("name=\"{name}\" value=\""))
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+        };
+        let fields = [
+            ("csrf", field("csrf")),
+            ("rev", field("rev")),
+            ("action", if remove { "unlink" } else { "link" }),
+            ("target", if remove { field("target") } else { target }),
+            ("relation", if remove { field("relation") } else { kind }),
+            ("incoming", if remove { field("incoming") } else { "false" }),
+        ];
+        lab.submit(&path(id), cookie, &fields).await
+    };
+    for (kind, label) in [
+        ("blocks", "Blocked by"),
+        ("relates", "Relates to"),
+        ("duplicate", "Duplicated by"),
+    ] {
+        link(&cookie, a, "Z-2", kind, false).await.is(303);
+        let page = lab.get(&path(b), &cookie).await.is(200);
+        assert!(page.body.contains(label));
+        link(&cookie, b, "", "", true).await.is(303);
+        assert_eq!(
+            lab.count("SELECT count(*) FROM issue_relations WHERE workspace_id=$1")
+                .await,
+            0
+        );
+    }
+    link(&theirs, a, "3", "blocks", false).await.is(303);
+    let page = lab.get(&path(a), &cookie).await.is(200);
+    assert!(!page.body.contains("Hidden") && !page.body.contains(&hidden.to_string()));
+    link(&cookie, a, "3", "blocks", false).await.is(404);
+    link(&cookie, a, "45", "blocks", false).await.is(404);
+}
