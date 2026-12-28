@@ -1936,7 +1936,7 @@ pub struct SyncPage {
     #[schemars(with = "Vec<Frame>")]
     pub frames: Option<Vec<Frame>>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplicaRow {
     pub kind: String,
@@ -1944,6 +1944,68 @@ pub struct ReplicaRow {
     pub rev: Rev,
     pub data: PublicDto,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRow {
+    kind: String,
+    id: Id,
+    rev: Rev,
+    data: serde_json::Value,
+}
+impl<'de> Deserialize<'de> for ReplicaRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let row = WireRow::deserialize(d)?;
+        let data = decode_replica_data(&row.kind, row.data)
+            .map_err(|_| serde::de::Error::custom("invalid replica data"))?;
+        Ok(Self {
+            kind: row.kind,
+            id: row.id,
+            rev: row.rev,
+            data,
+        })
+    }
+}
+
+// A client that now knows a previously skipped kind needs a fresh snapshot.
+// Derive its checkpoint marker and the server's strict decoder together.
+macro_rules! replica_kinds {
+    ($($kind:literal => $variant:ident),+ $(,)?) => {
+        pub const REPLICA_KINDS: &str = concat!($($kind, " ",)+);
+
+        pub fn decode_replica_data(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
+            match kind {
+                $($kind => serde_json::from_value(data)
+                    .map(PublicDto::$variant)
+                    .map_err(|_| ErrorCode::Unavailable),)+
+                _ => Err(ErrorCode::Unavailable),
+            }
+        }
+    };
+}
+
+replica_kinds! {
+    "actor" => ActorDetail,
+    "agent_session" => AgentSession,
+    "label" => Label,
+    "project" => Project,
+    "milestone" => Milestone,
+    "cycle" => Cycle,
+    "saved_view" => View,
+    "issue" => Issue,
+    "issue_relation" => Edge,
+    "comment" => Comment,
+    "pr_link" => PrLink,
+    "contact" => Contact,
+    "contact_note" => ContactNote,
+    "proposal" => Proposal,
+    "request" => Request,
+    "page" => Page,
+    "fact" => Fact,
+    "memory_edge" => GraphEdge,
+    "key_collection" => Collection,
+    "connector" => Connector,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {

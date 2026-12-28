@@ -339,6 +339,7 @@ pub struct Ask {
     pub collection: String,
     pub opts: Vec<Opt>,
     pub keys: Vec<KeyAsk>,
+    pub minutes: Option<u16>,
     pub remote: Option<Remote>,
     /// Exact connection or actor a key grant is bound to.
     pub target: Option<serde_json::Value>,
@@ -400,6 +401,7 @@ impl Filter {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedView {
+    pub board: bool,
     pub name: String,
     pub filter: Filter,
     pub caption: String,
@@ -558,6 +560,7 @@ pub struct Db {
     pub vault: Vec<Collection>,
     pub leases: Vec<Lease>,
     pub views: Vec<SavedView>,
+    pub label_ids: HashMap<String, String>,
     pub pages: Vec<Page>,
     pub contacts: Vec<Contact>,
     pub timeline: Timeline,
@@ -594,6 +597,7 @@ impl Db {
             vault: vec![],
             leases: vec![],
             views: vec![],
+            label_ids: HashMap::new(),
             pages: vec![],
             contacts: vec![],
             timeline: Timeline {

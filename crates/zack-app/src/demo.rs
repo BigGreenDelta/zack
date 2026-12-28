@@ -206,8 +206,10 @@ pub fn db() -> Db {
                 remote: None,
             },
         ],
+        label_ids: Default::default(),
         views: vec![
             SavedView {
+                board: false,
                 name: s("Agent drafts"),
                 filter: Filter {
                     draft: true,
@@ -216,6 +218,7 @@ pub fn db() -> Db {
                 caption: s("Drafts waiting for approval"),
             },
             SavedView {
+                board: false,
                 name: s("Checkout agents"),
                 filter: Filter {
                     project: Some(s("checkout")),
@@ -225,6 +228,7 @@ pub fn db() -> Db {
                 caption: s("Checkout, assigned to agents"),
             },
             SavedView {
+                board: false,
                 name: s("High and urgent"),
                 filter: Filter {
                     high: true,
@@ -908,6 +912,7 @@ fn issues() -> Vec<Issue> {
 fn inbox() -> Vec<Ask> {
     vec![
         Ask {
+            minutes: None,
             id: s("i1"),
             issue: s("Z-42"),
             kind: AskKind::Handoff,
@@ -938,6 +943,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            minutes: None,
             id: s("i2"),
             issue: s("Z-38"),
             kind: AskKind::Single,
@@ -970,6 +976,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            minutes: None,
             id: s("i3"),
             issue: s("Z-49"),
             kind: AskKind::Keys,
@@ -1004,6 +1011,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            minutes: None,
             id: s("i4"),
             issue: s("Z-61"),
             kind: AskKind::Multi,

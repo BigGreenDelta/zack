@@ -3996,6 +3996,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tear-pbt",
  "tokio",
  "tower",
  "tracing",
