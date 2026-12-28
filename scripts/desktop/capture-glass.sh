@@ -97,7 +97,7 @@ osascript -e 'tell application "System Events" to tell appearance preferences to
 wall lake; start dark 0
 osascript -e 'tell application "System Events" to keystroke "V"' > /dev/null 2>&1; sleep 0.8; shot slider-0
 for _ in 1 2 3 4 5 6; do osascript -e 'tell application "System Events" to key code 126' > /dev/null 2>&1; done; sleep 0.8; shot slider-60
-check "the slider turns a solid window into glass" far "$(at slider-0 260 590)" "$(at slider-60 260 590)" 4
+check "the slider turns a solid window into glass" far "$(at slider-0 164 590)" "$(at slider-60 164 590)" 4 # beside the popover
 note "saved as: $(cat "$data/theme")"
 desk drag 286 695 206 695; sleep 0.8; shot slider-by-pointer
 check "and follows the pointer ($(cat "$data/theme"))" grep -qE "dark:(5|10|15|20|25)$" "$data/theme"

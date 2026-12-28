@@ -614,3 +614,56 @@ fn the_ready_looks_are_in_view_and_scroll_on_a_small_window() {
         assert!(whole[1] >= 0.0, "{whole:?} at {h}");
     }
 }
+
+#[test]
+fn everything_in_the_theme_popover_works_without_a_mouse() {
+    let mut ui = Ui::new();
+    let focus = |ui: &mut Ui| {
+        let mut at = String::new();
+        ui.0.update(|_, tx| at = tx.focused().unwrap_or_default().into());
+        at
+    };
+    ui.keys("V");
+    let before = ui.s().t.text();
+    ui.key(Key::Enter);
+    assert_eq!(ui.s().t.text(), before, "Enter alone changes nothing");
+    ui.keys("3");
+    let mut stops = vec![];
+    for _ in 0..12 {
+        ui.key(Key::Tab);
+        stops.push(focus(&mut ui));
+    }
+    for key in [
+        "theme-dark",
+        "accent-steel",
+        "accent-any",
+        "contrast",
+        "look-picture",
+        "look-back",
+        "look-open",
+        "look-copy",
+        "look-paste",
+    ] {
+        assert!(stops.iter().any(|s| s == key), "{key} is not in {stops:?}");
+    }
+    let to = |ui: &mut Ui, key: &str| {
+        for _ in 0..20 {
+            if focus(ui) == key {
+                return;
+            }
+            ui.key(Key::Tab);
+        }
+        panic!("{key} is out of reach");
+    };
+    to(&mut ui, "contrast");
+    ui.key(Key::Right);
+    assert_eq!(ui.s().t.seeds.contrast, 55);
+    assert_eq!(
+        ui.s().t.accent_name,
+        Accent::Steel,
+        "the arrow is the slider's"
+    );
+    to(&mut ui, "accent-any");
+    ui.key(Key::Enter);
+    assert!(ui.has("color-field"));
+}

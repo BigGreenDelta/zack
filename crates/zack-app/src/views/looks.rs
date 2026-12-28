@@ -16,6 +16,10 @@ const TILE: (f32, f32) = (42.0, 30.0);
 /// Between two tiles.
 const NEXT: f32 = 6.0;
 
+/// The Tab key stops here. Of the looks and of the accents only at the chosen one.
+fn stop(e: El, here: bool, t: &Tokens) -> El {
+    focusable(e.focusable(here), t)
+}
 fn act(a: LookAct) -> Act {
     Act::Look(a)
 }
@@ -84,7 +88,9 @@ fn tile(s: &State, c: &Choice) -> El {
                 *now = None;
             }
         });
-    focusable(e.on_press(on(act(LookAct::Choose(c.id.clone())))), t)
+    // With it focused from the start, Enter changes nothing by accident.
+    let e = if on_ { e.autofocus() } else { e };
+    stop(e.on_press(on(act(LookAct::Choose(c.id.clone())))), on_, t)
 }
 /// Name on the left, what it is now on the right.
 fn head(t: &Tokens, name: &str, now: &str) -> El {
@@ -190,7 +196,7 @@ fn color(s: &State) -> Vec<El> {
                     s.accent_over = None;
                 }
             });
-        focusable(e.on_press(on(act(LookAct::Accent(a)))), t)
+        stop(e.on_press(on(act(LookAct::Accent(a)))), on_, t)
     };
     let own = matches!(now, Accent::Own(_));
     let any = if own {
@@ -215,7 +221,7 @@ fn color(s: &State) -> Vec<El> {
             .role("radiogroup")
             .label("Color")
             .children(Accent::ALL.map(named))
-            .child(focusable(any, t)),
+            .child(stop(any, true, t)),
     ];
     if s.looks.desk.picker {
         out.push(picker(s).mt(6.0));
@@ -325,7 +331,7 @@ fn dial(
     col()
         .child(head(t, name, if why.is_none() { &value } else { "" }))
         .children(why.map(|w| txt(w, META, t.ink3).px(4.0).mt(2.0)))
-        .child(slider.mx(4.0))
+        .child(focusable(slider.mx(4.0), t))
 }
 /// How much of the desktop shines through. Where the system cannot do it, the line says why.
 fn glass(s: &State) -> El {
@@ -362,7 +368,7 @@ fn picture(s: &State) -> El {
         .items_center()
         .child(txt("Background picture", META, t.ink3))
         .child(gap())
-        .child(focusable(press, t))
+        .child(stop(press, true, t))
 }
 fn contrast(s: &State) -> El {
     let now = s.t.seeds.contrast;
@@ -391,7 +397,7 @@ fn more(s: &State) -> El {
             .label(name)
             .disabled(!works);
         if works {
-            focusable(e.hover_fill(t.hover).on_press(on(act(a))), t)
+            stop(e.hover_fill(t.hover).on_press(on(act(a))), true, t)
         } else {
             e
         }

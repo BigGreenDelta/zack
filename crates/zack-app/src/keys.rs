@@ -157,6 +157,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool {
     let typing = tx.text_focused();
+    let sliding = matches!(
+        tx.focused(),
+        Some("glass" | "contrast" | "color-field" | "color-hue")
+    );
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -229,6 +233,11 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             if let Some(l) = digit(k).and_then(|n| s.looks.all().nth(n - 1)) {
                 let id = l.id.clone();
                 return go(s, Act::Look(LookAct::Choose(id)));
+            }
+            // Tab, Enter and Space belong to the control that has the focus, arrows to a slider.
+            let moves = matches!(k, K::Left | K::Right | K::Up | K::Down);
+            if matches!(k, K::Tab | K::Enter | K::Char(" ")) || (sliding && moves) {
+                return false;
             }
             let at = Accent::ALL
                 .iter()
