@@ -7,6 +7,7 @@ pub mod html;
 pub mod keys;
 pub mod mcp;
 pub mod oauth;
+pub mod people;
 pub mod pool;
 pub mod private;
 mod slack;
@@ -48,14 +49,16 @@ pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 /// Deployment settings outside the locked `Core`. Secrets never reach a log or DTO.
 #[derive(Clone, Default)]
 pub struct ServerConfig {
-    /// Home for requests that arrive before anybody is signed in. A runtime
-    /// role under RLS needs it, since it cannot list workspaces.
+    /// Home for requests that arrive before anybody is signed in. `main` finds it where a
+    /// database holds one workspace.
     pub workspace: Option<Id>,
     /// Every connection comes through a TLS ingress that sets
     /// `X-Forwarded-Proto` and appends to `X-Forwarded-For`.
     pub trust_proxy: bool,
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
+    /// Where mail goes instead of Resend. Only tests set it, no variable does.
+    pub mail_api: Option<String>,
     pub github_webhook_secret: Option<String>,
     pub slack_signing_secret: Option<String>,
     pub slack_client_secret: Option<String>,
@@ -78,6 +81,7 @@ impl ServerConfig {
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
+            mail_api: None,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
             slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),
@@ -118,11 +122,13 @@ impl App {
         if let Some(id) = self.config.workspace.or_else(|| self.home.get().copied()) {
             return Ok(Some(id));
         }
-        let id: Option<Id> =
-            sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
+        let id = match people::known(pool).await.map_err(db)? {
+            Some(id) => Some(id),
+            None => sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
                 .fetch_optional(pool)
                 .await
-                .map_err(db)?;
+                .map_err(db)?,
+        };
         if let Some(id) = id {
             let _ = self.home.set(id);
         }

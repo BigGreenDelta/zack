@@ -2,7 +2,9 @@ use sqlx::PgPool;
 use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
 use zack_core::{Core, check_extensions, run_migrations};
 use zack_proto::Id;
-use zack_server::{ServerConfig, bind_addr, build_router_with, is_loopback, keys, sweep, vault};
+use zack_server::{
+    ServerConfig, bind_addr, build_router_with, is_loopback, keys, people, sweep, vault,
+};
 use zack_vault::VaultRoot;
 
 fn setting(name: &str) -> Option<String> {
@@ -59,17 +61,24 @@ async fn stop() {
     tracing::info!("shutting down");
 }
 
-async fn serve() -> Result<(), String> {
-    let dev = setting("ZACK_DEV_MODE").is_some_and(|v| v == "1" || v == "true");
-    let port: u16 = setting("PORT")
+fn port() -> Result<u16, String> {
+    setting("PORT")
         .map_or(Ok(3000), |p| p.parse())
-        .map_err(|_| "PORT must be a number")?;
-    let named = setting("ZACK_PUBLIC_ORIGIN");
-    let mut origin = named
-        .clone()
+        .map_err(|_| "PORT must be a number".into())
+}
+/// The address people use, without a slash at the end.
+fn origin(port: u16) -> String {
+    setting("ZACK_PUBLIC_ORIGIN")
         .unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
         .trim_end_matches('/')
-        .to_owned();
+        .to_owned()
+}
+
+async fn serve() -> Result<(), String> {
+    let dev = setting("ZACK_DEV_MODE").is_some_and(|v| v == "1" || v == "true");
+    let port = port()?;
+    let named = setting("ZACK_PUBLIC_ORIGIN");
+    let mut origin = origin(port);
     if !origin.starts_with("https://") && !is_loopback(&origin) {
         return Err("ZACK_PUBLIC_ORIGIN must use https outside loopback".into());
     }
@@ -93,6 +102,12 @@ async fn serve() -> Result<(), String> {
     run_migrations(&pool, &migrations())
         .await
         .map_err(|error| format!("migration failed: {error}"))?;
+    let workspace = match workspace {
+        Some(id) => Some(id),
+        None => people::home(&pool)
+            .await
+            .map_err(|_| "the workspace could not be read")?,
+    };
     vault::check_root(&pool, &root, workspace).await?;
     pool.close().await;
     let pool = zack_server::pool::runtime()
@@ -127,6 +142,15 @@ async fn serve() -> Result<(), String> {
         } else if !config.trust_proxy {
             tracing::warn!(
                 "requests from other machines get 403 until ZACK_TRUST_PROXY=1 confirms a TLS ingress"
+            );
+        }
+    }
+    if let Some(id) = workspace {
+        let link = people::start_link(&pool, &core.public_origin, id).await;
+        if let Some(link) = link.map_err(|_| "the start link could not be stored")? {
+            // Not through the log filter: without this line nobody gets in.
+            eprintln!(
+                "\n[zack] Nobody is here yet. Whoever opens this link becomes the owner. It works once, for one hour:\n[zack] {link}\n"
             );
         }
     }
@@ -171,9 +195,35 @@ async fn rewrap() -> Result<u64, String> {
     let pool = PgPool::connect(&url)
         .await
         .map_err(|_| "database unavailable")?;
+    let workspace = match workspace {
+        Some(id) => Some(id),
+        // A database from before 0040 does not say. Then the check asks for the variable.
+        None => people::known(&pool).await.unwrap_or_default(),
+    };
     let count = vault::rewrap(&pool, &root, workspace).await?;
     pool.close().await;
     Ok(count)
+}
+
+/// `--sign-in-link [ADDRESS]`: the way back in when no code can reach somebody. It needs the login of
+/// the database, so only whoever runs the server can use it.
+async fn sign_in_link(who: Option<&str>) -> Result<String, String> {
+    let origin = origin(port()?);
+    let named = workspace()?;
+    let url = setting("DATABASE_URL").ok_or("missing DATABASE_URL")?;
+    let pool = PgPool::connect(&url)
+        .await
+        .map_err(|_| "database unavailable")?;
+    let workspace = match named {
+        Some(id) => id,
+        None => people::known(&pool)
+            .await
+            .map_err(|_| "this database is not ready. Start the server once first")?
+            .ok_or("several workspaces are in use. Set ZACK_WORKSPACE_ID")?,
+    };
+    let link = people::sign_in_link(&pool, &origin, workspace, who).await?;
+    pool.close().await;
+    Ok(link)
 }
 
 #[tokio::main]
@@ -193,8 +243,22 @@ async fn main() -> ExitCode {
                 }
             };
         }
+        [arg, who @ ..] if arg == "--sign-in-link" && who.len() < 2 => {
+            let who = who.first().map(|who| who.to_string_lossy());
+            return match sign_in_link(who.as_deref()).await {
+                Ok(link) => {
+                    eprintln!("Open this link to sign in. It works once, for one hour:");
+                    println!("{link}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         _ => {
-            eprintln!("usage: zack-server [--rewrap-root]");
+            eprintln!("usage: zack-server [--rewrap-root | --sign-in-link [ADDRESS]]");
             return ExitCode::from(2);
         }
     }

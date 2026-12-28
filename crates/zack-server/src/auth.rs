@@ -8,7 +8,7 @@
 use crate::{
     App, AppRef, Problem, db, fields, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    nearest, peer_ip,
+    nearest, peer_ip, people,
     private::Owner,
     read, text,
 };
@@ -108,6 +108,7 @@ pub struct Caller {
     pub admin: bool,
     pub name: String,
     pub epoch: i64,
+    pub(crate) head: i64,
     pub family: Option<Id>,
     /// End of this credential. API tokens end by revocation only.
     pub expires_at: Option<Time>,
@@ -168,6 +169,13 @@ struct Session {
     proof_key: Vec<u8>,
     digest: Option<Vec<u8>>,
 }
+/// Not revoked, and for app sessions used within 30 days.
+macro_rules! live_token {
+    () => {
+        "revoked_at IS NULL
+           AND NOT (app_session AND coalesce(last_used_at,created_at)<now()-interval '30 days')"
+    };
+}
 /// One rule for every credential: live connection, enabled actor and owner,
 /// no removed login, live token family where one exists.
 async fn session(
@@ -178,8 +186,8 @@ async fn session(
     via: Via,
 ) -> Result<Session, ErrorCode> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    let row = sqlx::query(
-        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,
+    let row = sqlx::query(concat!(
+        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
                 f.expires_at,f.current_digest
          FROM connections c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
@@ -192,11 +200,15 @@ async fn session(
            AND NOT EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=c.workspace_id
              AND lower(r.email) IN (lower(a.verified_email),lower(o.verified_email)))
            AND ($3::uuid IS NULL OR (f.id=$3 AND f.revoked_at IS NULL
-             AND f.expires_at>clock_timestamp()))",
-    )
+             AND f.expires_at>clock_timestamp()))
+           AND (NOT $4 OR EXISTS (SELECT FROM api_tokens WHERE workspace_id=$1 AND id=$2 AND ",
+        live_token!(),
+        "))"
+    ))
     .bind(workspace)
     .bind(connection)
     .bind(family)
+    .bind(via == Via::ApiToken)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?
@@ -214,6 +226,7 @@ async fn session(
             admin: matches!(row.get("role"), "owner" | "admin"),
             name: row.get("name"),
             epoch: row.get("access_epoch"),
+            head: row.get("sync_seq"),
             family,
             expires_at: family.and(row.get("expires_at")),
             scopes: row.get("scopes"),
@@ -223,36 +236,12 @@ async fn session(
     })
 }
 
-/// Not revoked, and for app sessions used within 30 days.
-macro_rules! live_token {
-    () => {
-        "revoked_at IS NULL
-           AND NOT (app_session AND coalesce(last_used_at,created_at)<now()-interval '30 days')"
-    };
-}
 /// Repeats the revocation checks for a long-lived stream.
 pub(crate) async fn recheck(app: &App, caller: &Caller) -> Result<Caller, ErrorCode> {
     if caller.expires_at.is_some_and(|t| t <= Utc::now()) {
         return Err(ErrorCode::Unauthenticated);
     }
     let p = caller.principal;
-    if caller.via == Via::ApiToken {
-        let mut tx = app.scoped(p.workspace, p.actor).await?;
-        let live: bool = sqlx::query_scalar(concat!(
-            "SELECT EXISTS(SELECT FROM api_tokens WHERE workspace_id=$1 AND id=$2 AND ",
-            live_token!(),
-            ")"
-        ))
-        .bind(p.workspace)
-        // The connection of a token carries the token's own ID.
-        .bind(p.connection)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        if !live {
-            return Err(ErrorCode::Unauthenticated);
-        }
-    }
     let mut fresh = session(app, p.workspace, p.connection, caller.family, caller.via)
         .await?
         .caller;
@@ -629,7 +618,7 @@ pub(crate) fn throttle(app: &App, parts: &Parts, what: &str, max: u32) -> Result
 
 // Email sign-in
 
-fn address(email: &str) -> Result<String, ErrorCode> {
+pub(crate) fn address(email: &str) -> Result<String, ErrorCode> {
     let email = email.trim().to_lowercase();
     let valid = email.len() <= 254
         && !email.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -667,13 +656,7 @@ pub(crate) async fn start_login(
         tracing::info!(target: "security", "sign-in requested for an unknown or removed login");
         return Ok(id);
     };
-    let code = loop {
-        // Rejection sampling keeps every code equally likely.
-        let n = u32::from_be_bytes(random());
-        if n < 4_294_000_000 {
-            break format!("{:06}", n % 1_000_000);
-        }
-    };
+    let code = six_digits();
     let magic = b64(&random::<32>());
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     purge(&mut tx, workspace).await?;
@@ -705,11 +688,22 @@ pub(crate) async fn start_login(
     }
     // Sent in the background. Waiting here would reveal who is a member.
     if let Some((key, from)) = mailer {
-        tokio::spawn(send_code(key, from, email, code, link, id));
+        let api = app.config.mail_api.clone();
+        tokio::spawn(send_code(api, key, from, email, code, link, id));
     }
     Ok(id)
 }
-async fn send_code(
+pub(crate) fn six_digits() -> String {
+    loop {
+        // Rejection sampling keeps every code equally likely.
+        let n = u32::from_be_bytes(random());
+        if n < 4_294_000_000 {
+            return format!("{:06}", n % 1_000_000);
+        }
+    }
+}
+pub(crate) async fn send_code(
+    api: Option<String>,
     key: String,
     from: String,
     to: String,
@@ -728,7 +722,7 @@ async fn send_code(
         reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()?
-            .post("https://api.resend.com/emails")
+            .post(api.unwrap_or_else(|| "https://api.resend.com/emails".into()))
             .bearer_auth(key)
             .header("Idempotency-Key", id.to_string())
             .json(&body)
@@ -779,15 +773,17 @@ async fn login_target(
     if !app.core.dev_mode {
         return Ok(None);
     }
-    let Some(home) = home else {
-        let id: Id = sqlx::query_scalar(
-            "INSERT INTO workspaces(slug) VALUES('dev-'||gen_random_uuid()) RETURNING id",
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        return Ok(Some((id, None)));
+    let home = match home {
+        Some(home) => home,
+        // Without one, the first request makes it. Two at once make the same one.
+        None => {
+            drop(tx);
+            let Some(home) = people::home(&app.core.pool).await? else {
+                return Ok(None);
+            };
+            tx = app.scoped(home, Id::nil()).await?;
+            home
+        }
     };
     let empty: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM workspaces WHERE id=$1)
@@ -845,6 +841,8 @@ pub(crate) async fn finish_login(
         }
     }
     let mut tx = app.scoped(workspace, Id::nil()).await?;
+    // Whoever is being removed right now gets no session that a later invitation would revive.
+    crate::oauth::lock_workspace(&mut tx, workspace).await?;
     // The deadline holds here too, however long this waited for a connection.
     let consumed = sqlx::query(
         "UPDATE auth_challenges SET state='consumed',consumed_at=now()
@@ -936,7 +934,7 @@ pub(crate) fn handle(name: &str) -> String {
     }
 }
 
-async fn open_browser_session(
+pub(crate) async fn open_browser_session(
     app: &App,
     tx: &mut Tx<'_>,
     workspace: Id,

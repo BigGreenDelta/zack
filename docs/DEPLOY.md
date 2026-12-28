@@ -15,17 +15,19 @@ Use matching PostgreSQL tools (18 for production), an owner login with BYPASSRLS
    PGDATABASE="$SOURCE" "$REPO/scripts/backup-v2.sh" "$DUMP"
    ```
 
-2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Set `DUMP` to the absolute path of the copied dump. Its `.sha256` file must be next to it. The restore refuses user tables in any schema.
+2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Set `DUMP` to the absolute path of the copied dump. Its `.sha256` file must be next to it. The restore refuses user tables, views and sequences in any schema.
 
    ```sh
    PGDATABASE="$EMPTY_TARGET" "$REPO/scripts/restore-v2.sh" "$DUMP"
    ```
 
-   The command verifies the checksum and restores data, grants and a fresh access epoch together. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f "$REPO/scripts/restore-epoch.sql"` before allowing any client to reconnect. Never reuse the old epoch. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
+   The command verifies the checksum and restores data and grants, rotates the access epoch and advances the restore counter in one transaction. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f "$REPO/scripts/restore-epoch.sql"` before allowing any client to reconnect. Never reuse the old epoch or restore counter. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
 
-3. A restore also rolls back sign-ins and revocations. Before reopening traffic, revoke again any API tokens, sessions and device grants revoked since the backup. A token you revoked can work again. Devices that renewed since the backup can see `invalid_grant`. Have everyone reconnect and check for unsent edits before replaying them.
+3. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server with public traffic still blocked. Verify its startup key check and health response.
 
-4. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server, verify its startup key check and health response, then verify an old checkpoint gets 410 and a fresh sync completes before reopening traffic. Rehearse regularly.
+4. A restore also rolls back sign-ins and revocations. On the isolated server, revoke again any API tokens, sessions and device grants revoked since the backup. Confirm that revoked credentials no longer work. With a valid installation, verify that an old checkpoint gets HTTP 410 and a fresh sync completes. An edit that supplies a pre-restore `If-Zack-Restore` value must also get 410 unless its receipt already exists.
+
+5. Reopen traffic only after these checks pass. Devices that renewed since the backup can see `invalid_grant`. Have everyone reconnect and check for unsent edits before replaying them. Older clients without the restore header can still overwrite a revision that was reused. Rehearse regularly.
 
 ## Runtime database limits
 
@@ -43,10 +45,10 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_PUBLIC_ORIGIN` | yes | `https://` origin people use. Replaces `BETTER_AUTH_URL` |
 | `ZACK_PREVIOUS_REQUEST_SECRET_KEY` | only during a rotation in v2 | The key before the current one. **Leave it unset for the import**, see [Vault keys](#vault-keys) |
 | `ZACK_KEY_EPOCH` | from the first rotation in v2 on | Number of the current key. Default 1, or 2 while a previous key is set. Keep it after the previous key is gone |
-| `ZACK_WORKSPACE_ID` | yes with the runtime login | The imported workspace. Row security hides the list of workspaces, so without it the hourly sweep cannot run. The [vault key check](#vault-keys) at startup and `--rewrap-root` work on this workspace. A value that is not a UUID stops the start |
+| `ZACK_WORKSPACE_ID` | only with several workspaces in use | At every start the server finds the one workspace that has people, or makes one. With several in use it picks none until this names one. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
-| `RESEND_API_KEY`, `RESEND_FROM` | yes | Same as v1. Nobody can sign in without mail |
+| `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [The first owner and invited people](#people) get in without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
@@ -55,12 +57,21 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
 
+### People
+
+- **The first owner.** While nobody is here, every start prints one link to the log. Whoever opens it, and types a name and an address, is the owner. It works once, for one hour, and a new start replaces it. Keep the log private until then.
+- **Colleagues.** An owner opens `/people`, types a name, picks a role and sends the link. It works once, for 7 days. Work can be assigned to the person right away. A new link, or removing the person, ends the one before.
+- **With mail set up**, whoever opens an invitation also has to enter a code sent to their address. If the invitation names an address, only that one works, so forwarding the link does not help. Without mail, whoever holds the link gets in.
+- **Removing** somebody ends their sessions, their agents and their keys at once. What they wrote stays under their name. The last owner cannot be removed.
+- **Locked out**, because no mail is set up or an address no longer works? On the machine of the server, `zack-server --sign-in-link` prints a link that signs the owner in. With Docker: `docker compose exec zack zack-server --sign-in-link`. Add an address for somebody else, or when there are several owners. The link works once, for one hour, lets them enter a new address, and shows up in the history. It needs the login of the database, so it never works over the network. Only the link goes to standard output.
+- Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
+
 ### Vault keys
 
 Every stored value carries the epoch of the key that sealed it.
 
 - The import opens v1 values with the v1 key, or the one before it, and seals all of them with `ZACK_REQUEST_SECRET_KEY` as epoch 1. The v2 server therefore has to start with that key alone. With `ZACK_PREVIOUS_REQUEST_SECRET_KEY` set, it would look for epoch 1 under the wrong key and could not read any imported value.
-- **The server checks its keys before it listens.** After the migrations it compares every stored key version and every one-use value that can still be received with the configured keys. If one needs an epoch that is not configured, or the key configured for an epoch does not open what is stored under it, the start fails with an error that names only the epoch. The check covers `ZACK_WORKSPACE_ID`, or every workspace the migration login can see when that is unset. If values are stored but no workspace can be found, the start fails too.
+- **The server checks its keys before it listens.** After the migrations it compares every stored key version and every one-use value that can still be received with the configured keys. If one needs an epoch that is not configured, or the key configured for an epoch does not open what is stored under it, the start fails with an error that names only the epoch. The check covers the workspace of this server, or every workspace the migration login can see when several are in use. If values are stored but no workspace can be found, the start fails too.
 
 To rotate, and to retire the old key:
 
@@ -126,7 +137,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
    `DATABASE_URL` uses `zack_app`, `MIGRATION_DATABASE_URL` uses the owner. Railway's `postgres` login is a superuser and ignores row security. Serving requests with it would switch off tenant isolation in the database.
 
-3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema. Set `ZACK_WORKSPACE_ID` after the import.
+3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema and prints a link for a first owner. Do not use that link when you import: the people come with the import. Restart the service after the import, so it finds the imported workspace.
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
@@ -173,7 +184,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
    | `unreadable_key_versions` | Has to be 0. `verified_key_versions` counts the ones that opened |
    | `tables` | `read`, `imported`, `unchanged` and `skipped` per v1 table |
    | `excluded`, `notes` | v1 tables without a place in v2, and what was left out or changed, by reason |
-   | `workspace` | The value for `ZACK_WORKSPACE_ID` |
+   | `workspace` | The imported workspace. The server finds it at the next start |
    | `applied` | `true` only after the commit |
 
    Everything is written in one transaction. With any blocker `--apply` writes nothing and exits with status 1. A wrong setting exits with 2. The dry run exits with 0 even when it lists blockers, so read the report. Running `--apply` again adds nothing twice.
