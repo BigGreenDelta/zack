@@ -16,7 +16,7 @@ Assume frontier and smaller external agents working over multiple turns, authent
 | `zack-cli` | proto | Native `zack`, profile store, daemon, client, stdio MCP. Migration feature additionally links core for local database access. |
 | `zack-app` | proto | Native Rune desktop, SQLite, in-memory projections, sync and mock renderer. Optional WASM shell consumes identical protocol. |
 
-Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. Domain modules receive a scoped transaction and typed input. No domain module starts a second commit. CLI and app perform local validation with proto. Only server transactions establish authority. [API contract](API_CONTRACT.md) fixes all 55 operations. [Connector spec](CONNECTOR_SPEC.md) fixes transport, installation, wake and webhook behavior.
+Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. Domain modules receive a scoped transaction and typed input. No domain module starts a second commit. CLI and app perform local validation with proto. Only server transactions establish authority. [API contract](API_CONTRACT.md) fixes every operation. [Connector spec](CONNECTOR_SPEC.md) fixes transport, installation, wake and webhook behavior.
 
 ## Physical inventory
 
