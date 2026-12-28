@@ -301,29 +301,27 @@ async fn ask_for_home(dir: &Dir, client: &Client) -> Result<()> {
     };
     let mut names = vec![here.clone()];
     names.extend(all.into_iter().filter(|name| *name != here));
-    let mut chosen = 0;
-    if names.len() > 1 {
-        print_line("Which of your computers is always on? Zack asks this once.")?;
-        for (n, name) in names.iter().enumerate() {
-            let this = if n == 0 { " (this one)" } else { "" };
-            print_line(&format!("  {}  {name}{this}", n + 1))?;
-        }
-        loop {
-            eprint!("Number, or Enter for this one: ");
-            let mut line = String::new();
-            if std::io::stdin().read_line(&mut line).at("terminal")? == 0 {
-                return Ok(());
-            }
-            match line.trim().parse::<usize>() {
-                _ if line.trim().is_empty() => break,
-                Ok(n) if (1..=names.len()).contains(&n) => {
-                    chosen = n - 1;
-                    break;
-                }
-                _ => {}
-            }
-        }
+    // With only one there is nothing to choose. The question comes with the second.
+    if names.len() == 1 {
+        return Ok(());
     }
+    print_line("Which of your computers is always on? Zack asks this once.")?;
+    for (n, name) in names.iter().enumerate() {
+        let this = if n == 0 { " (this one)" } else { "" };
+        print_line(&format!("  {}  {name}{this}", n + 1))?;
+    }
+    let chosen = loop {
+        eprint!("Number, or Enter for this one: ");
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).at("terminal")? == 0 {
+            return Ok(());
+        }
+        match line.trim().parse::<usize>() {
+            _ if line.trim().is_empty() => break 0,
+            Ok(n) if (1..=names.len()).contains(&n) => break n - 1,
+            _ => {}
+        }
+    };
     let home = json!({"computer":names[chosen]});
     own::write(dir, "home.json", home.to_string().as_bytes())
 }
