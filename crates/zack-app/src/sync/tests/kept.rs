@@ -1,7 +1,9 @@
 //! Closing is not discarding. A real window over a real store: whatever closes a dialog, its text is
 //! on the disk at once, also if the app dies right after, and back when the same dialog opens again.
 use super::*;
+use crate::document::edit::Spot;
 use crate::state::Overlay;
+use crate::state::wiki::Do;
 use rune::{Key, KeyEvent, Mods, TextEdit};
 
 const WORDS: &str = "Half a thought";
@@ -419,11 +421,20 @@ fn first_of(s: &State, text: &str) -> String {
     items.find(|i| i.text.starts_with(text)).unwrap().id()
 }
 
-/// An edit of a page, `n` as in [`Act::Edit`], and the evidence dialog it opens.
-fn rewrite(ui: &mut Window, n: usize, words: &str) {
-    run(ui, Act::Edit(n));
-    ui.update(|s, _| s.block_edit = TextEdit::new(words));
-    run(ui, Act::EndEdit);
+/// An agent writes in block `n` of the open page, or its title, and sends it. That asks for evidence.
+fn rewrite(ui: &mut Window, n: Option<usize>, words: &str) {
+    ui.update(|s, tx| match n {
+        Some(n) => {
+            let spot = Spot::from(s.wiki.ed.doc.blocks[n].id);
+            *s.wiki.ed.field(spot).unwrap() = TextEdit::new(words);
+            s.wiki_typed(spot, tx);
+        }
+        None => {
+            s.wiki.title = TextEdit::new(words);
+            s.wiki_titled(tx);
+        }
+    });
+    run(ui, Act::Wiki(Do::Again));
     assert!(matches!(ui.state.ov, Some(Overlay::Evidence)), "{words}");
 }
 fn give(ui: &mut Window, note: &str) {
@@ -457,18 +468,17 @@ fn a_page(ui: &mut Window) {
     run(ui, Act::OpenPage(page));
 }
 
-/// A page is sent whole. The second edit is made on the page without the first one, so the first one
-/// has to come along, or it would be gone.
+/// A page is sent whole, with every edit that waited, and its evidence is asked for once.
 #[test]
 fn a_second_edit_of_a_page_takes_the_waiting_one_along() {
     let (fake, device) = with_an_agent();
     let mut ui = desk(&device);
     a_page(&mut ui);
-    rewrite(&mut ui, 0, "FirstWords");
+    rewrite(&mut ui, Some(0), "FirstWords");
     give(&mut ui, WORDS);
     run(&mut ui, Act::CloseOverlay);
     lands(&device, "the first", |d| d.contains("FirstWords"));
-    for (n, words) in [(1, "SecondWords"), (usize::MAX, "ThirdWords")] {
+    for (n, words) in [(Some(1), "SecondWords"), (None, "ThirdWords")] {
         rewrite(&mut ui, n, words);
         assert_eq!(ui.state.evidence.text, WORDS, "{words}");
         run(&mut ui, Act::CloseOverlay);
@@ -485,57 +495,108 @@ fn a_second_edit_of_a_page_takes_the_waiting_one_along() {
     let sent = arrived(&mut ui, &fake, "page.save", 1).remove(0);
     let text = sent["markdown"].as_str().unwrap();
     assert!(text.starts_with("FirstWords\n\n"), "{text}");
-    assert!(text.contains("SecondWords") && text.contains("- one\n- two"));
+    assert!(text.contains("SecondWords"), "{text}");
     assert_eq!(sent["title"], "ThirdWords");
+    assert!(ui.state.not_saved().is_empty());
     lands(&device, "sent", str::is_empty);
+}
+
+/// Evidence for the end of a page is none for its text, and a page whose archiving waits is still there.
+#[test]
+fn evidence_for_archiving_a_page_is_none_for_its_text() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    let was = ui.state.page.clone();
+    run(&mut ui, Act::Wiki(Do::Archive(was.clone())));
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
+    give(&mut ui, "Because it is old");
+    run(&mut ui, Act::CloseOverlay);
+    wait(&mut ui, "the page is back", |s| s.db.page(&was).is_some());
+    a_page(&mut ui);
+    rewrite(&mut ui, Some(0), "FirstWords");
+    assert_eq!(ui.state.evidence.text, "");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "page.save", 1).remove(0);
+    assert!(sent["markdown"].as_str().unwrap().contains("FirstWords"));
+    assert_eq!(sent["evidence"]["note"], WORDS);
+    lands(&device, "the end", |d| {
+        d.contains("Because it is old") && !d.contains(WORDS)
+    });
+}
+
+/// The server refuses it. The page has its text again, and the dialog what was typed for it. Once it is
+/// taken, the next edit starts with an empty one.
+#[test]
+fn refused_evidence_for_a_page_is_still_typed() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    let denied = ("bot".into(), "page.save", 400, "invalid_input");
+    fake.lock().unwrap().denied.push(denied);
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    wait(&mut ui, "the refusal", |s| s.kept().is_some());
+    fake.lock().unwrap().denied.clear();
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(ui.state.evidence.text, WORDS);
+    assert_eq!(ui.state.source_ref.text, "Z-1");
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "page.save", 2).remove(1);
+    assert!(sent["markdown"].as_str().unwrap().contains("FirstWords"));
+    rewrite(&mut ui, Some(0), "SecondWords");
+    assert_eq!(ui.state.evidence.text, "");
+}
+
+/// A new page of an agent asks for evidence at once, and that question stays open.
+#[test]
+fn a_new_page_asks_for_its_evidence() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    run(&mut ui, Act::Wiki(Do::New(None)));
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "page.save", 1).remove(0);
+    assert_eq!(sent["evidence"]["note"], WORDS);
 }
 
 /// Two versions of the same words. Both wait, each with its own evidence, also over a restart. The one
 /// that is sent last says which version it was written for, so the server can ask.
 #[test]
 fn two_versions_of_the_same_words_both_wait() {
-    type Write = fn(&mut Window, &str);
-    let kinds: [(&str, &str, Write); 2] = [
-        ("page.save", "1", |ui, words| {
-            a_page(ui);
-            rewrite(ui, 0, words);
-        }),
-        ("issue.update", "4", |ui, words| {
-            run(ui, Act::Open("Z-42".into()));
-            ui.update(|s, _| s.title_edit = TextEdit::new(words));
-            run(ui, Act::Close);
-        }),
-    ];
-    for (op, rev, write) in kinds {
-        let (fake, device) = with_an_agent();
-        let mut ui = desk(&device);
-        for (words, note) in [("OneWay", "Because one"), ("AnotherWay", "Because two")] {
-            write(&mut ui, words);
-            assert_eq!(ui.state.evidence.text, "", "{op}: evidence for other words");
-            give(&mut ui, note);
-            run(&mut ui, Act::CloseOverlay);
-        }
-        lands(&device, op, |d| {
-            ["OneWay", "Because one", "AnotherWay", "Because two"].map(|w| d.contains(w))
-                == [true; 4]
-        });
-        let mut ui = died(&device, ui);
-        for (count, words) in [(1, "Because two"), (2, "Because one")] {
-            ui.update(|s, tx| {
-                s.run(Act::Palette, tx);
-                s.query = TextEdit::new(words);
-            });
-            let at = first_of(&ui.state, "Continue evidence");
-            run(&mut ui, Act::PaletteRun(at));
-            assert_eq!(ui.state.evidence.text, words, "{op}");
-            submit(&mut ui);
-            let sent = arrived(&mut ui, &fake, op, count);
-            assert_eq!(sent[count - 1]["expected"], rev, "{op}, {words}");
-        }
-        let sent = arrived(&mut ui, &fake, op, 2);
-        assert!(sent[0].to_string().contains("AnotherWay"), "{op}");
-        assert!(sent[1].to_string().contains("OneWay"), "{op}");
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    let op = "issue.update";
+    for (words, note) in [("OneWay", "Because one"), ("AnotherWay", "Because two")] {
+        run(&mut ui, Act::Open("Z-42".into()));
+        ui.update(|s, _| s.title_edit = TextEdit::new(words));
+        run(&mut ui, Act::Close);
+        assert_eq!(ui.state.evidence.text, "", "evidence for other words");
+        give(&mut ui, note);
+        run(&mut ui, Act::CloseOverlay);
     }
+    lands(&device, op, |d| {
+        ["OneWay", "Because one", "AnotherWay", "Because two"].map(|w| d.contains(w)) == [true; 4]
+    });
+    let mut ui = died(&device, ui);
+    for (count, words) in [(1, "Because two"), (2, "Because one")] {
+        ui.update(|s, tx| {
+            s.run(Act::Palette, tx);
+            s.query = TextEdit::new(words);
+        });
+        let at = first_of(&ui.state, "Continue evidence");
+        run(&mut ui, Act::PaletteRun(at));
+        assert_eq!(ui.state.evidence.text, words);
+        submit(&mut ui);
+        let sent = arrived(&mut ui, &fake, op, count);
+        assert_eq!(sent[count - 1]["expected"], "4", "{words}");
+    }
+    let sent = arrived(&mut ui, &fake, op, 2);
+    assert!(sent[0].to_string().contains("AnotherWay"));
+    assert!(sent[1].to_string().contains("OneWay"));
 }
 
 /// Without a connection somebody adds issues. Returns their lasting IDs. The server knows none of them.

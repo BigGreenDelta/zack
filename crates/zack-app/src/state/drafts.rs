@@ -7,7 +7,7 @@ use super::*;
 /// them and waits for the store, so another place to type in is one more line.
 const KEEPERS: [fn(&mut State); 3] = [
     State::commit_inspector,
-    State::commit_block,
+    State::wiki_save,
     State::keep_drafts,
 ];
 
@@ -98,37 +98,11 @@ pub(super) fn name(d: &Value) -> String {
     }
 }
 
-/// One more edit of a page on top of `first`, which waits. Both began with the same page, its title
-/// and text. `None` if both changed one place.
-fn on_top(page: &(String, String), first: &Value, next: &Value) -> Option<Value> {
-    let mut both = next.clone();
-    if next["title"] == page.0 {
-        both["title"] = first["title"].clone();
-    } else if first["title"] != page.0 && first["title"] != next["title"] {
-        return None;
-    }
-    let blocks = |v: &Value| sync::blocks(v.as_str().unwrap_or_default());
-    let (old, new) = (sync::blocks(&page.1), blocks(&next["markdown"]));
-    let mut body = blocks(&first["markdown"]);
-    if old != new {
-        let same = |(a, b): &(&Block, &Block)| a == b;
-        let head = old.iter().zip(&new).take_while(same).count();
-        let most = old.len().min(new.len()) - head;
-        let ends = old.iter().rev().zip(new.iter().rev());
-        let tail = ends.take(most).take_while(same).count();
-        // What it takes the place of stands in both pages, and once.
-        let gone = &old[head..old.len() - tail];
-        let place = |all: &[Block]| {
-            let mut at = (0..all.len()).filter(|n| all[*n..].starts_with(gone));
-            at.next()
-                .filter(|_| !gone.is_empty() && at.next().is_none())
-        };
-        place(&old)?;
-        let at = place(&body)?;
-        body.splice(at..at + gone.len(), new[head..new.len() - tail].to_vec());
-    }
-    both["markdown"] = json!(source(&body));
-    Some(both)
+/// What a save of a page does besides its text: another address, its end, where its words are from.
+fn besides(input: &Value) -> [&Value; 3] {
+    let moved = input["slug"] != input["base"]["slug"];
+    let slug = if moved { &input["slug"] } else { &Value::Null };
+    [slug, &input["archived"], &input["from"]]
 }
 
 impl State {
@@ -252,6 +226,9 @@ impl State {
                 }
             }
         }
+        for (page, t) in &self.wiki.stranded {
+            all.add("page", &[page, &t.title, &t.md]);
+        }
         (!all.kinds.is_empty()).then_some(all)
     }
     /// Whether the store takes drafts. Before the first list nobody knows what it already holds.
@@ -327,7 +304,7 @@ impl State {
         if !typed(&self.comment)
             && let Some(words) = self.comments.remove(&self.comment_on)
         {
-            self.comment = words;
+            caret::put(&mut self.comment, &words.text);
         }
         for p in list("refused").iter().map(write_of) {
             // The store may have brought it already, without what was typed since.
@@ -340,8 +317,9 @@ impl State {
         for p in list("proofs").iter().map(write_of) {
             let same = |key: &str| !key.is_empty() && key == p.key;
             if self.refused_proof.as_deref().is_some_and(same) {
-                self.evidence = text(&p.input["evidence"], "note");
-                self.source_ref = text(&p.input["evidence"], "source_ref");
+                let of = |k: &str| p.input["evidence"][k].as_str().unwrap_or_default();
+                caret::put(&mut self.evidence, of("note"));
+                caret::put(&mut self.source_ref, of("source_ref"));
             } else if let Some(x) = self.refused_proofs.iter_mut().find(|x| same(&x.key)) {
                 x.input = p.input;
             } else {
@@ -367,10 +345,12 @@ impl State {
         }
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
-        if let Some(line) = d["contact_lines"][0].as_str()
-            && !typed(&self.contacts.add)
-        {
-            self.contacts.add = TextEdit::new(line);
+        if !typed(&self.contacts.add) {
+            let lines = list("contact_lines");
+            let lines = lines.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            if !lines.is_empty() {
+                caret::put(&mut self.contacts.add, &lines.join("\n"));
+            }
         }
         self.offer_comment();
     }
@@ -413,10 +393,11 @@ impl State {
             Overlay::Question { issue } => typed(&self.question)
                 .then(|| json!({"kind": "question", "issue": issue, "text": self.question.text})),
             Overlay::Evidence => {
-                // A new title or text was typed as well.
-                let text = |(_, _, i, _): &(String, String, Value, Option<sync::Seen>)| {
-                    let words = [&i["patch"]["title"], &i["patch"]["body"], &i["markdown"]];
-                    words.iter().any(|v| v.is_string())
+                // A new title or text was typed as well. Only a new page has no place for its text yet.
+                let text = |(_, base, i, _): &(String, String, Value, Option<sync::Seen>)| {
+                    let page = i["markdown"].as_str().is_some_and(|m| !m.is_empty());
+                    let words = [&i["patch"]["title"], &i["patch"]["body"]];
+                    words.iter().any(|v| v.is_string()) || base == "0" && page
                 };
                 (typed(&self.evidence)
                     || typed(&self.source_ref)
@@ -476,6 +457,10 @@ impl State {
                 self.refused_proof = None;
                 self.evidence.clear();
                 self.source_ref.clear();
+                if let Some(live) = &mut self.live {
+                    // Pages already look as if it had been sent. Show the replica again.
+                    live.refresh();
+                }
             }
             _ => {}
         }
@@ -503,12 +488,7 @@ impl State {
     }
     /// Evidence typed before for the same object. The change it is for comes along with this one. If
     /// they cannot be one, both wait, each with its own evidence.
-    pub(super) fn take_proof(&mut self, op: &str, base: &str, input: &mut Value) -> [String; 2] {
-        let page = self.db.pages.iter().find(|p| {
-            let here = p.remote.as_ref();
-            here.is_some_and(|r| op == "page.save" && input["id"] == *r.id && r.rev == base)
-        });
-        let page = page.map(|p| (p.name.clone(), markdown(p)));
+    pub(super) fn take_proof(&mut self, op: &str, input: &mut Value) -> [String; 2] {
         let carried = self.laid.iter().enumerate().rev().find_map(|(n, d)| {
             let old = &d["changes"][0];
             let one = d["changes"].as_array().is_some_and(|c| c.len() == 1);
@@ -516,8 +496,8 @@ impl State {
                 return None;
             }
             if op == "page.save" {
-                let page = page.as_ref().filter(|_| old["base"] == base)?;
-                return Some((n, on_top(page, &old["input"], input)?));
+                // The page itself keeps what is written in it. Another place or its end is another change.
+                return (besides(&old["input"]) == besides(input)).then(|| (n, input.clone()));
             }
             // Fields are sent one by one, so another field is a change of its own.
             let mut fields = old["input"]["patch"].as_object().into_iter().flatten();
@@ -526,13 +506,45 @@ impl State {
                 .then(|| (n, input.clone()))
         });
         let Some((n, both)) = carried else {
-            return Default::default();
+            return self.refused_note(op, input).unwrap_or_default();
         };
         *input = both;
         let d = self.laid.remove(n);
         let key = d["changes"][0]["key"].as_str().unwrap_or_default();
         self.refused_proof = (!key.is_empty()).then(|| key.into());
         ["note", "source_ref"].map(|k| d[k].as_str().unwrap_or_default().into())
+    }
+    /// What was typed as evidence for this page, if the server refused it. The page has its text again.
+    fn refused_note(&self, op: &str, input: &Value) -> Option<[String; 2]> {
+        let (page, proof, refused) = self.page_proof.as_ref()?;
+        let same =
+            op == "page.save" && input["id"] == **page && besides(input) == [&Value::Null; 3];
+        (same && *refused).then(|| proof.clone())
+    }
+    /// The page whose unsaved text this evidence is for. The page knows its newest words.
+    fn page_of(&self, d: &Value) -> Option<String> {
+        let [one] = &d["changes"].as_array()?[..] else {
+            return None;
+        };
+        let input = &one["input"];
+        if one["op"] != "page.save" || besides(input) != [&Value::Null; 3] {
+            return None;
+        }
+        let id = input["id"].as_str().filter(|id| self.wiki.has_kept(id))?;
+        self.db.page_by(id).map(|p| p.id.clone())
+    }
+    /// Opens the one with this place in the list.
+    pub(super) fn take_up(&mut self, n: usize) {
+        let d = self.laid.remove(n);
+        let Some(page) = self.page_of(&d) else {
+            return self.reopen(d);
+        };
+        // If somebody else changed the same words, the page asks about them first.
+        self.laid.push(d);
+        self.toast = None;
+        self.act(Act::OpenPage(page));
+        self.wiki_sync();
+        self.act(Act::Wiki(wiki::Do::Again));
     }
     /// Somebody opens it. A notice that said how is answered.
     pub(super) fn reopen(&mut self, d: Value) {
@@ -641,7 +653,9 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::edit::Spot;
     use crate::state::contacts::ContactAct;
+    use crate::state::wiki::Do;
 
     /// Every place to type in that is about the workspace: its name, how to get there, the word, and
     /// typing it. Left out: the search and the address of a server, which are nobody's work.
@@ -657,7 +671,7 @@ mod tests {
             [open].into_iter().chain(more.map(Act::Contact)).collect()
         };
         let issue = || vec![Act::Open("Z-58".into())];
-        let page = |n| vec![Act::OpenPage("payments".into()), Act::Edit(n)];
+        let page = || vec![Act::OpenPage("payments".into())];
         let new = || vec![Act::New(String::new())];
         const W: &str = "TypedWord";
         vec![
@@ -706,10 +720,15 @@ mod tests {
                 W,
                 |s, e| s.contacts.add = e,
             ),
-            ("title of a page", page(usize::MAX), W, |s, e| {
-                s.block_edit = e
+            ("title of a page", page(), W, |s, e| {
+                s.wiki.title = e;
+                s.wiki_titled(&mut Tx::default());
             }),
-            ("part of a page", page(0), W, |s, e| s.block_edit = e),
+            ("part of a page", page(), W, |s, e| {
+                let spot = Spot::from(s.wiki.ed.doc.blocks[0].id);
+                *s.wiki.ed.field(spot).unwrap() = e;
+                s.wiki_typed(spot, &mut Tx::default());
+            }),
             ("title of a new issue", new(), W, |s, e| s.draft.title = e),
             ("text of a new issue", new(), W, |s, e| s.draft.desc = e),
             ("name of a new project", vec![Act::NewProject], W, |s, e| {
@@ -737,8 +756,10 @@ mod tests {
             Act::OpenProject("import".into()),
             Act::OpenPage("payments".into()),
             Act::OpenPage("import".into()),
-            Act::Edit(1),
-            Act::EndEdit,
+            Act::Wiki(Do::New(None)),
+            Act::Wiki(Do::Archive("import".into())),
+            Act::Wiki(Do::History),
+            Act::Wiki(Do::More),
             Act::Item("a2".into()),
             Act::Open("Z-58".into()),
             Act::Open("Z-59".into()),
@@ -789,7 +810,7 @@ mod tests {
                     s.unsent().is_some()
                         || s.open.is_some()
                         || s.contacts.open.is_some()
-                        || s.editing.is_some(),
+                        || s.wiki_unsaved(),
                     "{name}: nothing is open"
                 );
                 s.run(way.clone(), &mut tx);
@@ -807,6 +828,21 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{}:\n{}", lost.len(), lost.join("\n"));
+    }
+    /// Nothing works on the disk any more. Then only the window has a page, and it says so wherever
+    /// somebody went since.
+    #[test]
+    fn a_page_without_a_disk_is_asked_about() {
+        let mut tx = Tx::default();
+        let mut s = State::mock();
+        s.live = Some(sync::Handle::ended());
+        s.run(Act::OpenPage("payments".into()), &mut tx);
+        assert_eq!(s.unsent(), None);
+        s.wiki.title = TextEdit::new("TypedWord");
+        s.wiki_titled(&mut tx);
+        s.run(Act::OpenPage("import".into()), &mut tx);
+        assert!(s.keep_text().is_err());
+        assert_eq!(s.unsent().unwrap().words(), "page is");
     }
     /// And it is where it was typed, once.
     #[test]
