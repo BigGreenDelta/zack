@@ -3580,7 +3580,10 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
                 .into(),
             )))
         });
-        words(&mut ui)
+        ui.frame(0.0);
+        // The question before it may still be fading out.
+        let here = ui.elements().into_iter().filter(|e| !e.exiting);
+        here.filter_map(|e| e.text).collect::<Vec<_>>()
     };
     let contact = show("contact.save", json!({"id":C1,"owner":A1,"next":I1}));
     for label in [
@@ -3595,7 +3598,8 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
     assert!(
         !phone
             .iter()
-            .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:"))
+            .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:")),
+        "{phone:#?}"
     );
     let lead = show(
         "project.save",
