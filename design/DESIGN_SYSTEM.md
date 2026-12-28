@@ -294,7 +294,7 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Capsule** 44 high, bottom center, 16 from the edge: count, Status, Assign, Priority, Project, close.
 
-**Toast** 44 high, bottom right, 20 from the edges. It never lies over a field or the capsule: it goes 12 above them, or to the left edge of the page if the right one has no room. Says what happened and who goes on, with Undo. A *problem* has the blocked glyph, all of its words, its way out (Edit, Retry) and Dismiss. Up to three stand 8 apart, the newest at the bottom, more are counted above them. A sync problem goes by itself when sync works again. Exception: anything that changes who has a key has no Undo. After a grant the toast offers "Open Vault".
+**Toast** at least 44 high, bottom right, 20 from the edges. Its words wrap and are never cut. It never lies over a field or the capsule (in the wiki, over the block with the cursor): it goes 12 above them, or to the left edge of the page if the right one has no room. Says what happened and who goes on, with Undo. A *problem* has the blocked glyph, all of its words, its way out (Edit, Retry) and Dismiss. Up to three stand 8 apart, the newest at the bottom, more are counted above them. A sync problem goes by itself when sync works again. Exception: anything that changes who has a key has no Undo. After a grant the toast offers "Open Vault".
 
 **Draft badge** 18 high, radius 4, 1 pt `line2`, `ink2`, 11 / 500, the word "Draft". It stands where the number will be.
 
@@ -322,7 +322,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 
 **Wiki & Memory.** Header: "Wiki / Payments", who edited last, History and "3 backlinks"; both jump down the page. The page itself is the compiled truth and is edited in place. Below a line: Timeline and facts, newest first, date, fact, source. Superseded facts stay, struck through, with the date. Then "Linked from". `[[` opens the page menu at the caret. Diagram and source toggle in the block's corner.
 
-**Agents & Vault.** Agents: one box with Copy connect prompt, then the table. After copying, the button turns secondary and the text says what happens next; the agent appears on its own. Code works once, for 10 minutes. State words: Working, Waiting, Handing off, Idle. Vault: active access with time left, Share with agent, Revoke; below it the collections. Granting, extending, revoking a key, removing an agent and adding a key have no Undo, because the server cannot take them back (`docs/ARCHITECTURE.md`). Revoke and removing an agent ask once in place. "Share with" lists verified agents by name, one at a time, never a machine. What was shared ends with the access it came from and cannot be shared on.
+**Agents & Vault.** Agents: one box with Copy connect prompt, then the table. After copying, the button turns secondary and the text says what happens next; the agent appears on its own. Code works once, for 10 minutes. State words: Working, Waiting, Handing off, Idle. Vault: active access with time left and Revoke; below it the collections. Granting, extending, revoking a key, removing an agent and adding a key have no Undo, because the server cannot take them back (`docs/ARCHITECTURE.md`). Revoke and removing an agent ask once in place. Nothing shares access from here: a key is released in the browser, to one named agent.
 *Add key* opens a sheet: name, value, collection. The value goes from this device straight to the vault, signed with the device's Ed25519 installation proof, and is cleared when the sheet closes. It is never shown again. The same sheet shows `zack keys set payments/STRIPE_KEY` with Copy. If the app is not bound to a device, the sheet has only the command.
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
@@ -373,9 +373,9 @@ Rows marked "spec only" are not drawn in `approved.html`. The offline line is: `
 | Offline | "Offline, 2 changes queued" above the dock. Everything keeps working except approvals of keys, which say "Needs a connection" |
 | App not bound to a device | Add key shows only the command. `⌘K`, type "unbound" |
 | Rejected write | Value returns, a problem toast says why and offers Retry, or Edit for a comment or a draft |
-| Someone else was faster | "This issue changed": one line on what happened, then the current and your words. What differs is `ink` 600, the rest `ink3`. Keep current or Use mine |
+| Someone else was faster | The issue and "Edit not saved": one line on what happened, then the current and your words. What differs is `ink` 600, the rest `ink3`. Keep current or Use mine |
 | An agent's change needs evidence | "Add evidence": that nothing is sent yet and why, which changes wait, and the server's reason if it refused |
-| Workspace closed | Why, how many changes are kept on this device, Reconnect. Only the look of the window and the way back work |
+| Workspace closed | Why, how many changes are kept on this device, Sign in again. Only the look of the window and the way back work |
 | A step failed inside the app | The layers close, the window stays, a problem toast asks to check the last change |
 | Agent gone (spec only) | Wake column says "Offline since 14:20". Its open questions stay |
 | Access ending (spec only) | Under 10 minutes the time turns `needs.ink` |
