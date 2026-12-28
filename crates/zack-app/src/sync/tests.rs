@@ -516,7 +516,7 @@ fn told(s: &mut State, rest: &mut VecDeque<News>, text: &str) {
     until(
         s.live.as_mut().unwrap(),
         rest,
-        |n| matches!(n, News::Say(x) if x.contains(text)),
+        |n| matches!(n, News::Say(x) | News::Done(x) if x.contains(text)),
     );
 }
 
@@ -2642,7 +2642,7 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         s.db.contact(C1)
             .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
     });
-    let toast = ui.state.toast.clone().unwrap();
+    let toast = ui.state.toast.as_ref().unwrap().clone();
     let crate::state::ToastAct::Retry(key) = toast.act else {
         panic!("no way to try again")
     };

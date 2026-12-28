@@ -347,7 +347,7 @@ async fn undo_of_a_creation_with_a_later_comment_reports_refusal() {
             .is_some_and(|t| t.text.starts_with("Could not undo"))
     })
     .await;
-    ui.state.toast = None;
+    ui.state.toast.clear();
     check(&stack, &mut ui, "issue remains").await;
     assert_eq!(ui.state.db.issue("Z-1").unwrap().act[0].text, "Later");
 }

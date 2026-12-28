@@ -365,7 +365,7 @@ fn an_open_layer_keeps_the_keys_from_the_question_behind_it() {
         }
         d.wait(0.5);
         for key in ["1", "2", "e", "h"] {
-            d.ui.state.toast = None;
+            d.ui.state.toast.clear();
             d.keys(key);
             d.ignored(COVERS);
         }
@@ -732,7 +732,7 @@ fn every_key_is_typing_until_the_hands_rest() {
     d.keys("j");
     for (key, mods) in keys {
         for key in [key.clone(), Key::Text("j".into())] {
-            d.ui.state.toast = None;
+            d.ui.state.toast.clear();
             d.press(key.clone(), mods);
             d.next(0.3);
             assert!(d.toast().contains(TYPING), "{key:?} {mods:?}");
@@ -839,7 +839,7 @@ fn only_words_in_sight_are_read() {
     d.wait(0.0);
     d.wait(5.0);
     for key in ["1", "e", "h"] {
-        d.ui.state.toast = None;
+        d.ui.state.toast.clear();
         d.keys(key);
         d.ignored(UNREAD);
     }

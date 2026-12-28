@@ -12,7 +12,10 @@ use zack_proto::{KeyName, Secret};
 
 pub mod contacts;
 mod shown;
-use contacts::{ContactAct, Contacts};
+mod toasts;
+pub use contacts::ContactAct;
+use contacts::Contacts;
+pub use toasts::{Toast, Toasts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -196,6 +199,7 @@ pub enum Act {
     Connect,
     CopyConnect,
     Retry(String),
+    DropToast(u64),
     OpenUrl(String),
     Contact(ContactAct),
 }
@@ -215,6 +219,7 @@ impl Act {
                 | Act::Connect
                 | Act::CopyConnect
                 | Act::OpenUrl(_)
+                | Act::DropToast(_)
                 | Act::CloseOverlay
         )
     }
@@ -226,18 +231,13 @@ pub enum ToastAct {
     Undo,
     Vault,
     Comment(String),
+    /// A draft the server refused waits in New issue.
+    Draft,
     Retry(String),
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct Toast {
-    pub id: u64,
-    pub text: String,
-    pub act: ToastAct,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Timer {
-    Toast(u64),
     LiveEvents,
     AgentConnects,
     Lease,
@@ -330,7 +330,9 @@ pub struct State {
     pub bound: bool,
     /// Revoke waiting for its second click.
     pub sure: Option<String>,
-    pub toast: Option<Toast>,
+    pub toast: Toasts,
+    /// Somebody closed the note that sync has a problem. It stays closed until sync works again.
+    sync_closed: bool,
     /// The last change came from the pointer, so motion is allowed.
     pub pointer: bool,
     /// The card in the hand.
@@ -349,7 +351,9 @@ pub struct State {
     pub question: TextEdit,
     pub source_ref: TextEdit,
     pub evidence: TextEdit,
-    awaiting_proof: Vec<(String, String, Value)>,
+    pub awaiting_proof: Vec<(String, String, Value)>,
+    /// Why the server did not take the proof it was sent.
+    pub proof_refused: Option<String>,
     pub draft: Draft,
     refused_drafts: Vec<Draft>,
     conflicts: VecDeque<Pending>,
@@ -459,7 +463,8 @@ impl State {
             accent_over: None,
             bound: true,
             sure: None,
-            toast: None,
+            toast: Toasts::default(),
+            sync_closed: false,
             pointer: false,
             lift: None,
             drop_on: None,
@@ -475,6 +480,7 @@ impl State {
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
             awaiting_proof: vec![],
+            proof_refused: None,
             draft: draft(),
             refused_drafts: vec![],
             conflicts: VecDeque::new(),
@@ -519,7 +525,7 @@ impl State {
         let mut s = Self::mock();
         s.demo = true;
         if let Some(p) = problem {
-            s.say(p, ToastAct::None);
+            s.toast.fail("profile", p, ToastAct::None);
         }
         s
     }
@@ -638,16 +644,7 @@ impl State {
     }
     pub fn say(&mut self, text: impl Into<String>, act: ToastAct) {
         self.kept = None;
-        self.ids += 1;
-        let id = self.ids;
-        self.toast = Some(Toast {
-            id,
-            text: text.into(),
-            act,
-        });
-        self.pending.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
-        self.timers.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
-        self.after(7.0, Timer::Toast(id));
+        self.toast.say(text.into(), act);
     }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
@@ -698,7 +695,7 @@ impl State {
             }
             self.awaiting_proof.push((op.into(), base, input));
             self.ov = Some(Overlay::Evidence);
-            self.toast = None;
+            self.toast.hush();
             return;
         }
         let key = if op == "issue.comment" {
@@ -1122,7 +1119,8 @@ impl State {
         } else {
             format!("{count} comments not saved. Edit and resend.")
         };
-        self.say(msg, ToastAct::Comment(i.id.clone()));
+        self.toast
+            .fail("comment", msg, ToastAct::Comment(i.id.clone()));
     }
 
     pub fn undo(&mut self, sure: bool) {
@@ -1140,7 +1138,7 @@ impl State {
                 live.keep(p.key.clone(), false);
             }
             self.ov = Some(Overlay::Conflict(p));
-            self.toast = None;
+            self.toast.hush();
             return;
         }
         if self.guard && !sure {
@@ -1395,9 +1393,31 @@ impl State {
         let now = tx.clock();
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
-        if let Some(due) = self.timers.iter().map(|t| t.0).min_by(f64::total_cmp) {
+        // Starts the time of what was said just now.
+        self.expire(now);
+        let due = self.timers.iter().map(|t| t.0).chain(self.toast.due());
+        if let Some(due) = due.min_by(f64::total_cmp) {
             tx.wake_at(due);
         }
+    }
+    fn expire(&mut self, now: f64) -> bool {
+        let gone = self.toast.tick(now);
+        if gone {
+            self.kept = None;
+        }
+        gone
+    }
+    /// The last step ended in a panic. Closes what it may have left half done, and says so.
+    pub fn stumbled(&mut self) {
+        (self.ov, self.open, self.editing) = (None, None, None);
+        self.team = false;
+        let text = "That step failed. Check your last change.".into();
+        self.toast.fail("panic", text, ToastAct::None);
+    }
+    /// The pointer is over the toasts, or left them.
+    pub fn over_toasts(&mut self, over: bool, tx: &mut Tx) {
+        self.toast.over(over, tx.clock());
+        self.arm(tx);
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -1419,7 +1439,7 @@ impl State {
             }
             self.arrived(&before, now);
         }
-        changed |= self.window(tx.window_visible());
+        changed |= self.expire(now) | self.window(tx.window_visible());
         let replying = self.replying();
         let news = self.live.as_mut().map(sync::Handle::drain);
         let news = news.unwrap_or_default();
@@ -1449,7 +1469,11 @@ impl State {
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => self.lock(text),
                 sync::News::Link { offline, queued } => {
-                    (self.offline, self.queued) = (offline, queued)
+                    (self.offline, self.queued) = (offline, queued);
+                    if !offline {
+                        self.sync_closed = false;
+                        self.toast.settle("sync");
+                    }
                 }
                 sync::News::Rejected { write, text, stale } => {
                     self.sound(Sound::Refused);
@@ -1469,7 +1493,7 @@ impl State {
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
                             && self.kept.is_none()
                         {
-                            self.toast = None;
+                            self.toast.hush();
                         }
                     } else if write.op == "issue.comment" {
                         self.refused_comments.push_back(write);
@@ -1486,7 +1510,7 @@ impl State {
                         self.awaiting_proof
                             .push((write.op, write.base_rev, write.input));
                         self.ov = Some(Overlay::Evidence);
-                        self.say(text, ToastAct::None);
+                        self.proof_refused = Some(text);
                     } else if write.op == "issue.create" {
                         let f = &write.input["fields"];
                         let mut d = draft();
@@ -1513,19 +1537,25 @@ impl State {
                         if self.ov.is_none() {
                             self.draft = d;
                             self.ov = Some(Overlay::NewIssue);
-                            self.say(text, ToastAct::None);
                         } else {
                             self.refused_drafts.push(d);
-                            self.say(
-                                "Not saved. Open New issue to edit your draft.",
-                                ToastAct::None,
-                            );
                         }
+                        self.toast.fail("draft", text, ToastAct::Draft);
                     } else {
-                        self.say(text, ToastAct::Retry(write.key));
+                        let key = write.key;
+                        self.toast.fail(&key, text, ToastAct::Retry(key.clone()));
                     }
                 }
-                sync::News::Say(text) => self.say(text, ToastAct::None),
+                sync::News::Done(text) => self.say(text, ToastAct::None),
+                sync::News::Sync(text) if !self.sync_closed => {
+                    self.toast.fail("sync", text, ToastAct::None)
+                }
+                sync::News::Sync(_) => {}
+                sync::News::Say(text) => {
+                    self.ids += 1;
+                    let key = format!("problem-{}", self.ids);
+                    self.toast.fail(&key, text, ToastAct::None);
+                }
             }
         }
         self.arrived(&before, now);
@@ -1561,18 +1591,11 @@ impl State {
     pub fn freeze(&mut self) {
         self.pending.clear();
         self.timers.clear();
+        self.toast.freeze();
     }
 
     fn fire(&mut self, t: Timer) -> bool {
         match t {
-            Timer::Toast(id) => {
-                let mine = self.toast.as_ref().is_some_and(|x| x.id == id);
-                if mine {
-                    self.kept = None;
-                    self.toast = None;
-                }
-                mine
-            }
             Timer::LiveEvents => {
                 self.secure(|db| {
                     if let Some(i) = db.issue_mut("Z-42") {
@@ -2081,7 +2104,7 @@ impl State {
             }
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));
-                self.toast = None;
+                self.toast.settle("comment");
             }
             Act::Comment => {
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
@@ -2107,7 +2130,7 @@ impl State {
                     );
                     if let Some(key) = self.editing_comment.take() {
                         self.refused_comments.retain(|p| p.key != key);
-                        self.toast = None;
+                        self.toast.settle("comment");
                     }
                     self.offer_comment();
                 }
@@ -2450,11 +2473,15 @@ impl State {
                     }
                 }
                 self.ov = None;
-                self.toast = None;
+                self.proof_refused = None;
+                self.toast.hush();
             }
             Act::CloseOverlay => {
                 self.close_key_sheet();
                 self.question.clear();
+                if matches!(self.ov, Some(Overlay::NewIssue)) && self.refused_drafts.is_empty() {
+                    self.toast.settle("draft");
+                }
                 self.ov = match self.ov.take() {
                     Some(Overlay::Conflict(p)) => {
                         if let Some(live) = &mut self.live {
@@ -2470,6 +2497,7 @@ impl State {
                             .iter()
                             .any(|(op, _, _)| op == "issue.create");
                         self.awaiting_proof.clear();
+                        self.proof_refused = None;
                         create.then_some(Overlay::NewIssue)
                     }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
@@ -2498,6 +2526,9 @@ impl State {
                 {
                     self.draft = draft;
                     self.ov = Some(Overlay::NewIssue);
+                    if self.refused_drafts.is_empty() {
+                        self.toast.settle("draft");
+                    }
                     return;
                 }
                 self.draft = draft();
@@ -2536,6 +2567,9 @@ impl State {
                     return;
                 }
                 self.ov = None;
+                if self.refused_drafts.is_empty() {
+                    self.toast.settle("draft");
+                }
                 self.seq += 1;
                 let id = if self.live.is_some() {
                     format!("New {}", self.seq)
@@ -2602,7 +2636,13 @@ impl State {
                 self.ov = Some(Overlay::Connect);
             }
             Act::CopyConnect => self.say("Command copied", ToastAct::None),
+            Act::DropToast(id) => {
+                if self.toast.drop(id).as_deref() == Some("sync") {
+                    self.sync_closed = true;
+                }
+            }
             Act::Retry(key) => {
+                self.toast.settle(&key);
                 if matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == key) {
                     self.ov = None;
                 }
@@ -2611,7 +2651,7 @@ impl State {
                     self.change("", |_| {});
                     self.undo.last_mut().unwrap().2.push(sent);
                 }
-                self.toast = None;
+                self.toast.hush();
             }
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),

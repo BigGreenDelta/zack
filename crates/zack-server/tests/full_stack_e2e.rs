@@ -834,7 +834,7 @@ async fn the_desktop_replica_hydrates_and_follows() {
                 for news in handle.drain() {
                     match news {
                         sync::News::Db(db) => latest = Some(db),
-                        sync::News::Say(text) => panic!("{what}: {text}"),
+                        sync::News::Say(text) | sync::News::Sync(text) => panic!("{what}: {text}"),
                         _ => {}
                     }
                 }

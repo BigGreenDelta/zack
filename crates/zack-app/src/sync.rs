@@ -29,7 +29,12 @@ pub enum News {
         stale: bool,
         text: String,
     },
+    /// It worked.
+    Done(String),
+    /// Something failed. Stays in sight until somebody closes it.
     Say(String),
+    /// Sync itself has a problem. Settled as soon as it works again.
+    Sync(String),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
@@ -539,7 +544,7 @@ impl Worker {
     }
     fn link(&self) {
         let Ok(pending) = self.store.pending() else {
-            return self.tell(News::Say(
+            return self.tell(News::Sync(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
             ));
         };
@@ -675,7 +680,7 @@ impl Worker {
         self.stale = false;
         let (Ok(mut rows), Ok(pending)) = (self.store.rows(), self.store.pending()) else {
             self.stale = true;
-            return self.tell(News::Say(
+            return self.tell(News::Sync(
                 "Cannot read local changes. Check disk space and restart Zack.".into(),
             ));
         };
@@ -790,7 +795,7 @@ impl Worker {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
                 let text = format!("Sync refused: {why}");
-                self.tell(News::Say(text.clone()));
+                self.tell(News::Sync(text.clone()));
                 text
             }
             Fail::Lost(why) => {
@@ -800,7 +805,7 @@ impl Worker {
             }
             Fail::Later(e) => {
                 if e.starts_with("local replica:") {
-                    self.tell(News::Say(
+                    self.tell(News::Sync(
                         "Cannot sync local changes. Check disk space and retry.".into(),
                     ));
                 }
@@ -846,7 +851,7 @@ impl Worker {
             }
             Cmd::Key(name, value) => {
                 return match self.save_key(name, value).await {
-                    Ok(text) => self.tell(News::Say(text)),
+                    Ok(text) => self.tell(News::Done(text)),
                     Err(text) => {
                         self.disprove(&self.login.clone());
                         self.lock(text);
@@ -889,13 +894,14 @@ impl Worker {
                 if keys.is_empty() {
                     return;
                 }
-                let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-                    Ok(true) => "Undo queued",
-                    Ok(false) => "Unsent changes cancelled",
-                    Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
-                    Err(_) => "Undo failed. Check disk space and try again.",
-                };
-                return self.tell(News::Say(msg.into()));
+                return self.tell(match self.store.undo(&keys, &self.done, &self.uncertain) {
+                    Ok(true) => News::Done("Undo queued".into()),
+                    Ok(false) => News::Done("Unsent changes cancelled".into()),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => {
+                        News::Done("This action has no further undo".into())
+                    }
+                    Err(_) => News::Say("Undo failed. Check disk space and try again.".into()),
+                });
             }
             Cmd::Retry(key, new_key) => self.store.retry(&key, &new_key),
             Cmd::Keep(key, kept) => self.store.keep(&key, kept),
@@ -941,12 +947,12 @@ impl Worker {
                     if matches!(p.op.as_str(), "issue.create" | "issue.update" | "page.save")
                         && (v["data"]["type"] == "proposal" || v["data"].get("recipient").is_some())
                     {
-                        self.tell(News::Say("Sent for review".into()));
+                        self.tell(News::Done("Sent for review".into()));
                     } else if p.input.get("evidence").is_some() {
-                        self.tell(News::Say("Saved".into()));
+                        self.tell(News::Done("Saved".into()));
                     }
                     if p.op == "event.undo" {
-                        self.tell(News::Say("Undone".into()));
+                        self.tell(News::Done("Undone".into()));
                     }
                 }
                 // Not about this write. It stays queued until somebody signs in again.
@@ -957,7 +963,7 @@ impl Worker {
                     {
                         // Not settled: it may be the login that was refused, not this write.
                         if matches!(lost, Fail::Later(_)) {
-                            self.tell(News::Say(format!("Not sent yet. {UNCONFIRMED}")));
+                            self.tell(News::Sync(format!("Not sent yet. {UNCONFIRMED}")));
                         }
                         return Err(lost);
                     }

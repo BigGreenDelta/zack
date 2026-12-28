@@ -1,5 +1,6 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
+mod changed;
 pub mod contacts;
 pub mod inbox;
 pub mod inspector;
@@ -7,6 +8,7 @@ pub mod issues;
 pub mod motion;
 pub mod overlays;
 pub mod projects;
+pub mod toasts;
 pub mod widgets;
 pub mod wiki;
 
@@ -139,10 +141,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(overlays::team(s));
     }
     root = root.children(overlays::view(s, size));
-    if let Some(x) = overlays::toast(s) {
-        root = root.child(x);
-    }
-    root
+    root.children(toasts::view(s, cx, size))
 }
 
 /// The workspace is closed. Says why, what waits for it, and how to get back in.

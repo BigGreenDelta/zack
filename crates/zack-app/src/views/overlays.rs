@@ -1,4 +1,5 @@
-//! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
+//! Everything that floats: palette, peek, menus, theme, dialogs, team.
+use super::changed::changed;
 use super::inspector::stand;
 use super::widgets::*;
 use crate::icons;
@@ -704,7 +705,18 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
             .as_ref()
             .is_some_and(|r| p.input["id"] == r.id && r.rev != p.base_rev)
     });
-    for (field, label) in [("title", "title"), ("body", "description")] {
+    let name = current.map_or("It", |i| i.id.as_str());
+    let what = format!("{name} changed while you were editing. The words that differ are marked.");
+    body = body
+        .child(txt("This issue changed", SECTION, t.ink).role("heading"))
+        .child(para(what, BODY, t.ink2));
+    // What differs is dark and heavy, what both have steps back.
+    let words = |s: &str, style: TextStyle, new: Vec<std::ops::Range<usize>>| {
+        let mark =
+            |r: std::ops::Range<usize>| rune::Span::new(r.start, r.end).weight(600.0).color(t.ink);
+        para(s, style, t.ink3).spans(new.into_iter().map(mark).collect::<Vec<_>>())
+    };
+    for (field, label, style) in [("title", "title", CONTEXT), ("body", "description", BODY)] {
         if let Some(mine) = patch[field].as_str() {
             let theirs = current.map(|i| {
                 if field == "title" {
@@ -713,11 +725,16 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
                     i.desc.as_str()
                 }
             });
+            let [old, new] = changed(theirs.unwrap_or(mine), mine);
+            let theirs = match theirs {
+                Some(x) => words(x, style, old).key(format!("current-{field}")),
+                None => para("Waiting for sync…", style, t.ink3),
+            };
             body = body
-                .child(para(format!("Current {label}"), BODY, t.ink3))
-                .child(para(theirs.unwrap_or("Waiting for sync…"), SECTION, t.ink))
-                .child(para(format!("Your {label}"), BODY, t.ink3))
-                .child(para(mine, SECTION, t.ink));
+                .child(txt(format!("Current {label}"), META_M, t.ink2).mt(6.0))
+                .child(theirs)
+                .child(txt(format!("Your {label}"), META_M, t.ink2).mt(6.0))
+                .child(words(mine, style, new).key(format!("mine-{field}")));
         }
     }
     if current.is_some() {
@@ -739,6 +756,25 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
     )
 }
 
+/// The changes that wait for evidence, one line each.
+fn waits(s: &State) -> Vec<String> {
+    const ROWS: usize = 3;
+    let all = &s.awaiting_proof;
+    let line = |input: &serde_json::Value| {
+        let is = |r: &Option<Remote>| r.as_ref().is_some_and(|r| input["id"] == r.id);
+        if let Some(i) = s.db.issues.iter().find(|i| is(&i.remote)) {
+            return format!("{} {}", i.id, i.title);
+        }
+        let title = [&input["fields"]["title"], &input["title"], &input["name"]];
+        let title = title.into_iter().find_map(|x| x.as_str());
+        title.unwrap_or("One change").to_string()
+    };
+    let mut out: Vec<_> = all.iter().take(ROWS).map(|x| line(&x.2)).collect();
+    if all.len() > ROWS {
+        out.push(format!("{} more", all.len() - ROWS));
+    }
+    out
+}
 fn evidence(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let source = text_input(&s.source_ref, SECTION)
@@ -760,14 +796,21 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .px(20.)
         .pt(18.)
         .pb(14.)
-        .gap(14.)
-        .child(source)
-        .child(note)
+        .gap(8.)
+        .child(txt("Add evidence", SECTION, t.ink).role("heading"))
         .child(para(
-            "This profile is an agent. Changes may need human review.",
+            "Not sent yet. This profile is an agent, so its changes need a source and may need human review.",
             BODY,
-            t.ink3,
-        ));
+            t.ink2,
+        ))
+        .children(waits(s).into_iter().map(|x| cut(x, MEDIUM, t.ink)))
+        .children(
+            s.proof_refused
+                .as_ref()
+                .map(|why| para(why, BODY, t.blocked.ink).role("alert")),
+        )
+        .child(source.mt(8.0))
+        .child(note.mt(4.0));
     let bar = foot(s)
         .child(button(
             t,
@@ -1095,57 +1138,4 @@ pub fn team(s: &State) -> El {
         e.pin(Some(8.0), None, None, Some(58.0)),
         motion::Corner::BottomLeft,
     )
-}
-
-pub fn toast(s: &State) -> Option<El> {
-    let t = &s.t;
-    let x = s.toast.as_ref()?;
-    let mut e = row()
-        .h(44.0)
-        .max_w(520.0)
-        .pl(14.0)
-        .pr(6.0)
-        .gap(10.0)
-        .items_center();
-    e = e.child(cut(&x.text, MEDIUM, t.ink));
-    e = match &x.act {
-        ToastAct::None => e.pr(14.0),
-        ToastAct::Undo => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Undo",
-            "Z",
-            Act::Undo { sure: true },
-        )),
-        ToastAct::Vault => {
-            let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
-            e.pr(11.0).gap(12.0).child(open)
-        }
-        ToastAct::Comment(id) => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Edit",
-            "",
-            Act::EditComment(id.clone()),
-        )),
-        ToastAct::Retry(k) => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Retry",
-            "",
-            Act::Retry(k.clone()),
-        )),
-    };
-    // Above the comment field and the selection bar.
-    let lift = s.open.is_some() || (!s.sel.is_empty() && s.is_list() && !s.is_board());
-    let e = e.key("toast").role("status").label(&*x.text);
-    // The shell has a name of its own, or the next toast would grow out of this one.
-    let e = overlay(t, col().child(e))
-        .key(format!("toast-{}", x.id))
-        .paint_order(40);
-    let e = e.pin(None, None, Some(20.0), Some(if lift { 84.0 } else { 20.0 }));
-    Some(motion::rise(s.pointer, e))
 }
