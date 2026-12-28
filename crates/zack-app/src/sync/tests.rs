@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 
 mod shown;
+mod target;
 
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";

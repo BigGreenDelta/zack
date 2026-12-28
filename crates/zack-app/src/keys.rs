@@ -99,6 +99,14 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // A menu went away under the finger: the key that was meant for it lands nowhere.
+    if s.menu_lost && !passes(e, tx) {
+        s.menu_lost = false;
+        let aimed = matches!(k, K::Enter | K::Esc | K::Up | K::Down) || digit(&k).is_some();
+        if aimed && !tx.text_focused() {
+            return true;
+        }
+    }
     if tx.key_repeat() && commands(s, &k, e, tx) {
         return true;
     }
@@ -250,10 +258,10 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                     tx.scroll_into_view(format!("menu-{}", m.sel));
                     s.ov = Some(Overlay::Menu(m));
                 }
-                K::Enter => return go(s, Act::MenuRun(m.sel)),
+                K::Enter => s.menu_key(m.sel, tx),
                 _ => {
                     if let Some(n) = digit(k).filter(|n| *n <= m.items.len()) {
-                        return go(s, Act::MenuRun(n - 1));
+                        s.menu_key(n - 1, tx);
                     }
                 }
             }
@@ -409,6 +417,11 @@ fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         .map(|c| c.id.clone())
     } else if s.db.contact(&cur).is_some() {
         return match k {
+            K::Enter if s.contacts.open.is_none() => {
+                let open = Act::Contact(ContactAct::Open(cur));
+                s.row_key(tx, move |s, tx| s.run(open, tx));
+                true
+            }
             K::Enter => go(s, ContactAct::Open(cur)),
             K::Char("s" | "S") => go(s, ContactAct::StageMenu(cur)),
             K::Char("a" | "A") => go(s, ContactAct::OwnerMenu(cur)),
@@ -492,13 +505,18 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     }
     let cur = s.open.clone().unwrap_or_else(|| s.cur.clone());
     match k {
-        K::Char(" ") if s.open.is_none() => {
-            s.ov = Some(Overlay::Peek { id: cur });
-            tx.instant();
+        K::Char(" " | "x" | "X") | K::Enter if s.open.is_none() => {
+            let act = match k {
+                K::Enter => Some(Act::Open(cur.clone())),
+                K::Char(" ") => None,
+                _ => Some(Act::Pick(cur.clone())),
+            };
+            s.row_key(tx, move |s, tx| match act {
+                Some(a) => s.run(a, tx),
+                None => s.ov = Some(Overlay::Peek { id: cur }),
+            });
             true
         }
-        K::Enter => go(s, Act::Open(cur)),
-        K::Char("x" | "X") => go(s, Act::Pick(cur)),
         K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
         K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
         K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),

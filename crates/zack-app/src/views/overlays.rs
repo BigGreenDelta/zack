@@ -100,8 +100,17 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     layer(size, scrim)
 }
 
-pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
-    Some(match s.ov.as_ref()? {
+/// The open layer. A menu of a dialog hangs on a field of it, so the dialog stays behind the menu.
+pub fn view(s: &State, size: (f32, f32)) -> Vec<El> {
+    let behind = match &s.ov {
+        Some(Overlay::Menu(m)) => m.back.as_deref(),
+        _ => None,
+    };
+    let all = behind.into_iter().chain(&s.ov);
+    all.filter_map(|o| one(s, size, o)).collect()
+}
+fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
+    Some(match o {
         Overlay::Palette { sel } => palette(s, size, *sel),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
@@ -309,7 +318,7 @@ fn menu(s: &State, m: &Menu) -> El {
         .max_h(360.0)
         .scroll(ScrollSpec::default());
     if !m.title.is_empty() {
-        e = e.child(txt(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
+        e = e.child(cut(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
     }
     e = e.children(m.items.iter().enumerate().map(|(n, i)| {
         let mut r = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);

@@ -250,6 +250,13 @@ fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
     }
 }
 
+fn tick_box(s: &State, i: &Issue) -> El {
+    let sel = s.sel.contains(&i.id);
+    let e = el().size(14.0, 14.0).child(checkbox(&s.t, sel));
+    let e = e.role("checkbox").checked(sel);
+    let e = e.label(format!("Select {}", i.number()));
+    focusable(e.on_press(on(Act::Pick(i.id.clone()))), &s.t)
+}
 pub fn issue_row(s: &State, i: &Issue) -> El {
     let t = &s.t;
     let (cur, sel) = (s.cur == i.id, s.sel.contains(&i.id));
@@ -269,14 +276,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
     // Every row reserves the checkbox, so nothing moves when it appears.
     let mut pick = el().size(14.0, 14.0);
     if sel || cur || !s.sel.is_empty() {
-        pick = focusable(
-            pick.child(checkbox(t, sel))
-                .role("checkbox")
-                .checked(sel)
-                .label(format!("Select {}", i.number()))
-                .on_press(on(Act::Pick(i.id.clone()))),
-            t,
-        );
+        pick = tick_box(s, i);
     }
     if cur {
         // Keyboard focus. The fill alone is too faint on some themes.
@@ -461,6 +461,8 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     } else if let Some((n, st)) = i.pr {
         foot = foot.child(pr_chip(t, n, st, false));
     }
+    // While something is selected every card can be ticked. It stands on the right, so nothing moves.
+    let pick = (!s.sel.is_empty()).then(|| tick_box(s, i));
     let mut e = blank_card(t)
         .child(
             row()
@@ -468,6 +470,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .items_center()
                 .child(number(t, i, META, t.ink3))
                 .child(gap())
+                .children(pick)
                 .child(badge(s, &i.who)),
         )
         .child(
@@ -477,6 +480,10 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .mb(8.0),
         )
         .child(foot);
+    let sel = s.sel.contains(&i.id);
+    if sel {
+        e = e.fill(t.accent.tint);
+    }
     let edge = if s.cur == i.id { t.accent.mark } else { t.line };
     e = if i.draft {
         e.border(1.0, t.draft).border_dash(2.0, 3.0)
@@ -489,12 +496,13 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     e.key(format!("row-{}", i.id))
         .role("option")
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
+        .checked(sel)
         .on_hover_change(hover_cursor(i.id.clone()))
         .on_press(open(i.id.clone()))
 }
 
 /// Floating bar for the selection.
-fn capsule(s: &State) -> El {
+pub fn capsule(s: &State) -> El {
     let t = &s.t;
     let b = |l: &str, p: Prop| {
         button(t, Kind::Quiet, None, l, "", Act::BulkMenu(p)).key(format!("bulk-{p:?}"))

@@ -5,15 +5,15 @@ use crate::model::{AskKind, Remote};
 use crate::state::Overlay;
 use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
 
-struct Desk {
-    ui: Window,
+pub(super) struct Desk {
+    pub(super) ui: Window,
     news: mpsc::Sender<(u64, News, Frame)>,
     cmds: chan::UnboundedReceiver<Cmd>,
     db: Db,
 }
 impl Desk {
     /// The questions of the demo from `first` on, answered by a server.
-    fn new(first: &str) -> Self {
+    pub(super) fn new(first: &str) -> Self {
         let (tx, cmds) = chan::unbounded_channel();
         let (news, rx) = mpsc::channel();
         let state = State::live(Handle {
@@ -47,7 +47,7 @@ impl Desk {
         d
     }
     /// News arrive. Nothing is drawn yet.
-    fn sync(&mut self, f: impl FnOnce(&mut Db)) {
+    pub(super) fn sync(&mut self, f: impl FnOnce(&mut Db)) {
         f(&mut self.db);
         let news = News::Db(Box::new(self.db.clone()));
         self.news.send((u64::MAX, news, Frame::default())).unwrap();
@@ -57,7 +57,7 @@ impl Desk {
     }
     /// Time passes. After news a new card fades in, so it comes into sight with the second frame, and
     /// the third one reports it. A window draws these at once, before it rests.
-    fn wait(&mut self, secs: f64) {
+    pub(super) fn wait(&mut self, secs: f64) {
         self.ui.frame(0.0);
         self.ui.frame(1.0 / 60.0);
         self.ui.frame(0.0);
@@ -65,30 +65,30 @@ impl Desk {
         self.ui.frame(0.0);
     }
     /// The very next frame.
-    fn next(&mut self, secs: f64) {
+    pub(super) fn next(&mut self, secs: f64) {
         self.ui.frame(secs);
     }
     /// A key goes down. The next frame takes it.
-    fn down(&mut self, key: Key) {
+    pub(super) fn down(&mut self, key: Key) {
         self.press(key, Mods::default());
     }
-    fn press(&mut self, key: Key, mods: Mods) {
+    pub(super) fn press(&mut self, key: Key, mods: Mods) {
         self.ui.key(KeyEvent { key, mods });
     }
-    fn key(&mut self, key: Key) {
+    pub(super) fn key(&mut self, key: Key) {
         self.down(key);
         self.next(1.0 / 60.0);
     }
-    fn enter(&mut self) {
+    pub(super) fn enter(&mut self) {
         self.key(Key::Enter);
     }
-    fn keys(&mut self, text: &str) {
+    pub(super) fn keys(&mut self, text: &str) {
         for c in text.chars() {
             self.key(Key::Text(c.to_string()));
         }
     }
     /// A key held for two seconds.
-    fn hold(&mut self, code: PhysicalKeyCode, key: Key) {
+    pub(super) fn hold(&mut self, code: PhysicalKeyCode, key: Key) {
         for n in 0..60 {
             let mods = Mods::default();
             self.ui.physical_key_input(
@@ -110,7 +110,7 @@ impl Desk {
         }
     }
     /// Scrolls the card. There is more on it than fits.
-    fn scroll(&mut self, to: f32) {
+    pub(super) fn scroll(&mut self, to: f32) {
         self.ui.update(|s, tx| {
             tx.instant();
             tx.scroll_to_y(format!("card-{}", s.item.as_ref().unwrap()), to);
@@ -118,21 +118,21 @@ impl Desk {
         self.wait(0.0);
     }
     /// The window goes out of sight or comes back, and the app hears of it.
-    fn window(&mut self, visible: bool) {
+    pub(super) fn window(&mut self, visible: bool) {
         self.ui.set_live_visible(visible);
         self.sync(|_| {});
     }
-    fn click(&mut self, key: &str) {
+    pub(super) fn click(&mut self, key: &str) {
         let (x, y) = self.ui.find(key).unwrap_or_else(|| panic!("no {key}"));
         self.click_at(x, y);
     }
-    fn click_at(&mut self, x: f32, y: f32) {
+    pub(super) fn click_at(&mut self, x: f32, y: f32) {
         self.ui.pointer_down(x, y);
         self.ui.pointer_up(x, y);
         self.next(1.0 / 60.0);
     }
     /// What went to the server since the last look.
-    fn sent(&mut self) -> Vec<(String, Value)> {
+    pub(super) fn sent(&mut self) -> Vec<(String, Value)> {
         std::iter::from_fn(|| self.cmds.try_recv().ok())
             .filter_map(|c| match c {
                 Cmd::Write(p, ..) => Some((p.op, p.input)),
@@ -140,17 +140,17 @@ impl Desk {
             })
             .collect()
     }
-    fn toast(&self) -> &str {
+    pub(super) fn toast(&self) -> &str {
         self.ui.state.toast.as_ref().map_or("", |t| &t.text)
     }
     #[track_caller]
-    fn ignored(&mut self, why: &str) {
+    pub(super) fn ignored(&mut self, why: &str) {
         assert_eq!(self.sent(), []);
         assert!(self.toast().contains(why), "said “{}”", self.toast());
     }
     /// Exactly one write, for this question.
     #[track_caller]
-    fn answered(&mut self, id: &str) -> Value {
+    pub(super) fn answered(&mut self, id: &str) -> Value {
         let sent = self.sent();
         assert_eq!(sent.len(), 1, "{sent:?}, said “{}”", self.toast());
         assert_eq!(sent[0].1["id"], id);

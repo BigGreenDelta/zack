@@ -11,7 +11,9 @@ use zack_proto::{KeyName, Secret};
 
 pub mod contacts;
 mod shown;
+mod target;
 use contacts::{ContactAct, Contacts};
+use target::About;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -71,6 +73,9 @@ pub struct Menu {
     pub sel: usize,
     /// Key of the element the menu hangs on.
     pub anchor: String,
+    pub about: About,
+    /// What that was when the menu opened.
+    was: Option<u64>,
     /// The dialog that opened the menu and comes back after it.
     pub back: Option<Box<Overlay>>,
 }
@@ -280,6 +285,8 @@ pub struct State {
     pub filter: Filter,
     pub board: bool,
     pub sel: BTreeSet<String>,
+    /// A menu closed on its own. The next key was meant for it.
+    pub menu_lost: bool,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
     pub open: Option<String>,
@@ -406,6 +413,7 @@ impl State {
             filter: Filter::default(),
             board: false,
             sel: BTreeSet::new(),
+            menu_lost: false,
             fold: HashSet::from([St::Done]),
             fold_quiet: true,
             open: None,
@@ -837,7 +845,7 @@ impl State {
         ids
     }
 
-    fn menu(&mut self, title: &str, anchor: &str, items: Vec<MenuItem>) {
+    fn menu(&mut self, about: About, title: &str, anchor: &str, items: Vec<MenuItem>) {
         let back = match self.ov.take() {
             Some(o @ (Overlay::NewIssue | Overlay::NewProject)) => Some(Box::new(o)),
             _ => None,
@@ -848,6 +856,8 @@ impl State {
             items,
             sel,
             anchor: anchor.into(),
+            was: self.stand(&about),
+            about,
             back,
         }));
     }
@@ -951,7 +961,12 @@ impl State {
             Prop::Who => Act::Assign(ids.clone(), v),
             _ => Act::Move(ids.clone(), v),
         });
-        self.menu(title, anchor, items);
+        let what = match &ids[..] {
+            [one] => self.db.issue(one).map_or(one.as_str(), |i| i.number()),
+            _ => &format!("{} issues", ids.len()),
+        };
+        let title = format!("{title}, {what}");
+        self.menu(About::Issues(p, ids), &title, anchor, items);
     }
 
     /// Write inspector text back once the person leaves the field.
@@ -1206,6 +1221,7 @@ impl State {
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
+        let place = self.place();
         shown::keep_ticks(&self.db, &mut db);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
@@ -1238,6 +1254,7 @@ impl State {
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
         self.repair();
+        self.tidy(place);
         if let Some((typing, title, desc, remote, mut seen, title_edit, desc_edit)) = edits
             && typing.contains(&true)
             && let Some(base) = &mut self.inspector_base
@@ -1319,6 +1336,8 @@ impl State {
         {
             tracing::warn!("link not opened: {e:?}");
         }
+        self.menu_lost = false;
+        let rows = self.layout();
         let before = (
             self.screen,
             self.open.clone(),
@@ -1351,6 +1370,14 @@ impl State {
         }
         if let Some(k) = jump {
             tx.scroll_key_to(k, 20.0);
+        }
+        if let Some(Overlay::Menu(m)) = &self.ov {
+            tx.scroll_into_view(m.anchor.clone());
+        } else if !self.pointer
+            && rows != self.layout()
+            && let Some(row) = self.cursor_row()
+        {
+            tx.scroll_into_view(row);
         }
         self.arm(tx);
     }
@@ -1397,6 +1424,7 @@ impl State {
         if let Some(live) = &mut self.live {
             news = live.drain();
         }
+        let heard = !news.is_empty();
         for n in news {
             changed = true;
             match n {
@@ -1515,7 +1543,7 @@ impl State {
         }
         self.after_news(before, closed);
         self.offer_conflict();
-        self.close_stale_menu(tx);
+        self.follow_menu(heard, tx);
         self.arm(tx);
         changed
     }
@@ -1642,6 +1670,11 @@ impl State {
     }
 
     pub fn apply(&mut self, act: Act) {
+        let place = self.place();
+        self.act(act);
+        self.tidy(place);
+    }
+    fn act(&mut self, act: Act) {
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
             && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
@@ -1772,7 +1805,7 @@ impl State {
                     item("Tomorrow, 9:00", Snooze::Tomorrow),
                     item("Monday, 9:00", Snooze::Monday),
                 ];
-                self.menu("Snooze until", "snooze", items);
+                self.menu(About::Question(id), "Snooze until", "snooze", items);
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
@@ -1875,17 +1908,16 @@ impl State {
                 self.issue_menu(p, ids, &format!("bulk-{p:?}"));
             }
             Act::PropMenu(p, id) => {
-                let ids = if self.sel.is_empty() {
-                    vec![id]
+                // The inspector shows one issue, and its menus stand at that one.
+                if self.open.is_none() && !self.sel.is_empty() {
+                    self.apply(Act::BulkMenu(p));
                 } else {
-                    self.sel.iter().cloned().collect()
-                };
-                let anchor = if self.open.is_some() {
-                    format!("prop-{p:?}")
-                } else {
-                    format!("row-{}", self.cur)
-                };
-                self.issue_menu(p, ids, &anchor);
+                    let anchor = match &self.open {
+                        Some(_) => format!("prop-{p:?}"),
+                        None => format!("row-{id}"),
+                    };
+                    self.issue_menu(p, vec![id], &anchor);
+                }
             }
             Act::Status(ids, st) => self.set_status(ids, st),
             Act::Priority(ids, p) => {
@@ -2119,7 +2151,7 @@ impl State {
                     act: Act::FilterBy(n as u8),
                 })
                 .collect();
-                self.menu("Filter by", "filter", items);
+                self.menu(About::Nothing, "Filter by", "filter", items);
             }
             Act::FilterBy(n) => self.filter_by(n),
             Act::SetFilter(f) => {
@@ -2286,7 +2318,12 @@ impl State {
                             act: Act::ExtendTo(id.clone(), a.id.clone()),
                         })
                         .collect();
-                    return self.menu("Extend to", &format!("extend-{id}"), items);
+                    return self.menu(
+                        About::Lease(id.clone()),
+                        "Extend to",
+                        &format!("extend-{id}"),
+                        items,
+                    );
                 }
                 self.secure(|db| {
                     db.leases
@@ -2495,7 +2532,7 @@ impl State {
                     _ => d.target.clone(),
                 };
                 let (title, items) = self.pick_items(p, Some(now), |v| Act::DraftSet(p, v));
-                self.menu(title, &format!("new-{p:?}"), items);
+                self.menu(About::Nothing, title, &format!("new-{p:?}"), items);
             }
             Act::DraftSet(p, v) => match p {
                 Prop::Priority => self.draft.prio = v.parse().unwrap_or(0),
@@ -2627,7 +2664,13 @@ impl State {
                         act: Act::Block(id.clone(), i.id.clone()),
                     })
                     .collect();
-                self.menu("Blocked by", &format!("row-{id}"), items);
+                let title = format!("Blocked by, {id}");
+                self.menu(
+                    About::Blocker(id.clone()),
+                    &title,
+                    &format!("row-{id}"),
+                    items,
+                );
             }
             return;
         };
@@ -2802,7 +2845,7 @@ impl State {
             4 => return self.apply(with(&|f| f.draft = true)),
             _ => return self.apply(with(&|f| f.high = true)),
         };
-        self.menu(title, "filter", items);
+        self.menu(About::Nothing, title, "filter", items);
     }
     pub fn can_save_view(&self) -> bool {
         self.live.is_none()
