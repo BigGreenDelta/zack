@@ -657,7 +657,7 @@ async fn a_proof_tells_each_reader_what_its_source_tells_them() {
     for side in [&ada, &cara] {
         for (way, body) in of_issue(&lab, side, ended).await {
             let told = body.contains("Plans for all") && body.contains("As planned there");
-            assert!(told || way == "home", "{way}: {body}");
+            assert!(told || way == "list", "{way}: {body}");
             assert!(!body.contains("Bobs own plans"), "{way}: {body}");
         }
     }
@@ -701,7 +701,7 @@ async fn a_proof_tells_each_reader_what_its_source_tells_them() {
     for ended in [open, own] {
         for (way, body) in of_issue(&lab, &ada, ended).await {
             let told = body.contains("Cut the payroll?") && body.contains("She agreed");
-            assert!(told || way == "home", "{way}: {body}");
+            assert!(told || way == "list", "{way}: {body}");
         }
         for side in [&bob, &cara] {
             for (way, body) in of_issue(&lab, side, ended).await {
@@ -891,7 +891,7 @@ async fn a_request_on_an_issue_stays_between_those_who_take_part() {
         let mut seen = of_issue(&lab, side, task).await;
         for (way, body) in &seen {
             let told = body.contains("We move in spring");
-            assert!(told || matches!(*way, "home"), "{way}: {body}");
+            assert!(told || matches!(*way, "list"), "{way}: {body}");
         }
         seen.extend(of_lists(&lab, side).await);
         for id in [asked.to_string(), card.as_str().unwrap().to_owned()] {
