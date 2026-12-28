@@ -498,6 +498,12 @@ async fn no_way_out_tells_what_is_hidden() {
                     };
                     assert!(before.iter().any(tells), "{kind} {fate:?}: {way}");
                 }
+                // Search finds the record by its own word, a note through its contact.
+                if kind != "request" {
+                    let finds =
+                        |(w, body): &(String, String)| w == "search 0" && body.contains(&cell.word);
+                    assert!(before.iter().any(finds), "{kind} {fate:?}: search");
+                }
             }
             cell.happens(&lab, &ada).await;
             let mut after = cell.ways_out(&lab, &bob).await;
