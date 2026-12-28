@@ -1481,7 +1481,11 @@ impl State {
         changed |= self.window(tx.window_visible());
         let news = self.live.as_mut().map(sync::Handle::drain);
         let news = news.unwrap_or_default();
-        changed |= !news.is_empty();
+        if !news.is_empty() {
+            // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
+            tx.instant();
+            changed = true;
+        }
         self.receive(news, now);
         if self.newcomer != newcomer {
             crate::views::motion::unasked(tx);
