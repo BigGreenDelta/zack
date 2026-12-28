@@ -1193,7 +1193,7 @@ impl Writer<'_> {
 
 const REMOVED: &str = "[removed by the import]";
 /// Take out what is a secret by its name or by its form. People paste tokens into comments.
-fn scrub(value: &mut Value) -> u64 {
+pub(super) fn scrub(value: &mut Value) -> u64 {
     match value {
         Value::Object(fields) => fields
             .iter_mut()

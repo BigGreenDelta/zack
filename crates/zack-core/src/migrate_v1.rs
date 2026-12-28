@@ -9,6 +9,7 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod extensions;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
@@ -28,6 +29,8 @@ use zack_vault::{
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TableReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<&'static str>,
     pub read: u64,
     /// Rows written, or rows a real run would write.
     pub imported: u64,
@@ -246,8 +249,10 @@ async fn read(
             missing.join(", ")
         ));
     }
+    let mut values = HashMap::new();
+    extensions::read(connection, &tables, &mut values, report).await?;
     for table in &tables {
-        if READ.contains(&table.as_str()) {
+        if READ.contains(&table.as_str()) || extensions::known(table) {
             continue;
         }
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));
@@ -264,7 +269,6 @@ async fn read(
             report.block(table, "", "this table is unknown and holds data");
         }
     }
-    let mut values = HashMap::new();
     for table in READ.iter().chain(REST) {
         if !tables.iter().any(|t| t == table) {
             continue;
@@ -287,6 +291,7 @@ async fn read(
         }
         values.insert(*table, rows);
     }
+    extensions::prepare(&mut values, report)?;
     let tables: HashSet<String> = tables.into_iter().collect();
     let finished = if tables.contains("event") {
         finished(connection).await?
@@ -1671,6 +1676,9 @@ fn map<'a>(
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;
+    if !contacts_only {
+        extensions::map(&mut mapper)?;
+    }
     let mut archive = archive::plan(&mapper, source);
     if contacts_only {
         archive.keep_contacts();
