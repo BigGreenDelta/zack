@@ -601,3 +601,4 @@ async fn send_proof(ui: &mut Window, outcome: &str) {
     .await;
 }
 mod recovery;
+mod suggestions;

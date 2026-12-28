@@ -198,6 +198,152 @@ fn queued_writes_lie_over_the_replica() {
     assert!(db.issues.iter().any(|i| i.title == "Fresh"));
 }
 
+/// An open suggestion of the agent for the person of this replica.
+fn suggested(op: &str, input: Value) -> Row {
+    let data = json!({"id": R1, "rev": "7", "kind": "suggestion", "state": "pending", "author": A1,
+        "reviewer": U1, "op": op, "input": input, "expires_at": "2099-01-01T00:00:00Z",
+        "evidence": {"note": "Seen in the audit", "source_ref": "Z-44"}});
+    row("proposal", R1, "7", data)
+}
+fn asks(more: Row) -> Vec<Ask> {
+    let mut rows = rows();
+    rows.retain(|r| r.kind != "request");
+    rows.push(row("label", G1, "2", json!({"id": G1, "name": "money"})));
+    rows.push(more);
+    project(rows, today(), Some(U1.parse().unwrap())).inbox
+}
+
+#[test]
+fn every_kind_of_suggestion_is_a_card_with_what_changes() {
+    let project = json!({"id": P1, "expected": "1", "slug": "checkout", "name": "Cart", "tier": "produkt",
+        "health": "at_risk", "archived": false, "target_date": "2027-01-30"});
+    let page = json!({"id": G1, "expected": "0", "slug": "fees", "title": "Fees", "markdown": "One.",
+        "purpose": "knowledge", "scope": "workspace"});
+    let cases = [
+        (
+            "issue.create",
+            json!({"id": I9, "mode": "draft", "fields": {"title": "New one", "assignee": A1}}),
+            "Create the issue “New one”?",
+            "Assignee: codex-hetzner",
+        ),
+        (
+            "issue.update",
+            json!({"id": I1, "expected": "4", "patch": {"assignee": U1}}),
+            "Change “Verify webhooks”?",
+            "Assignee: codex-hetzner → Leo",
+        ),
+        (
+            "issue.transition",
+            json!({"id": I1, "expected": "4", "status": "canceled"}),
+            "Cancel “Verify webhooks”?",
+            "Status: in_progress → canceled",
+        ),
+        // Leaving the lead out would clear it.
+        (
+            "project.save",
+            project,
+            "Save the project “Cart”?",
+            "Lead: Leo → empty",
+        ),
+        (
+            "label.save",
+            json!({"id": G1, "expected": "2", "name": "cash", "color": "#aa0000"}),
+            "Save the label “cash”?",
+            "Name: money → cash",
+        ),
+        ("page.save", page, "Publish the page “Fees”?", "Text: One."),
+    ];
+    assert_eq!(cases.len(), 6, "one case for each operation that can wait");
+    for (op, input, q, line) in cases {
+        let mine = asks(suggested(op, input.clone()));
+        let a = &mine[0];
+        assert_eq!(
+            (a.kind, a.q.as_str(), a.from.as_str()),
+            (AskKind::Proposal, q, "codex-hetzner")
+        );
+        let lines: Vec<&str> = a.cx.lines().collect();
+        assert_eq!(lines[0], "Reason: Seen in the audit");
+        assert!(lines.contains(&line), "{op}: {lines:?}");
+        let offered = |a: &Ask| a.opts.iter().map(|o| o.label.clone()).collect::<Vec<_>>();
+        assert_eq!(offered(a), [APPROVE, REJECT]);
+        assert_eq!(a.remote.as_ref().unwrap().rev, "7");
+        let changed = |field: &str, value: Value| {
+            let mut r = suggested(op, input.clone());
+            r.data[field] = value;
+            asks(r)
+        };
+        // Somebody else decides, it is decided, or its time is over.
+        assert!(changed("reviewer", json!(A1)).is_empty());
+        assert!(changed("state", json!("accepted")).is_empty());
+        assert!(changed("expires_at", json!("2026-01-01T00:00:00Z")).is_empty());
+        // Nobody approves what was made for an older version, or what they cannot see.
+        if !matches!(input["expected"].as_str(), None | Some("0")) {
+            let mut moved_on = input.clone();
+            moved_on["expected"] = json!("1000");
+            let mut gone = input.clone();
+            gone["id"] = json!(I9);
+            for (input, why) in [(moved_on, "older version"), (gone, "not available to you")] {
+                let mine = asks(suggested(op, input));
+                assert_eq!(offered(&mine[0]), [REJECT], "{op}");
+                assert!(mine[0].cx.contains(why), "{op}: {}", mine[0].cx);
+            }
+        }
+    }
+    // A text that does not fit is no reason to approve it unseen.
+    let long = json!({"id": I1, "expected": "4", "patch": {"body": "x".repeat(20_001)}});
+    let mine = asks(suggested("issue.update", long));
+    assert_eq!(mine[0].opts.len(), 1);
+    assert!(mine[0].cx.contains("too long") && mine[0].cx.len() < 3_000);
+}
+
+#[test]
+fn a_suggestion_is_approved_or_rejected_and_nothing_else() {
+    let input = json!({"id": I1, "expected": "4", "status": "canceled"});
+    let mut rows = rows();
+    rows.push(suggested("issue.transition", input));
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    let open = |s: &State| s.db.inbox.iter().any(|a| a.id == R1);
+    let mut s = State::new(db, crate::theme::Theme::Dark, crate::theme::Accent::Steel);
+    s.reply.insert(R1.into(), rune::TextEdit::new("Later"));
+    for act in [
+        Act::Dismiss(R1.into()),
+        Act::SnoozeMenu(R1.into()),
+        Act::Snooze(R1.into(), Snooze::Hour),
+        Act::Reply(R1.into()),
+    ] {
+        s.toast = None;
+        s.apply(act.clone());
+        assert!(open(&s) && s.ov.is_none(), "{act:?}");
+        assert!(toasted(&s, "Approve or reject"), "{act:?}");
+    }
+    s.apply(Act::Choose(R1.into(), 0));
+    assert!(!open(&s));
+    // The issue waits for the server.
+    assert_eq!(s.db.issue("Z-42").unwrap().stored, Stored::InProgress);
+}
+
+/// No write that became a card may be called saved.
+#[test]
+fn every_operation_that_can_wait_is_recognized() {
+    let ops = [
+        "issue.create",
+        "issue.update",
+        "issue.transition",
+        "page.save",
+        "project.save",
+        "label.save",
+    ];
+    for op in ops {
+        assert!(staged(op, &json!({"id": R1, "recipient": U1})), "{op}");
+        assert!(
+            staged(op, &json!({"type": "proposal", "value": {}})),
+            "{op}"
+        );
+        assert!(!staged(op, &json!({"id": I1, "rev": "5"})), "{op}");
+    }
+    assert!(!staged("request.ask", &json!({"id": Q1, "recipient": U1})));
+}
+
 // ── Against a server ───────────────────────────────────────────────────────
 
 struct Seen {
