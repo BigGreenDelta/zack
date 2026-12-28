@@ -109,6 +109,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/download", routing::get(download))
         .route("/setup.md", routing::get(setup))
         .route("/install.sh", routing::get(install))
+        .route("/install.ps1", routing::get(install_windows))
         .layer(tower_http::compression::CompressionLayer::new())
 }
 /// Icons and the manifest. Browsers may keep them for a day. scripts/desktop/icons.py makes the
@@ -2277,15 +2278,18 @@ pub(crate) fn browser_label(parts: &Parts) -> &'static str {
     }
 }
 /// The files of a release that a person may want to fetch by hand. The names are fixed and
-/// carry no version. `install.sh` picks its own.
-const FILES: [(&str, &str); 7] = [
+/// carry no version. `install.sh` and `install.ps1` pick their own.
+const FILES: [(&str, &str); 10] = [
     ("Mac app, disk image", "Zack.dmg"),
     ("Mac app, archive", "Zack-macos.zip"),
     ("Linux app, AppImage", "Zack-linux-x64.AppImage"),
     ("Linux app, archive", "Zack-linux-x64.tar.gz"),
+    ("Windows app, installer", "Zack-windows-x64-setup.exe"),
+    ("Windows app, archive", "Zack-windows-x64.zip"),
     ("Command, Mac with Apple chip", "zack-aarch64-apple-darwin"),
     ("Command, Mac with Intel chip", "zack-x86_64-apple-darwin"),
     ("Command, Linux", "zack-x86_64-unknown-linux-gnu"),
+    ("Command, Windows", "zack-x86_64-pc-windows-msvc.exe"),
 ];
 /// Both settings together. A download without a pinned key is not offered.
 fn release(app: &App) -> Option<(String, String)> {
@@ -2323,6 +2327,7 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let machine = Machine::of(&parts);
     let origin = esc(&app.core.public_origin);
     let line = format!("<pre class=\"line\">curl -fsSL {origin}/install.sh | sh</pre>");
+    let shell = format!("<pre class=\"line\">irm {origin}/install.ps1 | iex</pre>");
     let signs = "<p>Then your browser opens. Approve once, and the app, the <code>zack</code> command and the agents on this computer are connected.</p>";
     let release = release(&app);
     let base = release.as_ref().map(|(base, _)| esc(base));
@@ -2334,9 +2339,9 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let address = format!(
         "<p>Zack asks for the address of your server. Enter this one and press Sign in.</p><pre class=\"line\">{origin}</pre>"
     );
-    let windows = "<p>Zack for Windows comes with the next version. Until then you can <a href=\"/\">read and decide in the browser</a>.</p>";
+    // Zack has no certificate for Windows yet. Smart App Control has no exception for one program.
+    let refused = "<p class=\"fine\">Where Smart App Control of Windows 11 is on, Windows refuses Zack for now. There you can <a href=\"/\">read and decide in the browser</a>.</p>";
     let main = match (machine, &base) {
-        (Machine::Windows, _) => format!("<h1>Get Zack for Windows</h1>{windows}"),
         (Machine::Phone, _) => format!(
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
         ),
@@ -2353,8 +2358,12 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         (Machine::Linux, _) => format!(
             "<h1>Get Zack for Linux</h1><p>Paste this line into a terminal. Zack installs itself for your user and opens. On a server it installs the command only.</p>{line}{signs}"
         ),
+        (Machine::Windows, _) => format!(
+            "<h1>Get Zack for Windows</h1><p>Open PowerShell from the Start menu, paste this line and press Enter. Zack installs itself for your user and opens.</p>{shell}{signs}{refused}<details><summary>Download the installer instead</summary><p>Windows does not know this file yet. If it says that it protected your PC, press <b>More info</b>, then <b>Run anyway</b>. The line above does not lead to that question.</p>{}{address}</details>",
+            button("Zack-windows-x64-setup.exe", "Download for Windows")
+        ),
         (Machine::Unknown, _) => format!(
-            "<h1>Get Zack</h1><p>On Mac or Linux, paste this line into a terminal.</p>{line}{signs}{windows}"
+            "<h1>Get Zack</h1><p>On Mac or Linux, paste this line into a terminal.</p>{line}<p>On Windows, paste this one into PowerShell.</p>{shell}{signs}"
         ),
     };
     let mut body = format!("{LOGO}{main}");
@@ -2374,9 +2383,13 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         for (label, file) in FILES {
             let _ = write!(body, "<li><a href=\"{base}/{file}\">{label}</a></li>");
         }
+        let remove = match machine {
+            Machine::Windows => "To remove Zack again, open Settings, Apps, Installed apps, and uninstall it there.</p>".to_owned(),
+            _ => format!("To remove Zack again:</p><pre class=\"line\">curl -fsSL {origin}/install.sh | sh -s -- --uninstall</pre>"),
+        };
         let _ = write!(
             body,
-            "<li><a href=\"{base}/SHA256SUMS\">Checksums</a></li><li><a href=\"{base}/SHA256SUMS.sig\">Signature of the checksums</a></li></ul><p class=\"fine\">The command above checks the signature before it installs anything. To remove Zack again:</p><pre class=\"line\">curl -fsSL {origin}/install.sh | sh -s -- --uninstall</pre></details>"
+            "<li><a href=\"{base}/SHA256SUMS\">Checksums</a></li><li><a href=\"{base}/SHA256SUMS.sig\">Signature of the checksums</a></li></ul><p class=\"fine\">The command above checks the signature before it installs anything. {remove}</details>"
         );
     }
     body.push_str(BACK);
@@ -2396,7 +2409,9 @@ fn plain(kind: &'static str, body: String) -> Response {
 async fn setup(State(app): AppRef) -> Response {
     let origin = &app.core.public_origin;
     let install = if release(&app).is_some() {
-        format!("curl -fsSL {origin}/install.sh | sh")
+        format!(
+            "curl -fsSL {origin}/install.sh | sh   # Mac, Linux\nirm {origin}/install.ps1 | iex         # Windows, in PowerShell"
+        )
     } else {
         format!(
             "cargo install --locked --path crates/zack-cli   # in the source checkout\nzack connect --url {origin}"
@@ -2421,13 +2436,19 @@ fn ssh_key(pem: &str) -> Option<String> {
     (key.len() == 32).then(|| format!("ssh-ed25519 {}", STANDARD.encode(blob)))
 }
 async fn install(State(app): AppRef) -> Response {
-    let (base, key) = release(&app).unwrap_or_default();
-    let script = include_str!("install.sh")
-        .replace("@BASE@", &base)
+    let script = script(&app, include_str!("install.sh"));
+    plain("text/x-shellscript; charset=utf-8", script)
+}
+async fn install_windows(State(app): AppRef) -> Response {
+    let script = script(&app, include_str!("install.ps1"));
+    plain("text/plain; charset=utf-8", script)
+}
+fn script(app: &App, text: &str) -> String {
+    let (base, key) = release(app).unwrap_or_default();
+    text.replace("@BASE@", &base)
         .replace("@KEY@", &key)
         .replace("@SSH_KEY@", &ssh_key(&key).unwrap_or_default())
-        .replace("@ORIGIN@", &app.core.public_origin);
-    plain("text/x-shellscript; charset=utf-8", script)
+        .replace("@ORIGIN@", &app.core.public_origin)
 }
 
 #[cfg(test)]

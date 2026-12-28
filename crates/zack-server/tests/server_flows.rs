@@ -3210,6 +3210,11 @@ async fn every_page_is_small_and_scriptless() {
     assert!(script.body.starts_with("#!/bin/sh\n"));
     assert!(!script.body.contains('@') || !script.body.contains("@BASE@"));
     check_page("install.sh", &script);
+    let script = lab.get("/install.ps1", "").await.is(200);
+    assert!(script.header("content-type").starts_with("text/plain"));
+    // Windows PowerShell 5.1 guesses the encoding of anything else.
+    assert!(script.body.is_ascii() && !script.body.contains("@BASE@"));
+    check_page("install.ps1", &script);
 }
 
 // The front page
@@ -4521,7 +4526,7 @@ async fn download_links_name_released_files() {
         .map(|rest| rest.split('"').next().unwrap())
         .collect();
     println!("downloads: {files:?}");
-    assert_eq!(files.len(), 9);
+    assert_eq!(files.len(), 12);
     let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
     // The list of the job that signs them.
     let list = workflow.split_once("files=(").unwrap().1;
@@ -4556,6 +4561,7 @@ async fn the_download_page_offers_one_way_per_computer() {
     };
     // Until the first fold ends, a page has either the line to paste or one link.
     let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
+    let shell = format!("<pre class=\"line\">irm {ORIGIN}/install.ps1 | iex</pre>");
     let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
     let first = |body: &str| body.split("<details").next().unwrap().to_owned();
     // One press selects all of it, without a script.
@@ -4568,6 +4574,7 @@ async fn the_download_page_offers_one_way_per_computer() {
         (mac, "Get Zack for Mac", true, ""),
         ("(X11; Linux x86_64)", "Get Zack for Linux", true, ""),
         (windows, "Get Zack for Windows", false, "/"),
+        ("curl/8.5.0", "Get Zack", true, ""),
         (phone, "Zack runs on your computer", false, "/"),
     ] {
         let body = page(&released, agent).await;
@@ -4580,12 +4587,21 @@ async fn the_download_page_offers_one_way_per_computer() {
             "{agent}"
         );
         assert!(command || fold.contains(&format!("{button}\">")), "{agent}");
-        // Release 1 has nothing for Windows.
-        let soon = body.contains("Windows comes with the next version");
-        assert_eq!(soon, agent == windows, "{agent}");
-        assert!(!body.contains("Zack-windows"), "{agent}");
+        // Only somebody on Windows, or on a computer nobody knows, needs PowerShell.
+        let powershell = agent == windows || agent.starts_with("curl");
+        assert_eq!(fold.contains(&shell), powershell, "{agent}");
         assert!(body.contains("og:title") && !body.contains("Get zack"));
     }
+    // Windows asks before it runs a program without a certificate, so the page says what to press.
+    let body = page(&released, windows).await;
+    let (fold, below) = body.split_once("<details").unwrap();
+    assert!(fold.contains("Smart App Control") && !fold.contains("Zack-windows"));
+    let ask = below.find("Run anyway").unwrap();
+    let button = below
+        .find("Zack-windows-x64-setup.exe\">Download for Windows</a>")
+        .unwrap();
+    assert!(ask < button && below.contains(&address));
+    assert!(!body.contains("--uninstall"));
     // A disk image from a browser is a dead end until Apple knows it.
     assert!(!first(&page(&released, mac).await).contains("Zack.dmg"));
     let notarized = first(&page(&with_release(&lab, base, true), mac).await);

@@ -52,7 +52,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
-| `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
+| `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` and `/install.ps1` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` makes the Mac download the main button. Until then `/download` leads with the command, which opens without a warning |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
@@ -350,14 +350,16 @@ A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-re
 | `Zack-macos.zip` | The same `Zack.app`, for `/install.sh` and for updates |
 | `Zack-linux-x64.tar.gz` | `Zack/bin`, `Zack/share`. `Zack/bin/zack-app --install-linux` installs it for one person in `~/.local/lib/zack-app/app`, `--uninstall-linux` removes it. `/install.sh` uses this archive |
 | `Zack-linux-x64.AppImage` | The app in one file |
+| `Zack-windows-x64-setup.exe` | Windows 10 and 11, 64 bit. Installs the app and the command for one person, without administrator. `/install.ps1` uses it |
+| `Zack-windows-x64.zip` | The same files, for updates |
 | `Zack-linux-x64.tar.zst`, `latest.json` | For the updater only |
-| `zack-<target>` | The bare command, which `/install.sh` uses on a Linux machine without a screen |
+| `zack-<target>` | The bare command, which `/install.sh` uses on a Linux machine without a screen. For Windows it ends in `.exe` |
 | `SHA256SUMS` | Checksums of all of them |
-| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, for OpenSSL 3 and for `ssh-keygen`, because a stock Mac has no OpenSSL that knows Ed25519 |
+| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, for OpenSSL 3 and for `ssh-keygen`, because a stock Mac and Windows have no OpenSSL that knows Ed25519 |
 
 Publish a release with these files before you deploy a server whose pages name them.
 
-The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both. Windows is not part of the release yet: its package is built and tested there and published with a later version.
+The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both.
 
 ### Secrets of the release workflow
 
@@ -365,7 +367,7 @@ Settings › Secrets and variables › Actions. Each one is optional. What is mi
 
 | Name | Kind | What it is |
 |---|---|---|
-| `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` |
+| `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` and `/install.ps1` |
 | `ZACK_V2_UPDATE_PRIVATE_KEY` | secret | Ed25519 seed, base64. Signs `latest.json`. Its public half is [update-key.pub](../scripts/desktop/update-key.pub) in the repository |
 | `ZACK_DEFAULT_ORIGIN` | **variable** | Address of the server a fresh app offers |
 | `APPLE_CERTIFICATE_P12` | secret | "Developer ID Application" certificate with its private key, exported as `.p12`, then base64 |
@@ -390,6 +392,7 @@ base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 - **A draft that broke off** while its files were uploaded is never continued. Delete the draft, keep the tag, and run the failed job again.
 - Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
-- `/download` offers exactly what the workflow builds: the app for Mac and Linux, and the command for Linux x86-64 and both kinds of Mac. It says that Windows comes with the next version. There is no Linux ARM64 build. A test compares the page with the workflow. `zack-cli` refuses to compile outside Unix, so Windows gets the app first.
-- For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
+- `/download` offers exactly what the workflow builds: the app for Mac, Linux and Windows, and the command for Linux x86-64, Windows x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.
+- **Windows programs have no certificate.** A setup that a browser downloaded leads to "Windows protected your PC", and the person presses More info, then Run anyway. The line for PowerShell does not lead there, because only a browser marks its downloads. Smart App Control of Windows 11, where it is on, refuses unsigned programs that Microsoft does not know, whichever way they came, and [has no exception for one program](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003). The page says both. Only a certificate changes that.
+- For `/install.sh` and `/install.ps1`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
 - On Linux the app needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and, on X11, `libxkbcommon-x11`.

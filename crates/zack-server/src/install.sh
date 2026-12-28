@@ -21,7 +21,7 @@ platform() {
   case "$(uname -s)" in
     Darwin) os=apple-darwin ;;
     Linux) os=unknown-linux-gnu ;;
-    *) fail "this command is for Mac and Linux. Zack for Windows comes with the next version. See $ORIGIN/download" ;;
+    *) fail "this command is for Mac and Linux. On Windows, open PowerShell and run: irm $ORIGIN/install.ps1 | iex" ;;
   esac
   arch=$(uname -m)
   # A terminal under Rosetta calls an Apple silicon Mac x86_64.
