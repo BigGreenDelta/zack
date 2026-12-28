@@ -139,7 +139,8 @@ impl Device {
         self.ui.update(|s, tx| s.quit(tx));
         self.ui = Self::window(&self.login, &home);
         self.home = home;
-        self.until("restart", |s| !s.db.me.is_empty()).await;
+        // Who is signed in is only known once the server answers. The pages are there without it.
+        self.until("restart", |s| !s.db.pages.is_empty()).await;
     }
 }
 
