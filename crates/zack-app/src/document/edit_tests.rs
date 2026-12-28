@@ -156,6 +156,7 @@ fn what_is_on_screen_is_what_is_saved() {
             );
         }
     })
+    .seed(seed())
     .runs(runs(2000))
     .check();
 }
@@ -183,6 +184,7 @@ fn undo_gives_every_byte_back() {
         while e.redo() {}
         assert_eq!(e.doc.markdown(), last);
     })
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -228,6 +230,7 @@ fn blocks_far_from_an_edit_keep_their_bytes() {
         let after: String = old.blocks[end..].iter().map(Block::source).collect();
         assert!(md.ends_with(&after), "{md:?} should end with {after:?}");
     })
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -425,6 +428,7 @@ fn typing_in_a_cell_leaves_every_other_cell_alone() {
             }
         },
     )
+    .seed(seed())
     .runs(runs(1500))
     .check();
 }
@@ -450,6 +454,7 @@ fn a_cell_comes_back_as_it_was() {
             assert_eq!(b.cells()[1], [text, "right"], "{:?}", b.source());
         }
     })
+    .seed(seed())
     .runs(runs(3000))
     .check();
 }
@@ -531,6 +536,7 @@ fn the_clipboard_goes_into_a_line_as_it_is() {
             assert_eq!(e.doc.markdown(), INTO[i]);
         },
     )
+    .seed(seed())
     .runs(runs(300))
     .check();
 }
@@ -605,6 +611,7 @@ fn cut_and_paste_gives_every_byte_back() {
             );
         }
     })
+    .seed(seed())
     .runs(runs(1500))
     .check();
 }
@@ -726,6 +733,7 @@ fn undo_survives_a_merge_somewhere_else() {
             assert_eq!(e.doc.markdown().trim_end(), full.trim_end());
         },
     )
+    .seed(seed())
     .runs(runs(1500))
     .check();
 }

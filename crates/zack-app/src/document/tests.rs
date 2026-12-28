@@ -149,6 +149,7 @@ fn an_edit_changes_its_own_block_and_no_other_byte() {
             only_the_edit(&src, pick, text);
         },
     )
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -158,6 +159,7 @@ fn any_text_at_all_survives() {
     property((soup(), gens::usize_range(0..=99)), |_, (src, pick)| {
         only_the_edit(&src, pick, "x")
     })
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -180,6 +182,7 @@ fn a_plain_word_never_changes_the_other_blocks() {
             doc.markdown()
         );
     })
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -366,6 +369,8 @@ fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool 
     };
     let ((mine, x), (theirs, y)) = (run(&base, a, " mein", true), run(&base, b, " dein", true));
     assume!(x && y);
+    let (ours, others) = (rewritten(&base, &mine), rewritten(&base, &theirs));
+    assume!(!ours.iter().any(|id| others.contains(id)));
     // Nor that something went away and came back.
     for acts in [a, b] {
         let built: Vec<_> = acts
@@ -397,6 +402,27 @@ fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool 
     }
     false
 }
+/// Lines somebody took out and wrote as many new ones in their place. For everybody who sees the pages
+/// they are the old lines with other words, and two people who did the same agree.
+fn rewritten(base: &Named, page: &Named) -> Vec<usize> {
+    let (mut out, mut gone) = (vec![], vec![]);
+    let place = |id: usize| page.0.iter().position(|b| b.0 == id);
+    let mut from = 0;
+    for id in base.0.iter().map(|b| Some(b.0)).chain([None]) {
+        let to = id.map_or(Some(page.0.len()), place);
+        let Some(to) = to else {
+            gone.extend(id);
+            continue;
+        };
+        let new = page.0.get(from..to).unwrap_or_default();
+        if new.len() == gone.len() && new.iter().all(|b| b.0 >= 100) {
+            out.append(&mut gone);
+        }
+        gone.clear();
+        from = to + 1;
+    }
+    out
+}
 /// No list line has the words of a paragraph: made into one it would be that paragraph for everybody who
 /// only sees the pages, and nobody could ask.
 const WORDS: &[&str] = &[
@@ -414,21 +440,21 @@ fn a_merge_is_one_after_the_other_or_a_question() {
     let n = |max| gens::usize_range(0..=max);
     let act = move || gens::tuple((n(9), n(8), n(8)));
     let side = move || gens::vec(act(), 1..=3);
-    let page = gens::vec(n(WORDS.len() - 1), 1..=7);
-    property(gens::tuple((page, side(), side())), |_, (page, a, b)| {
+    let page = move || gens::vec(n(WORDS.len() - 1), 1..=7);
+    let merged = |(page, a, b): (Vec<usize>, Vec<Act>, Vec<Act>)| {
         // Two pieces of indented code in a row are one block, and here every name stands for its own.
         let blocks = |md: &str| Doc::parse(md).blocks.len();
+        let one = |p: &Named| blocks(&p.md()) < p.0.iter().map(|b| blocks(&b.1)).sum::<usize>();
+        let mut base = Named(vec![]);
         let mut apart: Vec<usize> = vec![];
         for n in page {
+            base.0.push((apart.len(), WORDS[n].to_string()));
             apart.push(n);
-            let words: Vec<&str> = apart.iter().map(|n| WORDS[*n]).collect();
-            if blocks(&words.join("\n\n")) < words.iter().map(|w| blocks(w)).sum::<usize>() {
-                apart.pop();
+            if one(&base) {
+                (_, _) = (apart.pop(), base.0.pop());
             }
         }
         // Only what can be done to this page: throwing away the rest would leave next to nothing.
-        let names = apart.iter().map(|n| WORDS[*n].to_string());
-        let base = Named(names.enumerate().collect());
         let able = |acts: Vec<Act>| -> Vec<Act> {
             let mut now = base.clone();
             let near = acts.into_iter().map(|(what, at, to)| match what {
@@ -437,7 +463,7 @@ fn a_merge_is_one_after_the_other_or_a_question() {
             });
             let done = near.filter(|act| {
                 let mut next = now.clone();
-                let done = next.act(*act, 0, "", true);
+                let done = next.act(*act, 0, "", true) && !one(&next);
                 if done {
                     now = next;
                 }
@@ -451,9 +477,13 @@ fn a_merge_is_one_after_the_other_or_a_question() {
             left.map(|x| *x.1).collect()
         };
         asks_or_is_one_after_the_other(&apart, &able(a), &able(b));
-    })
-    .runs(runs(40_000))
-    .check();
+    };
+    for seed in seed()..seed() + 4 {
+        property(gens::tuple((page(), side(), side())), move |_, x| merged(x))
+            .seed(seed)
+            .runs(runs(10_000))
+            .check();
+    }
 }
 /// What the random pages found once.
 #[test]
@@ -532,6 +562,7 @@ fn words_in_different_blocks_need_no_question() {
         let both = edit(&[(a, "Mein"), (b, "Dein")]);
         assert_eq!(merge(&src, &mine, &theirs), (both, vec![]));
     })
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -583,6 +614,7 @@ fn a_merge_never_loses_a_word() {
             }
         },
     )
+    .seed(seed())
     .runs(runs(1000))
     .check();
 }
@@ -645,6 +677,7 @@ fn an_open_choice_is_the_same_every_time() {
             (now, found) = (open(&more), more);
         }
     })
+    .seed(seed())
     .runs(runs(2000))
     .check();
 }
@@ -796,6 +829,7 @@ fn moved_paragraphs_stand_once_whatever_somebody_takes() {
             }
         }
     })
+    .seed(seed())
     .runs(runs(3000))
     .check();
 }
@@ -836,6 +870,7 @@ fn a_merge_drops_only_what_somebody_deleted() {
             );
         }
     })
+    .seed(seed())
     .runs(runs(2000))
     .check();
 }
@@ -885,6 +920,11 @@ fn a_text_does_not_run_into_the_next_one() {
     assert_eq!(kinds, [Kind::Quote, Kind::Heading(1)]);
 }
 
+/// Always the same ones, so a run is never red or green by luck. `WIKI_SEED=7` looks elsewhere.
+pub fn seed() -> u64 {
+    let other = std::env::var("WIKI_SEED").ok();
+    other.and_then(|s| s.parse().ok()).unwrap_or(1)
+}
 /// `WIKI_RUNS=50000` looks longer.
 pub fn runs(n: usize) -> usize {
     let more = std::env::var("WIKI_RUNS").ok();

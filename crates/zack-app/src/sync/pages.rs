@@ -48,8 +48,8 @@ pub enum PageCmd {
         page: String,
         cursor: Option<String>,
     },
-    /// Answers once everything before it is in the store, or with the reason it is not.
-    Stored(std::sync::mpsc::Sender<Result<(), String>>),
+    /// Show the replica again.
+    Refresh,
 }
 
 pub(super) fn is_save(p: &Pending) -> bool {
@@ -711,16 +711,16 @@ impl Worker {
 
     pub(super) fn asked(&mut self, ask: PageCmd) {
         match ask {
-            PageCmd::Stored(done) => {
-                let stored = self.store_rest();
-                let _ = done.send(stored.then_some(()).ok_or_else(|| super::UNSAVED.into()));
-            }
+            PageCmd::Refresh => {}
             PageCmd::Settle { page, key } => {
                 self.unkept.retain(|k| k.key != key);
                 let gone = |w: &mut Work| w.kept.retain(|k| k.key != key);
                 let done = self.store.work(&page, gone);
                 if let Err(e) = done.and_then(|()| self.tell_work(&page)) {
                     tracing::warn!("kept edit: {e}");
+                    // It still waits, so the window shows it again.
+                    let _ = self.tell_work(&page);
+                    self.refused(super::UNSAVED);
                 }
             }
             PageCmd::Keep(k) => {

@@ -263,6 +263,7 @@ mod tests {
                 assert!(text.get(m.all.clone()).is_some() && text.get(m.inner).is_some());
             }
         })
+        .seed(1)
         .check();
     }
 }

@@ -263,6 +263,8 @@ pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     }
     out
 }
+/// Only what the pages show can be asked about: a line that went away while another one was turned into
+/// exactly its words looks untouched, and one replaced by a new line looks rewritten.
 fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     if mine == base || theirs == base {
         let new = if mine == base { theirs } else { mine };

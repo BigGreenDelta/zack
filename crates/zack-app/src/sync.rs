@@ -49,6 +49,10 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
+    /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
+    Refused(String),
+    /// Text the last window of this login left behind, right after the first list.
+    Drafts(Option<Value>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
@@ -59,11 +63,23 @@ enum Cmd {
     Keep(String, bool),
     Undo(Vec<String>),
     Page(PageCmd),
+    /// Typed text no queue has. Takes the place of what was there.
+    Drafts(Option<Value>),
+    /// Answers once everything before it is in the store, or with the reason it is not.
+    Settle(mpsc::SyncSender<Result<(), String>>),
+}
+
+impl Cmd {
+    /// Nothing for the server.
+    fn stays_here(&self) -> bool {
+        matches!(self, Self::Drafts(_) | Self::Settle(_))
+    }
 }
 
 const UNSAVED: &str = "Not saved. Check disk space and try again.";
 /// How long a window may wait for its own disk before it says so.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// Only editable rows travel back with their projection. Editors keep the
 /// exact row they opened, even after its pending overlay is acknowledged.
 #[derive(Default)]
@@ -113,25 +129,37 @@ pub struct Handle {
     /// What the last sign-in left open about the agents on this computer.
     pub agents: Option<String>,
     tx: chan::UnboundedSender<Cmd>,
-    /// Tells the worker that something waits, also while it waits for an answer.
+    /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
     // The last replica actually delivered to this window.
     frame: Frame,
-    /// Something was handed over since the disk had everything.
-    open: bool,
     reported_stop: bool,
 }
 impl Handle {
+    /// One whose worker is gone.
+    #[cfg(test)]
+    pub(crate) fn ended() -> Self {
+        let (tx, _) = chan::unbounded_channel();
+        Self {
+            origin: String::new(),
+            legacy: vec![],
+            agents: None,
+            tx,
+            hurry: Arc::new(Notify::new()),
+            rx: mpsc::channel().1,
+            sent: 0,
+            frame: Frame::default(),
+            reported_stop: false,
+        }
+    }
     fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
-            Cmd::Write(..) | Cmd::Retry(..) | Cmd::Undo(..) | Cmd::Page(..)
+            Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..) | Cmd::Page(..)
         );
-        // The question itself changes nothing.
-        self.open |= urgent && !matches!(&cmd, Cmd::Page(PageCmd::Stored(_)));
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
             if urgent {
@@ -140,6 +168,25 @@ impl Handle {
         } else {
             self.reported_stop = false;
         }
+    }
+    /// Waits until every edit handed over is on this disk. Never waits for the network. Before a
+    /// window goes: what only the memory of this process holds goes with it.
+    pub fn settle(&mut self) -> Result<(), String> {
+        let (answer, done) = mpsc::sync_channel(1);
+        if self.tx.send(Cmd::Settle(answer)).is_err() {
+            return Err("Sync stopped. Your last change may not be saved.".into());
+        }
+        self.hurry.notify_one();
+        done.recv_timeout(SETTLE)
+            .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()))
+    }
+    /// Not a write: nobody but this disk hears of it.
+    pub fn drafts(&mut self, drafts: Option<Value>) {
+        let _ = self.tx.send(Cmd::Drafts(drafts));
+    }
+    /// The worker ended, so waiting any longer saves nothing.
+    pub fn gone(&self) -> bool {
+        self.tx.is_closed()
     }
     pub fn send(&mut self, op: &str, base_rev: String, input: Value) -> String {
         self.send_replacing(op, base_rev, input, None)
@@ -213,28 +260,7 @@ impl Handle {
     }
     /// Show what the replica has, without what the window changed on its own.
     pub fn refresh(&mut self) {
-        self.page(PageCmd::Stored(std::sync::mpsc::channel().0));
-    }
-    /// Waits until every edit handed over is on this disk. Never waits for the network. Before a
-    /// window goes: what only the memory of this process holds goes with it.
-    pub fn settle(&mut self) -> Result<(), String> {
-        if !self.open {
-            return Ok(());
-        }
-        let (answer, done) = mpsc::channel();
-        self.page(PageCmd::Stored(answer));
-        if self.gone() {
-            return Err("Sync stopped. Your last change may not be saved.".into());
-        }
-        let stored = done
-            .recv_timeout(SETTLE)
-            .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()));
-        self.open = stored.is_err();
-        stored
-    }
-    /// The worker ended, so waiting any longer saves nothing.
-    pub fn gone(&self) -> bool {
-        self.tx.is_closed()
+        self.page(PageCmd::Refresh);
     }
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
@@ -591,7 +617,6 @@ pub fn start(
         rx,
         sent: 0,
         frame: Frame::default(),
-        open: false,
         reported_stop: false,
     })
 }
@@ -606,8 +631,6 @@ struct Worker {
     seen: u64,
     cmds: chan::UnboundedReceiver<Cmd>,
     hurry: Arc<Notify>,
-    /// What came while nothing may be shown, for the end of the round.
-    deferred: Vec<Cmd>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -640,6 +663,10 @@ struct Worker {
     locked: bool,
     /// Locked only because nobody answered. A definite answer may still replace the reason.
     unanswered: bool,
+    /// The same for typed text.
+    undrafted: Option<Option<Value>>,
+    /// Why an edit that went back to the person is in no queue.
+    unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
     stale: bool,
     /// The confirmed login, for the hint stream.
@@ -695,9 +722,10 @@ impl Worker {
             hurry,
             unstored: vec![],
             unkept: vec![],
+            undrafted: None,
+            unsaved: None,
             seen: 0,
             cmds,
-            deferred: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -753,7 +781,9 @@ impl Worker {
     async fn admit(&mut self) -> Res<bool> {
         let file = self.login.profile.as_ref().map(|p| p.path.clone());
         if let Some(file) = &file {
-            crate::signin::renew(&self.http, file, None).await;
+            let http = self.http.clone();
+            self.receiving(crate::signin::renew(&http, file, None))
+                .await;
         }
         let Some(new) = self.login.renewed(self.locked)?.filter(|_| self.owned()) else {
             return Ok(false);
@@ -857,6 +887,10 @@ impl Worker {
                 });
             }
         }
+        match self.store.drafts() {
+            Ok(d) => self.tell(News::Drafts(d)),
+            Err(e) => tracing::warn!("drafts not read: {e}"),
+        }
     }
     /// Clear the screen and keep the queue where it is. Whatever comes next has to be confirmed anew,
     /// the credentials used so far included.
@@ -943,19 +977,20 @@ impl Worker {
                 biased;
                 result = &mut reply => return result,
                 () = self.hurry.notified() => {
+                    // All of them, whatever is on screen by now: nobody tells us about them again.
                     while let Ok(c) = self.cmds.try_recv() {
-                        // Only this disk hears what was typed. It goes there whoever is signed in,
-                        // and before the screen it stood on is cleared.
-                        let typed = matches!(c, Cmd::Write(..) | Cmd::Page(..));
-                        if typed || self.shown {
-                            Box::pin(self.take(c)).await;
-                            self.stale = true;
-                        } else {
-                            self.deferred.push(c);
-                        }
+                        self.meanwhile(c);
                     }
                 }
             }
+        }
+    }
+    /// A command that arrives while a request is on its way. It is on the disk at once, and the round
+    /// after this one asks the server.
+    fn meanwhile(&mut self, c: Cmd) {
+        if self.note(c) && self.shown {
+            self.stay_open(&Ok(self.login.reload().is_some()));
+            self.stale = true;
         }
     }
 
@@ -989,10 +1024,6 @@ impl Worker {
             if !ok {
                 self.answer(false).await;
             }
-            for cmd in std::mem::take(&mut self.deferred) {
-                self.take(cmd).await;
-                self.stale = true;
-            }
             // An edit may have arrived after the last flush, during the pull.
             if self.seen != seen {
                 continue;
@@ -1001,17 +1032,28 @@ impl Worker {
             wait = if ok { 1 } else { (wait * 2).min(60) };
             let pause = if ok { 60 } else { wait };
             let pause = tokio::time::sleep(std::time::Duration::from_secs(pause));
-            tokio::select! {
-                c = self.cmds.recv() => {
-                    let Some(c) = c else { return };
-                    self.take(c).await;
-                    while let Ok(c) = self.cmds.try_recv() {
+            tokio::pin!(pause);
+            loop {
+                tokio::select! {
+                    c = self.cmds.recv() => {
+                        let Some(c) = c else { return };
+                        let late = !self.unstored.is_empty();
+                        let mut news = !c.stays_here();
                         self.take(c).await;
+                        while let Ok(c) = self.cmds.try_recv() {
+                            news |= !c.stays_here();
+                            self.take(c).await;
+                        }
+                        // What only concerns this disk is no reason to ask the server, and must not
+                        // make the pause after a failed round any longer.
+                        if news || (late && self.unstored.is_empty()) {
+                            self.publish();
+                            break;
+                        }
                     }
-                    self.publish();
+                    Some(()) = hints.recv() => break,
+                    () = &mut pause => break,
                 }
-                Some(()) = hints.recv() => {}
-                () = pause => {}
             }
         }
     }
@@ -1157,6 +1199,26 @@ impl Worker {
         }
         self.unsent.insert(p.key.clone())
     }
+    fn write_down(&mut self, p: Pending, replaces: Option<String>, seen: Seen) {
+        // Text from a dialog goes back into it. Everything else waits here for the disk.
+        let returns = matches!(p.op.as_str(), "issue.create" | "issue.comment")
+            || p.input.get("evidence").is_some() && !pages::is_save(&p);
+        let mut one = (p, replaces, seen);
+        if !returns {
+            self.unstored.push(one);
+            if !self.store_rest() {
+                self.tell(News::Say(UNSAVED.into()));
+            }
+        } else if !self.enqueue(&mut one) {
+            self.unsaved = Some(UNSAVED.into());
+            self.tell(News::Rejected {
+                write: one.0,
+                text: UNSAVED.into(),
+                stale: false,
+                restored: false,
+            });
+        }
+    }
     /// What still waits for the disk, in its order. True when nothing does any more.
     fn store_rest(&mut self) -> bool {
         while !self.unstored.is_empty() {
@@ -1173,90 +1235,101 @@ impl Worker {
             }
             self.unkept.remove(0);
         }
-        true
+        if let Some(d) = &self.undrafted
+            && self.store.set_drafts(d.as_ref()).is_ok()
+        {
+            self.undrafted = None;
+        }
+        self.undrafted.is_none()
     }
 
-    async fn take(&mut self, c: Cmd) {
-        self.seen += 1;
-        // Of these only this disk hears, and it belongs to one login whoever is signed in now.
-        let c = match c {
-            Cmd::Page(ask) => return self.asked(ask),
-            c => c,
-        };
-        // A write only joins the queue here, and the next round asks the server before it sends. A
-        // locked window first needs the right login back.
-        let admitted = if self.locked && !matches!(c, Cmd::Write(..)) {
-            self.admit().await
-        } else {
-            Ok(self.login.reload().is_some())
-        };
-        // The store belongs to whoever typed this, also after the login ended. It is sent once the
-        // server confirms that login again.
-        if !matches!((&admitted, &c), (Ok(true), _) | (_, Cmd::Write(..))) {
-            self.lock(format!("Not saved. {}", refusal(&admitted)));
-            self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
-            return;
-        }
-        let write = match c {
-            Cmd::Vault(open) => {
-                self.vault_open = open;
-                return;
+    /// What a command changes is on the disk before this returns, and the next command waits until
+    /// then. The store belongs to whoever did it, also after the login ended, and nothing leaves it
+    /// before the server confirmed that login. So nobody is asked first, and no command waits in the
+    /// memory of this process for an answer. False if there is nothing for the server in it.
+    fn note(&mut self, c: Cmd) -> bool {
+        match c {
+            Cmd::Drafts(d) => {
+                self.undrafted = Some(d);
+                self.store_rest();
+                return false;
             }
-            Cmd::Write(p, replaces, seen) => {
-                // Text from a dialog goes back into it. Everything else waits here for the disk.
-                let returns = matches!(p.op.as_str(), "issue.create" | "issue.comment")
-                    || p.input.get("evidence").is_some() && !pages::is_save(&p);
-                if !returns {
-                    self.unstored.push((p, replaces, seen));
-                    if !self.store_rest() {
-                        self.tell(News::Say(UNSAVED.into()));
-                    }
-                } else {
-                    let mut one = (p, replaces, seen);
-                    if !self.enqueue(&mut one) {
-                        self.tell(News::Rejected {
-                            write: one.0,
-                            text: UNSAVED.into(),
-                            stale: false,
-                            restored: false,
-                        });
-                    }
-                }
-                if !matches!(admitted, Ok(true)) {
-                    self.lock(refusal(&admitted).into());
-                    self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
-                }
-                return;
-            }
-            Cmd::Page(_) => return,
-            Cmd::Undo(mut keys) => {
-                if keys.is_empty() {
-                    return;
-                }
-                keys.retain(|k| {
-                    let at = self.unstored.iter().position(|w| w.0.key == *k);
-                    at.map(|n| self.unstored.remove(n)).is_none()
+            Cmd::Settle(answer) => {
+                let stored = self.store_rest();
+                let why = self.unsaved.take();
+                let _ = answer.send(match why {
+                    None if stored => Ok(()),
+                    why => Err(why.unwrap_or_else(|| UNSAVED.into())),
                 });
-                if keys.is_empty() {
-                    return self.tell(News::Say("Unsent changes cancelled".into()));
-                }
-                let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-                    Ok(true) => "Undo queued",
-                    Ok(false) => "Unsent changes cancelled",
-                    Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
-                    Err(_) => "Undo failed. Check disk space and try again.",
-                };
-                return self.tell(News::Say(msg.into()));
+                return false;
             }
-            Cmd::Retry(key, new_key) => self.store.retry(&key, &new_key),
-            Cmd::Keep(key, kept) => self.store.keep(&key, kept),
-        };
-        match write {
-            Err(_) => self.tell(News::Say(UNSAVED.into())),
+            Cmd::Vault(open) => self.vault_open = open,
+            Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
+            Cmd::Page(ask) => self.asked(ask),
+            Cmd::Undo(keys) => self.undo(keys),
+            Cmd::Retry(key, new_key) => {
+                let done = self.store.retry(&key, &new_key);
+                self.noted(done);
+            }
+            // Text the disk refused was never there. Then there is nothing to take away either.
+            Cmd::Keep(key, kept) => {
+                let done = self.store.keep(&key, kept).map(|found| found || kept);
+                self.noted(done);
+            }
+        }
+        self.seen += 1;
+        true
+    }
+    fn noted(&mut self, done: rusqlite::Result<bool>) {
+        match done {
+            Err(_) => self.refused(UNSAVED),
             Ok(false) => self.tell(News::Say(
                 "That edit is no longer waiting for retry.".into(),
             )),
             Ok(true) => {}
+        }
+    }
+    /// The disk did not take it. Whoever leaves now hears it before the window is gone.
+    fn refused(&mut self, why: &str) {
+        self.unsaved = Some(why.into());
+        self.tell(News::Refused(why.into()));
+    }
+    fn undo(&mut self, mut keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+        keys.retain(|k| {
+            let at = self.unstored.iter().position(|(p, ..)| p.key == *k);
+            at.map(|n| self.unstored.remove(n)).is_none()
+        });
+        if keys.is_empty() {
+            return self.tell(News::Say("Unsent changes cancelled".into()));
+        }
+        let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
+            Ok(true) => "Undo queued",
+            Ok(false) => "Unsent changes cancelled",
+            Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
+            Err(_) => return self.refused("Undo failed. Check disk space and try again."),
+        };
+        self.tell(News::Say(msg.into()));
+    }
+    async fn take(&mut self, c: Cmd) {
+        if !self.note(c) {
+            return;
+        }
+        // A locked window first needs the right login back. Otherwise the next round asks the server.
+        let admitted = if self.locked {
+            self.admit().await
+        } else {
+            Ok(self.login.reload().is_some())
+        };
+        self.stay_open(&admitted);
+    }
+    /// Closes the window unless this login may have it.
+    fn stay_open(&mut self, admitted: &Res<bool>) {
+        if !matches!(admitted, Ok(true)) {
+            self.lock(refusal(admitted).into());
+            self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
         }
     }
 

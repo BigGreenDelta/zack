@@ -21,15 +21,6 @@ fn sign_out(fake: &Mutex<Fake>, ui: &mut Window) {
     deny(fake, "", 401, "unauthenticated");
     round_now(ui);
 }
-fn full_disk(device: &Device) -> rusqlite::Connection {
-    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
-    disk.execute_batch(
-        "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;
-         CREATE TRIGGER full_kept BEFORE INSERT ON conflicts BEGIN SELECT RAISE(ABORT,'full'); END;",
-    )
-    .unwrap();
-    disk
-}
 /// Everything of pages on this disk that no server has, as `zack-app --unsent` finds it.
 fn on_disk(device: &Device) -> Vec<String> {
     let path = device.0.join("replica.sqlite3");
@@ -136,8 +127,8 @@ fn a_lock_clears_no_page_the_disk_refuses() {
             assert!(s.wiki.ed.doc.markdown().starts_with("Typed "));
             start.elapsed() > more
         });
-        assert!(ui.state.wiki_keep().is_err());
-        disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_kept")
+        assert!(ui.state.keep_text().is_err());
+        disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
             .unwrap();
         until(&mut ui, &|s| s.locked.is_some());
         assert!(!words(&mut ui).iter().any(|w| w.contains("Typed")));
@@ -149,23 +140,88 @@ fn a_lock_clears_no_page_the_disk_refuses() {
 /// word is on the disk.
 #[test]
 fn a_window_stays_while_the_disk_refuses_the_last_word() {
-    use rune::{CloseResponse::*, QuitResponse};
+    use rune::{QuitReason::*, QuitResponse};
     let (_fake, device, mut ui) = open_window();
     let disk = full_disk(&device);
     type_words(&mut ui, "Typed ");
-    let ask = |ui: &mut Window| {
-        let mut said = None;
-        ui.update(|s, tx| said = Some((crate::app::close(s, tx), crate::app::quit(s, tx))));
-        said.unwrap()
-    };
-    assert_eq!(ask(&mut ui), (Defer, QuitResponse::Defer));
+    for why in [User, Update, SessionEnd, User] {
+        assert_eq!(leave(&mut ui, why).1, QuitResponse::Defer);
+    }
     assert!(toasted(&ui.state, "The window stays open"));
     assert!(ui.state.wiki.ed.doc.markdown().starts_with("Typed "));
-    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_kept")
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
         .unwrap();
-    assert_eq!(ask(&mut ui), (Close, QuitResponse::Quit));
+    assert_eq!(quit(&mut ui).1, QuitResponse::Quit);
     drop(ui);
     assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
+}
+
+/// What a person decided about a page is on the disk before the window goes, like every other change:
+/// behind a question a closed window has asked, and while another request is on its way.
+#[test]
+fn a_window_that_goes_leaves_every_choice_about_a_page_on_the_disk() {
+    for closed in [true, false] {
+        for drops in [true, false] {
+            let what = format!("closed: {closed}, drops: {drops}");
+            let (fake, device, mut ui) = open_window();
+            let k = refused_page(&fake, &mut ui);
+            if closed {
+                sign_out(&fake, &mut ui);
+                wait(&mut ui, "the lock", |s| s.locked.is_some());
+            }
+            fake.lock().unwrap().hang = Some("");
+            round_now(&mut ui);
+            wait(&mut ui, "a request without an answer", |_| {
+                !fake.lock().unwrap().hung.is_empty()
+            });
+            assert!(on_disk(&device)[0].starts_with("Typed "), "{what}");
+            let mut k = k.clone();
+            k.mine.md = "Later words".into();
+            ui.update(|s, _| s.live.as_mut().unwrap().page(choice(k, drops)));
+            let (took, answer) = quit(&mut ui);
+            assert_eq!(answer, rune::QuitResponse::Quit, "{what}");
+            assert!(took < Wait::from_secs(2), "{what}");
+            let left: &[&str] = if drops { &[] } else { &["Later words"] };
+            assert_eq!(on_disk(&device), left, "{what}");
+        }
+    }
+}
+/// The disk does not take the choice. Whoever leaves right after it hears that, and nothing is lost.
+#[test]
+fn a_choice_about_a_page_the_disk_refuses_is_told() {
+    let (fake, device, mut ui) = open_window();
+    let k = refused_page(&fake, &mut ui);
+    let page = k.page.clone();
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute_batch(
+        "CREATE TRIGGER e BEFORE DELETE ON conflicts BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    ui.update(|s, tx| s.run(Act::Wiki(Do::DropLost(page)), tx));
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+    assert!(on_disk(&device)[0].starts_with("Typed "));
+    assert!(ui.state.wiki.kept.contains_key(&k.page));
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+}
+/// An edit of the page that the server refused.
+fn refused_page(fake: &Mutex<Fake>, ui: &mut Window) -> Kept {
+    deny(fake, "page.save", 400, "invalid_state");
+    type_words(ui, "Typed ");
+    ui.update(|s, _| s.wiki_save());
+    wait(ui, "the refusal", |s| s.kept().is_some());
+    fake.lock().unwrap().denied.clear();
+    ui.state.kept().unwrap().clone()
+}
+fn choice(k: Kept, drops: bool) -> PageCmd {
+    if drops {
+        PageCmd::Settle {
+            page: k.page,
+            key: k.key,
+        }
+    } else {
+        PageCmd::Keep(k)
+    }
 }
 
 /// The disk refuses the last word, and somebody signs in again over the open page. The new login waits
@@ -179,7 +235,7 @@ fn a_new_login_replaces_no_page_the_disk_refuses() {
     let login = device.login();
     ui.update(|s, _| {
         s.welcome = State::welcome(Some(login.origin.clone()), None).welcome;
-        s.signed_in(login, &[], None);
+        s.signed_in(|| panic!("opened"), &[], None);
     });
     let step = ui.state.welcome.as_ref().map(|w| w.step.clone());
     assert!(
@@ -187,9 +243,9 @@ fn a_new_login_replaces_no_page_the_disk_refuses() {
         "{step:?}"
     );
     assert!(ui.state.wiki.ed.doc.markdown().starts_with("Typed "));
-    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_kept")
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
         .unwrap();
-    ui.update(|s, _| s.wiki_keep().unwrap());
+    ui.update(|s, _| s.keep_text().unwrap());
     assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
 }
 
@@ -499,14 +555,14 @@ fn rescued_words_are_neither_lost_nor_there_twice() {
         });
         fake.lock().unwrap().down = true;
         ui.update(|s, tx| s.run(Act::Wiki(Do::SaveLost(page.clone())), tx));
-        ui.update(|s, _| s.wiki_keep().unwrap());
+        ui.update(|s, _| s.keep_text().unwrap());
         // Written on in the new page before it is anywhere.
         ui.update(|s, tx| {
             let spot = Spot::from(s.wiki.ed.doc.blocks[0].id);
             s.wiki.ed.place(Caret::at(spot.block, usize::MAX));
             s.wiki.ed.field(spot).unwrap().insert(" extra");
             s.wiki_typed(spot, tx);
-            s.wiki_keep().unwrap();
+            s.keep_text().unwrap();
         });
         drop(ui);
         let mut ui = window(&device);

@@ -142,8 +142,8 @@ pub struct Wiki {
     /// Another title somebody gave the page while we did.
     pub their_title: Option<String>,
     unsaved: bool,
-    /// Why the login ended, while the disk does not take what was typed.
-    pub(super) closing: Option<String>,
+    /// What was typed after the worker had ended, by page. Only this window has it.
+    pub(super) stranded: BTreeMap<String, Text>,
     /// Edits the server did not take, by page.
     pub kept: HashMap<String, Kept>,
     /// Kept edits nobody was told about yet, because the pages are not here yet.
@@ -295,7 +295,8 @@ impl State {
         let kept = std::mem::take(&mut old.kept);
         let mut asleep = std::mem::take(&mut old.asleep);
         let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
-        let (closing, untold) = (old.closing.take(), std::mem::take(&mut old.untold));
+        let untold = std::mem::take(&mut old.untold);
+        let stranded = std::mem::take(&mut old.stranded);
         let changed = std::mem::take(&mut old.changed);
         if !old.page.is_empty() && (old.ed.has_steps() || old.seen.is_some()) {
             old.ed.rest();
@@ -331,7 +332,7 @@ impl State {
             asleep,
             replaces,
             clip,
-            closing,
+            stranded,
             untold,
             changed,
             ..new
@@ -468,9 +469,10 @@ impl State {
     }
     /// Whether the page has letters the queue does not have yet.
     pub fn wiki_unsaved(&self) -> bool {
-        self.wiki.unsaved
+        self.wiki.unsaved || self.wiki.stranded.contains_key(&self.wiki.page)
     }
-    /// Hand the open page over to the queue. Safe to call at any time.
+    /// Hand the open page over to the queue. Safe to call at any time. [`State::keep_text`] asks for
+    /// it too, and then waits for the disk.
     pub fn wiki_save(&mut self) {
         if !std::mem::take(&mut self.wiki.unsaved) {
             return;
@@ -479,6 +481,10 @@ impl State {
         let mut kept = self.kept().cloned();
         if text == self.wiki.base && kept.is_none() {
             return;
+        }
+        if self.gone() {
+            let page = self.wiki.page.clone();
+            self.wiki.stranded.insert(page, text.clone());
         }
         let Some(p) = self.db.page_by(&self.wiki.page).cloned() else {
             return self.keep_lost();
@@ -520,55 +526,6 @@ impl State {
         });
         let base = std::mem::replace(&mut self.wiki.base, text.clone());
         self.write_page(&p.id, Some(&base), &text, rename.as_deref());
-    }
-    /// Every word typed into a page is on this disk, or why it is not. Whoever clears the screen or
-    /// closes the window asks this first. It never waits for the network.
-    pub fn wiki_keep(&mut self) -> Result<(), String> {
-        let typed = self.wiki.unsaved;
-        self.wiki_save();
-        let kept = self.live.as_mut().map_or(Ok(()), |l| l.settle());
-        // Nobody took them, so the window is the only place that has them.
-        self.wiki.unsaved = typed && kept.is_err() && self.live.as_ref().is_some_and(|l| l.gone());
-        kept
-    }
-    /// The login ended. The screen is cleared once every word on it is on the disk of the person who
-    /// wrote it, and not before.
-    pub(super) fn wiki_close(&mut self, why: String) {
-        let news = self.wiki.closing.as_ref() != Some(&why) || self.toast.is_none();
-        match self.wiki_keep() {
-            Err(e) if self.wiki.unsaved || self.live.as_ref().is_some_and(|l| !l.gone()) => {
-                if news {
-                    self.say(format!("{why} {e}"), ToastAct::None);
-                }
-                self.wiki.closing = Some(why);
-                self.after(2.0, Timer::Close);
-            }
-            _ => self.lock(why),
-        }
-    }
-    /// Try again to clear the screen, unless the login came back.
-    pub(super) fn wiki_close_again(&mut self) {
-        if let Some(why) = self.wiki.closing.clone() {
-            self.wiki_close(why);
-        }
-    }
-    /// Whether the window may go. It stays while the disk refuses what was typed, because then it is
-    /// the only place that has it.
-    pub fn may_leave(&mut self) -> bool {
-        match self.wiki_keep() {
-            Err(e) if self.live.as_ref().is_some_and(|l| !l.gone()) => {
-                let text = format!("{e} The window stays open until it is saved.");
-                self.say(text, ToastAct::None);
-                false
-            }
-            _ => true,
-        }
-    }
-    /// The window closes: what was typed last has to reach the disk.
-    pub fn quit(&mut self, _tx: &mut Tx) {
-        if let Err(e) = self.wiki_keep() {
-            tracing::warn!("{e}");
-        }
     }
     /// Change a page here and on the server.
     fn write_page(&mut self, page: &str, base: Option<&Text>, text: &Text, slug: Option<&str>) {

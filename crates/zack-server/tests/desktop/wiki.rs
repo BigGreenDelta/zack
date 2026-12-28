@@ -196,7 +196,7 @@ impl Device {
     }
     async fn restart(&mut self) {
         let home = std::mem::replace(&mut self.home, Temp::new());
-        self.ui.update(|s, tx| s.quit(tx));
+        self.queue();
         self.ui = Self::window(&self.login, &home);
         self.home = home;
         // Who is signed in is only known once the server answers. The pages are there without it.
