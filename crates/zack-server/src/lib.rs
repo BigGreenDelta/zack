@@ -13,6 +13,7 @@ pub mod oauth;
 pub mod people;
 pub mod pool;
 pub mod private;
+mod runner;
 mod slack;
 pub mod stream;
 pub mod sweep;
@@ -410,6 +411,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(health::routes())
         .merge(html::routes())
         .merge(mcp::routes())
+        .merge(runner::routes())
         .merge(stream::routes())
         .merge(sync::routes())
         .merge(

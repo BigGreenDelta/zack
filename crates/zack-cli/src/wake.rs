@@ -11,7 +11,7 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
-    os,
+    os, runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     terms::{self, Allowed},
 };
@@ -143,6 +143,9 @@ struct Desk {
     /// anything, so without it nothing was started.
     #[serde(default)]
     runner: Option<String>,
+    /// Each one that was started. What an earlier one left behind is still in its group.
+    #[serde(default)]
+    groups: Vec<String>,
 }
 impl Desk {
     fn new(seat: Seat) -> Self {
@@ -160,6 +163,7 @@ impl Desk {
             shut: vec![],
             stood: false,
             runner: None,
+            groups: vec![],
         }
     }
     fn tired(&self, now: Time) -> bool {
@@ -1117,6 +1121,9 @@ impl Waker {
         if requests.is_empty() {
             return Ok(5 * CHECK);
         }
+        if route == Route::Resume && !runner::wakes(&self.client, &desk.seat).await? {
+            return Ok(5 * CHECK);
+        }
         let wake = Wake::new(text(&requests), requests, route, mark);
         desk.log.push(wake.at);
         let excess = desk.log.len().saturating_sub(ROW);
@@ -1203,39 +1210,51 @@ impl Waker {
             args.push("--");
         }
         args.push(text);
-        let mut command = allowed.command(os::GATE)?;
-        command
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        use crate::error::Context;
-        // Waits until its number is on the disk. If this listener dies before that, it ends. From
-        // then on it outlives this listener.
-        let (mut child, mut gate) = os::Paused::start(&mut command).at(seat.host.command())?;
-        let runner = child.id().and_then(seat::born);
         let nudge = self.nudge.clone();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            nudge.notify_one();
+        let ended = move || nudge.notify_one();
+        let ours = runner::started(&self.client, &seat)?.is_some();
+        let mark = if ours { &*seat.session } else { "" };
+        for group in std::mem::take(&mut desk.groups) {
+            if sweep(&group, mark, "0").await {
+                desk.groups.push(group);
+            }
+        }
+        let posted = launch(mark, &allowed, &args, ended, |runner| {
+            desk.groups.push(runner.clone());
+            desk.runner = Some(runner);
+            self.save(desk)?;
+            // `halt` ends the questions first and looks for the number after that.
+            let mut asked = desk.wake.iter().flat_map(|wake| &wake.requests);
+            Ok(!opened() && asked.any(|id| matches!(self.asks.get(*id), Ok(Some(_)))))
         });
-        let Some(runner) = runner else {
-            return Err(Error::invalid("it ended at once"));
-        };
-        desk.runner = Some(runner);
-        if let Err(e) = self.save(desk) {
+        let posted = posted.await;
+        if !matches!(posted, Ok(Posted::Done | Posted::Unknown)) {
             desk.runner = None;
-            return Err(e);
         }
-        if opened() {
-            desk.runner = None;
-            return Ok(Posted::Gone);
+        posted
+    }
+    /// Whether a session goes on with an answer right now, still waits for one, or neither.
+    pub fn state(&self, seat: &Seat) -> Result<Presence> {
+        let desk = self.desks()?.into_iter().find(|d| d.seat.same(seat));
+        if desk.is_some_and(|d| !self.free(&d)) {
+            return Ok(Presence::Working);
         }
-        let go = gate.go().await;
-        // Whatever became of it, `follow` finds out.
-        Ok(match go {
-            Ok(()) => Posted::Done,
-            Err(_) => Posted::Unknown,
+        let waits = |a: &Ask| a.role.waits() && a.seat.same(seat);
+        Ok(match self.asks.list()?.iter().any(waits) {
+            true => Presence::WaitingForHuman,
+            false => Presence::Idle,
         })
+    }
+    /// Signals what was started here for this session. No answer starts it again. Whether it runs.
+    pub async fn halt(&self, seat: &Seat, signal: &str) -> Result<bool> {
+        for ask in self.asks.list()?.iter().filter(|a| a.seat.same(seat)) {
+            self.asks.done(ask.request);
+        }
+        let mut runs = false;
+        for group in self.desk(seat)?.iter().flat_map(|desk| &desk.groups) {
+            runs |= sweep(group, &seat.session, signal).await;
+        }
+        Ok(runs)
     }
 
     // ---- What people see ----
@@ -1272,18 +1291,8 @@ impl Waker {
         days: i64,
         mut card: Value,
     ) -> Result<()> {
-        let me = self.client.profile().actor_id;
-        let reply = self
-            .client
-            .call_op("directory", &json!({"actor":me}), None)
-            .await?;
-        let owner = &reply.data()["items"][0]["owner"];
         card["id"] = json!(id);
-        card["to"] = if owner.is_null() {
-            json!(me)
-        } else {
-            owner.clone()
-        };
+        card["to"] = json!(owner(&self.client).await?);
         card["deadline"] = json!(crate::now() + chrono::Duration::days(days));
         self.asks.begin(id, role, true, seat.clone())?;
         match self.client.call_op("request.ask", &card, None).await {
@@ -1504,6 +1513,14 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
+/// The person of the agent that is signed in here.
+pub(crate) async fn owner(client: &Client) -> Result<Id> {
+    let me = client.profile().actor_id;
+    let input = json!({"actor":me});
+    let reply = client.call_op("directory", &input, None).await?;
+    let owner = reply.data()["items"][0]["owner"].clone();
+    Ok(serde_json::from_value(owner).unwrap_or(me))
+}
 /// Ends a client that was started here, with everything it started.
 async fn stop(runner: &str, hard: bool) {
     if !seat::runs(runner) {
@@ -1512,6 +1529,59 @@ async fn stop(runner: &str, hard: bool) {
     if let Some(pid) = runner.split(' ').next().and_then(|pid| pid.parse().ok()) {
         os::end(pid, hard).await;
     }
+}
+/// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
+/// this process dies before that, it ends. From then on it outlives this process. Everything it
+/// starts inherits the mark, if it gets one.
+pub(crate) async fn launch(
+    mark: &str,
+    allowed: &Allowed,
+    args: &[&str],
+    ended: impl FnOnce() + Send + 'static,
+    note: impl FnOnce(String) -> Result<bool>,
+) -> Result<Posted> {
+    use crate::error::Context;
+    let mut command = allowed.command(os::GATE)?;
+    command
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if !mark.is_empty() {
+        command.env("ZACK_RUN", mark);
+    }
+    let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
+    let runner = child.id().and_then(seat::born);
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        ended();
+    });
+    let runner = runner.ok_or_else(|| Error::invalid("it ended at once"))?;
+    if !note(runner)? {
+        return Ok(Posted::Gone);
+    }
+    let go = gate.go().await;
+    // Whatever became of it, the caller finds out.
+    Ok(match go {
+        Ok(()) => Posted::Done,
+        Err(_) => Posted::Unknown,
+    })
+}
+/// Signals a client that was started here and everything it started, also after it ended itself.
+/// `0` only asks. Returns whether any of it was there. Only Linux shows what left the group.
+pub(crate) async fn sweep(runner: &str, mark: &str, signal: &str) -> bool {
+    const KILL: &str = r#"left=$(grep -lszxF "ZACK_RUN=$1" /proc/[0-9]*/environ | cut -d/ -f3)
+kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
+    let pid = runner.split(' ').next().unwrap_or_default();
+    // The number goes to somebody else only after the whole group has ended.
+    let now = pid.parse().ok().and_then(seat::born);
+    let group = match now.is_none_or(|now| now == runner) {
+        true => format!("-{pid}"),
+        false => String::new(),
+    };
+    let mut kill = tokio::process::Command::new("/bin/sh");
+    let kill = kill.args(["-c", KILL, "stop", mark, signal, &group]);
+    let sent = kill.stderr(Stdio::null()).status().await;
+    sent.is_ok_and(|status| status.success())
 }
 async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
     let mut command = allowed.command(None)?;
@@ -1701,6 +1771,39 @@ mod tests {
         let many = text(&ids);
         assert!(many.contains("45 requests") && many.contains("{\"answered\":true}"));
         assert!(many.len() < 300);
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_client_left_behind_ends_with_it() {
+        // Its child does not listen and stays when the client itself is gone.
+        let script = "(trap '' TERM; echo up; while :; do sleep 0.1; done) & read -r _";
+        let mut client = tokio::process::Command::new("/bin/sh");
+        let client = client.args(["-c", script]).process_group(0);
+        let client = client.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = client.spawn().unwrap();
+        let mut up = [0; 3];
+        let mut out = child.stdout.take().unwrap();
+        tokio::io::AsyncReadExt::read_exact(&mut out, &mut up)
+            .await
+            .unwrap();
+        let name = child.id().and_then(seat::born).unwrap();
+        assert!(sweep(&name, "", "TERM").await);
+        child.wait().await.unwrap();
+        assert!(!seat::runs(&name));
+        assert!(sweep(&name, "", "0").await, "the child still runs");
+        assert!(sweep(&name, "", "KILL").await);
+        let mut left = true;
+        for _ in 0..50 {
+            left = sweep(&name, "", "0").await;
+            if !left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!left);
+        // The same number can be somebody else by now.
+        let me = std::process::id();
+        assert!(!sweep(&format!("{me} earlier"), "", "0").await);
     }
     #[test]
     fn another_version_is_not_read() {

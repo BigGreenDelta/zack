@@ -438,6 +438,10 @@ pub async fn project_save(
     zack_memory::index::refresh(tx, workspace, EntityKind::Project, saved.id).await?;
     let mut pages = Frame::default();
     around.touch(tx, workspace, &mut pages, false).await?;
+    let was = before.as_ref().map(|b| b.archived);
+    if was.is_some_and(|was| was != saved.archived) {
+        crate::ready::follow(tx, workspace, &mut pages, &[], Some(saved.id)).await?;
+    }
     record(
         tx,
         call,

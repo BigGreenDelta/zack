@@ -12,6 +12,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - `V` expands to `id:Id,expected:Rev` on an existing row. `S` uses the same fields with expected zero for create and positive for full replacement. Create IDs are client-generated UUIDs. `P` expands to `limit?:uint,cursor?:str`. List defaults to 25, range 1–100. `List<T>={items:T[],cursor?:str,total_count:uint}`. Bind opaque keyset cursors to principal, filter and sort. Sort by ID unless a more specific order is given. Count after visibility checks. For `event.list`, `total_count` counts the returned page plus one if another visible entry follows. Page nested collections through their parent when specified. Reject stale cursors with recovery below.
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
+- `GET /api/v1/runner?issue=Id` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there and why the rest waits. The second switches the calling computer off. Nothing on this API switches it on. See [RUNNER.md](RUNNER.md).
+
 ## Registry
 
 52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
@@ -53,7 +55,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
 | 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
 | 35 | `request.claim` | write | `V` | `Request` | zack_write |
-| 36 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_write |
+| 36 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
 | 37 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
 | 38 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
 | 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
@@ -90,8 +92,8 @@ OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,ch
 Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time,found_by:words|similarity}
 Event = {id:Id,seq:Seq,actor:Id,op:str,subjects:Ref[],at:Time,changes:Change[],undoable:bool,inverse_of?:Id}
 Change = {subject:Ref,field:str,before?:JSON,after?:JSON}
-Card = Row + {kind:proposal|approval|question|handoff|takeover|key|decay,subject:Ref,
-  requester:Id,recipient:Id,summary:str,changes:Change[],target?:Target,expires_at?:Time,url:str}
+Card = Row + {kind:proposal|approval|question|handoff|takeover|key|decay|review,subject:Ref,
+  requester:Id,recipient:Id,summary:str,changes:Change[],target?:Target,expires_at?:Time,waiting?:uint,url:str}
 Proof = {note:str,source_ref:Ref,quote?:str}
 Tier = firma | produkt | beratung
 Side = sales | produkt
@@ -113,13 +115,14 @@ ContactDetail = {contact:Contact,notes:List<ContactNote>}
 Status = triage | backlog | todo | in_progress | in_review | done | canceled
 Priority = urgent | high | medium | low | none
 Filter = {project?:Id,assignee?:Id,parent?:Id,labels?:Id[],status?:Status[],priority?:Priority[],
-  milestone?:Id,cycle?:Id,scope?:Scope,side?:Side}
+  milestone?:Id,cycle?:Id,scope?:Scope,side?:Side,ready?:bool}
 Stand = {goal:str,done:str,next:str,where:str,open:str}
 Fields = {title:str,body?:str,project?:Id,side?:Side,priority?:Priority,assignee?:Id,parent?:Id,
   labels?:Id[],milestone?:Id,cycle?:Id,scope?:Scope,stand?:Stand,due_on?:Date,planned_on?:Date}
 Patch = partial Fields + {renew_backlog?:bool,archived?:bool}
 Mode = draft | commit
-Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
+Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,
+  blocked?:true,ready?:true,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
@@ -260,6 +263,16 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 - A change that could not be made is refused at once and not suggested. A sub-issue that keeps an issue from moving to another project or becoming private is named as the reason.
 - A refusal names the wrong field first. Only if every field is right and the write has to wait for a person does it ask for `evidence`.
 - Canceling signals `outcome` to the creator, the assignee and the people behind them.
+
+## Ready, blocked and finished
+
+- `ready`: status `todo`, not archived, project not archived, no open blocker, no open child. `issue.list` filters by the same rule. Open means neither `done` nor `canceled` nor archived.
+- `blocked`: at least one open issue blocks this one. Both flags count issues the caller may not see. Nothing names those.
+- A blocked issue cannot move to `in_progress`, also not through undo. The answer is `invalid_transition`.
+- An issue that moves to `in_review` is a `review` card for one person: whoever is behind its creator, else the project lead, else whoever is behind the assignee. A person who is disabled is skipped. A private issue is a card for the first one only. Issues that were in review before this rule have no card until their next move there.
+- A `review` card has the current `stand`, the `proof` as in `issue.get` and one `pr` per pull request in `changes`. To accept, move the issue to `done`. To send it back, comment what is missing, then move it to `todo`. That ends its proof.
+- `inbox.list` starts with the cards that hold up the most. `waiting` counts the open issues behind the issue of a card, over any number of steps.
+- The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question, if `told` is `true`. Whoever reads the issue reads it, so a client sends `told` only when it has shown exactly that to the person who answers. If the issue was private when the question was asked, there is no comment.
 
 ## Errors
 

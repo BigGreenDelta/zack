@@ -86,10 +86,16 @@ impl Fit {
             AskKind::Proposal | AskKind::Notice | AskKind::Backlog => 0.0,
             _ if s.shell.zoom() < 1.3 => {
                 let said = s.reply.get(&a.id).map_or("", |x| &x.text);
+                let review = a.kind == AskKind::Review;
                 // The field has 12 and 8 points inside, and the keys that send beside the text.
-                28.0 + measure(said, &[], BODY, Some(card - 90.0))
-                    .1
-                    .clamp(20.0, SAID)
+                let send = match review {
+                    true => measure("Send back", &[], MEDIUM, None).0 + 34.0,
+                    false => 0.0,
+                };
+                let text = measure(said, &[], BODY, Some(card - 90.0 - send)).1;
+                let least = if review { 28.0 } else { 20.0 };
+                let readers = s.db.readers(a).filter(|_| comments(a, said));
+                28.0 + text.clamp(least, SAID) + readers.map_or(0.0, |l| high(&l, META, card) + 6.0)
             }
             _ => 0.0,
         };
@@ -103,6 +109,10 @@ impl Fit {
         (fit.above, fit.left) = (Some(high), left);
         fit
     }
+}
+/// Whether the words in the field of this card become a comment. An empty one sends no work back.
+fn comments(a: &Ask, said: &str) -> bool {
+    a.kind != AskKind::Review || !said.trim().is_empty()
 }
 /// How long a key is lent stands right above the answers of a low window, where it is always in sight.
 /// This is what it takes there.
@@ -125,15 +135,13 @@ fn high(text: &str, style: TextStyle, room: f32) -> f32 {
 /// The most of `room` in which the fade at its end begins below a line and never inside one, and what
 /// is left of it. Text that fits has no fade.
 fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
-    let lines = |text: &str, style, line: f32| match text {
+    let lines = |text: &str, style, line: f32, room: f32| match text {
         "" => (line, 0.0),
-        text => (
-            line,
-            (high(&spelled(&whole(s, text)), style, fit.room) / line).round(),
-        ),
+        text => (line, (high(&spelled(text), style, room) / line).round()),
     };
     let cx = if a.suggested.is_some() { "" } else { &*a.cx };
-    let (question, context) = (lines(&a.q, QUESTION, 26.0), lines(cx, CONTEXT, 22.0));
+    let question = lines(&whole(s, &a.q), QUESTION, 26.0, fit.room);
+    let context = lines(&whole(s, cx), CONTEXT, 22.0, fit.room);
     // The space above some lines of one height, their height and how many there are.
     let mut all = match fit.short {
         true => vec![(8.0, question), (6.0, (24.0, 1.0)), (4.0, context)],
@@ -146,10 +154,10 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
         let both = [(before, CONTEXT), (l.after.as_str(), CONTEXT)];
         let mut space = 0.0;
         if !before.is_empty() && !beside(both, 28.0, fit.room) {
-            all.push((0.0, lines(before, CONTEXT, 22.0)));
+            all.push((0.0, lines(before, CONTEXT, 22.0, fit.room)));
             space = 20.0;
         }
-        all.push((space, lines(&l.after, CONTEXT, 22.0)));
+        all.push((space, lines(&l.after, CONTEXT, 22.0, fit.room)));
     }
     match a.kind {
         AskKind::Keys => all.push((19.0, (40.0, a.keys.len() as f32))),
@@ -158,6 +166,21 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
             all.push((0.0, (18.0, a.keys.len() as f32)));
         }
         _ => {}
+    }
+    // Facts are what finished work has. A handoff tells the same below its answers.
+    let done = stood(s, a).filter(|_| a.kind == AskKind::Review);
+    let done = done.map(|(k, text)| (k, text, ""));
+    let facts = a.facts.iter().map(|(k, text, more)| (*k, &**text, &**more));
+    let rows: Vec<_> = done.chain(facts).collect();
+    let width = fit.room - 26.0 - names(rows.iter().map(|r| r.0));
+    for (n, (_, text, more)) in rows.iter().enumerate() {
+        let space = if n == 0 { 26.5 } else { 20.0 };
+        if link(more) {
+            all.push((space, (20.0, 1.0)));
+            continue;
+        }
+        all.push((space, lines(text, BODY, 20.0, width)));
+        all.push((0.0, lines(&whole(s, more), META, 18.0, width)));
     }
     let (mut end, mut best) = (0.0, room);
     for (space, (line, n)) in all {
@@ -542,9 +565,11 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let (room, tight, low) = (fit.room, fit.tight, fit.above.is_some());
     // In a low window what is above the answers scrolls by itself.
     let (sheet, upper) = (&s.sheet(a, false), &s.sheet(a, low));
+    let review = a.kind == AskKind::Review;
     let verb = match a.kind {
         AskKind::Handoff => "hands over",
         AskKind::Keys => "asks for keys",
+        AskKind::Review => "finished",
         AskKind::Proposal => "suggests",
         AskKind::Notice => "waits in its own window",
         AskKind::Backlog => "has it in the backlog",
@@ -586,10 +611,10 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     } else {
         col().child(head).child(question.mt(14.0))
     }
-    .child(match &a.suggested {
-        Some(x) => changes(upper, x, room),
-        None if a.cx.is_empty() => el(),
-        None => upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
+    .children(match &a.suggested {
+        Some(x) => Some(changes(upper, x, room)),
+        None if a.cx.is_empty() => None,
+        None => Some(upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2)),
     });
     let mut time = None;
     top = match a.kind {
@@ -605,6 +630,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             time = Some(access(sheet, a, true, tight));
             top.child(keys(upper, a, room))
         }
+        AskKind::Review => top.children(facts(upper, a, room, true)),
         _ => top,
     };
     if let Some(h) = fit.above {
@@ -637,7 +663,14 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let input = text_input(edit, BODY)
         .key("reply")
         .label("Answer in your own words")
-        .placeholder("Or answer in your own words", t.ink3)
+        .placeholder(
+            if review {
+                "Or say what is missing"
+            } else {
+                "Or answer in your own words"
+            },
+            t.ink3,
+        )
         .color(t.ink)
         .on_edit(move |s: &mut State| s.write(&card))
         .on_submit(move |s: &mut State, tx| {
@@ -675,40 +708,54 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             return card(body);
         }
     } else {
+        // These words become a comment on the issue. Whoever writes them has to know who reads that.
+        let comment = line.is_none() && comments(a, &edit.text);
         let input = line.unwrap_or_else(|| {
             let key = if focused { "cmd ret" } else { "R" };
-            field(t, lines(input, if low { SAID } else { 160.0 }), focused)
+            let answer = field(t, lines(input, if low { SAID } else { 160.0 }), focused)
                 .py(7.0)
-                .children(caps(t, key, false))
+                .children((!review).then(|| caps(t, key, false)).into_iter().flatten());
+            // The key stands behind the words it is for, as on every other button.
+            answer.children(review.then(|| {
+                let act = Act::Reply(a.id.clone());
+                button(t, Kind::Quiet, None, "Send back", key, act).key("send-back")
+            }))
         });
         body = body.child(input.mt(12.0));
+        if comment {
+            body = body.children(s.db.readers(a).map(|l| para(l, META, t.ink3).mt(6.0)));
+        }
     }
     if low && a.kind == AskKind::Handoff {
         let mut left = fit.left;
         body = body.child(after(route(sheet, a, room), 40.0, &mut left));
         body = body.children(progress(sheet, a).map(|e| after(e, 80.0, &mut left)));
     }
-    let mut foot = footer(s)
-        .child(
-            button(
+    let mut foot = footer(s);
+    // Finished work stays until it is accepted or sent back.
+    if !review {
+        foot = foot
+            .child(
+                button(
+                    t,
+                    Kind::Quiet,
+                    Some(&icons::CLOCK),
+                    "Snooze",
+                    "H",
+                    Act::SnoozeMenu(a.id.clone()),
+                )
+                .key("snooze"),
+            )
+            .child(button(
                 t,
                 Kind::Quiet,
-                Some(&icons::CLOCK),
-                "Snooze",
-                "H",
-                Act::SnoozeMenu(a.id.clone()),
-            )
-            .key("snooze"),
-        )
-        .child(button(
-            t,
-            Kind::Quiet,
-            Some(&icons::X),
-            "Dismiss",
-            "E",
-            Act::Dismiss(a.id.clone()),
-        ))
-        .child(gap());
+                Some(&icons::X),
+                "Dismiss",
+                "E",
+                Act::Dismiss(a.id.clone()),
+            ));
+    }
+    foot = foot.child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
         let what = format!("Unblocks {}", i.blocks.join(", "));
         let what = para(what, META, t.ink3).wrap_anywhere().shrink();
@@ -923,16 +970,38 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
     if all {
         rows.extend(stand(sheet, a));
     }
+    for (n, (name, value, more)) in a.facts.iter().enumerate() {
+        let slot = format!("fact-{n}");
+        let fact = if link(more) {
+            let open = Act::OpenUrl(more.clone());
+            let open = button(t, Kind::Secondary, None, value, "", open);
+            // As high as a line of text, so the name of the row stands beside the middle of it.
+            row().my(-4.0).child(open.key(format!("open-work-{n}")))
+        } else {
+            let more = (!more.is_empty())
+                .then(|| sheet.text(&format!("{slot}-more"), &whole(s, more), META, t.ink3));
+            col()
+                .child(sheet.text(&slot, value, BODY, t.ink))
+                .children(more)
+        };
+        rows.push((name, fact));
+    }
     (!rows.is_empty()).then(|| table(t, rows))
 }
+/// Whether a fact is a button that opens this.
+fn link(more: &str) -> bool {
+    more.starts_with("https://")
+}
 /// What the agent did and what comes next.
-fn stand(sheet: &Sheet, a: &Ask) -> Vec<(&'static str, El)> {
-    let Some(x) = sheet.s.db.issue(&a.issue).and_then(|i| i.stand.as_ref()) else {
-        return vec![];
-    };
-    [("Done", &x.done), ("Next", &x.next)]
-        .into_iter()
+fn stood<'a>(s: &'a State, a: &Ask) -> impl Iterator<Item = (&'static str, &'a str)> {
+    let stand = s.db.issue(&a.issue).and_then(|i| i.stand.as_ref());
+    let both = stand.map(|x| [("Done", &*x.done), ("Next", &*x.next)]);
+    both.into_iter()
+        .flatten()
         .filter(|(_, text)| !text.is_empty())
+}
+fn stand(sheet: &Sheet, a: &Ask) -> Vec<(&'static str, El)> {
+    stood(sheet.s, a)
         .map(|(k, text)| (k, sheet.text(k, text, BODY, sheet.s.t.ink)))
         .collect()
 }
@@ -941,7 +1010,16 @@ fn progress(sheet: &Sheet, a: &Ask) -> Option<El> {
     let rows = stand(sheet, a);
     (!rows.is_empty()).then(|| table(&sheet.s.t, rows))
 }
+/// The width of the names in a table.
+fn names<'a>(mut all: impl Iterator<Item = &'a str>) -> f32 {
+    if all.any(|k| k.len() > 10) {
+        92.0
+    } else {
+        76.0
+    }
+}
 fn table(t: &Tokens, rows: Vec<(&str, El)>) -> El {
+    let names = names(rows.iter().map(|r| r.0));
     col()
         .mt(16.0)
         .radius(8.0)
@@ -949,7 +1027,7 @@ fn table(t: &Tokens, rows: Vec<(&str, El)>) -> El {
         .children(rows.into_iter().enumerate().map(|(n, (k, v))| {
             let e = row().px(12.0).py(9.5).child(
                 row()
-                    .w(76.0)
+                    .w(names)
                     .h(if k == "Access" { 28.0 } else { 20.0 })
                     .items_center()
                     .child(txt(k, BODY, t.ink3)),

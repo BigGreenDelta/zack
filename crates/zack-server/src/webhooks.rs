@@ -1487,6 +1487,8 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         id,
         expected: Rev::new(expected)?,
         reply: Reply::Answer { text },
+        // Slack does not say who else reads it.
+        told: false,
     };
     Input::RequestAnswer(Box::new(input.clone())).validate()?;
     zack_core::requests::request_answer(&mut tx, call, input).await?;

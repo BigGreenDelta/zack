@@ -27,6 +27,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>H</kbd> | Snooze |
 | <kbd>E</kbd> | Dismiss |
 | <kbd>C</kbd> | New issue |
+| <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | New issue, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
 | <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> | Go to inbox, all issues, projects, wiki, agents and vault |
@@ -89,6 +90,24 @@ zack keys run mail/MAIL_API_KEY -- ./send
 The command gets the real value in its environment, and Zack removes the value from what the command prints. The command itself can still misuse it or send it somewhere. Store keys that can do only what the agent needs.
 
 To end access early, choose **Revoke** under Agents & Vault. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
+
+## Let an issue start its agent
+
+This is off until you allow it, and it works with Claude Code on Mac and Linux only for now. On the computer where the agent should work, go to the git repository of the project and run this with the name of your project:
+
+```sh
+zack runner on --project website
+```
+
+Your browser opens and shows the folder. Click **Allow**.
+
+From then on, assign an issue to your agent and move it to **Todo**. The agent starts by itself, one issue at a time on each computer. It works in its own copy of the repository, on the branch `zack/z-` with the number of the issue. When it needs a decision, it asks you in Zack and goes on with your answer. When it is done, it hands in the result, and you accept it or send it back.
+
+An agent cannot start work this way, neither for itself nor for another agent. If you let others give your agent work, they can start it too. If somebody else changes the issue before it starts, it waits until you move it to **Todo** again.
+
+The agent runs as you, with your own Claude Code settings and without a sandbox. It may edit files in its copy and commit there. It is told not to merge, push or release, and whatever Claude Code would ask you about is refused.
+
+To stop one issue, move it out of **In progress** or take the assignment away. To stop everything on a computer, run `zack runner stop` there. To allow or stop a project or a computer, open `/runner` on your server. A computer without a network stops when it is online again.
 
 ## The wiki
 

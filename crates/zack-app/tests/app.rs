@@ -218,6 +218,38 @@ fn an_answer_is_final_in_the_sample_as_well() {
 }
 
 #[test]
+fn a_free_answer_on_a_shared_issue_says_who_reads_it() {
+    const LINE: &str = "Everyone who can see Z-38 can read this.";
+    let shown = |ui: &Ui, line: &str| {
+        let all = ui.0.elements();
+        // What was just removed is still in the list while it fades.
+        all.iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(line))
+    };
+    let mut ui = Ui::new();
+    ui.keys("j");
+    assert!(shown(&ui, LINE), "a choice becomes a comment as well");
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(shown(&ui, LINE));
+    ui.0.update(|s, _| {
+        s.db.issue_mut("Z-38").unwrap().private = true;
+    });
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, LINE), "a private issue has no other readers");
+
+    // The answer to a handoff is no comment.
+    let mut ui = Ui::new();
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, "Everyone who can see Z-42 can read this."));
+}
+
+#[test]
 fn the_palette_searches_while_you_type() {
     let mut ui = Ui::new();
     ui.press(
@@ -377,6 +409,48 @@ fn a_key_stands_after_its_words() {
         e.text.as_deref() == Some("Ctrl") && e.path.rsplit_once('/').is_some_and(|p| p.0 == pill)
     };
     assert!(cfg!(target_os = "macos") || all.iter().any(ctrl));
+}
+
+/// Finished work in every height: the fade over what the agent left begins between two lines, and the
+/// field says how it sends the work back and who will read that.
+#[test]
+fn finished_work_is_read_in_whole_lines_and_sent_back_by_a_key() {
+    for high in [500.0, 540.0, 580.0, 600.0, 700.0, 900.0] {
+        let mut ui = show("card-finished", Ui::of(State::demo(), 960.0, high));
+        for keys in ["r", "The test is missing"] {
+            ui.keys(keys);
+            ui.rest();
+        }
+        let all = ui.0.elements();
+        let key = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+        let bottom = |e: &rune::ElementInfo| e.rect[1] + e.rect[3];
+        if let Some(upper) = key(&ui.s().part()) {
+            let edge = bottom(upper) - zack_app::state::FADE;
+            let texts = all.iter().filter(|e| e.text.is_some());
+            let cut = texts
+                .filter(|e| e.path.starts_with(&upper.path))
+                .find(|e| e.rect[1] < edge - 0.5 && bottom(e) > edge + 0.5);
+            // Where all of it fits there is no fade.
+            let fits = bottom(key("open-work-2").unwrap()) <= bottom(upper);
+            assert!(fits || cut.is_none(), "{high}: {cut:?}");
+        }
+        let send = key("send-back").unwrap();
+        let of = |text: &str| {
+            let mut mine = all.iter().filter(|e| e.path.starts_with(&send.path));
+            mine.find(|e| e.text.as_deref() == Some(text))
+        };
+        let words = of("Send back").unwrap().rect;
+        // A Mac draws the key as a sign.
+        assert!(
+            of("Ctrl").map_or(cfg!(target_os = "macos"), |k| words[0] + words[2]
+                <= k.rect[0])
+        );
+        let readers = ui.words("Everyone who can see Z-42 can read this.");
+        assert!(
+            readers[1] + readers[3] <= key("foot").unwrap().rect[1],
+            "{high}"
+        );
+    }
 }
 
 /// What Enter opens in the still pictures is marked like in the window.
@@ -793,6 +867,11 @@ fn every_text_is_whole(w: f32, h: f32, scale: f32) {
         "answers",
         of("card-answers"),
         &["example.com/0", "example.com/2"],
+    );
+    show(
+        "finished",
+        of("card-finished"),
+        &["too old.", "All green", "#7, open", "Closes Z-42"],
     );
     let keys = only(2, &|a| {
         for k in &mut a.keys {
@@ -2237,4 +2316,111 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     ui.words("Product");
     ui.run(Act::CreateProject);
     assert!(ui.s().db.projects.last().unwrap().product);
+}
+
+/// The key that works in every program. The system hands it to the app, not to the window.
+fn from_anywhere(ui: &mut Ui) {
+    ui.0.update(zack_app::platform::anywhere::pressed);
+    ui.rest();
+}
+#[test]
+fn the_key_from_any_program_opens_the_form_for_a_new_issue() {
+    type Before = fn(&mut Ui);
+    let ways: [(&str, Before); 6] = [
+        ("inbox", |_| {}),
+        ("an issue", |ui| ui.run(Act::Open("Z-42".into()))),
+        ("search", |ui| ui.run(Act::Palette)),
+        ("a menu", |ui| {
+            ui.run(Act::PropMenu(Prop::Priority, vec!["Z-42".into()]))
+        }),
+        ("shortcuts", |ui| ui.run(Act::Shortcuts)),
+        ("a comment", |ui| {
+            ui.run(Act::Open("Z-42".into()));
+            ui.click("comment");
+            ui.keys("half");
+        }),
+    ];
+    for (at, before) in ways {
+        let mut ui = Ui::new();
+        before(&mut ui);
+        from_anywhere(&mut ui);
+        assert!(matches!(ui.s().ov, Some(Overlay::NewIssue)), "{at}");
+        ui.keys("Call the bank");
+        assert_eq!(ui.s().draft.title.text, "Call the bank", "{at}");
+        let kept = if at == "a comment" { "half" } else { "" };
+        assert_eq!(ui.s().comment.text, kept, "{at}");
+        let had = ui.s().db.issues.len();
+        ui.key(Key::Enter);
+        assert_eq!(ui.s().db.issues.len(), had + 1, "{at}");
+    }
+}
+#[test]
+fn the_key_from_any_program_keeps_an_open_form() {
+    let mut ui = Ui::new();
+    from_anywhere(&mut ui);
+    ui.keys("Call the bank");
+    ui.click("new-details");
+    ui.keys("Before noon");
+    from_anywhere(&mut ui);
+    // The caret stays where it was as well.
+    ui.keys(", twice");
+    let draft = &ui.s().draft;
+    assert_eq!(draft.title.text, "Call the bank");
+    assert_eq!(draft.desc.text, "Before noon, twice");
+    // A menu of the form is part of it.
+    ui.run(Act::DraftMenu(Prop::Priority));
+    from_anywhere(&mut ui);
+    assert!(matches!(ui.s().ov, Some(Overlay::Menu(_))));
+    assert_eq!(ui.s().draft.title.text, "Call the bank");
+}
+#[test]
+fn the_key_from_any_program_opens_nothing_over_another_dialog() {
+    let page = Pending {
+        key: "one".into(),
+        op: "page.save".into(),
+        input: serde_json::json!({"id": "x", "title": "Mine", "markdown": "My words"}),
+        base_rev: "1".into(),
+    };
+    let issue = "Z-42".to_string();
+    for ov in [
+        Overlay::NewProject,
+        Overlay::Connect,
+        Overlay::Evidence,
+        Overlay::Question { issue },
+        Overlay::Conflict(Box::new(page.into())),
+    ] {
+        let mut ui = Ui::new();
+        ui.0.update(|s, _| s.ov = Some(ov));
+        ui.rest();
+        let before = format!("{:?}", ui.s().ov);
+        from_anywhere(&mut ui);
+        assert_eq!(format!("{:?}", ui.s().ov), before);
+        assert_eq!(ui.said(), "", "{before}");
+    }
+    let mut ui = Ui::of(State::welcome(None, None), 1440.0, 900.0);
+    from_anywhere(&mut ui);
+    assert!(ui.s().welcome.is_some() && ui.s().ov.is_none() && ui.said().is_empty());
+}
+#[test]
+fn the_key_from_any_program_is_written_where_people_look() {
+    use zack_app::platform::anywhere::KEYS;
+    for look in [Act::Palette, Act::Shortcuts] {
+        let mut ui = Ui::new();
+        let shown = |ui: &Ui| {
+            let all = ui.0.elements();
+            all.iter()
+                .filter(|e| e.text.as_deref() == Some(KEYS))
+                .count()
+        };
+        let palette = matches!(look, Act::Palette);
+        ui.run(look);
+        if palette {
+            ui.keys("new issue");
+        }
+        // Where the system gave Zack no key, none is promised.
+        assert_eq!(shown(&ui), 0);
+        ui.0.update(|s, _| s.shell.anywhere = true);
+        ui.rest();
+        assert_eq!(shown(&ui), 1);
+    }
 }

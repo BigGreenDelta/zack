@@ -76,6 +76,37 @@ fn read_on(_: &mut Db, a: &mut Ask) {
     let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
     suggests(a, "Change “Payments”?", card);
 }
+/// What sync makes of work an agent has finished.
+fn finished(db: &mut Db, a: &mut Ask) {
+    let issue = db.issue_mut(&a.issue);
+    if let Some(stand) = issue.and_then(|i| i.stand.as_mut()) {
+        stand.done = "Every webhook is checked for its signature and its age".into();
+        stand.next.clear();
+    }
+    a.kind = AskKind::Review;
+    a.q = "Verify webhooks".into();
+    for gone in [&mut a.cx, &mut a.to, &mut a.key, &mut a.collection] {
+        gone.clear();
+    }
+    a.keys.clear();
+    a.opts.truncate(1);
+    a.opts[0].label = "Accept".into();
+    a.opts[0].note = format!("Closes {}", a.issue);
+    let fact = |name, value: &str, more: &str| (name, value.into(), more.into());
+    a.facts = vec![
+        fact(
+            "Proof",
+            "All 14 checks pass, also with a signature that is too old.",
+            "Only the agent says so, citing a comment by Codex: All green",
+        ),
+        fact("Where", "branch webhooks", ""),
+        fact(
+            "Pull request",
+            "#7, open",
+            "https://github.com/acme/shop/pull/7",
+        ),
+    ];
+}
 fn suggests(a: &mut Ask, q: &str, card: zack_proto::card::Card) {
     let x = Suggested::new(card, "/approve/x".into());
     a.kind = AskKind::Proposal;
@@ -166,6 +197,7 @@ pub static SCENES: &[Scene] = &[
         s.warn(REST, ToastAct::None);
     }),
     ("card-answers", |s| card(s, "i4", long_answers)),
+    ("card-finished", |s| card(s, "i1", finished)),
     ("issues-dark", issues),
     ("issues-cursor-dark", |s| {
         issues(s);

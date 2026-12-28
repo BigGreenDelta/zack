@@ -2,6 +2,7 @@
 pub use super::motion::{self, Held};
 use crate::icons;
 use crate::model::*;
+use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
@@ -372,6 +373,7 @@ pub fn caps(t: &Tokens, keys: &str, on_solid: bool) -> Vec<El> {
         "cmd" if mac => Cap::I(&icons::CMD),
         "cmd" => Cap::T("Ctrl"),
         "Shift" if mac => Cap::I(&icons::SHIFT),
+        "anywhere" => Cap::T(anywhere::KEYS),
         k => Cap::T(k),
     };
     let each = keys.split_whitespace().map(key);
