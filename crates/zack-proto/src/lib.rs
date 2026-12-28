@@ -1,6 +1,7 @@
 pub mod dto;
 pub mod fixtures;
 pub mod fsm;
+pub mod mark;
 pub mod registry;
 pub mod types;
 pub use dto::*;

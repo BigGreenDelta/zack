@@ -98,3 +98,27 @@ summary{cursor:pointer}
 .files{list-style:none;padding:0;margin:0}
 .files a{display:flex;align-items:center;min-height:44px;border-top:1px solid var(--line);font-size:14px;text-decoration:none}
 a.chip{text-decoration:none;display:inline-flex;align-items:center;min-height:28px}
+.mk{display:inline-block;width:16px;height:16px;margin-right:6px;vertical-align:-3px}
+.mk.one{background:currentColor;-webkit-mask:var(--mk) center/contain no-repeat;mask:var(--mk) center/contain no-repeat}
+.mk-agent{--mk:url(/marks/agent.svg)}
+.mk-claudecode{--mk:url(/marks/claudecode.svg)}
+.mk-codex{--mk:url(/marks/codex.svg)}
+.mk-cursor{--mk:url(/marks/cursor.svg)}
+.mk-opencode{--mk:url(/marks/opencode.svg)}
+.mk-antigravity{--mk:url(/marks/antigravity.svg)}
+.mk-gemini{--mk:url(/marks/gemini.svg)}
+.mk-grok{--mk:url(/marks/grok.svg)}
+.mk-kimi{--mk:url(/marks/kimi.svg)}
+.mk-qwen{--mk:url(/marks/qwen.svg)}
+.mk-githubcopilot{--mk:url(/marks/githubcopilot.svg)}
+.mk-windsurf{--mk:url(/marks/windsurf.svg)}
+.mk-zed{--mk:url(/marks/zed.svg)}
+.mk-hermesagent{--mk:url(/marks/hermesagent.svg)}
+.mk-github{--mk:url(/marks/github.svg)}
+.mk-slack{--mk:url(/marks/slack.svg)}
+.col-claudecode{background:url(/marks/claudecode-color.svg) center/contain no-repeat}
+.col-codex{background:url(/marks/codex-color.svg) center/contain no-repeat}
+.col-antigravity{background:url(/marks/antigravity-color.svg) center/contain no-repeat}
+.col-gemini{background:url(/marks/gemini-color.svg) center/contain no-repeat}
+.col-qwen{background:url(/marks/qwen-color.svg) center/contain no-repeat}
+.col-slack{background:url(/marks/slack-color.svg) center/contain no-repeat}
