@@ -151,7 +151,7 @@ fn mark(d: NaiveDate, day_w: f32) -> Option<String> {
         w if w * 7.0 >= DATE_W + 20.0 => (d.weekday() == Weekday::Mon, "%b %-d"),
         w if w * 30.0 >= 40.0 => (d.day() == 1, "%b"),
         _ if d.month() == 1 => (d.day() == 1, "%Y"),
-        _ => (d.day() == 1 && d.month0() % 3 == 0, "Q%q"),
+        _ => (d.day() == 1 && d.month0().is_multiple_of(3), "Q%q"),
     };
     here.then(|| d.format(name).to_string())
 }
