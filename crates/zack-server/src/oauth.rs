@@ -19,7 +19,7 @@ use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow};
 use std::{sync::Arc, time::Duration};
-use zack_core::Tx;
+use zack_core::{Tx, auth::welcome_sql};
 use zack_proto::{
     ErrorCode, Hint, Id, Time,
     fsm::oauth::{Ctx, Effect, Event, State as Fsm, step},
@@ -765,7 +765,7 @@ async fn proven(
 
 /// Always before a token family. A reconnect holds the workspace while it ends the
 /// connection it replaces, so the other order can deadlock with it.
-async fn lock_workspace(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+pub(crate) async fn lock_workspace(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
         .bind(workspace)
         .execute(&mut **tx)
@@ -783,18 +783,14 @@ async fn locked_family(tx: &mut Tx<'_>, workspace: Id, family: Id) -> Result<PgR
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    let row = sqlx::query(
-        "SELECT f.*,c.actor_id,
-            NOT a.enabled OR a.archived_at IS NOT NULL OR c.revoked_at IS NOT NULL
-              OR coalesce(NOT o.enabled OR o.archived_at IS NOT NULL,false)
-              OR EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=f.workspace_id
-                AND lower(r.email) IN (lower(a.verified_email),lower(o.verified_email))) AS disabled
+    let row = sqlx::query(&format!(
+        "SELECT f.*,c.actor_id,c.revoked_at IS NOT NULL OR NOT {} AS disabled
          FROM token_families f
          JOIN connections c ON c.workspace_id=f.workspace_id AND c.id=f.connection_id
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
-         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
          WHERE f.workspace_id=$1 AND f.id=$2",
-    )
+        welcome_sql("a")
+    ))
     .bind(workspace)
     .bind(family)
     .fetch_optional(&mut **tx)
@@ -911,7 +907,7 @@ async fn finish(app: &App, mut tx: Tx<'_>, family: &Family, op: &str) -> Result<
     app.core.publish_hint(hint);
     Ok(())
 }
-async fn end_connection(
+pub(crate) async fn end_connection(
     tx: &mut Tx<'_>,
     workspace: Id,
     family: Id,
@@ -1001,7 +997,7 @@ pub(crate) async fn record(
 }
 impl App {
     /// Drops private memory of a connection that lost access.
-    fn forget(&self, connection: Id) {
+    pub(crate) fn forget(&self, connection: Id) {
         self.mcp.forget_connection(connection);
     }
 }

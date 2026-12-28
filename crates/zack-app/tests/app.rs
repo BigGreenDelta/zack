@@ -594,7 +594,7 @@ fn every_text_is_whole(w: f32, h: f32, scale: f32) {
     };
     let only = |n: usize, f: &dyn Fn(&mut Ask)| {
         let mut s = State::mock();
-        s.db.inbox = vec![s.db.inbox.swap_remove(n)];
+        s.db.inbox = vec![s.db.inbox.swap_remove(n)].into();
         f(&mut s.db.inbox[0]);
         s.item = Some(s.db.inbox[0].id.clone());
         s
@@ -682,7 +682,7 @@ fn a_screen_of_1440_by_900_at_160_percent_shows_the_last_character_of_every_text
 #[test]
 fn every_milestone_stands_on_its_date() {
     let ui = scene("projects-roadmap");
-    let (all, d) = (ui.0.elements(), &ui.s().db);
+    let (all, d, span) = (ui.0.elements(), &ui.s().db, ui.s().span);
     let chart = all.iter().find(|e| e.key.as_deref() == Some("chart"));
     let [x, _, w, _] = chart.unwrap().rect;
     for m in d.projects.iter().flat_map(|p| &p.ms) {
@@ -691,7 +691,7 @@ fn every_milestone_stands_on_its_date() {
         let r = mark.unwrap().rect;
         let (at, date) = (
             r[0] + r[2] / 2.0,
-            x + w * m.day as f32 / d.timeline.span as f32,
+            x + w * (m.day as f32 - span.from) / span.days,
         );
         assert!((at - date).abs() <= 0.5, "{name}: {at} instead of {date}");
     }
