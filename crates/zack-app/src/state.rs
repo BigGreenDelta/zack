@@ -1242,6 +1242,14 @@ impl State {
                 step.0 = None;
             }
         }
+        // What somebody types in goes away. The words are sent while Zack still knows where they
+        // belong, and come back as a refused edit if the server has no place for them either.
+        if self.open.as_ref().is_some_and(|id| db.issue(id).is_none()) {
+            self.commit_inspector();
+        }
+        if self.editing.is_some() && db.page(&self.page).is_none() {
+            self.commit_block();
+        }
         let typing = self
             .inspector_base
             .as_ref()
