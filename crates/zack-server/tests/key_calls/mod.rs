@@ -515,6 +515,8 @@ async fn the_agent_uses_a_key_it_never_gets() {
     assert_eq!(seen[0].body, "charge=BODYMARK");
 
     // The same idempotency key never pays twice.
+    let short = shop.call_as(input.clone(), "short").await.is(400);
+    assert!(short.body.contains("idempotency key"), "{}", short.body);
     let again = shop.call_as(input, "refund-0000000001").await.is(410);
     assert_eq!(again.json()["error"]["code"], "consumed");
     assert!(again.body.contains("answered 201"), "{}", again.body);
@@ -1005,6 +1007,8 @@ async fn the_page_says_where_a_key_may_be_used() {
             &[("host", HOST), ("place", "header"), ("with", "Host")],
             "Enter a host",
         ),
+        (&[("place", "header"), ("with", "x-key")], "Enter a host"),
+        (&[("place", "basic_user")], "Enter a host"),
         (&[("host", HOST), ("value", "short")], "8 to 4096"),
     ] {
         let refused = save(lab, cookie, "pay/OTHER", more).await.is(400);
@@ -1087,6 +1091,27 @@ async fn an_older_cli_gets_the_answers_it_knows() {
     assert_eq!(fields(&old["keys"][0]), ["key_ref", "updated_at"]);
     assert!(!fields(&old["leases"][0]).contains(&"calls".to_owned()));
     assert_eq!(old["leases"][0]["id"], new["leases"][0]["id"]);
+    // `zack wake` and the daemon read the release here, and stop at a field they do not know.
+    let (path, since) = (
+        "/api/v1/op/request.wait",
+        json!({ "since": "0", "seconds": 0 }),
+    );
+    let wait = shop.signed(path, &since, "read-000000000000001");
+    let old = shop.lab.send(wait).await.is(200);
+    let new = shop
+        .agent
+        .op(&shop.lab, "request.wait", since, "read-000000000000001");
+    let new = new.await.is(200);
+    for (page, says) in [(&old, false), (&new, true)] {
+        let page = page.json();
+        let mut items = page["data"]["items"].as_array().unwrap().iter();
+        let batch = items.find_map(|s| s["outcome"]["batch"].as_object());
+        assert_eq!(
+            batch.expect("a release").contains_key("says"),
+            says,
+            "{page}"
+        );
+    }
 }
 
 #[tokio::test]

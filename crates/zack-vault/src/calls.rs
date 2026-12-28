@@ -90,9 +90,6 @@ pub async fn begin(
     wanted: Wanted<'_>,
 ) -> Result<Started, Refusal> {
     let key = wanted.idempotency_key;
-    if !(16..=128).contains(&key.len()) || !key.bytes().all(|b| (32..=126).contains(&b)) {
-        return Err(InvalidInput.into());
-    }
     let actor = principal(tx, auth).await?;
     if let Some(refusal) = earlier(tx, auth, key).await? {
         return Err(refusal);

@@ -372,10 +372,14 @@ pub fn release_says(host: Option<&Host>) -> String {
 
 /// The header with which a client names the additions it knows.
 pub const KNOWS: &str = "x-zack-knows";
-/// Fields that came after the first release: their name, the operations that answer with them,
-/// and the fields. Older clients refuse a field they do not know.
-const ADDITIONS: &[(&str, &str, &[&str])] =
-    &[("key-call", "key.", &["use", "show", "calls", "says"])];
+/// Fields that came after the first release: their name, how the operations begin that answer
+/// with them, and the fields. Older clients refuse a field they do not know.
+const ADDITIONS: &[(&str, &[&str], &[&str])] = &[(
+    "key-call",
+    // The outcome of a request carries its keys.
+    &["key.", "request."],
+    &["use", "show", "calls", "says"],
+)];
 /// What this version knows, for that header.
 pub fn knows() -> String {
     let names: Vec<_> = ADDITIONS.iter().map(|(name, ..)| *name).collect();
@@ -394,7 +398,9 @@ pub fn leave_out(op: &str, known: &str, answer: &mut serde_json::Value) {
         }
     }
     for (name, ops, fields) in ADDITIONS {
-        if op.starts_with(ops) && !known.split(',').any(|known| known.trim() == *name) {
+        if ops.iter().any(|o| op.starts_with(o))
+            && !known.split(',').any(|known| known.trim() == *name)
+        {
             strip(answer, fields);
         }
     }
@@ -533,6 +539,7 @@ mod tests {
         let old = json!({ "id": "1", "leases": [{ "rev": "2" }], "keys": [{}] });
         for (op, known, answer) in [
             ("key.list", "", &old),
+            ("request.wait", "", &old),
             ("key.list", "something, else", &old),
             ("key.list", "else, key-call", &new),
             ("key.list", &knows(), &new),

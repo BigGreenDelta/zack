@@ -227,7 +227,7 @@ A key version can carry the one host it is for and its place in a request. Both 
 
 ## Newer fields
 
-Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there is `key-call`: `use`, `show`, `calls` and `says` in the answers of `key.*`.
+Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there is `key-call`: `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`.
 
 ## Rights of an agent
 

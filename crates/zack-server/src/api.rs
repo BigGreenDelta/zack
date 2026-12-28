@@ -655,15 +655,8 @@ async fn op(
                 .to_owned(),
         ),
     };
-    if op.kind != Kind::Read
-        && !key.as_deref().is_some_and(|k| {
-            (16..=128).contains(&k.len()) && k.bytes().all(|b| (32..=126).contains(&b))
-        })
-    {
-        return Err(Problem::new(
-            ErrorCode::InvalidInput,
-            "Writes need an Idempotency-Key header of 16 to 128 ASCII characters.",
-        ));
+    if op.kind != Kind::Read {
+        crate::mcp::check_key(key.as_deref()).map_err(Problem)?;
     }
     let restores = if op.kind == Kind::Read {
         None

@@ -977,13 +977,13 @@ async fn grouped(
         Err(code) => Err(api::failure(app, caller, (op, needs), code, id, wanted.as_ref()).await),
     }
 }
-fn check_key(key: Option<&str>) -> Result<(), ApiError> {
+pub(crate) fn check_key(key: Option<&str>) -> Result<(), ApiError> {
     let valid = key.is_some_and(|k| {
         (16..=128).contains(&k.len()) && k.bytes().all(|b| (32..=126).contains(&b))
     });
     valid
         .then_some(())
-        .ok_or_else(|| invalid("Writes need an idempotency_key of 16 to 128 ASCII characters."))
+        .ok_or_else(|| invalid("Writes need an idempotency key of 16 to 128 ASCII characters."))
 }
 
 async fn execute(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Answer, ApiError> {

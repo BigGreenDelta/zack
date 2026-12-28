@@ -5,7 +5,7 @@ use crate::{
     auth::{self, Caller},
     is_json,
     keys::b64,
-    not_json, problem, read, text,
+    mcp, not_json, problem, read, text,
 };
 use axum::{
     Router,
@@ -627,6 +627,7 @@ async fn call(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
     let key = text(&parts.headers, "idempotency-key").unwrap_or_default();
+    mcp::check_key(Some(key)).map_err(Problem)?;
     let input = parse(&body).map_err(Problem)?;
     let answer = send(&app, &caller, input, key, LONGEST)
         .await

@@ -50,7 +50,7 @@ const WAYS: [(&str, &str); 4] = [
 fn used(typed: &Form, replace: bool) -> String {
     let mut out = format!(
         "<details{}><summary>Where may it be used</summary><label class=\"f\">Host<input class=\"t\" name=\"host\" value=\"{}\" placeholder=\"api.stripe.com\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"253\"></label><p class=\"fine\">With a host, Zack sends the key there itself and agents never see it. {}</p><label class=\"f\">How it is sent<select class=\"t\" name=\"place\">",
-        if typed.host.is_empty() { "" } else { " open" },
+        if anywhere(typed) { "" } else { " open" },
         cut(&typed.host, 253),
         if replace {
             "Left empty, a host that is stored stays."
@@ -73,14 +73,19 @@ fn used(typed: &Form, replace: bool) -> String {
     );
     out
 }
+/// Nobody touched the folded part.
+fn anywhere(form: &Form) -> bool {
+    let empty = form.host.trim().is_empty() && form.with.trim().is_empty();
+    empty && matches!(form.place.as_str(), "" | "bearer")
+}
 /// What the folded part says, or an error when it makes no sense.
 fn typed_use(form: &Form) -> Result<Option<KeyUse>, ErrorCode> {
+    if anywhere(form) {
+        return Ok(None);
+    }
     let host = form.host.trim().to_ascii_lowercase();
     // An address copied from a browser names the host as well.
     let host = host.trim_start_matches("https://").trim_end_matches('/');
-    if host.is_empty() {
-        return Ok(None);
-    }
     let place = match form.place.as_str() {
         "" => "bearer".to_owned(),
         place @ ("bearer" | "basic_user") => place.to_owned(),
