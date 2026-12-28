@@ -41,7 +41,7 @@ use error::{Context, Error, Result};
 use profile::Store;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use zack_proto::{Id, KeyName, KeyRef, Kind, Minutes, Rev, Seq, Target, Time};
+use zack_proto::{Host, Id, KeyName, KeyRef, KeyUse, Kind, Minutes, Place, Rev, Seq, Target, Time};
 
 pub(crate) fn now() -> Time {
     std::time::SystemTime::now().into()
@@ -291,6 +291,17 @@ pub enum Keys {
         /// Version to replace. Leave out for a new key.
         #[arg(long, default_value = "0")]
         expected: Rev,
+        /// The one host this key is for. Zack then sends requests there itself.
+        #[arg(long)]
+        host: Option<Host>,
+        /// Where the key goes: bearer, basic_user, basic_password:USER or header:NAME.
+        #[arg(
+            long = "as",
+            value_name = "PLACE",
+            default_value = "bearer",
+            requires = "host"
+        )]
+        place: Place,
         #[arg(long)]
         idempotency_key: Option<String>,
     },
@@ -300,6 +311,31 @@ pub enum Keys {
         keys: Vec<KeyName>,
         #[arg(last = true, required = true)]
         command: Vec<String>,
+    },
+    /// Send one request with a key. Zack adds the key, so this computer never has it.
+    #[command(
+        after_help = "Example:\n  zack keys call payments/STRIPE_KEY POST /v1/refunds -d charge=ch_1"
+    )]
+    Call {
+        key: KeyName,
+        method: String,
+        /// A path, or an https address at the host of the key.
+        url: String,
+        /// Form data. Repeat it for more fields, or use @file or @- for stdin.
+        #[arg(short, long)]
+        data: Vec<String>,
+        /// A JSON body, @file or @- for stdin.
+        #[arg(long, conflicts_with = "data")]
+        json: Option<String>,
+        /// Another header, as 'Name: value'.
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// Print the status and headers first.
+        #[arg(short, long)]
+        include: bool,
+        /// The same key never sends a second request.
+        #[arg(long)]
+        idempotency_key: Option<String>,
     },
     /// Collections, versions and active access. Never values.
     List {
@@ -324,6 +360,9 @@ pub enum Keys {
         minutes: Minutes,
         #[arg(long)]
         issue: Option<Id>,
+        /// Ask to see keys that Zack could use for you. The approver is told so.
+        #[arg(long)]
+        show: bool,
         #[command(flatten)]
         target: TargetArgs,
         #[arg(long)]
@@ -600,12 +639,28 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
         Keys::Set {
             key,
             expected,
+            host,
+            place,
             idempotency_key,
         } => {
-            let stored = keys::set(client, key, expected, idempotency_key.as_deref()).await?;
+            let used = host.map(|host| KeyUse { host, place });
+            let stored = keys::set(client, key, expected, used, idempotency_key.as_deref()).await?;
             commands::print_line(&stored.to_string())?;
         }
         Keys::Run { keys, command } => return keys::run(client, &keys, &command).await,
+        Keys::Call {
+            key,
+            method,
+            url,
+            data,
+            json,
+            headers,
+            include,
+            idempotency_key,
+        } => {
+            let input = keys::request(key, &method, url, &headers, keys::Body { data, json })?;
+            return keys::call(client, &input, include, idempotency_key.as_deref()).await;
+        }
         Keys::List {
             collection,
             query,
@@ -622,6 +677,7 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
             reason,
             minutes,
             issue,
+            show,
             target,
             idempotency_key,
         } => {
@@ -631,7 +687,7 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
                 refs.push(reply.parse::<zack_proto::KeyMeta>()?.key_ref);
             }
             let input = json!({"refs":refs,"target":target.resolve(client),"minutes":minutes,
-                "reason":reason,"issue":issue});
+                "reason":reason,"issue":issue,"show":show.then_some(true)});
             call(client, "key.request", input, idempotency_key.as_deref()).await?;
         }
         Keys::Grant {

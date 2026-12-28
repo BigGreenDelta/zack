@@ -4,7 +4,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    is_json, json,
+    calls, is_json, json,
     keys::sha256,
     not_json,
     private::Store,
@@ -33,8 +33,8 @@ use zack_core::{
     rights::{self, Outline},
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, Kind, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON,
-    Mode as IssueMode, Operation, Ref, operation,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_CODE_TOOLS_LIST_JSON,
+    MCP_GROUPED_TOOLS_LIST_JSON, Mode as IssueMode, Operation, Ref, operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -508,6 +508,10 @@ impl Named {
             None => vec![answer.value.get("pending").unwrap_or(&answer.value["data"])],
         };
         for (part, op) in parts.into_iter().zip(&answer.ops) {
+            // The words of another service name no records of this one.
+            if *op == KEY_CALL {
+                continue;
+            }
             let row = match *op {
                 "issue.list" | "issue.get" | "issue.create" | "issue.update"
                 | "issue.transition" => Some("issue"),
@@ -922,7 +926,7 @@ fn entry(reply: Reply) -> Result<Value, ErrorCode> {
 }
 
 async fn grouped(
-    app: &App,
+    app: &Arc<App>,
     caller: &Caller,
     tool: &str,
     arguments: &str,
@@ -938,6 +942,15 @@ async fn grouped(
     let args: Arguments = serde_json::from_str(arguments)
         .map_err(|_| invalid("Send op, input and for writes idempotency_key."))?;
     let raw = args.input.get();
+    if (tool, args.op.as_str()) == ("zack_key", KEY_CALL) {
+        let key = args.idempotency_key.as_deref();
+        check_key(key)?;
+        let data = calls::whole(app, caller, raw, key.unwrap_or_default()).await?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            ops: vec![KEY_CALL],
+        });
+    }
     let (op, input) = typed(&args.op, raw, Some(tool))?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
@@ -964,13 +977,13 @@ async fn grouped(
         Err(code) => Err(api::failure(app, caller, (op, needs), code, id, wanted.as_ref()).await),
     }
 }
-fn check_key(key: Option<&str>) -> Result<(), ApiError> {
+pub(crate) fn check_key(key: Option<&str>) -> Result<(), ApiError> {
     let valid = key.is_some_and(|k| {
         (16..=128).contains(&k.len()) && k.bytes().all(|b| (32..=126).contains(&b))
     });
     valid
         .then_some(())
-        .ok_or_else(|| invalid("Writes need an idempotency_key of 16 to 128 ASCII characters."))
+        .ok_or_else(|| invalid("Writes need an idempotency key of 16 to 128 ASCII characters."))
 }
 
 async fn execute(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Answer, ApiError> {
@@ -1053,7 +1066,7 @@ fn alone(op: &Operation, input: &Input) -> bool {
 }
 
 /// One transaction: either every write commits or none does.
-async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, ApiError> {
+async fn apply(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Answer, ApiError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Arguments<'a> {
@@ -1068,6 +1081,19 @@ async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, Ap
         return Err(invalid("Send 1 to 20 writes."));
     }
     check_key(Some(&args.idempotency_key))?;
+    if let Some(call) = args.writes.iter().find(|item| item.op == KEY_CALL) {
+        // What another service did cannot be rolled back.
+        if total > 1 {
+            let mut error = invalid(format!("{KEY_CALL} needs its own call."));
+            error.next_step = "Send this item alone with its own idempotency_key.".into();
+            return Err(error);
+        }
+        let data = calls::whole(app, caller, call.input.get(), &args.idempotency_key).await?;
+        return Ok(Answer {
+            value: json!({ "results": [{ "data": data }] }),
+            ops: vec![KEY_CALL],
+        });
+    }
     let mut parsed = Vec::with_capacity(total);
     let mut touched = BTreeSet::new();
     for (n, item) in args.writes.iter().enumerate() {
@@ -1187,7 +1213,7 @@ mod tests {
     #[test]
     fn catalog_bytes_survive_framing() {
         for (catalog, bytes) in [
-            (MCP_GROUPED_TOOLS_LIST_JSON, 2904),
+            (MCP_GROUPED_TOOLS_LIST_JSON, 2915),
             (MCP_CODE_TOOLS_LIST_JSON, 830),
         ] {
             let frame = framed(&json!(7), Ok(catalog.into()));

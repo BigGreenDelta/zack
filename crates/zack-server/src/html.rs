@@ -38,7 +38,7 @@ use std::{
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, Minutes, PageGetInput, Proof,
+    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
     ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
     operation,
@@ -373,6 +373,10 @@ struct Form {
     name: String,
     role: String,
     value: Option<zack_proto::Secret>,
+    /// Where Zack may use the key itself, how it is sent, and the user or header for that.
+    host: String,
+    place: String,
+    with: String,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -1032,7 +1036,8 @@ struct Decision {
     /// Who gets the values of the keys.
     gets: Option<Recipient>,
     issue: Option<Issue>,
-    keys: Vec<String>,
+    /// Each key, and whether the agent receives it.
+    keys: Vec<(String, String)>,
     minutes: Option<u16>,
     target: Option<Target>,
     options: Vec<String>,
@@ -1078,7 +1083,7 @@ impl Recipient {
             None => String::new(),
         }
     }
-    /// The one sentence that says where the values go. Escaped.
+    /// The one sentence that says who it is about. Escaped.
     fn sentence(&self, keys: usize) -> String {
         let whose = self.whose();
         let mut out = format!(
@@ -1087,7 +1092,7 @@ impl Recipient {
             cut(&self.handle, 120),
             cut(&self.computer, 120),
             if whose.is_empty() { "" } else { "," },
-            zack_proto::receives(keys)
+            zack_proto::may_use(keys)
         );
         if let Some(person) = self.twin {
             let _ = write!(
@@ -1149,7 +1154,7 @@ impl Decision {
             .into_iter()
             .chain(&self.context)
             .chain(&self.options)
-            .chain(&self.keys)
+            .chain(self.keys.iter().map(|(key, _)| key))
             .map(String::as_str)
             .chain(self.stand().map(|(_, text)| text));
         self.kind != Kind::Proposal && texts.any(crate::deceiving)
@@ -1175,14 +1180,19 @@ impl Decision {
     /// The names of the keys under their collections, as many as have room.
     fn named(&self, room: usize) -> String {
         let (mut out, mut over) = (Bounded::new(room), "");
-        for key in &self.keys {
+        for (key, says) in &self.keys {
             let (collection, name) = key.split_once('/').unwrap_or(("", key));
             let mut row = String::new();
             if collection != over {
                 let _ = write!(row, "<span class=\"fine\">{}</span>", esc(collection));
                 over = collection;
             }
-            let _ = write!(row, "<code>{}</code>", esc(name));
+            let _ = write!(
+                row,
+                "<code>{}</code><small>{}</small>",
+                esc(name),
+                esc(says)
+            );
             if !out.push(&row) {
                 break;
             }
@@ -1258,7 +1268,7 @@ fn release_question(receiver: &str) -> String {
 }
 fn key_question(receiver: &str, keys: usize) -> String {
     let noun = if keys == 1 { "key" } else { "keys" };
-    format!("Give {receiver} {keys} {noun}?")
+    format!("Let {receiver} use {keys} {noun}?")
 }
 fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
     match op {
@@ -1426,7 +1436,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(&format!(
-            "SELECT b.rev,b.refs,b.minutes,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
+            "SELECT b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
                     coalesce(c.host,c.device_label) AS computer,
@@ -1449,13 +1459,12 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         .map_err(db)?;
         if let Some(batch) = batch {
             // References only. No value is ever loaded for this page.
-            found.keys = batch
-                .get::<Value, _>("refs")
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["ref"].as_str().map(str::to_owned))
-                .collect();
+            let refs = serde_json::from_value::<Vec<KeyRef>>(batch.get("refs"))
+                .map_err(|_| ErrorCode::Unavailable)?;
+            let show = batch.get("show");
+            let says = zack_vault::leases::says(&mut tx, workspace, &refs, show).await?;
+            let names = refs.iter().map(|r| r.r#ref.to_string());
+            found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
             found.target = Some(Target {
                 actor: batch.get("target_actor_id"),
@@ -2518,7 +2527,7 @@ mod tests {
             receiver_tool: None,
             gets: None,
             issue: None,
-            keys: vec!["pay/KEY".into()],
+            keys: vec![("pay/KEY".into(), "It receives this value.".into())],
             minutes: Some(60),
             target: None,
             options: vec!["Yes".into()],

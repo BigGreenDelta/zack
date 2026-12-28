@@ -39,6 +39,8 @@ zack search "release mail"              # issues, pages and facts with sources
 zack ops --name request.handoff         # exact schema of one operation
 zack keys set mail/MAIL_API_KEY         # hidden prompt, never an argument
 zack keys run mail/MAIL_API_KEY -- ./send   # runs with the key, output is scrubbed
+zack keys set pay/STRIPE_KEY --host api.stripe.com             # only for this host
+zack keys call pay/STRIPE_KEY POST /v1/refunds -d charge=ch_1  # Zack sends it, the agent never sees the key
 ```
 
 Each of the 57 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
@@ -47,7 +49,7 @@ Each of the 57 operations also works as words: `zack issue list`, `zack proposal
 
 | Endpoint | Tools | Catalog |
 |---|---|---|
-| `/mcp`, `zack mcp` | Operations grouped by area | 2,866 bytes |
+| `/mcp`, `zack mcp` | Operations grouped by area | 2,915 bytes |
 | `/mcp/code`, `zack mcp --code` | `execute` for up to 20 reads, `apply` for up to 20 writes | 830 bytes |
 
 `apply` is atomic: if one write fails, none is saved, and the error names the one that failed. Both catalogs are frozen and checked in CI, so an agent's prompt cache stays valid. Results above 8,000 bytes are stored and returned as a reference.

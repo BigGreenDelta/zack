@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 19] = [
+const TABLES: [&str; 20] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -43,6 +43,7 @@ const TABLES: [&str; 19] = [
     "search_postings",
     "contacts",
     "contact_notes",
+    "key_calls",
     "invites",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login

@@ -130,6 +130,8 @@ impl Res {
 struct Stack {
     server: Child,
     log: Log,
+    /// The proxy in the environment of the server. Nothing may go through it.
+    proxy: std::net::TcpListener,
     origin: String,
     ws: Id,
     /// Privileged. Prepares the workspace and looks behind the server.
@@ -157,8 +159,14 @@ impl Stack {
         before(&pool, ws).await;
         let mark = if admin.contains('?') { '&' } else { '?' };
         let runtime = format!("{admin}{mark}options[role]=zack_runtime");
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
         let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
             .env_clear()
+            .env(
+                "HTTPS_PROXY",
+                format!("http://{}", proxy.local_addr().unwrap()),
+            )
             .env("DATABASE_URL", &runtime)
             .env("MIGRATION_DATABASE_URL", &admin)
             .env("MIGRATIONS_DIR", &migrations)
@@ -183,6 +191,7 @@ impl Stack {
         let mut stack = Self {
             server,
             log,
+            proxy,
             origin: format!("http://{address}"),
             ws,
             pool,
@@ -693,6 +702,77 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     assert!(!stack.stored("Send the release mail").await.is_empty());
 }
 
+/// The real binaries on both ends. The service itself is out of reach here on purpose:
+/// `tests/key_calls` has one, this shows the way there and the refusals.
+#[tokio::test]
+async fn a_key_with_a_host_stays_on_the_server() {
+    let stack = Stack::new().await;
+    let agent = stack.cli("Codex").await;
+    let me = agent.field("actor_id");
+    let owner: Id =
+        sqlx::query_scalar("SELECT id FROM actors WHERE workspace_id=$1 AND kind='human'")
+            .bind(stack.ws)
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    let collection = json!({ "id": Id::new_v4(), "expected": "0", "slug": "pay", "purpose": "Payments",
+        "visible_to": [me], "writers": [me], "approvers": [owner] });
+    stack.op("key.collection", collection).await;
+    let set = ["keys", "set", "pay/STRIPE_KEY", "--host", "api.pay.invalid"];
+    let stored = agent.run(&set, CANARY).await;
+    assert!(stored.status.success(), "{}", show(&stored.stderr));
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    let batch = agent.data(&ask, "").await;
+    let path = format!("/approve/{}", text(&batch["id"]));
+    let page = stack.get(&path).await.is(200);
+    let says = "It may call api.pay.invalid. It never sees this key.";
+    assert!(page.body.contains(says), "{}", page.body);
+    let press = [
+        ("csrf", page.hidden("csrf")),
+        ("rev", page.hidden("rev")),
+        ("action", "approve".into()),
+        ("minutes", "30".into()),
+    ];
+    let press = press.each_ref().map(|(k, v)| (*k, v.as_str()));
+    stack.submit(&path, &press).await.is(303);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "env"];
+    let run = agent.run(&run, "").await;
+    assert!(!run.status.success());
+    let hint = "zack keys call pay/STRIPE_KEY";
+    assert!(show(&run.stderr).contains(hint), "{}", show(&run.stderr));
+    let call = [
+        "keys",
+        "call",
+        "pay/STRIPE_KEY",
+        "GET",
+        "/v1/balance",
+        "--idempotency-key",
+        "e2e-key-call-0001",
+    ];
+    let failed = agent.run(&call, "").await;
+    assert!(!failed.status.success());
+    let why = "could not connect to api.pay.invalid. Nothing was sent.";
+    assert!(
+        show(&failed.stderr).contains(why),
+        "{}",
+        show(&failed.stderr)
+    );
+    // A proxy would connect to addresses that nobody checked.
+    let asked = stack.proxy.accept().map(|_| ()).unwrap_err();
+    assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);
+    let again = agent.run(&call, "").await;
+    assert!(
+        show(&again.stderr).contains("already made once"),
+        "{}",
+        show(&again.stderr)
+    );
+    let log = stack.log.lock().unwrap().clone();
+    assert!(!log.contains(CANARY) && !log.contains("/v1/balance"));
+    assert_eq!(stack.stored(CANARY).await, Vec::<String>::new());
+    assert_eq!(stack.stored("/v1/balance").await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn an_apply_batch_commits_or_rolls_back_as_one() {
     let stack = Stack::new().await;
@@ -753,7 +833,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
     let stack = Stack::new().await;
     let cli = stack.cli("Codex").await;
     for (path, catalog, bytes) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_904),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_915),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830),
     ] {
         let reply = cli.rpc(&stack, path, "tools/list", json!({})).await;

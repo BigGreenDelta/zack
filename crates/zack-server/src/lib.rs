@@ -2,6 +2,7 @@
 //! Domain writes go through `Core::dispatch` only.
 pub mod api;
 pub mod auth;
+pub mod calls;
 pub mod health;
 pub mod html;
 pub mod keys;
@@ -75,6 +76,8 @@ pub struct ServerConfig {
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Tests only: the services that `key.call` reaches.
+    pub outside: Option<calls::Outside>,
 }
 impl ServerConfig {
     pub fn from_env() -> Self {
@@ -96,6 +99,7 @@ impl ServerConfig {
                 .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
+            outside: None,
         }
     }
 }
@@ -107,6 +111,7 @@ pub struct App {
     pub(crate) limiter: private::Limiter,
     pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
+    pub(crate) calls: calls::Desk,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
     home: OnceLock<Id>,
@@ -370,6 +375,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         limiter: private::Limiter::default(),
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
+        calls: calls::Desk::new(config.outside.as_ref()),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),
@@ -383,6 +389,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     Router::new()
         .merge(api::routes())
         .merge(auth::routes())
+        .merge(calls::routes())
         .merge(oauth::routes())
         .merge(health::routes())
         .merge(html::routes())

@@ -445,7 +445,9 @@ impl Opt {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyAsk {
+    /// With its collection, since two keys can have the same name.
     pub name: String,
+    /// Whether the agent receives it.
     pub right: String,
     pub on: bool,
 }

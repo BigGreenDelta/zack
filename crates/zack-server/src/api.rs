@@ -21,8 +21,8 @@ use zack_core::{
     rights::{self, Outline},
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, ErrorCode, Id, Input, Kind, OpChannel, Operation, OpsInput, Proposal,
-    Rev, Seq, operation,
+    ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
+    Proposal, Rev, Seq, leave_out, operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -569,15 +569,8 @@ async fn op(
                 .to_owned(),
         ),
     };
-    if op.kind != Kind::Read
-        && !key.as_deref().is_some_and(|k| {
-            (16..=128).contains(&k.len()) && k.bytes().all(|b| (32..=126).contains(&b))
-        })
-    {
-        return Err(Problem::new(
-            ErrorCode::InvalidInput,
-            "Writes need an Idempotency-Key header of 16 to 128 ASCII characters.",
-        ));
+    if op.kind != Kind::Read {
+        crate::mcp::check_key(key.as_deref()).map_err(Problem)?;
     }
     let restores = if op.kind == Kind::Read {
         None
@@ -608,7 +601,10 @@ async fn op(
     )
     .await
     {
-        Ok(reply) => success(reply),
+        Ok(reply) => {
+            let known = text(&parts.headers, KNOWS).unwrap_or_default();
+            success(reply, op.name, known)
+        }
         Err(code) => Err(Problem(
             failure(&app, &caller, (op, needs), code, id, wanted.as_ref()).await,
         )),
@@ -625,7 +621,7 @@ pub(crate) fn clear(body: Bytes) {
         bytes.as_mut().zeroize();
     }
 }
-fn success(reply: Reply) -> Result<Response, Problem> {
+fn success(reply: Reply, op: &str, known: &str) -> Result<Response, Problem> {
     let status = if reply.staged() { 202 } else { 200 };
     let Reply { data, seq, event } = reply;
     let fail = |_| ErrorCode::Unavailable;
@@ -641,7 +637,10 @@ fn success(reply: Reply) -> Result<Response, Problem> {
         })
     }
     let body = match data {
-        Output::Public(value) => wrap(value, seq, event).map_err(fail)?.into(),
+        Output::Public(mut value) => {
+            leave_out(op, known, &mut value);
+            wrap(value, seq, event).map_err(fail)?.into()
+        }
         Output::Secret(value) => private(wrap(value, seq, event).map_err(fail)?),
         Output::SecretMap(value) => private(wrap(value, seq, event).map_err(fail)?),
     };

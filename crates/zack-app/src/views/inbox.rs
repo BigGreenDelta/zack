@@ -797,10 +797,17 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
             )
             .child(sheet.text(
                 "value",
-                &format!("{} {}", a.to, zack_proto::receives(1)),
+                &format!("{} {}.", a.to, zack_proto::may_use(a.keys.len())),
                 META,
                 t.ink3,
-            ));
+            ))
+            .children(a.keys.iter().enumerate().map(|(n, k)| {
+                let text = match a.keys.len() {
+                    1 => k.right.clone(),
+                    _ => format!("{}: {}", k.name, k.right),
+                };
+                sheet.text(&format!("right-{n}"), &text, META, t.ink3)
+            }));
         rows.push(("Key", key));
         rows.push(("Access", access(sheet, a, false, room < TIGHT)));
     }

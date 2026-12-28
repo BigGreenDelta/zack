@@ -28,6 +28,7 @@ use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proo
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
 #[path = "flows/phone.rs"]
@@ -430,6 +431,7 @@ impl Device {
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
+            (zack_proto::KNOWS, &zack_proto::knows()),
         ];
         let token = self.text("access_token");
         lab.proven(
@@ -1196,6 +1198,7 @@ async fn an_old_root_retires_only_after_the_rewrap() {
         object: id,
         name: &recipient.to_string(),
         version: 1,
+        r#use: None,
     };
     let sealed = seal(
         &root(),
@@ -1334,7 +1337,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2904, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2915, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
@@ -3664,7 +3667,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("issues", &own),
         link("wiki", &"ops/guide"),
         link("wiki", &"mine"),
-        "Give Codex 1 key?".into(),
+        "Let Codex use 1 key?".into(),
         "Ship it?".into(),
         "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
@@ -3976,8 +3979,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "<b>Codex</b> (@codex), your agent on Codex, receives this value.",
-        "STRIPE_RESTRICTED_KEY",
+        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",

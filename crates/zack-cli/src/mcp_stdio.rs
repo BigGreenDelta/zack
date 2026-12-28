@@ -30,7 +30,8 @@ use tokio::{
     time::Instant,
 };
 use zack_proto::{
-    ErrorCode, Kind, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, OpChannel, Operation,
+    ErrorCode, KEY_CALL, KeyCallOutput, Kind, MCP_CODE_TOOLS_LIST_JSON,
+    MCP_GROUPED_TOOLS_LIST_JSON, OpChannel, Operation,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -342,6 +343,10 @@ impl Server {
 
     async fn grouped(&self, group: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
+        if group == "zack_key" && arguments.get("op") == Some(&json!(KEY_CALL)) {
+            let data = self.key_call(arguments, optional_key(arguments)?).await?;
+            return Ok(json!({"data":data}));
+        }
         let (op, input) = item(arguments)?;
         if op.group != Some(group) {
             return Err(Error::invalid(match op.group {
@@ -401,6 +406,36 @@ impl Server {
         Ok(shown(op, input, reply))
     }
 
+    /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
+    async fn key_call(
+        &self,
+        item: &Map<String, Value>,
+        key: Option<&str>,
+    ) -> Result<KeyCallOutput> {
+        let key = key.ok_or_else(|| {
+            Error::invalid(format!(
+                "{KEY_CALL} needs an idempotency_key of 16 to 128 characters."
+            ))
+        })?;
+        let input = item.get("input").cloned().unwrap_or_default();
+        let input = serde_json::from_value(input).map_err(|_| {
+            Error::invalid(format!(
+                "Read ops with name {KEY_CALL} for the fields of its input."
+            ))
+        })?;
+        let mut answer = self.client()?.key_call(&input, Some(key)).await?;
+        let (status, headers) = (answer.status, std::mem::take(&mut answer.headers));
+        let mut body = vec![];
+        while let Some(piece) = answer.next().await? {
+            body.extend(piece);
+            if body.len() > KeyCallOutput::LARGEST {
+                return Err(Error::invalid(format!(
+                    "The service answered {status}, but with more than 1 MiB. The request was sent. Use zack keys call for large answers."
+                )));
+            }
+        }
+        Ok(KeyCallOutput::new(status, headers, body))
+    }
     async fn execute(&self, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["reads"])?;
         let reads = items(arguments, "reads", Kind::Read)?;
@@ -422,6 +457,19 @@ impl Server {
     }
     async fn apply(&self, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let outer = closed(arguments, &["writes", "idempotency_key"])?;
+        let list = outer.get("writes").and_then(Value::as_array);
+        let list = list.map_or(&[][..], Vec::as_slice);
+        if list.iter().any(|w| w["op"] == KEY_CALL) {
+            // What another service did cannot be rolled back.
+            let [write] = list else {
+                return Err(Error::invalid(format!(
+                    "{KEY_CALL} needs its own call. Nothing was applied."
+                )));
+            };
+            let write = closed(write, &["op", "input"])?;
+            let data = self.key_call(write, optional_key(outer)?).await?;
+            return Ok(json!({"results":[{"data":data}]}));
+        }
         let writes = items(outer, "writes", Kind::Write)?;
         let key = optional_key(outer)?.ok_or_else(|| {
             Error::invalid("apply needs an idempotency_key of 16 to 128 characters.")

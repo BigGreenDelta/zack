@@ -7,7 +7,7 @@ use ring::{
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{
     ErrorCode::{self, Forbidden, Unavailable},
-    Id, Secret,
+    Id, KeyUse, Secret,
 };
 use zeroize::Zeroizing;
 
@@ -17,6 +17,8 @@ pub struct Binding<'a> {
     pub object: Id,
     pub name: &'a str,
     pub version: i64,
+    /// Where Zack may send this value. Moving or clearing it makes the value unreadable.
+    pub r#use: Option<&'a KeyUse>,
 }
 
 pub struct Envelope {
@@ -38,6 +40,20 @@ impl Envelope {
             data_nonce: row.try_get("data_nonce").map_err(crate::db)?,
             ciphertext: row.try_get("ciphertext").map_err(crate::db)?,
         })
+    }
+}
+
+/// The host and place stored with a version. Half of a pair is damage, not "no host".
+pub fn read_use(row: &PgRow) -> Result<Option<KeyUse>, ErrorCode> {
+    let host: Option<String> = row.try_get("use_host").map_err(crate::db)?;
+    let place: Option<String> = row.try_get("use_place").map_err(crate::db)?;
+    match (host, place) {
+        (None, None) => Ok(None),
+        (Some(host), Some(place)) => Ok(Some(KeyUse {
+            host: host.parse().map_err(|_| Forbidden)?,
+            place: place.parse().map_err(|_| Forbidden)?,
+        })),
+        _ => Err(Forbidden),
     }
 }
 
@@ -64,14 +80,25 @@ pub(crate) fn mac_key(source: &[u8; 32], purpose: &[u8]) -> Result<Key, ErrorCod
 
 impl Binding<'_> {
     fn aad(&self, purpose: &[u8]) -> Vec<u8> {
-        encode(&[
-            self.workspace.as_bytes(),
+        let version = self.version.to_be_bytes();
+        let mut fields = vec![
+            self.workspace.as_bytes().as_slice(),
             self.collection.as_bytes(),
             self.object.as_bytes(),
             self.name.as_bytes(),
-            &self.version.to_be_bytes(),
+            &version,
             purpose,
-        ])
+        ];
+        // Only added when there is one: older envelopes keep their exact bytes.
+        let place = self.r#use.map(|u| u.place.to_string());
+        if let (Some(used), Some(place)) = (self.r#use, &place) {
+            fields.extend([
+                b"use".as_slice(),
+                used.host.as_str().as_bytes(),
+                place.as_bytes(),
+            ]);
+        }
+        encode(&fields)
     }
 
     fn wrapping_key(&self, root: &VaultRoot, epoch: i64, salt: &[u8]) -> Result<Key, ErrorCode> {

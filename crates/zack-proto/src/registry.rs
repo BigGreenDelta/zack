@@ -15,7 +15,7 @@ pub struct Operation {
     pub accepts_reply: fn(&Value) -> bool,
 }
 
-fn schema<T: JsonSchema>() -> Map<String, Value> {
+pub(crate) fn schema<T: JsonSchema>() -> Map<String, Value> {
     schemars::schema_for!(T)
         .to_value()
         .as_object()
@@ -164,6 +164,10 @@ pub fn op_spec(name: &str) -> Option<OpSpec> {
     operation(name).map(Operation::spec)
 }
 pub fn list_ops(name: Option<&str>, kind: Option<Kind>, mcp: bool) -> Vec<OpSpec> {
+    // Answered beside the operations, so only its name finds it.
+    if name == Some(crate::KEY_CALL) {
+        return vec![crate::key_call_spec()];
+    }
     OPERATIONS
         .iter()
         .filter(|o| name.is_none_or(|n| n == o.name) && kind.is_none_or(|k| k == o.kind))

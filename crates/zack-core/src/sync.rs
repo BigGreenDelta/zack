@@ -1111,7 +1111,7 @@ pub(crate) async fn batch_changed(
         field: "access".into(),
         before: None,
         after: Some(
-            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target}),
+            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"says":batch.says}),
         ),
     };
     let audience = participants(tx, workspace, batch.id).await?;

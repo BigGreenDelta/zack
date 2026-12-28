@@ -3100,6 +3100,18 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .flatten()
                 .filter_map(|v| v["ref"].as_str())
         };
+        // An older server says nothing about each key, and hands every key out.
+        let asked = || -> Vec<KeyAsk> {
+            let all = refs().enumerate().map(|(n, name)| KeyAsk {
+                name: name.into(),
+                right: match access["says"][n].as_str() {
+                    Some(says) => says.into(),
+                    None => zack_proto::release_says(None),
+                },
+                on: true,
+            });
+            all.collect()
+        };
         // The page in the browser cuts long texts and sends here for the rest of them.
         let work = || {
             let done = b["success"]
@@ -3126,26 +3138,17 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                     opt("Release without key".into(), "Work only, no access"),
                     opt(format!("Keep it with {from}"), ""),
                 ],
-                vec![],
+                asked(),
             ),
-            AskKind::Keys => {
-                let keys = refs()
-                    .map(|k| KeyAsk {
-                        name: k.rsplit('/').next().unwrap_or(k).into(),
-                        right: k.into(),
-                        on: true,
-                    })
-                    .collect();
-                (
-                    s(&card["summary"]),
-                    format!("{to} {}.", zack_proto::receives(refs().count())),
-                    vec![
-                        opt("Approve".into(), ""),
-                        opt("Decline".into(), "The issue stays blocked"),
-                    ],
-                    keys,
-                )
-            }
+            AskKind::Keys => (
+                s(&card["summary"]),
+                format!("{to} {}.", zack_proto::may_use(refs().count())),
+                vec![
+                    opt("Approve".into(), ""),
+                    opt("Decline".into(), "The issue stays blocked"),
+                ],
+                asked(),
+            ),
             _ => {
                 let mut o: Vec<Opt> = b["options"]
                     .as_array()

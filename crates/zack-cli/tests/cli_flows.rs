@@ -31,7 +31,7 @@ use zack_cli::{
     door,
     error::Error,
     export,
-    keys::{Scrubber, dangerous_env},
+    keys::dangerous_env,
     profile::{Profile, Store},
     proof::ProofKey,
     receipt::{Gone, Receipt},
@@ -39,7 +39,7 @@ use zack_cli::{
     terms::Terms,
     wake,
 };
-use zack_proto::{Id, Secret, SecretMap, Seq};
+use zack_proto::{Id, Secret, SecretMap, Seq, scrub::Scrubber};
 
 const BIN: &str = env!("CARGO_BIN_EXE_zack");
 const PROFILE: &str = "test-0a1b2c3d";
@@ -96,6 +96,8 @@ enum Answer {
     Json(u16, Value),
     /// Reads the request, then drops the connection.
     Hangup,
+    /// The answer of another service, as Zack passes it on.
+    Passed(u16, Value, &'static str),
     /// Sends the text and keeps the connection open.
     Stream(String),
     /// Keeps the connection open, and says each time that there is something new.
@@ -186,6 +188,14 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
                 }
             }
             Answer::Hangup => return,
+            Answer::Passed(status, headers, body) => {
+                let headers = URL_SAFE_NO_PAD.encode(headers.to_string());
+                let head = format!(
+                    "HTTP/1.1 200 X\r\nx-zack-status: {status}\r\nx-zack-headers: {headers}\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.get_mut().write_all(head.as_bytes()).await;
+            }
             Answer::Stream(text) => {
                 let head =
                     format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n{text}");
@@ -1519,14 +1529,12 @@ fn base_skill_is_installed_byte_for_byte() {
 
 // Keys
 
-fn secrets(values: &[&str]) -> SecretMap {
-    let pairs = values.iter().enumerate();
-    pairs
-        .map(|(i, v)| (format!("K{i}"), Secret::new(v.to_string()).unwrap()))
-        .collect()
+fn scrubber(values: &[&str]) -> Scrubber {
+    let bytes = values.iter().map(|v| v.as_bytes().to_vec());
+    Scrubber::new(bytes.map(zeroize::Zeroizing::new).collect())
 }
 fn scrub(values: &[&str], chunks: &[&[u8]]) -> String {
-    let mut scrubber = Scrubber::new(&secrets(values));
+    let mut scrubber = scrubber(values);
     let mut clean = vec![];
     for chunk in chunks {
         clean.extend(scrubber.push(chunk));
@@ -1578,7 +1586,7 @@ fn scrubber_catches_secrets_whole_and_at_every_split() {
         "<[REDACTED]>"
     );
     // Text that could still become a secret waits, everything else passes at once.
-    let mut scrubber = Scrubber::new(&secrets(&[CANARY]));
+    let mut scrubber = scrubber(&[CANARY]);
     assert_eq!(scrubber.push(b"prompt> s3c"), b"prompt> ");
 }
 
@@ -1636,7 +1644,7 @@ async fn keys_run_injects_scrubs_and_reports_the_exit_code() {
         out(&output),
         format!("len={} [REDACTED].0\n$HOME;*\n", CANARY.len())
     );
-    assert_eq!(err(&output), "[REDACTED]\n");
+    assert_eq!(err(&output), "This program sees API_KEY.\n[REDACTED]\n");
     let redeem = &mock.op("key.redeem")[0];
     assert_eq!(
         redeem.json(),
@@ -1779,6 +1787,157 @@ async fn keys_set_reads_stdin_and_prints_only_the_reference() {
 }
 
 #[tokio::test]
+async fn keys_call_sends_one_request_and_prints_the_answer() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match call.json()["url"].as_str() {
+            Some("/v1/refunds") => {
+                Answer::Passed(201, json!([["request-id", "req_1"]]), "{\"id\":\"re_1\"}")
+            }
+            Some("/down") => Answer::Hangup,
+            _ => Answer::Passed(402, json!([]), "no money"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let call = |rest: &[&'static str]| [&["keys", "call", "pay/STRIPE_KEY"][..], rest].concat();
+    let sent = || {
+        let calls = mock.to("/api/v1/key/call");
+        let last = calls.last().unwrap();
+        assert!((16..=128).contains(&last.headers["idempotency-key"].len()));
+        last.json()
+    };
+
+    let form = ["post", "/v1/refunds", "-d", "charge=ch_1", "-d", "n=2"];
+    let output = bench.zack(&call(&form), "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "{\"id\":\"re_1\"}");
+    assert_eq!(err(&output), "");
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"POST","url":"/v1/refunds",
+            "headers":{"content-type":"application/x-www-form-urlencoded"},"body":"charge=ch_1&n=2"})
+    );
+
+    let piped = [
+        "PUT",
+        "/v1/refunds",
+        "--json",
+        "@-",
+        "-H",
+        "Stripe-Version: 2026-01-01",
+        "-i",
+    ];
+    let output = bench.zack(&call(&piped), "{\"a\":1}").await;
+    assert_eq!(
+        out(&output),
+        "HTTP 201\nrequest-id: req_1\n\n{\"id\":\"re_1\"}"
+    );
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"PUT","url":"/v1/refunds",
+            "headers":{"content-type":"application/json","stripe-version":"2026-01-01"},"body":"{\"a\":1}"})
+    );
+
+    let output = bench.zack(&call(&["GET", "/v1/balance"]), "").await;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(out(&output), "no money");
+    assert_eq!(err(&output), "The service answered 402.\n");
+
+    // A lost answer is not sent again. The person learns how to find out.
+    let before = mock.to("/api/v1/key/call").len();
+    let output = bench.zack(&call(&["GET", "/down"]), "").await;
+    assert!(!output.status.success());
+    let calls = mock.to("/api/v1/key/call");
+    assert_eq!(calls.len(), before + 1);
+    let key = &calls[before].headers["idempotency-key"];
+    assert!(
+        err(&output).contains(&format!("--idempotency-key {key}")),
+        "{}",
+        err(&output)
+    );
+}
+
+#[tokio::test]
+async fn a_key_with_a_host_is_set_asked_for_and_not_given_to_programs() {
+    let bench = Bench::new();
+    let hosted = json!({"key_ref":{"ref":"pay/STRIPE_KEY","version":"1"},"updated_at":"2026-01-01T00:00:00Z",
+        "use":{"host":"api.stripe.com","place":"bearer"}});
+    let show = Arc::new(Mutex::new(false));
+    let shown = show.clone();
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/key.set" => ok(json!({"ref":"pay/STRIPE_KEY","version":"1"})),
+            "/api/v1/op/key.get" => ok(hosted.clone()),
+            "/api/v1/op/key.request" => ok(json!({})),
+            "/api/v1/op/key.redeem" => ok(json!({"STRIPE_KEY":CANARY})),
+            "/api/v1/op/key.list" => {
+                let mut lease = json!({"id":Id::from_u128(20),"rev":"1","batch_id":Id::from_u128(9),
+                    "root_id":Id::from_u128(20),"target":{"actor":Id::from_u128(2),"connection":Id::from_u128(3)},
+                    "refs":[hosted["key_ref"]],"state":"active","expires_at":"2099-01-01T00:00:00Z"});
+                if *shown.lock().unwrap() {
+                    lease["show"] = json!(true);
+                }
+                ok(json!({"items":[{"id":Id::from_u128(8),"rev":"1","slug":"pay","purpose":"p",
+                    "owner":Id::from_u128(2),"visible_to":[],"writers":[],"approvers":[],
+                    "keys":[hosted],"leases":[lease]}],"total_count":1}))
+            }
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let set = [
+        "keys",
+        "set",
+        "pay/STRIPE_KEY",
+        "--host",
+        "api.stripe.com",
+        "--as",
+        "basic_user",
+    ];
+    let output = bench.zack(&set, CANARY).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert_eq!(
+        mock.op("key.set")[0].json()["use"],
+        json!({"host":"api.stripe.com","place":"basic_user"})
+    );
+    // Nothing leaves for a host that is an address, a place without a host or a split value.
+    for (bad, value) in [
+        (["--host", "127.0.0.1"], ""),
+        (["--as", "bearer"], ""),
+        (["--host", "api.stripe.com"], "12345678\nabc\n"),
+    ] {
+        let output = bench
+            .zack(
+                &[&["keys", "set", "pay/STRIPE_KEY"][..], &bad[..]].concat(),
+                value,
+            )
+            .await;
+        assert!(!output.status.success(), "{bad:?}");
+        assert!(!err(&output).contains(CANARY));
+    }
+    assert_eq!(mock.op("key.set").len(), 1);
+
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    bench.zack(&ask, "").await;
+    bench.zack(&[&ask[..], &["--show"]].concat(), "").await;
+    let asked = mock.op("key.request");
+    assert_eq!(asked[0].json().get("show"), None);
+    assert_eq!(asked[1].json()["show"], true);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "true"];
+    let output = bench.zack(&run, "").await;
+    assert!(!output.status.success());
+    for way in ["zack keys call pay/STRIPE_KEY", "--show"] {
+        assert!(err(&output).contains(way), "{}", err(&output));
+    }
+    assert!(mock.op("key.redeem").is_empty());
+    *show.lock().unwrap() = true;
+    let output = bench.zack(&run, "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(err(&output), "This program sees STRIPE_KEY.\n");
+}
+
+#[tokio::test]
 async fn one_use_credentials_are_requested_once() {
     let bench = Bench::new();
     let mock = bench.mock(vault()).await;
@@ -1901,7 +2060,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
     ];
     for (args, bytes, catalog) in [
-        (&["mcp"][..], 2904, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
+        (&["mcp"][..], 2915, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
         (
             &["mcp", "--code"],
             830,

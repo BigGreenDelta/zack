@@ -4124,6 +4124,8 @@ dependencies = [
 name = "zack-proto"
 version = "1.0.0"
 dependencies = [
+ "aho-corasick",
+ "base64 0.22.1",
  "chrono",
  "hmac",
  "schemars",
@@ -4144,6 +4146,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
+ "futures-util",
  "hex",
  "reqwest",
  "ring",
@@ -4153,6 +4156,7 @@ dependencies = [
  "sqlx",
  "tear-pbt",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tower-http",
  "tracing",
