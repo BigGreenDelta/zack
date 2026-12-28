@@ -351,7 +351,8 @@ impl Shop {
     }
     /// The agent asks, and the person presses Approve on the page.
     async fn release(&self, show: bool) -> (Value, String) {
-        self.release_all(std::slice::from_ref(&self.key), show).await
+        self.release_all(std::slice::from_ref(&self.key), show)
+            .await
     }
     async fn release_all(&self, refs: &[Value], show: bool) -> (Value, String) {
         let mut ask = json!({ "refs": refs, "minutes": 30, "reason": "Refund an order",
