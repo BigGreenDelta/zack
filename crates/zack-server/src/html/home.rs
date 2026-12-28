@@ -449,6 +449,13 @@ pub(super) fn words(code: &str) -> String {
     }
     worded(&text).into_owned()
 }
+/// A priority in words. In German "None" depends on what there is none of.
+pub(super) fn priority(code: &str) -> String {
+    match code {
+        "none" => t!("home.none_priority").into(),
+        _ => words(code),
+    }
+}
 
 /// Everything `/approve/{id}` would let this person decide now, by the rules of
 /// `decision` and of the inbox in Core. A request on an issue that is hidden from them
@@ -800,7 +807,7 @@ pub(super) async fn issue_page(
             .get::<Option<String>, _>(name)
             .unwrap_or_else(|| none.into())
     };
-    fact(t!("actions.priority"), &words(issue.get("priority")));
+    fact(t!("actions.priority"), &priority(issue.get("priority")));
     fact(t!("actions.project"), &or("project", t!("home.none")));
     fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
     let stand: Option<Value> = issue.get("stand");

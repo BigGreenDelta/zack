@@ -467,6 +467,7 @@
   "home.minutes_ago.other": "vor {{count}} Minuten",
   "home.more": "{{shown}} weitere.",
   "home.none": "Keins",
+  "home.none_priority": "Keine",
   "home.not_found": "Nicht gefunden",
   "home.nothing_here": "Hier ist nichts.",
   "home.nothing_to_see_here": "Hier gibt es nichts",

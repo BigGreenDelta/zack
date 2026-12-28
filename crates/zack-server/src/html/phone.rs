@@ -216,7 +216,7 @@ async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String,
         named("project", t!("home.none")),
     );
     let priorities = ["none", "urgent", "high", "medium", "low"];
-    let names = priorities.map(words);
+    let names = priorities.map(priority);
     let priorities: Vec<_> = priorities
         .iter()
         .zip(&names)
