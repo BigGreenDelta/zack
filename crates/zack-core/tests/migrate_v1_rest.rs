@@ -1057,11 +1057,12 @@ async fn before_the_release(w: &World) {
     call(&w.v2, ada, "issue.comment", comment).await;
     run(
         &w.v2,
-        "DROP TABLE legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
+        "DROP TABLE visits,legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
+         ALTER TABLE workspaces DROP COLUMN company;
          DROP FUNCTION zack_index_contact,zack_index_mentions,zack_mentions,zack_search_source,zack_search_document CASCADE;
          DROP FUNCTION zack_search_terms;
          DROP INDEX private_issues,private_pages,private_facts,facts_by_source,edges_by_source,entities_by_object;
-         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25)",
+         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25,88)",
     )
     .await;
 }
