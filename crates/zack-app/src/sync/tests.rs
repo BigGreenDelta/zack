@@ -1000,6 +1000,11 @@ impl Fake {
                 }
                 data
             }
+            "page.get" => {
+                let mut held = self.more.iter().rev();
+                let page = held.find(|r| input["ref"] == format!("page:{}", r.id));
+                page.unwrap().data.clone()
+            }
             _ => self.saved_object(op, input, actor),
         };
         let reply = json!({"data":data,"event_id":event,"seq":seq});
@@ -4323,7 +4328,7 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
         s.draft.title = TextEdit::new("Website");
         s.apply(Act::CreateProject);
     };
-    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None)));
+    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None, false)));
     type Make<'a> = &'a dyn Fn(&mut State);
     let all: [(&str, Make); 4] = [
         ("Next step", &step),
