@@ -680,6 +680,55 @@ async fn cleartext_from_elsewhere_is_refused() {
     }
 }
 
+/// In a container the peer is the network of Docker, never loopback.
+#[tokio::test]
+async fn a_port_for_this_machine_only_opens_the_first_page() {
+    let lab = Lab::new().await;
+    let serve = |origin: &str, local_only: bool| {
+        let mut core = Core::new(lab.core.pool.clone(), Some(root()));
+        core.public_origin = origin.into();
+        let config = ServerConfig {
+            local_only,
+            ..ServerConfig::default()
+        };
+        lab.restarted(core, config)
+    };
+    let open = serve("http://localhost:3100", true);
+    let silent = serve("http://localhost:3100", false);
+    let public = serve("https://zack.example.test", true);
+    let bridge = "172.18.0.1:4000";
+    for (server, host, proto, status) in [
+        (&open, Some("localhost:3100"), None, 200),
+        (&open, Some("127.0.0.1:3100"), None, 200),
+        (&open, Some("[::1]:3100"), None, 200),
+        // Without the setting nothing changes.
+        (&silent, Some("localhost:3100"), None, 403),
+        // A server with a public address has a proxy for that.
+        (&public, Some("localhost:3100"), None, 403),
+        (&public, Some("zack.example.test"), Some("https"), 403),
+        // Another container, a web page with a name of its own, or nobody knows.
+        (&open, Some("zack:3000"), None, 403),
+        (&open, Some("rebind.example.test:3100"), None, 403),
+        (&open, Some("localhost.example.test"), None, 403),
+        (&open, None, None, 403),
+        // A proxy that took the request in the clear.
+        (&open, Some("localhost:3100"), Some("http"), 403),
+    ] {
+        for path in ["/", "/setup.md", "/download"] {
+            let mut request =
+                Request::get(path).extension(ConnectInfo(bridge.parse::<SocketAddr>().unwrap()));
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            if let Some(proto) = proto {
+                request = request.header("x-forwarded-proto", proto);
+            }
+            let reply = server.send(request.body(Body::empty()).unwrap()).await;
+            assert_eq!(reply.status, status, "{path} {host:?} {proto:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_new_server_key_keeps_everybody_signed_in() {
     let lab = Lab::new().await;

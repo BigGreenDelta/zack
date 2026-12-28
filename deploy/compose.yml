@@ -1,6 +1,6 @@
 # Zack, its Postgres and, on a server, Caddy for the certificate.
 # Start it with up.sh, which writes .env once.
-name: ${ZACK_NAME:-zack}
+name: ${ZACK_NAME:?run up.sh first}
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -24,16 +24,20 @@ services:
       db:
         condition: service_healthy
     # Only this computer reaches the port. From outside, Caddy is the way in.
-    ports: ["127.0.0.1:${ZACK_PORT:-3000}:3000"]
+    # ZACK_LOCAL_ONLY below relies on the 127.0.0.1 here.
+    ports: ["127.0.0.1:${ZACK_PORT:?run up.sh first}:3000"]
     environment:
       # Migrations run as the owner. Requests run under row security.
       MIGRATION_DATABASE_URL: postgres://zack:${DB_PASSWORD}@db:5432/zack
       DATABASE_URL: postgres://zack:${DB_PASSWORD}@db:5432/zack?options[role]=zack_runtime
-      ZACK_PUBLIC_ORIGIN: ${ZACK_PUBLIC_ORIGIN}
+      # https://<domain>, or http://localhost:<port> without one
+      ZACK_PUBLIC_ORIGIN: ${ZACK_DOMAIN:+https://}${ZACK_DOMAIN:-http://localhost:${ZACK_PORT}}
       # A localhost origin listens on loopback only, which Docker cannot reach.
       ZACK_BIND_ADDR: 0.0.0.0
-      ZACK_TRUST_PROXY: ${ZACK_TRUST_PROXY:-}
-      ZACK_REQUEST_SECRET_KEY: ${ZACK_REQUEST_SECRET_KEY}
+      # Without a domain, whoever comes in came through the port above.
+      ZACK_LOCAL_ONLY: "1"
+      ZACK_TRUST_PROXY: ${ZACK_DOMAIN:+1}
+      ZACK_REQUEST_SECRET_KEY: ${ZACK_REQUEST_SECRET_KEY:?run up.sh first}
       ZACK_PREVIOUS_REQUEST_SECRET_KEY: ${ZACK_PREVIOUS_REQUEST_SECRET_KEY:-}
       ZACK_KEY_EPOCH: ${ZACK_KEY_EPOCH:-}
       ZACK_GITHUB_WEBHOOK_SECRET: ${ZACK_GITHUB_WEBHOOK_SECRET:-}

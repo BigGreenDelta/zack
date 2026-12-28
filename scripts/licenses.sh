@@ -23,6 +23,12 @@ cargo metadata --locked --format-version 1 > "$tmp/metadata.json"
 {
   echo "Zack is under the MIT licence, see LICENSE. It contains the work of others, under the licences below."
   echo
+  echo "The Rust standard library ($(rustc --version | cut -d ' ' -f 1,2)) is built in as well."
+  echo "Copyright (c) The Rust Project Contributors, MIT or Apache-2.0. Both texts are below."
+  echo "Its own parts: https://github.com/rust-lang/rust/blob/$(rustc --version | cut -d ' ' -f 2)/COPYRIGHT"
+  echo
+  echo "The server image also has packages of Debian. Their notices are in the image: /usr/share/doc/*/copyright"
+  echo
   cat "$tmp/crates.txt"
   # The app embeds its fonts.
   for font in crates/zack-app/assets/fonts/*.txt; do

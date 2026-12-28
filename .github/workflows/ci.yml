@@ -162,7 +162,7 @@ jobs:
       - run: docker compose build --build-arg "ZACK_GIT_SHA=$GITHUB_SHA"
       - name: The one command people start Zack with
         run: |
-          shellcheck deploy/*.sh scripts/licenses.sh
+          shellcheck deploy/*.sh scripts/licenses.sh scripts/server-image*.sh
           ZACK_IMAGE=zack-v2-local-zack deploy/up.test.sh
       - name: Start the stack and check health
         run: |

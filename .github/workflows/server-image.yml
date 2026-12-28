@@ -1,11 +1,11 @@
 name: Server image
 
-# Publishing a release v2-desktop-<version> also publishes the server of that version:
-# ghcr.io/<owner>/zack:<version> and, for the newest version, :latest. For Intel, AMD and ARM.
+# Publishing a release v2-desktop-<version> also publishes the server of that version, for Intel, AMD and ARM:
+# ghcr.io/<owner>/zack:<version>. When everybody can download it and it is the newest finished release,
+# :latest moves to it, last of all.
 #
 # Without a published release nothing leaves this workflow. A pull request that touches the image,
-# and a run by hand without a tag, build and start both images and push them to a registry
-# that lives inside the job.
+# and a run by hand without a tag, stop after trying both images from a registry inside the job.
 on:
   release:
     types: [published]
@@ -16,15 +16,18 @@ on:
       - "deploy/**"
       - "scripts/licenses*"
       - "scripts/licenses/**"
-      - scripts/push-image.sh
+      - "scripts/server-image*"
       - .github/workflows/server-image.yml
   workflow_dispatch:
     inputs:
       tag:
         description: "v2-desktop-X.Y.Z, already published. Leave empty to only try it"
+      only_latest:
+        description: "The image of this tag is published already. Only move latest to it"
+        type: boolean
 
 concurrency:
-  group: server-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  group: server-image-${{ inputs.tag || github.event.release.tag_name || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -34,6 +37,25 @@ env:
   RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
+  # up.sh against a stand-in for Docker, stopped after every line, in the two shells that Linux has as sh.
+  installer:
+    if: github.event_name == 'pull_request'
+    strategy:
+      matrix:
+        shell:
+          - python:3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+          - python:3-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+    name: installer-${{ strategy.job-index }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm --network none -v "$PWD/deploy:/deploy:ro" "$SHELL_IMAGE" python3 /deploy/up.table.py
+        env:
+          SHELL_IMAGE: ${{ matrix.shell }}
+
   prepare:
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v2-desktop-')
     runs-on: ubuntu-24.04
@@ -41,9 +63,9 @@ jobs:
     outputs:
       commit: ${{ steps.what.outputs.commit }}
       version: ${{ steps.what.outputs.version }}
-      tags: ${{ steps.what.outputs.tags }}
+      publish: ${{ steps.what.outputs.publish }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.event.release.tag_name || github.sha }}
           persist-credentials: false
@@ -54,20 +76,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          tags=
+          publish=false
           if [ -n "$TAG" ]; then
             [ "$TAG" = "v2-desktop-$version" ] || { echo "::error::$TAG is not version $version."; exit 1; }
-            published=$(gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName | select(startswith("v2-desktop-"))')
-            grep -qxF "$TAG" <<< "$published" || { echo "::error::$TAG is not a published release."; exit 1; }
-            tags=$version
-            # Repeating an old release must not take everybody back to it: its server cannot read a newer database.
-            newest=$(grep -v -- '-.*-.*-' <<< "$published" | sort -V | tail -1)
-            if [ "$TAG" = "$newest" ]; then tags="$version latest"; fi
+            [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false ] || { echo "::error::$TAG is not a published release."; exit 1; }
+            publish=true
           fi
-          { echo "commit=$(git rev-parse HEAD)"; echo "version=$version"; echo "tags=$tags"; } | tee -a "$GITHUB_OUTPUT"
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: scripts/licenses.sh
-      - uses: actions/upload-artifact@v7
+          { echo "commit=$(git rev-parse HEAD)"; echo "version=$version"; echo "publish=$publish"; } | tee -a "$GITHUB_OUTPUT"
+      - if: ${{ !inputs.only_latest }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          scripts/licenses.sh
+      - if: ${{ !inputs.only_latest }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-licenses
           path: THIRD_PARTY_LICENSES.txt
@@ -75,6 +96,7 @@ jobs:
 
   build:
     needs: prepare
+    if: ${{ !inputs.only_latest }}
     name: build-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -88,63 +110,93 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: server-licenses
-      - name: Build
-        run: |
+      - run: |
           docker build --tag zack-server --build-arg "ZACK_GIT_SHA=$COMMIT" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.description=Zack server: one inbox for all your coding agents" \
             --label "org.opencontainers.image.licenses=MIT" \
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$COMMIT" .
-      - name: Start it the way people do
-        run: |
           test "$(docker image inspect -f '{{.Architecture}}' zack-server)" = "$ARCH"
           docker run --rm zack-server test -s THIRD_PARTY_LICENSES.txt
-          ZACK_IMAGE=zack-server deploy/up.test.sh
-      - run: docker save zack-server | gzip > "$ARCH.tar.gz"
-      - uses: actions/upload-artifact@v7
+          docker save zack-server | gzip > "$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.arch }}
           path: ${{ matrix.arch }}.tar.gz
-          retention-days: 3
+          retention-days: 1
           if-no-files-found: error
 
-  rehearse:
+  # One image for both, as files. From here on they do not change: these are tried, and these go out.
+  pack:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    services:
-      registry:
-        image: registry:2
-        ports: ["5000:5000"]
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: images
+          path: built
           pattern: image-*
           merge-multiple: true
-      - name: Push to a registry inside this job and read it back
+      - id: pack
         run: |
-          digest=$(INSECURE=1 scripts/push-image.sh localhost:5000/zack images 0.0.0 latest)
-          docker buildx imagetools inspect localhost:5000/zack:latest | tee image.txt
-          grep -q "$digest" image.txt
-          grep -q 'linux/amd64' image.txt
-          grep -q 'linux/arm64' image.txt
-          ZACK_IMAGE=localhost:5000/zack:latest deploy/up.test.sh
+          digest=$(scripts/server-image.sh pack built image)
+          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
+          scripts/server-image.test.sh image "$digest"
+          tar -cf image.tar image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-image
+          path: image.tar
+          retention-days: 14
+          if-no-files-found: error
+
+  rehearse:
+    needs: pack
+    name: rehearse-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    services:
+      registry:
+        image: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports: ["5000:5000"]
+    env:
+      DIGEST: ${{ needs.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-image
+      - name: Download it by its digest and start it the way people do
+        run: |
+          tar -xf image.tar
+          scripts/server-image.sh push image "$DIGEST" localhost:5000/zack 0.0.0
+          docker pull "localhost:5000/zack@$DIGEST"
+          test "$(docker image inspect -f '{{.Architecture}}' "localhost:5000/zack@$DIGEST")" = "${{ matrix.arch }}"
+          ZACK_IMAGE="localhost:5000/zack@$DIGEST" deploy/up.test.sh
 
   publish:
-    needs: [prepare, rehearse]
-    if: needs.prepare.outputs.tags != ''
+    needs: [prepare, pack, rehearse]
+    if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -154,35 +206,75 @@ jobs:
       attestations: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/zack
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DIGEST: ${{ needs.pack.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: images
-          pattern: image-*
-          merge-multiple: true
-      - id: push
-        env:
+          name: server-image
+      - env:
           TOKEN: ${{ github.token }}
-          TAGS: ${{ needs.prepare.outputs.tags }}
         run: |
+          tar -xf image.tar
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          # shellcheck disable=SC2086 # one or two tags
-          digest=$(scripts/push-image.sh "$IMAGE" images $TAGS)
-          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
-      # Signed: gh attestation verify oci://ghcr.io/<owner>/zack:<version> --owner <owner>
-      - uses: actions/attest@v4
+          scripts/server-image.sh push image "$DIGEST" "$IMAGE" "$VERSION"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-digest: ${{ env.DIGEST }}
           push-to-registry: true
           create-storage-record: false
-      - name: Can everybody download it?
+
+  latest:
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && (needs.publish.result == 'success' || inputs.only_latest) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Two releases at once: one after the other, and each looks again which one is the newest.
+    concurrency:
+      group: server-image-latest
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/zack
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - id: image
         run: |
-          docker logout ghcr.io
-          docker buildx imagetools inspect "$IMAGE@${{ steps.push.outputs.digest }}" || {
-            echo "::error::The image is there, but private. Make it public once: https://github.com/users/$GITHUB_REPOSITORY_OWNER/packages/container/zack/settings, then run this job again."
+          digest=$(scripts/server-image.sh digest "$IMAGE:$VERSION")
+          [ -n "$digest" ] || { echo "::error::$IMAGE:$VERSION is not published."; exit 1; }
+          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
+      - name: It is signed by this workflow
+        run: gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/server-image.yml"
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+      - name: Everybody can download it
+        run: |
+          scripts/server-image.sh public "$IMAGE" "$DIGEST" || {
+            echo "::error::The image is there, but private. Make it public once: https://github.com/users/$GITHUB_REPOSITORY_OWNER/packages/container/zack/settings, then run the failed job again."
             exit 1
           }
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+      # Asked now, not when the run began. An older server cannot read a newer database, so latest never goes back.
+      - name: Move latest, if this is the newest finished release
+        run: |
+          newest=$(gh release list --limit 200 --json tagName,isDraft,isPrerelease | scripts/server-image.sh newest)
+          if [ "$newest" = "v2-desktop-$VERSION" ]; then
+            scripts/server-image.sh tag "$IMAGE" "$DIGEST" latest
+          else
+            echo "::notice::latest stays. The newest finished release is ${newest:-none}. If $VERSION stops being a prerelease, run this by hand with its tag and only_latest."
+          fi
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}

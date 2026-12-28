@@ -139,7 +139,7 @@ async fn serve() -> Result<(), String> {
     if !address.ip().is_loopback() {
         if dev {
             tracing::warn!("development mode is reachable from other machines without TLS");
-        } else if !config.trust_proxy {
+        } else if !config.trust_proxy && !(config.local_only && is_loopback(&core.public_origin)) {
             tracing::warn!(
                 "requests from other machines get 403 until ZACK_TRUST_PROXY=1 confirms a TLS ingress"
             );

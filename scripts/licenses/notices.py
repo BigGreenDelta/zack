@@ -16,11 +16,17 @@ for part in text.split("=" * 80):
         bare |= set(re.findall(r"^  (\S+) (\d\S*)", head, re.M))
 
 lines, files, missing = {}, {}, []
+
+
+def folder_of(package):
+    return pathlib.Path(package["manifest_path"]).parent
+
+
 for package in json.load(sys.stdin)["packages"]:
     crate = (package["name"], package["version"])
     if crate not in used:
         continue
-    folder = pathlib.Path(package["manifest_path"]).parent
+    folder = folder_of(package)
     folders = [folder]
     if (package["source"] or "").startswith("git+"):  # up to the top of the checkout
         while not (folder / ".git").exists() and folder != folder.parent and not (folder / ".cargo-ok").exists():
@@ -39,13 +45,20 @@ for package in json.load(sys.stdin)["packages"]:
                 if crate in bare:
                     lines.setdefault(line, []).append(" ".join(crate))
     if crate in bare and not found:
-        missing.append(" ".join(crate))
+        # Some name the holder only in the README, or as the authors of the crate.
+        readme = "".join(f.read_text(errors="replace") for f in folder_of(package).glob("README*"))
+        named = re.findall(r"^Copyright (?:\([cC]\)|©).*$", readme, re.M)
+        named = named or ["Authors: " + ", ".join(package["authors"])] * bool(package["authors"])
+        for line in named:
+            lines.setdefault(line, []).append(" ".join(crate))
+        if not named:
+            missing.append(" ".join(crate))
 
 rule = "=" * 80
 print(f"\n{rule}\nCopyright lines of the crates whose licence text above has none")
 for line, crates in sorted(lines.items()):
     print(f"\n{line}\n  " + ", ".join(sorted(set(crates))))
 if missing:
-    print("\nThese name no holder: " + ", ".join(sorted(missing)))
+    sys.exit("No holder found for " + ", ".join(sorted(missing)) + ". Look at the crate and name it here.")
 for body, crates in files.items():
     print(f"\n{rule}\nNotices of {', '.join(sorted(set(crates)))}\n{'-' * 80}\n{body}")
