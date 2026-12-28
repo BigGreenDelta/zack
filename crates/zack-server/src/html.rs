@@ -1,6 +1,12 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
+mod assets;
+mod decide;
 mod home;
+mod lists;
+mod long;
+mod wiki;
+mod write;
 
 use crate::{
     App, AppRef, Problem,
@@ -19,7 +25,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::Value;
@@ -36,19 +41,15 @@ use zack_proto::{
 
 /// Every page stays strictly below this many uncompressed UTF-8 bytes.
 pub const PAGE_LIMIT: usize = 50_000;
-const CSS: &str = include_str!("style.css");
-/// The file is final: only its two gradient stops follow the theme, by CSS.
-const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
 const ICON: &str = include_str!("../../../docs/brand/app-icon.svg");
 /// The way back from every page that has nothing left to do. The front page signs in first.
 pub(crate) const BACK: &str = "<p class=\"back\"><a href=\"/\">← Back to inbox</a></p>";
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let hash = STANDARD.encode(sha256(CSS.as_bytes()));
-    format!("default-src 'none'; style-src 'sha256-{hash}'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-        .parse()
-        .expect("policy characters")
+    HeaderValue::from_static(
+        "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    )
 });
 
 /// A program that calls a wrong address gets the plain error, a person gets a page.
@@ -73,6 +74,8 @@ pub fn routes() -> Router<Arc<App>> {
             "/issues/{id}",
             routing::get(home::issue).post(home::issue_post),
         )
+        .route("/comments/{id}", routing::get(home::comment))
+        .route("/facts/{id}", routing::get(home::fact))
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -83,13 +86,21 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
         .merge(files())
+        .route("/assets/{name}", routing::get(assets::serve))
+        .merge(lists::routes())
+        .merge(write::routes())
+        .merge(wiki::routes())
         .route("/connect", routing::get(connect_front))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
+        .route("/approve/{id}/all", routing::get(decide::all))
         // Cards from the vault carry this path.
         .route(
             "/requests/{id}",
-            routing::get(async |Path(id): Path<Id>| redirect(&format!("/approve/{id}"))),
+            routing::get(async |Path(id): Path<String>| match id.parse::<Id>() {
+                Ok(id) => redirect(&format!("/approve/{id}")),
+                Err(_) => failed(ErrorCode::NotFound),
+            }),
         )
         .route("/download", routing::get(download))
         .route("/setup.md", routing::get(setup))
@@ -177,9 +188,21 @@ fn layout(status: u16, title: &str, attributes: &str, main: &str) -> Response {
 }
 /// `head` adds tags to the head, already escaped. Everything else uses `layout`.
 fn document(status: u16, title: &str, attributes: &str, head: &str, main: &str) -> Response {
+    frame(status, title, attributes, head, "", main)
+}
+/// `nav` leads to the other pages of somebody who is signed in.
+fn frame(
+    status: u16,
+    title: &str,
+    attributes: &str,
+    head: &str,
+    nav: &str,
+    main: &str,
+) -> Response {
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"48x48\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"Home\">{WORDMARK}</a></header><main>{main}</main></body></html>",
-        esc(title)
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"48x48\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><link rel=\"stylesheet\" href=\"/assets/{}\"></head><body{attributes}><header><a href=\"/\" aria-label=\"Zack\" title=\"Home\"></a></header>{nav}<main>{main}</main></body></html>",
+        esc(title),
+        assets::style()
     );
     if html.len() >= PAGE_LIMIT {
         tracing::error!(bytes = html.len(), "page over its limit");
@@ -277,6 +300,8 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    /// Proof that a change too long for its card was opened to its end.
+    whole: String,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -751,7 +776,8 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
     };
     run.await.unwrap_or_else(failed)
 }
-async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCode> {
+/// The body of a form that one of our own pages sent.
+async fn posted(app: &App, request: Request) -> Result<(Parts, Bytes), ErrorCode> {
     let (parts, body): (Parts, Bytes) = read(request).await.map_err(|p: Problem| p.0.code)?;
     if !auth::same_origin(app, &parts.headers) {
         return Err(ErrorCode::Forbidden);
@@ -761,6 +787,10 @@ async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCo
     if !form {
         return Err(ErrorCode::InvalidInput);
     }
+    Ok((parts, body))
+}
+async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCode> {
+    let (parts, body) = posted(app, request).await?;
     let form = fields(&parts.headers, &body).await?;
     Ok((parts, form))
 }
@@ -809,13 +839,15 @@ struct Decision {
     /// What a question was answered with.
     said: Option<String>,
     expires: Option<Time>,
+    /// After this one is closed: where the next waits, its question and how many there are.
+    next: Option<(String, String, i64)>,
 }
 /// What the card shows of each value, of the list, and of all values together.
 const VALUE: usize = 600;
 const FIELDS: usize = 20;
-const VALUES: usize = 20_000;
+const VALUES: usize = 4_500;
 const TOO_LARGE: &str =
-    "Change too large for quick approval — review full diff in Zack desktop app";
+    "This change is too long for one card. Read all of it, and approve it at the end.";
 const STALE: &str = "This changed after the suggestion was made, so it cannot be approved any more. Reject it and ask for a new one.";
 const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
@@ -908,7 +940,8 @@ fn key_question(receiver: &str, keys: usize) -> String {
 fn proposal_question(op: &str, title: &str) -> String {
     match op {
         "issue.create" => format!("Create the issue “{title}”?"),
-        "issue.update" => "Change this issue?".into(),
+        "issue.update" if title.is_empty() => "Change this issue?".into(),
+        "issue.update" => format!("Change “{title}”?"),
         _ => format!("Publish the page “{title}”?"),
     }
 }
@@ -1016,6 +1049,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         stale: false,
         said: row.get("said"),
         expires: row.get("deadline"),
+        next: None,
     };
     if found.withheld {
         return Ok(Some(found));
@@ -1244,6 +1278,12 @@ async fn proposal(
     } else {
         None
     };
+    // An update is named after the issue as it is, not after a title it suggests.
+    let title = match &issue {
+        Some(issue) => issue.title.clone(),
+        None if op == "issue.update" => String::new(),
+        None => title,
+    };
     let object = |kind: &str| Ref::Object {
         kind: kind.into(),
         id: row.get("target_id"),
@@ -1290,6 +1330,7 @@ async fn proposal(
         stale: false,
         said: None,
         expires: row.get("expires_at"),
+        next: None,
     };
     Ok(Some((found, draft)))
 }
@@ -1310,6 +1351,13 @@ fn withheld(status: u16) -> Response {
         "You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.",
     )
 }
+/// Bytes of markup for the question, one line of context and one answer to pick.
+const QUESTION: usize = 1_600;
+const REASON: usize = 800;
+const ANSWER: usize = 700;
+const ANSWERS: usize = 3_000;
+
+/// The question first, then what helps to decide, then the buttons where a thumb rests.
 fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&str>) -> Response {
     if d.withheld {
         return withheld(status);
@@ -1324,7 +1372,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     let _ = write!(
         out,
         "<div class=\"top\"><b>{}</b><span>{why}</span>",
-        cut(&d.requester, 80)
+        fit(&d.requester, 160)
     );
     if let Some(issue) = &d.issue {
         let _ = write!(
@@ -1332,42 +1380,51 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             "<a class=\"chip\" href=\"/issues/{}\">Z-{} {}</a>",
             issue.id,
             issue.number,
-            cut(&issue.title, 60)
+            fit(&issue.title, 120)
         );
     }
-    let _ = write!(out, "</div><h1>{}</h1>", cut(&d.question, 1000));
+    let _ = write!(out, "</div><h1>{}</h1>", fit(&d.question, QUESTION));
+    let mut whole = fits(&d.question, QUESTION);
     for text in &d.context {
-        let _ = write!(out, "<p>{}</p>", cut(text, 1500));
+        whole &= fits(text, REASON);
+        let _ = write!(out, "<p>{}</p>", fit(text, REASON));
     }
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
         let _ = write!(
             out,
             "<div class=\"route\"><b>{}</b><span>to</span><b>{}</b>",
-            cut(&d.requester, 80),
-            cut(receiver, 80)
+            fit(&d.requester, 160),
+            fit(receiver, 160)
         );
         // Many agents are named after their machine. Once is enough then.
         if let Some(machine) = d.machine.as_ref().filter(|m| *m != receiver) {
-            let _ = write!(out, "<span>on {}</span>", cut(machine, 80));
+            let _ = write!(out, "<span>on {}</span>", fit(machine, 160));
         }
         out.push_str("</div>");
     } else if let Some(machine) = &d.machine {
-        let _ = write!(out, "<p>For use on {}</p>", cut(machine, 80));
+        let _ = write!(out, "<p>For use on {}</p>", fit(machine, 160));
     }
     let mut rows = String::new();
     if !d.keys.is_empty() {
         rows.push_str("<dt>Keys</dt><dd>");
-        for key in d.keys.iter().take(30) {
+        let start = rows.len();
+        let mut shown = 0;
+        for key in &d.keys {
             let (collection, name) = key.split_once('/').unwrap_or(("", key));
-            let _ = write!(
-                rows,
+            let piece = format!(
                 "<code>{}</code><span class=\"fine\">{}, the value stays in the vault</span>",
-                cut(name, 120),
-                cut(collection, 60)
+                fit(name, 200),
+                fit(collection, 100)
             );
+            if rows.len() + piece.len() > start + 2_400 {
+                break;
+            }
+            rows.push_str(&piece);
+            shown += 1;
         }
-        if d.keys.len() > 30 {
-            let _ = write!(rows, "<p>and {} more</p>", d.keys.len() - 30);
+        if d.keys.len() > shown {
+            whole = false;
+            let _ = write!(rows, "<p>and {} more</p>", d.keys.len() - shown);
         }
         rows.push_str("</dd>");
     }
@@ -1377,10 +1434,11 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             .and_then(|s| s[name].as_str())
             .filter(|s| !s.is_empty())
         {
-            let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", cut(text, 300));
+            let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, 500));
         }
     }
-    let shown = d.shown().0;
+    let (shown, all) = d.shown();
+    whole &= all || d.unseen;
     for [name, before, after] in &shown {
         let _ = write!(rows, "<dt>{name}</dt><dd>");
         if !before.is_empty() {
@@ -1391,7 +1449,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     if d.changes.len() > shown.len() {
         let _ = write!(
             rows,
-            "<dt>More</dt><dd>{} further fields. Open the app to see all.</dd>",
+            "<dt>More</dt><dd>{} further fields</dd>",
             d.changes.len() - shown.len()
         );
     }
@@ -1405,24 +1463,54 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
     }
+    let path = format!("/approve/{}", d.id);
+    let answers = answers(d);
+    whole &= answers.whole;
+    let blocked = d.open() && !matches!(d.kind, Kind::Ask | Kind::Handoff);
+    let long = blocked && d.blocked() == Some(TOO_LARGE);
+    if !whole && !long {
+        let _ = write!(
+            out,
+            "<p class=\"next\"><a href=\"{path}/all\">Read all of it</a></p>"
+        );
+    }
     if !d.open() {
         if let Some(said) = &d.said {
-            let _ = write!(out, "<blockquote>{}</blockquote>", cut(said, 1500));
+            let _ = write!(out, "<blockquote>{}</blockquote>", fit(said, 6_000));
         }
         let class = if d.agreed() { "ok" } else { "no" };
         let _ = write!(
             out,
-            "<p class=\"{class}\" role=\"status\">{}</p>{BACK}",
+            "<p class=\"{class}\" role=\"status\">{}</p>",
             d.outcome()
         );
-        return page(status, "Decision", &out);
+        if let Some((href, question, total)) = &d.next {
+            let _ = write!(
+                out,
+                "<div class=\"after\"><p>{} still {} for you: {question}</p><a class=\"p\" href=\"{href}\">Next decision</a></div>",
+                if *total == 1 {
+                    "One".into()
+                } else {
+                    total.to_string()
+                },
+                if *total == 1 { "waits" } else { "wait" },
+            );
+        }
+        out.push_str(BACK);
+        let main = format!("<article class=\"card\">{out}</article>");
+        return lists::shell(status, "Decision", lists::Tab::Inbox, &main);
     }
-    let path = format!("/approve/{}", d.id);
     let form = format!(
-        "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">",
+        "<form method=\"post\" action=\"{path}\"{}><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">",
+        if d.kind == Kind::Ask {
+            " data-keep=\"answer\""
+        } else {
+            ""
+        },
         csrf(app, &holder(caller), &path),
         d.rev
     );
+    out.push_str("<div class=\"act\">");
     out.push_str(&form);
     if !d.keys.is_empty() {
         // The vault accepts only the requested time for a key card. A release
@@ -1444,9 +1532,6 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         }
         out.push_str("</fieldset>");
     }
-    let button = |class: &str, action: &str, label: &str| {
-        format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
-    };
     match d.kind {
         Kind::Handoff if !d.keys.is_empty() => {
             out.push_str(&button(
@@ -1466,31 +1551,86 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             out.push_str(&button("", "reject", "Reject"));
         }
         Kind::Ask => {
-            for (n, option) in d.options.iter().enumerate().take(12) {
-                let best = d.recommended.as_ref() == Some(option);
-                out.push_str(&button(
-                    if best { "p" } else { "" },
-                    &format!("option:{n}"),
-                    &cut(option, 300),
-                ));
-            }
+            out.push_str(&answers.html);
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}");
-            out.push_str("<label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\" maxlength=\"4000\"></textarea></label>");
-            out.push_str(&button("", "answer", "Send answer"));
+            let _ = write!(
+                out,
+                "<label class=\"f\">{}<textarea class=\"t\" name=\"answer\" rows=\"2\" maxlength=\"4000\"></textarea></label>",
+                if d.options.is_empty() {
+                    "Your answer"
+                } else {
+                    "Or answer in your own words"
+                }
+            );
+            let class = if d.options.is_empty() { "p" } else { "" };
+            out.push_str(&button(class, "answer", "Send answer"));
         }
         _ => {
             match d.blocked() {
                 Some(reason) => {
                     let _ = write!(out, "<p role=\"status\">{reason}</p>");
+                    if long {
+                        let _ = write!(
+                            out,
+                            "<a class=\"p\" href=\"{path}/all\">Read the whole change</a>"
+                        );
+                    }
                 }
                 None => out.push_str(&button("p", "approve", "Approve")),
             }
             out.push_str(&button("", "reject", "Reject"));
         }
     }
-    let _ = write!(out, "{}</form>{BACK}", signed_in_as(caller));
-    page(status, "Decision", &out)
+    let _ = write!(
+        out,
+        "<div class=\"who\"><span>Signed in as {}</span><button class=\"q\" name=\"action\" value=\"signout\" formnovalidate>Use another account</button></div></form></div>",
+        fit(&caller.name, 160)
+    );
+    let main = format!("{BACK}<article class=\"card\">{out}</article>");
+    let script = lists::script();
+    document(status, "Decision", " class=\"decide\"", &script, &main)
+}
+fn button(class: &str, action: &str, label: &str) -> String {
+    format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
+}
+struct Answers {
+    html: String,
+    /// Every answer is there in full.
+    whole: bool,
+}
+/// One button per offered answer. The recommended one comes first and says so.
+fn answers(d: &Decision) -> Answers {
+    let mut found = Answers {
+        html: String::new(),
+        whole: true,
+    };
+    let best = |option: &String| d.recommended.as_ref() == Some(option);
+    let mut order: Vec<_> = d.options.iter().enumerate().collect();
+    order.sort_by_key(|(_, option)| !best(option));
+    for (n, option) in order {
+        let label = format!(
+            "{}{}",
+            fit(option, ANSWER),
+            if best(option) {
+                "<small>Recommended</small>"
+            } else {
+                ""
+            }
+        );
+        let piece = button(
+            if best(option) { "p" } else { "" },
+            &format!("option:{n}"),
+            &label,
+        );
+        found.whole &= fits(option, ANSWER);
+        if !found.html.is_empty() && found.html.len() + piece.len() > ANSWERS {
+            found.whole = false;
+            break;
+        }
+        found.html.push_str(&piece);
+    }
+    found
 }
 
 const APPROVE_INTRO: &str = "<h1>Sign in to decide</h1><p>Somebody is waiting for your decision. Details appear after you sign in.</p>";
@@ -1511,9 +1651,12 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
         if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
             return Ok(redirect(&format!("/approve/{handoff}")));
         }
-        let found = decision(&app, &caller, id)
+        let mut found = decision(&app, &caller, id)
             .await?
             .ok_or(ErrorCode::NotFound)?;
+        if !found.open() {
+            found.next = home::next(&app, &caller).await?;
+        }
         Ok(card(&app, &caller, &found, 200, None))
     };
     run.await.unwrap_or_else(failed)
@@ -1647,7 +1790,12 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if !current.open() {
             return again(410, "This is already closed. Your tap changed nothing.");
         }
-        if let Some(reason) = current.blocked().filter(|_| form.action == "approve") {
+        let read = |reason: &&str| {
+            let end = decide::read_to_the_end(&current);
+            *reason == TOO_LARGE && csrf_valid(&app, &holder(&caller), &end, &form.whole)
+        };
+        let blocked = current.blocked().filter(|reason| !read(reason));
+        if let Some(reason) = blocked.filter(|_| form.action == "approve") {
             return again(413, reason);
         }
         let input = match command(&current, &form) {
@@ -1933,6 +2081,7 @@ mod tests {
             stale: false,
             said: None,
             expires: None,
+            next: None,
         };
         let press = |d: &Decision, action: &str, minutes| {
             command(

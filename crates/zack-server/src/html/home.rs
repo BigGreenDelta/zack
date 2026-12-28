@@ -1,23 +1,26 @@
-//! The front page: sign-in, then what waits for this person, open issues and the wiki.
-//! Issues and pages open read-only. Hidden and missing records give the same answer.
-use super::*;
+//! The front page: sign-in, then what waits for this person, and one issue or page at a time.
+//! Hidden and missing records give the same answer.
+use super::{lists::*, long::*, *};
 use sqlx::postgres::PgRow;
-use zack_core::page_visible;
 use zack_proto::{Fact, FactListInput, List, Page};
 
-/// Rows per list on the front page.
-const ROWS: i64 = 20;
-const COMMENTS: i64 = 30;
+/// Decisions on one page, and issues and pages below them.
+const NEEDS: i64 = 15;
+const RECENT: i64 = 5;
+const COMMENTS: i64 = 10;
+const FACTS: u32 = 8;
+/// Bytes of markup for the comments of one page.
+const TALK: usize = 5_500;
 
 /// Collects whole pieces of markup up to a size in bytes, so no stored text can push a
 /// page over its limit or cut it inside a tag.
-struct Bounded {
-    html: String,
+pub(super) struct Bounded {
+    pub html: String,
     left: usize,
     full: bool,
 }
 impl Bounded {
-    fn new(left: usize) -> Self {
+    pub fn new(left: usize) -> Self {
         Self {
             html: String::new(),
             left,
@@ -25,7 +28,7 @@ impl Bounded {
         }
     }
     /// Whether the piece fitted. Nothing is added after the first one that did not.
-    fn push(&mut self, piece: &str) -> bool {
+    pub fn push(&mut self, piece: &str) -> bool {
         self.full |= piece.len() > self.left;
         if !self.full {
             self.left -= piece.len();
@@ -37,8 +40,8 @@ impl Bounded {
 
 // Markdown
 
-/// One line of a stored text can be as long as the text.
-const LINE: usize = 4_000;
+/// One line of a stored text can be as long as the text. A part of it never is.
+const LINE: usize = 6_000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Block {
@@ -79,10 +82,37 @@ impl Writer<'_> {
         }
     }
 }
+/// The parts of a Markdown text that each fit on a page.
+pub(super) fn leaves(text: &str) -> Vec<std::ops::Range<usize>> {
+    parts(text, |piece| {
+        // The tags of the longest block, for a line that opens one.
+        inline(piece).len().max(exact(piece).len()) + 25
+    })
+}
+/// One part of a longer text. It may begin inside a code block.
+pub(super) fn markdown_part(text: &str, part: std::ops::Range<usize>) -> String {
+    let mut fence = None;
+    for line in text[..part.start].lines().map(str::trim) {
+        match fence {
+            Some(mark) if line.starts_with(mark) => fence = None,
+            None => fence = FENCES.into_iter().find(|m| line.starts_with(m)),
+            _ => {}
+        }
+    }
+    let mut out = Bounded::new(2 * PART);
+    blocks(&text[part], fence, &mut out);
+    out.html
+}
+const FENCES: [&str; 2] = ["```", "~~~"];
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
 fn markdown(text: &str, out: &mut Bounded) {
+    blocks(text, None, out);
+}
+fn blocks(text: &str, mut fence: Option<&'static str>, out: &mut Bounded) {
     let mut w = Writer { out, open: None };
-    let mut fence = None;
+    if fence.is_some() {
+        w.within(Block::Pre);
+    }
     for line in text.lines() {
         if w.out.full {
             break;
@@ -105,7 +135,7 @@ fn markdown(text: &str, out: &mut Bounded) {
             }
             continue;
         }
-        if let Some(mark) = ["```", "~~~"].into_iter().find(|m| bare.starts_with(m)) {
+        if let Some(mark) = FENCES.into_iter().find(|m| bare.starts_with(m)) {
             fence = Some(mark);
             w.close();
             w.within(Block::Pre);
@@ -201,7 +231,7 @@ const INTRO: &str = "<h1>Sign in to Zack</h1><p>We mail you a code. There is no 
 
 /// Below the sign-in and at the end of the home page.
 pub(super) const GET_ZACK: &str = "<p class=\"more\"><a href=\"/download\">Get the Zack app</a><a href=\"/connect\">Enter a code</a></p>";
-fn front(path: &str) -> SignIn<'_> {
+pub(super) fn front(path: &str) -> SignIn<'_> {
     SignIn {
         path,
         intro: INTRO,
@@ -209,7 +239,7 @@ fn front(path: &str) -> SignIn<'_> {
     }
 }
 /// The two sign-in steps on a page that takes no other form.
-async fn enter(app: &Arc<App>, path: &str, request: Request) -> Response {
+pub(super) async fn enter(app: &Arc<App>, path: &str, request: Request) -> Response {
     let run = async {
         let (parts, form) = submitted(app, request).await?;
         Ok(match person(app, &parts).await? {
@@ -220,15 +250,50 @@ async fn enter(app: &Arc<App>, path: &str, request: Request) -> Response {
     run.await.unwrap_or_else(failed)
 }
 
-pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
+/// A page for somebody signed in. Everybody else signs in at the same address first.
+pub(super) async fn signed(
+    app: &App,
+    request: Request,
+    path: &str,
+    show: impl AsyncFnOnce(Caller, Look) -> Result<Response, ErrorCode>,
+) -> Response {
     let (parts, _) = request.into_parts();
     let run = async {
-        match person(&app, &parts).await? {
-            Some(caller) => overview(&app, &caller).await,
-            None => Ok(front("/").show(&app, &parts, 200, None)),
+        match person(app, &parts).await? {
+            Some(caller) => show(caller, Look::of(&parts)).await,
+            None => Ok(front(path).show(app, &parts, 200, None)),
         }
     };
-    run.await.unwrap_or_else(failed)
+    run.await.unwrap_or_else(unread)
+}
+/// The sign-in ended while somebody was writing. Their text comes back with the form.
+pub(super) fn asleep(app: &App, parts: &Parts, path: &str, text: &str) -> Response {
+    let mut intro = String::from(INTRO);
+    if !text.trim().is_empty() {
+        let _ = write!(
+            intro,
+            "<label class=\"f\">Your text was not saved. Copy it before you sign in.<textarea class=\"t\" rows=\"4\" readonly>\n{}</textarea></label>",
+            exact(&text.chars().take(8_000).collect::<String>())
+        );
+    }
+    let door = SignIn {
+        path,
+        intro: &intro,
+        front: false,
+    };
+    door.show(
+        app,
+        parts,
+        401,
+        Some("You were signed out. Nothing was changed."),
+    )
+}
+
+pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
+    signed(&app, request, "/", async |caller, look| {
+        overview(&app, &caller, &look).await
+    })
+    .await
 }
 pub(super) async fn home_post(State(app): AppRef, request: Request) -> Response {
     enter(&app, "/", request).await
@@ -249,71 +314,86 @@ pub(super) async fn logout(State(app): AppRef, request: Request) -> Response {
 
 // Home
 
-async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
+async fn overview(app: &App, caller: &Caller, look: &Look) -> Result<Response, ErrorCode> {
+    let p = caller.principal;
+    let after = look.moment();
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    let needs = find_needs(&mut tx, &viewer, after, NEEDS).await?;
+    let mut main = format!(
+        "<section class=\"card\"><h1>Needs you{}</h1>",
+        count(needs.total)
+    );
+    if needs.rows.is_empty() {
+        main.push_str(match after {
+            None => "<p>All clear. Nothing waiting on you.</p>",
+            Some(_) => "<p>That was the last one.</p>",
+        });
+    } else {
+        let all = &needs.rows[..needs.rows.len().min(NEEDS as usize)];
+        let (list, shown) = rows(all, 6_500, need_item);
+        main.push_str(&list);
+        main.push_str(&onward(needs.rows.len(), shown, || {
+            let last = &all[shown - 1];
+            let (at, id): (i64, Id) = (last.get("micros"), last.get("id"));
+            format!("/?after={at}.{id}")
+        }));
+    }
+    main.push_str("</section>");
+    if after.is_none() {
+        let issues = find_issues(&mut tx, &viewer, Show::Open, None, None, RECENT).await?;
+        let pages = find_pages(&mut tx, &viewer, None, RECENT).await?;
+        let mut card = |name, found: Found, none, all, item: fn(&PgRow) -> Item| {
+            let _ = write!(main, "<section class=\"card\"><h2>{name}</h2>");
+            if found.rows.is_empty() {
+                let _ = write!(main, "<p>{none}</p>");
+            } else {
+                let few = &found.rows[..found.rows.len().min(RECENT as usize)];
+                main.push_str(&rows(few, 2_200, item).0);
+            }
+            let _ = write!(main, "<p class=\"next\">{all}</p></section>");
+        };
+        let all = match issues.total {
+            0 => "<a href=\"/issues/new\">Write the first one</a>".into(),
+            1 => "<a href=\"/issues\">All issues</a>".into(),
+            n => format!("<a href=\"/issues\">All {n} open issues</a>"),
+        };
+        card("Open issues", issues, "No open issues.", all, issue_item);
+        let all = match pages.total {
+            0 | 1 => "<a href=\"/wiki\">Open the wiki</a>".into(),
+            n => format!("<a href=\"/wiki\">All {n} pages</a>"),
+        };
+        card("Wiki", pages, "No pages yet.", all, page_item);
+    }
+    drop(tx);
+    let _ = write!(
+        main,
+        "<div class=\"bar foot\"><p>Signed in as <b>{}</b></p><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>{GET_ZACK}",
+        fit(&caller.name, 160),
+        csrf(app, &holder(caller), "/logout")
+    );
+    Ok(shell(200, "Inbox", Tab::Inbox, &main))
+}
+/// What waits next, after a decision was made.
+pub(super) async fn next(
+    app: &App,
+    caller: &Caller,
+) -> Result<Option<(String, String, i64)>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    let needs = needs_you(&mut tx, &viewer).await?;
-    let issues = open_issues(&mut tx, &viewer).await?;
-    let pages = recent_pages(&mut tx, &viewer).await?;
-    drop(tx);
-    let main = format!(
-        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
-<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<section class=\"card\"><h2>Open issues</h2>{issues}</section>
-<section class=\"card\"><h2>Wiki</h2>{pages}</section>
-{GET_ZACK}",
-        cut(&caller.name, 80),
-        csrf(app, &holder(caller), "/logout")
-    );
-    Ok(layout(200, "Home", " class=\"wide\"", &main))
+    let found = find_needs(&mut tx, &viewer, None, 1).await?;
+    Ok(found.rows.first().map(|row| {
+        let item = need_item(row);
+        (item.href, item.title, found.total)
+    }))
 }
-/// A list of links within `limit` bytes. Every row carries the `total` of its query.
-fn list(rows: &[PgRow], limit: usize, empty: &str, item: impl Fn(&PgRow) -> Item) -> String {
-    let Some(first) = rows.first() else {
-        return format!("<p>{empty}</p>");
-    };
-    let mut out = Bounded::new(limit);
-    let mut shown = 0;
-    for row in rows {
-        let Item {
-            href,
-            title,
-            detail,
-            chip,
-        } = item(row);
-        let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
-            esc(&href),
-            cut(&title, 180),
-            cut(&detail, 160),
-            esc(&chip)
-        );
-        if !out.push(&piece) {
-            break;
-        }
-        shown += 1;
-    }
-    let more = first.get::<i64, _>("total") - shown;
-    let more = if more > 0 {
-        format!("<p class=\"fine\">And {more} more in the Zack app.</p>")
-    } else {
-        String::new()
-    };
-    format!("<ul class=\"rows\">{}</ul>{more}", out.html)
-}
-struct Item {
-    href: String,
-    title: String,
-    detail: String,
-    chip: String,
-}
-fn joined(parts: &[Option<String>]) -> String {
+pub(super) fn joined(parts: &[Option<String>]) -> String {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
     parts.join(" · ")
 }
 /// `in_progress` as people read it.
-fn words(code: &str) -> String {
+pub(super) fn words(code: &str) -> String {
     let mut text = code.replace('_', " ");
     if let Some(first) = text.get_mut(..1) {
         first.make_ascii_uppercase();
@@ -325,9 +405,14 @@ fn words(code: &str) -> String {
 /// `decision` and of the inbox in Core. A request on an issue that is hidden from them
 /// cannot be decided there, so it is left out. Whoever approves keys still sees those,
 /// without the issue.
-async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+async fn find_needs(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    after: Option<(i64, Id)>,
+    limit: i64,
+) -> Result<Found, ErrorCode> {
     let rows = sqlx::query(concat!(
-        "SELECT *,count(*) OVER () AS total FROM (
+        "SELECT * FROM (SELECT *,count(*) OVER () AS total,-(extract(epoch FROM at)*1000000)::bigint AS micros FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' END AS title,
@@ -355,110 +440,61 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
            UNION ALL
            SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
-                    WHEN 'page.save' THEN p.frozen_input->>'title' END,NULL
+                    WHEN 'issue.update' THEN i.title WHEN 'page.save' THEN p.frozen_input->>'title' END,NULL
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op='issue.update' AND ",
         issue_visible!(),
         "  WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
-         ) waiting ORDER BY at DESC,id LIMIT $5"
+         ) one) waiting WHERE $6::bigint IS NULL OR (micros,id)>($6,$7) ORDER BY micros,id LIMIT $5"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
     .bind(viewer.owner)
     .bind(viewer.delegated)
-    .bind(ROWS)
+    .bind(limit + 1)
+    .bind(after.map(|a| a.0))
+    .bind(after.map(|a| a.1))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let empty = "All clear. Nothing waiting on you.";
-    Ok(list(&rows, 9_000, empty, |row| {
-        let text = |name: &str| row.get::<Option<String>, _>(name);
-        let receiver = text("receiver").unwrap_or_default();
-        let title = text("title").unwrap_or_default();
-        let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
-        let (chip, title) = match row.get("kind") {
-            "key" => ("Key", key_question(&receiver, keys)),
-            "handoff" => ("Handoff", release_question(&receiver)),
-            "ask" => ("Question", title),
-            "takeover" => ("Takeover", title),
-            "approval" => ("Approval", APPROVAL_QUESTION.into()),
-            op => ("Proposal", proposal_question(op, &title)),
-        };
-        let number = row.get::<Option<i64>, _>("number");
-        Item {
-            href: format!("/approve/{}", row.get::<Id, _>("id")),
-            title,
-            detail: joined(&[
+    let total = rows.first().map_or(0, |r| r.get("total"));
+    Ok(Found { rows, total })
+}
+fn need_item(row: &PgRow) -> Item {
+    let text = |name: &str| row.get::<Option<String>, _>(name);
+    let receiver = text("receiver").unwrap_or_default();
+    let title = text("title").unwrap_or_default();
+    let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
+    let (chip, title) = match row.get("kind") {
+        "key" => ("Key", key_question(&receiver, keys)),
+        "handoff" => ("Handoff", release_question(&receiver)),
+        "ask" => ("Question", title),
+        "takeover" => ("Takeover", title),
+        "approval" => ("Approval", APPROVAL_QUESTION.into()),
+        op => ("Proposal", proposal_question(op, &title)),
+    };
+    let number = row.get::<Option<i64>, _>("number");
+    Item {
+        href: format!("/approve/{}", row.get::<Id, _>("id")),
+        title: fit(&title, 400),
+        detail: fit(
+            &joined(&[
                 text("requester").map(|name| format!("From {name}")),
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
-            chip: chip.into(),
-        }
-    }))
-}
-async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    let rows = sqlx::query(concat!(
-        "SELECT i.id,i.number,i.title,i.status,p.name AS project,count(*) OVER () AS total FROM issues i
-         LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
-         WHERE i.workspace_id=$1 AND i.status NOT IN ('done','canceled') AND i.archived_at IS NULL AND ",
-        issue_visible!(),
-        " ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
-           i.updated_at DESC,i.number DESC LIMIT $5"
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(ROWS)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(list(&rows, 8_000, "No open issues.", |row| Item {
-        href: format!("/issues/{}", row.get::<Id, _>("id")),
-        title: row.get("title"),
-        detail: joined(&[
-            Some(format!("Z-{}", row.get::<i64, _>("number"))),
-            row.get("project"),
-        ]),
-        chip: words(row.get("status")),
-    }))
-}
-async fn recent_pages(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    // A shared name wins over a private one, so a private page behind it needs its id.
-    let rows = sqlx::query(concat!(
-        "SELECT p.slug,p.title,p.scope,count(*) OVER () AS total,
-                CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
-                  AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
-         FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND ",
-        page_visible!(),
-        " ORDER BY p.updated_at DESC,p.id LIMIT $5"
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(ROWS)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(list(&rows, 7_000, "No pages yet.", |row| Item {
-        href: format!("/wiki/{}", row.get::<&str, _>("name")),
-        title: row.get("title"),
-        detail: row.get("slug"),
-        chip: match row.get("scope") {
-            "private" => "Private".into(),
-            _ => "Shared".into(),
-        },
-    }))
+            240,
+        ),
+        chip: chip.into(),
+    }
 }
 
 // Issues and pages
 
 /// The same words for a record that is hidden, archived or was never there.
-fn missing() -> Response {
+pub(super) fn missing() -> Response {
     page(
         404,
         "Not found",
@@ -467,12 +503,12 @@ fn missing() -> Response {
         ),
     )
 }
-fn issue_path(id: &str) -> Option<String> {
+pub(super) fn issue_path(id: &str) -> Option<String> {
     let id: Id = id.parse().ok()?;
     Some(format!("/issues/{id}"))
 }
 /// Only for what can be the name of a page, so the path is safe in a header and a link.
-fn wiki_path(slug: &str) -> Option<String> {
+pub(super) fn wiki_path(slug: &str) -> Option<String> {
     let name: Ref = format!("wiki:{slug}").parse().ok()?;
     matches!(name, Ref::Wiki(_)).then(|| format!("/wiki/{slug}"))
 }
@@ -502,48 +538,101 @@ pub(super) async fn issue(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let (parts, _) = request.into_parts();
-    let run = async {
-        let path = issue_path(&id).ok_or(ErrorCode::NotFound)?;
-        match person(&app, &parts).await? {
-            Some(caller) => {
-                let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-                issue_page(&app, &caller, id).await
-            }
-            None => Ok(front(&path).show(&app, &parts, 200, None)),
-        }
+    let Some(path) = issue_path(&id) else {
+        return missing();
     };
-    run.await.unwrap_or_else(unread)
+    signed(&app, request, &path, async |caller, look| {
+        let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
+        issue_page(&app, &caller, id, &look, Written::default()).await
+    })
+    .await
 }
 pub(super) async fn wiki(
     State(app): AppRef,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    let (parts, _) = request.into_parts();
-    let run = async {
-        let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
-        match person(&app, &parts).await? {
-            Some(caller) => wiki_page(&app, &caller, slug).await,
-            None => Ok(front(&path).show(&app, &parts, 200, None)),
-        }
+    let Some(path) = wiki_path(&slug) else {
+        return missing();
     };
-    run.await.unwrap_or_else(unread)
+    signed(&app, request, &path, async |caller, look| {
+        wiki_page(&app, &caller, slug, &path, &look).await
+    })
+    .await
 }
-fn unread(code: ErrorCode) -> Response {
+/// One comment that is too long for the page of its issue, or was found by the search.
+pub(super) async fn comment(
+    State(app): AppRef,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Ok(id) = id.parse::<Id>() else {
+        return missing();
+    };
+    signed(&app, request, "/", async |caller, look| {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let viewer = Viewer::load(&mut tx, p).await?;
+        let row = sqlx::query(concat!(
+            "SELECT c.body,c.created_at,a.name,i.id,i.number,i.title FROM comments c
+             JOIN issues i ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
+             JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
+             WHERE c.workspace_id=$1 AND c.id=$5 AND c.archived_at IS NULL AND i.archived_at IS NULL AND ",
+            issue_visible!()
+        ))
+        .bind(viewer.workspace)
+        .bind(viewer.actor)
+        .bind(viewer.owner)
+        .bind(viewer.delegated)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or(ErrorCode::NotFound)?;
+        drop(tx);
+        let body: &str = row.get("body");
+        let leaves = leaves(body);
+        let (number, part) = pick(&leaves, &look.part);
+        let main = format!(
+            "<div class=\"bar\"><p><a href=\"/issues/{}\">← Z-{}</a></p></div><article class=\"card\"><h1>{}</h1><p class=\"fine\"><b>{}</b> · {}</p>{}{}</article>",
+            row.get::<Id, _>("id"),
+            row.get::<i64, _>("number"),
+            fit(row.get("title"), 400),
+            fit(row.get("name"), 160),
+            row.get::<Time, _>("created_at").format("%b %-d, %Y, %H:%M UTC"),
+            markdown_part(body, part),
+            turn(&format!("/comments/{id}"), number, leaves.len())
+        );
+        Ok(shell(200, "Comment", Tab::Issues, &main))
+    })
+    .await
+}
+pub(super) fn unread(code: ErrorCode) -> Response {
     match code {
         ErrorCode::NotFound => missing(),
         code => failed(code),
     }
 }
-const CUT: &str = "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>";
 
-async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, ErrorCode> {
+/// A comment that did not arrive, to show again.
+#[derive(Default)]
+pub(super) struct Written {
+    pub status: Option<u16>,
+    pub message: Option<&'static str>,
+    pub text: String,
+}
+pub(super) async fn issue_page(
+    app: &App,
+    caller: &Caller,
+    id: Id,
+    look: &Look,
+    written: Written,
+) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let issue = sqlx::query(concat!(
-        "SELECT i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,p.name AS project,a.name AS assignee
+        "SELECT i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.due_on,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
@@ -559,26 +648,84 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
     .await
     .map_err(db)?
     .ok_or(ErrorCode::NotFound)?;
+    let after = look.moment();
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.body,c.created_at,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT * FROM (SELECT c.id,c.body,c.created_at,a.name,count(*) OVER () AS total,
+           -(extract(epoch FROM c.created_at)*1000000)::bigint AS micros FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
-         WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
-         ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
+         WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL) said
+         WHERE $4::bigint IS NULL OR (micros,id)>($4,$5) ORDER BY micros,id LIMIT $3",
     )
     .bind(viewer.workspace)
     .bind(id)
-    .bind(COMMENTS)
+    .bind(COMMENTS + 1)
+    .bind(after.map(|a| a.0))
+    .bind(after.map(|a| a.1))
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
     drop(tx);
 
     let number: i64 = issue.get("number");
-    let mut facts = Bounded::new(9_000);
+    let path = format!("/issues/{id}");
+    let status: &str = issue.get("status");
+    let open = !matches!(status, "done" | "canceled");
+    let body = issue.get::<Option<String>, _>("body").unwrap_or_default();
+    let leaves = leaves(&body);
+    let (part, range) = pick(&leaves, &look.part);
+    let mut main = note(written.message);
+    // The first page shows everything. Later ones go on with the text or the comments.
+    let first = part == 1 && after.is_none();
+    let _ = write!(
+        main,
+        "<div class=\"bar\"><p><a href=\"{}</a></p><a href=\"{path}/edit\">Edit</a></div><article class=\"card\"><div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{}</div><h1>{}</h1>",
+        if first {
+            "/issues\">← Issues".into()
+        } else {
+            format!("{path}\">← Z-{number}")
+        },
+        words(status),
+        if issue.get::<&str, _>("scope") == "private" {
+            "<span class=\"chip\">Private</span>"
+        } else {
+            ""
+        },
+        fit(issue.get("title"), 400)
+    );
+    if first {
+        let _ = write!(main, "<dl>{}</dl>", facts(&issue));
+    }
+    if after.is_none() {
+        main.push_str(&markdown_part(&body, range));
+        main.push_str(&turn(&path, part, leaves.len()));
+    }
+    if first {
+        main.push_str(&write::steps(app, caller, id, status, open));
+    }
+    main.push_str("</article>");
+    if part == 1 {
+        let form = if after.is_none() {
+            write::comment_form(app, caller, id, &written.text)
+        } else {
+            String::new()
+        };
+        main.push_str(&talk(&path, &form, &comments));
+    }
+    let title = format!("Z-{number}");
+    Ok(shell(
+        written.status.unwrap_or(200),
+        &title,
+        Tab::Issues,
+        &main,
+    ))
+}
+/// What is known about an issue besides its text.
+fn facts(issue: &PgRow) -> String {
+    let mut out = String::new();
     let mut fact = |label: &str, text: &str| {
         if !text.is_empty() {
-            facts.push(&format!("<dt>{label}</dt><dd>{}</dd>", cut(text, 800)));
+            let _ = write!(out, "<dt>{label}</dt><dd>{}</dd>", fit(text, 600));
         }
     };
     let or = |name: &str, none: &str| {
@@ -586,9 +733,15 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
             .get::<Option<String>, _>(name)
             .unwrap_or_else(|| none.into())
     };
-    fact("Priority", &words(issue.get("priority")));
-    fact("Project", &or("project", "None"));
     fact("Assignee", &or("assignee", "Nobody"));
+    fact("Project", &or("project", ""));
+    let priority: &str = issue.get("priority");
+    if priority != "none" {
+        fact("Priority", &words(priority));
+    }
+    if let Some(due) = issue.get::<Option<chrono::NaiveDate>, _>("due_on") {
+        fact("Due", &due.format("%b %-d, %Y").to_string());
+    }
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [
         ("Goal", "goal"),
@@ -600,112 +753,179 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
         let text = stand.as_ref().and_then(|s| s[name].as_str());
         fact(label, text.unwrap_or_default());
     }
-    let mut body = Bounded::new(10_000);
-    markdown(&or("body", ""), &mut body);
-    let private = if issue.get::<&str, _>("scope") == "private" {
-        "<span class=\"chip\">Private</span>"
-    } else {
-        ""
-    };
-    let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to inbox</a></p></div>
-<article class=\"card\"><div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}</article>",
-        words(issue.get("status")),
-        cut(issue.get("title"), 180),
-        facts.html,
-        body.html,
-        if body.full || facts.full { CUT } else { "" }
+    out
+}
+/// The comments, newest first, below the field for a new one.
+fn talk(path: &str, form: &str, comments: &[PgRow]) -> String {
+    let mut out = format!(
+        "<section class=\"card\" id=\"comments\"><h2>Comments{}</h2>{form}",
+        count(comments.first().map_or(0, |c| c.get("total")))
     );
-    if let Some(first) = comments.first() {
-        let mut out = Bounded::new(12_000);
-        let mut shown = 0;
-        for comment in &comments {
-            let at: Time = comment.get("created_at");
-            let mut piece = Bounded::new(6_000);
-            markdown(comment.get("body"), &mut piece);
-            let fits = out.push(&format!(
-                "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
-                cut(comment.get("name"), 80),
-                at.format("%b %-d, %Y, %H:%M UTC"),
-                piece.html,
-                if piece.full { CUT } else { "" }
-            ));
-            if !fits {
-                break;
-            }
-            shown += 1;
+    let mut left = TALK;
+    let mut shown = 0;
+    for comment in comments.iter().take(COMMENTS as usize) {
+        let id: Id = comment.get("id");
+        let body: &str = comment.get("body");
+        let leaves = leaves(body);
+        let text = markdown_part(body, leaves[0].clone());
+        // The first one is always shown, so every page leads further.
+        if shown > 0 && text.len() > left {
+            break;
         }
-        let total: i64 = first.get("total");
-        let older = if total > shown {
-            format!(
-                "<p class=\"fine\">{} older in the Zack app.</p>",
-                total - shown
-            )
-        } else {
-            String::new()
-        };
+        left = left.saturating_sub(text.len() + 160);
         let _ = write!(
-            main,
-            "<section class=\"card\"><h2>Comments, newest first</h2>{}{older}</section>",
-            out.html
+            out,
+            "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{text}{}</div>",
+            fit(comment.get("name"), 160),
+            comment
+                .get::<Time, _>("created_at")
+                .format("%b %-d, %Y, %H:%M UTC"),
+            turn(&format!("/comments/{id}"), 1, leaves.len())
         );
+        shown += 1;
     }
-    let title = format!("Z-{number}");
-    Ok(layout(200, &title, " class=\"wide\"", &main))
+    if let Some(last) = shown.checked_sub(1).map(|n| &comments[n]) {
+        out.push_str(&onward(comments.len(), shown, || {
+            let (at, id): (i64, Id) = (last.get("micros"), last.get("id"));
+            format!("{path}?after={at}.{id}#comments")
+        }));
+    }
+    out + "</section>"
+}
+
+/// One fact in full. Core lists only those whose source this person may see.
+pub(super) async fn fact(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
+    let Ok(id) = id.parse::<Id>() else {
+        return missing();
+    };
+    signed(&app, request, "/", async |caller, look| {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let home: Option<Id> =
+            sqlx::query_scalar("SELECT page_id FROM memory_facts WHERE workspace_id=$1 AND id=$2")
+                .bind(p.workspace)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        drop(tx);
+        let home = home.ok_or(ErrorCode::NotFound)?;
+        let mut cursor = None;
+        let fact = loop {
+            let input = FactListInput {
+                page: home,
+                as_of: None,
+                history: Some(true),
+                limit: Some(100),
+                cursor,
+            };
+            let known = fetch(&app, &caller, Input::FactList(Box::new(input))).await?;
+            let known: List<Fact> =
+                serde_json::from_value(known).map_err(|_| ErrorCode::Unavailable)?;
+            if let Some(fact) = known.items.into_iter().find(|f| f.id == id) {
+                break fact;
+            }
+            cursor = Some(known.cursor.ok_or(ErrorCode::NotFound)?);
+        };
+        let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
+        let leaves = leaves(&fact.text);
+        let (number, part) = pick(&leaves, &look.part);
+        let main = format!(
+            "<div class=\"bar\"><p><a href=\"/wiki/{home}\">← Its page</a></p></div><article class=\"card\"><div class=\"top\"><span class=\"chip\">{}</span><span>Since {}{}</span></div>{}{}</article>",
+            words(kind.as_str().unwrap_or_default()),
+            fact.valid_from.format("%b %-d, %Y"),
+            fact.valid_until.map_or(String::new(), |until| {
+                format!(", until {}", until.format("%b %-d, %Y"))
+            }),
+            markdown_part(&fact.text, part),
+            turn(&format!("/facts/{id}"), number, leaves.len())
+        );
+        Ok(shell(200, "Fact", Tab::Wiki, &main))
+    })
+    .await
 }
 
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.
-async fn wiki_page(app: &App, caller: &Caller, slug: String) -> Result<Response, ErrorCode> {
+async fn wiki_page(
+    app: &App,
+    caller: &Caller,
+    slug: String,
+    path: &str,
+    look: &Look,
+) -> Result<Response, ErrorCode> {
     let input = PageGetInput {
         r#ref: Ref::Wiki(slug),
         version: None,
     };
     let page = fetch(app, caller, Input::PageGet(Box::new(input))).await?;
     let page: Page = serde_json::from_value(page).map_err(|_| ErrorCode::Unavailable)?;
+    let more = !look.after.is_empty();
     let input = FactListInput {
         page: page.id,
         as_of: None,
         history: None,
-        limit: Some(50),
-        cursor: None,
+        limit: Some(FACTS),
+        cursor: Some(look.after.clone()).filter(|_| more),
     };
     let known = fetch(app, caller, Input::FactList(Box::new(input))).await?;
     let known: List<Fact> = serde_json::from_value(known).map_err(|_| ErrorCode::Unavailable)?;
 
-    let mut text = Bounded::new(18_000);
-    markdown(&page.markdown, &mut text);
+    let leaves = leaves(&page.markdown);
+    let (part, range) = pick(&leaves, &look.part);
+    let edit = wiki::part_at(&page.markdown, range.start);
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to inbox</a></p></div>
-<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
-        cut(&page.slug, 120),
-        page.updated_at.format("%b %-d, %Y"),
-        cut(&page.title, 180),
-        text.html,
-        if text.full { CUT } else { "" }
-    );
-    let mut facts = Bounded::new(10_000);
-    for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
-        let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
-        facts.push(&format!(
-            "<li><div><span>{}<small>Since {}</small></span><span class=\"chip\">{}</span></div></li>",
-            cut(&fact.text, 800),
-            fact.valid_from.format("%b %-d, %Y"),
-            words(kind.as_str().unwrap_or_default())
-        ));
-    }
-    if !facts.html.is_empty() {
-        let more = if facts.full || known.cursor.is_some() {
-            CUT
+        "<div class=\"bar\"><p><a href=\"{}</a></p><a href=\"/pages/{}/edit{}\">Edit</a></div><article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>",
+        if more {
+            format!("{path}\">← Back to the page")
         } else {
-            ""
-        };
-        let _ = write!(
-            main,
-            "<section class=\"card\"><h2>Known facts</h2><ul class=\"rows\">{}</ul>{more}</section>",
-            facts.html
-        );
+            "/wiki\">← Wiki".into()
+        },
+        page.id,
+        if edit > 1 {
+            format!("?part={edit}")
+        } else {
+            String::new()
+        },
+        fit(&page.slug, 200),
+        page.updated_at.format("%b %-d, %Y"),
+        fit(&page.title, 400)
+    );
+    if !more {
+        main.push_str(&markdown_part(&page.markdown, range));
+        main.push_str(&turn(path, part, leaves.len()));
     }
-    Ok(layout(200, &page.title, " class=\"wide\"", &main))
+    main.push_str("</article>");
+    let now: Vec<_> = known
+        .items
+        .iter()
+        .filter(|f| f.valid_until.is_none())
+        .collect();
+    if part == 1 && !now.is_empty() {
+        main.push_str(
+            "<section class=\"card\" id=\"facts\"><h2>Known facts</h2><ul class=\"rows\">",
+        );
+        for fact in now {
+            let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
+            let _ = write!(
+                main,
+                "<li><div><span>{}<small>Since {}{}</small></span><span class=\"chip\">{}</span></div></li>",
+                fit(&fact.text, 500),
+                fact.valid_from.format("%b %-d, %Y"),
+                if fits(&fact.text, 500) {
+                    String::new()
+                } else {
+                    format!(" · <a href=\"/facts/{}\">Read all of it</a>", fact.id)
+                },
+                words(kind.as_str().unwrap_or_default())
+            );
+        }
+        main.push_str("</ul>");
+        main.push_str(&known.cursor.map_or(String::new(), |cursor| {
+            onward(1, 0, || format!("{path}?after={}#facts", encode(&cursor)))
+        }));
+        main.push_str("</section>");
+    }
+    Ok(shell(200, &page.title, Tab::Wiki, &main))
 }
 
 #[cfg(test)]
