@@ -2696,7 +2696,7 @@ async fn migration_gives_existing_rows_the_audience_of_their_page() {
         let found: Vec<String> = sqlx::query_scalar(rows).fetch_all(&pool).await.unwrap();
         assert_eq!(found, expected);
     }
-    assert_eq!(tables(&pool).await, (44, 44));
+    assert_eq!(tables(&pool).await, (43, 43));
     drop_scratch(pool, admin, name).await;
 }
 
@@ -2905,7 +2905,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
             .total_count,
         2
     );
-    assert_eq!(tables(&pool).await, (44, 44));
+    assert_eq!(tables(&pool).await, (43, 43));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();
