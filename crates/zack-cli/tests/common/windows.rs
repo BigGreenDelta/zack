@@ -40,6 +40,11 @@ fn run(command: &mut Command) -> String {
 }
 fn icacls(path: &Path, args: &[&str]) {
     let mut command = Command::new(system("icacls.exe"));
+    // It takes a long path only in this form.
+    let path = match path.as_os_str().len() > 240 {
+        true => PathBuf::from(format!(r"\\?\{}", path.display())),
+        false => path.into(),
+    };
     run(command.arg(path).args(args).arg("/L"));
 }
 /// This user, as an access list names one.

@@ -4071,6 +4071,66 @@ async fn windows_has_the_listener_until_disconnect() {
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(pid().await, None);
 }
+/// The setup program for Windows puts everything else in its place, see `setup.rs`.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_command_notes_its_server_and_forgets_it() {
+    let bench = Bench::new();
+    let root = bench.home.0.join("app data/zack");
+    let run = async |args: &[&str]| {
+        let mut command = bench.command(args);
+        command.env("ZACK_HOME", &root).output().await.unwrap()
+    };
+    let origin = "https://zack.example";
+    let folder = bench.home.0.join("Zack");
+    fs::create_dir(&folder).unwrap();
+    let app = bench.home.write("Zack/zack-app.exe", "the app");
+    let install = ["setup", "install", folder.to_str().unwrap()];
+    for _ in 0..2 {
+        let output = run(&[&install[..], &["--origin", origin]].concat()).await;
+        assert!(output.status.success(), "{}", err(&output));
+        let mut names: Vec<_> = fs::read_dir(&root).unwrap().collect();
+        names.retain(|name| !name.as_ref().unwrap().path().ends_with("clients.lock"));
+        assert_eq!(names.len(), 2, "{names:?}");
+        let server = fs::read_to_string(root.join("server")).unwrap();
+        assert_eq!(server, format!("{origin}\n"));
+        assert_eq!(mode(&root.join("server")), 0o600);
+    }
+    let data = bench.home.0.join("data");
+    let uninstall = ["setup", "uninstall", "--data", data.to_str().unwrap()];
+    let output = run(&uninstall).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(out(&output).ends_with("Zack is removed\n"), "{output:?}");
+    assert!(!root.exists() && app.exists());
+}
+/// A name with a space, an umlaut and signs that mean something to a shell, below more letters than
+/// Windows once allowed for a whole path.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_and_odd_path_is_a_path() {
+    let mut bench = Bench::new();
+    let mut deep = bench.home.0.join("Jörg & Söhne (100%)");
+    while deep.as_os_str().len() < 300 {
+        deep.push("ein ziemlich langer Name für einen Ordner");
+    }
+    bench.store = Store::open(deep.join("zack")).unwrap();
+    let mock = bench.mock(|_| ok(brief(12))).await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench.zack(&["prime", "--since", "last"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let (mut child, socket) = listener(&bench).await;
+    let status = daemon::ask(&socket, &json!({"type":"status"})).await;
+    assert_eq!(status.unwrap()["pid"], child.id().unwrap());
+    daemon::stop(&bench.store, PROFILE).await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    bench
+        .store
+        .save(&bench.store.load(PROFILE).unwrap())
+        .unwrap();
+    let file = bench.store.dir(PROFILE).unwrap().join("profile.json");
+    assert_eq!(mode(&file), 0o600);
+}
+
 #[tokio::test]
 async fn connect_reports_as_json_and_takes_everything_back() {
     let bench = Bench::new();
