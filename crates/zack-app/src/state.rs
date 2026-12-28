@@ -77,6 +77,44 @@ pub struct Menu {
     pub back: Option<Box<Overlay>>,
 }
 #[derive(Clone, Debug)]
+pub struct Conflict {
+    write: Pending,
+    pub(crate) before: Option<Value>,
+}
+
+impl std::ops::Deref for Conflict {
+    type Target = Pending;
+    fn deref(&self) -> &Pending {
+        &self.write
+    }
+}
+
+impl From<Pending> for Conflict {
+    /// Without the version it was written for.
+    fn from(write: Pending) -> Self {
+        let before = None;
+        Self { write, before }
+    }
+}
+
+impl Conflict {
+    pub(crate) fn remaining(&self, s: &State) -> Option<serde_json::Map<String, Value>> {
+        self.changes(self.before.as_ref()?, s.live.as_ref()?.current(self)?)
+    }
+
+    pub(crate) fn copy_text(&self, s: &State) -> Option<String> {
+        if self.op != "page.save"
+            && let Some(fields) = self.remaining(s)
+        {
+            let mut draft = self.write.clone();
+            draft.input = Value::Object(fields);
+            return draft.draft_text();
+        }
+        self.draft_text()
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum Overlay {
     Palette {
         sel: usize,
@@ -86,7 +124,7 @@ pub enum Overlay {
     },
     Menu(Menu),
     Theme,
-    Conflict(Box<Pending>),
+    Conflict(Box<Conflict>),
     Evidence,
     NewIssue,
     NewProject,
@@ -340,8 +378,8 @@ pub struct State {
     refused_proof: Option<String>,
     pub draft: Draft,
     refused_drafts: Vec<Draft>,
-    conflicts: VecDeque<Pending>,
-    kept: Option<Box<Pending>>,
+    conflicts: VecDeque<Conflict>,
+    kept: Option<Box<Conflict>>,
     refused_comments: VecDeque<Pending>,
     /// Changes with evidence that nobody took. Each comes back in its dialog once none is open.
     refused_proofs: VecDeque<Pending>,
@@ -1164,16 +1202,33 @@ impl State {
     }
 
     /// The store says it again whenever the workspace opens.
-    fn keep_conflict(&mut self, write: Pending) {
+    fn keep_conflict(&mut self, write: Conflict) {
         if !self.conflicts.iter().any(|p| p.key == write.key) {
             self.conflicts.push_back(write);
         }
     }
     fn offer_conflict(&mut self) {
-        if self.ov.is_none()
-            && let Some(p) = self.conflicts.pop_front()
-        {
-            self.ov = Some(Overlay::Conflict(Box::new(p)));
+        loop {
+            if self.ov.is_none() {
+                self.ov = self
+                    .conflicts
+                    .pop_front()
+                    .map(|p| Overlay::Conflict(Box::new(p)));
+            }
+            // Only a confirmed row can satisfy a draft while the dialog is
+            // open. Never dismiss it on the strength of an optimistic edit.
+            let Some(Overlay::Conflict(p)) = &self.ov else {
+                return;
+            };
+            if !self.live.as_ref().is_some_and(sync::Handle::confirmed)
+                || p.remaining(self).is_none_or(|fields| !fields.is_empty())
+            {
+                return;
+            }
+            if let Some(live) = &mut self.live {
+                live.keep(p.key.clone(), true);
+            }
+            self.ov = None;
         }
     }
 
@@ -1421,7 +1476,7 @@ impl State {
         }
         if let Act::CopyDraft = act
             && let Some(Overlay::Conflict(p)) = &self.ov
-            && let Some(text) = p.draft_text()
+            && let Some(text) = p.copy_text(self)
         {
             tx.copy(text);
         }
@@ -1602,6 +1657,7 @@ impl State {
                 sync::News::Retired(key) => self.forget_write(&key),
                 sync::News::Rejected {
                     write,
+                    before,
                     text,
                     stale,
                     restored,
@@ -1610,12 +1666,12 @@ impl State {
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
-                        && (restored || write.draft_text().is_some())
+                        && (restored || write.reviewable())
                     {
                         if !stale {
                             self.say(text, ToastAct::None);
                         }
-                        self.keep_conflict(write);
+                        self.keep_conflict(Conflict { write, before });
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
                             && self.kept.is_none()
                         {
@@ -1632,7 +1688,7 @@ impl State {
                             }
                             self.offer_comment();
                         } else {
-                            self.keep_conflict(write);
+                            self.keep_conflict(Conflict { write, before });
                         }
                     } else if write.input.get("evidence").is_some() {
                         let open = self.refused_proof.as_ref() == Some(&write.key);
@@ -1926,13 +1982,14 @@ impl State {
                 | Act::Retry(_)
                 | Act::Undo { .. }
                 | Act::CopyPrompt
+                | Act::CopyDraft
                 | Act::CopyLink(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
-        );
+        ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         if !stays && self.holding() {
             return self.say("Finish or close this dialog first", ToastAct::None);
         }
