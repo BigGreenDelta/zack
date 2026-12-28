@@ -650,7 +650,7 @@ fn accent_colors(t: Theme, n: Accent) -> AccentColors {
         (Theme::Black, n) => {
             let dark = accent_colors(Theme::Dark, n);
             let ink = match n {
-                Accent::Steel => dark.ink,
+                Accent::Steel | Accent::Own(_) => dark.ink,
                 Accent::Ember => c(0xED6638),
                 Accent::Cobalt => c(0x5A8BFF),
                 Accent::Emerald => c(0x23A566),
@@ -660,7 +660,7 @@ fn accent_colors(t: Theme, n: Accent) -> AccentColors {
         }
         (Theme::Glass, n) => {
             let (mark, ink) = match n {
-                Accent::Steel => (0x7E96B9, 0xA1BADC),
+                Accent::Steel | Accent::Own(_) => (0x7E96B9, 0xA1BADC),
                 Accent::Ember => (0xED7046, 0xFFA182),
                 Accent::Cobalt => (0x6391FD, 0x97B7FE),
                 Accent::Emerald => (0x2CA96C, 0x62CC93),
