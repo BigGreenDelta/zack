@@ -1287,6 +1287,7 @@ impl Mapper<'_> {
             }
             let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":object("page",page),"valid_from":from,
+                "source":text(e, "source"),"quote":text(e, "quote"),
                 "valid_until":until,"superseded_by":linked});
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }

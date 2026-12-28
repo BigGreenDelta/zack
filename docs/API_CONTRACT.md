@@ -48,7 +48,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 28 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
 | 29 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
 | 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
-| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
+| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,source?:str,quote?:str,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
 | 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
 | 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
 | 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
@@ -148,7 +148,7 @@ Page = Row + {slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:
   author:Id,updated_at:Time,links:Ref[],backlinks:Ref[]}
 PageVersion = {page:Id,rev:Rev,title:str,slug:str,markdown:str,author:Id,at:Time,evidence?:Proof}
 FactKind = fact | decision | correction | learning | note
-Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,author:Id,valid_from:Time,
+Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,source?:str,quote?:str,author:Id,valid_from:Time,
   valid_until?:Time,superseded_by?:Id}
 GraphEdge = Row + {from:Ref,to:Ref,predicate:str,source_ref:Ref,removed:bool}
 Form = text | credential

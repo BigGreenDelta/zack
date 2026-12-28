@@ -940,6 +940,8 @@ record! {
         pub kind: FactKind,
         pub text: String,
         pub source_ref: Ref,
+        pub source: Option<String>,
+        pub quote: Option<String>,
         pub author: Id,
         pub valid_from: Time,
         pub valid_until: Option<Time>,
@@ -1973,6 +1975,12 @@ record! {
         #[schemars(length(max = 4000))]
         pub text: String,
         pub source_ref: Ref,
+        /// A short label for the source. Defaults to its title when recorded.
+        #[schemars(length(min = 1, max = 400))]
+        pub source: Option<String>,
+        /// Exact words from the source title or text.
+        #[schemars(length(min = 1, max = 4000))]
+        pub quote: Option<String>,
         pub valid_from: Time,
         pub valid_until: Option<Time>,
         pub supersedes: Option<VersionedRef>,

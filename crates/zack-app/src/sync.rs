@@ -3492,6 +3492,20 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         };
         slugs.insert(&r.id, name);
     }
+    // Use the same unambiguous local names as the tree, even for two pages with one slug.
+    let fact_link = |source: &str| {
+        let (kind, id) = source.split_once(':')?;
+        let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
+        Some(match kind {
+            "page" => FactLink::Page(slugs.get(id)?.clone()),
+            "fact" => FactLink::Page(slugs.get(parent("page")?)?.clone()),
+            "issue" => FactLink::Issue(numbered(ids.get(id)?)),
+            "comment" => FactLink::Issue(numbered(ids.get(parent("issue")?)?)),
+            "project" => FactLink::Project(projects.get(id)?.clone()),
+            "contact" => FactLink::Contact(id.to_owned()),
+            _ => return None,
+        })
+    };
     for r in all("page") {
         let d = &r.data;
         let mut facts: Vec<(String, Fact)> = all("fact")
@@ -3499,10 +3513,20 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .map(|f| {
                 let at = s(&f.data["valid_from"]);
                 let day = |v: &Value| v.as_str().and_then(date).map(short);
+                let reference = s(&f.data["source_ref"]);
+                let author = person(&f.data["author"]);
                 let fact = Fact {
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
-                    source: person(&f.data["author"]),
+                    source: f.data["source"].as_str().unwrap_or(&reference).into(),
+                    link: fact_link(&reference),
+                    quote: f.data["quote"].as_str().map(String::from),
+                    byline: format!(
+                        "{} · {} · {}",
+                        s(&f.data["kind"]),
+                        db.name(&author),
+                        at.get(..10).unwrap_or(&at)
+                    ),
                     superseded: day(&f.data["valid_until"]),
                 };
                 (at, fact)

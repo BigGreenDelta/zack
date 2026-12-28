@@ -864,6 +864,67 @@ pub(super) async fn issue_page(
     ))
 }
 
+/// Only server paths are links. A supplied label or quote is always plain text.
+fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>) -> String {
+    let reference = fact.source_ref.to_string();
+    let label = cut(fact.source.as_deref().unwrap_or(&reference), 400);
+    let path = match &fact.source_ref {
+        Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
+        Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
+        Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
+        Ref::Object { kind, .. } if kind == "comment" => parents
+            .get(&reference)
+            .map(|id| format!("/issues/{id}#comments")),
+        Ref::Object { kind, .. } if kind == "fact" => {
+            parents.get(&reference).map(|id| format!("/wiki/{id}"))
+        }
+        _ => None,
+    };
+    let source = match path {
+        Some(path) => format!("<a href=\"{path}\">{label}</a>"),
+        None if fact.source.is_some() => format!("{label} ({})", esc(&reference)),
+        None => label,
+    };
+    let quote = fact
+        .quote
+        .as_ref()
+        .map(|q| format!(" · “{}”", cut(q, 4000)));
+    format!("{source}{}", quote.unwrap_or_default())
+}
+
+/// Comments open on their issue and facts on their page. Check each source again
+/// in this transaction before exposing the id of its parent.
+async fn parents(
+    app: &App,
+    caller: &Caller,
+    facts: &[Fact],
+) -> Result<std::collections::HashMap<String, Id>, ErrorCode> {
+    let refs: Vec<_> = facts
+        .iter()
+        .filter_map(|f| match &f.source_ref {
+            Ref::Object { kind, .. } if matches!(kind.as_str(), "comment" | "fact") => {
+                Some(f.source_ref.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    if refs.is_empty() {
+        return Ok(Default::default());
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    let rows: Vec<(String, Id)> = sqlx::query_as(&format!(
+        "SELECT r.ref,coalesce(c.issue_id,f.page_id) FROM
+         (SELECT ref,split_part(ref,':',1) AS kind,split_part(ref,':',2)::uuid AS id FROM unnest($5::text[]) ref) r
+         LEFT JOIN comments c ON r.kind='comment' AND c.workspace_id=$1 AND c.id=r.id
+         LEFT JOIN memory_facts f ON r.kind='fact' AND f.workspace_id=$1 AND f.id=r.id
+         WHERE {}", open_sql("r.kind", "r.id")))
+        .bind(viewer.workspace).bind(viewer.actor).bind(viewer.owner).bind(viewer.delegated)
+        .bind(refs).fetch_all(&mut *tx).await.map_err(db)?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.
 async fn wiki_page(
     app: &App,
@@ -899,12 +960,14 @@ async fn wiki_page(
         if text.full { part(full) } else { "" }
     );
     let mut facts = Bounded::new(room(10_000));
-    for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
+    let parents = parents(app, caller, &known.items).await?;
+    for fact in &known.items {
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
-            "<li><div><span>{}<small>Since {}</small></span><span class=\"chip\">{}</span></div></li>",
+            "<li><div><span>{}<small>Since {} · {}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
             fact.valid_from.format("%b %-d, %Y"),
+            citation(fact, &parents),
             words(kind.as_str().unwrap_or_default())
         ));
     }
@@ -932,6 +995,21 @@ mod tests {
         let mut out = Bounded::new(limit);
         markdown(text, &mut out);
         out
+    }
+
+    #[test]
+    fn citations_link_only_to_the_record() {
+        let id = Id::new_v4();
+        let fact: Fact = serde_json::from_value(serde_json::json!({
+            "id":id,"rev":"1","page":id,"kind":"decision","text":"Open",
+            "source_ref":format!("page:{id}"),"source":"<b>Notes</b>","quote":"A & B",
+            "author":id,"valid_from":"2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let html = citation(&fact, &Default::default());
+        assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
+        assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
+        assert!(html.contains("A &amp; B"));
     }
 
     #[test]

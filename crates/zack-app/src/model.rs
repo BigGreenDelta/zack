@@ -584,10 +584,21 @@ pub struct SavedView {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum FactLink {
+    Page(String),
+    Issue(String),
+    Project(String),
+    Contact(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fact {
     pub date: String,
     pub text: String,
     pub source: String,
+    pub link: Option<FactLink>,
+    pub quote: Option<String>,
+    pub byline: String,
     pub superseded: Option<String>,
 }
 

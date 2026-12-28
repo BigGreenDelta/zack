@@ -313,6 +313,8 @@ fn fact(page: Id, text: &str, from: Time) -> FactRecordInput {
         kind: FactKind::Fact,
         text: text.into(),
         source_ref: object("page", page),
+        source: None,
+        quote: None,
         valid_from: from,
         valid_until: None,
         supersedes: None,
@@ -734,6 +736,8 @@ async fn facts_disappear_with_their_private_source() {
     let source = w.page(w.ada, "source", "Source", "Beleg").await;
     let base = FactRecordInput {
         source_ref: wiki("source"),
+        source: Some("Field notes".into()),
+        quote: Some("Beleg".into()),
         ..fact(page.id, "Kolibri eins", at("2026-01-01"))
     };
     let base = write!(w, w.ada, facts::record, base).unwrap();
@@ -890,7 +894,15 @@ async fn superseding_splits_validity_and_time_travel_finds_both() {
     let w = World::new().await;
     let page = w.page(w.ada, "acme", "Acme", "").await;
     let (january, march) = (at("2026-01-01"), at("2026-03-01"));
-    let old = w.fact(page.id, "Vertrag kostet 100 Euro", january).await;
+    let mut first = fact(page.id, "Vertrag kostet 100 Euro", january);
+    first.source = Some("Contract".into());
+    first.quote = Some("Missing".into());
+    assert_eq!(
+        write!(w, w.ada, facts::record, first.clone()),
+        Err(ErrorCode::InvalidInput)
+    );
+    first.quote = Some("Acme".into());
+    let old = write!(w, w.ada, facts::record, first).unwrap();
     let next = FactRecordInput {
         kind: FactKind::Decision,
         supersedes: Some(versioned(&old)),
@@ -936,6 +948,9 @@ async fn superseding_splits_validity_and_time_travel_finds_both() {
         (Some(march), Some(new.id), 2)
     );
     assert_eq!(closed.text, old.text);
+    assert_eq!(closed.source.as_deref(), Some("Contract"));
+    assert_eq!(closed.quote.as_deref(), Some("Acme"));
+    assert_eq!(new.source.as_deref(), Some("Acme"));
 
     let mut paged = listing(page.id, None, true);
     paged.limit = Some(1);

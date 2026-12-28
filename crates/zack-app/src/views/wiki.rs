@@ -620,7 +620,10 @@ fn end(s: &State) -> El {
         .children(block::dispute(s, None))
         .child(block::target(room, n));
     let mut facts: Vec<&Fact> = p.facts.iter().collect();
-    facts.sort_by_key(|f| std::cmp::Reverse(date_key(&f.date)));
+    // The replica has already sorted the full dates, including the year.
+    if p.remote.is_none() {
+        facts.sort_by_key(|f| std::cmp::Reverse(date_key(&f.date)));
+    }
     let old = facts.iter().filter(|f| f.superseded.is_some()).count();
     let valid = facts.len() - old;
     if !facts.is_empty() {
@@ -709,17 +712,42 @@ fn fact(s: &State, f: &Fact) -> El {
         let note = format!("{mark}Superseded {d}");
         middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
+    let open = f.link.as_ref().map(|target| match target {
+        FactLink::Page(id) => Act::OpenPage(id.clone()),
+        FactLink::Issue(id) => Act::Open(id.clone()),
+        FactLink::Project(id) => Act::OpenProject(id.clone()),
+        FactLink::Contact(id) => Act::Contact(crate::state::contacts::ContactAct::Open(id.clone())),
+    });
+    let source = if let Some(action) = open {
+        focusable(
+            flow(&f.source, META, t.accent.mark)
+                .role("button")
+                .label(&f.source)
+                .on_press(on(action)),
+            t,
+        )
+    } else {
+        flow(&f.source, META, t.ink2)
+    };
+    let mut details = col()
+        .min_w(0.0)
+        .grow(1.0)
+        .w(0.0)
+        .gap(3.0)
+        .child(row().child(middle))
+        .child(source);
+    if let Some(quote) = &f.quote {
+        details = details.child(flow(format!("“{quote}”"), BODY, t.ink2));
+    }
+    if !f.byline.is_empty() {
+        details = details.child(flow(&f.byline, META, t.ink3));
+    }
     row()
         .py(9.0)
         .gap(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .child(txt(&f.date, num(BODY), t.ink3).w(56.0))
-        .child(middle)
-        .child(
-            row()
-                .max_w(160.0)
-                .child(low20(cut(&f.source, META.lh(20.0), t.ink3))),
-        )
+        .child(details)
 }
 
 fn history(s: &State, h: &History, fit: Fit) -> El {

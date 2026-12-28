@@ -1371,7 +1371,7 @@ async fn rows(
 async fn facts(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<Vec<Fact>, ErrorCode> {
     use crate::access::Get;
     sqlx::query(
-        "SELECT id,rev,page_id,kind,text,source_ref,author_id,valid_from,valid_until,superseded_by
+        "SELECT id,rev,page_id,kind,text,source_ref,source,quote,author_id,valid_from,valid_until,superseded_by
          FROM memory_facts WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL ORDER BY id",
     )
     .bind(workspace)
@@ -1388,6 +1388,8 @@ async fn facts(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<Vec<Fact>, 
             kind: row.code("kind")?,
             text: row.get("text"),
             source_ref: row.get::<&str, _>("source_ref").parse()?,
+            source: row.get("source"),
+            quote: row.get("quote"),
             author: row.get("author_id"),
             valid_from: row.get("valid_from"),
             valid_until: row.get("valid_until"),
