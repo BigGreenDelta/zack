@@ -2784,6 +2784,30 @@ fn a_new_sign_in_clears_nothing_the_disk_refuses() {
     assert_everywhere(&mut ui);
 }
 
+/// The store says what it had right after the first rows. Somebody types in between and signs in again.
+#[test]
+fn a_new_sign_in_right_after_the_first_rows_keeps_every_typed_word() {
+    let (origin, _fake) = serve();
+    let device = Device::new(&origin);
+    let mut live = device.start().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let news = std::mem::replace(&mut live.rx, rx);
+    let late = loop {
+        let n = news.recv_timeout(Wait::from_secs(10)).unwrap();
+        if matches!(n.1, News::Drafts(_)) {
+            break n;
+        }
+        tx.send(n).unwrap();
+    };
+    let mut ui = window_of(live);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    type_everywhere(&mut ui);
+    tx.send(late).unwrap();
+    ui.update(|s, _| s.signed_in(|| device.start(), &[], None));
+    assert_everywhere(&mut ui);
+}
+
 /// The server takes requests and never answers. The window does not wait for it, and takes along
 /// neither the edit that is on its way nor the one still in an open field.
 #[test]
