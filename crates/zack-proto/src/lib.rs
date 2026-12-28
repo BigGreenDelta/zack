@@ -16,7 +16,7 @@ pub mod types;
 pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;
-pub use registry::{Input, OPERATIONS, Operation, list_ops, op_spec, operation};
+pub use registry::{Input, OPERATIONS, Operation, described, operation, ops_for_agents};
 pub use types::*;
 
 /// What approving means, the same words on every card. The sentence starts with who it is, and

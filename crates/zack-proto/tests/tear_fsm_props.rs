@@ -317,13 +317,11 @@ fn request_context() -> request::Ctx {
     request::Ctx {
         auth: auth(),
         target_human: true,
-        parent_released: true,
         has_capability: true,
         eligible: true,
         auto_release: false,
         receiving_owner: true,
         requester_owner: true,
-        pending_child: false,
         proof_valid: true,
         batch_validated: true,
     }
@@ -332,7 +330,7 @@ fn request_context() -> request::Ctx {
 // Traverse reachable kind/status pairs, including each outcome at the deadline.
 // Compare legal successors before committing commands in the generated trace.
 fn request_edge(s: request::State, e: request::Event, c: request::Ctx) -> Option<RequestState> {
-    use RequestKind::{Approval, Ask, Handoff, Key, Takeover as Child};
+    use RequestKind::{Approval, Ask, Handoff, Key};
     use RequestState::*;
     use request::Event as E;
     let live = matches!(s.state, Open | Pending | PendingRelease | Released);
@@ -347,13 +345,6 @@ fn request_edge(s: request::State, e: request::Event, c: request::Ctx) -> Option
         (Key, Approved, E::Stop) if owner => Revoked,
         (Handoff, Delivered, E::Stop) if owner && s.form == Some(Form::Credential) => Revoked,
         (Ask, Pending | Fallback, E::Answer) if recipient => Answered,
-        (Child, Pending, E::Approve | E::Reject) if recipient && c.parent_released => {
-            if matches!(e, E::Approve) {
-                Answered
-            } else {
-                Rejected
-            }
-        }
         (Approval, Pending, E::Approve | E::Reject) if recipient => {
             if matches!(e, E::Approve) {
                 Approved
@@ -383,10 +374,7 @@ fn request_edge(s: request::State, e: request::Event, c: request::Ctx) -> Option
             }
         }
         (Handoff, Released, E::Progress) if claimant => Released,
-        (Handoff, Released, E::Takeover) if claimant && !c.pending_child => Released,
-        (Handoff, Released, E::Deliver(f))
-            if claimant && c.proof_valid && !c.pending_child && s.form == Some(f) =>
-        {
+        (Handoff, Released, E::Deliver(f)) if claimant && c.proof_valid && s.form == Some(f) => {
             Delivered
         }
         _ => return None,
@@ -395,13 +383,12 @@ fn request_edge(s: request::State, e: request::Event, c: request::Ctx) -> Option
 
 #[tear_pbt::test]
 fn request_traces() {
-    use RequestKind::{Approval, Ask, Handoff, Key, Takeover as Child};
+    use RequestKind::{Approval, Ask, Handoff, Key};
     use request::{Effect, Event::*, step};
-    property(traces(12), |_, ops| {
+    property(traces(11), |_, ops| {
         for (kind, fallback, form) in [
             (Ask, true, None),
             (Ask, false, None),
-            (Child, false, None),
             (Handoff, false, Some(Form::Text)),
             (Handoff, false, Some(Form::Credential)),
             (Approval, false, None),
@@ -412,7 +399,7 @@ fn request_traces() {
             let open = Open {
                 kind,
                 target: Some(id(1)),
-                deadline: (kind != Child).then_some(end),
+                deadline: Some(end),
                 fallback,
                 form,
             };
@@ -423,7 +410,6 @@ fn request_traces() {
                 Reject,
                 Answer,
                 Progress,
-                Takeover,
                 Deliver(Form::Text),
                 Deliver(Form::Credential),
                 KeyGrant(true),
@@ -432,19 +418,6 @@ fn request_traces() {
                 Sweep,
             ];
             c.auth.actor = id(2);
-            if kind == Child {
-                assert!(
-                    step(
-                        None,
-                        open,
-                        request::Ctx {
-                            parent_released: false,
-                            ..c
-                        }
-                    )
-                    .is_err()
-                );
-            }
             let mut s = step(None, open, c).unwrap().0;
             assert_eq!(
                 s.state,
@@ -486,7 +459,6 @@ fn request_traces() {
                 c.auth.actor = if guard == 1 { id(3) } else { id(1) };
                 c.auth.human = guard != 2;
                 c.auto_release = guard % 2 == 0;
-                c.parent_released = guard != 3;
                 c.batch_validated = guard != 4;
                 c.proof_valid = guard != 5;
                 c.eligible = guard != 6;
@@ -506,11 +478,6 @@ fn request_traces() {
                         assert_eq!(next.claimant, s.claimant)
                     }
                     assert!(claims <= 1);
-                    if matches!(e, Takeover) {
-                        assert_eq!(effects, [Effect::OpenChild]);
-                        c.pending_child = true;
-                        assert!(step(Some(next), Deliver(form.unwrap()), c).is_err());
-                    }
                     if matches!(next.state, RequestState::Expired | RequestState::Withdrawn)
                         && kind == Handoff
                     {
@@ -524,70 +491,6 @@ fn request_traces() {
             }
         }
     })
-    .runs(100)
-    .check();
-}
-
-#[tear_pbt::test]
-fn handoff_child_blocks_delivery() {
-    use request::{Event::*, step};
-    property(
-        (gens::bool(), gens::bool(), gens::bool()),
-        |_, (credential, auto, approve)| {
-            let form = if credential {
-                Form::Credential
-            } else {
-                Form::Text
-            };
-            let mut c = request_context();
-            c.auto_release = auto;
-            let handoff = Open {
-                kind: RequestKind::Handoff,
-                target: Some(id(1)),
-                deadline: Some(c.auth.now + Duration::hours(1)),
-                fallback: false,
-                form: Some(form),
-            };
-            let open = step(None, handoff, c).unwrap().0;
-            let mut parent = step(Some(open), Claim, c).unwrap().0;
-            if !auto {
-                parent = step(Some(parent), Approve, c).unwrap().0
-            }
-            assert_eq!(parent.state, RequestState::Released);
-            assert!(step(Some(parent), Claim, c).is_err());
-            let child = Open {
-                kind: RequestKind::Takeover,
-                target: Some(id(1)),
-                deadline: None,
-                fallback: false,
-                form: None,
-            };
-            let (parent, _) = step(Some(parent), Takeover, c).unwrap();
-            let pending = step(None, child, c).unwrap().0;
-            c.pending_child = true;
-            for e in [Takeover, Deliver(form)] {
-                assert!(step(Some(parent), e, c).is_err())
-            }
-            let decision = if approve { Approve } else { Reject };
-            assert!(
-                step(
-                    Some(pending),
-                    decision,
-                    request::Ctx {
-                        parent_released: false,
-                        ..c
-                    }
-                )
-                .is_err()
-            );
-            let closed = step(Some(pending), decision, c).unwrap().0;
-            c.pending_child = closed.state == RequestState::Pending;
-            assert_eq!(
-                step(Some(parent), Deliver(form), c).unwrap().0.state,
-                RequestState::Delivered
-            );
-        },
-    )
     .runs(100)
     .check();
 }

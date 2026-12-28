@@ -63,7 +63,6 @@ pub(crate) struct Record {
     claimant: Option<Id>,
     claimant_connection: Option<Id>,
     claimant_owner: Option<Id>,
-    parent: Option<Id>,
     issue: Option<Id>,
     body: serde_json::Value,
     outcome: Option<serde_json::Value>,
@@ -88,7 +87,6 @@ fn record(row: &PgRow) -> Result<Record, ErrorCode> {
         claimant: row.get("claimed_by"),
         claimant_connection: row.get("claimant_connection_id"),
         claimant_owner: row.get("claimant_owner"),
-        parent: row.get("parent_id"),
         issue: row.get("issue_id"),
         body: row.get("body"),
         outcome: row.get("outcome"),
@@ -244,13 +242,11 @@ fn context(auth: fsm::Context) -> machine::Ctx {
     machine::Ctx {
         auth,
         target_human: false,
-        parent_released: false,
         has_capability: false,
         eligible: false,
         auto_release: false,
         receiving_owner: false,
         requester_owner: false,
-        pending_child: false,
         proof_valid: false,
         batch_validated: false,
     }
@@ -894,10 +890,10 @@ pub(crate) async fn answered(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     limit: i64,
-) -> Result<Vec<(Id, String, Time, String, Option<i64>)>, ErrorCode> {
+) -> Result<Vec<(Id, String, String, Option<i64>)>, ErrorCode> {
     // What the deadline decided counts from the deadline, also before the sweep notes it.
-    let found: Vec<(Id, Time, Option<i64>)> = sqlx::query_as(concat!(
-        "SELECT id,at,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=issue_id)
+    let found: Vec<(Id, Option<i64>)> = sqlx::query_as(concat!(
+        "SELECT id,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=issue_id)
          FROM (SELECT r.*,",
         effective!(),
         " AS effective,CASE WHEN r.state<>",
@@ -921,14 +917,14 @@ pub(crate) async fn answered(
     let requests = requests(tx, viewer, &ids).await?;
     Ok(found
         .into_iter()
-        .filter_map(|(id, at, number)| {
+        .filter_map(|(id, number)| {
             let r = requests.iter().find(|r| r.id == id)?;
             let state = crate::access::wire(&r.state);
             let about = r
                 .card
                 .as_ref()
                 .map_or_else(String::new, |c| c.summary.clone());
-            Some((id, state, at, about, r.issue.and(number)))
+            Some((id, state, about, r.issue.and(number)))
         })
         .collect())
 }
@@ -961,8 +957,7 @@ pub async fn inbox_list(
              AND (($3 AND (m.target_id=$2 OR $4 AND m.claimant_owner=$2))
                OR ((m.snoozed_until IS NULL OR m.snoozed_until<=clock_timestamp() OR $3) AND CASE m.kind
                  WHEN 'ask' THEN m.target_id=$2 AND m.effective IN ('pending','fallback')
-                 WHEN 'takeover' THEN m.target_id=$2 AND m.effective='pending' AND EXISTS(SELECT FROM requests p
-                    WHERE p.workspace_id=$1 AND p.id=m.parent_id AND p.state='released' AND p.deadline>clock_timestamp())
+                 WHEN 'takeover' THEN false
                  WHEN 'handoff' THEN m.effective='pending_release' AND $4 AND m.claimant_owner=$2
                    OR m.effective='open' AND (m.target_id=$2 OR m.target_id IS NULL AND m.requester_id<>$2 AND m.body->>'capability'=ANY($5))
                  ELSE m.target_id=$2 AND m.effective='pending' END))
@@ -1170,7 +1165,6 @@ struct New {
     kind: RequestKind,
     target: Option<Id>,
     issue: Option<Id>,
-    parent: Option<Id>,
     body: serde_json::Value,
     deadline: Option<Time>,
 }
@@ -1181,8 +1175,8 @@ async fn insert(
     state: RequestState,
 ) -> Result<Record, ErrorCode> {
     sqlx::query(
-        "INSERT INTO requests(workspace_id,id,created_at,kind,requester_id,requester_connection_id,target_id,issue_id,parent_id,state,body,deadline)
-         VALUES($1,$2,clock_timestamp(),$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        "INSERT INTO requests(workspace_id,id,created_at,kind,requester_id,requester_connection_id,target_id,issue_id,state,body,deadline)
+         VALUES($1,$2,clock_timestamp(),$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(viewer.workspace)
     .bind(new.id)
@@ -1191,7 +1185,6 @@ async fn insert(
     .bind(viewer.connection)
     .bind(new.target)
     .bind(new.issue)
-    .bind(new.parent)
     .bind(wire(&state))
     .bind(new.body)
     .bind(new.deadline)
@@ -1446,7 +1439,6 @@ pub async fn request_ask(
         kind: next.kind,
         target: next.target,
         issue: input.issue,
-        parent: None,
         body,
         deadline: next.deadline,
     };
@@ -1569,7 +1561,6 @@ pub async fn request_handoff(
         kind: next.kind,
         target: next.target,
         issue: input.issue,
-        parent: None,
         body,
         deadline: next.deadline,
     };
@@ -1712,13 +1703,6 @@ pub async fn request_claim(
     project(tx, &viewer, &r).await
 }
 
-async fn parent_released(tx: &mut Tx<'_>, workspace: Id, r: &Record) -> Result<bool, ErrorCode> {
-    Ok(match r.parent {
-        Some(parent) => one(tx, workspace, parent).await?.state == RequestState::Released,
-        None => false,
-    })
-}
-
 pub async fn request_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -1734,8 +1718,7 @@ pub async fn request_answer(
     }
     let before = r.state;
     let reply = json(&input.reply)?;
-    let mut ctx = r.context(&viewer, time, input.expected);
-    ctx.parent_released = parent_released(tx, viewer.workspace, &r).await?;
+    let ctx = r.context(&viewer, time, input.expected);
     let event = match &input.reply {
         Reply::Progress { text } | Reply::Answer { text } if text.trim().is_empty() => {
             return Err(InvalidInput);
@@ -1930,66 +1913,6 @@ async fn snooze(
     project(tx, viewer, &saved).await
 }
 
-async fn pending_child(tx: &mut Tx<'_>, workspace: Id, parent: Id) -> Result<bool, ErrorCode> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM requests WHERE workspace_id=$1 AND parent_id=$2 AND state='pending')",
-    )
-    .bind(workspace)
-    .bind(parent)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)
-}
-
-pub async fn request_takeover(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    input: RequestTakeoverInput,
-) -> Result<RequestTakeoverOutput, ErrorCode> {
-    let viewer = Viewer::load(tx, call.auth).await?;
-    if input.instruction.trim().is_empty()
-        || input.r#where.trim().is_empty()
-        || input.id == input.parent
-    {
-        return Err(InvalidInput);
-    }
-    let parent = lock(tx, &viewer, input.parent).await?;
-    let time = now(tx).await?;
-    let mut ctx = parent.context(&viewer, time, parent.rev);
-    ctx.pending_child = pending_child(tx, viewer.workspace, parent.id).await?;
-    machine::step(Some(parent.machine()?), machine::Event::Takeover, ctx)?;
-    let ctx = machine::Ctx {
-        target_human: true,
-        parent_released: true,
-        ..context(viewer.context(time, true, Rev::ZERO, Rev::ZERO))
-    };
-    let event = machine::Event::Open {
-        kind: RequestKind::Takeover,
-        target: Some(viewer.owner),
-        deadline: None,
-        fallback: false,
-        form: None,
-    };
-    let (next, _) = machine::step(None, event, ctx)?;
-    let body = RequestBody::Takeover {
-        parent: parent.id,
-        instruction: input.instruction,
-        r#where: input.r#where,
-    };
-    let new = New {
-        id: input.id,
-        kind: next.kind,
-        target: next.target,
-        issue: parent.issue,
-        parent: Some(parent.id),
-        body: json(&body)?,
-        deadline: None,
-    };
-    let r = insert(tx, &viewer, new, next.state).await?;
-    opened(tx, call, "request.takeover", &r, viewer.owner).await?;
-    project(tx, &viewer, &r).await
-}
-
 pub async fn request_deliver(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -2007,7 +1930,6 @@ pub async fn request_deliver(
         None => false,
     };
     let mut ctx = r.context(&viewer, now(tx).await?, input.expected);
-    ctx.pending_child = pending_child(tx, viewer.workspace, r.id).await?;
     ctx.proof_valid =
         check_proof(tx, &viewer, Some(&mut input.evidence), private).await? == Some(true);
     // The proof is for whoever asked, or the person behind them. Another request they may not read
@@ -2250,12 +2172,10 @@ pub(crate) async fn wait(
     let end = start + asked.min(budget);
     loop {
         let last = Instant::now() >= end;
-        let slot = crate::read_slot().await;
         let mut tx = core.read(auth).await?;
         let viewer = Viewer::load(&mut tx, auth).await?;
         let (page, settled) = look(&mut tx, &viewer, &input).await?;
         tx.commit().await.map_err(db)?;
-        drop(slot);
         if settled || last {
             return Ok(page);
         }

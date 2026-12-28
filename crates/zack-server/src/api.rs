@@ -19,10 +19,11 @@ use zack_core::{
     access::{Viewer, Why, why, wrong_field},
     audit,
     rights::{self, Outline},
+    sync,
 };
 use zack_proto::{
     ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
-    Proposal, Rev, Seq, leave_out, operation,
+    Proposal, Rev, Seq, leave_out, operation, ops_for_agents,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -56,7 +57,6 @@ fn review(mut value: Value) -> Result<Value, ErrorCode> {
 }
 
 async fn head(app: &App, caller: &Caller) -> Result<Seq, ErrorCode> {
-    let _slot = zack_core::read_slot().await;
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let seq: i64 = sqlx::query_scalar("SELECT sync_seq FROM workspaces WHERE id=$1")
@@ -118,9 +118,14 @@ pub(crate) async fn run(
         None
     };
     if let Input::Ops(input) = &input {
-        let page = zack_core::sync::ops(input, mcp)?;
+        let told = if mcp {
+            ops_for_agents(input).ok_or(ErrorCode::NotFound)?
+        } else {
+            let page = sync::ops(caller.principal, input)?;
+            serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
+        };
         return Ok(Reply {
-            data: Output::Public(serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?),
+            data: Output::Public(told),
             seq: before.unwrap_or_default(),
             event: None,
         });
@@ -145,12 +150,7 @@ pub(crate) async fn run(
     }
 }
 /// The answer to a committed write, with the sequence and event its receipt keeps.
-pub(crate) async fn written(
-    app: &App,
-    caller: &Caller,
-    data: Output,
-    key: &str,
-) -> Result<Reply, ErrorCode> {
+async fn written(app: &App, caller: &Caller, data: Output, key: &str) -> Result<Reply, ErrorCode> {
     let data = match data {
         Output::Public(value) if value["type"] == "proposal" => Output::Public(review(value)?),
         data => data,
@@ -162,9 +162,13 @@ pub(crate) async fn written(
 async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
-    let Query(input) = Query::<OpsInput>::try_from_uri(&parts.uri)
-        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use name, kind, limit and cursor."))?;
-    let page = zack_core::sync::ops(&input, false)?;
+    let Query(input) = Query::<OpsInput>::try_from_uri(&parts.uri).map_err(|_| {
+        Problem::new(
+            ErrorCode::InvalidInput,
+            "Use name, kind, output, limit and cursor.",
+        )
+    })?;
+    let page = sync::ops(caller.principal, &input)?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -181,7 +185,7 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
         .as_object()
         .map(|v| v.keys().cloned().collect())
         .unwrap_or_default();
-    let schema = op.spec().input_schema;
+    let schema = op.input(false);
     let known = schema.get("properties").and_then(|p| p.as_object());
     let required = schema.get("required").and_then(|r| r.as_array());
     let missing = required
@@ -344,6 +348,14 @@ pub(crate) async fn failure(
     let told = match (op.name, code) {
         // The switch decides before any rule about the record does.
         _ if matches!(why(), Some(Why::Switch | Why::Link)) => None,
+        ("page.save", ErrorCode::InvalidInput) if !caller.human => Some((
+            "The evidence is missing or does not fit, or another page has this slug.",
+            zack_proto::PAGE_PROOF,
+        )),
+        ("page.save", ErrorCode::NotFound) if !caller.human => Some((
+            "The page, its project or the source of its evidence is not visible to you.",
+            zack_proto::PAGE_PROOF,
+        )),
         ("contact.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
             "An agent changes only contacts of its own person and ones without an owner, and only whoever added a contact decides who sees it.",
             "Leave a note on the contact with note.save.",

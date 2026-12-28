@@ -669,11 +669,7 @@ async fn the_same_suggestion_is_made_once() {
         "{error}"
     );
     let call = json!({ "op": "issue.create", "input": draft("Pay out weekly", &source), "idempotency_key": key() });
-    let (reply, failed) = agent.tool(&desk.lab, "/mcp", "zack_issue", call).await;
-    assert!(failed && reply.to_string().contains(&first), "{reply}");
-    let write = json!({ "op": "issue.create", "input": draft("Pay out weekly", &source) });
-    let call = json!({ "writes": [write], "idempotency_key": key() });
-    let (reply, failed) = agent.tool(&desk.lab, "/mcp/code", "apply", call).await;
+    let (reply, failed) = agent.tool(&desk.lab, "/mcp", "zack_write", call).await;
     assert!(failed && reply.to_string().contains(&first), "{reply}");
     let open = "SELECT count(*) FROM proposals WHERE workspace_id=$1 AND state='pending'";
     assert_eq!(desk.lab.count(open).await, 1);
@@ -1205,18 +1201,10 @@ async fn a_refusal_names_the_field_first_and_the_proof_second() {
     ];
     for (op, input, field) in cases {
         let error = desk.refused(agent, 400, op, input.clone()).await;
-        let tool = match op {
-            "project.save" => "zack_project",
-            _ => "zack_issue",
-        };
         let call = json!({ "op": op, "input": input, "idempotency_key": key() });
-        let (grouped, failed) = agent.tool(&desk.lab, "/mcp", tool, call).await;
+        let (over_mcp, failed) = agent.tool(&desk.lab, "/mcp", "zack_write", call).await;
         assert!(failed);
-        let write = json!({ "op": op, "input": input });
-        let call = json!({ "writes": [write], "idempotency_key": key() });
-        let (batch, failed) = agent.tool(&desk.lab, "/mcp/code", "apply", call).await;
-        assert!(failed);
-        for said in [&error, &grouped, &batch] {
+        for said in [&error, &over_mcp] {
             let said = said.to_string();
             assert!(said.contains(field), "{op}: {said}");
             // Who sent a wrong field is not told that a proof is missing.

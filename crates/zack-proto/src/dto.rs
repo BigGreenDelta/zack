@@ -207,7 +207,7 @@ record! {
         pub state: ReceiptState,
         pub at: Time,
         pub client: Option<AgentClient>,
-        /// Eight letters of the client's own id of the session, to tell its windows apart.
+        /// Eight letters of the client's own session id.
         #[schemars(length(min = 1, max = 8))]
         pub session: Option<String>,
         /// Why nobody started it, with `open_session`.
@@ -264,11 +264,14 @@ pub enum NotStarted {
 pub struct Brief {
     pub actor: Id,
     pub through: Seq,
+    #[serde(default)]
     pub open: Vec<Id>,
+    #[serde(default)]
     pub unread: Vec<Id>,
+    #[serde(default)]
     pub changes: Vec<Ref>,
     pub more: bool,
-    /// What waits, in words, when the caller asks for it. Then `open` and `unread` are empty.
+    /// What waits, in words, when the caller asks for it. Then empty lists stay out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
 }
@@ -286,9 +289,10 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub kind: Kind,
+        /// Both are empty in a list, and the second one unless it was asked for. Readers of
+        /// version 0.1 expect them.
         pub input_schema: serde_json::Map<String, serde_json::Value>,
         pub output_schema: serde_json::Map<String, serde_json::Value>,
-        pub group: Option<String>,
         pub channel: OpChannel,
     }
     pub struct Hit {
@@ -952,15 +956,6 @@ record! {
         pub superseded_by: Option<Id>,
     }
 }
-#[derive(
-    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    In,
-    Out,
-    Both,
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphEdge {
@@ -971,20 +966,6 @@ pub struct GraphEdge {
     pub predicate: String,
     pub source_ref: Ref,
     pub removed: bool,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Bundle {
-    pub through: Seq,
-    pub as_of: Time,
-    pub files: Vec<File>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct File {
-    pub path: String,
-    pub markdown: String,
-    pub sha256: String,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1618,6 +1599,8 @@ record! {
         #[schemars(with = "String")]
         pub name: Option<String>,
         pub kind: Option<Kind>,
+        /// Also the schema of the result.
+        pub output: Option<bool>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
         pub cursor: Option<String>,
@@ -1963,6 +1946,7 @@ record! {
         pub project: Option<Id>,
         pub purpose: Purpose,
         pub scope: Scope,
+        #[schemars(description = crate::PAGE_PROOF)]
         pub evidence: Option<Proof>,
         /// True puts the page away. False brings it back as it was put away, whatever the other fields
         /// say. Only a person may do that.
@@ -2005,37 +1989,6 @@ record! {
     }
 }
 pub type FactRecordOutput = Fact;
-record! {
-    pub struct GraphGetInput {
-        pub r#ref: Ref,
-        pub direction: Direction,
-        #[schemars(range(min = 1, max = 100))]
-        pub limit: Option<u32>,
-        pub cursor: Option<String>,
-    }
-}
-pub type GraphGetOutput = List<GraphEdge>;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GraphLinkInput {
-    pub from: Ref,
-    pub to: Ref,
-    #[serde(deserialize_with = "text::<_, 180>")]
-    #[schemars(length(max = 180))]
-    pub predicate: String,
-    pub source_ref: Ref,
-    pub remove: bool,
-    pub expected: Rev,
-}
-pub type GraphLinkOutput = GraphEdge;
-record! {
-    pub struct SkillExportInput {
-        pub project: Option<Id>,
-        pub pages: Option<Vec<Id>>,
-        pub as_of: Option<Time>,
-    }
-}
-pub type SkillExportOutput = Bundle;
 record! {
     pub struct RequestListInput {
         pub id: Option<Id>,
@@ -2139,19 +2092,6 @@ pub struct RequestAnswerInput {
     pub told: bool,
 }
 pub type RequestAnswerOutput = Request;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RequestTakeoverInput {
-    pub id: Id,
-    pub parent: Id,
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub instruction: String,
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub r#where: String,
-}
-pub type RequestTakeoverOutput = Request;
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RequestDeliverInput {

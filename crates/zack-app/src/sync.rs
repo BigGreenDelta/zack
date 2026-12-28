@@ -3281,10 +3281,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             matches!(
                 d["state"].as_str(),
                 Some("pending" | "pending_release" | "fallback")
-            ) && matches!(
-                d["kind"].as_str(),
-                Some("ask" | "handoff" | "key" | "takeover")
-            ) && d["card"].is_object()
+            ) && matches!(d["kind"].as_str(), Some("ask" | "handoff" | "key"))
+                && d["card"].is_object()
         })
         .collect();
     db.me = actor
@@ -3307,7 +3305,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     for r in open {
         let (d, b, card) = (&r.data, &r.data["body"], &r.data["card"]);
         let kind = match d["kind"].as_str() {
-            Some("handoff" | "takeover") => AskKind::Handoff,
+            Some("handoff") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
             _ if b["notice"] == true => AskKind::Notice,
             _ if b["several"] == true => AskKind::Multi,

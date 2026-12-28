@@ -24,7 +24,7 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proof};
+use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions, proof};
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
@@ -659,9 +659,9 @@ async fn only_a_person_decides() {
         }
     }
     // MCP takes the same way.
-    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "apply",
-        "arguments": { "writes": [{ "op": "key.grant", "input": grant }], "idempotency_key": "mcp-grant-000001" } } });
-    let request = Request::post("/mcp/code")
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "zack_write",
+        "arguments": { "op": "key.grant", "input": grant, "idempotency_key": "mcp-grant-000001" } } });
+    let request = Request::post("/mcp")
         .header(header::AUTHORIZATION, format!("Bearer {legacy}"))
         .header(header::CONTENT_TYPE, "application/json");
     let reply = lab
@@ -732,12 +732,8 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "page.history",
     "fact.list",
     "fact.record",
-    "graph.get",
-    "graph.link",
-    "skill.export",
     "request.list",
     "request.ask",
-    "request.takeover",
     "request.wait",
     "key.list",
     "key.get",
@@ -795,9 +791,9 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
         assert_eq!(error["message"], says, "{name}");
         assert_eq!(error["next_step"], next, "{name}");
         // Over MCP nobody proves an installation.
-        let write = json!({ "op": name, "input": input });
-        let call = json!({ "writes": [write], "idempotency_key": format!("mcp-decides-{n:06}") });
-        let (reply, failed) = p.app.tool(&lab, "/mcp/code", "apply", call).await;
+        let key = format!("mcp-decides-{n:06}");
+        let call = json!({ "op": name, "input": input, "idempotency_key": key });
+        let (reply, failed) = p.app.tool(&lab, "/mcp", "zack_write", call).await;
         assert!(failed, "{name}: {reply}");
         assert_eq!(reply["error"]["code"], "forbidden", "{name}");
         let message = reply["error"]["message"].as_str().unwrap();
@@ -887,9 +883,9 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
         for token in [&legacy, p.app.text("access_token")] {
             lab.bare_op(token, "key.set", &input).await.is(403);
         }
-        let write = json!({ "op": "key.set", "input": input });
-        let call = json!({ "writes": [write], "idempotency_key": "mcp-stores-000001" });
-        let (reply, failed) = p.app.tool(&lab, "/mcp/code", "apply", call).await;
+        let call =
+            json!({ "op": "key.set", "input": input, "idempotency_key": "mcp-stores-000001" });
+        let (reply, failed) = p.app.tool(&lab, "/mcp", "zack_write", call).await;
         assert!(failed && !reply.to_string().contains(CANARY));
     }
     assert_eq!(lab.count(versions).await, stored);
@@ -1384,29 +1380,17 @@ async fn attempts_are_limited_behind_a_proxy() {
 // MCP
 
 #[tokio::test]
-async fn mcp_catalogs_are_the_frozen_bytes() {
+async fn mcp_sends_the_frozen_texts() {
     let lab = Lab::new().await;
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
-    for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2900, 7),
-        ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
-    ] {
-        let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
-        let first = device.mcp(&lab, path, call.clone()).await.is(200);
-        let result = first
-            .body
-            .strip_prefix(r#"{"jsonrpc":"2.0","id":7,"result":"#)
-            .and_then(|rest| rest.strip_suffix('}'))
-            .unwrap();
-        println!("BYTES {path} tools/list: {}", result.len());
-        assert_eq!(result.len(), bytes);
-        assert_eq!(result, catalog);
-        let parsed: Value = serde_json::from_str(result).unwrap();
-        assert_eq!(parsed["tools"].as_array().unwrap().len(), tools);
-        let second = device.mcp(&lab, path, call).await.is(200);
-        assert_eq!(first.body, second.body);
-    }
+    let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
+    let list = device.mcp(&lab, "/mcp", call).await.is(200);
+    let sent = format!(r#"{{"jsonrpc":"2.0","id":7,"result":{MCP_TOOLS_LIST_JSON}}}"#);
+    assert_eq!(list.body, sent);
+    let version = json!({ "protocolVersion": "2025-03-26" });
+    let hello = device.rpc(&lab, "/mcp", "initialize", version).await;
+    assert_eq!(hello["result"]["instructions"], instructions(false));
     let anonymous = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let refused = lab.post_json("/mcp", anonymous).await.is(401);
     assert!(refused.header("www-authenticate").starts_with("Bearer"));
@@ -1441,13 +1425,9 @@ async fn mcp_sessions_are_bound_to_their_caller() {
         .mcp_with(&lab, "/mcp", ping.clone(), &with)
         .await
         .is(200);
-    // Another connection, another mode and another origin do not own it.
+    // Another connection and another origin do not own it.
     other
         .mcp_with(&lab, "/mcp", ping.clone(), &with)
-        .await
-        .is(404);
-    device
-        .mcp_with(&lab, "/mcp/code", ping.clone(), &with)
         .await
         .is(404);
     let local = [with[0], ("origin", ORIGIN)];
@@ -1498,24 +1478,31 @@ async fn mcp_keeps_to_the_negotiated_protocol() {
 }
 
 #[tokio::test]
-async fn mcp_grouped_checks_group_and_privacy() {
+async fn mcp_keeps_reads_apart_and_private_operations_out() {
     let lab = Lab::new().await;
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     let args = json!({ "op": "ops", "input": { "name": "issue.update" } });
-    let (found, error) = device
-        .tool_full(&lab, "/mcp", "zack_workspace", args.clone())
-        .await;
+    let (found, error) = device.tool(&lab, "/mcp", "zack_read", args.clone()).await;
     assert!(!error);
-    assert_eq!(found["data"]["items"][0]["name"], "issue.update");
-    let (wrong, error) = device.tool(&lab, "/mcp", "zack_issue", args).await;
+    assert_eq!(found["data"]["name"], "issue.update");
+    let (wrong, error) = device.tool(&lab, "/mcp", "zack_write", args).await;
     assert!(error);
     assert!(
         wrong["error"]["next_step"]
             .as_str()
             .unwrap()
-            .contains("zack_workspace")
+            .contains("zack_read")
     );
+    // Who may read without asking cannot write that way.
+    let label = json!({ "id": Id::new_v4(), "expected": "0", "name": "Bug", "color": "#6B84A8" });
+    let args = json!({ "op": "label.save", "input": label });
+    let (wrong, error) = device.tool(&lab, "/mcp", "zack_read", args).await;
+    assert!(error);
+    let next = wrong["error"]["next_step"].as_str().unwrap();
+    assert!(next.contains("zack_write"), "{wrong}");
+    let labels = "SELECT count(*) FROM labels WHERE workspace_id=$1";
+    assert_eq!(lab.count(labels).await, 0);
     for (op, input) in [
         (
             "key.set",
@@ -1525,185 +1512,155 @@ async fn mcp_grouped_checks_group_and_privacy() {
         ("key.receive", json!({ "id": Id::new_v4() })),
     ] {
         let args = json!({ "op": op, "input": input, "idempotency_key": "private-op-0000001" });
-        let (refused, error) = device.tool(&lab, "/mcp", "zack_key", args).await;
+        let (refused, error) = device.tool(&lab, "/mcp", "zack_write", args).await;
         assert!(error, "{op}");
         assert_eq!(refused["error"]["code"], "forbidden", "{op}");
         assert!(!refused.to_string().contains(CANARY));
     }
-    // Neither discovery surface lists them to MCP.
-    let args = json!({ "op": "ops", "input": { "limit": 100 } });
-    let params = json!({ "name": "zack_workspace", "arguments": args });
-    let all = device
-        .rpc(&lab, "/mcp", "tools/call", params)
-        .await
-        .to_string();
+    // Without an input nothing is asked for in particular.
+    let args = json!({ "op": "ops" });
+    let (all, _) = device.tool(&lab, "/mcp", "zack_read", args).await;
+    let all = all.to_string();
+    assert!(all.contains("key.request"), "{all}");
     for name in ["key.set", "key.redeem", "key.receive"] {
         assert!(!all.contains(name), "{name}");
     }
-}
-
-#[tokio::test]
-async fn execute_shares_slots_without_serializing_its_reads() {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    let lab = Lab::new().await;
-    let (_, cookie) = lab.owner().await;
-    let device = lab.connect(&cookie, "Codex", "zack-cli").await;
-
-    // Hold each checkout briefly, including the head lookup of each read.
-    // The pool itself has room for all eight reads at once.
-    let active = Arc::new(AtomicUsize::new(0));
-    let peak = Arc::new(AtomicUsize::new(0));
-    let observed = peak.clone();
-    let pool = PgPoolOptions::new()
-        .min_connections(8)
-        .max_connections(8)
-        .before_acquire(move |_, _| {
-            let (active, peak) = (active.clone(), observed.clone());
-            Box::pin(async move {
-                peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                active.fetch_sub(1, SeqCst);
-                Ok(true)
-            })
-        })
-        .connect_with((*lab.core.pool.connect_options()).clone())
-        .await
-        .unwrap();
-    let mut core = Core::new(pool, Some(root()));
-    core.public_origin = ORIGIN.into();
-    core.dev_mode = true;
-    let lab = lab.restarted(core, ServerConfig::default());
-    let reads = vec![json!({"op":"ops","input":{"name":"issue.get"}}); 8];
-    let (out, error) = device
-        .tool_full(&lab, "/mcp/code", "execute", json!({"reads":reads}))
-        .await;
-    assert!(!error, "{out}");
-    assert!(
-        out["results"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v.get("data").is_some()),
-        "{out}"
-    );
-    assert_eq!(peak.load(SeqCst), 4);
-}
-
-#[tokio::test]
-async fn code_mode_batches_reads_in_order() {
-    let lab = Lab::new().await;
-    let (_, cookie) = lab.owner().await;
-    let device = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let names = [
-        "issue.get",
-        "key.grant",
-        "ops",
-        "page.save",
-        "label.save",
-        "search",
-    ];
-    let read = |name: &str| json!({ "op": "ops", "input": { "name": name } });
-    let reads: Vec<Value> = names.iter().map(|n| read(n)).collect();
-    let (out, error) = device
-        .tool_full(&lab, "/mcp/code", "execute", json!({ "reads": reads }))
-        .await;
-    assert!(!error, "{out}");
-    let results = out["results"].as_array().unwrap_or_else(|| panic!("{out}"));
-    let got: Vec<&str> = results
-        .iter()
-        .map(|r| r["data"]["items"][0]["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(got, names);
-
-    // One write spoils the batch before anything runs.
-    let write = json!({ "op": "label.save", "input": {
-        "id": Id::new_v4(), "expected": "0", "name": "x", "color": "#ffffff" } });
-    let mixed = json!({ "reads": [read("ops"), write] });
-    let (refused, error) = device.tool(&lab, "/mcp/code", "execute", mixed).await;
-    assert!(error);
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("reads[1]")
-    );
-    for count in [0, 21] {
-        let reads = vec![read("ops"); count];
-        let (_, error) = device
-            .tool(&lab, "/mcp/code", "execute", json!({ "reads": reads }))
-            .await;
-        assert!(error, "{count}");
+    // A prompt or a list from before still names the old tools.
+    let old = json!({ "name": "zack_workspace", "arguments": { "op": "prime" } });
+    let old = device.rpc(&lab, "/mcp", "tools/call", old).await;
+    assert_eq!(old["error"]["message"], zack_proto::OLD_TOOL);
+    // What an answer looks like comes when it is asked for.
+    let target = "/api/v1/ops?name=issue.get&output=true&limit=100";
+    let told = device.read(&lab, target).await.is(200).json();
+    assert!(told["data"]["items"][0]["output_schema"]["properties"].is_object());
+    // The proof of a page: `ops` and both refusals say the same.
+    let args = json!({ "op": "ops", "input": { "name": "page.save" } });
+    let (told, _) = device.tool(&lab, "/mcp", "zack_read", args).await;
+    let proof = zack_proto::PAGE_PROOF;
+    assert!(told.to_string().contains(proof), "{told}");
+    let mut page = json!({ "id": Id::new_v4(), "expected": "0", "slug": "plan", "title": "Plan",
+        "markdown": "Text", "purpose": "knowledge", "scope": "workspace" });
+    let request = json!({ "note": "Answered", "source_ref": format!("request:{}", Id::new_v4()) });
+    for (evidence, code) in [(None, "invalid_input"), (Some(request), "not_found")] {
+        if let Some(evidence) = evidence {
+            page["evidence"] = evidence;
+        }
+        let key = format!("page-without-{code}");
+        let args = json!({ "op": "page.save", "input": page, "idempotency_key": key });
+        let (refused, _) = device.tool(&lab, "/mcp", "zack_write", args).await;
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+        assert_eq!(refused["error"]["next_step"], proof);
     }
 }
 
+/// Every session of every agent pays for these texts. All of their limits stand here, in bytes.
 #[tokio::test]
-async fn code_mode_applies_writes_once() {
+async fn what_an_agent_reads_stays_small() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let person = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let list = agent.rpc(&lab, "/mcp", "tools/list", json!({})).await;
+    let version = json!({ "protocolVersion": "2025-03-26" });
+    let hello = agent.rpc(&lab, "/mcp", "initialize", version).await;
+    let sent = hello["result"]["instructions"].as_str().unwrap().len();
+    let tools = list["result"].to_string().len();
+    let instruction = sent.max(instructions(true).len());
+    let skill = BASE_SKILL_MD.len();
+    assert!(BASE_SKILL_MD.contains("`zack keys call "));
+    // The text of the tool result, which is what the model gets.
+    let read = async |op: &str, input: Value| -> usize {
+        let args = json!({ "op": op, "input": input });
+        let params = json!({ "name": "zack_read", "arguments": args });
+        let reply = agent.rpc(&lab, "/mcp", "tools/call", params).await;
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !text.contains("\"error\"") && !text.contains("zack://"),
+            "{text}"
+        );
+        text.len()
+    };
+    // Everything that can wait for an agent waits, with the longest and widest titles.
+    let wide = "Ü🦀".repeat(90);
+    for n in 1..=12 {
+        let issue = lab.put_issue(owner, n, &wide, "workspace").await;
+        sqlx::query("UPDATE issues SET assignee_id=$2,status='todo',stand=$3 WHERE id=$1")
+            .bind(issue)
+            .bind(agent.id("actor_id"))
+            .bind(json!({ "goal": wide, "done": wide, "next": wide, "where": wide, "open": wide }))
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+        let id = Id::new_v4();
+        let mut ask = json!({ "id": id, "to": owner, "question": wide, "deadline": Utc::now() + TimeDelta::hours(1) });
+        if n % 2 == 0 {
+            ask["issue"] = json!(issue);
+        }
+        let key = format!("asks-a-lot-{n:06}");
+        agent.op(&lab, "request.ask", ask, &key).await.is(200);
+        let yes = json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": wide } });
+        let key = format!("answers-a-lot-{n:06}");
+        person.op(&lab, "request.answer", yes, &key).await.is(200);
+    }
+    let prime = read("prime", json!({})).await;
+    let since = read("prime", json!({ "since": "1" })).await;
+    let names = read("ops", json!({})).await;
+    let mut largest = (0, "");
+    for op in described().filter(|op| op.tool().is_some()) {
+        largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
+    }
+    let start = tools + instruction;
+    let told = format!(
+        "tool list {tools} + instruction {instruction} = {start} of 1600, with skill {skill} of 400 = {} of 2000, \
+         prime {prime} and {since} of 1200, ops {names}, largest operation {largest:?} of 2500",
+        start + skill
+    );
+    println!("BYTES {told}");
+    assert!(
+        start <= 1_600 && skill <= 400 && start + skill <= 2_000,
+        "{told}"
+    );
+    assert!(prime.max(since) <= 1_200, "{told}");
+    assert!(names.max(largest.0) <= 2_500, "{told}");
+}
+
+#[tokio::test]
+async fn mcp_applies_a_repeated_write_once() {
     let lab = Lab::new().await;
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let labels = "SELECT count(*) FROM labels WHERE workspace_id=$1";
     let label = |name: &str| {
-        json!({ "op": "label.save", "input": {
+        json!({ "op": "label.save", "idempotency_key": "save-one-label-0001", "input": {
             "id": Id::new_v4(), "expected": "0", "name": name, "color": "#6B84A8" } })
     };
-    let args =
-        json!({ "writes": [label("Bug"), label("Idea")], "idempotency_key": "apply-labels-0001" });
-    let (first, error) = device.tool(&lab, "/mcp/code", "apply", args.clone()).await;
+    let bug = label("Bug");
+    let (first, error) = device.tool(&lab, "/mcp", "zack_write", bug.clone()).await;
     assert!(!error, "{first}");
-    assert_eq!(first["results"][0]["data"]["name"], "Bug");
-    assert_eq!(first["results"][1]["data"]["name"], "Idea");
-    let (again, error) = device.tool(&lab, "/mcp/code", "apply", args).await;
+    assert_eq!(first["data"]["name"], "Bug");
+    let (again, error) = device.tool(&lab, "/mcp", "zack_write", bug).await;
     assert!(!error, "{again}");
     assert_eq!(first, again);
-    assert_eq!(lab.count(labels).await, 2);
     // Same key, other content.
-    let other =
-        json!({ "writes": [label("A"), label("B")], "idempotency_key": "apply-labels-0001" });
-    let (clash, error) = device.tool(&lab, "/mcp/code", "apply", other).await;
+    let (clash, error) = device.tool(&lab, "/mcp", "zack_write", label("Idea")).await;
     assert!(error);
     assert_eq!(clash["error"]["code"], "idempotency_conflict");
-    // A read inside apply stops everything.
-    let read = json!({ "op": "ops", "input": {} });
-    let mixed = json!({ "writes": [label("C"), read], "idempotency_key": "apply-labels-0002" });
-    let (refused, error) = device.tool(&lab, "/mcp/code", "apply", mixed).await;
-    assert!(error);
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("writes[1]")
-    );
-    assert_eq!(lab.count(labels).await, 2);
-    // One refused write takes the ones before it back, and the key stays unused.
-    let stale = json!({ "op": "label.save", "input": {
-        "id": Id::new_v4(), "expected": "4", "name": "E", "color": "#6B84A8" } });
-    let half = json!({ "writes": [label("D"), stale], "idempotency_key": "apply-labels-0003" });
-    let (refused, error) = device.tool(&lab, "/mcp/code", "apply", half).await;
-    assert!(error);
-    let message = refused["error"]["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("writes[1] (label.save):") && message.ends_with("Nothing was applied."),
-        "{message}"
-    );
-    assert_eq!(lab.count(labels).await, 2);
-    let receipts = "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1 AND idempotency_key='apply-labels-0003'";
-    assert_eq!(lab.count(receipts).await, 0);
-    let whole =
-        json!({ "writes": [label("D"), label("E")], "idempotency_key": "apply-labels-0003" });
-    let (_, error) = device.tool(&lab, "/mcp/code", "apply", whole).await;
-    assert!(!error);
-    assert_eq!(lab.count(labels).await, 4);
+    let labels = "SELECT count(*) FROM labels WHERE workspace_id=$1";
+    assert_eq!(lab.count(labels).await, 1);
 }
 
 #[tokio::test]
 async fn large_results_move_to_a_private_resource() {
     let lab = Lab::new().await;
-    let (_, cookie) = lab.owner().await;
+    let (owner, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     let other = lab.connect(&cookie, "Claude", "zack-cli").await;
-    let reads = json!({ "reads": [{ "op": "ops", "input": { "limit": 100 } }] });
-    let params = json!({ "name": "execute", "arguments": reads });
-    let reply = device.rpc(&lab, "/mcp/code", "tools/call", params).await;
+    for n in 1..=60 {
+        lab.put_issue(owner, n, &format!("Issue {n}"), "workspace")
+            .await;
+    }
+    let list = json!({ "op": "issue.list", "input": { "limit": 100 } });
+    let params = json!({ "name": "zack_read", "arguments": list });
+    let reply = device.rpc(&lab, "/mcp", "tools/call", params).await;
     let wire = reply["result"].to_string();
     println!("BYTES offloaded tool result: {}", wire.len());
     assert!(wire.len() <= INLINE_LIMIT);
@@ -1711,12 +1668,12 @@ async fn large_results_move_to_a_private_resource() {
     let compact: Value = serde_json::from_str(text).unwrap();
     let uri = compact["file"].as_str().unwrap().to_owned();
     assert!(uri.starts_with("zack://results/"));
-    assert!(compact["count"].as_u64().unwrap() > 40);
+    assert!(compact["count"] == 60);
     assert!(
         compact["fields"]
             .as_array()
             .unwrap()
-            .contains(&json!("name"))
+            .contains(&json!("title"))
     );
     assert!(!compact["preview_rows"].as_array().unwrap().is_empty());
 
@@ -1724,7 +1681,7 @@ async fn large_results_move_to_a_private_resource() {
     let (mut full, mut next) = (String::new(), Some(uri.clone() + "?limit=9000"));
     while let Some(uri) = next {
         let page = device
-            .rpc(&lab, "/mcp/code", "resources/read", json!({ "uri": uri }))
+            .rpc(&lab, "/mcp", "resources/read", json!({ "uri": uri }))
             .await;
         let content = &page["result"]["contents"][0];
         full += content["text"].as_str().unwrap();
@@ -1734,37 +1691,26 @@ async fn large_results_move_to_a_private_resource() {
     assert!(full.len() > INLINE_LIMIT);
     let full: Value = serde_json::from_str(&full).unwrap();
     assert_eq!(
-        full["results"][0]["data"]["items"]
-            .as_array()
-            .unwrap()
-            .len() as u64,
+        full["data"]["items"].as_array().unwrap().len() as u64,
         compact["count"]
     );
 
     // Another agent of the same person gets exactly what a wrong ID gets.
     let foreign = other
-        .rpc(&lab, "/mcp/code", "resources/read", json!({ "uri": uri }))
+        .rpc(&lab, "/mcp", "resources/read", json!({ "uri": uri }))
         .await;
     assert_eq!(foreign["error"]["data"]["status"], 404);
     // The same caller in another MCP session does not own it either.
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
-    let opened = device.mcp(&lab, "/mcp/code", hello).await.is(200);
+    let opened = device.mcp(&lab, "/mcp", hello).await.is(200);
     let read =
         json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": uri } });
     let session = [("mcp-session-id", opened.header("mcp-session-id"))];
-    let elsewhere = device
-        .mcp_with(&lab, "/mcp/code", read, &session)
-        .await
-        .is(200);
+    let elsewhere = device.mcp_with(&lab, "/mcp", read, &session).await.is(200);
     assert_eq!(elsewhere.json()["error"], foreign["error"]);
     let absent = format!("zack://results/{}", Id::new_v4());
     let absent = device
-        .rpc(
-            &lab,
-            "/mcp/code",
-            "resources/read",
-            json!({ "uri": absent }),
-        )
+        .rpc(&lab, "/mcp", "resources/read", json!({ "uri": absent }))
         .await;
     assert_eq!(foreign["error"], absent["error"]);
 }
@@ -1808,7 +1754,7 @@ async fn stored_results_follow_their_source() {
             .unwrap();
         assert_eq!(owner, noor);
         let args = json!({ "op": "page.get", "input": { "ref": format!("page:{id}") } });
-        let (stored, error) = device.tool(&lab, "/mcp", "zack_memory", args).await;
+        let (stored, error) = device.tool(&lab, "/mcp", "zack_read", args).await;
         assert!(!error, "{stored}");
         let uri = stored["file"].as_str().expect("an offloaded page");
         let read = || device.rpc(&lab, "/mcp", "resources/read", json!({ "uri": uri }));
@@ -2947,7 +2893,7 @@ async fn database_round_trips_stay_within_operation_budgets() {
     let (result, error) = within_budget(
         "MCP issue.list",
         20,
-        app.tool(&lab, "/mcp", "zack_issue", args),
+        app.tool(&lab, "/mcp", "zack_read", args),
     )
     .await;
     assert!(!error && result["file"].is_string(), "{result}");
@@ -4514,12 +4460,10 @@ async fn drafts_answer_with_a_card_and_land_once() {
         .await
         .unwrap();
     assert_eq!(made, 1);
-    // Code Mode wraps the same card as pending.
-    let writes = json!([{ "op": "issue.create", "input": draft(Id::new_v4()) }]);
-    let args = json!({ "writes": writes, "idempotency_key": "draft-issue-000002" });
-    let (out, error) = agent.tool(&lab, "/mcp/code", "apply", args).await;
+    let args = json!({ "op": "issue.create", "input": draft(Id::new_v4()), "idempotency_key": "draft-issue-000002" });
+    let (out, error) = agent.tool(&lab, "/mcp", "zack_write", args).await;
     assert!(!error, "{out}");
-    assert_eq!(out["pending"]["kind"], "proposal");
+    assert_eq!(out["data"]["kind"], "proposal");
 }
 
 /// A person approves only what the card shows in full, next to what it replaces.
@@ -5535,7 +5479,7 @@ async fn a_newer_binding_supersedes_postponed_transitions() {
 /// Two bindings of one batch share a sequence number and the link row. The later one is in
 /// effect, for planning and for steps that waited, however their event IDs sort.
 #[tokio::test]
-async fn the_last_binding_of_a_batch_is_the_one_in_effect() {
+async fn the_last_binding_is_the_one_in_effect() {
     let lab = Lab::new().await;
     let (owner, cookie) = lab.owner().await;
     let b = bound(&lab, &cookie).await;
@@ -5590,28 +5534,18 @@ async fn the_last_binding_of_a_batch_is_the_one_in_effect() {
         lab.exec("UPDATE pr_links SET state='closed' WHERE workspace_id=$1")
             .await;
     };
-    // A real batch of one installation. Only the comment differs.
+    // Two comments of one installation, one after the other.
     let person = b.person.text("connection_id");
     let comments = [Id::new_v4(), Id::new_v4()];
-    let write = |id: Id| {
-        json!({ "op": "issue.comment", "input": { "id": id, "issue": b.issue, "body": "This one.",
-            "link_pr": { "connector": connector, "repo_id": b.repo.to_string(), "number": 5 } } })
-    };
-    let batch = json!({ "writes": comments.map(write), "idempotency_key": "bind-batch-000001" });
-    let (reply, error) = b.person.tool(&lab, "/mcp/code", "apply", batch).await;
-    assert!(!error, "{reply}");
-    let events: Vec<(Id, i64)> = sqlx::query_as(
-        "SELECT e.id,e.sync_seq FROM unnest($2::text[]) WITH ORDINALITY c(subject,n)
-         JOIN audit_events e ON e.workspace_id=$1 AND e.op='issue.comment' AND e.subjects @> ARRAY[c.subject]
-         ORDER BY c.n",
-    )
-    .bind(lab.ws)
-    .bind(comments.map(|id| format!("comment:{id}")).to_vec())
-    .fetch_all(&lab.pool)
-    .await
-    .unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].1, events[1].1, "one commit");
+    for id in comments {
+        let input = json!({ "id": id, "issue": b.issue, "body": "This one.",
+            "link_pr": { "connector": connector, "repo_id": b.repo.to_string(), "number": 5 } });
+        let key = format!("bind-{id}");
+        b.person
+            .op(&lab, "issue.comment", input, &key)
+            .await
+            .is(200);
+    }
 
     reset().await;
     let plan = "a-plan";

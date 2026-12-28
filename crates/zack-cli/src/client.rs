@@ -26,7 +26,6 @@ const REFRESH_TRY: Duration = Duration::from_secs(11);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// Largest MCP result, the same limit as on the server.
 pub const MAX_RESULT: usize = 16 * 1024 * 1024;
-const RESULTS: &str = "zack://results/";
 
 /// 250 ms doubling to 30 s, with full jitter.
 pub fn backoff(attempt: u32) -> Duration {
@@ -755,25 +754,20 @@ impl Client {
         &self,
         name: Option<&str>,
         kind: Option<Kind>,
-        limit: Option<u32>,
-        cursor: Option<&str>,
+        output: bool,
     ) -> Result<Reply> {
         let kind = kind.map(|k| json!(k).as_str().unwrap_or_default().to_owned());
-        let limit = limit.map(|n| n.to_string());
         let pairs: Vec<_> = [
             ("name", name),
             ("kind", kind.as_deref()),
-            ("limit", limit.as_deref()),
-            ("cursor", cursor),
+            ("output", output.then_some("true")),
+            ("limit", Some("100")),
         ]
         .into_iter()
         .filter_map(|(k, v)| Some((k, v?)))
         .collect();
         let query = form(&pairs);
-        let mut target = "/api/v1/ops".to_owned();
-        if !query.is_empty() {
-            target = format!("{target}?{}", String::from_utf8_lossy(&query));
-        }
+        let target = format!("/api/v1/ops?{}", String::from_utf8_lossy(&query));
         Ok(Reply {
             body: self.route(Method::GET, &target).await?,
             staged: false,
@@ -851,174 +845,6 @@ impl Client {
         }
         Err(api_error(status, &read_body(response, &self.origin).await?))
     }
-
-    /// One `tools/call` over Streamable HTTP. Multi-item `apply` needs it because only the
-    /// server can commit the whole batch in one transaction. A result the server kept back
-    /// as a resource is read here, because it ends with the session.
-    pub async fn mcp_tool(&self, path: &str, tool: &str, arguments: &Value) -> Result<Value> {
-        let version = "2025-06-18";
-        let init = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
-            "protocolVersion":version,"capabilities":{},
-            "clientInfo":{"name":CLIENT_ID,"version":env!("CARGO_PKG_VERSION")}}});
-        let mut headers = vec![("Accept", "application/json, text/event-stream".to_owned())];
-        let (reply, session) = self.rpc(path, &init, &headers).await?;
-        let version = reply["protocolVersion"]
-            .as_str()
-            .unwrap_or(version)
-            .to_owned();
-        headers.push(("MCP-Protocol-Version", version));
-        if let Some(session) = session {
-            headers.push(("Mcp-Session-Id", session));
-        }
-        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-        self.rpc(path, &ready, &headers).await?;
-        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":tool,"arguments":arguments}});
-        let result = self
-            .rpc(path, &call, &headers)
-            .await
-            .map(|(value, _)| value);
-        let result = match result {
-            Ok(mut value) => match kept_back(&value) {
-                Some(uri) => self.resource(path, uri, &headers).await.map(|text| {
-                    value["content"] = json!([{"type":"text","text":text}]);
-                    value
-                }),
-                None => Ok(value),
-            },
-            failed => failed,
-        };
-        let _ = self
-            .fetch(&Request {
-                method: Method::DELETE,
-                target: path,
-                body: b"",
-                headers,
-                timeout: Some(Duration::from_secs(5)),
-            })
-            .await;
-        result
-    }
-    async fn resource(
-        &self,
-        path: &str,
-        first: String,
-        headers: &[(&'static str, String)],
-    ) -> Result<String> {
-        let unread = || {
-            Error::Network("The call went through, but its large result could not be read. Repeat it with the same idempotency_key to get the result.".into())
-        };
-        let mut text = String::new();
-        let mut uri = format!("{first}?limit={RESOURCE_PAGE}");
-        loop {
-            let read =
-                json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":uri}});
-            let mut attempt = 0;
-            let page = loop {
-                attempt += 1;
-                match self.rpc(path, &read, headers).await {
-                    Ok((page, _)) => break page,
-                    Err(Error::Network(_)) if attempt < ATTEMPTS => {
-                        tokio::time::sleep(backoff(attempt)).await;
-                    }
-                    Err(e) if e.is_final() => return Err(e),
-                    Err(_) => return Err(unread()),
-                }
-            };
-            let content = &page["contents"][0];
-            let part = content["text"].as_str().unwrap_or_default();
-            if part.is_empty() || text.len() + part.len() > MAX_RESULT {
-                return Err(unread());
-            }
-            text.push_str(part);
-            match content["_meta"]["next"].as_str() {
-                // The same result only, and every page made progress.
-                Some(next) if next.starts_with(&format!("{first}?")) => uri = next.into(),
-                Some(_) => return Err(unread()),
-                None => {
-                    let total = content["_meta"]["total_bytes"].as_u64();
-                    return if total.is_none_or(|n| n == text.len() as u64) {
-                        Ok(text)
-                    } else {
-                        Err(unread())
-                    };
-                }
-            }
-        }
-    }
-    async fn rpc(
-        &self,
-        path: &str,
-        message: &Value,
-        headers: &[(&'static str, String)],
-    ) -> Result<(Value, Option<String>)> {
-        let body = message.to_string();
-        let mut response = self
-            .send(&Request {
-                method: Method::POST,
-                target: path,
-                body: body.as_bytes(),
-                headers: headers.to_vec(),
-                timeout: Some(TIMEOUT),
-            })
-            .await?;
-        let status = response.status().as_u16();
-        let header = |name| Some(response.headers().get(name)?.to_str().ok()?.to_owned());
-        let session = header("mcp-session-id");
-        let sse = header("content-type").is_some_and(|t| t.starts_with("text/event-stream"));
-        let Some(id) = message.get("id") else {
-            return if status < 300 {
-                Ok((Value::Null, session))
-            } else {
-                Err(api_error(status, &read_body(response, &self.origin).await?))
-            };
-        };
-        let mut reply = Value::Null;
-        if sse && status == 200 {
-            let mut parser = SseParser::default();
-            'read: while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|e| network(&self.origin, e))?
-            {
-                for event in parser.push(&chunk) {
-                    let value: Value = serde_json::from_str(&event.data).unwrap_or_default();
-                    if value.get("id") == Some(id) {
-                        reply = value;
-                        break 'read;
-                    }
-                }
-            }
-        } else {
-            let bytes = read_body(response, &self.origin).await?;
-            if status != 200 {
-                return Err(api_error(status, &bytes));
-            }
-            reply = serde_json::from_slice(&bytes).unwrap_or_default();
-        }
-        if let Some(message) = reply["error"]["message"].as_str() {
-            return Err(Error::invalid(message));
-        }
-        match reply.get_mut("result") {
-            Some(result) => Ok((result.take(), session)),
-            None => Err(Error::Network(
-                "The server sent an unreadable MCP reply.".into(),
-            )),
-        }
-    }
-}
-/// Bytes per resource page, the most the server sends at once.
-const RESOURCE_PAGE: usize = 256 * 1024;
-/// The resource that holds the full result, when the reply is only a preview of it.
-fn kept_back(result: &Value) -> Option<String> {
-    if result["isError"] == true {
-        return None;
-    }
-    let text = result["content"][0]["text"].as_str()?;
-    let preview: Value = serde_json::from_str(text).ok()?;
-    let uri = preview["file"].as_str()?;
-    uri.strip_prefix(RESULTS)?.parse::<Id>().ok()?;
-    Some(uri.into())
 }
 fn expires_within(profile: &Profile, seconds: i64) -> bool {
     profile.token_expires_at - crate::now() <= chrono::Duration::seconds(seconds)

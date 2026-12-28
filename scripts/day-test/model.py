@@ -75,7 +75,7 @@ def after(body, text):
     if re.search(r'left\W+[1-9]', text):
         want = {"op": "request.list", "input": {"answered": True}}
         for space, name in tools(body):
-            if name.endswith("zack_request"):
+            if name.endswith("zack_read"):
                 return {"name": name, "arguments": want, "space": space}
     return None
 
@@ -101,7 +101,7 @@ def scripted(body, seen):
     if woken:
         return None
     if steps is None:
-        return {"name": "zack_issue", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{started[1]}"}}}
+        return {"name": "zack_read", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{started[1]}"}}}
     return (steps[at] if at < len(steps) else None) or {}
 
 
@@ -130,10 +130,10 @@ def plan(body):
     asked, woken = re.search(r"DO (\{.*\})", said), WAKE.search(said)
     if ALL.search(said) or MULTI.search(said):
         is_wake = True
-        want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"answered": True}}}
+        want = {"name": "zack_read", "arguments": {"op": "request.list", "input": {"answered": True}}}
     elif woken:
         is_wake = True
-        want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"id": woken[1]}}}
+        want = {"name": "zack_read", "arguments": {"op": "request.list", "input": {"id": woken[1]}}}
     elif asked:
         want = json.loads(asked[1])
     if want:

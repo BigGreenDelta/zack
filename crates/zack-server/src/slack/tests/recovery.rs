@@ -400,14 +400,11 @@ async fn narrower_replica_leaves_new_pilot_work_and_presses_for_its_peer() {
 
 #[tokio::test]
 async fn incomplete_history_delays_but_never_discards_decisions() {
-    for case in ["handoff", "takeover", "key"] {
+    for case in ["handoff", "key"] {
         let l = setup().await;
         l.ask().await;
         match case{
             "handoff"=>l.sql("UPDATE requests r SET kind='handoff',state='pending_release',claimed_by=r.target_id WHERE workspace_id=$1").await,
-            "takeover"=>l.sql("WITH parent AS (INSERT INTO requests(workspace_id,kind,requester_id,state,body)
-                SELECT workspace_id,'handoff',requester_id,'released','{}' FROM requests WHERE workspace_id=$1 RETURNING id)
-                UPDATE requests SET kind='takeover',parent_id=(SELECT id FROM parent),deadline=NULL WHERE workspace_id=$1").await,
             _=>l.sql("UPDATE requests SET kind='key' WHERE workspace_id=$1").await,
         }
         let job = claim(&l.app, l.ws).await.unwrap().unwrap();
