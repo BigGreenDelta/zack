@@ -36,7 +36,7 @@ const mixed = `(?=${plain}*\\d)(?=${plain}*[a-z])`;
 // own fields. A quote followed by punctuation inside a word may be literal.
 const passwordValue = new RegExp(
   `((?:${password}${words}|${short}${quotes}[^\\S\\n]*)${sign}(?:[*_]+(?=\\s))?\\s*)(?!\\{\\s*["'][^"'\\n]{1,100}["']\\s*:)` +
-    "(\\[secret removed\\]|([\\x60'\"])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\]){1,300}\\3(?=[\\s,;.)\\]}]|$)(?:[,;.)\\]}](?![\"']|\\w+=)\\S+)?|\\S+)",
+    "(\\[secret removed\\]|([\\x60'\"])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\]){1,300}\\3(?=[\\s,;.)\\]}]|$)(?:[,;.)\\]}](?![\"']|\\w+=)\\S+)?|([\\x60'\"])(?:\\\\[^\\n]|(?!\\4)[^\\n\\\\]){1,300}\\4\\S*|\\S+)",
   "gi",
 );
 const shortLabel = new RegExp(`^${short}${quotes}[^\\S\\n]*${sign}`, "i");

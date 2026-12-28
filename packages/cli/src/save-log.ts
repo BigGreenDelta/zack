@@ -35,7 +35,7 @@ export async function findLog(session?: string) {
   // A nested agent can inherit its parent's id even when its own log is missing.
   if (session === undefined && CODEX_THREAD_ID && CLAUDE_CODE_SESSION_ID)
     throw new Error(
-      "Both Codex and Claude Code sessions are set. Use --session <id>.",
+      "Both session IDs are set. For --session <id>, use CODEX_THREAD_ID in Codex or CLAUDE_CODE_SESSION_ID in Claude Code.",
     );
   const id = session ?? (CODEX_THREAD_ID || CLAUDE_CODE_SESSION_ID);
   if (!id) throw new Error("No chat session here. Use --session <id>.");
