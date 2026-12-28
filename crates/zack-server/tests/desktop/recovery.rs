@@ -258,7 +258,8 @@ async fn lost_replies_keep_the_payload_and_undo_the_stored_comment() {
     assert_eq!(ui.state.db.issue("Z-1").unwrap().act.len(), 1);
     ui.state.apply(Act::Undo { sure: false });
     until(&mut ui, "inverse without a stream hint", |s| {
-        !s.offline && s.queued == 0 && s.toast.as_ref().is_some_and(|t| t.text == "Undone")
+        let said = s.toast.as_ref().map(|t| t.text.as_str());
+        !s.offline && s.queued == 0 && said == Some("Undone: Comment on Z-1")
     })
     .await;
     let issue = stack.op("issue.get", json!({"ref":"Z-1"})).await;
@@ -285,7 +286,8 @@ async fn lost_replies_keep_the_payload_and_undo_the_stored_comment() {
     assert_eq!(ui.state.toast.as_ref().unwrap().text, "Undo queued");
     let (_, proxy) = relay(&upstream, port).await;
     until(&mut ui, "undo after reconnect", |s| {
-        !s.offline && s.queued == 0 && s.toast.as_ref().is_some_and(|t| t.text == "Undone")
+        let said = s.toast.as_ref().map(|t| t.text.as_str());
+        !s.offline && s.queued == 0 && said == Some("Undone: Comment on Z-1")
     })
     .await;
     let issue = stack.op("issue.get", json!({"ref":"Z-1"})).await;

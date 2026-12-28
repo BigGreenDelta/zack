@@ -438,11 +438,13 @@ pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
         .role("switch")
         .label("Private")
         .checked(on_);
-    focusable(e.on_press(on(act)), t)
+    // Whoever writes the title goes on writing it.
+    focusable(e.on_press(on(act)).preserve_focus_on_press(true), t)
 }
 pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
     on_.then(|| {
         ic(&icons::LOCK, 12.0, t.ink3)
+            .key("lock")
             .role("image")
             .label("Private")
     })

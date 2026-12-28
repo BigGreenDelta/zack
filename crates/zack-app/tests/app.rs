@@ -2140,4 +2140,6 @@ fn a_new_page_can_be_private() {
     assert!(page(&ui).private);
     ui.click("private");
     assert!(!page(&ui).private);
+    ui.keys("Salaries");
+    assert_eq!(ui.s().wiki.title.text, "Salaries", "the caret stays");
 }

@@ -151,6 +151,15 @@ pub struct AgentSession {
     /// a field they do not know.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<AnswerReceipt>,
+    /// Only in replica rows, for the same reason: when the agent last said something new. Its
+    /// computer moves `last_seen` alone.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Time")]
+    pub since: Option<Time>,
     /// Only in the reply to a beat with receipts: requests that are not decided yet. The caller
     /// keeps those receipts and says them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

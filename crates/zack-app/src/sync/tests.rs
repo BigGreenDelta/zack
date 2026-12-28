@@ -4211,7 +4211,8 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
         s.apply(Act::CreateProject);
     };
     let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None)));
-    let all: [(&str, &dyn Fn(&mut State)); 4] = [
+    type Make<'a> = &'a dyn Fn(&mut State);
+    let all: [(&str, Make); 4] = [
         ("Next step", &step),
         ("Issue", &issue),
         ("Website", &project),
@@ -4747,6 +4748,12 @@ fn an_issue_asks_before_it_leaves_the_backlog() {
     assert!(cards(inbox(-1, U1)).is_empty(), "too late");
     assert_eq!(cards(inbox(47, A1)).len(), 1, "my agent has it");
     let card = cards(inbox(47, U1)).remove(0);
+    // Whose question waits for me is not a matter of this card.
+    let mut asked = inbox(47, U1);
+    asked.extend(rows().into_iter().filter(|r| r.id == Q1));
+    let asked = cards(asked);
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().any(|a| a.cx == card.cx));
     let labels: Vec<_> = card.opts.iter().map(|o| &*o.label).collect();
     assert_eq!(
         (&*card.issue, &labels[..]),
@@ -4783,7 +4790,9 @@ fn an_agent_that_says_nothing_is_quiet_and_not_working() {
         for r in &mut all {
             match r.kind.as_str() {
                 "agent_session" => {
-                    (r.data["state"], r.data["last_seen"]) = (json!("working"), at.clone());
+                    // The computer sends signs all the time.
+                    r.data["last_seen"] = json!(Utc::now().to_rfc3339());
+                    (r.data["state"], r.data["since"]) = (json!("working"), at.clone());
                 }
                 "issue" => r.data["updated_at"] = at.clone(),
                 _ => {}

@@ -3108,7 +3108,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
-            heard: words.chain([&r.data["last_seen"]]).filter_map(when).max(),
+            heard: when(&r.data["since"]).map(|t| words.filter_map(when).fold(t, Ord::max)),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3355,6 +3355,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     for (from, to, id) in all("request").filter_map(waiting_agent) {
         let (from, to) = (person(from), person(to));
         let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
+        let cards = cards.filter(|c| c.kind != AskKind::Backlog);
         for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
             let also = format!("{from} waits for {to}.");
             if !card.cx.contains(&also) {
