@@ -1007,6 +1007,7 @@ impl Fake {
         for (k, v) in fields.as_object().into_iter().flatten() {
             if matches!(k.as_str(), "expected" | "link_pr" | "renew_backlog")
                 || (k == "evidence" && op != "issue.comment")
+                || (k == "archived" && op == "page.save")
             {
                 continue;
             }

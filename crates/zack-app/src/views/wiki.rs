@@ -237,6 +237,10 @@ fn lost(s: &State, k: &Kept) -> El {
     if !own.is_empty() {
         e = e.child(passage(s, &own).key("lost-words").mt(24.0));
     }
+    if let Some([note, source]) = &k.proof {
+        let words = format!("Evidence from {source}: {note}");
+        e = e.child(para(words, BODY, t.ink2).key("lost-proof").mt(24.0));
+    }
     pane("lost")
         .role("document")
         .label("Not saved")

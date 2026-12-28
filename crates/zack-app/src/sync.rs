@@ -709,6 +709,10 @@ struct Worker {
     asks: Vec<(String, Option<String>)>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
+    /// Pages with a question from before a restore. It is asked once the restored rows are here.
+    held: std::collections::BTreeSet<String>,
+    /// Which edit of a page the window was last told to ask about, and whether it is being saved.
+    told: std::collections::BTreeMap<String, (String, bool)>,
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
@@ -805,6 +809,8 @@ impl Worker {
             unsent: HashSet::new(),
             asks: Vec::new(),
             away: HashMap::new(),
+            held: Default::default(),
+            told: Default::default(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
             answers: HashSet::new(),
@@ -973,6 +979,10 @@ impl Worker {
             }
             let restored = error["code"] == "cursor_expired";
             let decision = stale && write.is_decision();
+            // The form with the evidence says nothing about what was wrong with it.
+            let why = error["message"].as_str();
+            let why = why.filter(|_| input["evidence"].is_object());
+            let why = why.map(|why| format!("Not saved: {why}"));
             if restored || write.reviewable(stale) {
                 let rejection = News::Rejected {
                     write,
@@ -984,7 +994,7 @@ impl Worker {
                     } else if restored {
                         "Workspace changed. Review your unsaved edit before retrying."
                     } else {
-                        "Not saved. Review your edit."
+                        why.as_deref().unwrap_or("Not saved. Review your edit.")
                     }
                     .into(),
                 };
@@ -1093,6 +1103,7 @@ impl Worker {
                 restores,
             },
         );
+        self.tell_elsewhere();
     }
 
     // Keep the request alive. Cancelling a POST loses its receipt, and
@@ -1286,6 +1297,7 @@ impl Worker {
             if changed || self.stale {
                 self.publish();
             }
+            self.tell_held();
         }
         // The pull first: that a write has to wait must not hide that we are signed out.
         for step in [pulled.map(drop), flushed] {
@@ -1637,7 +1649,7 @@ impl Worker {
                 }
                 // Not about this write. It stays queued until somebody signs in again.
                 Err(Fail::No(e)) if e["code"] == "unauthenticated" => return Err(Fail::No(e)),
-                Err(Fail::No(e)) => {
+                Err(Fail::No(mut e)) => {
                     if e["code"] == "forbidden"
                         && let Err(lost) = self.recheck().await
                     {
@@ -1651,6 +1663,10 @@ impl Worker {
                     if e["code"] == "cursor_expired" {
                         self.store.refresh_snapshot().map_err(sql)?;
                         self.own_revs.clear();
+                        self.away.clear();
+                        if page {
+                            e["restores"] = json!(restores);
+                        }
                     }
                     let rev = e["current_rev"].as_str().filter(|r| {
                         e["code"] == "stale_revision"
@@ -1848,6 +1864,7 @@ impl Worker {
             Err(Fail::Reset) => {
                 if self.confirmed()? {
                     self.own_revs.clear();
+                    self.away.clear();
                     self.store.refresh_snapshot().map_err(sql)?;
                 }
                 self.pull().await
@@ -1926,6 +1943,7 @@ impl Worker {
                         let (through, epoch) = (page.through.to_string(), page.epoch.to_string());
                         if saved_restores != page.restores {
                             self.own_revs.clear();
+                            self.away.clear();
                         }
                         self.store
                             .replace_from(WS, all, &through, &epoch, page.restores.as_deref())

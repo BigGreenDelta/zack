@@ -549,12 +549,11 @@ impl State {
         self.refused_proof = (!key.is_empty()).then(|| key.into());
         ["note", "source_ref"].map(|k| d[k].as_str().unwrap_or_default().into())
     }
-    /// What was typed as evidence for this page, if the server refused it. The page has its text again.
+    /// What was typed as evidence for the text of this page and is not sent. It waits with the text.
     fn refused_note(&self, op: &str, input: &Value) -> Option<[String; 2]> {
-        let (page, proof, refused) = self.page_proof.as_ref()?;
-        let same =
-            op == "page.save" && input["id"] == **page && besides(input) == [&Value::Null; 3];
-        (same && *refused).then(|| proof.clone())
+        let text = op == "page.save" && besides(input) == [&Value::Null; 3];
+        let page = input["id"].as_str().filter(|_| text)?;
+        self.wiki.proof_for(page).cloned()
     }
     /// The page whose unsaved text this evidence is for. The page knows its newest words.
     fn text_of_page(&self, d: &Value) -> Option<String> {
@@ -636,6 +635,11 @@ impl State {
             return self.wipe(&open);
         };
         self.wipe(&open);
+        for one in d["changes"].as_array().into_iter().flatten() {
+            if one["op"] == "page.save" && besides(&one["input"]) == [&Value::Null; 3] {
+                self.drop_proof(one["input"]["id"].as_str().unwrap_or_default());
+            }
+        }
         self.keep_refused(&d, true);
         self.say("Draft discarded", ToastAct::Undo);
         self.kept = Some(Kept::Draft(d));
