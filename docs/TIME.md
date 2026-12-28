@@ -10,7 +10,7 @@ Who worked on what, for how long. One key starts and stops a timer, a phrase add
 | `time_projects` | One row per project: billable, rate_cents, currency, budget_minutes |
 | `time_locks` | from_day, until_day, person_id (null: everybody) |
 
-`day` is the date on which the entry began in the zone it was written in. An entry counts for that day, for everybody who looks and in every export. Its length is the real time between start and end, so a day has 23 or 25 hours when the clocks change. A week starts on Monday.
+`day` is the date on which the entry began in the zone it was written in. An entry counts for that day, for everybody who looks and in every export. Its length is the real time between start and end in whole minutes, counted so that entries that follow each other add up, so a day has 23 or 25 hours when the clocks change. Every amount is rounded per entry. A week starts on Monday.
 
 ## Rules
 
@@ -39,12 +39,24 @@ Who worked on what, for how long. One key starts and stops a timer, a phrase add
 
 Two kinds: `time_entry` (own entries, for admins everybody's) and `time_project` (rate and budget for admins only). Week, team week, spent time, budget warning and CSV are computed from the local copy, so they work offline. A start or stop without network waits in the queue with the time it happened.
 
+The record of a person in the replica says `admin` for owners and admins, so the app knows whether it has everybody's time.
+
 A lock and a change of role make every copy load again.
+
+## Words
+
+`zack_proto::phrase` reads and writes one phrase for the app and the command line, in English and German: `1:30 yesterday Z-12 call`, `9-11 #infra`, `since 9`, `90m`. A phrase without a time starts a timer. In a cell of the week a bare number is hours up to 24, then minutes. More hours in a cell become an entry after the last one of that day, fewer shorten what was entered by hand.
+
+A timer over ten hours, or one that ran while the computer slept, asks once and proposes the end: when somebody was last at the app, or when the computer fell asleep.
+
+## Command line
+
+`zack time start [phrase]`, `stop`, `add <phrase>`, and `list` and `save` like every operation. The command line acts as the agent of this computer, so what it writes carries that name and is not billable until the person says so. `zack export` writes `time.csv`.
 
 ## Imports
 
-- Clockify: `zack time import clockify` reads with a key from the vault, or a CSV export of Clockify. Batches of 250, repeatable.
-- Version 1: `zack migrate-v1-time` turns `legacy_records` into entries, project settings and locks. It counts first and writes with `--apply`.
+- **Clockify.** The app reads the detailed report as CSV: Time, Export, Import from a CSV file. It says what is in it, who and which projects are missing, and writes only after a yes, in batches of 250. The same file again changes nothing. With an API key, `zack keys set clockify/API_KEY --host api.clockify.me --as header:X-Api-Key` stores it once, and `zack time clockify --key clockify/API_KEY` writes the same table for everybody in that workspace. The server makes the calls and adds the key, so this computer never has it. The table is not written by the command line directly into Zack, because an agent may not say which hours of a person are billable. Hours that came with the report and come again with the key stay one entry.
+- **Version 1.** `zack migrate-v1-time --workspace <id> --zone <name>` turns `legacy_records` into entries, project settings and locks: approved weeks for their person, `locked_until` for everybody. Without `--apply` it only counts. An entry that came from Clockify keeps that name. Timers that nobody stopped, hours of agents, tags, cost rates and invoice numbers stay in the archive.
 
 ## Not here yet
 

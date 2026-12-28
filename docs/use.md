@@ -29,7 +29,8 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>C</kbd> | New issue |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
-| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> | Go to inbox, all issues, projects, wiki, agents and vault |
+| <kbd>T</kbd> | Start or stop the timer |
+| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>T</kbd> <kbd>K</kbd> | Go to inbox, all issues, projects, wiki, time, agents and vault |
 | <kbd>?</kbd> | All shortcuts |
 
 An answer counts only when you have seen the whole question. On a long one, read on first.
@@ -55,6 +56,27 @@ An agent can also ask a colleague: "Ask Ben in Zack whether we can deploy today.
 An agent that is waiting gets the answer at once. If its session has ended, Claude Code, Codex and OpenCode carry on where they stopped. If you have that session open yourself, Zack does not start a second one. Other agents get the answer at their next start.
 
 Permission prompts are not questions in Zack. If Claude Code has waited in its own window for a minute, your inbox tells you on which computer. You can only decide it there. Zack does not see the prompts of other agents.
+
+## Track your time
+
+Press <kbd>T</kbd> on an issue to start the timer, and again to stop it. It runs on one issue at a time and is the same on every device. You find it at the bottom of the sidebar.
+
+Under **Time** you see your week. Press a cell and type how long, or type a phrase at the top: `1:30 yesterday Z-12 call with the customer`. A phrase without a time starts the timer. Press an entry to change it.
+
+A timer that runs for more than ten hours, or while the computer slept, asks once when it should have stopped.
+
+What an agent works on an issue is noted by itself and stands apart. It counts as yours only when you say so.
+
+Only you and the admins see your hours. Admins also see the week of the **Team**, and on a project they set whether its hours are billable, at which rate and up to how many. The export writes a CSV file.
+
+**From Clockify:** export the detailed report there as CSV. Then choose **Import from a CSV file** in the export menu under Time. To fetch everything with an API key instead:
+
+```sh
+zack keys set clockify/API_KEY --host api.clockify.me --as header:X-Api-Key
+zack time clockify --key clockify/API_KEY
+```
+
+In a shell, `zack time start Z-12`, `zack time stop` and `zack time add 1:30 yesterday Z-12 call` do the same as the app.
 
 ## Connect another computer
 
