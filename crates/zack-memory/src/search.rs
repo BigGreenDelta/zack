@@ -187,11 +187,12 @@ pub async fn search_with(
         _ => None,
     };
     let vector = nearest.as_deref().zip(model);
+    let mut exact = false;
     let rows = match question {
         None => words(tx, viewer, &input, &kinds, at, vector).await?,
         Some(question) => {
             let found = meaning::found(tx, viewer, question, &input, &kinds, at).await?;
-            let exact = found.iter().any(|f| f.1.is_some());
+            exact = found.iter().any(|f| f.1.is_some());
             // Comparing letters is for a misspelled word or two. In a sentence it only finds
             // sentences with similar endings, at the price of reading every text.
             let letters = if exact || input.query.split_whitespace().count() > 3 {
@@ -233,7 +234,7 @@ pub async fn search_with(
             reference.clone(),
         ])
     });
-    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question).await?;
+    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question, exact).await?;
     let items = hits
         .into_iter()
         .map(|(reference, hit)| {
@@ -352,10 +353,19 @@ async fn excerpts(
     hits: &[(String, Ranked)],
     query: &str,
     question: Option<&Question>,
+    exact: bool,
 ) -> Result<std::collections::HashMap<String, String>, ErrorCode> {
     let kinds: Vec<_> = hits.iter().map(|(_, h)| h.kind.clone()).collect();
     let ids: Vec<_> = hits.iter().map(|(_, h)| h.id).collect();
     let words = "(websearch_to_tsquery('german',$5)||websearch_to_tsquery('english',$5)||websearch_to_tsquery('simple',$5))";
+    // No passage has all words of the query when no text has.
+    let first = if exact {
+        format!(
+            "(to_tsvector('german',p.content)||to_tsvector('english',p.content)||to_tsvector('simple',p.content)) @@ {words} DESC,"
+        )
+    } else {
+        String::new()
+    };
     let (passage, best) = match question {
         Some(_) => (
             "b.content",
@@ -364,8 +374,7 @@ async fn excerpts(
                     JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
                     JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL
                     WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
-                    ORDER BY (to_tsvector('german',p.content)||to_tsvector('english',p.content)||to_tsvector('simple',p.content)) @@ {words} DESC,
-                        p.embedding <=> $7::vector,p.ordinal LIMIT 1) b ON true"
+                    ORDER BY {first} p.embedding <=> $7::vector,p.ordinal LIMIT 1) b ON true"
             ),
         ),
         None => ("NULL::text", String::new()),
