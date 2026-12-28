@@ -106,6 +106,8 @@ pub struct Who {
     pub short: String,
     /// Removed. Old work keeps the name, new work cannot go there.
     pub gone: bool,
+    /// The tool an agent was last at work in, as the server says. Empty where nobody said.
+    pub client: String,
     pub remote: Option<Remote>,
 }
 

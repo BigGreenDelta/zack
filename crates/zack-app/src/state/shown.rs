@@ -709,6 +709,7 @@ impl Line {
             next: None,
             wide: false,
             gone: false,
+            client: String::new(),
             seen: vec![],
             from: None,
             new: true,

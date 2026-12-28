@@ -2503,6 +2503,7 @@ impl State {
                     boss: db.me.clone(),
                     short: "cs".into(),
                     gone: false,
+                    client: String::new(),
                     remote: None,
                 });
             }

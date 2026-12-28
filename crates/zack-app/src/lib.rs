@@ -4,6 +4,7 @@ pub mod demo;
 pub mod document;
 pub mod icons;
 pub mod keys;
+pub mod marks;
 pub mod model;
 pub mod platform;
 #[cfg(any(debug_assertions, feature = "tooling"))]
