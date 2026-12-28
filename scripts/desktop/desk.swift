@@ -47,9 +47,9 @@ case "icon":
         let one = bitmap(px, px)
         one.size = NSSize(width: points, height: points)
         draw(into: one) { icon.draw(in: NSRect(x: 0, y: 0, width: points, height: points)) }
-        // The upper edge of the plate, in the middle: dark steel, never light.
-        if let c = one.colorAt(x: px / 2, y: px / 8)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0.5,
-           (c.redComponent + c.greenComponent + c.blueComponent) / 3 > 0.6 {
+        // The left edge of the plate, half way down: no tile is near, so it is dark steel.
+        if let c = one.colorAt(x: px / 8, y: px / 2)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0.5,
+           (c.redComponent + c.greenComponent + c.blueComponent) / 3 > 0.5 {
             plates += 1
             print("a plate at \(points) points, \(scale)x")
         }
