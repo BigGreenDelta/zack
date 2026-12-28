@@ -4051,6 +4051,7 @@ dependencies = [
  "sha2",
  "tear-pbt",
  "tokio",
+ "toml",
  "tracing",
  "uuid",
  "zack-proto",
