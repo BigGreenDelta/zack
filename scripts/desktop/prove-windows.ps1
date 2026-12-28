@@ -123,10 +123,9 @@ function Says($h, $text) { [bool](Names $h | Where-Object { $_ -like "*$text*" }
 # The bell has "Do not disturb" on this machine, so nothing comes up by itself.
 function Undisturbed {
   [Desk]::Keys(0x5B, 0x4E) # Windows+N, the list of notifications
-  Start-Sleep 2; Shot 'bell'
   # The list opens with the focus on the button for it. The clock in the taskbar says how it stands.
-  $bell = [Windows.Automation.AutomationElement]::FocusedElement
-  Note "      focus on $($bell.Current.ClassName): $($bell.Current.Name)"
+  [void](Soon { [Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq 'Do Not Disturb' })
+  Shot 'bell'
   if (Banner 'Do not disturb on' 'Shell_TrayWnd') { [Desk]::Keys(0x20) }
   Start-Sleep 1; Shot 'bell-after'
   if (Banner 'Do not disturb on' 'Shell_TrayWnd') { Note '      it stays on, so there will be no banner' }
@@ -142,14 +141,14 @@ function Banner($text, $class = 'Windows.UI.Core.CoreWindow') {
     } catch { }
   }
 }
-# The same in the list, the way somebody gets there with the Tab key.
+# The same in the list, the way somebody gets there with the keyboard: Tab to the header, then down.
 function Listed($text) {
   [Desk]::Keys(0x5B, 0x4E); Start-Sleep 2
   foreach ($i in 1..8) {
     $at = [Windows.Automation.AutomationElement]::FocusedElement
     Note "      in the list: $($at.Current.ClassName): $($at.Current.Name)"
     if ($at.Current.Name -like "*$text*") { return $at }
-    [Desk]::Keys(0x09); Start-Sleep -Milliseconds 400
+    [Desk]::Keys($(if ($at.Current.ClassName -like 'ListView*') { 0x28 } else { 0x09 })); Start-Sleep -Milliseconds 400
   }
 }
 function Click($element) {
