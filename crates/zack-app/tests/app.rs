@@ -1650,3 +1650,157 @@ fn an_answer_cannot_land_on_the_next_question() {
     ui.words("Could not create it. Copy your draft to try again.");
     assert!(!ui.has("retry-third"));
 }
+
+// ── What the first day stumbled over ───────────────────────────────────────
+
+impl Ui {
+    fn run(&mut self, act: Act) {
+        self.0.update(|s, tx| s.run(act, tx));
+        self.0.frame(0.0);
+    }
+    fn said(&self) -> &str {
+        self.s().toast.as_ref().map_or("", |t| &t.text)
+    }
+    fn shows(&self, text: &str) -> bool {
+        let all = self.0.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(text))
+    }
+}
+
+#[test]
+fn an_undo_says_what_it_took_back() {
+    let one = |id: &str| vec![id.to_string()];
+    let step = |act: Act| {
+        let mut ui = Ui::new();
+        ui.run(act);
+        let did = ui.said().trim_end_matches('.').to_string();
+        assert!(!did.is_empty());
+        ui.run(Act::Undo { sure: false });
+        assert_eq!(ui.said(), format!("Undone: {did}"));
+    };
+    step(Act::Priority(one("Z-40"), 4));
+    step(Act::Status(one("Z-40"), St::Backlog));
+    step(Act::Snooze("i2".into(), zack_app::state::Snooze::Hour));
+    step(Act::Dismiss("i2".into()));
+    step(Act::Wiki(zack_app::state::wiki::Do::New(None)));
+
+    // What needs no message of its own is named all the same.
+    let mut ui = scene("contacts-list");
+    ui.keys("s");
+    ui.keys("3");
+    ui.key(Key::Enter);
+    ui.type_into("contact-note", "Wants a call.");
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(ui.said(), "Undone: Note on Sofia Marin");
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(ui.said(), "Undone: Sofia Marin moved to Offer");
+}
+
+#[test]
+fn the_value_a_thing_already_has_is_no_change() {
+    use zack_app::state::contacts::ContactAct;
+    let mut ui = Ui::new();
+    let i = ui.s().db.issue("Z-40").unwrap().clone();
+    let (st, id) = (i.stored.plain(), vec![i.id.clone()]);
+    let p = ui.s().db.project("checkout").unwrap().clone();
+    let c = ui.s().db.contacts[0].clone();
+    let page = ui.s().db.pages[0].clone();
+    ui.run(Act::OpenProject(p.id.clone()));
+    ui.run(Act::Block("Z-40".into(), "Z-38".into()));
+    ui.run(Act::Priority(vec!["Z-38".into()], 0));
+    let last = "Undone: Z-38 set to No priority";
+    for act in [
+        Act::Priority(id.clone(), i.prio),
+        Act::Status(id.clone(), st),
+        Act::Assign(id.clone(), i.who),
+        Act::Move(id.clone(), i.project),
+        Act::Block("Z-40".into(), "Z-38".into()),
+        Act::Health(p.health),
+        Act::Contact(ContactAct::ToStage(c.id.clone(), c.stage)),
+        Act::Contact(ContactAct::ToOwner(c.id.clone(), c.owner)),
+        Act::Contact(ContactAct::Private(c.id, c.private)),
+        Act::Wiki(zack_app::state::wiki::Do::Move(page.id, page.parent)),
+    ] {
+        ui.0.update(|s, _| s.toast = None);
+        let what = format!("{act:?}");
+        ui.run(act);
+        // One that is blocked says so. It offers no undo either.
+        let toast = ui.s().toast.as_ref();
+        assert!(toast.is_none_or(|t| t.act == ToastAct::None), "{what}");
+        ui.run(Act::Undo { sure: false });
+        assert_eq!(ui.said(), last, "{what}");
+        ui.run(Act::Priority(vec!["Z-38".into()], 0));
+    }
+    // Of several, only those that change are counted.
+    let other = ui.s().db.issues.iter().find(|x| x.prio != 4 && !x.draft);
+    let other = other.unwrap().id.clone();
+    ui.run(Act::Priority(id.clone(), 4));
+    ui.run(Act::Priority(vec![id[0].clone(), other.clone()], 4));
+    assert_eq!(ui.said(), format!("{other} set to Urgent"));
+}
+
+#[test]
+fn the_button_shows_the_key_that_works_where_you_type() {
+    let ctrl = |ui: &Ui| ui.shows("Ctrl") || cfg!(target_os = "macos");
+    for (open, title) in [
+        (Act::New(String::new()), "new-title"),
+        (Act::NewProject, "newp-title"),
+    ] {
+        let mut ui = Ui::new();
+        ui.run(open);
+        ui.click(title);
+        ui.keys("Ship it");
+        assert!(!ui.shows("Ctrl"), "{title}");
+        ui.click("new-details");
+        ui.0.frame(0.0);
+        assert!(ctrl(&ui), "{title}");
+        // And it is the truth: Enter alone goes on writing.
+        ui.key(Key::Enter);
+        assert!(ui.s().ov.is_some());
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        ui.press(Key::Enter, cmd);
+        assert!(ui.s().ov.is_none(), "{title}");
+    }
+}
+
+#[test]
+fn search_finds_contacts_by_their_word_and_by_name() {
+    for word in ["contact", "contacts"] {
+        let mut ui = Ui::new();
+        ui.run(Act::Palette);
+        ui.keys(word);
+        assert!(ui.first_result().starts_with("Contacts in "), "{word}");
+        ui.key(Key::Enter);
+        assert!(ui.s().on_contacts(), "{word}");
+    }
+    let mut ui = Ui::new();
+    ui.run(Act::Palette);
+    ui.keys("sofia");
+    assert!(ui.first_result().starts_with("Sofia Marin"));
+    ui.key(Key::Enter);
+    assert!(ui.has("contact"));
+}
+
+/// The way on when no browser opened: the address, to read and to copy.
+#[test]
+fn a_sign_in_page_that_did_not_open_gives_its_address() {
+    let link = "https://zack.example/connect/BCDF-1234";
+    let mut s = State::welcome(Some("https://zack.example".into()), None);
+    s.welcome.as_mut().unwrap().step = Step::Approve {
+        link: link.into(),
+        code: "BCDF-1234".into(),
+    };
+    let mut ui = Ui::of(s, 960.0, 600.0);
+    let clip = rune::clipboard::memory();
+    ui.0.use_clipboard(&clip);
+    // The system does not always notice, so the way is there from the start.
+    let [x, y, w, h] = ui.words("Copy the address");
+    ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
+    ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
+    ui.0.frame(0.0);
+    assert_eq!(clip.text().as_deref(), Some(link));
+    assert_eq!(ui.said(), "Address copied");
+}

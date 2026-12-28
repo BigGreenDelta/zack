@@ -2565,6 +2565,19 @@ async fn connect_stops_on_denial_and_expiry_without_a_profile() {
             "https://example.org"
         );
     }
+    // What people type. The app reads the same.
+    for (typed, origin) in [
+        ("localhost:13710", "http://localhost:13710"),
+        ("127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        ("example.org:8443", "https://example.org:8443"),
+    ] {
+        assert_eq!(
+            zack_cli::client::normalize_origin(typed).unwrap(),
+            origin,
+            "{typed}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4069,6 +4082,46 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     assert!(bench.store.list().unwrap_or_default().is_empty());
     let output = bench.zack(&["doctor"], "").await;
     assert!(!output.status.success() && err(&output).contains("zack connect"));
+}
+
+/// The app holds the input of the command open. When the app is gone, however it ended, nobody waits
+/// for this sign-in any more.
+#[tokio::test]
+async fn a_sign_in_ends_with_the_app_that_asked_for_it() {
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => oauth(400, "authorization_pending"),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let args = ["connect", "--url", &mock.origin, "--json", "--no-daemon"];
+    let start = |bench: &Bench, held: bool| {
+        let mut command = bench.command(&args);
+        if held {
+            command.env("ZACK_HELD", "1");
+        }
+        command.stdin(Stdio::piped()).spawn().unwrap()
+    };
+    let bench = Bench::new();
+    let mut child = start(&bench, true);
+    until("a question", || !mock.to("/oauth/token").is_empty()).await;
+    assert!(child.try_wait().unwrap().is_none(), "it waits with the app");
+    drop(child.stdin.take());
+    let ended = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await;
+    let output = ended.expect("it ends with the app").unwrap();
+    assert!(!output.status.success());
+    assert!(out(&output).contains("has ended"), "{}", out(&output));
+
+    // Anybody else may start it without an input.
+    let bench = Bench::new();
+    let mut child = start(&bench, false);
+    drop(child.stdin.take());
+    let asked = mock.to("/oauth/token").len();
+    until("two more questions", || {
+        mock.to("/oauth/token").len() > asked + 1
+    })
+    .await;
+    assert!(child.try_wait().unwrap().is_none());
 }
 
 // ---- An answer goes back to the session that asked ----

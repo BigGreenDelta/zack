@@ -1424,6 +1424,20 @@ fn origins_are_https_or_this_machine() {
         ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
         ("http://localhost:8080", "http://localhost:8080"),
         ("http://[::1]:8080", "http://[::1]:8080"),
+        // What people type.
+        ("localhost:13710", "http://localhost:13710"),
+        ("localhost", "http://localhost"),
+        ("127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        (
+            "zack.mycompany.test:8443",
+            "https://zack.mycompany.test:8443",
+        ),
+        (
+            "localhost.example.com:80",
+            "https://localhost.example.com:80",
+        ),
+        ("10.0.0.1:8080", "https://10.0.0.1:8080"),
     ];
     for (url, origin) in good {
         assert_eq!(canonical_origin(url).as_deref(), Ok(origin), "{url}");
@@ -4091,6 +4105,115 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
         (&undone[0]["event_id"], &undone[1]["event_id"]),
         (&json!(C1), &json!(I9))
     );
+}
+
+fn said(s: &State) -> &str {
+    s.toast.as_ref().map_or("", |t| &t.text)
+}
+
+/// Before the server gave it a number, nothing says one, and who is online hears nothing of "local".
+#[test]
+fn something_new_says_so_in_the_same_words_and_without_a_number() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    let step = |s: &mut State| {
+        s.contacts.step = TextEdit::new("Call back");
+        s.apply(Act::Contact(ContactAct::SaveStep));
+    };
+    let issue = |s: &mut State| {
+        s.apply(Act::New("Ship it".into()));
+        s.apply(Act::Create);
+    };
+    let project = |s: &mut State| {
+        s.apply(Act::NewProject);
+        s.draft.title = TextEdit::new("Website");
+        s.apply(Act::CreateProject);
+    };
+    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None)));
+    let all: [(&str, &dyn Fn(&mut State)); 4] = [
+        ("Next step", &step),
+        ("Issue", &issue),
+        ("Website", &project),
+        ("Page", &page),
+    ];
+    for (what, make) in all {
+        act(&mut ui, ContactAct::Open(C1.into()));
+        ui.update(|s, _| {
+            s.offline = false;
+            make(s);
+            assert_eq!(said(s), format!("{what} created"));
+        });
+    }
+    fake.lock().unwrap().down = true;
+    round_now(&mut ui);
+    wait(&mut ui, "offline", |s| s.offline);
+    for (what, make) in all {
+        act(&mut ui, ContactAct::Open(C1.into()));
+        ui.update(|s, _| {
+            make(s);
+            let words = "saved on this computer. Others see it when you are online.";
+            assert_eq!(said(s), format!("{what} {words}"));
+        });
+    }
+}
+
+#[test]
+fn an_undo_at_the_server_says_what_it_took_back() {
+    let (_fake, _device, mut ui) = with_lena();
+    let change = |ui: &mut Window, act: Act| {
+        ui.update(|s, tx| s.run(act, tx));
+        wait(ui, "sent", |s| s.queued == 0);
+    };
+    let undo = |ui: &mut Window| ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
+    let id = ui.state.db.issues[0].id.clone();
+    let prio = (ui.state.db.issues[0].prio + 1) % 5;
+    change(&mut ui, Act::Priority(vec![id.clone()], prio));
+    let did = said(&ui.state).to_string();
+    undo(&mut ui);
+    wait(&mut ui, "the first one", |s| {
+        said(s) == format!("Undone: {did}")
+    });
+    // Two writes, one step, one name.
+    act(&mut ui, ContactAct::Open(C1.into()));
+    ui.update(|s, tx| {
+        s.contacts.step = TextEdit::new("Call back");
+        s.run(Act::Contact(ContactAct::SaveStep), tx);
+    });
+    wait(&mut ui, "both sent", |s| s.queued == 0);
+    undo(&mut ui);
+    wait(&mut ui, "both", |s| {
+        s.queued == 0 && said(s) == "Undone: Next step created"
+    });
+}
+
+/// Three lines that do something, each until it is done, and none once there is work.
+#[test]
+fn an_empty_workspace_says_how_to_begin() {
+    let (_fake, _device, mut ui) = with_lena();
+    let full = ui.state.db.clone();
+    ui.update(|s, tx| {
+        s.db.issues.clear();
+        s.db.projects.clear();
+        s.db.agents.clear();
+        s.db.inbox.clear();
+        s.db.quiet.clear();
+        s.item = None;
+        s.run(Act::Go(Screen::Inbox), tx);
+    });
+    let lines = [
+        "Create a project",
+        "Connect an agent",
+        "Look at the sample data",
+    ];
+    let shown = |ui: &mut Window| {
+        let all = words(ui);
+        lines.map(|l| all.iter().any(|w| w == l))
+    };
+    assert_eq!(shown(&mut ui), [true; 3]);
+    ui.update(|s, _| s.db.projects = full.projects.clone());
+    assert_eq!(shown(&mut ui), [false, true, true]);
+    ui.update(|s, _| s.db.issues = full.issues.clone());
+    assert_eq!(shown(&mut ui), [false; 3]);
 }
 
 #[test]
