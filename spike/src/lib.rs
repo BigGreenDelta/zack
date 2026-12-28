@@ -10,12 +10,10 @@ pub fn note(what: &str, start: Instant) {
 }
 pub fn dir() -> PathBuf { std::env::var_os("MODEL_DIR").expect("MODEL_DIR").into() }
 pub fn threads() -> usize { std::env::var("THREADS").ok().and_then(|n| n.parse().ok()).unwrap_or(2) }
-pub fn tokenizer() -> tokenizers::Tokenizer {
-    let mut t = tokenizers::Tokenizer::from_file(dir().join("tokenizer.json")).unwrap();
-    t.with_truncation(None).unwrap();
-    t
+pub fn tokenizer() -> tokenizers::Tokenizer { tokenizers::from_file(dir().join("tokenizer.json")).unwrap() }
+pub fn ids(t: &tokenizers::Tokenizer, text: &str) -> Vec<u32> {
+    t.encode(text, &tokenizers::EncodeOptions::default()).wait().unwrap()[0].ids().to_vec()
 }
-pub fn ids(t: &tokenizers::Tokenizer, text: &str) -> Vec<u32> { t.encode(text, true).unwrap().get_ids().to_vec() }
 /// Mean over the tokens, unit length. One text at a time needs no padding.
 pub fn pool(hidden: &[f32]) -> Vec<f32> {
     let mut v = vec![0f32; 384];
