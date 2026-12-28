@@ -155,13 +155,6 @@ impl Core {
         restores: Option<zack_proto::Seq>,
     ) -> Result<Output, ErrorCode> {
         let work = async {
-            // The model reads the query before a transaction begins.
-            if matches!(envelope.input, Input::Search(_)) {
-                permitted(principal, &envelope.input)?;
-            }
-            if let Input::Search(input) = envelope.input {
-                return meaning::search(self, principal, input).await;
-            }
             // Waiting holds no transaction, so it cannot run inside the usual one.
             if let Input::RequestWait(input) = envelope.input {
                 Input::RequestWait(input.clone()).validate()?;
@@ -182,6 +175,11 @@ impl Core {
     ) -> Result<Output, ErrorCode> {
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
+            // The model reads the query before a transaction begins.
+            let question = match &envelope.input {
+                Input::Search(input) => meaning::question(self, input).await,
+                _ => None,
+            };
             let _slot = read_slot().await;
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
@@ -191,7 +189,9 @@ impl Core {
                 auth: p,
                 idempotency_key: envelope.idempotency_key.as_deref(),
             };
-            let output = self.route(&mut tx, call, envelope.input).await?;
+            let output = self
+                .route(&mut tx, call, envelope.input, question.as_ref())
+                .await?;
             tx.commit().await.map_err(access::db)?;
             return Ok(output);
         }
@@ -336,7 +336,7 @@ impl Core {
         };
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
-        let output = self.route(tx, call, input).await?;
+        let output = self.route(tx, call, input, None).await?;
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
@@ -375,6 +375,7 @@ impl Core {
         tx: &mut Tx<'_>,
         call: Call<'_>,
         input: Input,
+        question: Option<&zack_memory::meaning::Question>,
     ) -> Result<Output, ErrorCode> {
         let auth = call.auth;
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
@@ -382,7 +383,8 @@ impl Core {
             Input::Prime(v) => serde_json::to_value(sync::prime(tx, call, *v).await?),
             Input::Ops(v) => serde_json::to_value(sync::ops(tx, call, *v).await?),
             Input::Search(v) => serde_json::to_value(
-                zack_memory::search::search(tx, auth, self.pgvector_enabled, *v).await?,
+                zack_memory::search::search_with(tx, auth, self.pgvector_enabled, *v, question)
+                    .await?,
             ),
             Input::Directory(v) => serde_json::to_value(auth::directory(tx, call, *v).await?),
             Input::SessionBeat(v) => serde_json::to_value(auth::session_beat(tx, call, *v).await?),

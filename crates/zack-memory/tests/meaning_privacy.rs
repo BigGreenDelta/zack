@@ -1,12 +1,13 @@
 //! What somebody may not see leaves no trace in what they find: no place in the order,
 //! no score, no count, no excerpt, no cursor. Written before the ranking it guards.
+//! And a passage never speaks for another text than the one it was made from.
 //! The model is a small deterministic stand-in, so this runs without the model file.
 use sqlx::PgPool;
 use std::path::Path;
 use uuid::Uuid;
 use zack_memory::{
     Tx, index,
-    meaning::{self, Model, Question},
+    meaning::{self, Model, Question, Source},
     search,
 };
 use zack_proto::*;
@@ -95,6 +96,11 @@ impl World {
     }
     /// Brings the index and every missing vector up to date, like the server does.
     async fn settle(&self, objects: &[(EntityKind, Id)]) {
+        self.refresh(objects).await;
+        while self.read(16).await > 0 {}
+    }
+    /// Brings the index up to date, as every write does.
+    async fn refresh(&self, objects: &[(EntityKind, Id)]) {
         let mut tx = self.begin(self.ada, false).await;
         for (kind, id) in objects {
             index::refresh(&mut tx, self.workspace, *kind, *id)
@@ -102,22 +108,27 @@ impl World {
                 .unwrap();
         }
         tx.commit().await.unwrap();
-        loop {
-            let mut tx = self.begin(Id::nil(), false).await;
-            let work = meaning::pending(&mut tx, self.workspace, "triples", 16)
-                .await
-                .unwrap();
-            if work.is_empty() {
-                break;
-            }
-            for source in work {
-                let ready = meaning::prepare(&Triples, &source).unwrap();
-                meaning::store(&mut tx, self.workspace, "triples", &source, &ready)
-                    .await
-                    .unwrap();
-            }
-            tx.commit().await.unwrap();
+    }
+    async fn waiting(&self, limit: i64) -> Vec<Source> {
+        let mut tx = self.begin(Id::nil(), false).await;
+        meaning::pending(&mut tx, self.workspace, limit)
+            .await
+            .unwrap()
+    }
+    async fn store(&self, source: &Source) {
+        let ready = meaning::prepare(&Triples, &source.title, &source.body).unwrap();
+        let mut tx = self.begin(Id::nil(), false).await;
+        meaning::store(&mut tx, self.workspace, "triples", source, &ready)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    async fn read(&self, limit: i64) -> usize {
+        let waiting = self.waiting(limit).await;
+        for source in &waiting {
+            self.store(source).await;
         }
+        waiting.len()
     }
     async fn ask(&self, actor: Id, input: SearchInput) -> SearchOutput {
         let auth = AuthContext {
@@ -299,6 +310,10 @@ async fn private_content_changes_nothing_for_others() {
         w.ada
     ))
     .await;
+    // And a private page the model has not read yet.
+    let text = "Abfindung Teamleitung, Kantine, Regeln am Standort";
+    let late = w.page(w.ada, "private", "Kantine", text).await;
+    w.refresh(&[(EntityKind::Page, late)]).await;
 
     // The trap is real: the owner finds the private pages first.
     let own = w.ask(w.ada, question(QUESTIONS[0], 5)).await;
@@ -331,5 +346,110 @@ async fn private_content_changes_nothing_for_others() {
     ))
     .await;
     assert!(!w.view(w.bob).await.concat().contains("Vorstand"));
+    w.done().await;
+}
+
+/// No moment in between: right after an edit the old passage is gone, whether or not the model
+/// has read the new text.
+#[tokio::test]
+async fn a_passage_counts_only_for_the_text_it_was_made_from() {
+    let w = World::new().await;
+    let limit = "Output must stay below 7 MW.";
+    let page = w.page(w.ada, "workspace", "Calibrate", limit).await;
+    let (issue, comment, fact) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let zoo = w.page(w.ada, "workspace", "Elephants at the zoo", "").await;
+    w.sql(&format!(
+        "INSERT INTO issues(workspace_id,id,number,title,body,creator_id)
+         VALUES ($1,'{issue}',1,'Feeding elephants','Open Monday.','{}')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO comments(workspace_id,id,issue_id,author_id,body) VALUES ($1,'{comment}','{issue}','{}','Done.')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO memory_facts(workspace_id,id,page_id,kind,text,source_ref,valid_from,owner_id,author_id)
+         VALUES ($1,'{fact}','{zoo}','fact','Closed.','page:{zoo}','2026-01-01','{0}','{0}')",
+        w.ada
+    ))
+    .await;
+    let all = [
+        (EntityKind::Page, page),
+        (EntityKind::Page, zoo),
+        (EntityKind::Issue, issue),
+        (EntityKind::Comment, comment),
+        (EntityKind::Fact, fact),
+    ];
+    w.settle(&all).await;
+    let ask = async |text: &str, kind: EntityKind| {
+        let mut input = question(text, 20);
+        input.kinds = Some(vec![kind]);
+        w.ask(w.bob, input).await.items
+    };
+    let calibrate = async || ask("Calibrate", EntityKind::Page).await[0].excerpt.clone();
+    assert_eq!(calibrate().await, limit);
+
+    // Only the case of one letter, which every index folds away.
+    let edit = async |text: &str| {
+        w.sql(&format!(
+            "UPDATE pages SET markdown='{text}',rev=rev+1 WHERE workspace_id=$1 AND id='{page}'"
+        ))
+        .await;
+    };
+    let less = "Output must stay below 7 mW.";
+    edit(less).await;
+    assert_eq!(calibrate().await, less, "before the index has seen it");
+    w.refresh(&[(EntityKind::Page, page)]).await;
+    assert_eq!(calibrate().await, less, "before the model has read it");
+    let before = w.waiting(1).await;
+    assert_eq!(before[0].body, less, "what was just written comes first");
+    // Changed again while the model reads.
+    let last = "Output must stay below 9 mW.";
+    edit(last).await;
+    w.refresh(&[(EntityKind::Page, page)]).await;
+    w.store(&before[0]).await;
+    assert_eq!(calibrate().await, last, "an answer that came too late");
+    while w.read(16).await > 0 {}
+    assert_eq!(calibrate().await, last);
+
+    // A comment and a fact are read with a title that is not theirs.
+    let elephants = "elephants zoo";
+    for (kind, table, id, old) in [
+        (EntityKind::Comment, "issues", issue, "Feeding elephants"),
+        (EntityKind::Fact, "pages", zoo, "Elephants at the zoo"),
+    ] {
+        assert_eq!(ask(elephants, kind).await.len(), 1, "{kind:?}");
+        let rename = async |title: &str| {
+            w.sql(&format!(
+                "UPDATE {table} SET title='{title}',rev=rev+1 WHERE workspace_id=$1 AND id='{id}'"
+            ))
+            .await;
+        };
+        rename("Ledger review").await;
+        assert_eq!(ask(elephants, kind).await, [], "{kind:?} right after");
+        while w.read(16).await > 0 {}
+        assert_eq!(ask(elephants, kind).await, [], "{kind:?} read again");
+        assert_eq!(ask("Ledger review", kind).await.len(), 1, "{kind:?}");
+        rename(old).await;
+    }
+
+    // Rows of a server that wrote no digest are read again, behind what is new.
+    while w.read(16).await > 0 {}
+    w.sql("UPDATE search_passages SET digest=NULL WHERE workspace_id=$1")
+        .await;
+    let found = ask("Output must stay below", EntityKind::Page).await;
+    assert_eq!(found[0].excerpt.replace("**", ""), last);
+    let mut tx = w.begin(Id::nil(), false).await;
+    meaning::renew(&mut tx, w.workspace, "triples")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let new = w.page(w.ada, "workspace", "New", "Just written.").await;
+    w.refresh(&[(EntityKind::Page, new)]).await;
+    let waiting = w.waiting(50).await;
+    assert_eq!(waiting.len(), 6);
+    assert_eq!(waiting[0].body, "Just written.");
     w.done().await;
 }

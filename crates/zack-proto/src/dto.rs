@@ -200,6 +200,15 @@ pub struct Hit {
     pub source_ref: Option<Ref>,
     pub rrf: f64,
     pub at: Time,
+    pub found_by: FoundBy,
+}
+/// `words`: it contains the words, is named so, or differs by a typo. `similarity`: it is only
+/// related and may not answer the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundBy {
+    Words,
+    Similarity,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2249,7 +2258,27 @@ pub struct SearchInput {
     #[schemars(with = "String")]
     pub cursor: Option<String>,
 }
-pub type SearchOutput = List<Hit>;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchOutput {
+    pub items: Vec<Hit>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub cursor: Option<String>,
+    pub total_count: u32,
+    /// Says so when nothing contains the words and every hit is only related.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub hint: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DirectoryInput {

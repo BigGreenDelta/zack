@@ -1,9 +1,9 @@
 //! Hybrid retrieval over authorized objects: full text, trigrams and optional vectors,
-//! fused by reciprocal rank. No model is called here.
+//! fused by reciprocal rank behind an exact name. No model is called here.
 use crate::{
     Tx,
     index::{self, FOLDED},
-    meaning::{self, Question},
+    meaning::{self, Question, READ},
     scope::{self, OBJECTS, Viewer, object_ref, open},
     wire::{Cursor, count, db, from_micros, instant, nonblank, page_size, rev, word},
 };
@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use zack_proto::*;
 
 /// A sum of `1 / (60 + rank)` kept as an exact fraction, because the rounded sum depends
-/// on the order of its terms. Three ranks up to 100 give a denominator below 2^23.
+/// on the order of its terms. Four ranks up to 100 give a denominator below 2^30.
 #[derive(Clone, Copy, Debug)]
 struct Rrf {
     top: i128,
@@ -30,8 +30,9 @@ impl Rrf {
     }
     /// Reads a cursor. Bounded parts keep the comparison below from overflowing.
     fn parse(top: &str, bottom: &str) -> Result<Self, ErrorCode> {
-        let part = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0).map(i128::from);
-        let (top, bottom) = part(top).zip(part(bottom)).ok_or(ErrorCode::InvalidInput)?;
+        let part = |s: &str| s.parse::<u32>().ok().map(i128::from);
+        let bottom = part(bottom).filter(|n| *n > 0);
+        let (top, bottom) = part(top).zip(bottom).ok_or(ErrorCode::InvalidInput)?;
         Ok(Self { top, bottom })
     }
     /// Rounded once, so equal sums give equal numbers.
@@ -64,6 +65,8 @@ const CANDIDATES: &str = r#"terms AS MATERIALIZED (
     SELECT tsvector_to_array(to_tsvector('german',$6)||to_tsvector('english',$6)||to_tsvector('simple',$6)) AS words,
            show_trgm(fuzzy) AS grams FROM q
 ), candidates AS (
+    SELECT $9::uuid AS object_id
+    UNION ALL
     SELECT object_id FROM search_sources WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
     UNION ALL
     SELECT e.object_id FROM (
@@ -78,14 +81,33 @@ const CANDIDATES: &str = r#"terms AS MATERIALIZED (
     JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
 ), "#;
 
-/// `document`: the search form of every eligible object. Objects written without a
-/// refresh have no current document and are folded on the fly, so nothing visible is missing.
-const DOCUMENTS: &str = r#"q AS MATERIALIZED (
+/// The query as both ways through the search read it. `$7` has its words without operators,
+/// `$8` what it excludes.
+pub(crate) const QUERY: &str = r#"q AS MATERIALIZED (
     SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
         websearch_to_tsquery('simple',$6) AS plain,
         websearch_to_tsquery('german',$8)||websearch_to_tsquery('english',$8)||websearch_to_tsquery('simple',$8) AS excluded,
         btrim(lower(regexp_replace(normalize($7),'\s+',' ','g'))) AS fuzzy
-), CANDIDATE_CTE
+)"#;
+/// How well document `d` has the words.
+pub(crate) const SCORE: &str = "ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain)";
+/// Whether the query is the whole name of object `o`. Case, spaces and marks at the ends do
+/// not matter. A fact or a comment has no name of its own.
+pub(crate) fn named() -> String {
+    let name = |text: &str| format!("btrim({text},' ?!.,:;')");
+    let title = "lower(regexp_replace(normalize(o.title),'\\s+',' ','g'))";
+    format!(
+        "(o.kind NOT IN ('fact','comment') AND {asked}<>'' AND {own}={asked})",
+        own = name(title),
+        asked = name("q.fuzzy")
+    )
+}
+/// From this share of equal letters on a text is the query with a typo, or continues it.
+const TYPO: f64 = 0.5;
+
+/// `document`: the search form of every eligible object. Objects written without a
+/// refresh have no current document and are folded on the fly, so nothing visible is missing.
+const DOCUMENTS: &str = r#"CANDIDATE_CTE
 eligible AS MATERIALIZED (
     SELECT o.*,o.kind||':'||o.id AS ref,d.id AS doc FROM objects o
     LEFT JOIN (memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id)
@@ -101,7 +123,7 @@ eligible AS MATERIALIZED (
     SELECT ref,ts_rank_cd(ts_multi,q.multi)+ts_rank_cd(search,q.plain) AS score FROM loose,q
         WHERE ts_multi @@ q.multi OR search @@ q.plain
     UNION ALL
-    SELECT o.ref,ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain) FROM q
+    SELECT o.ref,DOCUMENT_SCORE FROM q
         JOIN search_documents d ON d.workspace_id=$1 AND (d.ts_multi @@ q.multi OR d.search @@ q.plain)
         JOIN eligible o ON o.doc=d.id
 ), similarities AS MATERIALIZED (
@@ -116,22 +138,45 @@ eligible AS MATERIALIZED (
 ), trigram AS (
     SELECT ref,greatest(whole,heading,passage) AS score FROM similarities
         WHERE whole>=0.3::float8 OR heading>=0.35::float8 OR passage>=0.35::float8
+), named AS (
+    SELECT ref,0::float8 AS score FROM eligible o,q WHERE IS_NAMED OR o.kind='issue' AND o.id=$9
 )"#;
 /// Model and dimension are filtered before any distance is computed.
 const NEAREST: &str = r#", comparable AS MATERIALIZED (
     SELECT o.ref,d.embedding FROM eligible o JOIN search_documents d ON d.workspace_id=$1 AND d.id=o.doc,q
-    WHERE d.model=$9 AND d.embedding IS NOT NULL AND vector_dims(d.embedding)=$10 AND NOT d.ts_multi @@ q.excluded
-), nearest AS (SELECT ref,embedding <=> (SELECT $11::vector) AS score FROM comparable)"#;
+    WHERE d.model=$10 AND d.embedding IS NOT NULL AND vector_dims(d.embedding)=$11 AND NOT d.ts_multi @@ q.excluded
+), nearest AS (SELECT ref,embedding <=> (SELECT $12::vector) AS score FROM comparable)"#;
 
-struct Ranked {
-    kind: String,
-    id: Id,
-    rev: i64,
-    title: String,
-    at: Time,
-    source_ref: Option<String>,
-    rrf: Rrf,
+/// An object with its places in the lists that name it.
+pub(crate) struct Found {
+    pub kind: String,
+    pub id: Id,
+    pub rev: i64,
+    pub title: String,
+    pub at: Time,
+    pub source_ref: Option<String>,
+    /// The query is its whole title, name or number.
+    pub named: bool,
+    /// It contains the words of the query.
+    pub said: bool,
+    pub words: Option<i64>,
+    pub letters: Option<i64>,
+    /// How many letters are equal, from 0 to 1.
+    pub alike: Option<f64>,
+    pub near: Option<i64>,
 }
+impl Found {
+    fn found_by(&self) -> FoundBy {
+        if self.named || self.said || self.alike.is_some_and(|a| a >= TYPO) {
+            FoundBy::Words
+        } else {
+            FoundBy::Similarity
+        }
+    }
+}
+/// Best first: what is named exactly, then the closest spelling when nothing has the words,
+/// then the sum of the ranks.
+type Place = (u8, Rrf);
 
 pub async fn search(
     tx: &mut Tx<'_>,
@@ -174,9 +219,12 @@ pub async fn search_with(
     let viewer = &Viewer::load(tx, auth).await?;
     let cursor = Cursor::new(viewer, "search", filter);
     let (mut at, mut after) = (instant(input.as_of), None);
-    if let Some([pinned, top, bottom, reference]) = cursor.decode::<4>(input.cursor.as_deref())? {
+    if let Some([pinned, lead, top, bottom, reference]) =
+        cursor.decode::<5>(input.cursor.as_deref())?
+    {
         at = from_micros(&pinned)?;
-        after = Some((Rrf::parse(&top, &bottom)?, reference));
+        let lead: u8 = lead.parse().map_err(|_| ErrorCode::InvalidInput)?;
+        after = Some(((lead, Rrf::parse(&top, &bottom)?), reference));
     }
 
     let question = match question {
@@ -187,77 +235,83 @@ pub async fn search_with(
         _ => None,
     };
     let vector = nearest.as_deref().zip(model);
-    let mut exact = false;
-    let rows = match question {
+    let found = match question {
         None => words(tx, viewer, &input, &kinds, at, vector).await?,
         Some(question) => {
             let found = meaning::found(tx, viewer, question, &input, &kinds, at).await?;
-            exact = found.iter().any(|f| f.1.is_some());
-            // Comparing letters is for a misspelled word or two. In a sentence it only finds
-            // sentences with similar endings, at the price of reading every text.
-            let letters = if exact || input.query.split_whitespace().count() > 3 {
-                vec![]
+            // A misspelled word or two can stand anywhere in a long text, so all are compared.
+            if !found.iter().any(|f| f.said) && input.query.split_whitespace().count() <= 3 {
+                join(words(tx, viewer, &input, &kinds, at, vector).await?, found)
             } else {
-                words(tx, viewer, &input, &kinds, at, vector).await?
-            };
-            join(letters, found)
+                found
+            }
         }
     };
-    let mut hits: Vec<(String, Ranked)> = rows
+    let said = found.iter().any(|f| f.said);
+    let only_related = found.iter().all(|f| f.found_by() == FoundBy::Similarity);
+    let place = |f: &Found| -> Place {
+        let spelled = question.is_some() && !said && f.letters == Some(1);
+        let lead = if f.named {
+            2
+        } else {
+            u8::from(spelled && f.found_by() == FoundBy::Words)
+        };
+        // Beside the server's model an exact word counts twice, so it keeps its lead over a page
+        // that only means something similar.
+        let twice = f.words.filter(|_| question.is_some());
+        let ranks: Vec<i64> = [f.words, twice, f.letters, f.near]
+            .into_iter()
+            .flatten()
+            .collect();
+        (lead, Rrf::new(&ranks))
+    };
+    let mut hits: Vec<(String, Place, Found)> = found
         .into_iter()
-        .map(|(kind, id, rev, title, at, source_ref, ranks)| {
-            let reference = format!("{kind}:{id}");
-            let hit = Ranked {
-                kind,
-                id,
-                rev,
-                title,
-                at,
-                source_ref,
-                rrf: Rrf::new(&ranks),
-            };
-            (reference, hit)
-        })
+        .map(|f| (format!("{}:{}", f.kind, f.id), place(&f), f))
         .collect();
-    hits.sort_by(|a, b| b.1.rrf.cmp(&a.1.rrf).then_with(|| a.0.cmp(&b.0)));
+    hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let total = hits.len() as i64;
-    if let Some((rrf, reference)) = after {
-        hits.retain(|(r, h)| h.rrf < rrf || h.rrf == rrf && *r > reference);
+    if let Some((last, reference)) = after {
+        hits.retain(|(r, place, _)| *place < last || *place == last && *r > reference);
     }
     let more = hits.len() > size;
     hits.truncate(size);
-    let next = hits.last().filter(|_| more).map(|(reference, hit)| {
+    let next = hits.last().filter(|_| more).map(|(reference, place, _)| {
         cursor.encode(&[
             at.timestamp_micros().to_string(),
-            hit.rrf.top.to_string(),
-            hit.rrf.bottom.to_string(),
+            place.0.to_string(),
+            place.1.top.to_string(),
+            place.1.bottom.to_string(),
             reference.clone(),
         ])
     });
-    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question, exact).await?;
+    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question, said).await?;
     let items = hits
         .into_iter()
-        .map(|(reference, hit)| {
+        .map(|(reference, (_, rrf), hit)| {
             Ok(Hit {
                 source: VersionedRef {
                     r#ref: object_ref(&hit.kind, hit.id),
                     rev: rev(hit.rev)?,
                 },
+                found_by: hit.found_by(),
                 title: hit.title,
                 excerpt: excerpts.remove(&reference).unwrap_or_default(),
                 source_ref: hit
                     .source_ref
                     .map(|r| r.parse().map_err(|_| ErrorCode::Unavailable))
                     .transpose()?,
-                rrf: hit.rrf.wire(),
+                rrf: rrf.wire(),
                 at: hit.at,
             })
         })
         .collect::<Result<Vec<_>, ErrorCode>>()?;
-    Ok(List {
+    let hint = "Nothing contains these words. These are related.";
+    Ok(SearchOutput {
         items,
         cursor: next,
         total_count: count(total),
+        hint: (only_related && total > 0).then(|| hint.into()),
     })
 }
 
@@ -269,8 +323,19 @@ async fn words(
     kinds: &Option<Vec<String>>,
     at: Time,
     nearest: Option<(&[f32], &str)>,
-) -> Result<Vec<meaning::Row>, ErrorCode> {
+) -> Result<Vec<Found>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
+    let number: Option<Id> = match Ref::typed_issue(&input.query) {
+        Some(number) => {
+            sqlx::query_scalar("SELECT id FROM issues WHERE workspace_id=$1 AND number=$2")
+                .bind(viewer.workspace)
+                .bind(i64::from(number))
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db)?
+        }
+        None => None,
+    };
     // Score each body once. Evaluating the trigram operators and then the
     // scores for all survivors would parse the same large text twice.
     // Operators, phrases, negations and vectors can match without a shared
@@ -283,6 +348,8 @@ async fn words(
     let documents = DOCUMENTS
         .replace("ELIGIBLE_FOLDED", FOLDED)
         .replace("ELIGIBLE_OPEN", &open("o.kind", "o.id"))
+        .replace("DOCUMENT_SCORE", SCORE)
+        .replace("IS_NAMED", &named())
         .replace("CANDIDATE_CTE", if plain { CANDIDATES } else { "" })
         .replace(
             "CANDIDATE_FILTER",
@@ -294,22 +361,42 @@ async fn words(
         );
     let channel = |number: u8, table: &str, order: &str| {
         format!(
-            "(SELECT ref,{number} AS channel,row_number() OVER (ORDER BY score {order},ref COLLATE \"C\") AS rank FROM {table} ORDER BY rank LIMIT 100)"
+            "(SELECT ref,{number} AS channel,score::float8 AS score,row_number() OVER (ORDER BY score {order},ref COLLATE \"C\") AS rank FROM {table} ORDER BY rank LIMIT 100)"
         )
     };
-    let mut channels = vec![channel(1, "fts", "DESC"), channel(2, "trigram", "DESC")];
+    let mut channels = vec![
+        channel(0, "named", "DESC"),
+        channel(1, "fts", "DESC"),
+        channel(2, "trigram", "DESC"),
+    ];
     let mut extra = "";
     if nearest.is_some() {
         extra = NEAREST;
         channels.push(channel(3, "nearest", "ASC"));
     }
     let sql = format!(
-        "WITH {OBJECTS}, {documents}{extra}, ranked AS ({})
-         SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,r.ranks FROM
-            (SELECT ref,array_agg(rank ORDER BY channel) AS ranks FROM ranked GROUP BY ref) r JOIN eligible o USING (ref)",
+        "WITH {OBJECTS}, {QUERY}, {documents}{extra}, ranked AS ({})
+         SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,r.named,o.ref IN (SELECT ref FROM fts),r.words,r.letters,r.alike,r.near FROM
+            (SELECT ref,bool_or(channel=0) AS named,min(rank) FILTER (WHERE channel=1) AS words,min(rank) FILTER (WHERE channel=2) AS letters,
+                max(score) FILTER (WHERE channel=2) AS alike,min(rank) FILTER (WHERE channel=3) AS near
+             FROM ranked GROUP BY ref) r JOIN eligible o USING (ref)",
         channels.join(" UNION ALL ")
     );
-    let mut query = sqlx::query_as::<_, meaning::Row>(&sql)
+    type Columns = (
+        String,
+        Id,
+        i64,
+        String,
+        Time,
+        Option<String>,
+        bool,
+        bool,
+        Option<i64>,
+        Option<i64>,
+        Option<f64>,
+        Option<i64>,
+    );
+    let mut query = sqlx::query_as::<_, Columns>(&sql)
         .bind(viewer.workspace)
         .bind(viewer.reader)
         .bind(input.project)
@@ -317,47 +404,62 @@ async fn words(
         .bind(at)
         .bind(&input.query)
         .bind(included)
-        .bind(&excluded);
+        .bind(&excluded)
+        .bind(number);
     if let Some((unit, model)) = nearest {
         query = query
             .bind(model)
             .bind(unit.len() as i32)
             .bind(vector_literal(unit));
     }
-    query.fetch_all(&mut **tx).await.map_err(db)
+    let rows = query.fetch_all(&mut **tx).await.map_err(db)?;
+    let found = |row: Columns| Found {
+        kind: row.0,
+        id: row.1,
+        rev: row.2,
+        title: row.3,
+        at: row.4,
+        source_ref: row.5,
+        named: row.6,
+        said: row.7,
+        words: row.8,
+        letters: row.9,
+        alike: row.10,
+        near: row.11,
+    };
+    Ok(rows.into_iter().map(found).collect())
 }
 
-/// Adds what the server's own model found. An exact word counts twice, so it keeps its lead
-/// over a page that only means something similar.
-fn join(mut rows: Vec<meaning::Row>, found: Vec<meaning::Found>) -> Vec<meaning::Row> {
-    let place = |(n, row): (usize, &meaning::Row)| ((row.0.clone(), row.1), n);
+/// Every text was compared with the query, so those letters count. The model only adds.
+fn join(mut rows: Vec<Found>, found: Vec<Found>) -> Vec<Found> {
+    let place = |(n, row): (usize, &Found)| ((row.kind.clone(), row.id), n);
     let places: std::collections::HashMap<_, _> = rows.iter().enumerate().map(place).collect();
-    for (mut row, words, near) in found {
-        let ranks = words.into_iter().chain(words).chain(near);
-        match places.get(&(row.0.clone(), row.1)) {
-            Some(n) => rows[*n].6.extend(ranks),
-            None => {
-                row.6.extend(ranks);
-                rows.push(row);
+    for mut more in found {
+        match places.get(&(more.kind.clone(), more.id)) {
+            Some(n) => rows[*n].near = more.near,
+            None if more.near.is_some() => {
+                (more.letters, more.alike) = (None, None);
+                rows.push(more);
             }
+            None => {}
         }
     }
     rows
 }
 
 /// Short passages around the matches, marked with `**`. With a question it is the passage
-/// that answers it best, one with the words of the query first. Otherwise, without a
-/// lexical match, it is the start of the text.
+/// that answers it best, one with the words of the query first. A passage of another text
+/// than the current one is never shown. Otherwise, without a lexical match, it is the start.
 async fn excerpts(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    hits: &[(String, Ranked)],
+    hits: &[(String, Place, Found)],
     query: &str,
     question: Option<&Question>,
     exact: bool,
 ) -> Result<std::collections::HashMap<String, String>, ErrorCode> {
-    let kinds: Vec<_> = hits.iter().map(|(_, h)| h.kind.clone()).collect();
-    let ids: Vec<_> = hits.iter().map(|(_, h)| h.id).collect();
+    let kinds: Vec<_> = hits.iter().map(|(_, _, h)| h.kind.clone()).collect();
+    let ids: Vec<_> = hits.iter().map(|(_, _, h)| h.id).collect();
     let words = "(websearch_to_tsquery('german',$5)||websearch_to_tsquery('english',$5)||websearch_to_tsquery('simple',$5))";
     // No passage has all words of the query when no text has.
     let first = if exact {
@@ -371,9 +473,9 @@ async fn excerpts(
         Some(_) => (
             "b.content",
             format!(
-                "LEFT JOIN LATERAL (SELECT p.content FROM memory_entities e
+                "LEFT JOIN LATERAL (SELECT p.content FROM (SELECT {READ} AS digest OFFSET 0) r CROSS JOIN memory_entities e
                     JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
-                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL
+                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL AND p.digest=r.digest
                     WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
                     ORDER BY {first} p.embedding <=> (SELECT $7::vector),p.ordinal LIMIT 1) b ON true"
             ),
@@ -568,7 +670,9 @@ mod tests {
         let worst = Rrf::new(&[100, 100, 100]);
         let (top, bottom) = (worst.top.to_string(), worst.bottom.to_string());
         assert_eq!(Rrf::parse(&top, &bottom), Ok(worst));
-        for bad in [("1", "0"), ("0", "1"), ("-1", "2"), ("1", "4294967296")] {
+        // Found by its number alone.
+        assert_eq!(Rrf::parse("0", "1"), Ok(Rrf::new(&[])));
+        for bad in [("1", "0"), ("-1", "2"), ("1", "4294967296")] {
             assert_eq!(Rrf::parse(bad.0, bad.1), Err(ErrorCode::InvalidInput));
         }
     }

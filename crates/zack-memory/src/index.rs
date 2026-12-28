@@ -23,11 +23,12 @@ pub async fn refresh(
     id: Id,
 ) -> Result<Id, ErrorCode> {
     let word = word(kind);
-    type Row = (i64, Time, String, String, String, String);
-    let (rev, changed_at, name, markdown, title, body): Row =
+    type Row = (i64, Time, String, String, String, String, String);
+    let (rev, changed_at, name, markdown, title, body, own): Row =
         sqlx::query_as(&format!(
             "WITH {OBJECTS} SELECT o.rev,o.changed_at,CASE WHEN o.kind='fact' THEN left(o.body,180) ELSE o.title END,
-             coalesce(o.body,''),f.title,f.body FROM objects o CROSS JOIN LATERAL (SELECT {FOLDED}) f
+             coalesce(o.body,''),f.title,f.body,CASE WHEN o.kind IN ('fact','comment') THEN '' ELSE o.title END
+             FROM objects o CROSS JOIN LATERAL (SELECT {FOLDED}) f
              WHERE o.kind=$2 AND o.id=$3"
         ))
         .bind(workspace)
@@ -51,7 +52,9 @@ pub async fn refresh(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let first = document(tx, workspace, entity, rev, &title, &body).await?;
+    // As written: `MW` and `mW` fold to the same words and mean something else.
+    let digest = Sha256::digest(format!("{own}\0{markdown}")).to_vec();
+    let first = document(tx, workspace, entity, rev, &title, &body, digest).await?;
     match kind {
         EntityKind::Page | EntityKind::Issue | EntityKind::Comment | EntityKind::Contact => {
             let text = links::Text {
@@ -88,7 +91,7 @@ pub async fn refresh(
     Ok(entity)
 }
 
-/// Keeps one document per entity. Unchanged content keeps its row and embedding,
+/// Keeps one document per entity. Unchanged text, to the letter, keeps its row and embedding,
 /// changed content gets a new row without one. Returns true for the first document.
 async fn document(
     tx: &mut Tx<'_>,
@@ -97,8 +100,8 @@ async fn document(
     rev: i64,
     title: &str,
     body: &str,
+    digest: Vec<u8>,
 ) -> Result<bool, ErrorCode> {
-    let digest = Sha256::digest(format!("{title}\0{body}")).to_vec();
     let removed = sqlx::query(
         "DELETE FROM search_documents WHERE workspace_id=$1 AND entity_id=$2 AND id IS DISTINCT FROM (
             SELECT id FROM search_documents WHERE workspace_id=$1 AND entity_id=$2 AND content_digest=$3

@@ -1,5 +1,5 @@
-//! Search with the server's own model, and keeping its vectors up to date.
-use crate::{Core, Output, Principal, access};
+//! Questions for the server's own model, and keeping its vectors up to date.
+use crate::{Core, access};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::spawn_blocking};
 use zack_memory::meaning::{self, Model, Question};
@@ -11,24 +11,8 @@ use zack_proto::{ErrorCode, Id, SearchInput};
 const PATIENCE: Duration = Duration::from_millis(500);
 static ASKING: Semaphore = Semaphore::const_new(8);
 
-pub(crate) async fn search(
-    core: &Core,
-    p: Principal,
-    input: Box<SearchInput>,
-) -> Result<Output, ErrorCode> {
-    let question = question(core, &input).await;
-    let _slot = crate::read_slot().await;
-    let mut tx = core.read(p).await?;
-    // A revoked connection reads nothing, whatever the operation checks itself.
-    access::Viewer::load(&mut tx, p).await?;
-    let vectors = core.pgvector_enabled;
-    let found =
-        zack_memory::search::search_with(&mut tx, p, vectors, *input, question.as_ref()).await?;
-    tx.commit().await.map_err(access::db)?;
-    Ok(Output::Public(access::json(&found)?))
-}
-
-async fn question(core: &Core, input: &SearchInput) -> Option<Question> {
+/// The query as the model reads it. Without one, or when it takes too long, the words decide.
+pub(crate) async fn question(core: &Core, input: &SearchInput) -> Option<Question> {
     let model = core.model.get().filter(|_| core.pgvector_enabled)?.clone();
     let turn = ASKING.try_acquire().ok()?;
     let input = input.clone();
@@ -46,6 +30,16 @@ async fn question(core: &Core, input: &SearchInput) -> Option<Question> {
     }
 }
 
+/// Puts everything this model has not read on the list. Before the first `fill` of a start.
+pub async fn renew(core: &Core, workspace: Id, model: &str) -> Result<(), ErrorCode> {
+    let mut tx = core.pool.begin().await.map_err(access::db)?;
+    access::scope_tx(&mut tx, workspace, None).await?;
+    if meaning::available(&mut tx).await? {
+        meaning::renew(&mut tx, workspace, model).await?;
+    }
+    tx.commit().await.map_err(access::db)
+}
+
 /// Reads up to `limit` waiting documents of one workspace and returns how many there
 /// were. No transaction is open while the model works, and no writer waits for it.
 pub async fn fill(
@@ -59,14 +53,14 @@ pub async fn fill(
     if !meaning::available(&mut tx).await? {
         return Ok(0);
     }
-    let waiting = meaning::pending(&mut tx, workspace, model.name(), limit).await?;
+    let waiting = meaning::pending(&mut tx, workspace, limit).await?;
     tx.commit().await.map_err(access::db)?;
     let count = waiting.len();
     for source in waiting {
         let started = tokio::time::Instant::now();
         let reader = model.clone();
         let (source, ready) = spawn_blocking(move || {
-            let read = || meaning::prepare(&*reader, &source);
+            let read = || meaning::prepare(&*reader, &source.title, &source.body);
             // One document the model cannot take must not end the work on all others.
             let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
             let ready = ready.ok().flatten().unwrap_or_else(|| {
@@ -81,8 +75,8 @@ pub async fn fill(
         access::scope_tx(&mut tx, workspace, None).await?;
         meaning::store(&mut tx, workspace, model.name(), &source, &ready).await?;
         tx.commit().await.map_err(access::db)?;
-        // Half of one core at most, so a backfill is never felt.
-        tokio::time::sleep(started.elapsed().min(Duration::from_secs(1))).await;
+        // Half of one core at most, however long the text was, so a backfill is never felt.
+        tokio::time::sleep(started.elapsed()).await;
     }
     Ok(count)
 }

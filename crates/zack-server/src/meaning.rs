@@ -2,7 +2,10 @@
 //! Requests are served from the first moment. Without the model they search by words.
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast::error::RecvError, watch};
-use zack_core::{Core, meaning::fill};
+use zack_core::{
+    Core,
+    meaning::{fill, renew},
+};
 use zack_embed::Embedder;
 use zack_memory::meaning::Model;
 use zack_proto::{ErrorCode, Id};
@@ -22,7 +25,15 @@ pub async fn run(
         let Some(model) = load(&core, dir).await else {
             return;
         };
-        keep(&core, workspace, model).await;
+        // What it has not read is on the list before the first question, or typos in it
+        // would be missed.
+        while let Err(error) = list(&core, workspace, model.name()).await {
+            tracing::warn!(?error, "search model postponed");
+            tokio::time::sleep(CHECK).await;
+        }
+        let background: Arc<dyn Model> = Arc::new(model.beside(1));
+        let _ = core.model.set(Arc::new(model));
+        keep(&core, workspace, background).await;
     };
     tokio::select! {
         () = work => {}
@@ -30,8 +41,7 @@ pub async fn run(
     }
 }
 
-/// Puts the model into `core` and returns the same one for background work.
-async fn load(core: &Core, dir: Option<String>) -> Option<Arc<dyn Model>> {
+async fn load(core: &Core, dir: Option<String>) -> Option<Embedder> {
     if dir.as_deref() == Some("off") {
         tracing::info!("search model switched off, searching by words");
         return None;
@@ -45,11 +55,9 @@ async fn load(core: &Core, dir: Option<String>) -> Option<Arc<dyn Model>> {
     let loaded = tokio::task::spawn_blocking(move || Embedder::load(&dir, 2)).await;
     match loaded {
         Ok(Ok(model)) => {
-            let background = Arc::new(model.beside(1));
-            let _ = core.model.set(Arc::new(model));
             let ms = started.elapsed().as_millis() as u64;
             tracing::info!(ms, "search model ready");
-            Some(background)
+            Some(model)
         }
         Ok(Err(why)) => {
             tracing::warn!(%why, "searching by words");
@@ -88,22 +96,30 @@ async fn keep(core: &Core, workspace: Option<Id>, model: Arc<dyn Model>) {
         }
     }
 }
-async fn round(
-    core: &Core,
-    workspace: Option<Id>,
-    model: &Arc<dyn Model>,
-) -> Result<bool, ErrorCode> {
-    let every: Vec<Id> = match workspace {
-        Some(id) => vec![id],
+async fn workspaces(core: &Core, workspace: Option<Id>) -> Result<Vec<Id>, ErrorCode> {
+    match workspace {
+        Some(id) => Ok(vec![id]),
         // Row security hides the list from the runtime login, which is why a server for
         // one workspace names it.
         None => sqlx::query_scalar("SELECT id FROM workspaces ORDER BY id")
             .fetch_all(&core.pool)
             .await
-            .map_err(crate::db)?,
-    };
+            .map_err(crate::db),
+    }
+}
+async fn list(core: &Core, workspace: Option<Id>, model: &str) -> Result<(), ErrorCode> {
+    for id in workspaces(core, workspace).await? {
+        renew(core, id, model).await?;
+    }
+    Ok(())
+}
+async fn round(
+    core: &Core,
+    workspace: Option<Id>,
+    model: &Arc<dyn Model>,
+) -> Result<bool, ErrorCode> {
     let mut busy = false;
-    for id in every {
+    for id in workspaces(core, workspace).await? {
         busy |= fill(core, id, model, 4).await? > 0;
     }
     Ok(busy)

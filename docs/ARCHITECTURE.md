@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **48 application tables** including 42 core domain tables, 3 derived indexes and 3 v1-compat tables (`api_tokens`, `removed_logins`, `files`). This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **48 application tables** including 42 core domain tables, 3 derived indexes and 3 v1-compat tables (`api_tokens`, `removed_logins`, `files`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -74,8 +74,10 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 46 | search_postings | Document ID and distinct lexeme or trigram. Workspace and term lead the lookup index. |
 | 47 | contacts | project_id, name, company, email, phone, stage, owner_id, next_id, scope, creator_id. The next step is the issue in next_id. Index (project_id,lower(name),id) |
 | 48 | contact_notes | contact_id, kind, at, text, attendees, author_id. Audience of the contact. Index (contact_id,at,id) |
+| 49 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 50 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
 
-The three derived tables store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
+Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
 ## Commit, visibility and sync
 
@@ -196,7 +198,9 @@ Retrieval operates on authorized, current documents and time-valid facts. Plain 
 2. Use pg_trgm similarity on normalized title and text, descending, with positive matches only.
 3. When a client supplies a finite nonzero vector, use cosine distance ascending only for identical model and dimension on the matching source revision. Accept 1–4096 finite elements and reject dimension mismatch within a model. Store variable dimensions and filter before computing distance. No vector or no compatible data simply omits this channel.
 
-Fuse by source with `RRF(d) = sum(1 / (60 + rank_channel(d)))` over contributing channels, one-based ranks, missing contribution zero. Sort descending then stable ref. Return source, date and excerpt. Preserve a deterministic lexical-only result without network access. No algorithm promotes a hit to a fact.
+4. With the server's own model, rank visible passages by similarity above the limit of the model. A passage counts only while its digest equals that of the current text and borrowed title. Texts the model has not read, and names of people, are compared by their letters. Words count twice.
+
+Fuse by source with `RRF(d) = sum(1 / (60 + rank_channel(d)))` over contributing channels, one-based ranks, missing contribution zero. An object whose whole title, name or number is the query stands before all others. With the server's model and no text that has the words, the closest spelling comes next. Then sort by the sum descending, then by stable ref. Return source, date, excerpt and `found_by`: `words` for its words, name, number or a typo, else `similarity`, which is related and may not answer. When every hit is only related, `hint` says so. Preserve a deterministic lexical-only result without network access. No algorithm promotes a hit to a fact.
 
 `skill.export` pins a snapshot and explicit workspace/project/page selection. Export only human-authored or human-accepted workspace revisions explicitly marked `portable: true` in leading YAML frontmatter, together with human-authored facts sourced solely from approved pages; omit everything else by default. Exclude private and inaccessible sources, drafts, credentials and case-specific material. Use only author-marked procedures for instructions. Build a short front matter and purpose index in `SKILL.md` with paths to `references/<uuid>.md`. Include cited Markdown, current temporal facts at as_of, source refs, author, dates and versions in references. Add a contents list above 200 lines. Keep the entry under 350 lines, linking overflow as reference material. Use sorted IDs, stable generated paths, LF, UTF-8 and SHA-256 per file. Identical snapshot and as_of yield identical bytes. Reject writes outside the chosen export root. Workspace knowledge stays out of the installed base skill.
 

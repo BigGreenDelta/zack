@@ -20,7 +20,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 |---:|---|---|---|---|---|
 | 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id` | `Brief` | zack_workspace / execute |
 | 2 | `ops` | read | `name?:str,kind?:Kind,P` | `List<OpSpec>` | zack_workspace / execute |
-| 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,vector?:Vector,P` | `List<Hit>` | zack_workspace / execute |
+| 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,vector?:Vector,P` | `List<Hit> + {hint?:str}` | zack_workspace / execute |
 | 4 | `directory` | read | `actor?:Id,P` | `List<ActorDetail>` | zack_workspace / execute |
 | 5 | `session.beat` | write | `session_id:Id,state:Presence,issue?:Id,listener:bool` | `AgentSession` | zack_workspace / apply |
 | 6 | `inbox.list` | read | `resolved?:bool,P` | `List<Card>` | zack_workspace / execute |
@@ -92,7 +92,7 @@ ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:Public
 AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq}
 Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool}
 OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,group?:str,channel:public|private|mixed}
-Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time}
+Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time,found_by:words|similarity}
 Event = {id:Id,seq:Seq,actor:Id,op:str,subjects:Ref[],at:Time,changes:Change[],undoable:bool,inverse_of?:Id}
 Change = {subject:Ref,field:str,before?:JSON,after?:JSON}
 Card = Row + {kind:proposal|approval|question|handoff|takeover|key|decay,subject:Ref,

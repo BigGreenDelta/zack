@@ -287,3 +287,22 @@ fn project_and_workspace_cycle_fields() {
         filter
     );
 }
+
+#[test]
+fn issue_numbers_as_people_type_them() {
+    for text in ["Z-42", "z42", "Z 42", " zck-42 "] {
+        assert_eq!(Ref::typed_issue(text), Some(42), "{text}");
+    }
+    for text in [
+        "42",
+        "z",
+        "Z-",
+        "Z-0",
+        "Z-+4",
+        "Z-4x",
+        "zoo 42",
+        "Z-4294967296",
+    ] {
+        assert_eq!(Ref::typed_issue(text), None, "{text}");
+    }
+}

@@ -5,7 +5,7 @@ use crate::{
     Tx,
     index::FOLDED,
     scope::{OBJECTS, Viewer, open},
-    search::{split_query, vector_literal},
+    search::{Found, QUERY, SCORE, named, split_query, vector_literal},
     wire::db,
 };
 use zack_proto::*;
@@ -51,63 +51,73 @@ fn unit(mut values: Vec<f32>) -> Option<Vec<f32>> {
     Some(values)
 }
 
-/// A document whose passages are missing or come from another model.
+/// A document the model has to read, with the title it borrows from its issue or page.
 pub struct Source {
     pub document: Id,
     pub title: String,
     pub body: String,
+    /// Names exactly this text. `None` when the record is gone or ahead of its document.
+    digest: Option<Vec<u8>>,
+    since: Time,
 }
 /// What is shown, and its vector. No vector marks a document without words.
 pub type Ready = Vec<(String, Option<Vec<f32>>)>;
 
-/// The table is absent when the extension was missing at migration time.
+/// The digest of everything the model reads of object `o`.
+pub const READ: &str =
+    "sha256(convert_to(length(o.title)||':'||o.title||coalesce(o.body,''),'UTF8'))";
+
+/// The tables are absent when the extension was missing at migration time.
 pub async fn available(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
-    sqlx::query_scalar("SELECT to_regclass('search_passages') IS NOT NULL")
+    sqlx::query_scalar("SELECT to_regclass('search_unread') IS NOT NULL")
         .fetch_one(&mut **tx)
         .await
         .map_err(db)
 }
 
-/// Knowledge first, then the newest text. Names of people are left to the word search.
-pub async fn pending(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    model: &str,
-    limit: i64,
-) -> Result<Vec<Source>, ErrorCode> {
-    let waiting: Vec<Id> = sqlx::query_scalar(
-        "SELECT d.id FROM search_documents d JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-         WHERE d.workspace_id=$1 AND e.kind IN ('page','fact','issue','comment','project','contact')
-         AND NOT EXISTS (SELECT FROM search_passages p
-            WHERE p.workspace_id=$1 AND p.document_id=d.id AND p.model=$2)
-         ORDER BY e.kind NOT IN ('page','fact'),d.created_at DESC,d.id LIMIT $3",
+/// Lists everything this model has not read yet, behind what is written from now on. Needed
+/// once per start. After that the database keeps the list itself.
+pub async fn renew(tx: &mut Tx<'_>, workspace: Id, model: &str) -> Result<(), ErrorCode> {
+    sqlx::query(
+        "INSERT INTO search_unread(workspace_id,document_id,since)
+         SELECT $1,d.id,to_timestamp(0) FROM search_documents d JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+         WHERE d.workspace_id=$1 AND e.kind<>'actor' AND NOT EXISTS (SELECT FROM search_passages p
+            WHERE p.workspace_id=$1 AND p.document_id=d.id AND p.model=$2 AND p.digest IS NOT NULL)
+         ON CONFLICT DO NOTHING",
     )
     .bind(workspace)
     .bind(model)
+    .execute(&mut **tx)
+    .await
+    .map(drop)
+    .map_err(db)
+}
+
+/// What was just written comes first, then knowledge, then the rest from new to old.
+pub async fn pending(tx: &mut Tx<'_>, workspace: Id, limit: i64) -> Result<Vec<Source>, ErrorCode> {
+    type Waiting = (Id, Time, String, String, Option<Vec<u8>>);
+    let rows: Vec<Waiting> = sqlx::query_as(&format!(
+        "WITH {OBJECTS}, next AS MATERIALIZED (
+            SELECT u.document_id,u.since,d.source_rev,e.kind,e.object_id,
+                row_number() OVER (ORDER BY u.since DESC,e.kind NOT IN ('page','fact'),d.created_at DESC,d.id) AS turn
+            FROM search_unread u JOIN search_documents d ON d.workspace_id=$1 AND d.id=u.document_id
+            JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+            WHERE u.workspace_id=$1 ORDER BY turn LIMIT $2
+         ) SELECT n.document_id,n.since,coalesce(o.title,''),coalesce(o.body,''),{READ} FROM next n
+         LEFT JOIN objects o ON o.kind=n.kind AND o.id=n.object_id AND o.rev=n.source_rev
+            AND o.id=ANY(ARRAY(SELECT object_id FROM next)) ORDER BY n.turn"
+    ))
+    .bind(workspace)
     .bind(limit)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    if waiting.is_empty() {
-        return Ok(vec![]);
-    }
-    // A record that is gone or ahead of its document has no text here and gets a marker.
-    // Its next document is a new one.
-    let rows: Vec<(Id, String, String)> = sqlx::query_as(&format!(
-        "WITH {OBJECTS} SELECT d.id,coalesce(o.title,''),coalesce(o.body,'') FROM search_documents d
-         JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-         LEFT JOIN objects o ON o.kind=e.kind AND o.id=e.object_id AND o.rev=d.source_rev
-         WHERE d.workspace_id=$1 AND d.id=ANY($2) ORDER BY array_position($2,d.id)"
-    ))
-    .bind(workspace)
-    .bind(waiting)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let source = |(document, title, body)| Source {
+    let source = |(document, since, title, body, digest)| Source {
         document,
         title,
         body,
+        digest,
+        since,
     };
     Ok(rows.into_iter().map(source).collect())
 }
@@ -120,10 +130,10 @@ pub fn unreadable() -> Ready {
 
 /// Reads a document with the model. Runs outside any transaction. `None` means the model
 /// failed.
-pub fn prepare(model: &dyn Model, source: &Source) -> Option<Ready> {
-    let passages = passages(&source.body);
+pub fn prepare(model: &dyn Model, title: &str, body: &str) -> Option<Ready> {
+    let passages = passages(body);
     if passages.is_empty() {
-        let title = source.title.trim();
+        let title = title.trim();
         if !title.chars().any(char::is_alphanumeric) {
             return Some(unreadable());
         }
@@ -131,7 +141,7 @@ pub fn prepare(model: &dyn Model, source: &Source) -> Option<Ready> {
         return Some(vec![(String::new(), Some(vector))]);
     }
     let read = |p: Passage| {
-        let context = [source.title.as_str(), &p.heading, &p.text];
+        let context = [title, &p.heading, &p.text];
         let context: Vec<_> = context.into_iter().filter(|s| !s.is_empty()).collect();
         let vector = unit(model.embed(&context.join("\n"))?)?;
         Some((p.text, Some(vector)))
@@ -139,8 +149,8 @@ pub fn prepare(model: &dyn Model, source: &Source) -> Option<Ready> {
     passages.into_iter().map(read).collect()
 }
 
-/// Replaces the passages of a document that still exists. Its text cannot have changed:
-/// new text is a new document.
+/// Replaces the passages of a document that still exists. A title that was changed meanwhile
+/// has moved `since`, so the document stays on the list. Until then its digest does not fit.
 pub async fn store(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -159,18 +169,28 @@ pub async fn store(
     if alive.is_none() {
         return Ok(false);
     }
-    sqlx::query("DELETE FROM search_passages WHERE workspace_id=$1 AND document_id=$2")
-        .bind(workspace)
-        .bind(source.document)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    for sql in [
+        "DELETE FROM search_unread WHERE workspace_id=$1 AND document_id=$2 AND since=$3",
+        "DELETE FROM search_passages WHERE workspace_id=$1 AND document_id=$2 AND $3::timestamptz IS NOT NULL",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(source.document)
+            .bind(source.since)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    // Its next revision puts it on the list again.
+    let Some(digest) = &source.digest else {
+        return Ok(false);
+    };
     let texts: Vec<&str> = ready.iter().map(|(text, _)| text.as_str()).collect();
     let literal = |(_, v): &(String, Option<Vec<f32>>)| v.as_deref().map(vector_literal);
     let vectors: Vec<Option<String>> = ready.iter().map(literal).collect();
     sqlx::query(
-        "INSERT INTO search_passages(workspace_id,document_id,ordinal,model,content,embedding)
-         SELECT $1,$2,(n-1)::int,$3,content,embedding::vector
+        "INSERT INTO search_passages(workspace_id,document_id,ordinal,model,content,embedding,digest)
+         SELECT $1,$2,(n-1)::int,$3,content,embedding::vector,$6
          FROM unnest($4::text[],$5::text[]) WITH ORDINALITY t(content,embedding,n)",
     )
     .bind(workspace)
@@ -178,22 +198,18 @@ pub async fn store(
     .bind(model)
     .bind(texts)
     .bind(vectors)
+    .bind(digest)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
     Ok(true)
 }
 
-pub(crate) type Row = (String, Id, i64, String, Time, Option<String>, Vec<i64>);
-
-/// An object without ranks, its rank by exact words and its rank by meaning.
-pub(crate) type Found = (Row, Option<i64>, Option<i64>);
-
-/// The 100 best objects by exact words and the 100 best by meaning. A rank is given only
-/// after everything hidden is gone, so what is hidden can neither take a place nor push
-/// another object out of the list.
+/// Everything found by exact words, by letters and by meaning. A rank is given only after
+/// everything hidden is gone, so what is hidden can neither take a place nor push another
+/// object out of the list.
 ///
-/// `(SELECT $8::vector)` reads the vector once. A bare cast is read again for every passage
+/// `(SELECT $10::vector)` reads the vector once. A bare cast is read again for every passage
 /// when Postgres keeps the plan.
 ///
 /// Row security keeps Postgres from using a text index here. `search_postings` finds the
@@ -206,11 +222,8 @@ pub(crate) async fn found(
     kinds: &Option<Vec<String>>,
     at: Time,
 ) -> Result<Vec<Found>, ErrorCode> {
-    // The nearest few hundred are enough, unless the reader may not see most of them. A filter
-    // drops some as well.
-    let filtered = kinds.is_some() || input.project.is_some();
-    let most = if filtered { 1000 } else { 300 };
-    match found_among(tx, viewer, question, input, kinds, at, most).await? {
+    // The nearest few hundred are enough, unless the reader may not see most of them.
+    match found_among(tx, viewer, question, input, kinds, at, 600).await? {
         Some(found) => Ok(found),
         None => {
             let all = found_among(tx, viewer, question, input, kinds, at, i64::MAX).await?;
@@ -219,8 +232,8 @@ pub(crate) async fn found(
     }
 }
 
-/// Looks up only the `most` nearest texts. `None` when the list could differ from the one
-/// among all texts: a rank up to 100 is missing, or its score is not above the cut.
+/// Looks up only the texts of the `most` nearest passages. `None` when the list could differ
+/// from the one among all: fewer than 100 visible texts are nearer than the cut.
 async fn found_among(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -230,7 +243,7 @@ async fn found_among(
     at: Time,
     most: i64,
 ) -> Result<Option<Vec<Found>>, ErrorCode> {
-    let (_, excluded) = split_query(&input.query);
+    let (included, excluded) = split_query(&input.query);
     // A match has all words of the query as one of the dictionaries reads them. So it has the
     // longest, which few texts share. With an operator a text can match without it.
     let operator = |w: &str| w.eq_ignore_ascii_case("or");
@@ -247,66 +260,97 @@ async fn found_among(
     } else {
         ""
     };
+    let only = if kinds.is_some() {
+        "AND document_id IN (SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
+            WHERE e.workspace_id=$1 AND e.kind=ANY($4))"
+    } else {
+        ""
+    };
     // One row without an object says that nothing was found.
     type Columns = (
         bool,
-        Option<i64>,
-        Option<i64>,
         Option<String>,
         Option<Id>,
         Option<i64>,
         Option<String>,
         Option<Time>,
         Option<String>,
+        Option<bool>,
+        Option<bool>,
+        Option<i64>,
+        Option<i64>,
+        Option<f64>,
+        Option<i64>,
     );
+    // Letters are compared with the 100 nearest texts: one that differs from the query by a typo
+    // is among them. What the model has not read, or never reads, is compared as a whole.
     let rows: Vec<Columns> = sqlx::query_as(&format!(
-        "WITH {OBJECTS}, q AS MATERIALIZED (
-            SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
-                websearch_to_tsquery('simple',$6) AS plain,
-                websearch_to_tsquery('german',$10)||websearch_to_tsquery('english',$10)||websearch_to_tsquery('simple',$10) AS excluded
+        "WITH {OBJECTS}, {QUERY}, taken AS MATERIALIZED (
+            SELECT * FROM (SELECT document_id,ordinal,digest,-(embedding <#> (SELECT $10::vector)) AS near
+                FROM search_passages WHERE workspace_id=$1 AND model=$9 AND embedding IS NOT NULL {only}) p
+            ORDER BY near DESC,document_id,ordinal LIMIT $12
          ), nearest AS MATERIALIZED (
-            SELECT document_id AS doc,max(near) AS near FROM (SELECT document_id,-(embedding <#> (SELECT $8::vector)) AS near
-                FROM search_passages WHERE workspace_id=$1 AND model=$7 AND embedding IS NOT NULL) p
-                WHERE near>=$9 GROUP BY document_id ORDER BY near DESC LIMIT $11
+            SELECT DISTINCT ON (document_id) * FROM taken ORDER BY document_id,near DESC
+         ), unread AS MATERIALIZED (
+            SELECT document_id AS doc FROM search_unread WHERE workspace_id=$1
+            UNION SELECT document_id FROM search_passages WHERE workspace_id=$1 AND embedding IS NULL
+            UNION SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
+                WHERE e.workspace_id=$1 AND e.kind='actor'
          ), texts AS MATERIALIZED (
-            SELECT doc,max(words) AS words,max(near) AS near FROM (
-                SELECT d.id AS doc,ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain) AS words,NULL::float8 AS near
+            SELECT doc,max(words) AS words,bool_or(whole) AS whole FROM (
+                SELECT d.id AS doc,{SCORE} AS words,false AS whole
                     FROM q,search_documents d WHERE d.workspace_id=$1 AND {sharing} d.ts_multi @@ q.multi
-                UNION ALL
-                SELECT doc,NULL,near FROM nearest
+                UNION ALL SELECT document_id,NULL,false FROM nearest
+                UNION ALL SELECT doc,NULL,true FROM unread
             ) x GROUP BY doc
          ), known AS MATERIALIZED (
-            SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.words,t.near FROM q,texts t
+            SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.doc,t.words,t.whole,n.near,n.ordinal,n.digest
+                FROM q,texts t LEFT JOIN nearest n ON n.document_id=t.doc
                 JOIN LATERAL (SELECT * FROM search_documents WHERE workspace_id=$1 AND id=t.doc LIMIT 1) d ON true
                 JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-                WHERE $10='' OR NOT d.ts_multi @@ q.excluded
+                WHERE $8='' OR NOT d.ts_multi @@ q.excluded
             UNION ALL
-            SELECT kind,object_id,NULL,NULL,NULL FROM search_sources
+            SELECT kind,object_id,NULL,NULL,NULL,true,NULL,NULL,NULL FROM search_sources
                 WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
          ), visible AS MATERIALIZED (
-            SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,coalesce(k.words,unread.words) AS words,k.near
+            SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,k.doc,k.ordinal,k.whole,f.body AS folded,k.near AS close,
+                CASE WHEN k.near>=$11 AND k.digest={READ} THEN k.near END AS near,
+                coalesce(k.words,CASE WHEN f.ts @@ q.multi THEN ts_rank_cd(f.ts,q.multi) END) AS words,
+                {named} AS named
             FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
             LEFT JOIN LATERAL (
-                SELECT ts_rank_cd(ts,q.multi) AS words FROM (SELECT to_tsvector('german',f.title||' '||f.body)
-                    ||to_tsvector('english',f.title||' '||f.body)||to_tsvector('simple',f.title||' '||f.body) AS ts
-                    FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) f) t
-                WHERE k.rev IS NULL AND ts @@ q.multi
-            ) unread ON true
-            WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR unread.words IS NOT NULL)
+                SELECT body,to_tsvector('german',title||' '||body)||to_tsvector('english',title||' '||body)||to_tsvector('simple',title||' '||body) AS ts
+                    FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL
+            ) f ON true
+            WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8='' OR NOT f.ts @@ q.excluded)
             AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
-            AND {}
+            AND {open}
+         ), spelled AS (
+            SELECT v.*,l.alike FROM (SELECT *,row_number() OVER (ORDER BY close DESC NULLS LAST,kind,id) AS turn FROM visible) v
+            CROSS JOIN q LEFT JOIN LATERAL (
+                SELECT greatest(similarity(t.title,q.fuzzy),word_similarity(q.fuzzy,t.title),word_similarity(q.fuzzy,t.body)) AS alike,
+                    similarity(t.title,q.fuzzy) AS title FROM (
+                    SELECT CASE WHEN v.kind IN ('fact','comment') THEN '' ELSE lower(v.title) END AS title,
+                        CASE WHEN v.folded IS NOT NULL THEN v.folded
+                            WHEN v.whole THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
+                            ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
+                        END AS body) t
+                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=100
+            ) l ON l.alike>=0.35::float8 OR l.title>=0.3::float8
          ), ranked AS (
-            SELECT kind,id,rev,title,at,source_ref,
+            SELECT kind,id,rev,title,at,source_ref,named,words IS NOT NULL AS said,alike,
                 CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY words DESC NULLS LAST,kind='fact',kind,id) END AS words,
+                CASE WHEN alike IS NOT NULL THEN row_number() OVER (ORDER BY alike DESC NULLS LAST,kind='fact',kind,id) END AS letters,
                 CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
-            FROM visible
-         ) SELECT (SELECT count(*) FROM nearest)<$11
-                OR (SELECT count(*) FROM visible WHERE near>(SELECT min(near) FROM nearest))>=100 AS complete,
-                CASE WHEN words<=100 THEN words END AS words,CASE WHEN near<=100 THEN near END AS near,
-                kind,id,rev,title,at,source_ref
-            FROM (SELECT) one LEFT JOIN ranked ON words<=100 OR near<=100",
-        open("o.kind", "o.id")
+            FROM spelled
+         ) SELECT (SELECT count(*) FROM taken)<$12
+                OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM taken))>=100 AS complete,
+                kind,id,rev,title,at,source_ref,named,said,CASE WHEN words<=100 THEN words END,
+                CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
+            FROM (SELECT) one LEFT JOIN ranked ON named OR words<=100 OR letters<=100 OR near<=100",
+        named = named(),
+        open = open("o.kind", "o.id"),
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)
@@ -314,10 +358,11 @@ async fn found_among(
     .bind(kinds)
     .bind(at)
     .bind(&input.query)
+    .bind(included)
+    .bind(&excluded)
     .bind(&question.model)
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
-    .bind(&excluded)
     .bind(most)
     .fetch_all(&mut **tx)
     .await
@@ -325,11 +370,23 @@ async fn found_among(
     if rows.iter().any(|row| !row.0) {
         return Ok(None);
     }
-    let object = |(_, words, near, kind, id, rev, title, at, source): Columns| {
-        let row = (kind?, id?, rev?, title?, at?, source, vec![]);
-        Some((row, words, near))
+    let found = |row: Columns| {
+        Some(Found {
+            kind: row.1?,
+            id: row.2?,
+            rev: row.3?,
+            title: row.4?,
+            at: row.5?,
+            source_ref: row.6,
+            named: row.7?,
+            said: row.8?,
+            words: row.9,
+            letters: row.10,
+            alike: row.11,
+            near: row.12,
+        })
     };
-    Ok(Some(rows.into_iter().filter_map(object).collect()))
+    Ok(Some(rows.into_iter().filter_map(found).collect()))
 }
 
 #[derive(Debug, PartialEq)]
@@ -476,10 +533,14 @@ fn sentences(line: &str) -> Vec<&str> {
     let (mut out, mut start) = (vec![], 0);
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     for n in 1..chars.len().saturating_sub(1) {
-        let end = matches!(chars[n].1, '.' | '!' | '?') && chars[n + 1].1 == ' ';
-        let word = chars[..n].iter().rev().take_while(|(_, c)| *c != ' ');
-        let word: Vec<char> = word.map(|(_, c)| *c).collect();
-        if end && word.len() > 2 && !word.iter().all(char::is_ascii_digit) {
+        if !matches!(chars[n].1, '.' | '!' | '?') || chars[n + 1].1 != ' ' {
+            continue;
+        }
+        let word = || {
+            let back = chars[..n].iter().rev().map(|(_, c)| *c);
+            back.take_while(|c| *c != ' ')
+        };
+        if word().nth(2).is_some() && !word().all(|c| c.is_ascii_digit()) {
             out.push(line[start..chars[n + 1].0].trim());
             start = chars[n + 1].0;
         }
