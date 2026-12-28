@@ -13,6 +13,7 @@ fn sign_in(parts: &Parts) -> SignIn<'_> {
         path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),
         intro: "<h1>Sign in to decide this</h1>",
         front: false,
+        kept: String::new(),
     }
 }
 /// What `zack runner on` asks for. It is in the address, so the sign-in keeps it.
