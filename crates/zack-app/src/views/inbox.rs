@@ -1,21 +1,81 @@
 //! Inbox: open questions on the left, one full decision on the right.
+use super::Room;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{ACCESS, Act, State, access_label};
-use rune::{El, TextEdit, col, el, row, text_input};
+use crate::theme::Tokens;
+use rune::{El, ScrollSpec, TextEdit, col, el, row, text_input};
 
 /// Below this a line of the card no longer holds a label and its note side by side.
 const TIGHT: f32 = 490.0;
+const LIST: f32 = 341.0;
+/// Below this the list and a card a person can read do not fit side by side.
+const TWO: f32 = 785.0;
+/// Below this height the answers come before what an agent did and does next. V-03.
+const LOW: f32 = 760.0;
+/// The bar that leads back to the list where there is one pane.
+const BAR: f32 = 36.0;
 
-pub fn view(s: &State, width: f32) -> El {
-    // Room inside the card: the window less sidebar, list, page margin and card padding.
-    let side = if s.mini { 52.0 } else { 220.0 };
-    let tight = width - side - 10.0 - 341.0 - 64.0 - 50.0 < TIGHT;
+/// How the decision is laid out in the room there is.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// Notes go below their labels.
+    tight: bool,
+    /// So low that an answer gets one line of 32 points.
+    short: bool,
+    /// In a low window: how much height is left above the answers.
+    above: Option<f32>,
+    /// Space around the card.
+    margin: f32,
+}
+impl Fit {
+    fn new(s: &State, room: Room, one: bool) -> Self {
+        let low = room.window < LOW;
+        let margin = match room.height {
+            h if h < 420.0 => 10.0,
+            h if low && h < 640.0 => 16.0,
+            _ => 32.0,
+        };
+        let list = if one { 0.0 } else { LIST };
+        // 24 points inside the card on each side, and its border.
+        let card = (room.width - list - 2.0 * margin).min(592.0) - 50.0;
+        let tight = card < TIGHT;
+        let ask = s.item.as_ref().and_then(|id| s.ask(id));
+        // The answers never scroll away, so whatever is above them gets what they leave.
+        let short = room.height < 420.0;
+        let each = match (short, tight) {
+            (true, _) => 36.0,
+            (_, true) => 60.0,
+            _ => 46.0,
+        };
+        let more = match ask.map(|a| a.kind) {
+            Some(AskKind::Multi) => 48.0,
+            _ => 0.0,
+        };
+        let answers = 22.0 + ask.map_or(0, |a| a.opts.len()) as f32 * each + more;
+        let bar = if one { BAR } else { 0.0 };
+        let above = (room.height - bar - 2.0 * margin - answers).max(72.0);
+        Self {
+            tight,
+            short,
+            above: low.then_some(above),
+            margin,
+        }
+    }
+}
+
+pub fn view(s: &State, room: Room) -> El {
+    let one = room.width < TWO;
+    let fit = Fit::new(s, room, one);
     let t = &s.t;
     let d = &s.db;
-    let mut list = pane("inbox-list")
-        .w(341.0)
+    let mut list = if one {
+        scroll("inbox-list")
+    } else {
+        pane("inbox-list").w(LIST)
+    };
+    list = list
         .pt(4.0)
         .pb(8.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
@@ -40,7 +100,7 @@ pub fn view(s: &State, width: f32) -> El {
         .as_ref()
         .and_then(|id| d.quiet.iter().find(|q| q.id == *id));
     let body = match (ask, quiet) {
-        (Some(a), _) => decision(s, a, tight),
+        (Some(a), _) => decision(s, a, fit),
         (_, Some(q)) => receipt(s, q),
         _ => {
             let n = d.working().count();
@@ -55,15 +115,53 @@ pub fn view(s: &State, width: f32) -> El {
         }
     };
     let key = s.item.clone().unwrap_or_default();
-    row().grow(1.0).min_h(0.0).child(list).child(
-        scroll(&format!("card-{key}"))
-            .fill(t.recess)
-            .px(32.0)
-            .pt(32.0)
-            .pb(24.0)
-            .items_center()
-            .child(body),
-    )
+    let card = scroll(&format!("card-{key}"))
+        .fill(t.recess)
+        .px(fit.margin)
+        .pt(fit.margin)
+        .pb(fit.margin.min(24.0))
+        .items_center()
+        .child(body);
+    if !one {
+        return row().grow(1.0).min_h(0.0).child(list).child(card);
+    }
+    if s.listing {
+        return row().grow(1.0).min_h(0.0).child(list);
+    }
+    col()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(back(s, d.inbox.len()))
+        .child(card)
+}
+
+/// Where only one pane fits: the way from the question to the others.
+fn back(s: &State, n: usize) -> El {
+    let t = &s.t;
+    let words = match n {
+        0 => "Inbox".into(),
+        n => format!("Needs you {n}"),
+    };
+    let all = row()
+        .key("inbox-back")
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .child(ic(&icons::CHEVL, 14.0, t.ink3))
+        .child(txt(words, num(MEDIUM), t.ink2))
+        .role("button")
+        .label("All questions")
+        .on_press(on(Act::Listing));
+    row()
+        .h(BAR)
+        .px(8.0)
+        .items_center()
+        .window_drag()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(focusable(all, t))
 }
 
 fn group(s: &State, name: &str, n: usize, folded: Option<bool>) -> El {
@@ -191,8 +289,9 @@ fn receipt(s: &State, q: &Quiet) -> El {
         }))
 }
 
-fn decision(s: &State, a: &Ask, tight: bool) -> El {
+fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let t = &s.t;
+    let tight = fit.tight;
     let verb = match a.kind {
         AskKind::Handoff => "hands over",
         AskKind::Keys => "asks for keys",
@@ -203,20 +302,20 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
         "now" => format!("{verb}, just now"),
         at => format!("{verb}, {at} ago"),
     };
-    let mut body = col()
-        .px(24.0)
-        .pt(20.0)
-        .pb(24.0)
-        .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(badge(s, &a.from))
-                .child(txt(s.db.name(&a.from), MEDIUM, t.ink))
-                .child(txt(ago, num(BODY), t.ink3))
-                .child(gap())
-                .child(issue_chip(s, &a.issue, false)),
-        )
+    let head = row()
+        .gap(8.0)
+        .items_center()
+        .child(badge(s, &a.from))
+        .child(cut(s.db.name(&a.from), MEDIUM, t.ink))
+        .child(txt(ago, num(BODY), t.ink3))
+        .child(gap());
+    let mut top = col()
+        // In a narrow card the title of the issue would push everything aside.
+        .child(if tight {
+            head.child(txt(&a.issue, num(META), t.ink3))
+        } else {
+            head.child(issue_chip(s, &a.issue, false))
+        })
         .child(
             para(whole(s, &a.q), QUESTION, t.ink)
                 .mt(14.0)
@@ -224,17 +323,29 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
                 .role("heading"),
         )
         .child(para(whole(s, &a.cx), CONTEXT, t.ink2));
+    let low = fit.above.is_some();
+    top = match a.kind {
+        AskKind::Handoff => top
+            .child(route(s, a, tight))
+            .children(facts(s, a, tight, !low)),
+        AskKind::Keys => top.child(keys(s, a)).child(access(s, a, true, tight)),
+        AskKind::Single | AskKind::Multi => top,
+    };
+    if let Some(h) = fit.above {
+        top = top
+            .key(format!("question-{}", a.id))
+            .max_h(h)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default());
+    }
+    let mut body = col()
+        .px(24.0)
+        .pt(if low { 0.0 } else { 20.0 })
+        .pb(24.0)
+        .child(if low { top.pt(16.0) } else { top });
     body = match a.kind {
-        AskKind::Handoff => body
-            .child(route(s, a))
-            .child(facts(s, a, tight))
-            .child(options(s, a, tight)),
-        AskKind::Keys => body
-            .child(keys(s, a))
-            .child(access(s, a, true, tight))
-            .child(options(s, a, tight)),
-        AskKind::Single => body.child(options(s, a, tight)),
-        AskKind::Multi => body.child(ticks(s, a, tight)).child(confirm(s, a)),
+        AskKind::Multi => body.child(ticks(s, a, fit)).child(confirm(s, a)),
+        _ => body.child(options(s, a, fit)),
     };
     let none = TextEdit::default();
     let edit = s.reply.get(&a.id).unwrap_or(&none);
@@ -257,6 +368,9 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             .child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
             .mt(12.0),
     );
+    if low && a.kind == AskKind::Handoff {
+        body = body.children(progress(s, a));
+    }
     let mut foot = footer(s)
         .child(
             button(
@@ -292,7 +406,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
 }
 
 /// From → to, with the machines.
-fn route(s: &State, a: &Ask) -> El {
+fn route(s: &State, a: &Ask, tight: bool) -> El {
     let t = &s.t;
     let side = |who: &str, more: &str| {
         let machine =
@@ -310,13 +424,17 @@ fn route(s: &State, a: &Ask) -> El {
                 t.ink3,
             )))
     };
+    let (from, to) = (side(&a.from, ""), side(&a.to, ", waiting"));
+    if tight {
+        return col().mt(16.0).gap(8.0).child(from).child(to);
+    }
     row()
         .mt(16.0)
         .gap(14.0)
         .items_center()
-        .child(side(&a.from, ""))
+        .child(from)
         .child(ic(&icons::RIGHT, 16.0, t.ink3))
-        .child(side(&a.to, ", waiting"))
+        .child(to)
 }
 
 fn access(s: &State, a: &Ask, standalone: bool, tight: bool) -> El {
@@ -352,12 +470,8 @@ fn access(s: &State, a: &Ask, standalone: bool, tight: bool) -> El {
     if standalone { e.mt(12.0) } else { e }
 }
 
-fn facts(s: &State, a: &Ask, tight: bool) -> El {
+fn facts(s: &State, a: &Ask, tight: bool, all: bool) -> Option<El> {
     let t = &s.t;
-    let stand =
-        s.db.issue(&a.issue)
-            .and_then(|i| i.stand.clone())
-            .unwrap_or_default();
     let mut rows: Vec<(&str, El)> = vec![];
     if !a.key.is_empty() {
         // What the key may do, as the vault states it. Only a key we know nothing about shows its place.
@@ -383,13 +497,28 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
         rows.push(("Key", key));
         rows.push(("Access", access(s, a, false, tight)));
     }
-    let line = |x: &str| para(x, BODY, t.ink);
-    if !stand.done.is_empty() {
-        rows.push(("Done", line(&stand.done)));
+    if all {
+        rows.extend(stand(s, a));
     }
-    if !stand.next.is_empty() {
-        rows.push(("Next", line(&stand.next)));
-    }
+    (!rows.is_empty()).then(|| table(t, rows))
+}
+/// What the agent did and what comes next.
+fn stand(s: &State, a: &Ask) -> Vec<(&'static str, El)> {
+    let Some(x) = s.db.issue(&a.issue).and_then(|i| i.stand.as_ref()) else {
+        return vec![];
+    };
+    [("Done", &x.done), ("Next", &x.next)]
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(k, text)| (k, para(text, BODY, s.t.ink)))
+        .collect()
+}
+/// The same two in a low window, below the answers.
+fn progress(s: &State, a: &Ask) -> Option<El> {
+    let rows = stand(s, a);
+    (!rows.is_empty()).then(|| table(&s.t, rows))
+}
+fn table(t: &Tokens, rows: Vec<(&str, El)>) -> El {
     col()
         .mt(16.0)
         .radius(8.0)
@@ -412,8 +541,15 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
 }
 
 /// Label left and note right. In a tight card the note moves under the label, so neither is cut.
-fn pair(label: El, note: El, tight: bool) -> El {
-    if tight {
+/// In a short one there is a single line, and the label has the first right to it.
+fn pair(label: El, note: El, fit: Fit) -> El {
+    if fit.short {
+        row()
+            .gap(10.0)
+            .items_center()
+            .child(label)
+            .child(note.truncate().min_w(0.0).grow(1.0))
+    } else if fit.tight {
         col().py(8.0).child(label).child(note)
     } else {
         row().items_center().child(label).child(gap()).child(note)
@@ -421,19 +557,16 @@ fn pair(label: El, note: El, tight: bool) -> El {
     .grow(1.0)
     .min_w(0.0)
 }
+/// How high an answer is at least, and the space to the next.
+fn step(fit: Fit) -> (f32, f32) {
+    if fit.short { (32.0, 4.0) } else { (40.0, 6.0) }
+}
 
 /// One answer: key cap, label, consequence.
-fn option(
-    s: &State,
-    n: usize,
-    [label, note]: [&str; 2],
-    filled: bool,
-    tight: bool,
-    act: Act,
-) -> El {
+fn option(s: &State, n: usize, [label, note]: [&str; 2], filled: bool, fit: Fit, act: Act) -> El {
     let t = &s.t;
     let mut e = row()
-        .min_h(40.0)
+        .min_h(step(fit).0)
         .pl(11.0)
         .pr(13.0)
         .gap(10.0)
@@ -456,7 +589,7 @@ fn option(
             cut(label, MEDIUM, ink).grow(1.0)
         } else {
             let note = txt(note, if filled { META_M } else { META }, sub);
-            pair(cut(label, MEDIUM, ink), note, tight)
+            pair(cut(label, MEDIUM, ink), note, fit)
         });
     if filled {
         e = e.child(cap(t, Cap::I(&icons::REPLY), true));
@@ -474,18 +607,18 @@ fn option(
         t,
     )
 }
-fn options(s: &State, a: &Ask, tight: bool) -> El {
+fn options(s: &State, a: &Ask, fit: Fit) -> El {
     let picked = a.keys.iter().filter(|k| k.on).count();
     let time = access_label(s.access_of(a));
     col()
         .mt(18.0)
-        .gap(6.0)
+        .gap(step(fit).1)
         .children(a.opts.iter().enumerate().map(|(n, o)| {
             let act = Act::Choose(a.id.clone(), n);
             if a.kind == AskKind::Keys {
                 let blocked = format!("{} stays blocked", a.issue);
                 return match (n, picked) {
-                    (0, 0) => option(s, 0, ["Select a key", ""], true, tight, act).opacity(0.45),
+                    (0, 0) => option(s, 0, ["Select a key", ""], true, fit, act).opacity(0.45),
                     (0, 1) => option(
                         s,
                         0,
@@ -494,7 +627,7 @@ fn options(s: &State, a: &Ask, tight: bool) -> El {
                             &format!("{} starts now", a.from),
                         ],
                         true,
-                        tight,
+                        fit,
                         act,
                     ),
                     (0, k) => option(
@@ -505,18 +638,18 @@ fn options(s: &State, a: &Ask, tight: bool) -> El {
                             &format!("{} starts now", a.from),
                         ],
                         true,
-                        tight,
+                        fit,
                         act,
                     ),
-                    _ => option(s, n, [&o.label, &blocked], false, tight, act),
+                    _ => option(s, n, [&o.label, &blocked], false, fit, act),
                 };
             }
             // The recommended answer repeats the time picked above, so Enter holds no surprise.
             if a.kind == AskKind::Handoff && n == 0 && !a.key.is_empty() {
                 let label = format!("{} for {time}", o.label);
-                return option(s, n, [&label, &o.note], true, tight, act);
+                return option(s, n, [&label, &o.note], true, fit, act);
             }
-            option(s, n, [&o.label, &o.note], n == 0, tight, act)
+            option(s, n, [&o.label, &o.note], n == 0, fit, act)
         }))
 }
 
@@ -551,14 +684,14 @@ fn keys(s: &State, a: &Ask) -> El {
         }))
 }
 
-fn ticks(s: &State, a: &Ask, tight: bool) -> El {
+fn ticks(s: &State, a: &Ask, fit: Fit) -> El {
     let t = &s.t;
     col()
         .mt(18.0)
-        .gap(6.0)
+        .gap(step(fit).1)
         .children(a.opts.iter().enumerate().map(|(n, o)| {
             let mut e = row()
-                .min_h(40.0)
+                .min_h(step(fit).0)
                 .pl(11.0)
                 .pr(13.0)
                 .gap(10.0)
@@ -576,7 +709,7 @@ fn ticks(s: &State, a: &Ask, tight: bool) -> El {
                 .child(pair(
                     cut(&o.label, MEDIUM, t.ink),
                     txt(&o.note, META, t.ink3),
-                    tight,
+                    fit,
                 ));
             let e = e
                 .key(format!("option-{}", n + 1))

@@ -1,16 +1,26 @@
 //! The window's own buttons and ours never share a place, on any platform, size or zoom.
 use rune::{ChromeInsets, Env, Runtime, Tx};
+use zack_app::platform::update::Offer;
 use zack_app::platform::{frame, window};
-use zack_app::state::State;
+use zack_app::state::{Act, State};
 use zack_app::{scenes, views};
 
 const SIZES: [(f32, f32); 2] = [(1440.0, 900.0), (960.0, 600.0)];
 
-/// The window buttons, in window points: x, y, right, bottom, with the 4 points around them that
-/// belong to nobody.
+/// Every size a person is likely to have, down to the smallest the window takes.
+const EVERY: [(f32, f32); 5] = [
+    (1440.0, 900.0),
+    (1280.0, 800.0),
+    (1024.0, 700.0),
+    (1440.0, 600.0),
+    (960.0, 600.0),
+];
+
+/// The window buttons, in window points: x, y, right, bottom, with the 8 points around the lights
+/// that belong to nobody.
 fn buttons(platform: &str, w: f32) -> Option<[f32; 4]> {
     match platform {
-        "macos" => Some([12.0, 12.0, 80.0, 34.0]),
+        "macos" => Some([8.0, 8.0, 84.0, 38.0]),
         "windows" => Some([w - 138.0, 0.0, w, 32.0]),
         "gnome" => Some([w - 44.0, 0.0, w, 32.0]),
         _ => None,
@@ -48,13 +58,15 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 fn nothing_lies_under_the_window_buttons() {
     for platform in ["macos", "windows", "gnome"] {
         for size in SIZES {
-            for zoom in [-2, 0, 4] {
+            let zooms = (-2..=4).map(|z| (z, "issues-dark"));
+            for (zoom, scene) in zooms.chain([(-2, "inbox-dark"), (4, "inbox-dark")]) {
                 for mini in [false, true] {
-                    let rt = open(platform, size, "issues-dark", |s, tx| {
+                    let rt = open(platform, size, scene, |s, tx| {
                         for _ in 0..i32::abs(zoom) {
                             window::zoom(s, zoom.signum(), tx);
                         }
                         s.mini = mini;
+                        s.shell.update.pretend(Offer::Restart("9.9.9".into()));
                     });
                     let k = rt.state.shell.zoom();
                     let Some([x0, y0, x1, y1]) = buttons(platform, size.0) else {
@@ -74,6 +86,176 @@ fn nothing_lies_under_the_window_buttons() {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Inside `[x, y, w, h]`, and big enough to be hit.
+fn within(e: [f32; 4], [x, y, w, h]: [f32; 4]) -> bool {
+    let [ex, ey, ew, eh] = e;
+    ew >= 14.0
+        && eh >= 14.0
+        && ex >= x - 0.5
+        && ey >= y - 0.5
+        && ex + ew <= x + w + 0.5
+        && ey + eh <= y + h + 0.5
+}
+
+/// Nobody scrolls to find the answers or the update, at any size, zoom and platform.
+#[test]
+fn answers_and_the_update_are_always_in_sight() {
+    let asks: Vec<String> = State::mock()
+        .db
+        .inbox
+        .iter()
+        .map(|a| a.id.clone())
+        .collect();
+    assert!(asks.len() > 3);
+    let mut bad = vec![];
+    // The two that take the most: the widest collapsed sidebar and the highest band. An open sidebar
+    // takes more than a collapsed one.
+    for platform in ["macos", "windows"] {
+        for size in EVERY {
+            for zoom in -2..=4 {
+                let mut rt = open(platform, size, "inbox-dark", |s, tx| {
+                    for _ in 0..i32::abs(zoom) {
+                        window::zoom(s, zoom.signum(), tx);
+                    }
+                    s.shell.update.pretend(Offer::Download("9.9.9".into()));
+                });
+                let k = rt.state.shell.zoom();
+                let window = [0.0, 0.0, size.0 / k, size.1 / k];
+                for (n, ask) in asks.iter().enumerate() {
+                    rt.update(|s, tx| s.run(Act::Item(ask.clone()), tx));
+                    for at in [0.0, 1.0, 9.0] {
+                        rt.frame(10.0 * (n + 1) as f64 + at);
+                    }
+                    let panel = rect(&rt, "panel");
+                    let mut note = |what: &str, r: [f32; 4]| {
+                        bad.push(format!(
+                            "{platform} {size:?} zoom {k} {ask}: {what} at {r:?}, panel {panel:?}"
+                        ));
+                    };
+                    if !within(rect(&rt, "update"), window) {
+                        note("update", rect(&rt, "update"));
+                    }
+                    let mut all = rt.elements();
+                    all.retain(|e| !e.exiting);
+                    let starts = |e: &Option<String>, with: &str| {
+                        e.as_deref().is_some_and(|k| k.starts_with(with))
+                    };
+                    let answers: Vec<_> =
+                        all.iter().filter(|e| starts(&e.key, "option-")).collect();
+                    let n = rt.state.ask(ask).unwrap().opts.len();
+                    assert_eq!(answers.len(), n, "{platform} {size:?} zoom {k} {ask}");
+                    let confirm = all.iter().filter(|e| {
+                        starts(&e.label, "Pick at least one") || starts(&e.label, "Confirm ")
+                    });
+                    for e in answers.into_iter().chain(confirm) {
+                        if !within(e.rect, panel) {
+                            note(e.label.as_deref().unwrap_or("answer"), e.rect);
+                        }
+                    }
+                    // What the agent asks keeps a few lines, or there is nothing to answer.
+                    if let Some(q) = all.iter().find(|e| starts(&e.key, "question-"))
+                        && q.rect[3] < 60.0
+                    {
+                        note("question", q.rect);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}:\n{}",
+        bad.len(),
+        bad[..bad.len().min(30)].join("\n")
+    );
+}
+
+/// Everything in the sidebar is in the window or in the part of it that scrolls.
+#[test]
+fn the_sidebar_never_pushes_a_place_out_of_the_window() {
+    for platform in ["macos", "windows"] {
+        for size in EVERY {
+            for zoom in -2..=4 {
+                for mini in [false, true] {
+                    let rt = open(platform, size, "inbox-dark", |s, tx| {
+                        for _ in 0..i32::abs(zoom) {
+                            window::zoom(s, zoom.signum(), tx);
+                        }
+                        s.mini = mini;
+                        s.demo = true;
+                        s.offline = true;
+                        s.shell.update.pretend(Offer::Restart("9.9.9".into()));
+                    });
+                    let k = rt.state.shell.zoom();
+                    let window = [0.0, 0.0, size.0 / k, size.1 / k];
+                    let what = format!("{platform} {size:?} zoom {k} mini {mini}");
+                    let places = rect(&rt, "places");
+                    assert!(places[3] > 90.0, "{what}: {places:?} left to scroll");
+                    assert!(within(places, window), "{what}: {places:?}");
+                    let mut seen = 0;
+                    for e in rt.elements() {
+                        let Some(key) = e.key.as_deref() else {
+                            continue;
+                        };
+                        let place = key.starts_with("nav-") || key == "presence";
+                        if !place && !["update", "demo", "search"].contains(&key) {
+                            continue;
+                        }
+                        seen += 1;
+                        assert!(
+                            e.path.contains("places") || within(e.rect, window),
+                            "{what}: {key} at {:?}",
+                            e.rect
+                        );
+                    }
+                    assert!(seen >= 12, "{what}: only {seen}");
+                }
+            }
+        }
+    }
+}
+
+/// A diagram ends where its column does. What cannot shrink further scrolls sideways.
+#[test]
+fn a_wiki_diagram_stays_inside_its_column() {
+    for size in EVERY {
+        for zoom in -2..=4 {
+            let rt = open("macos", size, "wiki-payments", |s, tx| {
+                for _ in 0..i32::abs(zoom) {
+                    window::zoom(s, zoom.signum(), tx);
+                }
+            });
+            let k = rt.state.shell.zoom();
+            let panel = rect(&rt, "panel");
+            let all = rt.elements();
+            let figure = all
+                .iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("figure-")))
+                .expect("the page has a diagram");
+            let [x, _, w, _] = figure.rect;
+            assert!(
+                x >= panel[0] && x + w <= panel[0] + panel[2],
+                "{size:?} zoom {k}: {:?} in {panel:?}",
+                figure.rect
+            );
+            let drawing = all
+                .iter()
+                .find(|e| e.label.as_deref() == Some("Flow diagram"))
+                .unwrap();
+            // Nothing is lost on the left, where no scrolling would bring it back.
+            assert!(
+                drawing.rect[0] >= x - 0.5,
+                "{size:?} zoom {k}: {:?} in {:?}",
+                drawing.rect,
+                figure.rect
+            );
+            if (size, zoom) == (SIZES[1], 0) {
+                assert!(drawing.rect[2] <= w + 0.5, "{:?} in {w}", drawing.rect);
             }
         }
     }

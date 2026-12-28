@@ -58,11 +58,44 @@ pub fn wordmark(t: &crate::theme::Tokens, height: f32, letter: bool) -> El {
         .label("Zack")
 }
 
+/// In a window narrower than this the sidebar is always collapsed.
+const NARROW: f32 = 760.0;
+const SIDEBAR: f32 = 220.0;
+
+fn rail(s: &State, width: f32) -> bool {
+    s.mini || width < NARROW
+}
+
+/// What the panel has for its content. The one place that knows, so no screen guesses it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub width: f32,
+    pub height: f32,
+    /// Height of the whole window.
+    pub window: f32,
+}
+impl Room {
+    fn new(s: &State, (width, height): (f32, f32), f: Frame) -> Self {
+        let side = if rail(s, width) { f.rail } else { SIDEBAR };
+        // The panel's margin on the right, and its border.
+        let inner = width - side - 8.0 - 2.0;
+        let notices: f32 = s.legacy.iter().map(|l| notice(l, inner + 2.0)).sum();
+        Self {
+            width: inner,
+            height: height - f.down - f.top - 8.0 - 2.0 - notices,
+            window: height,
+        }
+    }
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
     cx.zoom(s.shell.zoom());
     let size = cx.window_size();
-    let f = Frame::new(s.shell.pretend.unwrap_or(cx.chrome_insets()));
+    let f = Frame::new(
+        s.shell.pretend.unwrap_or(cx.chrome_insets()),
+        s.shell.zoom(),
+    );
     let mut root = row()
         .size(size.0, size.1)
         .pt(f.down)
@@ -72,6 +105,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),
     };
+    let room = Room::new(s, size, f);
     let content = match s.screen {
         _ if s.locked.is_some() => empty(
             t,
@@ -94,11 +128,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 None,
             )
         }
-        Screen::Inbox => inbox::view(s, cx.window_size().0),
-        Screen::My | Screen::Issues => issues::view(s, cx),
+        Screen::Inbox => inbox::view(s, room),
+        Screen::My | Screen::Issues => issues::view(s, cx, room),
         Screen::Projects => projects::view(s, cx),
         Screen::Views => projects::saved_views(s),
-        Screen::Wiki => wiki::view(s, cx),
+        Screen::Wiki => wiki::view(s, room),
         Screen::Agents => agents::view(s),
     };
     let mut panel = col()
@@ -123,7 +157,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
     );
-    root = root.child(sidebar(s, f)).child(
+    root = root.child(sidebar(s, f, size)).child(
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -146,10 +180,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
+fn notice_lines(l: &Legacy) -> [String; 2] {
+    let read = format!("Read them with zack-app --unsent \"{}\"", l.path.display());
+    [l.notice(), read]
+}
+/// How high that notice gets in a column this wide, with the space below it.
+fn notice(l: &Legacy, width: f32) -> f32 {
+    let [text, read] = notice_lines(l);
+    // The padding, the gap and the button beside the text.
+    let line = Some((width - 14.0 - 8.0 - 10.0 - 28.0).max(1.0));
+    let high = |text: &str, style| rune::text::measure(text, &[], style, line).1;
+    high(&text, MEDIUM) + 2.0 + high(&read, META) + 16.0 + 8.0
+}
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
 fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
-    let text = l.notice();
-    let read = format!("Read them with zack-app --unsent \"{}\"", l.path.display());
+    let [text, read] = notice_lines(l);
     row()
         .key(format!("legacy-{n}"))
         .mb(8.0)
@@ -179,7 +224,15 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         ))
 }
 
-fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: Act) -> El {
+fn nav(
+    s: &State,
+    mini: bool,
+    i: &'static Icon,
+    name: &str,
+    keys: &str,
+    active: bool,
+    act: Act,
+) -> El {
     let t = &s.t;
     let mut e = row()
         .h(30.0)
@@ -192,11 +245,11 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
     if active {
         e = e.fill(t.selected).hover_fill(t.selected);
     }
-    if s.mini {
+    if mini {
         e = e.px(0.0).justify_center();
     }
     e = e.child(ic(i, 16.0, if active { t.ink } else { t.ink3 }));
-    if !s.mini {
+    if !mini {
         e = e.child(cut(name, MEDIUM, if active { t.ink } else { t.ink2 }).grow(1.0));
     }
     let help = if keys.is_empty() {
@@ -215,12 +268,14 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
     )
 }
 
-fn sidebar(s: &State, f: Frame) -> El {
+fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
+    let mini = rail(s, width);
     let t = &s.t;
     let d = &s.db;
     let go = |i, name, keys, to: Screen| {
         nav(
             s,
+            mini,
             i,
             name,
             keys,
@@ -230,7 +285,7 @@ fn sidebar(s: &State, f: Frame) -> El {
     };
     let mut e = col()
         .key("sidebar")
-        .w(if s.mini { f.rail } else { 220.0 })
+        .w(if mini { f.rail } else { SIDEBAR })
         .px(8.0)
         .pb(8.0)
         .min_h(0.0);
@@ -238,25 +293,32 @@ fn sidebar(s: &State, f: Frame) -> El {
     if f.strip > 0.0 {
         e = e.child(el().key("strip").h(f.strip).mx(-8.0).window_drag());
     }
-    e = e.child(if s.mini {
+    e = e.child(if mini {
+        let mark = el()
+            .size(36.0, 32.0)
+            .radius(6.0)
+            .items_center()
+            .justify_center()
+            .child(wordmark(t, 18.0, true));
         row()
             .h(52.0)
             .window_drag()
             .items_center()
             .justify_center()
-            .child(focusable(
-                el().size(36.0, 32.0)
-                    .radius(6.0)
-                    .items_center()
-                    .justify_center()
-                    .hover_fill(t.hover)
-                    .child(wordmark(t, 18.0, true))
-                    .role("button")
-                    .label("Expand sidebar")
-                    .help("Expand sidebar, [")
-                    .on_press(on(Act::Mini)),
-                t,
-            ))
+            // In a narrow window there is nothing to expand into.
+            .child(if width < NARROW {
+                mark
+            } else {
+                focusable(
+                    mark.key("expand")
+                        .hover_fill(t.hover)
+                        .role("button")
+                        .label("Expand sidebar")
+                        .help("Expand sidebar, [")
+                        .on_press(on(Act::Mini)),
+                    t,
+                )
+            })
     } else {
         row()
             .h(52.0)
@@ -289,7 +351,7 @@ fn sidebar(s: &State, f: Frame) -> El {
         .border(1.0, t.line2)
         .hover_fill(t.hover)
         .child(ic(&icons::SEARCH, 14.0, t.ink3));
-    find = if s.mini {
+    find = if mini {
         find.radius(8.0).justify_center()
     } else {
         find.radius(16.0)
@@ -315,7 +377,7 @@ fn sidebar(s: &State, f: Frame) -> El {
             .fill(t.needs.solid)
             .role("status")
             .label(format!("{n} waiting for you"));
-        inbox = inbox.child(if s.mini {
+        inbox = inbox.child(if mini {
             count
                 // Beside the icon, however wide the rail is.
                 .pin(None, Some(-2.0), Some((f.rail - 52.0) / 2.0), None)
@@ -337,13 +399,19 @@ fn sidebar(s: &State, f: Frame) -> El {
                 .child(txt(n.to_string(), COUNT, t.on))
         });
     }
-    e = e
+    // The places scroll, so a long list of projects never pushes the dock out of the window.
+    // The count on the collapsed inbox sticks out by 2, and the region would cut it.
+    let mut places = scroll("places")
+        .mx(-8.0)
+        .px(8.0)
+        .mt(-2.0)
+        .pt(2.0)
         .child(inbox)
         .child(go(&icons::USER, "My Issues", "G M", Screen::My))
         .child(go(&icons::ISSUES, "All Issues", "G A", Screen::Issues))
         .child(el().h(12.0))
         .child(go(&icons::PROJECT, "Projects", "G P", Screen::Projects));
-    if !s.mini {
+    if !mini {
         for p in &d.projects {
             let active = s.screen == Screen::Projects && s.proj.as_ref() == Some(&p.id);
             let mut k = row()
@@ -371,16 +439,46 @@ fn sidebar(s: &State, f: Frame) -> El {
                 .label(format!("{}, {}", p.name, p.health.name()))
                 .checked(active)
                 .on_press(on(Act::OpenProject(p.id.clone())));
-            e = e.child(focusable(k, t));
+            places = places.child(focusable(k, t));
         }
     }
-    e = e
+    places = places
         .child(el().h(12.0))
         .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
-        .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki))
-        .child(el().grow(1.0));
-    // Dock.
-    if let Some(v) = s.shell.update.ready() {
+        .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki));
+    // Dock. In a low window only what cannot wait stays there, the rest follows the places.
+    let agents = go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents);
+    let mut theme = nav(
+        s,
+        mini,
+        &icons::PALETTE,
+        "Theme",
+        "Shift V",
+        false,
+        Act::ThemePicker,
+    );
+    if !mini {
+        theme = theme.children(caps(t, "Shift V"));
+    }
+    let more = [agents, theme, presence(s, mini)];
+    let low = height < 520.0;
+    let mut dock = vec![];
+    if low {
+        places = places.child(el().h(12.0)).children(more);
+    } else {
+        dock.extend(more);
+    }
+    e = e.child(places).child(el().h(8.0));
+    if let Some(offer) = s.shell.update.offer() {
+        use crate::platform::update::{Offer, take};
+        let v = offer.version();
+        let (words, label) = match offer {
+            Offer::Restart(_) => (
+                "Restart to update",
+                format!("Restart to update to Zack {v}"),
+            ),
+            Offer::Download(_) => ("Download update", format!("Zack {v} is ready, download it")),
+        };
         let mut o = row()
             .key("update")
             .h(28.0)
@@ -392,16 +490,16 @@ fn sidebar(s: &State, f: Frame) -> El {
             .border(1.0, t.line2)
             .hover_fill(t.hover)
             .child(ic(&icons::CYCLE, 14.0, t.ink2));
-        o = if s.mini {
+        o = if mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut("Restart to update", META, t.ink))
+            o.child(cut(words, META, t.ink))
         };
         let o = o
             .role("button")
-            .label(format!("Restart to update to Zack {v}"))
+            .label(label)
             .help(format!("Zack {v} is ready"))
-            .on_press(crate::platform::update::restart);
+            .on_press(take);
         e = e.child(focusable(o, t));
     }
     if s.demo {
@@ -416,7 +514,7 @@ fn sidebar(s: &State, f: Frame) -> El {
             .border(1.0, t.line2)
             .hover_fill(t.hover)
             .child(ic(&icons::PLUG, 14.0, t.ink3));
-        o = if s.mini {
+        o = if mini {
             o.px(0.0).justify_center()
         } else {
             o.child(cut("Demo data · Connect", META, t.ink2))
@@ -436,7 +534,7 @@ fn sidebar(s: &State, f: Frame) -> El {
             .items_center()
             .role("status")
             .child(ic(&icons::OFF, 14.0, t.ink2));
-        if !s.mini {
+        if !mini {
             let n = s.queued;
             let queue = if n == 1 {
                 "1 change queued".into()
@@ -455,28 +553,15 @@ fn sidebar(s: &State, f: Frame) -> El {
         }
         e = e.child(o);
     }
-    let mut theme = nav(
-        s,
-        &icons::PALETTE,
-        "Theme",
-        "Shift V",
-        false,
-        Act::ThemePicker,
-    );
-    if !s.mini {
-        theme = theme.children(caps(t, "Shift V"));
-    }
-    e.child(go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents))
-        .child(theme)
-        .child(presence(s))
+    e.children(dock)
 }
 
 /// Up to three agents, waiting ones first, and what they are doing in words.
-fn presence(s: &State) -> El {
+fn presence(s: &State, mini: bool) -> El {
     let t = &s.t;
     let d = &s.db;
     let (wait, work) = (d.waiting().count(), d.working().count());
-    let shown = if s.mini { 1 } else { 3 };
+    let shown = if mini { 1 } else { 3 };
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
     let mut badges = row().gap(3.0).items_center();
     for a in &lead {
@@ -519,7 +604,7 @@ fn presence(s: &State) -> El {
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .child(badges);
-    if s.mini {
+    if mini {
         e = e.px(0.0).justify_center();
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
@@ -532,4 +617,65 @@ fn presence(s: &State) -> El {
             .on_press(on(Act::Team)),
         t,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{frame, window};
+    use rune::{Env, Runtime};
+
+    /// The board, the inbox and the wiki all cut their text for this width.
+    #[test]
+    fn the_room_a_screen_is_told_is_the_room_it_gets() {
+        for platform in ["macos", "windows", "native"] {
+            for size in [(1440.0, 900.0), (960.0, 600.0)] {
+                for (mini, zoom, old) in [
+                    (false, 0, false),
+                    (true, 0, false),
+                    (false, 4, false),
+                    (false, -2, true),
+                    (true, 4, true),
+                ] {
+                    let mut s = State::mock();
+                    if old {
+                        s.legacy.push(Legacy {
+                            path: "/home/someone/.local/share/zack/an-old-workspace.sqlite".into(),
+                            unsent: Some(3),
+                        });
+                    }
+                    let mut rt = Runtime::new(s, view, size, Env::new(true, 1.0));
+                    rt.set_chrome_insets(frame::pretend(platform).unwrap());
+                    rt.update(|s, tx| {
+                        s.mini = mini;
+                        for _ in 0..i32::abs(zoom) {
+                            window::zoom(s, zoom.signum(), tx);
+                        }
+                    });
+                    for _ in 0..3 {
+                        rt.frame(0.0);
+                    }
+                    let all = rt.elements();
+                    let panel = all.iter().find(|e| e.key.as_deref() == Some("panel"));
+                    let [x, y, w, h] = panel.unwrap().rect;
+                    let k = rt.state.shell.zoom();
+                    // The insets as the view got them: in our points.
+                    let mut i = frame::pretend(platform).unwrap();
+                    i.leading /= k;
+                    i.trailing /= k;
+                    i.height /= k;
+                    let window = (size.0 / k, size.1 / k);
+                    let room = Room::new(&rt.state, window, Frame::new(i, k));
+                    let what = format!("{platform} {size:?} mini {mini} zoom {k} old {old}");
+                    assert!((room.width - (w - 2.0)).abs() < 1.0, "{what}: {room:?} {w}");
+                    assert!(
+                        (room.height - (h - 2.0)).abs() < 1.0,
+                        "{what}: {room:?} {h}"
+                    );
+                    assert!((x + w + 8.0 - window.0).abs() < 1.0, "{what}: {x} {w}");
+                    assert!((y + h + 8.0 - window.1).abs() < 1.0, "{what}: {y} {h}");
+                }
+            }
+        }
+    }
 }

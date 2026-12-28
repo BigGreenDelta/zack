@@ -5,7 +5,7 @@ use crate::model::*;
 use crate::state::{Act, Prop, Screen, State};
 use rune::{Cx, El, col, el, row};
 
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
     let my = s.screen == Screen::My;
     let tabs = if my {
@@ -88,7 +88,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     e = e.child(if s.board {
-        board(s, cx.window_size().0)
+        board(s, room.width)
     } else {
         scroll("issues")
             .role("listbox")
@@ -291,8 +291,7 @@ fn board(s: &State, width: f32) -> El {
     // Same shares as the layout below, so a title can be cut between words before it is drawn.
     let rail = s.fold.contains(&St::Done);
     let n = St::ORDER.len() as f32;
-    let side = if s.mini { 52.0 } else { 220.0 };
-    let inner = width - side - 8.0 - 2.0 - 24.0 - 8.0 * (n - 1.0);
+    let inner = width - 24.0 - 8.0 * (n - 1.0);
     let share = if rail {
         (inner - 44.0) / (n - 1.0)
     } else {
