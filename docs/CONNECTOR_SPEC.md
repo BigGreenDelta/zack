@@ -8,13 +8,15 @@ All adapters share [the operation registry](API_CONTRACT.md) and [the same state
 |---|---|
 | POST `/api/v1/op/{name}` | One typed operation. Private variants use first-party bound CLI credentials, TLS, no-store, body logging disabled and no redirects. |
 | GET `/api/v1/ops` | `ops` discovery with name, kind and pagination. Report per-channel schemas. |
-| GET `/api/v1/sync?since=<seq>` | Authorized snapshot or ordered deltas. Optional limit, cursor and epoch. |
+| GET `/api/v1/sync?since=<seq>` | Authorized snapshot or ordered deltas. Optional limit, cursor and epoch. The app adds `X-Zack-Idle`, the seconds since somebody last pressed something in it. Phones stay quiet for two minutes while it is in use. |
 | GET `/api/v1/stream` | Accept text/event-stream or WebSocket upgrade. Same hints and cursor semantics. |
 | POST, GET, DELETE `/mcp`, `/mcp/code` | Streamable HTTP JSON-RPC, protocol negotiation, initialize, tools/list, tools/call, resources/read, cancellation, optional event stream and session termination. |
 | POST `/api/auth/email`, `/api/auth/verify` | Rate-limited email OTP or single-use magic-link exchange. |
 | POST `/oauth/device/code`, `/oauth/token`, `/oauth/revoke` | Device initiation, poll or refresh grants, revoke family. |
 | GET `/connect` | The same page for a person who types the code by hand. |
 | GET, POST `/connect/:code`, `/approve/:id` | Server-rendered sign-in and device consent or typed decision. GET only displays. POST checks origin, CSRF, actor, nonce, revision and expiry. |
+| GET, POST `/issues/…`, `/wiki/…`, `/pages/:id/edit`, `/search` | The phone companion: plain pages and forms that also work without script. POST checks origin, CSRF and revision and runs the same operations as every other client. |
+| GET, POST `/notifications`, GET `/sw.js` | Web Push for one browser, off by default. Messages are encrypted for that browser and never name private work. |
 | GET `/download`, `/setup.md`, `/install.sh` | Platform release links, concise instructions, and a shell installer for the signed app and CLI that also updates, signs in and uninstalls. |
 | GET `/api/slack/install`, `/api/slack/callback` | Admin-bound OAuth state and verified installation. |
 | POST `/api/slack/events`, `/api/slack/actions`, `/api/github/webhook` | Authenticated provider delivery, deduplication and acknowledgment. |
