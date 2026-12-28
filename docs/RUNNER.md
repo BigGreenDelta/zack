@@ -36,7 +36,7 @@ on the computer decides. The first version starts Claude Code, on macOS and Linu
 | Secrets leak into the agent | It gets a short list of environment variables. Keys still need a release each time. | Files of the same user. |
 | It never ends | One at a time for the whole computer, whichever profile it came from. A turn that ends without a result starts no other one, and a card asks the person. | A turn has no time limit. It runs until it ends or the person stops it. |
 | Two starts for one issue | See below. | None known. |
-| A stop that does not stop | Stopping waits for a start that is on its way and forbids it. It ends everything the client started, politely first, then hard, also when the client itself is gone, and says so if something still runs. That covers every turn of the session, on macOS by the process group of each one. | On macOS a process that left its turn's group, and Claude Code puts its shell commands into groups of their own. |
+| A stop that does not stop | Stopping waits for a start that is on its way and forbids it. It ends everything the client started, politely first, then hard, also when the client itself is gone, and says so if something still runs. It finds what carries the mark of the session, and the group of each turn as long as its client or something with the mark is in it. | A process that took the mark off and left its group. macOS does not tell what its own programs carry, so there one of them (`sleep`, `tail`) can stay when all others in its group are gone. |
 | Private issues | Only if the person allowed the agent private access when connecting. | None beyond that. |
 | The agent closes its own work | On a computer where an agent starts by itself, everything it finishes is handed in, and a person accepts it. | An agent of the same person on another computer finishes as before. |
 | Work is lost | A worktree goes only when the issue is handed in and git calls it clean. The branch always stays. | Files that git ignores go with the worktree. |
@@ -64,12 +64,13 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Two computers.** An issue that one computer began stays there, because its branch is there.
   Another one takes it once the first is switched off, and the first one hears that it is no longer
   its own.
-- **Server not reachable.** What runs goes on, nothing new starts. A sign-in that ended stops all.
+- **Server not reachable.** What runs goes on, nothing new starts. A sign-in that ended stops all, also with
+  `zack disconnect` and `zack connect --switch`.
 
 ## Stopping
 
 - One issue: move it out of In progress, or take the assignment away.
-- One project, or one computer: `/runner`.
+- One project, or one computer: `/runner`. Everybody can stop a project there, whoever allowed it.
 - From the computer: `zack runner stop`. It stops every profile of the computer, whichever it is called
   from, holds without a network and without a listener, and names each profile whose server does not know
   it yet. Without a network no card tells it. Only the page can switch this computer on again.

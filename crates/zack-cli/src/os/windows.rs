@@ -29,8 +29,8 @@ pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
 pub use files::{canonicalize, identity, patiently};
 pub use process::{
-    GATE, Paused, Tied, born, end, group, is_bound, own_group, parent, parent_id, process, started,
-    tie,
+    GATE, Paused, Tied, born, end, end_all, group, is_bound, is_left, own_group, parent, parent_id,
+    process, started, tie,
 };
 pub use terminal::Terminal;
 pub use visit::{end_session, own_session, session_of, shell, shell_line};
