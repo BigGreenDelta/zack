@@ -691,10 +691,49 @@ pub(crate) fn verify_answer(
     ))
 }
 
+fn decision_context(r: &PgRow, body: &Value, buttons: bool) -> String {
+    let mut lines = vec![r.get::<String, _>("requester")];
+    if let Some(number) = r.get::<Option<i64>, _>("number") {
+        lines.push(format!("Z-{number} · {}", r.get::<&str, _>("title")));
+    }
+    let minutes = r.get::<i64, _>("minutes");
+    if minutes > 0 && r.get::<&str, _>("state") == "pending" && r.get::<bool, _>("timely") {
+        lines.push(format!("Waiting {minutes} min"));
+    }
+    let mut text = lines.join(" · ");
+    if let Some(deadline) = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("deadline") {
+        let when = deadline.format("%Y-%m-%d %H:%M UTC");
+        if let Some(fallback) = body["fallback"].as_str() {
+            text.push_str(&format!("\nNo answer by {when} → {fallback}"));
+        } else {
+            text.push_str(&format!("\nAnswer by {when}"));
+        }
+    }
+    if !buttons {
+        if let Some(recommended) = body["recommended"].as_str() {
+            text.push_str(&format!("\nRecommended · {recommended}"));
+        }
+        for option in body["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if text.len() + option.len() > 24000 {
+                text.push_str("\nSee all choices in Zack.");
+                break;
+            }
+            text.push_str(&format!("\n• {option}"));
+        }
+    }
+    text
+}
+
 async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<Value, Failure> {
     let (kind, id) = j.item.split_once(':').ok_or(Skip("invalid_item"))?;
     let id: Id = id.parse().map_err(|_| Skip("invalid_item"))?;
     let mut buttons = vec![];
+    let mut context = None;
     let (text, path, fallback) = if kind == "issue" {
         let r=sqlx::query("SELECT number,title,assignee_id,status,scope FROM issues WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
           .bind(j.ws).bind(id).fetch_optional(&mut **tx).await?.ok_or(Skip("removed"))?;
@@ -739,10 +778,20 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         )
     } else {
         let r = sqlx::query(
-            "SELECT r.*,coalesce(r.deadline>now(),true) AS timely,
+            "SELECT r.*,coalesce(r.deadline>clock_timestamp(),true) AS timely,
+            i.number,i.title,author.name AS requester,
+            floor(extract(epoch from clock_timestamp()-r.created_at)/60)::bigint AS minutes,
+            answer.name AS answered_by,answer.created_at AS answered_at,
             coalesce(claimant.owner_id,claimant.id) AS releaser,(r.issue_id IS NULL OR
             (i.scope='workspace' AND i.archived_at IS NULL AND i.id IS NOT NULL)) AS public
-            FROM requests r LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
+            FROM requests r JOIN actors author ON author.workspace_id=r.workspace_id AND author.id=r.requester_id
+            LEFT JOIN LATERAL (
+                SELECT a.name,m.created_at FROM request_messages m
+                JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.author_id
+                WHERE m.workspace_id=r.workspace_id AND m.request_id=r.id AND m.reply->>'type'='answer'
+                ORDER BY m.sync_seq DESC LIMIT 1
+            ) answer ON r.state='answered'
+            LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
             LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
             WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL",
         )
@@ -781,11 +830,17 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                         .all(|o| o.as_str().is_some_and(|s| s.chars().count() <= 75))
                     && app.config.slack_signing_secret.is_some()
                 {
+                    let primary = options.iter().position(|o| o == &body["recommended"]);
                     for (i, label) in options.iter().enumerate() {
-                        buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
-                          "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
+                        let mut button = json!({"type":"button","text":{"type":"plain_text","text":label},
+                          "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)});
+                        if primary == Some(i) {
+                            button["style"] = json!("primary");
+                        }
+                        buttons.push(button);
                     }
                 }
+                context = Some(decision_context(&r, &body, !buttons.is_empty()));
                 body["question"]
                     .as_str()
                     .ok_or(Skip("invalid_question"))?
@@ -793,6 +848,25 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             } else {
                 "A private question needs your answer.".into()
             }
+        } else if existing
+            && target
+            && category == "ask"
+            && state == "answered"
+            && r.get::<bool, _>("public")
+        {
+            if let (Some(name), Some(at)) = (
+                r.get::<Option<&str>, _>("answered_by"),
+                r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("answered_at"),
+            ) {
+                context = Some(format!(
+                    "Answered by {name} at {}",
+                    at.format("%Y-%m-%d %H:%M UTC")
+                ));
+            }
+            body["question"]
+                .as_str()
+                .unwrap_or("Question answered.")
+                .to_owned()
         } else if target
             && r.get::<bool, _>("timely")
             && matches!(
@@ -829,7 +903,11 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         };
         (text, path, fallback)
     };
-    Ok(card(app, j, &text, &path, fallback, buttons))
+    let mut message = card(app, j, &text, &path, fallback, buttons);
+    if let Some(details) = context {
+        sections(message["blocks"].as_array_mut().unwrap(), &details);
+    }
+    Ok(message)
 }
 
 fn card(
@@ -845,6 +923,13 @@ fn card(
         "action_id":"zack.open","url":format!("{}/{path}",app.core.public_origin)}),
     );
     let mut blocks = vec![];
+    sections(&mut blocks, text);
+    blocks[0]["block_id"] = json!(j.id);
+    blocks.push(json!({"type":"actions","elements":buttons}));
+    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
+}
+
+fn sections(blocks: &mut Vec<Value>, text: &str) {
     let mut chars = text.chars();
     loop {
         let part: String = chars.by_ref().take(2900).collect();
@@ -853,9 +938,6 @@ fn card(
         }
         blocks.push(json!({"type":"section","text":{"type":"plain_text","text":part}}));
     }
-    blocks[0]["block_id"] = json!(j.id);
-    blocks.push(json!({"type":"actions","elements":buttons}));
-    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
 }
 
 #[cfg(test)]

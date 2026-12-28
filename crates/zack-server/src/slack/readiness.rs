@@ -176,3 +176,65 @@ async fn recover_before_recipient_checks_and_keep_private_link() {
         assert!(!m.to_string().contains("Deploy"));
     }
 }
+
+impl Lab {
+    async fn answer(&self, id: Id) {
+        self.op(
+            self.a,
+            "request.answer",
+            json!({"id":id,"expected":"1","reply":{"type":"answer","text":"Yes"}}),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn decision_card_contains_the_choice_and_becomes_a_receipt() {
+    let l = setup().await;
+    let issue = l.issue(l.a.actor).await;
+    let id = Id::new_v4();
+    let deadline = soon();
+    l.op(l.agent,"request.ask",json!({"id":id,"issue":issue,"to":l.a.actor,"question":"Proceed?","options":["Yes","No"],"recommended":"No","fallback":"Hold release","deadline":deadline})).await;
+    l.sql("UPDATE requests SET created_at=now()-interval '12 minutes' WHERE workspace_id=$1")
+        .await;
+    let m = l.last().await;
+    let choices = &m["blocks"][1]["elements"];
+    assert_eq!(choices[0]["text"]["text"], "Yes");
+    assert!(choices[0]["style"].is_null());
+    assert_eq!(choices[1]["text"]["text"], "No");
+    assert_eq!(choices[1]["style"], "primary");
+    let context = m["blocks"][2]["text"]["text"].as_str().unwrap();
+    for field in [
+        "worker",
+        "Z-",
+        "Deploy",
+        "Waiting 12 min",
+        "Hold release",
+        &deadline.format("%Y-%m-%d %H:%M UTC").to_string(),
+    ] {
+        assert!(context.contains(field), "{field}");
+    }
+    assert_eq!(l.press(&m, "UA", "101").await.1["status"], "answered");
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 1);
+    assert_eq!(f.edits.len(), 1);
+    let edit = &f.edits[0];
+    assert_eq!(edit["ts"], m["ts"]);
+    assert!(edit.to_string().contains("Answered by A at "));
+    for stale in ["Waiting", "zack.answer", "Hold release"] {
+        assert!(!edit.to_string().contains(stale));
+    }
+}
+
+#[tokio::test]
+async fn app_answer_before_first_delivery_suppresses_the_dm() {
+    let l = setup().await;
+    let id = l.ask().await;
+    l.answer(id).await;
+    l.drain().await;
+    assert!(l.fake.lock().unwrap().posts.is_empty());
+    assert!(l.fake.lock().unwrap().edits.is_empty());
+    l.ask().await;
+    assert!(!l.last().await.to_string().contains("Waiting"));
+}
