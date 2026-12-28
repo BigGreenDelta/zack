@@ -402,22 +402,30 @@ async fn what_holds_up_the_most_comes_first() {
 }
 
 #[tokio::test]
-async fn an_answer_stays_on_the_issue_and_no_more_public_than_the_question() {
+async fn an_answer_stays_on_the_issue_only_if_whoever_gave_it_was_told_who_reads_it() {
     let w = World::new().await;
     w.trust(w.ada_agent, true).await;
     let ask = async |issue: &Value, question: &str| {
         let input = json!({"id":id(),"to":w.ada.actor,"issue":issue["id"],"question":question,"deadline":soon(30)});
         w.ok(w.ada_agent, "request.ask", input).await
     };
+    let unaware = |asked: &Value, text: &str| json!({"id":asked["id"],"expected":asked["rev"],"reply":{"type":"answer","text":text}});
     let answer = async |asked: &Value, text: &str| {
-        let input =
-            json!({"id":asked["id"],"expected":asked["rev"],"reply":{"type":"answer","text":text}});
+        let mut input = unaware(asked, text);
+        input["told"] = json!(true);
         w.ok(w.ada, "request.answer", input).await
     };
     let shared = w.issue(w.ada, "Shared").await;
     let asked = ask(&shared, "Round up\nor down?").await;
     assert!(!asked.to_string().contains("_shared"), "{asked}");
     assert!(w.said(w.bob, &shared).await.is_empty());
+
+    // Whoever was not told who reads the answer gives it to nobody but the one who asked.
+    let quiet = ask(&shared, "How much?").await;
+    let given = unaware(&quiet, "Ten percent");
+    w.ok(w.ada, "request.answer", given).await;
+    assert!(w.said(w.ada, &shared).await.is_empty());
+
     answer(&asked, "Round down").await;
     let said = w.said(w.bob, &shared).await;
     assert_eq!(said.len(), 1);
@@ -448,11 +456,11 @@ async fn an_answer_stays_on_the_issue_and_no_more_public_than_the_question() {
         );
     }
 
-    // A private issue keeps its answer to itself.
+    // A private issue has no other readers, so nobody can have been told about them.
     let secret = json!({"title":"Secret","scope":"private"});
     let secret = w.issue_with(w.ada, secret).await;
     answer(&ask(&secret, "Buy them?").await, "Yes, quietly").await;
-    assert_eq!(w.said(w.ada, &secret).await.len(), 1);
+    assert!(w.said(w.ada, &secret).await.is_empty());
     assert_eq!(
         w.err(w.bob, "issue.get", json!({"ref":of(&secret)})).await,
         NotFound

@@ -1390,6 +1390,21 @@ impl Waker {
     }
     async fn beat(&self, id: Id, state: Presence, listener: bool) -> Result<()> {
         let input = json!({"session_id":id,"state":state,"listener":listener});
+        // The program of an open session is what its agent's logo shows.
+        let host = held(&self.peers)
+            .values()
+            .flat_map(|p| &p.open)
+            .find(|open| open.seat.id() == id)
+            .map(|open| open.seat.host);
+        if let Some(host) = host {
+            let mut named = input.clone();
+            named["client"] = json!(host);
+            match self.client.call_op("session.beat", &named, None).await {
+                // A server from before this field refuses the whole beat.
+                Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
+                told => return told.map(drop),
+            }
+        }
         self.client
             .call_op("session.beat", &input, None)
             .await

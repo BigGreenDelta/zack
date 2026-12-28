@@ -16,7 +16,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-58 operations. 21 reads, 33 writes, 4 destructive. The last column names the grouped tool and Code Mode tool. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". Row 39 exposes only the text variant through MCP.
+57 operations. 21 reads, 32 writes, 4 destructive. The last column names the grouped tool and Code Mode tool. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". Row 39 exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP grouped / code |
 |---:|---|---|---|---|---|
@@ -59,25 +59,24 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 37 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,deadline:Time` | `Request` | zack_request / apply |
 | 38 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_request / apply |
 | 39 | `request.claim` | write | `V` | `Request` | zack_request / apply |
-| 40 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_request / apply |
+| 40 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_request / apply |
 | 41 | `request.takeover` | write | `id:Id,parent:Id,instruction:str,where:str` | `Request` | zack_request / apply |
 | 42 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_request / apply |
 | 43 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_request / apply |
-| 44 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint,session_id?:Id` | `WaitPage` | zack_request / execute |
-| 45 | `request.ack` | write | `session_id:Id,through:Seq,receipt:str` | `Ack` | zack_request / apply |
-| 46 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_key / execute |
-| 47 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_key / execute |
-| 48 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_key / apply |
-| 49 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret` | `KeyRef` | none / none |
-| 50 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id` | `Batch` | zack_key / apply |
-| 51 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_key / apply |
-| 52 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_key / apply |
-| 53 | `key.revoke` | destructive | `V` | `Lease` | zack_key / apply |
-| 54 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none / none |
-| 55 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_key / apply |
-| 56 | `key.receive` | destructive | `V` | `Secret` | none / none |
-| 57 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_connector / execute |
-| 58 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_connector / apply |
+| 44 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_request / execute |
+| 45 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_key / execute |
+| 46 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_key / execute |
+| 47 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_key / apply |
+| 48 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret` | `KeyRef` | none / none |
+| 49 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id` | `Batch` | zack_key / apply |
+| 50 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_key / apply |
+| 51 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_key / apply |
+| 52 | `key.revoke` | destructive | `V` | `Lease` | zack_key / apply |
+| 53 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none / none |
+| 54 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_key / apply |
+| 55 | `key.receive` | destructive | `V` | `Secret` | none / none |
+| 56 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_connector / execute |
+| 57 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_connector / apply |
 
 ## Shared records
 
@@ -181,11 +180,10 @@ Outcome = {id:Id,state:RequestState,text?:str,key_ref?:KeyRef,evidence?:Proof,
   one_use?:VersionedRef,unavailable?:bool,batch?:Batch}
 Signal = {seq:Seq,ordinal:uint,event_id:Id,kind:handoff|progress|answer|approval|lease|outcome,
   subject:Ref,text?:str,outcome?:Outcome}
-WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome,receipt?:str}
-Ack = {session_id:Id,through:Seq}
+WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome}
 ```
 
-Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. Filtered waits by request or batch ID return current state even on empty pages. Only unfiltered waits authenticated to the named session issue acknowledgment receipts. `ops` on MCP projects out private variants. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it. Acknowledgment accepts the exact receipt without applying the plain-text length limit.
+Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. Filtered waits by request or batch ID return current state even on empty pages. `ops` on MCP projects out private variants. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it.
 
 ```text
 KeyName = collection/ENV_NAME
@@ -261,7 +259,7 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 - An issue that moves to `in_review` is a `review` card for one person: whoever is behind its creator, else the project lead, else whoever is behind the assignee. A person who is disabled is skipped. A private issue is a card for the first one only. Issues that were in review before this rule have no card until their next move there.
 - A `review` card has the current `stand`, the `proof` as in `issue.get` and one `pr` per pull request in `changes`. To accept, move the issue to `done`. To send it back, comment what is missing, then move it to `todo`. That ends its proof.
 - `inbox.list` starts with the cards that hold up the most. `waiting` counts the open issues behind the issue of a card, over any number of steps.
-- The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question. Whoever reads the issue reads it. If the issue was private when the question was asked, the comment is only written while it still is.
+- The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question, if `told` is `true`. Whoever reads the issue reads it, so a client sends `told` only when it has shown exactly that to the person who answers. If the issue was private when the question was asked, there is no comment.
 
 ## Errors
 
@@ -298,10 +296,10 @@ Map hidden and missing objects to identical 404 replies. Never echo values, SQL 
 
 These lines are the exact compact UTF-8 JSON-RPC result objects of `tools/list`, excluding framing and trailing newline. Serve static bytes for the negotiated release across principals, turns, reconnects and compaction. Gate invocation at runtime. Reject a group/op mismatch before dispatch. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO. No vendor prompts, mutable descriptions or injected session metadata in the catalog.
 
-Grouped Streamable HTTP `/mcp` has 7 tools, 2918 bytes, ceiling 10 tools and 10,000 bytes.
+Grouped Streamable HTTP `/mcp` has 7 tools, 2904 bytes, ceiling 10 tools and 10,000 bytes.
 
 ```json
-{"tools":[{"name":"zack_workspace","description":"Brief, discover ops, find evidence and inspect changes. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","session.beat","inbox.list","event.list","event.undo"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_project","description":"Read and maintain projects, labels, cycles, views and contacts. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["project.list","project.save","milestone.save","cycle.save","label.save","view.save","contact.list","contact.save","note.save"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_issue","description":"Track work and review proposals. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["issue.list","issue.get","issue.create","issue.update","issue.transition","issue.relate","issue.comment","proposal.list","proposal.resolve"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_memory","description":"Read, cite and maintain shared knowledge. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["page.get","page.save","page.history","fact.list","fact.record","graph.get","graph.link","memory.embed","skill.export"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_request","description":"Hand off work and resume on outcomes. Send text only. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["request.list","request.ask","request.handoff","request.claim","request.answer","request.takeover","request.deliver","request.stop","request.wait","request.ack"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_key","description":"Inspect references and request timed access. Metadata only. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["key.list","key.get","key.collection","key.request","key.grant","key.extend","key.revoke","key.ssh"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_connector","description":"Inspect and configure GitHub or Slack. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["connector.list","connector.save"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}}]}
+{"tools":[{"name":"zack_workspace","description":"Brief, discover ops, find evidence and inspect changes. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","session.beat","inbox.list","event.list","event.undo"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_project","description":"Read and maintain projects, labels, cycles, views and contacts. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["project.list","project.save","milestone.save","cycle.save","label.save","view.save","contact.list","contact.save","note.save"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_issue","description":"Track work and review proposals. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["issue.list","issue.get","issue.create","issue.update","issue.transition","issue.relate","issue.comment","proposal.list","proposal.resolve"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_memory","description":"Read, cite and maintain shared knowledge. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["page.get","page.save","page.history","fact.list","fact.record","graph.get","graph.link","memory.embed","skill.export"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_request","description":"Hand off work and resume on outcomes. Send text only. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["request.list","request.ask","request.handoff","request.claim","request.answer","request.takeover","request.deliver","request.stop","request.wait"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_key","description":"Inspect references and request timed access. Metadata only. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["key.list","key.get","key.collection","key.request","key.grant","key.extend","key.revoke","key.ssh"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_connector","description":"Inspect and configure GitHub or Slack. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["connector.list","connector.save"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}}]}
 ```
 
 Split Streamable HTTP `/mcp/code` has 2 tools, 830 bytes, ceiling 1,000 bytes.

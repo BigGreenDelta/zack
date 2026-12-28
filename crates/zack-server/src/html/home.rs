@@ -1,15 +1,13 @@
-//! The front page: sign-in, then what waits for this person, open issues and the wiki.
-//! Issues and pages open read-only. Hidden and missing records give the same answer.
+//! The front page: sign-in, then what waits for this person. Issues and pages of the wiki.
+//! Hidden and missing records give the same answer.
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
 use zack_core::{issue_acceptor, rights};
-use zack_proto::{
-    Fact, FactListInput, IssueTransitionInput, List, Page, Status, Vouched, VouchedBy,
-};
+use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
 
-/// Rows per list on the front page.
-const ROWS: i64 = 20;
+/// Rows per list.
+const ROWS: i64 = 30;
 const COMMENTS: i64 = 30;
 
 // Markdown
@@ -187,10 +185,11 @@ pub(super) fn front(path: &str) -> SignIn<'_> {
         path,
         intro: INTRO,
         front: true,
+        kept: String::new(),
     }
 }
 /// The two sign-in steps on a page that takes no other form.
-async fn enter(app: &Arc<App>, path: &str, request: Request) -> Response {
+pub(super) async fn enter(app: &Arc<App>, path: &str, request: Request) -> Response {
     let run = async {
         let (parts, form) = submitted(app, request).await?;
         Ok(match person(app, &parts).await? {
@@ -214,6 +213,7 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
                 Ok(page(200, "Signed in as you", &body))
             }
             Some(caller) => overview(&app, &caller).await,
+            None if crate::people::waiting(&app).await? => Ok(people::nobody_yet()),
             None => Ok(front("/").show(&app, &parts, 200, None)),
         }
     };
@@ -258,21 +258,18 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let needs = needs_you(&mut tx, &viewer).await?;
-    let issues = open_issues(&mut tx, &viewer).await?;
-    let pages = recent_pages(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
-        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
-<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<section class=\"card\"><h2>Open issues</h2>{issues}</section>
-<section class=\"card\"><h2>Wiki</h2>{pages}</section>
+        "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
+        mark::one("slack"),
         csrf(app, &holder(caller), "/logout")
     );
-    Ok(layout(200, "Home", " class=\"wide\"", &main))
+    Ok(phone::shell(200, "Inbox", "/", 0, &main))
 }
 /// The query that shows every computer.
 const ALL: &str = "computers=all";
@@ -362,11 +359,19 @@ pub(super) fn ago(at: Time) -> String {
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
-/// A list of links within `limit` bytes. Every row carries the `total` of its query.
-fn list(rows: &[PgRow], limit: usize, empty: &str, item: impl Fn(&PgRow) -> Item) -> String {
-    let Some(first) = rows.first() else {
+/// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
+/// rows that are left.
+pub(super) fn list<T>(
+    rows: &[T],
+    total: i64,
+    limit: usize,
+    empty: &str,
+    more: &str,
+    item: impl Fn(&T) -> Item,
+) -> String {
+    if rows.is_empty() {
         return format!("<p>{empty}</p>");
-    };
+    }
     let mut out = Bounded::new(limit);
     let mut shown = 0;
     for row in rows {
@@ -374,12 +379,14 @@ fn list(rows: &[PgRow], limit: usize, empty: &str, item: impl Fn(&PgRow) -> Item
             href,
             title,
             detail,
+            from_agent,
             chip,
         } = item(row);
         let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
+            "<li><a href=\"{}\"><span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}</span></a></li>",
             esc(&href),
             cut(&title, 180),
+            logo(from_agent.as_deref()),
             cut(&detail, 160),
             esc(&chip)
         );
@@ -388,26 +395,35 @@ fn list(rows: &[PgRow], limit: usize, empty: &str, item: impl Fn(&PgRow) -> Item
         }
         shown += 1;
     }
-    let more = first.get::<i64, _>("total") - shown;
-    let more = if more > 0 {
-        format!("<p class=\"fine\">And {more} more in the Zack app.</p>")
+    let more = if total > shown {
+        let more = more.replace('#', &(total - shown).to_string());
+        format!("<p class=\"more\">{more}</p>")
     } else {
         String::new()
     };
     format!("<ul class=\"rows\">{}</ul>{more}", out.html)
 }
-struct Item {
-    href: String,
-    title: String,
-    detail: String,
-    chip: String,
+/// The rows after `from`, and the way to those after them. Every row carries the `total`.
+fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -> String {
+    let total = rows.first().map_or(0, |row| row.get::<i64, _>("total")) - from;
+    let next = from + ROWS.min(rows.len() as i64);
+    let more = format!("<a href=\"/find?show={show}&amp;from={next}\">Show more</a>");
+    list(rows, total, 30_000, "Nothing here.", &more, item)
+}
+pub(super) struct Item {
+    pub href: String,
+    pub title: String,
+    pub detail: String,
+    /// For an agent the detail names first: the word its logo, which leads the line, goes by.
+    pub from_agent: Option<String>,
+    pub chip: String,
 }
 fn joined(parts: &[Option<String>]) -> String {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
     parts.join(" · ")
 }
 /// `in_progress` as people read it.
-fn words(code: &str) -> String {
+pub(super) fn words(code: &str) -> String {
     let mut text = code.replace('_', " ");
     if let Some(first) = text.get_mut(..1) {
         first.make_ascii_uppercase();
@@ -419,10 +435,15 @@ fn words(code: &str) -> String {
 /// `decision` and of the inbox in Core. A request on an issue that is hidden from them
 /// cannot be decided there, so it is left out. Whoever approves keys still sees those,
 /// without the issue.
-async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    let rows = sqlx::query(&format!(
+pub(super) async fn needs(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    limit: i64,
+) -> Result<Vec<PgRow>, ErrorCode> {
+    sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
+                  CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' END AS title,
                   CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
@@ -444,7 +465,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                  WHERE p.workspace_id=$1 AND p.id=r.parent_id AND p.state='released' AND p.deadline>now())
                ELSE r.state='pending' AND coalesce(r.deadline>now(),true) END
            UNION ALL
-           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,0,
+           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
@@ -456,8 +477,9 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
            UNION ALL
-           SELECT i.id,'review',i.review_at,who.name,NULL,i.number,0,i.title,NULL FROM issues i
-           LEFT JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=i.assignee_id
+           SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
+                  i.title,NULL FROM issues i
+           JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
            WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND i.archived_at IS NULL AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
@@ -469,50 +491,81 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     .bind(viewer.actor)
     .bind(viewer.owner)
     .bind(viewer.delegated)
-    .bind(ROWS)
+    .bind(limit)
     .fetch_all(&mut **tx)
     .await
-    .map_err(db)?;
+    .map_err(db)
+}
+/// Where a person decides about a row of `needs`. The page of an issue shows finished work.
+pub(super) fn place(row: &PgRow) -> String {
+    let page = match row.get("kind") {
+        "review" => "issues",
+        _ => "approve",
+    };
+    format!("/{page}/{}", row.get::<Id, _>("id"))
+}
+/// What a row of `needs` is, in one word.
+pub(super) fn chip(kind: &str) -> &'static str {
+    match kind {
+        "key" => "Key",
+        "handoff" => "Handoff",
+        "ask" => "Question",
+        "takeover" => "Takeover",
+        "approval" => "Approval",
+        "review" => "Finished work",
+        _ => "Proposal",
+    }
+}
+async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let rows = needs(tx, viewer, ROWS).await?;
     let empty = "All clear. Nothing waiting on you.";
-    Ok(list(&rows, 8_000, empty, |row| {
+    let total = rows.first().map_or(0, |row| row.get("total"));
+    let more = "And # more in the Zack app.";
+    Ok(list(&rows, total, 8_000, empty, more, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
         let receiver = text("receiver").unwrap_or_default();
         let title = text("title").unwrap_or_default();
         let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
-        let (chip, title) = match row.get("kind") {
-            "key" => ("Key", key_question(&receiver, keys)),
-            "handoff" => ("Handoff", release_question(&receiver)),
-            "ask" => ("Question", title),
-            "takeover" => ("Takeover", title),
-            "approval" => ("Approval", APPROVAL_QUESTION.into()),
-            "review" => ("Finished work", title),
-            op => ("Proposal", proposal_question(op, &title, Some(&title))),
+        let kind = row.get("kind");
+        let title = match kind {
+            "key" => key_question(&receiver, keys),
+            "handoff" => release_question(&receiver),
+            "ask" | "takeover" | "review" => title,
+            "approval" => APPROVAL_QUESTION.into(),
+            op => proposal_question(op, &title, Some(&title)),
         };
         let number = row.get::<Option<i64>, _>("number");
-        // Accepting work happens in the app. The page of the issue shows it.
-        let page = match row.get("kind") {
-            "review" => "issues",
-            _ => "approve",
-        };
         Item {
-            href: format!("/{page}/{}", row.get::<Id, _>("id")),
+            href: place(row),
             title,
             detail: joined(&[
                 text("requester").map(|name| format!("From {name}")),
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
-            chip: chip.into(),
+            from_agent: row.get("tool"),
+            chip: chip(kind).into(),
         }
     }))
 }
-async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+pub(super) async fn issues(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    show: &str,
+    from: i64,
+) -> Result<String, ErrorCode> {
+    let which = match show {
+        "mine" => "i.status NOT IN ('done','canceled') AND i.assignee_id=$2",
+        "triage" => "i.status='triage'",
+        "closed" => "i.status IN ('done','canceled')",
+        _ => "i.status NOT IN ('done','canceled')",
+    };
     let rows = sqlx::query(&format!(
         "SELECT i.id,i.number,i.title,i.status,p.name AS project,count(*) OVER () AS total FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
-         WHERE i.workspace_id=$1 AND i.status NOT IN ('done','canceled') AND i.archived_at IS NULL AND {open}
+         WHERE i.workspace_id=$1 AND {which} AND i.archived_at IS NULL AND {open}
          ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
-           i.updated_at DESC,i.number DESC LIMIT $5",
+           i.updated_at DESC,i.number DESC LIMIT $5 OFFSET $6",
         open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
@@ -520,27 +573,33 @@ async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
     .bind(viewer.owner)
     .bind(viewer.delegated)
     .bind(ROWS)
+    .bind(from)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(list(&rows, 6_000, "No open issues.", |row| Item {
+    Ok(paged(&rows, show, from, |row| Item {
         href: format!("/issues/{}", row.get::<Id, _>("id")),
         title: row.get("title"),
         detail: joined(&[
             Some(format!("Z-{}", row.get::<i64, _>("number"))),
             row.get("project"),
         ]),
+        from_agent: None,
         chip: words(row.get("status")),
     }))
 }
-async fn recent_pages(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+pub(super) async fn pages(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    from: i64,
+) -> Result<String, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
     let rows = sqlx::query(&format!(
         "SELECT p.slug,p.title,p.scope,count(*) OVER () AS total,
                 CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                   AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
          FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
-         ORDER BY p.updated_at DESC,p.id LIMIT $5",
+         ORDER BY p.updated_at DESC,p.id LIMIT $5 OFFSET $6",
         open = open_sql("'page'", "p.id")
     ))
     .bind(viewer.workspace)
@@ -548,13 +607,15 @@ async fn recent_pages(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorC
     .bind(viewer.owner)
     .bind(viewer.delegated)
     .bind(ROWS)
+    .bind(from)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(list(&rows, 5_000, "No pages yet.", |row| Item {
+    Ok(paged(&rows, "wiki", from, |row| Item {
         href: format!("/wiki/{}", row.get::<&str, _>("name")),
         title: row.get("title"),
         detail: row.get("slug"),
+        from_agent: None,
         chip: match row.get("scope") {
             "private" => "Private".into(),
             _ => "Shared".into(),
@@ -574,7 +635,7 @@ fn missing() -> Response {
         ),
     )
 }
-fn issue_path(id: &str) -> Option<String> {
+pub(super) fn issue_path(id: &str) -> Option<String> {
     let id: Id = id.parse().ok()?;
     Some(format!("/issues/{id}"))
 }
@@ -582,70 +643,6 @@ fn issue_path(id: &str) -> Option<String> {
 fn wiki_path(slug: &str) -> Option<String> {
     let name: Ref = format!("wiki:{slug}").parse().ok()?;
     matches!(name, Ref::Wiki(_)).then(|| format!("/wiki/{slug}"))
-}
-pub(super) async fn issue_post(
-    State(app): AppRef,
-    Path(id): Path<String>,
-    request: Request,
-) -> Response {
-    let run = async {
-        let path = issue_path(&id).ok_or(ErrorCode::NotFound)?;
-        let (parts, form) = submitted(&app, request).await?;
-        match person(&app, &parts).await? {
-            Some(caller) if form.action == "reopen" => {
-                let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-                reopen(&app, &caller, id, &path, &form).await
-            }
-            Some(_) => Ok(redirect(&path)),
-            None => Ok(front(&path).post(&app, &parts, &form).await),
-        }
-    };
-    run.await.unwrap_or_else(unread)
-}
-/// The person takes a closed issue back to todo, if it is still the one they were looking at.
-async fn reopen(
-    app: &App,
-    caller: &Caller,
-    id: Id,
-    path: &str,
-    form: &Form,
-) -> Result<Response, ErrorCode> {
-    if !csrf_valid(app, &holder(caller), path, &form.csrf) {
-        let message = "This page was open too long. Try again.";
-        return issue_page(app, caller, id, 403, Some(message)).await;
-    }
-    let input = Input::IssueTransition(Box::new(IssueTransitionInput {
-        id,
-        expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
-        status: Status::Todo,
-        evidence: None,
-    }));
-    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
-    // A double tap is the same write.
-    let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
-    let deadline = Deadline::now() + DEADLINE;
-    match api::run(
-        app,
-        caller,
-        op,
-        input,
-        Some(key),
-        deadline,
-        api::Source::Rest(None),
-    )
-    .await
-    {
-        Ok(_) => Ok(redirect(path)),
-        Err(
-            code @ (ErrorCode::StaleRevision
-            | ErrorCode::InvalidTransition
-            | ErrorCode::IdempotencyConflict),
-        ) => {
-            let message = "This issue changed while the page was open. Here is the current version, nothing was reopened.";
-            issue_page(app, caller, id, code.http_status(), Some(message)).await
-        }
-        Err(code) => Err(code),
-    }
 }
 pub(super) async fn wiki_post(
     State(app): AppRef,
@@ -669,7 +666,7 @@ pub(super) async fn issue(
         match person(&app, &parts).await? {
             Some(caller) => {
                 let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-                issue_page(&app, &caller, id, 200, None).await
+                issue_page(&app, &caller, id, all(&parts), 200, None, "").await
             }
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
@@ -685,13 +682,13 @@ pub(super) async fn wiki(
     let run = async {
         let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
         match person(&app, &parts).await? {
-            Some(caller) => wiki_page(&app, &caller, slug).await,
+            Some(caller) => wiki_page(&app, &caller, slug, all(&parts)).await,
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
     };
     run.await.unwrap_or_else(unread)
 }
-fn unread(code: ErrorCode) -> Response {
+pub(super) fn unread(code: ErrorCode) -> Response {
     match code {
         ErrorCode::NotFound => missing(),
         code => failed(code),
@@ -707,20 +704,34 @@ fn whose(proof: &Vouched, name: Option<&str>) -> String {
         (VouchedBy::Agent, None) => "An agent".into(),
     }
 }
-const CUT: &str = "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>";
+/// Somebody asked for all of a long text.
+fn all(parts: &Parts) -> bool {
+    parts.uri.query() == Some("all=1")
+}
+fn part(full: bool) -> &'static str {
+    if full {
+        "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>"
+    } else {
+        "<p class=\"more\"><a href=\"?all=1\">This is not all of it. Show all</a></p>"
+    }
+}
 
-async fn issue_page(
+/// `typed` is a comment that was not taken.
+pub(super) async fn issue_page(
     app: &App,
     caller: &Caller,
     id: Id,
+    full: bool,
     status: u16,
     message: Option<&str>,
+    typed: &str,
 ) -> Result<Response, ErrorCode> {
+    let room = |short| if full { WHOLE } else { short };
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let issue = sqlx::query(&format!(
-        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,p.name AS project,a.name AS assignee
+        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.project_id,i.assignee_id,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
@@ -745,7 +756,7 @@ async fn issue_page(
     )
     .bind(viewer.workspace)
     .bind(id)
-    .bind(COMMENTS)
+    .bind(if full { 500 } else { COMMENTS })
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
@@ -755,16 +766,21 @@ async fn issue_page(
     if let Some(proof) = &proof {
         cited = rights::cited(&mut tx, &viewer, Some(id), &proof.source_ref).await?;
         if let Some(actor) = proof.who {
-            who = Some(actor_name(&mut tx, viewer.workspace, actor).await?);
+            who = Some(super::actor(&mut tx, viewer.workspace, actor).await?.0);
         }
     }
+    let within = (&mut tx, &viewer);
+    let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
     drop(tx);
 
     let number: i64 = issue.get("number");
-    let mut facts = Bounded::new(9_000);
+    let mut facts = Bounded::new(room(9_000));
     let mut fact = |label: &str, text: &str| {
         if !text.is_empty() {
-            facts.push(&format!("<dt>{label}</dt><dd>{}</dd>", cut(text, 800)));
+            facts.push(&format!(
+                "<dt>{label}</dt><dd>{}</dd>",
+                cut(text, room(800))
+            ));
         }
     };
     let or = |name: &str, none: &str| {
@@ -802,46 +818,40 @@ async fn issue_page(
             None => format!("<dt>Source</dt><dd>{text}</dd>"),
         });
     }
-    let mut body = Bounded::new(10_000);
+    let mut body = Bounded::new(room(10_000));
     markdown(&or("body", ""), &mut body);
     let private = if issue.get::<&str, _>("scope") == "private" {
         "<span class=\"chip\">Private</span>"
     } else {
         ""
     };
-    let again = if matches!(issue.get("status"), "done" | "canceled") {
-        let path = format!("/issues/{id}");
-        format!(
-            "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button name=\"action\" value=\"reopen\">Reopen</button></form>",
-            csrf(app, &holder(caller), &path),
-            issue.get::<i64, _>("rev")
-        )
-    } else {
-        String::new()
-    };
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to inbox</a></p></div>
-<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{again}</article>",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
         facts.html,
         body.html,
-        if body.full || facts.full { CUT } else { "" }
+        if body.full || facts.full {
+            part(full)
+        } else {
+            ""
+        }
     );
     if let Some(first) = comments.first() {
-        let mut out = Bounded::new(12_000);
+        let left = room(CARD.saturating_sub(main.len()));
+        let mut out = Bounded::new(left);
         let mut shown = 0;
         for comment in &comments {
             let at: Time = comment.get("created_at");
-            let mut piece = Bounded::new(6_000);
+            let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             markdown(comment.get("body"), &mut piece);
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(comment.get("name"), 80),
                 at.format("%b %-d, %Y, %H:%M UTC"),
                 piece.html,
-                if piece.full { CUT } else { "" }
+                if piece.full { part(full) } else { "" }
             ));
             if !fits {
                 break;
@@ -850,25 +860,36 @@ async fn issue_page(
         }
         let total: i64 = first.get("total");
         let older = if total > shown {
-            format!(
-                "<p class=\"fine\">{} older in the Zack app.</p>",
-                total - shown
-            )
+            let older = total - shown;
+            if full {
+                format!("<p class=\"fine\">{older} older in the Zack app.</p>")
+            } else {
+                format!("<p class=\"more\"><a href=\"?all=1\">Show {older} older</a></p>")
+            }
         } else {
             String::new()
         };
-        let _ = write!(
-            main,
-            "<section class=\"card\"><h2>Comments, newest first</h2>{}{older}</section>",
-            out.html
-        );
+        let _ = write!(main, "{}{older}", out.html);
     }
-    let title = format!("Z-{number}");
-    Ok(layout(status, &title, " class=\"wide\"", &main))
+    main.push_str("</section>");
+    let extra = 6 * typed.len() + if full { 4 * WHOLE } else { 0 };
+    Ok(phone::shell(
+        status,
+        &format!("Z-{number}"),
+        "",
+        extra,
+        &main,
+    ))
 }
 
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.
-async fn wiki_page(app: &App, caller: &Caller, slug: String) -> Result<Response, ErrorCode> {
+async fn wiki_page(
+    app: &App,
+    caller: &Caller,
+    slug: String,
+    full: bool,
+) -> Result<Response, ErrorCode> {
+    let room = |short| if full { WHOLE } else { short };
     let input = PageGetInput {
         r#ref: Ref::Wiki(slug),
         version: None,
@@ -885,18 +906,17 @@ async fn wiki_page(app: &App, caller: &Caller, slug: String) -> Result<Response,
     let known = fetch(app, caller, Input::FactList(Box::new(input))).await?;
     let known: List<Fact> = serde_json::from_value(known).map_err(|_| ErrorCode::Unavailable)?;
 
-    let mut text = Bounded::new(18_000);
+    let mut text = Bounded::new(room(18_000));
     markdown(&page.markdown, &mut text);
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to inbox</a></p></div>
-<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
+        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
         page.updated_at.format("%b %-d, %Y"),
         cut(&page.title, 180),
         text.html,
-        if text.full { CUT } else { "" }
+        if text.full { part(full) } else { "" }
     );
-    let mut facts = Bounded::new(10_000);
+    let mut facts = Bounded::new(room(10_000));
     for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
@@ -908,7 +928,7 @@ async fn wiki_page(app: &App, caller: &Caller, slug: String) -> Result<Response,
     }
     if !facts.html.is_empty() {
         let more = if facts.full || known.cursor.is_some() {
-            CUT
+            part(full)
         } else {
             ""
         };
@@ -918,7 +938,8 @@ async fn wiki_page(app: &App, caller: &Caller, slug: String) -> Result<Response,
             facts.html
         );
     }
-    Ok(layout(200, &page.title, " class=\"wide\"", &main))
+    let extra = if full { 2 * WHOLE } else { 0 };
+    Ok(phone::shell(200, &page.title, "", extra, &main))
 }
 
 #[cfg(test)]

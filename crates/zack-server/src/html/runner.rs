@@ -156,8 +156,8 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             "off" => (false, false),
             _ => return Err(ErrorCode::InvalidInput),
         };
-        if allow && (form.connection.is_none() || form.project.is_none() || !readable(&form.folder))
-        {
+        let project_id: Option<Id> = form.project.parse().ok();
+        if allow && (form.connection.is_none() || project_id.is_none() || !readable(&form.folder)) {
             return Err(ErrorCode::InvalidInput);
         }
         let p = caller.principal;
@@ -176,7 +176,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         let project = "UPDATE projects SET starts_work=$4 WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND id=$3 AND archived_at IS NULL";
         for (kind, id, sql) in [
             ("connection", form.connection, &*computer),
-            ("project", form.project, project),
+            ("project", project_id, project),
         ] {
             let Some(id) = id else { continue };
             let done = sqlx::query(sql)
@@ -199,7 +199,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             )
             .bind(p.workspace)
             .bind(form.connection)
-            .bind(form.project)
+            .bind(project_id)
             .bind(p.actor)
             .bind(&form.folder)
             .execute(&mut *tx)

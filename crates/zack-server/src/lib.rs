@@ -5,8 +5,10 @@ pub mod auth;
 pub mod health;
 pub mod html;
 pub mod keys;
+mod mail;
 pub mod mcp;
 pub mod oauth;
+pub mod people;
 pub mod pool;
 pub mod private;
 mod runner;
@@ -16,6 +18,7 @@ pub mod sweep;
 pub mod sync;
 pub mod vault;
 pub mod webhooks;
+mod webpush;
 
 use axum::{
     Router,
@@ -106,6 +109,7 @@ pub struct App {
     pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     slack: slack::Api,
+    pub(crate) push: webpush::Post,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -361,9 +365,6 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
-pub fn build_router(core: Arc<Core>) -> Router {
-    build_router_with(core, ServerConfig::from_env())
-}
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let app = Arc::new(App {
         keys: keys::KeyRing::new(core.root.as_ref()),
@@ -371,12 +372,14 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         slack: slack::Api::new(),
+        push: webpush::Post::new(),
         home: OnceLock::new(),
         core,
         config,
     });
     if let Some(stop) = app.config.stopping.clone() {
-        tokio::spawn(slack::run(app.clone(), stop));
+        tokio::spawn(slack::run(app.clone(), stop.clone()));
+        tokio::spawn(html::push::run(app.clone(), stop));
     }
     Router::new()
         .merge(api::routes())
