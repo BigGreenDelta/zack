@@ -7,6 +7,7 @@ pub mod fsm;
 pub mod loopback;
 pub mod mark;
 pub mod origin;
+pub mod pass;
 pub mod place;
 pub mod proof;
 pub mod registry;
@@ -15,6 +16,7 @@ pub mod types;
 pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;
+pub use pass::*;
 pub use registry::{Input, OPERATIONS, Operation, described, operation, ops_for_agents};
 pub use types::*;
 
