@@ -1183,7 +1183,11 @@ fn withheld(status: u16) -> Response {
 }
 /// An agent's name starts with the logo of its tool, a person's with nothing.
 fn logo(agent: bool, name: &str) -> String {
-    agent.then(|| mark::one(name)).unwrap_or_default()
+    if agent {
+        mark::one(name)
+    } else {
+        String::new()
+    }
 }
 fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&str>) -> Response {
     if d.withheld {
