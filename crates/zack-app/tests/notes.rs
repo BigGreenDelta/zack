@@ -161,7 +161,6 @@ fn no_toast_covers_a_field() {
         ),
         ("a new issue", vec![Act::New(String::new())]),
         ("a new project", vec![Act::NewProject]),
-        ("a new key", vec![Act::OpenVault, Act::AddKey]),
         ("connect", vec![Act::Connect]),
         ("the palette", vec![Act::Palette]),
     ];

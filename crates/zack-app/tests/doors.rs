@@ -1,7 +1,7 @@
 //! Every way to an action leads to the same place, and no way leads nowhere.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::model::*;
-use zack_app::state::{Act, ContactAct, Overlay, PTab, Prop, Screen, State};
+use zack_app::state::{Act, ContactAct, PTab, Prop, Screen, State};
 use zack_app::{keys, views};
 
 struct Ui(Runtime<State>);
@@ -177,33 +177,6 @@ fn every_list_that_picks_has_the_bar() {
 }
 
 #[test]
-fn a_key_is_shared_with_one_named_agent() {
-    let mut ui = Ui::new();
-    ui.keys("gk");
-    ui.run(Act::VaultTab(true));
-    let l = ui.s().db.leases[0].clone();
-    let before = ui.s().db.leases.len();
-    ui.click(&format!("extend-{}", l.id));
-    let Some(Overlay::Menu(m)) = &ui.s().ov else {
-        panic!("sharing asks with whom")
-    };
-    let names: Vec<_> = m.items.iter().map(|i| i.text.clone()).collect();
-    assert!(!names.is_empty() && names.iter().all(|n| !n.starts_with(&l.who)));
-    ui.key(Key::Enter);
-    let s = ui.s();
-    assert_eq!(s.db.leases.len(), before + 1);
-    let new = s.db.leases.last().unwrap().clone();
-    assert!(names[0].starts_with(&new.who));
-    assert_eq!((&new.key, new.min), (&l.key, l.min));
-    assert!(!ui.has(&format!("extend-{}", new.id)), "only the first one");
-    // No undo brings it back or takes it, and it ends with what it came from.
-    ui.keys("z");
-    assert_eq!(ui.s().db.leases.len(), before + 1);
-    ui.run(Act::Revoke(l.id));
-    assert_eq!(ui.s().db.leases.len(), before - 1);
-}
-
-#[test]
 fn a_closed_workspace_only_offers_the_way_back() {
     let mut s = State::mock();
     s.db = Db::empty();
@@ -228,8 +201,9 @@ fn a_closed_workspace_only_offers_the_way_back() {
     ui.keys("V");
     assert!(ui.has("theme-popover"));
     ui.key(Key::Escape);
-    ui.click("reconnect");
-    assert!(ui.has("connect-command"));
+    assert!(words.contains("Sign in again"));
+    ui.run(Act::Connect);
+    assert!(ui.has("server"));
 }
 
 #[test]

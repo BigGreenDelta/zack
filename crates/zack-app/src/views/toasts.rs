@@ -5,7 +5,7 @@ use rune_headless::toast::{ToastEntry, VISIBLE};
 
 /// Everything a person types into, and the bar of a selection. No toast lies over them. A test walks
 /// through the app and fails if a field is missing here.
-pub const KEEP_FREE: [&str; 25] = [
+pub const KEEP_FREE: [&str; 23] = [
     "issue-title",
     "issue-desc",
     "comment",
@@ -28,8 +28,6 @@ pub const KEEP_FREE: [&str; 25] = [
     "proof-note",
     "question-input",
     "server",
-    "key-name",
-    "key-value",
     "capsule",
 ];
 const EDGE: f32 = 20.0;

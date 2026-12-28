@@ -374,8 +374,6 @@ pub struct Lease {
     pub who: String,
     pub machine: String,
     pub min: i64,
-    /// Passed on from another agent's access. Only that one can be shared.
-    pub shared: bool,
     pub remote: Option<Remote>,
 }
 

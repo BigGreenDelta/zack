@@ -9,6 +9,7 @@ pub mod motion;
 pub mod overlays;
 pub mod projects;
 pub mod toasts;
+pub mod welcome;
 pub mod widgets;
 pub mod wiki;
 
@@ -90,6 +91,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),
     };
+    if s.welcome.is_some() {
+        return root
+            .child(welcome::view(s, size))
+            .children(overlays::view(s, size))
+            .children(toasts::view(s, cx, size));
+    }
     let content = match s.screen {
         _ if s.locked.is_some() => closed(s),
         // Every workspace has at least you in it. Until then nothing can be said about it.
@@ -134,6 +141,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .mt(8.0)
             .mr(8.0)
             .mb(8.0)
+            .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
     ));
@@ -152,34 +160,28 @@ fn closed(s: &State) -> El {
         1 => Some("1 change is kept on this device".to_string()),
         n => Some(format!("{n} changes are kept on this device")),
     };
-    // A worker that stopped comes back with a restart, not with a new sign-in.
-    let again = !s.live.as_ref().is_some_and(|l| l.stopped());
     let more = col()
         .gap(14.0)
         .items_center()
         .children(kept.map(|k| txt(k, num(BODY), t.ink2)))
-        .children(again.then(|| {
-            button(
-                t,
-                Kind::Secondary,
-                Some(&icons::PLUG),
-                "Reconnect",
-                "",
-                Act::Connect,
-            )
-            .key("reconnect")
-        }))
-        .children(inbox::interrupted_alone(s));
+        .children(inbox::interrupted_alone(s))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Sign in again",
+            "",
+            Act::SignIn,
+        ));
     let why = s.locked.as_deref().unwrap_or_default();
     empty(t, "Workspace closed", why, Some(more)).role("status")
 }
 
-/// Edits an older version left behind. Nothing sends them, so this says where they are.
-fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
-    let text = l.notice();
-    let read = format!("Read them with zack-app --unsent \"{}\"", l.path.display());
+/// A line above the panel that stays until the person did something about it.
+fn notice(t: &Tokens, key: String, text: &str, more: Option<String>, action: El) -> El {
+    let more = more.map(|more| para(more, META, t.ink2));
     row()
-        .key(format!("legacy-{n}"))
+        .key(key)
         .mb(8.0)
         .pl(14.0)
         .pr(8.0)
@@ -190,21 +192,33 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         .fill(t.panel)
         .border(1.0, t.line)
         .role("status")
-        .label(&*text)
+        .label(text)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(para(&*text, MEDIUM, t.ink))
-                .child(para(read, META, t.ink2)),
+                .child(para(text, MEDIUM, t.ink))
+                .children(more),
         )
-        .child(icon_button(
-            t,
-            &icons::X,
-            "Hide until the next start",
-            Act::HideLegacy(n),
-        ))
+        .child(action)
+}
+/// Edits an older version left behind. Nothing sends them, so this says where they are.
+fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
+    let read = format!("Read them with zack-app --unsent \"{}\"", l.path.display());
+    let hide = icon_button(
+        t,
+        &icons::X,
+        "Hide until the next start",
+        Act::HideLegacy(n),
+    );
+    notice(t, format!("legacy-{n}"), &l.notice(), Some(read), hide)
+}
+/// The sign-in ended without a clear answer about the agents.
+fn agents_open(t: &Tokens, text: &str) -> El {
+    let again = button(t, Kind::Secondary, None, "Try again", "", Act::SignIn);
+    let more = "You approve once more in your browser.".to_string();
+    notice(t, "agents-open".into(), text, Some(more), again)
 }
 
 /// A line of the sidebar.
@@ -431,13 +445,13 @@ fn sidebar(s: &State) -> El {
         o = if s.mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut("Demo data · Connect", META, t.ink2))
+            o.child(cut("Sample data · Sign in", META, t.ink2))
         };
         let o = o
             .role("button")
-            .label("Demo data. Connect a workspace")
-            .help("Connect a workspace")
-            .on_press(on(Act::Connect));
+            .label("Sample data. Sign in")
+            .help("Everything here is invented. Sign in to see your own workspace")
+            .on_press(on(Act::SignIn));
         e = e.child(focusable(o, t));
     }
     if s.offline {

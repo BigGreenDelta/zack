@@ -180,16 +180,7 @@ fn vault(s: &State) -> El {
     let rows = s.db.leases.iter().map(|l| {
         let id = format!("l:{}", l.id);
         let ends = if l.min < 10 { t.needs.ink } else { t.ink };
-        let mut acts = hang(ACTS_W);
-        if !l.shared && s.sure.as_ref() != Some(&id) {
-            let e = ghost(t, "Share with agent", t.ink2, Act::Extend(l.id.clone()));
-            acts = acts
-                .child(
-                    e.label(format!("Share {} of {} with another agent", l.key, l.who))
-                        .key(format!("extend-{}", l.id)),
-                )
-                .child(el().size(1.0, 14.0).mx(2.0).fill(t.line2));
-        }
+        let acts = hang(ACTS_W);
         table_row(t)
             .key(format!("lease-{}", l.id))
             .child(cell(KEY_W, row().child(cut(&l.key, MONO, t.ink))))
@@ -295,7 +286,7 @@ fn vault(s: &State) -> El {
                     t,
                     Kind::Secondary,
                     Some(&icons::PLUS),
-                    "Add key",
+                    "Add key in browser",
                     "",
                     Act::AddKey,
                 )
