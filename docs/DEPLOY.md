@@ -45,7 +45,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_PUBLIC_ORIGIN` | yes | `https://` origin people use. Replaces `BETTER_AUTH_URL` |
 | `ZACK_PREVIOUS_REQUEST_SECRET_KEY` | only during a rotation in v2 | The key before the current one. **Leave it unset for the import**, see [Vault keys](#vault-keys) |
 | `ZACK_KEY_EPOCH` | from the first rotation in v2 on | Number of the current key. Default 1, or 2 while a previous key is set. Keep it after the previous key is gone |
-| `ZACK_WORKSPACE_ID` | only with several workspaces in use | At every start the server finds the one workspace that has people, or makes one. With several in use it picks none until this names one. A value that is not a UUID stops the start |
+| `ZACK_WORKSPACE_ID` | only with several workspaces in use | The server finds the one workspace that has people, or makes one while there is none. With several in use it picks none and says so at the start, until this names one. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
 | `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [The first owner and invited people](#people) get in without mail. A second device, or the same one after 30 days, needs a code |
@@ -62,7 +62,9 @@ The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on 
 - **The first owner.** While nobody is here, every start prints one link to the log. Whoever opens it, and types a name and an address, is the owner. It works once, for one hour, and a new start replaces it. Keep the log private until then.
 - **Colleagues.** An owner opens `/people`, types a name, picks a role and sends the link. It works once, for 7 days. Work can be assigned to the person right away. A new link, or removing the person, ends the one before.
 - **With mail set up**, whoever opens an invitation also has to enter a code sent to their address. If the invitation names an address, only that one works, so forwarding the link does not help. Without mail, whoever holds the link gets in.
-- **Removing** somebody ends their sessions, their agents and their keys at once. What they wrote stays under their name. The last owner cannot be removed.
+- **Removing** somebody ends their sessions, their agents and their keys at once. What they wrote stays under their name. What waited for them goes back to whoever asked. The last owner cannot be removed.
+- **Their key collections** go to somebody who is in them already, approvers first, then writers. A collection nobody else is in stays closed, and nobody gets into it. The page says which is which before the button.
+- **Inviting them again** gives back their name, their work and everything shared. What only they could see stays closed until they enter a code mailed to the address they had before: a link shows that somebody was invited, not who they are. Without mail, `zack-server --sign-in-link <address>` opens it. Whoever controls the mailbox is the person.
 - **Locked out**, because no mail is set up or an address no longer works? On the machine of the server, `zack-server --sign-in-link` prints a link that signs the owner in. With Docker: `docker compose exec zack zack-server --sign-in-link`. Add an address for somebody else, or when there are several owners. The link works once, for one hour, lets them enter a new address, and shows up in the history. It needs the login of the database, so it never works over the network. Only the link goes to standard output.
 - Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
 
@@ -137,7 +139,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
    `DATABASE_URL` uses `zack_app`, `MIGRATION_DATABASE_URL` uses the owner. Railway's `postgres` login is a superuser and ignores row security. Serving requests with it would switch off tenant isolation in the database.
 
-3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema and prints a link for a first owner. Do not use that link when you import: the people come with the import. Restart the service after the import, so it finds the imported workspace.
+3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema and prints a link for a first owner. Do not use that link when you import: the people come with the import. From the import on, the server belongs to the imported workspace, and the link no longer works.
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
