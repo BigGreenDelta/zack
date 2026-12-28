@@ -1147,14 +1147,11 @@ fn a_refused_private_issue_comes_back_private() {
             f.seen.clear();
         }
         run(&mut ui, Act::Create);
+        // At once: this server answers, but never lists the new issue.
+        let mut all = ui.state.db.issues.iter();
+        assert!(all.any(|i| i.title == "Salaries" && i.private), "{way}");
         let sent = arrived(&mut ui, &fake, "issue.create", 1);
         assert_eq!(sent[0]["fields"]["scope"], "private", "{way}");
-        let stored = |s: &State| {
-            s.db.issues
-                .iter()
-                .any(|i| i.title == "Salaries" && i.private)
-        };
-        wait(&mut ui, way, stored);
     }
 }
 /// The same for an agent. Its new issue comes back with the evidence, in a window without the form.
