@@ -50,9 +50,10 @@ struct Seen {
     from: f64,
 }
 /// A text on the card as layout drew it.
-#[derive(Default)]
 struct Line {
-    /// x, y, width and height in the window. None until layout has reported.
+    text: String,
+    style: TextStyle,
+    /// x, y, width and height in the window. None until it was measured since the card appeared.
     rect: Option<[f32; 4]>,
     /// Some character is wider than the line.
     wide: bool,
@@ -63,6 +64,10 @@ struct Line {
     seen: Vec<[f32; 2]>,
     /// All of it was in sight, and from this time on that counts.
     from: Option<f64>,
+    /// Where the layout that is being read has it.
+    next: Option<[f32; 4]>,
+    /// This is its first measurement since the card appeared.
+    new: bool,
 }
 /// The version of the card and the place on it.
 type Slot = (u64, String);
@@ -80,7 +85,8 @@ pub(super) struct Sight {
     /// The version of each question whose words were in sight, and from when on that counts. Whoever
     /// has read them may scroll on to the answers.
     read: HashMap<String, (Card, f64)>,
-    /// Every text on the card, and the part of the window it can be seen in.
+    /// Every text on the card, and the part of the window it can be seen in. [`State::measure`] takes
+    /// them all from one layout. A line of one layout in the pane of another was never on screen.
     lines: HashMap<Slot, Line>,
     pane: Option<[f32; 4]>,
     /// Some text is cut off.
@@ -236,6 +242,7 @@ impl State {
                 let was = (s.sight.cut, s.sight.unread);
                 if tx.window_visible() {
                     s.sight.appear(card.clone(), tx.clock());
+                    s.measure(tx);
                 }
                 if was == (s.sight.cut, s.sight.unread) {
                     tx.live_only();
@@ -265,24 +272,43 @@ impl State {
     /// The pane that the card scrolls in. Beyond its edges nobody sees anything.
     pub fn frame(&self, pane: El) -> El {
         pane.on_layout_tx(|s: &mut State, rect, tx: &mut Tx| {
-            let wide = |r: [f32; 4]| [r[0], r[2]];
-            if s.sight.pane.map(wide) != Some(wide(rect)) {
-                s.sight.lines.retain(|_, l| !l.gone);
+            if s.sight.pane.is_none_or(|r| moved(r, rect)) {
+                s.measure(tx);
             }
-            s.sight.pane = Some(rect);
-            s.reported(None, tx);
+            tx.live_only();
         })
     }
-    /// After a report: what is in sight now, and whether a text is cut off. If that has changed, other
-    /// answers stand there, and no key that was on its way to the ones before may hit them.
-    fn reported(&mut self, new: Option<&Slot>, tx: &mut Tx) {
-        let was = (self.sight.cut, self.sight.unread);
+    /// Its key.
+    pub fn pane(&self) -> String {
+        format!("card-{}", self.item.as_deref().unwrap_or_default())
+    }
+    /// Layout moved something. Its reports come one by one, so none of them is judged by itself: what
+    /// counts is read from the finished layout, the pane and every text at once.
+    fn measure(&self, tx: &mut Tx) {
+        for at in self.sight.lines.keys().cloned() {
+            tx.read_layout(key(&at), move |s: &mut State, rect, tx| {
+                if let Some(l) = s.sight.lines.get_mut(&at) {
+                    l.next = rect;
+                }
+                tx.live_only();
+            });
+        }
+        tx.read_layout(self.pane(), |s: &mut State, pane, tx| s.measured(pane, tx));
+    }
+    /// What is in sight now, and whether a text is cut off. If that has changed, other answers stand
+    /// there, and no key that was on its way to the ones before may hit them.
+    fn measured(&mut self, pane: Option<[f32; 4]>, tx: &mut Tx) {
+        let Some(pane) = pane else {
+            return tx.live_only();
+        };
+        let (was, now) = ((self.sight.cut, self.sight.unread), tx.clock());
+        self.sight.lay(pane, now);
         if !self.covered() && tx.window_visible() {
-            self.sight.look(new, tx.clock() + SETTLE);
+            self.sight.look(now + SETTLE);
         }
         self.sight.judge();
         if self.sight.cut != was.0 {
-            self.sight.swapped(tx.clock());
+            self.sight.swapped(now);
         } else if self.sight.unread == was.1 {
             tx.live_only();
         }
@@ -542,6 +568,10 @@ impl State {
         true
     }
 }
+/// By more than what Rune itself does not report.
+fn moved(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.5)
+}
 fn key((print, slot): &Slot) -> String {
     format!("text-{print:x}-{slot}")
 }
@@ -567,22 +597,16 @@ impl Sheet<'_> {
             .shrink()
             .key(key(&at))
             .on_mount(move |s: &mut State, tx: &mut Tx| {
-                s.sight.lines.insert(new.clone(), Line::default());
+                let line = Line::new(text.clone(), style);
+                s.sight.lines.insert(new.clone(), line);
                 tx.live_only();
             })
             .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut Tx| {
-                let l = s.sight.lines.entry(at.clone()).or_default();
-                let size = |r: [f32; 4]| [r[2], r[3]];
-                let first = l.rect.is_none();
-                if l.rect.map(size) != Some(size(rect)) {
-                    let how = RichLayoutOptions::new().wrap_anywhere();
-                    let need = measure_with(&text, &[], style, Some(rect[2]), how).0;
-                    l.wide = need > rect[2] + 1.0;
-                    // The lines break at other places now.
-                    l.seen.clear();
+                let known = s.sight.lines.get(&at).and_then(|l| l.rect);
+                if known.is_none_or(|r| moved(r, rect)) {
+                    s.measure(tx);
                 }
-                l.rect = Some(rect);
-                s.reported(first.then_some(&at), tx);
+                tx.live_only();
             })
             .on_unmount(move |s: &mut State, tx: &mut Tx| {
                 let (stays, pane) = (s.item == on, s.sight.pane);
@@ -597,6 +621,37 @@ impl Sheet<'_> {
     }
 }
 impl Line {
+    fn new(text: String, style: TextStyle) -> Self {
+        Self {
+            text,
+            style,
+            rect: None,
+            next: None,
+            wide: false,
+            gone: false,
+            seen: vec![],
+            from: None,
+            new: true,
+        }
+    }
+    /// Takes over where the finished layout put it.
+    fn lay(&mut self, now: f64) {
+        // What has left the card keeps its last place.
+        let Some(rect) = self.next.take() else {
+            return;
+        };
+        self.new = self.rect.is_none();
+        let size = |r: [f32; 4]| [r[2], r[3]];
+        if self.rect.map(size) != Some(size(rect)) {
+            let how = RichLayoutOptions::new().wrap_anywhere();
+            let need = measure_with(&self.text, &[], self.style, Some(rect[2]), how).0;
+            self.wide = need > rect[2] + 1.0;
+            // The lines break at other places now. A glimpse of all of it was not enough.
+            self.seen.clear();
+            self.from = self.from.filter(|from| now >= *from);
+        }
+        self.rect = Some(rect);
+    }
     fn cut(&self, pane: Option<[f32; 4]>) -> bool {
         let (Some([x, _, w, _]), Some([left, _, room, _])) = (self.rect, pane) else {
             return self.wide;
@@ -652,10 +707,11 @@ impl Sight {
             chosen,
             card,
         });
-        // What it says beside that moment is in sight right away.
         self.lines.retain(|_, l| !l.gone);
-        self.look(None, 0.0);
-        self.judge();
+        // Where they were behind whatever covered the card counts for nothing.
+        for l in self.lines.values_mut() {
+            l.rect = None;
+        }
     }
     /// The card on screen, also while something covers it.
     fn on_screen(&self) -> Option<&Card> {
@@ -666,13 +722,22 @@ impl Sight {
         let print = self.on_screen().map(|c| c.print);
         self.lines.iter().filter(move |(at, _)| Some(at.0) == print)
     }
+    /// Takes over one finished layout.
+    fn lay(&mut self, pane: [f32; 4], now: f64) {
+        let wide = |r: [f32; 4]| [r[0], r[2]];
+        if self.pane.map(wide) != Some(wide(pane)) {
+            self.lines.retain(|_, l| !l.gone);
+        }
+        self.pane = Some(pane);
+        self.lines.values_mut().for_each(|l| l.lay(now));
+    }
     /// Every text that is in sight now. One that was so from the start costs no wait of its own.
-    fn look(&mut self, new: Option<&Slot>, from: f64) {
+    fn look(&mut self, from: f64) {
         let (Some(pane), Some(print)) = (self.pane, self.on_screen().map(|c| c.print)) else {
             return;
         };
-        for (at, l) in self.lines.iter_mut().filter(|(at, _)| at.0 == print) {
-            l.look(pane, if new == Some(at) { 0.0 } else { from });
+        for (_, l) in self.lines.iter_mut().filter(|(at, _)| at.0 == print) {
+            l.look(pane, if l.new { 0.0 } else { from });
         }
     }
     fn judge(&mut self) {

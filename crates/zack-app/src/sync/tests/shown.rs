@@ -1107,6 +1107,49 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     }
 }
 
+/// The old lines would fit the new window, and the new lines do not. No layout ever had both.
+#[test]
+fn a_window_that_gets_narrower_and_higher_at_once_shows_only_what_it_shows() {
+    let text = format!("{}Total 1999", format!("{}\n", "W".repeat(24)).repeat(17));
+    let resized = || {
+        let mut d = Desk::new("i2");
+        d.ui.set_viewport((1440.0, 600.0), 1.0);
+        d.sync(|d| rewrites(d, 0, "Short", &text));
+        d.wait(1.0);
+        assert!(d.below("1999") > 0.0 && d.ui.state.unread());
+        let old = d.below("1999");
+        d.ui.set_viewport((960.0, 900.0), 1.0);
+        d.next(0.0);
+        d.wait(1.0);
+        assert!(old < 300.0, "the old lines fit the new height");
+        assert!(d.below("1999") > 0.0 && d.ui.state.unread());
+        d
+    };
+    let mut d = resized();
+    d.keys("1");
+    d.ignored(REST);
+    assert_eq!(d.sent(), []);
+    let mut d = resized();
+    assert!(d.enters("1999") > 0);
+    assert_eq!(d.answered("i2")["decision"], "approve");
+
+    // What was read to its end before stays read.
+    let mut d = Desk::new("i2");
+    d.ui.set_viewport((1440.0, 600.0), 1.0);
+    d.sync(|d| rewrites(d, 0, "Short", &text));
+    d.wait(1.0);
+    while d.ui.state.unread() {
+        d.enter();
+        d.wait(0.5);
+    }
+    d.ui.set_viewport((960.0, 900.0), 1.0);
+    d.next(0.0);
+    d.wait(1.0);
+    assert!(!d.ui.state.unread());
+    d.keys("1");
+    assert_eq!(d.answered("i2")["decision"], "approve");
+}
+
 #[test]
 fn a_card_in_sight_takes_one_enter() {
     let mut d = Desk::new("i2");

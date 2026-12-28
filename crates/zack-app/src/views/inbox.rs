@@ -67,9 +67,8 @@ pub fn view(s: &State, width: f32) -> El {
             empty(t, "Nobody is waiting for you", &body, line)
         }
     };
-    let key = s.item.clone().unwrap_or_default();
     let page = row().grow(1.0).min_h(0.0);
-    let pane = scroll(&format!("card-{key}"))
+    let pane = scroll(&s.pane())
         .fill(t.recess)
         .px(32.0)
         .pt(32.0)
@@ -380,20 +379,20 @@ fn changes(sheet: &Sheet, x: &Suggested, room: f32) -> El {
     let mut e = col().gap(10.0).mt(8.0);
     for (n, l) in shown.iter().enumerate() {
         let name = sheet.text(&format!("field-{n}"), &l.field, META, t.ink3);
-        let arrow = || ic(&icons::RIGHT, 12.0, t.ink3);
         let after = sheet.text(&format!("after-{n}"), &l.after, CONTEXT, t.ink);
         let value = match &l.before {
             None => after,
             Some(b) => {
                 let before = sheet.text(&format!("before-{n}"), b, CONTEXT, t.ink3);
-                if beside([(b, CONTEXT), (&l.after, CONTEXT)], 28.0, room) {
-                    row().gap(8.0).items_center()
+                let both = [(b.as_str(), CONTEXT), (l.after.as_str(), CONTEXT)];
+                let (line, arrow) = if beside(both, 28.0, room) {
+                    (row().gap(8.0).items_center(), &icons::RIGHT)
                 } else {
-                    col().gap(4.0)
-                }
-                .child(before)
-                .child(arrow())
-                .child(after)
+                    (col().gap(4.0), &icons::ARROWDOWN)
+                };
+                line.child(before)
+                    .child(ic(arrow, 12.0, t.ink3))
+                    .child(after)
             }
         };
         e = e.child(col().child(name).child(value));
@@ -482,14 +481,14 @@ fn route(sheet: &Sheet, a: &Ask, room: f32) -> El {
             )
     };
     // Two badges, the arrow and the gaps take 120.
-    let line = if beside([(&a.from, MEDIUM), (&a.to, MEDIUM)], 120.0, room) {
-        row().gap(14.0).items_center()
+    let (line, arrow) = if beside([(&a.from, MEDIUM), (&a.to, MEDIUM)], 120.0, room) {
+        (row().gap(14.0).items_center(), &icons::RIGHT)
     } else {
-        col().gap(8.0).items_start()
+        (col().gap(8.0).items_start(), &icons::ARROWDOWN)
     };
     line.mt(16.0)
         .child(side("giver", &a.from, ""))
-        .child(ic(&icons::RIGHT, 16.0, t.ink3))
+        .child(ic(arrow, 16.0, t.ink3))
         .child(side("taker", &a.to, ", waiting"))
 }
 

@@ -73,6 +73,7 @@ fn read_on(_: &mut Db, a: &mut Ask) {
 fn suggests(a: &mut Ask, q: &str, card: zack_proto::card::Card) {
     let x = Suggested::new(card, "/approve/x".into());
     a.kind = AskKind::Proposal;
+    a.issue = "Z-42".into();
     a.q = q.into();
     a.opts = x.options();
     a.suggested = Some(x);
