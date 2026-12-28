@@ -4355,6 +4355,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "yaml-rust2",
  "zack-core",
+ "zack-hands",
  "zack-proto",
  "zeroize",
 ]

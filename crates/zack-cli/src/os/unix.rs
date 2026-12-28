@@ -25,7 +25,7 @@ mod process;
 pub mod service;
 mod terminal;
 pub use channel::{
-    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+    Line, Listener, accept, answers, bind, connect, finish, line_in, listener_at, same_user, unbind,
 };
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
 pub use process::{
@@ -156,6 +156,10 @@ pub fn exit_code(status: ExitStatus) -> u8 {
         Some(code) => code as u8,
         None => 128 + status.signal().unwrap_or(0) as u8,
     }
+}
+/// What unpacks an archive.
+pub fn unpacker() -> PathBuf {
+    "tar".into()
 }
 /// The program that a person or a file calls by this name. The system finds it itself.
 pub fn program(name: &str) -> PathBuf {

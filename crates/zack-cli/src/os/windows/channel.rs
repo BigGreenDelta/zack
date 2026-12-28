@@ -119,6 +119,11 @@ fn instance(name: &OsString, first: bool) -> io::Result<NamedPipeServer> {
     // SAFETY: this is the form that the call wants, and it lives until the call is over.
     unsafe { options.create_with_security_attributes_raw(name, (&raw mut rights).cast()) }
 }
+/// The name of a line that belongs to this folder, in full, so that other programs find it.
+pub fn line_in(folder: &Path) -> std::path::PathBuf {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    format!("{PIPES}zack-agent-{name}").into()
+}
 /// Can be dropped at any time without losing a line.
 pub async fn accept(listener: &mut Listener) -> io::Result<Line> {
     listener.next.connect().await?;

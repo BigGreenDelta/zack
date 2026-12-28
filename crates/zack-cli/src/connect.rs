@@ -2,6 +2,7 @@
 //! repairs that state, and takes it back.
 use crate::{
     adapters::{self, Homes, Launch, Outcome, Report},
+    agent,
     client::{
         CLIENT_ID, Client, Posted, TokenReply, backoff, http_client, normalize_origin, post_oauth,
     },
@@ -505,6 +506,13 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
         let place = store.root().join(legacy::KEPT);
         commands::print_line(&format!(
             "Files of version 1 stay in {}. Delete them when you want.",
+            place.display()
+        ))?;
+    }
+    if store.home().entry(agent::DIR).is_ok() {
+        let place = store.root().join(agent::DIR);
+        commands::print_line(&format!(
+            "The agent of `zack agent`, its sign-in and its talks stay in {}. Delete that folder when you want.",
             place.display()
         ))?;
     }

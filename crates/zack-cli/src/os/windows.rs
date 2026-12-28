@@ -22,7 +22,7 @@ pub(crate) mod security;
 pub mod service;
 mod terminal;
 pub use channel::{
-    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+    Line, Listener, accept, answers, bind, connect, finish, line_in, listener_at, same_user, unbind,
 };
 pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
@@ -189,6 +189,11 @@ pub fn exit_code(status: ExitStatus) -> u8 {
         Some(code) => u8::try_from(code).unwrap_or(1),
         None => 1,
     }
+}
+/// What unpacks an archive. A `tar` of Git may come first in the PATH, and that one reads no zip.
+pub fn unpacker() -> PathBuf {
+    let root = var("SYSTEMROOT").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&root).join(r"System32\tar.exe")
 }
 /// The program that a person or a file calls by this name. The system itself finds only an `.exe`,
 /// and many a tool is a `.cmd`.

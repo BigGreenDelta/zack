@@ -129,6 +129,10 @@ jobs:
             }
           done
           cat "$RUNNER_TEMP/verify.txt"
+      # The agent runs in one container and works in another. Nothing of the first may be found in the second.
+      - name: An agent works on another computer
+        timeout-minutes: 10
+        run: python3 -I scripts/hands-test/run.py
       - run: cargo test --locked -p zack-cli --features migration
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2

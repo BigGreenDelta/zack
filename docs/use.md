@@ -66,6 +66,12 @@ On Windows, Zack works with Claude Code, Codex and OpenCode installed for Window
 
 On a phone, open your server in the browser. There you can read and decide.
 
+## An agent that comes with Zack
+
+`zack agent` opens one in the terminal, in the folder you are in. The first time it downloads itself (about 60 MB) and says how to sign in: type `/login` and choose who does the thinking, for example OpenAI with your ChatGPT plan. That sign-in stays on this computer and never goes to your Zack server. The agent reads the skills in `~/.agents/skills` and can look things up in Zack and write there.
+
+It is [Pi](https://github.com/earendil-works/pi), unchanged, with Zack's name and its own folder. A Pi that you installed yourself stays as it is.
+
 ## Give agents a key
 
 1. Open **Keys** in the browser, at `/keys` on your server, and make a collection, which is a group of keys. Tick who may ask for its keys and who may release them. At first only you may release them.

@@ -20,6 +20,10 @@ pub async fn connect(path: &Path) -> io::Result<Line> {
 pub async fn accept(listener: &mut Listener) -> io::Result<Line> {
     listener.accept().await.map(|(line, _)| line)
 }
+/// The place of a line that belongs to this folder.
+pub fn line_in(folder: &Path) -> std::path::PathBuf {
+    folder.join("line")
+}
 /// Whether somebody listens on this socket file.
 pub fn answers(path: &Path) -> bool {
     std::os::unix::net::UnixStream::connect(path).is_ok()
