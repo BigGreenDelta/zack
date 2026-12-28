@@ -1,9 +1,9 @@
 //! Everything that ends because its time is over. Run on startup and then every hour.
 
 use crate::Core;
-use crate::Tx;
 use crate::access::{Viewer, accountable, db, json, now, object};
-use crate::sync::{Audience, Frame, Origin, hint, next_seq};
+use crate::sync::{Audience, Frame, Origin, hint, swept_seq};
+use crate::{Tx, issue_live};
 use sqlx::{PgPool, Row};
 use zack_proto::{ErrorCode::*, *};
 
@@ -40,16 +40,16 @@ impl SweepReport {
 /// Listing the workspaces needs a pool that is not subject to row security, anything else is `Unavailable`.
 pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
     crate::access::all_workspaces(&core.pool).await?;
-    let workspaces: Vec<Id> = sqlx::query_scalar(
+    let workspaces: Vec<Id> = sqlx::query_scalar(concat!(
         "SELECT w.id FROM workspaces w WHERE
             EXISTS(SELECT FROM proposals WHERE workspace_id=w.id AND state='pending' AND expires_at<=now())
-         OR EXISTS(SELECT FROM issues WHERE workspace_id=w.id AND status='backlog' AND archived_at IS NULL AND expires_at<=now())
+         OR EXISTS(SELECT FROM issues i WHERE i.workspace_id=w.id AND i.status='backlog' AND i.expires_at<=now() AND ",issue_live!(),")
          OR EXISTS(SELECT FROM requests WHERE workspace_id=w.id AND state IN ('pending','open','pending_release','released') AND deadline<=now())
          OR EXISTS(SELECT FROM key_leases WHERE workspace_id=w.id AND state='active' AND expires_at<=now())
          OR EXISTS(SELECT FROM one_use_secrets WHERE workspace_id=w.id AND wrapped_dek IS NOT NULL AND expires_at<=now())
          OR EXISTS(SELECT FROM projects WHERE workspace_id=w.id AND archived_at IS NULL AND quiet_from<=now()-interval '14 days')
          ORDER BY w.id",
-    )
+    ))
     .fetch_all(&core.pool)
     .await
     .map_err(db)?;
@@ -129,7 +129,7 @@ async fn overdue(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hi
         tx.rollback().await.map_err(db)?;
         return Ok((report, None));
     }
-    let through = next_seq(&mut tx, workspace).await?;
+    let through = swept_seq(&mut tx, workspace).await?;
     let hint = hint(&mut tx, workspace, through).await?;
     tx.commit().await.map_err(db)?;
     Ok((report, Some(hint)))
@@ -190,13 +190,16 @@ async fn proposals(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, Er
     count(rows.len())
 }
 
-/// Backlog nobody renewed within a week is canceled. The accountable person can undo it.
+/// Backlog nobody renewed within a week is canceled. The accountable person can undo it. In a project
+/// that came back the week starts anew.
 async fn backlog(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, ErrorCode> {
-    let due: Vec<(Id, Id)> = sqlx::query_as(
+    let due: Vec<(Id, Id)> = sqlx::query_as(concat!(
         "SELECT i.id,COALESCE(a.owner_id,a.id) FROM issues i
          JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=COALESCE(i.assignee_id,i.creator_id)
-         WHERE i.workspace_id=$1 AND i.status='backlog' AND i.archived_at IS NULL AND i.expires_at<=$2 ORDER BY i.expires_at,i.id",
-    )
+         WHERE i.workspace_id=$1 AND i.status='backlog' AND i.expires_at<=$2 AND ",issue_live!(),"
+           AND NOT EXISTS(SELECT FROM projects p WHERE p.workspace_id=$1 AND p.id=i.project_id AND p.quiet_from>$2-interval '7 days')
+         ORDER BY i.expires_at,i.id",
+    ))
     .bind(workspace)
     .bind(time)
     .fetch_all(&mut **tx)

@@ -187,7 +187,8 @@ pub async fn contact_list(
     let rows = sqlx::query(&format!(
         "WITH found AS (SELECT k.*,{},lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND {}
            AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
-           AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL)=$8))
+           AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL OR EXISTS(SELECT FROM projects o
+             WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL))=$8))
          SELECT * FROM found WHERE $9::text IS NULL OR (place,id)>($9,$10::uuid) ORDER BY place,id LIMIT $11",
         next_hidden(),
         contact_visible!()

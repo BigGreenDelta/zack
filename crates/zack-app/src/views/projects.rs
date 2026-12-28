@@ -144,11 +144,17 @@ fn archive(s: &State) -> El {
         };
         let back = Act::BringBack(a.id().into());
         let back = button(t, Kind::Quiet, None, "Bring back", "", back);
+        // What was archived before its project waits for the project.
+        let waits = a.project.is_none()
+            && a.issues.iter().any(|i| {
+                let mut projects = s.db.archived.iter().filter_map(|b| b.project.as_ref());
+                projects.any(|p| p.id == i.project)
+            });
         table_row(t)
             .gap(8.0)
             .child(row().w(16.0).justify_center().children(sign))
             .child(cut(a.name(), MEDIUM, t.ink).grow(1.0))
-            .child(back.key(format!("back-{}", a.id())))
+            .children((!waits).then(|| back.key(format!("back-{}", a.id()))))
     });
     let (outer, inner) = tables("archive");
     outer.child(inner.children(rows))

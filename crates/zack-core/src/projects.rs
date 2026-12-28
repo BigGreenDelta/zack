@@ -100,7 +100,7 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
            UNION ALL SELECT c.issue_id FROM comments c JOIN t USING (id) WHERE c.workspace_id=$1 AND t.kind='comment'
            UNION ALL SELECT r.issue_id FROM requests r JOIN t USING (id) WHERE r.workspace_id=$1 AND t.kind='request'
            UNION ALL SELECT l.issue_id FROM pr_links l JOIN t USING (id) WHERE l.workspace_id=$1 AND t.kind='pr_link')
-         UPDATE projects p SET archived_at=NULL,quiet_at=NULL,rev=rev+1,updated_at=now()
+         UPDATE projects p SET archived_at=NULL,quiet_at=NULL,quiet_from=now(),rev=rev+1,updated_at=now()
          WHERE p.workspace_id=$1 AND p.quiet_at IS NOT NULL AND p.id IN (
            SELECT project_id FROM issues JOIN i USING (id) WHERE workspace_id=$1
            UNION ALL SELECT project_id FROM pages JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='page'
@@ -436,6 +436,7 @@ pub async fn project_save(
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,slug=excluded.slug,tier=excluded.tier,side=excluded.side,
            goal=excluded.goal,lead_id=excluded.lead_id,start_date=excluded.start_date,target_date=excluded.target_date,
            health=excluded.health,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,quiet_at=NULL,
+           quiet_from=CASE WHEN projects.archived_at IS NULL THEN projects.quiet_from ELSE now() END,
            rev=projects.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)

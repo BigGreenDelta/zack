@@ -459,6 +459,10 @@ pub async fn pending_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCod
 /// Caller holds the workspace lock and has staged everything. Rollback also rolls back the increment.
 pub async fn next_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
     crate::projects::wake(tx, workspace).await?;
+    swept_seq(tx, workspace).await
+}
+/// The same for the sweep. What ends by itself is no change that wakes a project.
+pub(crate) async fn swept_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
     let seq: i64 = sqlx::query_scalar(
         "UPDATE workspaces SET sync_seq=sync_seq+1 WHERE id=$1 RETURNING sync_seq",
     )

@@ -31,6 +31,22 @@ fn a_write_on_its_way_archives_and_brings_back() {
     assert_eq!(shown(one), (issues - 1, projects, vec![I1.into()]));
     assert_eq!(shown(&[away, back]), (issues, projects, vec![]));
     let away = say("project.save", P1, json!({"archived": true}));
+    let both = [one[0].clone(), away.clone()];
+    let mut s = State::new(
+        project(overlay(rows(), &both), today(), None),
+        crate::theme::Theme::Dark,
+        crate::theme::Accent::Steel,
+    );
+    s.apply(Act::Go(crate::state::Screen::Projects));
+    s.apply(Act::ProjectTab(crate::state::PTab::Archive));
+    let env = rune::Env::new(true, 1.0);
+    let mut ui = rune::Runtime::new(s, crate::views::view, (1440.0, 900.0), env);
+    ui.frame(0.0);
+    assert!(ui.find(&format!("back-{P1}")).is_some());
+    assert!(
+        ui.find(&format!("back-{I1}")).is_none(),
+        "it waits for its project"
+    );
     let (left, projects_left, ids) = shown(&[away]);
     assert_eq!((projects_left, ids), (projects - 1, vec![P1.to_string()]));
     assert_eq!(left, issues - 2, "its issues go along");

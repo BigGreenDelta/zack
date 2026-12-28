@@ -315,6 +315,90 @@ async fn work_in_an_archived_project_is_in_no_list_and_blocks_nothing() {
     let rev = w.row(&next).await["rev"].clone();
     let start = json!({"id":next,"expected":rev,"status":"in_progress"});
     w.ok("issue.transition", start).await;
+    let seen = async |issue: &str| {
+        let found = w.ok("issue.get", json!({"ref":format!("issue:{issue}")}));
+        found.await["relations"].as_array().unwrap().len()
+    };
+    assert_eq!((seen(&next).await, seen(&blocker).await), (0, 1));
+}
+
+#[tokio::test]
+async fn contacts_of_an_archived_project_are_listed_with_the_archived_ones() {
+    let w = World::new().await;
+    let project = w.project("Shut").await;
+    let input = json!({"id":id(),"expected":"0","project":project,"name":"Grace"});
+    w.ok("contact.save", input).await;
+    let listed = async |input: Value| w.ok("contact.list", input).await["total_count"].clone();
+    assert_eq!(listed(json!({})).await, 1);
+    w.save(&project, json!({"archived":true})).await;
+    assert_eq!(listed(json!({})).await, 0);
+    assert_eq!(listed(json!({"archived":true})).await, 1);
+}
+
+#[tokio::test]
+async fn the_sweep_leaves_archived_projects_alone() {
+    let w = World::new().await;
+    let (still, shut) = (w.project("Still").await, w.project("Shut").await);
+    let mut later = vec![];
+    for project in [&still, &shut] {
+        let issue = json!({"title":"Later","project":project});
+        later.push(w.issue(issue).await);
+    }
+    w.sql("UPDATE issues SET status='backlog',expires_at=now()+interval '1 day' WHERE workspace_id=$1").await;
+    w.save(&shut, json!({"archived":true})).await;
+    w.age().await;
+    assert_eq!(w.sweep().await, 1);
+    w.sql("UPDATE issues SET expires_at=now()-interval '1 day' WHERE workspace_id=$1")
+        .await;
+    // Something else ends in the quiet project.
+    w.sql(&format!(
+        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,issue_id,body,deadline)
+         SELECT $1,'ask',creator_id,creator_id,'pending',id,
+           '{{\"type\":\"ask\",\"question\":\"Which?\",\"options\":[]}}',now()-interval '1 hour'
+         FROM issues WHERE workspace_id=$1 AND id='{}'",
+        later[0]
+    ))
+    .await;
+    let swept = sweep::run_sweep_for_workspace(&w.pool, w.ada.workspace);
+    let swept = swept.await.unwrap();
+    assert_eq!((swept.requests, swept.backlog), (1, 0));
+    assert_eq!(w.row(&still).await["archived"], true, "nobody touched it");
+
+    // Back again, their backlog has a week.
+    let input = json!({"id":id(),"issue":later[0],"body":"Still wanted"});
+    w.ok("issue.comment", input).await;
+    w.save(&shut, json!({"archived":false})).await;
+    w.sweep().await;
+    for issue in &later {
+        assert_eq!(w.row(issue).await["status"], "backlog");
+    }
+    w.sql("UPDATE projects SET quiet_from=now()-interval '8 days' WHERE workspace_id=$1")
+        .await;
+    w.sweep().await;
+    for issue in &later {
+        assert_eq!(w.row(issue).await["status"], "canceled");
+    }
+}
+
+#[tokio::test]
+async fn an_issue_comes_back_only_after_its_project() {
+    let w = World::new().await;
+    let project = w.project("Shut").await;
+    let issue = w.issue(json!({"title":"Inside","project":project})).await;
+    w.patch(w.ada, &issue, json!({"archived":true}))
+        .await
+        .unwrap();
+    let away = json!({"event_id":w.last().await["id"]});
+    w.save(&project, json!({"archived":true})).await;
+    let back = json!({"archived":false});
+    let refused = zack_core::access::explained(async {
+        let refused = w.patch(w.ada, &issue, back.clone()).await;
+        (refused, zack_core::access::wrong_field())
+    });
+    assert_eq!(refused.await, (Err(InvalidInput), Some("archived")));
+    assert!(w.call(w.ada, "event.undo", away).await.is_err());
+    w.save(&project, json!({"archived":false})).await;
+    w.patch(w.ada, &issue, back).await.unwrap();
 }
 
 #[tokio::test]

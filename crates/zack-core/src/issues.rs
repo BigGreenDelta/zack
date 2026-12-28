@@ -603,7 +603,12 @@ pub async fn issue_get(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let relations = edges(tx, &viewer, "(r.from_id=ANY($5) OR r.to_id=ANY($5))", &[id]).await?;
+    let live = concat!(
+        "$5 && ARRAY[r.from_id,r.to_id] AND (i.id=ANY($5) OR ",
+        issue_live!(),
+        ")"
+    );
+    let relations = edges(tx, &viewer, live, &[id]).await?;
     let prs = links(tx, &viewer, "p.issue_id", &[id]).await?;
     Ok(IssueDetail {
         id: i.id,
@@ -1370,7 +1375,7 @@ async fn candidate(
     }
     if let Some(archived) = p.archived {
         i.archived = archived.then_some(true);
-        if old.issue.archived.is_some() {
+        if old.issue.archived.is_some() && !archived {
             fit(tx, viewer, &mut i).await?;
         }
     }
@@ -1390,8 +1395,11 @@ async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), Erro
         let parent = kept(tx, viewer, &[parent]).await?;
         i.parent = i.parent.filter(|_| parent.first().is_some_and(fits));
     }
-    if let (Some(_), Some(id)) = (i.side, i.project) {
+    if let Some(id) = i.project {
         let project = crate::projects::projects(tx, ws, &[id]).await?;
+        if project[0].archived {
+            return Err(wrong("archived"));
+        }
         i.side = i.side.filter(|_| project[0].tier == Tier::Produkt);
     }
     if let Some(id) = i.cycle {
