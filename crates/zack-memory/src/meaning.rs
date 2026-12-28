@@ -132,7 +132,8 @@ pub fn prepare(model: &dyn Model, source: &Source) -> Option<Ready> {
     let read = |p: Passage| {
         let context = [source.title.as_str(), &p.heading, &p.text];
         let context: Vec<_> = context.into_iter().filter(|s| !s.is_empty()).collect();
-        Some((p.text, Some(unit(model.embed(&context.join("\n"))?)?)))
+        let vector = unit(model.embed(&context.join("\n"))?)?;
+        Some((p.text, Some(vector)))
     };
     passages.into_iter().map(read).collect()
 }

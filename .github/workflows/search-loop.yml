@@ -29,9 +29,6 @@ jobs:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - run: cargo metadata --format-version 1 > /dev/null
-      - uses: actions/upload-artifact@v7
-        with: { name: lock, path: Cargo.lock }
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true }
       - uses: actions/cache@v5
@@ -42,11 +39,12 @@ jobs:
           scripts/search-model.sh "$HOME/search-model"
           echo "ZACK_SEARCH_MODEL_DIR=$HOME/search-model" >> "$GITHUB_ENV"
           echo "DATABASE_URL=postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2" >> "$GITHUB_ENV"
+      - run: cargo check --locked -p zack-server --all-targets --message-format short 2>&1 | grep -E "error|warning|Finished"
       - name: Memory layer and privacy
-        run: set -o pipefail; cargo test -p zack-memory --no-fail-fast 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
+        run: set -o pipefail; cargo test --locked -p zack-memory --no-fail-fast 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
       - name: Model crate
         if: always()
-        run: set -o pipefail; cargo test -p zack-embed --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
+        run: set -o pipefail; cargo test --locked -p zack-embed --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
       - name: Quality
         if: always()
-        run: set -o pipefail; cargo test -p zack-server --test search_quality --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
+        run: set -o pipefail; cargo test --locked -p zack-server --test search_quality --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"

@@ -16,40 +16,22 @@ fn dir() -> Option<PathBuf> {
     dir
 }
 
+/// Made with the library the model was published for (tokenizers 0.23.3): German,
+/// English, other scripts, emoji, code, a word of 1400 letters and every line of the pages
+/// the search is tested on.
+const REFERENCE: &str = include_str!("reference.json");
+
 #[test]
 fn numbers_agree_with_the_reference_library() {
     let Some(dir) = dir() else { return };
-    let file = dir.join("tokenizer.json");
-    let ours = Pieces::parse(&std::fs::read(&file).unwrap()).unwrap();
-    let theirs = tokenizers::from_file(&file).unwrap();
-    let pages = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../zack-server/tests/search/pages"
-    );
-    let mut texts: Vec<String> = [
-        "Wie viel Vorlauf braucht der Urlaubsantrag in Bremen?",
-        "Bremen Urlaubsantrag\nBremen — Urlaubsanträge brauchen 8 Tage Vorlauf.",
-        "Donaudampfschifffahrtsgesellschaftskapitän",
-        "naïve café, 日本語のテキスト, Ünïcödé, 🦀🇩🇪 👩‍👩‍👧, \u{1F9FF}\u{10FFFF}",
-        "SELECT * FROM pages WHERE id='x'; // 0x1F && a||b",
-        "a",
-        "",
-        "https://example.test/a/b?c=d#e 1.500,00 € — „Zitat“",
-    ]
-    .map(String::from)
-    .into();
-    texts.push("ab".repeat(700));
-    for page in std::fs::read_dir(pages).unwrap() {
-        let text = std::fs::read_to_string(page.unwrap().path()).unwrap();
-        texts.extend(text.lines().map(str::trim).map(String::from));
-    }
-    assert!(texts.len() > 200);
-    for text in texts {
-        let options = tokenizers::EncodeOptions::default();
-        let wanted = theirs.encode(text.as_str(), &options).wait().unwrap();
-        let wanted: Vec<i32> = wanted[0].ids().iter().map(|n| *n as i32).collect();
+    let ours = Pieces::parse(&std::fs::read(dir.join("tokenizer.json")).unwrap()).unwrap();
+    let reference: Vec<(String, Vec<i32>)> = serde_json::from_str(REFERENCE).unwrap();
+    assert!(reference.len() > 140);
+    for (text, wanted) in reference {
         assert_eq!(ours.ids(&text), wanted, "{text:?}");
     }
+    // Blanks carry no meaning, wherever they come from.
+    assert_eq!(ours.ids(" a\u{a0}  b \n\n c"), ours.ids("a b\nc"));
 }
 
 #[test]

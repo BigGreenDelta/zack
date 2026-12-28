@@ -31,8 +31,9 @@ pub const FILES: [(&str, &str); 2] = [
 /// Memory that must be free before loading. The model keeps about 170 MB, and the rest
 /// stays for requests. A server that dies of its search is worse than one without.
 pub const NEEDED: u64 = 320 << 20;
-/// Below this similarity a passage is about something else.
-pub const FLOOR: f32 = 0.35;
+/// Below this similarity a passage is about something else. Questions about topics no page
+/// has stay under 0.35, right answers begin at 0.41 (`search_quality.rs`).
+pub const FLOOR: f32 = 0.38;
 const WIDTH: usize = 384;
 
 #[derive(Debug, PartialEq)]

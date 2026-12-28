@@ -1,6 +1,6 @@
 //! Text to token numbers for this one model: byte-pair merges over words that begin with
-//! `▁`, bytes for characters the vocabulary does not know. The general library keeps
-//! 215 MB for the same answer, this keeps about 12.
+//! `▁`, bytes for characters the vocabulary does not know. The general library gives the
+//! same numbers (`tests/reference.rs`) and keeps 215 MB for them.
 use serde::{Deserialize, Deserializer, de};
 use std::{borrow::Cow, collections::HashMap, fmt};
 
