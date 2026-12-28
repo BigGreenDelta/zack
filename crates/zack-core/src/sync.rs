@@ -2617,7 +2617,7 @@ async fn brief(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut unread = crate::requests::unread(tx, &viewer, input.session_id).await?;
+    let mut unread = crate::requests::unread(tx, viewer, input.session_id).await?;
     let mut more = false;
     for list in [&mut open, &mut unread] {
         if list.len() > BRIEF_PREVIEW as usize {
@@ -2636,7 +2636,7 @@ async fn brief(
         rules: String::new(),
     };
     if input.lines == Some(true) {
-        brief.lines = lines(tx, &viewer, input.project, &brief.open).await?;
+        brief.lines = lines(tx, viewer, input.project, &brief.open).await?;
         brief.open.clear();
         brief.unread.clear();
     }
@@ -2666,8 +2666,8 @@ async fn brief(
                 let reference = object(&touch.kind, touch.id);
                 if !brief.changes.contains(&reference)
                     && !fresh.contains(&reference)
-                    && visible(tx, &viewer, &touch.kind, touch.id).await?
-                    && in_project(tx, &viewer, input.project, &touch.kind, touch.id).await?
+                    && visible(tx, viewer, &touch.kind, touch.id).await?
+                    && in_project(tx, viewer, input.project, &touch.kind, touch.id).await?
                 {
                     fresh.push(reference);
                 }
