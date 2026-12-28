@@ -156,6 +156,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(ov) = s.ov.clone() {
         if matches!(k, K::Esc) {
+            // Let the drawn dialog handle Escape with the same guard as its buttons.
+            if matches!(ov, Overlay::Conflict(_)) {
+                return false;
+            }
             return go(s, Act::CloseOverlay);
         }
         return overlay(s, ov, &k, e, tx);

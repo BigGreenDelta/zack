@@ -251,6 +251,12 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
         .child(action)
 }
 fn how_to_read(l: &Legacy) -> String {
+    if l.unsent.is_none() {
+        return format!(
+            "Check the file and its read permissions, then restart Zack.\n{}",
+            l.path.display()
+        );
+    }
     format!("Read them with zack-app --unsent \"{}\"", l.path.display())
 }
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
@@ -676,6 +682,19 @@ mod tests {
     use super::*;
     use crate::platform::{frame, window};
     use rune::{Env, Runtime};
+
+    #[test]
+    fn only_a_readable_cache_offers_export() {
+        let mut file = Legacy {
+            path: "old.sqlite3".into(),
+            unsent: None,
+        };
+        let notice = how_to_read(&file);
+        assert!(notice.contains("old.sqlite3") && notice.contains("restart Zack"));
+        assert!(!notice.contains("--unsent"));
+        file.unsent = Some(2);
+        assert!(how_to_read(&file).contains("--unsent"));
+    }
 
     /// The board, the inbox and the wiki all cut their text for this width.
     #[test]

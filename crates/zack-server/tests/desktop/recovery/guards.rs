@@ -629,12 +629,24 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
             )
             .await;
             ui.frame(0.);
-            let comparison = format!("{label}: now {now}, yours {local}");
-            assert!(
-                ui.elements()
-                    .iter()
-                    .any(|e| e.text.as_deref() == Some(comparison.as_str()))
-            );
+            let expected = if field == "text" {
+                vec![
+                    "Current note".into(),
+                    now.into(),
+                    "Your draft".into(),
+                    local.into(),
+                ]
+            } else {
+                vec![format!("{label}: now {now}, yours {local}")]
+            };
+            for text in expected {
+                assert!(
+                    ui.elements()
+                        .iter()
+                        .any(|e| !e.exiting && e.text.as_deref() == Some(text.as_str())),
+                    "{text}"
+                );
+            }
             ui.state.apply(Act::CloseOverlay);
         }
         until(&mut ui, "both reviewed", |_| {
@@ -889,26 +901,12 @@ async fn failed_pull_between_edits(single_pages: bool) {
     rules.lock().unwrap().block = None;
     wake(&mut ui);
 
-    // The page merges by itself. The project can reapply both offline edits without changing the new
-    // goal.
-    until(
-        &mut ui,
-        "project.save",
-        |s| matches!(&s.ov, Some(Overlay::Conflict(p)) if p.op == "project.save"),
-    )
-    .await;
-    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
-        unreachable!()
-    };
-    assert_eq!(p.base_rev, "1");
-    let (key, draft) = (p.key.clone(), p.input.clone());
-    assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
-    assert_eq!(draft["name"], "My shop");
-    assert_eq!(draft["health"], "at_risk");
-    ui.state.apply(Act::Retry(key));
+    // Different paragraphs and different fields, so both merge without a question, and what the others
+    // wrote stays.
     until(&mut ui, "all three", |s| {
         let c = s.db.contact(&id).unwrap();
         let p = s.db.project("shop").unwrap();
+        assert!(s.ov.is_none(), "nobody has to decide anything");
         !s.offline
             && s.queued == 0
             && c.name == "Their name"
@@ -1075,11 +1073,7 @@ async fn retry_only_my_fields_after_restart_and_after_undoing_keep() {
                 "New name",
                 "Company: now Theirs, yours Mine",
             ),
-            (
-                "note.save",
-                "Note for New name",
-                "Note: now Theirs, yours Mine",
-            ),
+            ("note.save", "Note for New name", "Current note"),
             ("page.save", "Their title", "Use mine"),
         ] {
             until(
@@ -1277,4 +1271,95 @@ async fn editing_the_body_while_the_title_is_in_flight_preserves_both() {
         .await;
     assert_eq!(saved["markdown"], "New body");
     assert_eq!(saved["title"], "New title");
+}
+
+#[tokio::test]
+async fn offline_creations_need_consent_after_a_restore() {
+    let stack = Stack::new().await;
+    let (project, contact, note) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+    let (mut login, _) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| !s.db.who.is_empty() && !s.offline).await;
+    disconnect(&mut ui, proxy, &login, &file).await;
+    let writes = [
+        (
+            "project.save",
+            json!({"id":project,"expected":"0","name":"Shop","slug":"shop","health":"unknown","tier":"firma","archived":false}),
+        ),
+        (
+            "contact.save",
+            json!({"id":contact,"expected":"0","project":project,"name":"Alex"}),
+        ),
+        (
+            "note.save",
+            json!({"id":note,"expected":"0","contact":contact,"text":"Call Alex"}),
+        ),
+    ];
+    for (op, input) in &writes {
+        ui.state
+            .live
+            .as_mut()
+            .unwrap()
+            .send(op, "0".into(), input.clone());
+    }
+    until(&mut ui, "queued", |s| s.queued == 3).await;
+    drop(ui);
+    sqlx::query(
+        "UPDATE workspaces SET restores=restores+1,access_epoch=access_epoch+1 WHERE id=$1",
+    )
+    .bind(stack.ws)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let (_, proxy) = relay(&upstream, port).await;
+    let cache = Store::open(Some(&file)).unwrap();
+    let mut ui = window(&login, &file);
+    until(&mut ui, "restore", |s| {
+        !s.offline && s.queued == 0 && cache.conflicts().unwrap().len() == 3
+    })
+    .await;
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND slug='shop'")
+            .await,
+        0
+    );
+    drop(ui);
+    let mut ui = window(&login, &file);
+    for (op, _) in writes {
+        until(&mut ui, op, |s| {
+            !s.offline && matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op==op)
+        })
+        .await;
+        ui.frame(0.);
+        assert!(
+            ui.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Create again")),
+            "{op}"
+        );
+        let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+            unreachable!()
+        };
+        let key = p.key.clone();
+        ui.state.apply(Act::Retry(key.clone()));
+        until(&mut ui, "saved", |s| {
+            s.queued == 0
+                && cache.pending().unwrap().is_empty()
+                && cache.conflicts().unwrap().iter().all(|(k, _, _)| k != &key)
+        })
+        .await;
+    }
+    until(&mut ui, "all three", |s| {
+        s.db.contact(&contact.to_string())
+            .is_some_and(|c| c.notes.iter().any(|n| n.text == "Call Alex"))
+    })
+    .await;
+    assert_eq!(stack.count("SELECT count(*) FROM contact_notes n JOIN contacts c ON c.id=n.contact_id JOIN projects p ON p.id=c.project_id WHERE n.workspace_id=$1 AND p.slug='shop' AND c.name='Alex' AND n.text='Call Alex'").await,1);
+    proxy.abort();
 }
