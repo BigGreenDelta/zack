@@ -75,12 +75,11 @@ pub fn claim(what: Option<&str>, dir: Option<&std::path::Path>) -> Result<bool, 
     if still() {
         return Ok(true);
     }
-    leave::enter(dir).inspect_err(|e| {
+    let first = leave::enter(dir).and_then(|()| what.map_or(Ok(true), |w| alone::claim(w, dir)));
+    let first = first.inspect_err(|e| {
         rune_update::dialog::alert(rune_update::dialog::Kind::Error, NAME, e);
     })?;
-    if let Some(what) = what
-        && !alone::claim(what, dir)
-    {
+    if !first {
         return Ok(false);
     }
     notify::register();

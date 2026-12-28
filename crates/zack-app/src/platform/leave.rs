@@ -19,20 +19,24 @@ pub(crate) struct Leave {
     /// Held shared by every window process of this device. An update needs it alone, because the
     /// updater ends the others. Without it Zack runs, but does not update itself.
     here: Option<Arc<File>>,
+    /// Held for the moment in which this window gives its share back to ask for all of it. Two that
+    /// did so at once would both be left with nothing.
+    turn: Option<Arc<File>>,
 }
 /// What asking again would throw away: this text, on this way out, while this message is on screen.
 #[derive(Clone, Debug, PartialEq)]
 struct Warning {
-    update: bool,
+    way: QuitReason,
     text: Unsent,
     toast: u64,
 }
 
-fn open(dir: &Path) -> io::Result<Arc<File>> {
+const TURN: &str = "open.turn";
+fn open(dir: &Path, name: &str) -> io::Result<Arc<File>> {
     std::fs::create_dir_all(dir)?;
     let mut how = OpenOptions::new();
     how.read(true).write(true).create(true).truncate(false);
-    how.open(dir.join("open")).map(Arc::new)
+    how.open(dir.join(name)).map(Arc::new)
 }
 impl Leave {
     /// Waits until no update runs. `handed` is the new version, which the updater itself started and
@@ -42,8 +46,9 @@ impl Leave {
             tracing::warn!("no updates, the lock is not usable: {e}");
             Ok(Self::default())
         };
-        let here = match dir.map(open) {
-            Some(Ok(f)) => f,
+        let both = |dir| io::Result::Ok((open(dir, "open")?, open(dir, TURN)?));
+        let (here, turn) = match dir.map(both) {
+            Some(Ok(both)) => both,
             Some(Err(e)) => return none(&e),
             None => return Ok(Self::default()),
         };
@@ -71,36 +76,44 @@ impl Leave {
         }
         Ok(Self {
             here: Some(here),
+            turn: Some(turn),
             ..Self::default()
         })
     }
     /// Takes this device for an update. Until [`Leave::share`], or the end of this process.
     pub(super) fn alone(&self) -> Result<(), &'static str> {
-        let Some(f) = &self.here else {
+        const OTHER: &str = "Another Zack window is open. Close it, then restart to update";
+        let (Some(f), Some(turn)) = (&self.here, &self.turn) else {
             return Err("Zack cannot write to its data folder, so it does not update itself");
         };
-        let _ = f.unlock();
-        match f.try_lock() {
-            Ok(()) => Ok(()),
-            Err(why) => {
-                self.share();
-                Err(match why {
-                    TryLockError::WouldBlock => {
-                        "Another Zack window is open. Close it, then restart to update"
-                    }
-                    TryLockError::Error(_) => {
-                        "Zack cannot see whether another window is open, so it does not update"
-                    }
-                })
+        let done = match turn.try_lock() {
+            Ok(()) => {
+                let _ = f.unlock();
+                let done = f.try_lock();
+                if done.is_err() {
+                    let _ = f.try_lock_shared();
+                }
+                let _ = turn.unlock();
+                done
             }
-        }
+            Err(why) => Err(why),
+        };
+        done.map_err(|why| match why {
+            TryLockError::WouldBlock => OTHER,
+            TryLockError::Error(_) => {
+                "Zack cannot see whether another window is open, so it does not update"
+            }
+        })
     }
     pub(super) fn share(&self) {
-        if let Some(f) = &self.here {
+        if let (Some(f), Some(turn)) = (&self.here, &self.turn) {
+            // Whoever has the turn gives it back at once.
+            let _ = turn.lock();
             let _ = f.unlock();
             if let Err(e) = f.try_lock_shared() {
                 tracing::warn!("another Zack is updating: {e}");
             }
+            let _ = turn.unlock();
         }
     }
 }
@@ -119,16 +132,33 @@ pub(super) fn entered() -> Leave {
     let mut entered = ENTERED.lock().unwrap_or_else(|e| e.into_inner());
     entered.take().unwrap_or_default()
 }
-/// In the updater's own process, which outlives the window that started it: as soon as that window
-/// is gone the lock is ours, until the new version runs.
-pub(super) fn hold(dir: &Path) {
-    if let Ok(f) = open(dir) {
+/// In the updater's own process, which outlives the window that started it: from before the swap until
+/// the new version runs, nothing opens.
+pub(super) fn hold(dir: &Path) -> Result<(), String> {
+    let lock = open(dir, "open").map_err(|e| format!("{}: {e}", dir.display()))?;
+    // On Linux the old window waits until the new version is in place, and has the lock until then.
+    // Everywhere else it is gone before the swap, so the lock has to be here first.
+    if cfg!(target_os = "linux") {
         std::thread::spawn(move || {
-            let _ = f.lock();
+            let _ = lock.lock();
             // The end of the process gives it back.
-            std::mem::forget(f);
+            std::mem::forget(lock);
         });
+        return Ok(());
     }
+    take(&lock, 2 * PATIENCE)?;
+    std::mem::forget(lock);
+    Ok(())
+}
+fn take(lock: &File, patience: Duration) -> Result<(), String> {
+    let start = Instant::now();
+    while let Err(e) = lock.try_lock() {
+        if start.elapsed() > patience {
+            return Err(format!("another Zack window is open: {e}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
 }
 
 /// Every typed word on this disk, or why not.
@@ -174,8 +204,11 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     // Ends a warning that is about something else by now.
     poll(s);
     let before = s.shell.leave.warning.take();
-    let update = reason.is_update();
-    let again = if update { "Restart" } else { "Quit" };
+    let again = if reason.is_update() {
+        "Restart"
+    } else {
+        "Quit"
+    };
     if let Err(e) = save(s) {
         // The disk may have room in a moment. Only when nothing works on it any more is staying
         // pointless, and then the text in the dialogs decides.
@@ -191,7 +224,7 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     let Some(text) = s.unsent() else {
         return QuitResponse::Quit;
     };
-    if before.is_some_and(|w| w.update == update && w.text == text) {
+    if before.is_some_and(|w| w.way == reason && w.text == text) {
         return QuitResponse::Quit;
     }
     let why = format!(
@@ -199,7 +232,7 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
         text.words()
     );
     s.shell.leave.warning = stay(s, why, tx).map(|toast| Warning {
-        update,
+        way: reason,
         text,
         toast,
     });
@@ -327,8 +360,22 @@ mod tests {
         assert!(s.toast.is_none(), "it still offers to discard something");
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
-        // And a warning about quitting is none about an update.
-        assert_eq!(quit(&mut s, QuitReason::Update, &mut tx), STAY);
+    }
+    /// Quitting, an update and the end of the session are three things. A yes to one is none to the
+    /// others.
+    #[test]
+    fn a_warning_covers_only_the_way_out_it_was_about() {
+        use QuitReason::{SessionEnd, Unknown, Update, User};
+        let all = [User, Update, SessionEnd, Unknown];
+        for first in all {
+            for then in all.into_iter().filter(|r| *r != first) {
+                let (mut s, mut tx) = (State::mock(), Tx::default());
+                s.run(Act::New("DraftAlpha".into()), &mut tx);
+                assert_eq!(quit(&mut s, first, &mut tx), STAY);
+                assert_eq!(quit(&mut s, then, &mut tx), STAY, "{first:?} {then:?}");
+                assert_eq!(quit(&mut s, then, &mut tx), GO, "{first:?} {then:?}");
+            }
+        }
     }
     #[test]
     fn a_warning_names_everything_that_would_be_lost() {
@@ -381,6 +428,44 @@ mod tests {
         }
         drop(two);
         assert!(one.alone().is_ok());
+    }
+    /// Two windows, two buttons, one moment. Nobody updates, and nobody ends up without a lock.
+    #[test]
+    fn two_restarts_at_once_leave_both_windows_with_their_lock() {
+        let dir = Dir::new();
+        let both = [(); 2].map(|()| dir.enter(false, 0).unwrap());
+        for _ in 0..200 {
+            let at_once = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for w in &both {
+                    s.spawn(|| {
+                        at_once.wait();
+                        assert!(w.alone().is_err());
+                    });
+                }
+            });
+            // Each of them alone still keeps an update away.
+            for w in &both {
+                let update = open(&dir.0, "open").unwrap();
+                assert!(update.try_lock().is_err());
+                w.here.as_ref().unwrap().unlock().unwrap();
+                let other = both.iter().find(|o| !std::ptr::eq(*o, w)).unwrap();
+                assert!(update.try_lock().is_err(), "a window without its lock");
+                w.share();
+                drop(update);
+                assert!(other.here.is_some());
+            }
+        }
+    }
+    #[test]
+    fn the_updater_has_the_lock_or_does_nothing() {
+        let dir = Dir::new();
+        let window = dir.enter(false, 0).unwrap();
+        let lock = open(&dir.0, "open").unwrap();
+        assert!(take(&lock, Duration::from_millis(50)).is_err());
+        drop(window);
+        take(&lock, Duration::from_secs(5)).unwrap();
+        assert!(dir.enter(false, 50).is_err());
     }
     #[test]
     fn nothing_opens_while_an_update_runs() {

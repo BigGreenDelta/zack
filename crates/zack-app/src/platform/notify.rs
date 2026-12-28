@@ -9,6 +9,7 @@ use crate::state::State;
 use rune::{AppHandle, Taskbar, Tx};
 use rune_notify::{Click, Identity, Notification, PermissionOptions, Urgency};
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Key of the link a notification carries.
@@ -16,6 +17,20 @@ const LINK: &str = "zack-link";
 /// More new questions than this at once become one notification.
 const MANY: usize = 3;
 const SUMMARY: &str = "needs-you";
+
+/// The workspace this process shows. Two windows with two of them share one list of notifications in
+/// the system, and each takes back only its own.
+static OWN: OnceLock<String> = OnceLock::new();
+pub(super) fn own(workspace: String) {
+    let _ = OWN.set(workspace);
+}
+fn scope() -> &'static str {
+    OWN.get().map_or("sample", String::as_str)
+}
+/// The system's name for one of ours, a question or [`SUMMARY`].
+fn outside(scope: &str, id: &str) -> String {
+    format!("{scope}/{id}")
+}
 
 #[derive(Debug, Default)]
 pub struct Notes {
@@ -30,6 +45,9 @@ pub struct Notes {
     settled: bool,
     /// Nothing of a workspace is outside the window: no count, no notification.
     blank: bool,
+    /// The number the notification for many should say. The system answers later whether it is still
+    /// there, and by then another number may be right, or none.
+    wanted: Arc<Mutex<Option<usize>>>,
 }
 
 /// What changed since the last look.
@@ -58,12 +76,17 @@ impl Notes {
     /// time, also right after a start: an earlier run may have left some.
     fn wipe(&mut self) -> bool {
         let done = self.blank;
+        self.want(None);
         *self = Self {
             live: self.live,
+            wanted: self.wanted.clone(),
             blank: true,
             ..Self::default()
         };
         !done
+    }
+    fn want(&self, n: Option<usize>) {
+        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = n;
     }
     /// `looking`: the person has the window in front. The inbox and its count tell them there.
     pub fn next(&mut self, open: &[Ask], looking: bool) -> Next {
@@ -158,10 +181,10 @@ fn link(id: &str) -> String {
     format!("{}://ask/{id}", super::SCHEME)
 }
 fn note(id: &str, title: String, body: String, link: String) -> Notification {
-    Notification::new(id, title)
+    Notification::new(outside(scope(), id), title)
         .body(body)
         .info(LINK, link)
-        .group(SUMMARY)
+        .group(outside(scope(), SUMMARY))
         .sound(true)
 }
 fn count(n: usize) -> String {
@@ -183,20 +206,30 @@ fn post(n: &Notification) {
         tracing::warn!("the system refused a notification");
     }
 }
-/// Which of the notifications an earlier run left are about nothing that is open now.
-fn stale(delivered: impl Iterator<Item = String>, open: &BTreeSet<String>) -> Vec<String> {
-    delivered.filter(|id| !open.contains(id)).collect()
+/// Which of the notifications an earlier run left for this workspace are about nothing that is open
+/// now. The ones of another workspace are none of its business.
+fn stale(
+    delivered: impl Iterator<Item = String>,
+    scope: &str,
+    open: &BTreeSet<String>,
+) -> Vec<String> {
+    let mine = delivered.filter_map(|id| {
+        let id = id.strip_prefix(scope)?.strip_prefix('/')?;
+        Some(id.to_string())
+    });
+    mine.filter(|id| !open.contains(id)).collect()
 }
 fn take_back(ids: &[String]) {
+    let ids: Vec<_> = ids.iter().map(|id| outside(scope(), id)).collect();
     let ids: Vec<_> = ids.iter().map(String::as_str).collect();
     if !ids.is_empty() {
         rune_notify::remove(&ids);
     }
 }
 fn take_back_all() {
-    rune_notify::remove_group(SUMMARY);
+    rune_notify::remove_group(&outside(scope(), SUMMARY));
     rune_notify::delivered(|all| {
-        take_back(&stale(all.into_iter().map(|n| n.id), &BTreeSet::new()));
+        take_back(&stale(all.into_iter().map(|n| n.id), scope(), &BTreeSet::new()));
     });
 }
 
@@ -232,11 +265,8 @@ pub(super) fn poll(s: &mut State) {
         let open: BTreeSet<_> = s.db.inbox.iter().map(|a| a.id.clone()).collect();
         let summary = s.shell.notes.summary;
         rune_notify::delivered(move |all| {
-            let old = stale(all.into_iter().map(|n| n.id), &open);
-            let old: Vec<_> = old
-                .into_iter()
-                .filter(|id| !summary || id != SUMMARY)
-                .collect();
+            let mut old = stale(all.into_iter().map(|n| n.id), scope(), &open);
+            old.retain(|id| !summary || id != SUMMARY);
             take_back(&old);
         });
     }
@@ -253,10 +283,17 @@ pub(super) fn poll(s: &mut State) {
     if let Some(n) = next.summary {
         post(&summary(n));
     }
+    if next.count.is_some() {
+        s.shell.notes.want(next.recount);
+    }
     if let Some(n) = next.recount {
         // Only where it still is. Somebody may have put it away.
+        let wanted = s.shell.notes.wanted.clone();
         rune_notify::delivered(move |all| {
-            if all.iter().any(|d| d.id == SUMMARY) {
+            // Held while posting: whoever changes it afterwards takes this one back.
+            let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+            let id = outside(scope(), SUMMARY);
+            if *wanted == Some(n) && all.iter().any(|d| d.id == id) {
                 post(&summary(n).sound(false).urgency(Urgency::Low));
             }
         });
@@ -412,8 +449,25 @@ mod tests {
     #[test]
     fn a_start_takes_back_what_was_answered_meanwhile() {
         let open = BTreeSet::from(["q1".to_string()]);
-        let left = ["q0", "q1", SUMMARY].map(String::from);
-        assert_eq!(stale(left.into_iter(), &open), ["q0", SUMMARY]);
+        // Two workspaces on one desktop. "a" and "ab" are two of them as well.
+        let left = ["a", "b", "ab"]
+            .into_iter()
+            .flat_map(|scope| ["q0", "q1", SUMMARY].map(|id| outside(scope, id)));
+        let left: Vec<_> = left.chain(["q0".to_string()]).collect();
+        assert_eq!(stale(left.clone().into_iter(), "a", &open), ["q0", SUMMARY]);
+        // A lock takes all of its own.
+        assert_eq!(stale(left.into_iter(), "b", &BTreeSet::new()).len(), 3);
+    }
+    #[test]
+    fn a_number_that_is_no_longer_right_is_not_said_later() {
+        let mut n = Notes::default();
+        n.next(&[], false);
+        n.want(Some(4));
+        let late = n.wanted.clone();
+        n.wipe();
+        assert_eq!(*late.lock().unwrap(), None);
+        n.want(Some(2));
+        assert_eq!(*late.lock().unwrap(), Some(2));
     }
     #[test]
     fn a_notification_says_who_and_what_and_leads_there() {

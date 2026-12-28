@@ -1,35 +1,57 @@
-//! What Zack put on this device, by path and digest, and therefore the only files it removes or
-//! replaces. The installer writes the list, an update writes the next one. Whatever else a person or
-//! another program left in the folder stays when Zack goes and moves along when Zack is updated.
+//! What Zack put on this device, by path and digest: the receipt. Zack writes, replaces and removes
+//! what is on it and nothing else. It never moves, copies or saves what is not its own, so there is
+//! nothing to get wrong about it.
+//!
+//! An update replaces a whole folder, and the updater deletes the old one with everything in it. So
+//! only a copy that is exactly what was installed is updated by itself. Any other one gets the
+//! download offered. An installer works file by file and leaves the rest alone.
 use crate::store::hex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-/// The list, at the top of the installed folder.
+/// The receipt, at the top of the installed folder.
 pub const RECORD: &str = "zack-files.json";
-/// Rune's own note next to it. Its content changes, its name is reserved.
-const RECEIPT: &str = "install.json";
+/// Rune's own note next to it. It is on the receipt like every other file.
+pub const NOTE: &str = "install.json";
+
+/// Path below the folder, always with `/`, and the SHA-256 of what Zack wrote.
+type Files = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     /// The app id. A folder of another product never matches.
     product: String,
-    /// The folder this list is about. A copy of the folder elsewhere is not this installation.
+    /// The folder this receipt is about. A copy of the folder elsewhere is not this installation.
     root: PathBuf,
     version: String,
-    /// Path below the folder, always with `/`, and the SHA-256 of what Zack wrote.
-    files: BTreeMap<String, String>,
+    files: Files,
+    /// An installation that has begun. Afterwards there is none.
+    #[serde(default)]
+    step: Option<Step>,
     /// Files elsewhere: the desktop entry, the icons.
     #[serde(default)]
     pub outside: BTreeMap<PathBuf, String>,
     /// The version that wrote them.
     #[serde(default)]
     shown: String,
+    /// The folder around this one is Zack's as well.
+    #[serde(default)]
+    around: bool,
+    /// Empty files in it for the updater's locks.
+    #[serde(default)]
+    locks: Vec<PathBuf>,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Step {
+    /// What a file is called until it is complete.
+    part: String,
+    files: Files,
+}
+/// A file of a package: where it goes, what is in it, whether it is a program.
+pub type File = (String, Vec<u8>, bool);
 
 fn digest(path: &Path) -> io::Result<String> {
     Ok(hex(fs::read(path)?))
@@ -41,6 +63,9 @@ fn is(path: &Path, sum: &str) -> bool {
 pub fn there(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
+fn is_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
 /// The folder's one name, also before it exists.
 fn real(root: &Path) -> Option<PathBuf> {
     Some(root.parent()?.canonicalize().ok()?.join(root.file_name()?))
@@ -49,16 +74,70 @@ fn name(rel: &Path) -> Option<String> {
     let parts: Option<Vec<_>> = rel.iter().map(|p| p.to_str()).collect();
     Some(parts?.join("/"))
 }
+/// Where a file of ours is or would be. None if the way there leads through a link or a file, and so
+/// maybe out of our folder.
+fn at(root: &Path, name: &str) -> Option<PathBuf> {
+    let rel = Path::new(name);
+    let way = rel.ancestors().skip(1).map(|dir| root.join(dir));
+    let plain = |dir: PathBuf| !there(&dir) || is_dir(&dir);
+    way.into_iter().all(plain).then(|| root.join(rel))
+}
+/// Whether this file of ours is there as we wrote it.
+fn ours(root: &Path, name: &str, sum: &str) -> bool {
+    at(root, name).is_some_and(|path| is(&path, sum))
+}
 
-/// Everything below `root` that is no folder with something in it. A folder nobody may read counts
-/// as one thing.
-fn leaves(root: &Path) -> Vec<PathBuf> {
+/// On Windows a virus scanner looks into new files, and a program that just ended keeps its own, both
+/// for a moment.
+fn patiently(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let mut tries = if cfg!(windows) { 40 } else { 0 };
+    loop {
+        match act() {
+            Err(e) if tries > 0 && e.kind() == io::ErrorKind::PermissionDenied => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            done => return done,
+        }
+    }
+}
+/// Puts a complete file there in one step. `part` is its name until then and must be nobody's.
+fn put_as(part: &Path, path: &Path, bytes: &[u8], program: bool) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut how = fs::File::options();
+    how.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        how.mode(if program { 0o755 } else { 0o644 });
+    }
+    let _ = program;
+    let mut file = how.open(part)?;
+    let done = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let done = done.and_then(|()| patiently(|| fs::rename(part, path)));
+    if done.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    done
+}
+fn unique() -> String {
+    format!(".{}.zack", uuid::Uuid::new_v4().simple())
+}
+pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put_as(&path.with_file_name(unique()), path, bytes, false)
+}
+
+/// Everything below `root` that is no folder with something in it. A folder that cannot be read to
+/// its end counts as one thing.
+pub fn leaves(root: &Path) -> Vec<PathBuf> {
     fn walk(root: &Path, at: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(dir) = fs::read_dir(root.join(at)) else {
+        let all = fs::read_dir(root.join(at)).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        let all = all.unwrap_or_default();
+        if all.is_empty() && at != Path::new("") {
             return out.push(at.into());
-        };
-        let before = out.len();
-        for e in dir.flatten() {
+        }
+        for e in all {
             let rel = at.join(e.file_name());
             // A link is one thing too, wherever it leads.
             if e.file_type().is_ok_and(|t| t.is_dir()) {
@@ -67,19 +146,20 @@ fn leaves(root: &Path) -> Vec<PathBuf> {
                 out.push(rel);
             }
         }
-        if out.len() == before && at != Path::new("") {
-            out.push(at.into());
-        }
     }
     let mut out = Vec::new();
     walk(root, Path::new(""), &mut out);
+    out.sort();
     out
+}
+fn not_ours(what: &str) -> String {
+    format!("{what} is not from Zack, so Zack does not replace itself")
 }
 
 impl Record {
-    /// The list of the installation in this folder, if it is one of ours.
+    /// The receipt of the installation in this folder, if it is one of ours.
     pub fn of(root: &Path) -> Option<Self> {
-        if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        if !is_dir(root) {
             return None;
         }
         let r: Self = serde_json::from_slice(&fs::read(root.join(RECORD)).ok()?).ok()?;
@@ -90,235 +170,114 @@ impl Record {
     pub fn stale(&self) -> bool {
         self.shown != self.version
     }
-    /// Everything in `tree`, which holds one unpacked package and will become `root`.
-    fn scan(tree: &Path, root: &Path, version: &str) -> io::Result<Self> {
-        let mut files = BTreeMap::new();
-        for rel in leaves(tree) {
-            let path = tree.join(&rel);
-            if fs::symlink_metadata(&path)?.is_file()
-                && let Some(name) = name(&rel).filter(|n| n != RECORD && n != RECEIPT)
-            {
-                files.insert(name, digest(&path)?);
-            }
+    fn write(&self, root: &Path) -> io::Result<()> {
+        put(&root.join(RECORD), &serde_json::to_vec_pretty(self)?)
+    }
+    /// What is there of ours, as we wrote it, also after an installation that was cut short.
+    fn known(&self, root: &Path) -> Files {
+        let step = self.step.iter().flat_map(|s| &s.files);
+        let all = self.files.iter().chain(step);
+        all.filter(|(name, sum)| ours(root, name, sum))
+            .map(|(name, sum)| (name.clone(), sum.clone()))
+            .collect()
+    }
+}
+
+/// The receipt of a folder that holds exactly what was installed, no more, no less and unchanged.
+/// Otherwise a sentence that names the first thing that is different.
+pub fn exact(root: &Path) -> Result<Record, String> {
+    let r = Record::of(root).ok_or("This copy of Zack has no receipt")?;
+    if r.step.is_some() {
+        return Err("Zack was not installed to the end".into());
+    }
+    let known = r.known(root);
+    for rel in leaves(root) {
+        let name = name(&rel).unwrap_or_else(|| rel.display().to_string());
+        if name != RECORD && !known.contains_key(&name) {
+            return Err(not_ours(&name));
         }
-        Ok(Self {
-            product: super::APP_ID.into(),
-            root: real(root).ok_or_else(|| io::Error::other("the folder has no place"))?,
-            version: version.into(),
-            files,
-            ..Self::default()
-        })
     }
-    fn write(&self, at: &Path) -> io::Result<()> {
-        let part = at.join(format!("{RECORD}.part"));
-        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(part, at.join(RECORD))
+    match r.files.keys().find(|name| !known.contains_key(*name)) {
+        Some(name) => Err(format!("{name} is missing, so Zack does not replace itself")),
+        None => Ok(r),
     }
-    /// What in `at` is not ours, or is ours and somebody changed it.
-    fn strangers(&self, at: &Path) -> Vec<PathBuf> {
-        let ours = |rel: &PathBuf| {
-            let Some(name) = name(rel) else { return false };
-            if name == RECORD || name == RECEIPT {
-                return true;
-            }
-            match self.files.get(&name) {
-                Some(sum) => is(&at.join(rel), sum),
-                // One of our folders, emptied by somebody.
-                None => {
-                    let inside = format!("{name}/");
-                    self.files.keys().any(|f| f.starts_with(&inside))
-                }
-            }
+}
+
+/// The digest the signature of a macOS bundle has for a file below `Contents`.
+fn sealed(seal: &str, inner: &str) -> Option<String> {
+    use base64::Engine as _;
+    let plain = inner.replace('&', "&amp;").replace('<', "&lt;");
+    // The first list is from another time and has other digests.
+    let (_, all) = seal.split_once("<key>files2</key>")?;
+    let (_, after) = all.split_once(&format!("<key>{plain}</key>"))?;
+    let (entry, _) = after.split_once("</dict>")?;
+    let (_, sum) = entry.split_once("<key>hash2</key>")?;
+    let (sum, _) = sum.split_once("<data>")?.1.split_once("</data>")?;
+    let sum: String = sum.split_whitespace().collect();
+    let sum = base64::engine::general_purpose::STANDARD.decode(sum).ok()?;
+    Some(sum.iter().map(|b| format!("{b:02x}")).collect())
+}
+/// The same for a macOS bundle, whose signature is its receipt. `whole` is the system's word that the
+/// signature fits. It covers the programs, the settings and the list, which are not on the list.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn exact_bundle(bundle: &Path, whole: bool) -> Result<(), String> {
+    let seal = bundle.join("Contents/_CodeSignature/CodeResources");
+    let seal = fs::read_to_string(seal).unwrap_or_default();
+    for rel in leaves(bundle) {
+        let path = bundle.join(&rel);
+        let name = name(&rel).unwrap_or_else(|| rel.display().to_string());
+        let good = match name.strip_prefix("Contents/") {
+            Some(
+                "Info.plist" | "_CodeSignature/CodeResources" | "MacOS/zack-app" | "MacOS/zack",
+            ) => true,
+            Some("PkgInfo") => is(&path, &hex("APPL????")),
+            Some(inner) => sealed(&seal, inner).is_some_and(|sum| is(&path, &sum)),
+            None => false,
         };
-        leaves(at).into_iter().filter(|r| !ours(r)).collect()
-    }
-    /// Removes our files below `at`, and the folders that leaves empty.
-    fn clear(&self, at: &Path) -> bool {
-        let mut all = true;
-        let mut dirs = BTreeSet::new();
-        for (name, sum) in &self.files {
-            let path = at.join(name);
-            if is(&path, sum) {
-                all &= patiently(|| fs::remove_file(&path));
-            }
-            dirs.extend(Path::new(name).ancestors().skip(1).map(Path::to_path_buf));
-        }
-        // The longer path is the deeper one, and a folder with something in it does not go.
-        for dir in dirs.iter().rev().filter(|d| *d != Path::new("")) {
-            let _ = fs::remove_dir(at.join(dir));
-        }
-        all
-    }
-}
-/// Windows keeps a file for a moment after its program ended.
-fn patiently(act: impl Fn() -> io::Result<()>) -> bool {
-    for _ in 0..if cfg!(windows) { 40 } else { 1 } {
-        match act() {
-            Ok(()) => return true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(if cfg!(windows) { 250 } else { 0 }))
-            }
+        if !good {
+            return Err(not_ours(&name));
         }
     }
-    false
-}
-
-/// A rename that waits for a virus scanner, which looks into new files and blocks their folder.
-fn shift(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-    let (from, to) = (from.as_ref(), to.as_ref());
-    let mut tries = if cfg!(windows) { 40 } else { 0 };
-    loop {
-        match fs::rename(from, to) {
-            Err(e) if tries > 0 && e.kind() == io::ErrorKind::PermissionDenied => {
-                tries -= 1;
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            done => return done,
-        }
+    if whole {
+        Ok(())
+    } else {
+        Err("The signature of this copy of Zack is broken, so Zack does not replace itself".into())
     }
 }
 
-/// A name nobody uses yet: `notes.txt`, then `notes.txt.kept`, then `notes.txt.kept-2`.
-fn free(path: PathBuf) -> PathBuf {
-    if !there(&path) {
-        return path;
-    }
-    let mut n = 1;
-    loop {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(".kept");
-        if n > 1 {
-            name.push(format!("-{n}"));
-        }
-        let other = path.with_file_name(name);
-        if !there(&other) {
-            return other;
-        }
-        n += 1;
-    }
-}
-/// An empty folder that is there already needs no second one.
-fn same_folder(a: &Path, b: &Path) -> bool {
-    let dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
-    dir(a) && dir(b) && fs::read_dir(a).is_ok()
-}
-fn into_place(rel: &Path, to: &Path) -> io::Result<PathBuf> {
-    let target = free(to.join(rel));
-    if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    Ok(target)
-}
-/// A second name for the same file, or a copy where that is not possible.
-fn double(from: &Path, to: &Path) -> io::Result<()> {
-    let kind = fs::symlink_metadata(from)?.file_type();
-    if kind.is_file() {
-        return fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop));
-    }
-    #[cfg(unix)]
-    if kind.is_symlink() {
-        return std::os::unix::fs::symlink(fs::read_link(from)?, to);
-    }
-    #[cfg(unix)]
-    if kind.is_dir() && fs::read_dir(from).is_ok() {
-        return fs::create_dir(to);
-    }
-    #[cfg(windows)]
-    if kind.is_dir() {
-        return fs::create_dir(to);
-    }
-    Err(io::Error::other("neither a file, a link nor a folder"))
-}
-
-/// One program at a time changes a folder.
-pub fn lock(root: &Path) -> io::Result<fs::File> {
-    let dir = root.parent().ok_or_else(|| io::Error::other("no folder"))?;
-    fs::create_dir_all(dir)?;
-    let file = fs::File::create(dir.join(".zack.lock"))?;
-    file.try_lock()
-        .map_err(|_| io::Error::other("Zack is being installed or removed already"))?;
-    Ok(file)
-}
-
-/// Gives the lock back after Zack is gone. The folder around it goes too if nothing else is in it.
-pub fn unlock(root: &Path, held: fs::File) {
-    drop(held);
-    let Some(around) = root.parent() else { return };
-    // Rune's locks: empty files next to the folder, with its name.
-    let name = root.file_name().unwrap_or_default().to_string_lossy();
-    let locks = ["stage", "install"].map(|l| around.join(format!(".{name}.{l}.lock")));
-    for lock in [around.join(".zack.lock")].iter().chain(&locks) {
-        if fs::symlink_metadata(lock).is_ok_and(|m| m.is_file() && m.len() == 0) {
-            let _ = fs::remove_file(lock);
-        }
-    }
-    let _ = fs::remove_dir(around);
-}
-
-const PIDS: &str = "pids";
-/// Notes this process as one of ours. Rune names what it leaves beside an app by process, so this
-/// list tells its leftovers from somebody's file with a similar name.
-pub fn sign(dir: &Path) {
-    let all = fs::read_to_string(dir.join(PIDS)).unwrap_or_default();
-    let mut all: Vec<_> = all.lines().map(str::to_owned).collect();
-    all.push(std::process::id().to_string());
-    let recent = all[all.len().saturating_sub(200)..].join("\n");
-    let done = fs::create_dir_all(dir).and_then(|()| fs::write(dir.join(PIDS), recent));
-    if let Err(e) = done {
-        tracing::warn!("{}: {e}", dir.display());
-    }
-}
-/// Something beside `app` that Rune would remove as its own leftover, and none of our processes
-/// made. Where there is one, Zack does not update in place.
-#[cfg_attr(windows, allow(dead_code))]
-pub fn stranger_beside(app: &Path, dir: &Path) -> Option<PathBuf> {
-    let ours = fs::read_to_string(dir.join(PIDS)).unwrap_or_default();
+/// Something beside `app` with a name the updater takes for its own leftover. It would remove it, so
+/// where there is one, Zack does not update itself. What an update that was cut short left behind
+/// stays as well.
+pub fn beside(app: &Path) -> Option<PathBuf> {
     let start = format!(".{}.", app.file_name()?.to_str()?);
     let around = fs::read_dir(app.parent()?).ok()?;
     around.flatten().map(|e| e.path()).find(|path| {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        let Some(rest) = name.strip_prefix(&start) else {
-            return false;
-        };
-        let (kind, rest) = rest.split_once('-').unwrap_or((rest, ""));
-        if !["update", "previous", "incoming", "failed", "rollback"].contains(&kind) {
-            return false;
-        }
-        let digits = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let pid = &rest[..digits];
-        // `.update-notes` is nothing Rune touches. `.update` alone is, and has no process.
-        (rest.is_empty() || !pid.is_empty()) && !ours.lines().any(|p| p == pid)
+        let name = path.file_name().and_then(|n| n.to_str());
+        let rest = name.and_then(|n| n.strip_prefix(&start));
+        rest.is_some_and(|rest| {
+            let kind = rest.split('-').next().unwrap_or(rest);
+            ["update", "previous", "incoming", "failed", "rollback"].contains(&kind)
+        })
     })
 }
 
-/// Copies what somebody added to a macOS bundle to `to`, before the next version replaces it. The
-/// signature lists what belongs there.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn rescue(bundle: &Path, to: &Path) {
-    let sealed = fs::read_to_string(bundle.join("Contents/_CodeSignature/CodeResources"));
-    let Ok(sealed) = sealed else { return };
-    let known = |rel: &Path| {
-        let Some(name) = name(rel) else { return false };
-        let Some(inner) = name.strip_prefix("Contents/") else {
-            return false;
-        };
-        let plain = inner.replace('&', "&amp;").replace('<', "&lt;");
-        ["Info.plist", "PkgInfo", "CodeResources", "MacOS/zack-app"].contains(&inner)
-            || inner.starts_with("_CodeSignature/")
-            || sealed.contains(&format!("<key>{plain}</key>"))
+/// One program at a time changes a folder. On Linux that is a lock on the folder around it, so no
+/// file is needed. Also says whether it made that folder.
+pub fn lock(root: &Path) -> io::Result<(fs::File, bool)> {
+    let dir = root.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    let made = !there(dir);
+    fs::create_dir_all(dir)?;
+    let file = if cfg!(windows) {
+        let mut how = fs::File::options();
+        // Whatever has that name already is not emptied.
+        how.write(true).create(true).truncate(false);
+        how.open(dir.join(".zack.lock"))?
+    } else {
+        fs::File::open(dir)?
     };
-    for rel in leaves(bundle).iter().filter(|r| !known(r)) {
-        let done = into_place(rel, to).and_then(|at| double(&bundle.join(rel), &at));
-        if let Err(e) = done {
-            tracing::warn!("{} is not kept: {e}", rel.display());
-        }
-    }
+    file.try_lock()
+        .map_err(|_| io::Error::other("Zack is being installed or removed already"))?;
+    Ok((file, made))
 }
 
 /// Whether Zack may be put at `root`: nothing is there, or our own installation. The folder around
@@ -327,19 +286,9 @@ pub fn rescue(bundle: &Path, to: &Path) {
 pub fn may_take(root: &Path, chose: bool) -> Result<(), String> {
     let empty = |dir: &Path| fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
     let around = root.parent().ok_or("there is no such folder")?;
-    if Record::of(root).is_some() {
-        return Ok(());
-    }
-    let ours = |dir: &Path| {
-        fs::read_dir(dir).is_ok_and(|d| d.flatten().all(|e| e.file_name() == ".zack.lock"))
-    };
     let free = !there(root) || empty(root);
-    let shared = chose && there(around) && !ours(around) && !there(root);
-    if free && !shared {
-        return Ok(());
-    }
-    // A run that was cut short left our folder under its other name.
-    if !there(root) && interrupted(root).next().is_some() {
+    let shared = chose && there(around) && !empty(around) && !there(root);
+    if Record::of(root).is_some() || (free && !shared) {
         return Ok(());
     }
     let at = if there(root) { root } else { around };
@@ -349,147 +298,142 @@ pub fn may_take(root: &Path, chose: bool) -> Result<(), String> {
     ))
 }
 
-/// Folders beside `root` that once were `root`, from a run that was cut short.
-fn interrupted(root: &Path) -> impl Iterator<Item = (PathBuf, Record)> + use<> {
-    let place = real(root);
-    let around = root.parent().and_then(|d| fs::read_dir(d).ok());
-    around.into_iter().flatten().flatten().filter_map(move |e| {
-        let old = e.file_name().to_str()?.starts_with(".before-") && e.file_type().ok()?.is_dir();
-        let text = old.then(|| fs::read(e.path().join(RECORD)).ok())??;
-        let r: Record = serde_json::from_slice(&text).ok()?;
-        (r.product == super::APP_ID && Some(&r.root) == place.as_ref()).then(|| (e.path(), r))
-    })
-}
-/// Moves what is not ours from the old folder into the new one and removes the rest.
-fn absorb(old: &Path, was: &Record, root: &Path) -> io::Result<()> {
-    for rel in was.strangers(old) {
-        if !same_folder(&old.join(&rel), &root.join(&rel)) {
-            shift(old.join(&rel), into_place(&rel, root)?)?;
+/// Removes our files and the folders that leaves empty.
+fn take_apart(root: &Path, files: &Files) -> io::Result<()> {
+    for (name, sum) in files {
+        if let Some(path) = at(root, name).filter(|path| is(path, sum)) {
+            patiently(|| fs::remove_file(&path))?;
         }
     }
-    was.clear(old);
-    for rest in [RECEIPT, RECORD] {
-        patiently(|| fs::remove_file(old.join(rest)));
-    }
-    // Folders somebody made for what just moved.
-    prune(old);
-    if there(old) {
-        return Err(io::Error::other(format!("{} is left", old.display())));
+    let up = |name: &String| Path::new(name).ancestors().skip(1).map(Path::to_path_buf).collect();
+    let mut dirs: Vec<PathBuf> = files.keys().flat_map(|n| -> Vec<_> { up(n) }).collect();
+    dirs.sort();
+    dirs.dedup();
+    // The longer path is the deeper one, and a folder with something in it does not go.
+    for dir in dirs.iter().rev().filter(|d| *d != Path::new("")) {
+        if let Some(path) = dir.to_str().and_then(|d| at(root, d)).filter(|p| is_dir(p)) {
+            let _ = fs::remove_dir(path);
+        }
     }
     Ok(())
 }
-/// Removes a folder of folders.
-fn prune(dir: &Path) {
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            prune(&e.path());
-        }
+/// The one unfinished file of an installation that was cut short.
+fn drop_part(root: &Path, r: &Record) {
+    if let Some(step) = &r.step {
+        let _ = fs::remove_file(root.join(&step.part));
     }
-    patiently(|| match fs::remove_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
-        done => done,
-    });
 }
 
-/// Makes `tree`, a freshly unpacked package beside it, the installation at `root`.
-pub fn place(tree: &Path, root: &Path, version: &str) -> io::Result<()> {
+/// Installs a package at `root`, over an older one or into an empty folder. Where something else has
+/// the place of one of its files, nothing is changed at all. `made`: Zack made the folder around it.
+pub fn install(root: &Path, package: &[File], version: &str, made: bool) -> Result<(), String> {
     let old = Record::of(root);
-    if !there(root)
-        && let Some((left, _)) = interrupted(root).next()
-    {
-        shift(left, root)?;
-        return place(tree, root, version);
+    let had = old.as_ref().map(|r| r.known(root)).unwrap_or_default();
+    let files: Files = package.iter().map(|f| (f.0.clone(), hex(&f.1))).collect();
+    for name in files.keys() {
+        let path = at(root, name);
+        if path.is_none_or(|p| there(&p) && !had.contains_key(name)) {
+            return Err(format!(
+                "{} is not from Zack. Nothing was changed. Move it away and try again.",
+                root.join(name).display()
+            ));
+        }
     }
-    let mut new = Record::scan(tree, root, version)?;
-    if let Some(old) = &old {
-        new.outside.clone_from(&old.outside);
-    }
-    new.write(tree)?;
-    let Some(old) = old else {
-        // `may_take` allows an empty folder.
-        let _ = fs::remove_dir(root);
-        return shift(tree, root);
+    let step = Step {
+        part: unique(),
+        files: files.clone(),
     };
-    let unique = uuid::Uuid::new_v4().simple();
-    let aside = root.with_file_name(format!(".before-{unique}"));
-    shift(root, &aside)?;
-    if let Err(e) = shift(tree, root) {
-        shift(&aside, root)?;
-        return Err(e);
+    let io = |e: io::Error| format!("{}: {e}", root.display());
+    fs::create_dir_all(root).map_err(io)?;
+    if let Some(old) = &old {
+        drop_part(root, old);
     }
-    absorb(&aside, &old, root)?;
-    for (left, was) in interrupted(root) {
-        absorb(&left, &was, root)?;
+    let mut r = Record {
+        product: super::APP_ID.into(),
+        root: real(root).ok_or("the folder has no place")?,
+        ..old.unwrap_or_default()
+    };
+    r.around |= made;
+    // The receipt first. A file without one would be nobody's for good.
+    r.files.clone_from(&had);
+    let part = root.join(&step.part);
+    r.step = Some(step);
+    // Rune makes these beside the folder and never removes them.
+    for kind in ["install", "stage"].iter().filter(|_| cfg!(unix)) {
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        let lock = root.with_file_name(format!(".{name}.{kind}.lock"));
+        if fs::File::create_new(&lock).is_ok() {
+            r.locks.push(lock);
+        }
     }
-    Ok(())
+    r.write(root).map_err(io)?;
+    // The program comes last, so whatever goes wrong before that leaves one that starts.
+    for (name, bytes, program) in package.iter().rev() {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap_or(root)).map_err(io)?;
+        put_as(&part, &path, bytes, *program).map_err(io)?;
+    }
+    let gone = had.into_iter().filter(|(name, _)| !files.contains_key(name));
+    take_apart(root, &gone.collect()).map_err(io)?;
+    (r.files, r.step, r.version) = (files, None, version.into());
+    r.write(root).map_err(io)
 }
 
-/// Before the updater swaps `staged` for `root` and drops the old folder: writes the next list and
-/// brings along what is not ours. A file that cannot come moves to a folder beside the installation.
-pub fn carry(root: &Path, staged: &Path, version: &str) -> Result<(), String> {
-    let old = Record::of(root).ok_or("this is not an installation of ours")?;
-    // A swap that failed is tried again with the same folder. Its copies are from the last time.
-    let mut new = match serde_json::from_slice::<Record>(
-        &fs::read(staged.join(RECORD)).unwrap_or_default(),
-    ) {
-        Ok(new) if new.product == old.product && new.root == old.root => {
-            for rel in new.strangers(staged) {
-                let _ = fs::remove_file(staged.join(rel));
-            }
-            new
-        }
-        _ => Record::scan(staged, root, version).map_err(|e| e.to_string())?,
-    };
-    new.outside.clone_from(&old.outside);
-    new.shown.clone_from(&old.shown);
-    new.write(staged).map_err(|e| e.to_string())?;
-    for rel in old.strangers(root) {
-        let from = root.join(&rel);
-        if same_folder(&from, &staged.join(&rel)) {
-            continue;
-        }
-        let done = into_place(&rel, staged).and_then(|to| double(&from, &to));
-        if let Err(e) = done {
-            let beside = root.with_file_name("kept");
-            let moved = into_place(&rel, &beside).and_then(|to| fs::rename(&from, to));
-            tracing::warn!("{} does not move along: {e}, {moved:?}", from.display());
+/// Right before the updater swaps `staged` for `root` and deletes the old folder with everything in
+/// it: makes sure that everything in it is ours, and writes the receipt of the next one.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn hand_over(root: &Path, staged: &Path, version: &str) -> Result<(), String> {
+    let mut r = exact(root)?;
+    r.files.clear();
+    for rel in leaves(staged) {
+        let path = staged.join(&rel);
+        let name = name(&rel).filter(|_| fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()));
+        let name = name.ok_or("the new version holds something that is no file")?;
+        if name != RECORD {
+            r.files.insert(name, digest(&path).map_err(|e| e.to_string())?);
         }
     }
-    Ok(())
+    r.version = version.into();
+    r.write(staged).map_err(|e| e.to_string())
 }
 
 /// Removes the installation and nothing else. Returns what stays in the folder.
 pub fn remove(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut ours = Record::of(root).ok_or_else(|| {
+    let mut r = Record::of(root).ok_or_else(|| {
         format!(
             "{} is not an installation of Zack. Nothing was changed.",
             root.display()
         )
     })?;
-    for (path, sum) in std::mem::take(&mut ours.outside) {
+    for (path, sum) in std::mem::take(&mut r.outside) {
         if is(&path, &sum) {
             let _ = fs::remove_file(path);
         }
     }
-    for (left, was) in interrupted(root) {
-        absorb(&left, &was, root).map_err(|e| e.to_string())?;
+    for lock in std::mem::take(&mut r.locks) {
+        if is(&lock, &hex("")) {
+            let _ = fs::remove_file(lock);
+        }
     }
-    let left = ours.strangers(root);
-    if !ours.clear(root) {
-        return Err(format!("{} is still in use", root.display()));
-    }
-    let _ = fs::remove_file(root.join(RECEIPT));
+    drop_part(root, &r);
+    let known = r.known(root);
+    take_apart(root, &known).map_err(|_| format!("{} is still in use", root.display()))?;
+    let mut left = leaves(root);
+    left.retain(|rel| rel != Path::new(RECORD));
     if left.is_empty() {
-        patiently(|| fs::remove_file(root.join(RECORD)));
-        prune(root);
-        if there(root) {
-            return Err(format!("{} could not be removed", root.display()));
+        let gone = patiently(|| fs::remove_file(root.join(RECORD)));
+        gone.and_then(|()| patiently(|| fs::remove_dir(root)))
+            .map_err(|e| format!("{} could not be removed: {e}", root.display()))?;
+        // It goes too if nothing else is in it.
+        if let Some(dir) = root.parent().filter(|_| r.around) {
+            let _ = fs::remove_dir(dir);
         }
     } else {
         // Still ours to install into, with nothing left to remove.
-        ours.files.clear();
-        ours.shown.clear();
-        ours.write(root).map_err(|e| e.to_string())?;
+        r.files.clear();
+        r.shown.clear();
+        r.step = None;
+        r.write(root).map_err(|e| e.to_string())?;
     }
     Ok(left)
 }
@@ -513,7 +457,7 @@ pub fn show(root: &Path, want: Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
             let _ = fs::remove_file(path);
         }
     }
-    // The list first. A file without a list would be nobody's for good.
+    // The receipt first here too.
     r.outside = new;
     r.shown.clone_from(&r.version);
     r.write(root)?;
@@ -521,9 +465,7 @@ pub fn show(root: &Path, want: Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let part = path.with_extension("zack-part");
-        fs::write(&part, bytes)?;
-        fs::rename(part, path)?;
+        put(&path, &bytes)?;
     }
     Ok(())
 }
@@ -547,45 +489,43 @@ mod tests {
         fn get(&self, at: &str) -> Option<String> {
             fs::read_to_string(self.0.join(at)).ok()
         }
-        /// An unpacked package.
-        fn package(&self, version: &str) -> PathBuf {
-            self.put("zack/new/bin/zack-app", version);
-            self.put("zack/new/share/icon.png", "icon");
-            self.put(
-                &format!("zack/new/share/only-{version}"),
-                "gone with its version",
-            );
-            self.put("zack/new/install.json", "{}");
-            self.0.join("zack/new")
-        }
         fn root(&self) -> PathBuf {
             self.0.join("zack/app")
         }
-        fn install(&self, version: &str) {
-            may_take(&self.root(), true).unwrap();
-            place(&self.package(version), &self.root(), version).unwrap();
+        fn install(&self, version: &str) -> Result<(), String> {
+            may_take(&self.root(), true)?;
+            let (_alone, made) = lock(&self.root()).unwrap();
+            super::install(&self.root(), &package(version), version, made)
         }
-        /// What a person leaves in there.
-        fn live_in(&self) {
-            self.put("zack/app/notes.txt", "mine");
-            self.put("zack/app/bin/my tools/run.sh", "mine too");
-            self.put("zack/app/share/icon.png", "my own icon");
-            fs::create_dir(self.root().join("empty")).unwrap();
-            #[cfg(unix)]
-            std::os::unix::fs::symlink("/nowhere", self.root().join("link")).unwrap();
+        /// The new version, unpacked where the updater does it.
+        fn staged(&self, version: &str) -> PathBuf {
+            let staged = self.0.join(format!("updates/{}", uuid::Uuid::new_v4()));
+            for (name, bytes, _) in package(version) {
+                fs::create_dir_all(staged.join(&name).parent().unwrap()).unwrap();
+                fs::write(staged.join(name), bytes).unwrap();
+            }
+            staged
         }
-        fn still_there(&self) {
-            assert_eq!(self.get("zack/app/notes.txt").unwrap(), "mine");
-            assert_eq!(
-                self.get("zack/app/bin/my tools/run.sh").unwrap(),
-                "mine too"
-            );
-            assert!(self.root().join("empty").is_dir());
-            #[cfg(unix)]
-            assert_eq!(
-                fs::read_link(self.root().join("link")).unwrap(),
-                Path::new("/nowhere")
-            );
+        /// What the updater does: swaps the folders and deletes the old one with everything in it.
+        fn update(&self, version: &str) -> Result<(), String> {
+            let staged = self.staged(version);
+            hand_over(&self.root(), &staged, version)?;
+            fs::remove_dir_all(self.root()).unwrap();
+            fs::rename(staged, self.root()).unwrap();
+            Ok(())
+        }
+        fn version(&self) -> Option<String> {
+            self.get("zack/app/bin/zack-app")
+        }
+        /// Every file, link and empty folder with what is in it.
+        fn all(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            let all = leaves(&self.0).into_iter();
+            all.map(|rel| {
+                let at = self.0.join(&rel);
+                let link = fs::read_link(&at).map(|to| to.to_str().unwrap().into()).ok();
+                (rel, link.or_else(|| fs::read(at).ok()))
+            })
+            .collect()
         }
     }
     impl Drop for Lab {
@@ -593,152 +533,279 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    fn package(version: &str) -> Vec<File> {
+        let file = |name: &str, text: &str| (name.to_string(), text.as_bytes().to_vec(), false);
+        vec![
+            (("bin/zack-app").into(), version.into(), true),
+            file("share/icon.png", "icon"),
+            file("share/deep/er/one.txt", version),
+            file(&format!("share/only-{version}/file"), "goes with its version"),
+            file(NOTE, "{}"),
+        ]
+    }
 
     #[test]
     fn what_zack_brought_goes_and_nothing_else() {
         let lab = Lab::new();
-        lab.install("1");
+        lab.install("1").unwrap();
+        assert!(exact(&lab.root()).is_ok());
         assert_eq!(remove(&lab.root()).unwrap(), Vec::<PathBuf>::new());
-        assert!(!there(&lab.root()));
+        assert!(!there(&lab.0.join("zack")), "{:?}", lab.all());
 
-        lab.install("1");
-        lab.live_in();
-        let left = remove(&lab.root()).unwrap();
-        assert!(left.len() >= 4, "{left:?}");
-        lab.still_there();
-        // Also the icon somebody replaced. The program itself is gone.
-        assert_eq!(lab.get("zack/app/share/icon.png").unwrap(), "my own icon");
-        assert!(!there(&lab.root().join("bin/zack-app")));
-        // And Zack may come back to that folder.
-        lab.install("2");
-        lab.still_there();
-        assert_eq!(lab.get("zack/app/bin/zack-app").unwrap(), "2");
-    }
-    #[test]
-    fn a_new_version_over_the_old_one_keeps_the_rest() {
-        let lab = Lab::new();
-        lab.install("1");
-        lab.live_in();
-        lab.install("2");
-        lab.still_there();
-        assert_eq!(lab.get("zack/app/bin/zack-app").unwrap(), "2");
-        assert_eq!(lab.get("zack/app/share/icon.png").unwrap(), "icon");
-        assert_eq!(
-            lab.get("zack/app/share/icon.png.kept").unwrap(),
-            "my own icon"
-        );
-        assert!(!there(&lab.root().join("share/only-1")));
-        let around: Vec<_> = fs::read_dir(lab.0.join("zack")).unwrap().collect();
-        assert_eq!(around.len(), 1);
-    }
-    /// The updater swaps the folders itself and drops the old one.
-    #[test]
-    fn an_update_takes_the_rest_along() {
-        let lab = Lab::new();
-        lab.install("1");
-        lab.live_in();
-        let staged = lab.package("2");
-        carry(&lab.root(), &staged, "2").unwrap();
-        // The swap failed once, and the person changed something meanwhile.
-        lab.put("zack/app/notes.txt", "mine, longer");
-        fs::remove_file(lab.root().join("bin/my tools/run.sh")).unwrap();
-        lab.put("zack/app/bin/my tools/run.sh", "mine too");
-        carry(&lab.root(), &staged, "2").unwrap();
-        assert_eq!(lab.get("zack/app/notes.txt").unwrap(), "mine, longer");
-        fs::remove_dir_all(lab.root()).unwrap();
-        fs::rename(&staged, lab.root()).unwrap();
-        assert_eq!(lab.get("zack/app/notes.txt").unwrap(), "mine, longer");
-        assert!(!there(&lab.root().join("notes.txt.kept")));
+        // A folder that was there stays.
+        fs::create_dir(lab.0.join("zack")).unwrap();
+        lab.install("1").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |name| fs::metadata(lab.root().join(name)).unwrap().permissions().mode();
+            assert_eq!((mode("bin/zack-app") & 0o111, mode("share/icon.png") & 0o111), (0o111, 0));
+        }
         lab.put("zack/app/notes.txt", "mine");
-        lab.still_there();
-        assert_eq!(
-            lab.get("zack/app/share/icon.png.kept").unwrap(),
-            "my own icon"
-        );
-        // The new list names the new files only.
-        assert_eq!(Record::of(&lab.root()).unwrap().version, "2");
+        assert_eq!(remove(&lab.root()).unwrap(), [Path::new("notes.txt")]);
+        assert_eq!(lab.version(), None);
+        // And Zack may come back to it.
+        lab.install("2").unwrap();
+        assert_eq!(lab.version().unwrap(), "2");
+        fs::remove_file(lab.root().join("notes.txt")).unwrap();
         remove(&lab.root()).unwrap();
-        lab.still_there();
-        assert!(!there(&lab.root().join("bin/zack-app")));
+        assert!(lab.0.join("zack").is_dir());
+    }
+    #[test]
+    fn a_new_version_over_the_old_one() {
+        let lab = Lab::new();
+        lab.install("1").unwrap();
+        lab.install("2").unwrap();
+        assert!(exact(&lab.root()).is_ok());
+        assert_eq!(lab.version().unwrap(), "2");
+        assert!(!there(&lab.root().join("share/only-1")));
+        lab.update("3").unwrap();
+        assert!(exact(&lab.root()).unwrap().version == "3" && lab.version().unwrap() == "3");
+        remove(&lab.root()).unwrap();
+        assert!(!there(&lab.0.join("zack")), "{:?}", lab.all());
+    }
+    /// The power went in the middle. Both versions are ours, and so is the one unfinished file.
+    #[test]
+    fn an_installation_cut_short_is_finished_by_the_next_one() {
+        let lab = Lab::new();
+        lab.install("1").unwrap();
+        lab.put("zack/app/notes.txt", "mine");
+        let mut r = Record::of(&lab.root()).unwrap();
+        let files = package("2").iter().map(|f| (f.0.clone(), hex(&f.1))).collect();
+        let part = unique();
+        r.step = Some(Step { part: part.clone(), files });
+        r.write(&lab.root()).unwrap();
+        lab.put("zack/app/share/deep/er/one.txt", "2");
+        lab.put("zack/app/share/only-2/file", "goes with its version");
+        lab.put(&format!("zack/app/{part}"), "half a fi");
+        assert!(exact(&lab.root()).unwrap_err().contains("to the end"));
+        lab.install("3").unwrap();
+        let left: Vec<_> = leaves(&lab.root()).into_iter().filter_map(|p| name(&p)).collect();
+        let mut want: Vec<_> = package("3").into_iter().map(|f| f.0).collect();
+        want.extend([RECORD.into(), "notes.txt".into()]);
+        want.sort();
+        assert_eq!(left, want);
     }
     #[test]
     fn a_folder_of_somebody_else_is_not_touched() {
         let lab = Lab::new();
         lab.put("theirs/notes.txt", "theirs");
-        lab.put(
-            "theirs/install.json",
-            "{\"schema\":1,\"channel\":\"stable\"}",
-        );
+        lab.put("theirs/install.json", "{\"schema\":1,\"channel\":\"stable\"}");
         lab.put("theirs/zack-files.json", "{\"product\":\"another\"}");
         let root = lab.0.join("theirs");
+        lab.install("1").unwrap();
+        fs::rename(lab.root(), lab.0.join("zack/moved")).unwrap();
+        let before = lab.all();
         assert!(may_take(&root, false).is_err() && remove(&root).is_err());
         assert!(may_take(&root.join("app"), true).is_err());
         // A copy of an installation is not that installation.
-        lab.install("1");
-        fs::rename(lab.root(), lab.0.join("zack/moved")).unwrap();
         assert!(remove(&lab.0.join("zack/moved")).is_err());
-        assert!(carry(&lab.0.join("zack/moved"), &root, "2").is_err());
-        assert_eq!(lab.get("theirs/notes.txt").unwrap(), "theirs");
-        assert_eq!(lab.get("zack/moved/bin/zack-app").unwrap(), "1");
-    }
-    /// The power went between the two renames.
-    #[test]
-    fn a_run_cut_short_is_finished_by_the_next_one() {
-        let lab = Lab::new();
-        lab.install("1");
-        lab.live_in();
-        fs::rename(lab.root(), lab.0.join("zack/.before-1")).unwrap();
-        lab.put("zack/.before-theirs/notes.txt", "no list, not ours");
-        lab.install("2");
-        lab.still_there();
-        assert!(!there(&lab.0.join("zack/.before-1")));
-        assert!(lab.get("zack/.before-theirs/notes.txt").is_some());
+        assert!(hand_over(&lab.0.join("zack/moved"), &root, "2").is_err());
+        assert_eq!(lab.all(), before);
     }
     #[test]
-    fn only_leftovers_of_our_own_processes_are_leftovers() {
+    fn a_copy_with_something_else_in_it_says_what() {
+        for (change, what) in [("notes.txt", "notes.txt"), ("share/icon.png", "share/icon.png")] {
+            let lab = Lab::new();
+            lab.install("1").unwrap();
+            lab.put(&format!("zack/app/{change}"), "mine");
+            let why = lab.update("2").unwrap_err();
+            assert!(why.starts_with(what), "{why}");
+            assert_eq!(lab.version().unwrap(), "1");
+        }
         let lab = Lab::new();
-        let (app, dir) = (lab.0.join("Zack.app"), lab.0.join("updates"));
-        sign(&dir);
-        let me = std::process::id();
-        fs::create_dir(lab.0.join(format!(".Zack.app.previous-{me}"))).unwrap();
-        lab.put(".Zack.app.update-notes", "not touched by Rune either");
-        lab.put(".Zack.app.old-7", "nor this");
-        assert_eq!(stranger_beside(&app, &dir), None);
-        for name in [
-            ".Zack.app.previous-1",
-            ".Zack.app.update",
-            ".Zack.app.rollback-1.bak",
-        ] {
+        lab.install("1").unwrap();
+        fs::remove_file(lab.root().join("share/icon.png")).unwrap();
+        assert!(exact(&lab.root()).unwrap_err().contains("missing"));
+        fs::create_dir(lab.root().join("empty")).unwrap();
+        assert!(exact(&lab.root()).unwrap_err().starts_with("empty "));
+    }
+
+    /// Numbers that look random and are the same in every run.
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+    }
+    /// Whatever somebody keeps in, beside and around Zack: after every step of Zack's life each byte
+    /// that is not on the receipt is where it was.
+    #[test]
+    fn nothing_that_is_not_on_the_receipt_ever_moves() {
+        let part = unique();
+        let names = [
+            "app/notes.txt",
+            "app/bin/my tools/run.sh",
+            "app/share/deep/mine",
+            "app/share/only-2/file",
+            "app/share/icon.png",
+            "app/bin/zack-app",
+            "app/install.json",
+            "app/zack-files.json.part",
+            "app/share/only-1/more",
+            "app/new/version/file",
+            &format!("app/{part}"),
+            ".before-1/zack-files.json",
+            ".app.update-1/file",
+            ".app.rollback-notes",
+            ".app.install.lock",
+            ".new-1/bin/zack-app",
+            ".zack.lock",
+            "notes.txt",
+        ];
+        let (mut updated, mut refused) = (0, 0);
+        for seed in 1..=300 {
+            let mut dice = Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
+            let lab = Lab::new();
+            fs::create_dir(lab.0.join("zack")).unwrap();
+            let mut version = 1;
+            lab.install("1").unwrap();
+            let mut theirs = BTreeMap::new();
+            for _ in 0..6 {
+                // Somebody leaves something, in a place that may be one of ours.
+                for _ in 0..dice.roll(3) {
+                    let rel = Path::new("zack").join(names[dice.roll(names.len())]);
+                    let path = lab.0.join(&rel);
+                    let text = format!("mine {}", dice.roll(1000));
+                    if fs::create_dir_all(path.parent().unwrap()).is_err() || is_dir(&path) {
+                        continue;
+                    }
+                    let _ = fs::remove_file(&path);
+                    match dice.roll(5) {
+                        0 => fs::create_dir(&path).unwrap(),
+                        #[cfg(unix)]
+                        1 => std::os::unix::fs::symlink(&text, &path).unwrap(),
+                        _ => fs::write(&path, &text).unwrap(),
+                    }
+                    let link = fs::read_link(&path).map(|to| to.to_str().unwrap().into()).ok();
+                    theirs.insert(rel, link.or_else(|| fs::read(&path).ok()));
+                }
+                let before = (lab.all(), lab.version());
+                version += 1;
+                let next = version.to_string();
+                let done = match dice.roll(5) {
+                    0 | 1 => lab.install(&next),
+                    2 | 3 => {
+                        let done = lab.update(&next);
+                        *(if done.is_ok() { &mut updated } else { &mut refused }) += 1;
+                        // Nothing of ours is asked to go on a copy with something else in it.
+                        let inside = theirs.keys().any(|p| p.starts_with("zack/app"));
+                        assert_eq!(done.is_err(), inside || !there(&lab.root()), "{seed}");
+                        done
+                    }
+                    _ => remove(&lab.root()).map(drop),
+                };
+                let after = lab.all();
+                for (path, bytes) in &theirs {
+                    assert_eq!(after.get(path), Some(bytes), "{seed}: {} {done:?}", path.display());
+                }
+                if done.is_err() {
+                    let zack = |all: &BTreeMap<PathBuf, _>| -> Vec<PathBuf> {
+                        let all = all.keys().filter(|p| p.starts_with("zack"));
+                        all.cloned().collect()
+                    };
+                    assert_eq!(zack(&after), zack(&before.0), "{seed}: {done:?}");
+                    assert_eq!(lab.version(), before.1);
+                }
+            }
+        }
+        assert!(updated > 30 && refused > 30, "{updated} {refused}");
+    }
+
+    #[test]
+    fn only_what_the_updater_would_remove_is_in_the_way() {
+        let lab = Lab::new();
+        let app = lab.0.join("Zack.app");
+        for fine in [".Zack.app.updates-501", ".Zack.app.old-7", "Zack.app.update-1", "notes"] {
+            lab.put(fine, "theirs");
+        }
+        assert_eq!(beside(&app), None);
+        for name in [".Zack.app.previous-1", ".Zack.app.update", ".Zack.app.rollback-1.bak"] {
             lab.put(name, "theirs");
-            assert_eq!(stranger_beside(&app, &dir), Some(lab.0.join(name)));
+            assert_eq!(beside(&app), Some(lab.0.join(name)));
             fs::remove_file(lab.0.join(name)).unwrap();
         }
     }
     #[test]
-    fn what_somebody_put_into_a_bundle_is_kept() {
-        let lab = Lab::new();
-        let seal = "<key>Resources/zack.icns</key><key>MacOS/zack</key>";
-        lab.put("Zack.app/Contents/_CodeSignature/CodeResources", seal);
-        for ours in [
-            "Info.plist",
-            "MacOS/zack-app",
-            "MacOS/zack",
-            "Resources/zack.icns",
-        ] {
-            lab.put(&format!("Zack.app/Contents/{ours}"), "ours");
-        }
-        lab.put("Zack.app/Contents/Resources/notes.txt", "mine");
-        rescue(&lab.0.join("Zack.app"), &lab.0.join("kept"));
-        assert_eq!(
-            leaves(&lab.0.join("kept")),
-            [Path::new("Contents/Resources/notes.txt")]
+    fn a_bundle_is_what_its_signature_says() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let sum = |text: &str| {
+            base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text))
+        };
+        let seal = format!(
+            "<key>files</key><dict><key>Resources/zack.icns</key><data>old</data></dict>
+            <key>files2</key><dict>
+            <key>MacOS/zack</key><dict><key>cdhash</key><data>x</data></dict>
+            <key>Resources/zack.icns</key><dict><key>hash2</key><data>\n\t{}\n</data></dict>
+            <key>Resources/a &amp; b</key><dict><key>hash2</key><data>{}</data></dict></dict>",
+            sum("icon"),
+            sum("both")
         );
+        let lab = Lab::new();
+        for (name, text) in [
+            ("_CodeSignature/CodeResources", &*seal),
+            ("Info.plist", "x"),
+            ("PkgInfo", "APPL????"),
+            ("MacOS/zack-app", "x"),
+            ("MacOS/zack", "x"),
+            ("Resources/zack.icns", "icon"),
+            ("Resources/a & b", "both"),
+        ] {
+            lab.put(&format!("Zack.app/Contents/{name}"), text);
+        }
+        let app = lab.0.join("Zack.app");
+        assert_eq!(exact_bundle(&app, true), Ok(()));
+        // A changed program is the system's to see.
+        assert!(exact_bundle(&app, false).unwrap_err().contains("signature"));
+        for (name, text) in [
+            ("Contents/Resources/notes.txt", "mine"),
+            ("Contents/Resources/zack.icns", "my own icon"),
+            ("Contents/PkgInfo", "mine"),
+            ("notes.txt", "mine"),
+        ] {
+            let was = lab.get(&format!("Zack.app/{name}"));
+            lab.put(&format!("Zack.app/{name}"), text);
+            assert!(exact_bundle(&app, true).unwrap_err().starts_with(name));
+            match was {
+                Some(was) => lab.put(&format!("Zack.app/{name}"), &was),
+                None => fs::remove_file(app.join(name)).unwrap(),
+            }
+        }
+        // A list that cannot be read proves nothing.
+        fs::remove_file(app.join("Contents/_CodeSignature/CodeResources")).unwrap();
+        assert!(exact_bundle(&app, true).is_err());
     }
     #[test]
     fn files_elsewhere_are_ours_only_while_nobody_changed_them() {
         let lab = Lab::new();
-        lab.install("1");
+        lab.install("1").unwrap();
         lab.put("share/theirs.desktop", "theirs");
+        // What a file is called on its way is nobody's business either.
+        lab.put("share/zack.zack-part", "theirs too");
         let want = |text: &str| {
             ["zack.desktop", "icon.png", "theirs.desktop"]
                 .map(|n| (lab.0.join("share").join(n), text.as_bytes().to_vec()))
@@ -753,5 +820,6 @@ mod tests {
         assert!(!there(&lab.0.join("share/zack.desktop")));
         assert_eq!(lab.get("share/icon.png").unwrap(), "my own icon");
         assert_eq!(lab.get("share/theirs.desktop").unwrap(), "theirs");
+        assert_eq!(lab.get("share/zack.zack-part").unwrap(), "theirs too");
     }
 }

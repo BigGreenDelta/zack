@@ -101,6 +101,12 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.locked.is_some() {
         return false;
     }
+    // What this device remembers may be older than the link: a question somebody answered elsewhere,
+    // an issue that is gone. Only a list from the server says what is there.
+    if s.live.is_some() && !s.current && !matches!(link, Link::Front | Link::Go(_)) {
+        s.shell.link = Some(link);
+        return false;
+    }
     let (missing, here) = match &link {
         Link::Front => return false,
         Link::Go(_) => ("", true),
@@ -122,11 +128,6 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         ),
     };
     if !here {
-        // What this device remembers may be older than the link. Only the server's answer counts.
-        if s.live.is_some() && !s.current {
-            s.shell.link = Some(link);
-            return false;
-        }
         s.say(missing, ToastAct::None);
         s.arm(tx);
         return true;
@@ -214,17 +215,38 @@ mod tests {
         opened(&mut s, "zack://issue/Z-42", &mut tx);
         assert!(s.open.is_none() && s.toast.is_none());
         s.db.who = who;
+        assert!(!poll(&mut s, &mut tx) && s.open.is_none());
+        s.current = true;
         assert!(poll(&mut s, &mut tx));
         assert_eq!(s.open.as_deref(), Some("Z-42"));
         assert!(!poll(&mut s, &mut tx));
-        // What this device remembers does not say what exists. The first answer does.
-        for link in ["issue/Z-999", "ask/new", "project/new", "page/new"] {
+        // What this device remembers does not say what exists, neither for what it knows nor for
+        // what it does not. The first answer does.
+        let (ask, project) = (s.db.inbox[0].id.clone(), s.db.projects[0].id.clone());
+        let page = s.db.pages[0].id.clone();
+        for (link, known) in [
+            ("issue/Z-42".into(), true),
+            ("issue/Z-999".into(), false),
+            (format!("ask/{ask}"), true),
+            ("ask/new".into(), false),
+            (format!("project/{project}"), true),
+            ("project/new".into(), false),
+            (format!("page/{page}"), true),
+            ("page/new".into(), false),
+        ] {
+            s.run(Act::Go(Screen::My), &mut tx);
             (s.current, s.toast) = (false, None);
             opened(&mut s, &format!("zack://{link}"), &mut tx);
             assert!(s.toast.is_none() && s.shell.link.is_some(), "{link}");
+            assert!(s.screen == Screen::My && s.open.is_none(), "{link}");
             s.current = true;
-            assert!(poll(&mut s, &mut tx) && s.toast.is_some(), "{link}");
+            assert!(poll(&mut s, &mut tx), "{link}");
+            assert_eq!(s.toast.is_none(), known, "{link}");
         }
+        // A place is always there.
+        s.current = false;
+        opened(&mut s, "zack://wiki", &mut tx);
+        assert_eq!(s.screen, Screen::Wiki);
     }
     /// Every dialog, every way to navigate: what was typed is still there, and the link follows later.
     #[test]

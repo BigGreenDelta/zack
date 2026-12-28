@@ -499,7 +499,10 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         let o = o
             .role("button")
             .label(label)
-            .help(format!("Zack {v} is ready"))
+            .help(match s.shell.update.why() {
+                Some(why) => format!("Zack {v} is ready. {why}"),
+                None => format!("Zack {v} is ready"),
+            })
             .on_press(take);
         e = e.child(focusable(o, t));
     }

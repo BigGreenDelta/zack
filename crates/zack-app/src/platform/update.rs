@@ -9,7 +9,7 @@ use rune::{AppHandle, QuitReason, Tx};
 use rune_update::apply::ApplyHostConfig;
 use rune_update::config::UpdaterConfig;
 use rune_update::engine::UpdateEngine;
-use rune_update::feed::{FeedOutcome, StaticJsonFeed, compare_semver};
+use rune_update::feed::{CheckCtx, Feed, FeedOutcome, StaticJsonFeed, compare_semver};
 use rune_update::hooks::{DefaultHooks, UpdateHooks};
 use rune_update::machine::{Target, View};
 use rune_update::model::{
@@ -24,7 +24,7 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The Ed25519 key that signs releases, base64. The release workflow takes it from
 /// `scripts/desktop/update-key.pub`, and only if it holds the other half too.
@@ -183,17 +183,21 @@ pub(super) fn boot() {
     rune_update::apply::run_if_asked_with(host);
 }
 
-/// The highest release this device has seen, for this kind of package. Reading, comparing and
-/// writing are one step, also between two copies of Zack that check at the same moment.
+/// The highest release this device has seen, for this kind of package: the number of its feed and
+/// its version. Reading, comparing and writing are one step, also between two copies of Zack that
+/// check at the same moment.
 struct Seen {
     file: FileUpdateStore,
     lock: PathBuf,
+    /// The release in the feed that is being checked. It counts once its signature was good.
+    named: Mutex<Option<(u64, String)>>,
 }
 impl Seen {
     fn new(dir: &Path) -> Self {
         Self {
             file: FileUpdateStore::new(dir.join("store.json")),
             lock: dir.join("store.lock"),
+            named: Mutex::default(),
         }
     }
     fn alone<T>(&self, act: impl FnOnce() -> Result<T, UpdateError>) -> Result<T, UpdateError> {
@@ -206,27 +210,68 @@ impl Seen {
         let _held = held().map_err(|e: std::io::Error| UpdateError::io(e.to_string()))?;
         act()
     }
-    /// False for a version below one this device was offered before, whatever number its feed has.
-    fn newest(&self, version: &str) -> bool {
-        let at = self.lock.with_file_name("newest");
-        let done = self.alone(|| {
-            // A file that holds no version is like none.
-            let old = std::fs::read_to_string(&at).unwrap_or_default();
-            let old = if compare_semver(&old, &old).is_some() {
-                &old
-            } else {
-                "0.0.0-0"
-            };
-            let order = compare_semver(version, old);
-            if order == Some(Ordering::Greater) {
-                std::fs::write(&at, version).map_err(|e| UpdateError::io(e.to_string()))?;
+    fn newest(&self) -> PathBuf {
+        self.lock.with_file_name("newest")
+    }
+    /// The highest version so far. What cannot be read is no reason to start over.
+    fn floor(&self) -> Result<Option<String>, UpdateError> {
+        match std::fs::read_to_string(self.newest()) {
+            Ok(v) if compare_semver(&v, &v).is_some() => Ok(Some(v)),
+            Ok(_) => Err(UpdateError::io("the newest version is not readable")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(UpdateError::io(e.to_string())),
+        }
+    }
+    /// Notes the version of a feed that counts from now on. Refuses one below an earlier version,
+    /// whatever number its feed has.
+    fn raise(&self, version: &str) -> Result<(), UpdateError> {
+        let order = match self.floor()? {
+            Some(old) => compare_semver(version, &old),
+            None => compare_semver(version, version).map(|_| Ordering::Greater),
+        };
+        match order {
+            Some(Ordering::Greater) => {
+                super::owned::put(&self.newest(), version.as_bytes())
+                    .map_err(|e| UpdateError::io(e.to_string()))
             }
-            Ok(order.is_some_and(Ordering::is_ge))
-        });
-        done.unwrap_or_else(|e| {
-            tracing::warn!("no update, the newest version cannot be noted: {e}");
-            false
+            Some(Ordering::Equal) => Ok(()),
+            _ => Err(UpdateError::verification(format!(
+                "{version} is older than a version this device was offered"
+            ))),
+        }
+    }
+    /// Whether no higher version came up since, also in another copy of Zack.
+    fn still(&self, version: &str) -> bool {
+        let floor = self.alone(|| self.floor());
+        let floor = floor.inspect_err(|e| tracing::warn!("no update: {e}"));
+        floor.is_ok_and(|old| {
+            old.is_none_or(|old| compare_semver(version, &old).is_some_and(Ordering::is_ge))
         })
+    }
+    /// Changes whenever another version is noted.
+    fn stamp(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.newest()).ok()?.modified().ok()
+    }
+}
+/// The feed, which tells the store which version it is about.
+struct Named(StaticJsonFeed, Arc<Seen>);
+impl Feed for Named {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn check(&self, ctx: &CheckCtx<'_>) -> Result<FeedOutcome, UpdateError> {
+        let found = self.0.check(ctx)?;
+        let named = match &found {
+            FeedOutcome::Available(c) => {
+                Some((c.offer.sequence.unwrap_or(0), c.offer.version.clone()))
+            }
+            _ => None,
+        };
+        *self.1.named.lock().unwrap_or_else(|e| e.into_inner()) = named;
+        Ok(found)
+    }
+    fn external_artifact_url(&self, ctx: &CheckCtx<'_>, target: &str) -> Option<String> {
+        self.0.external_artifact_url(ctx, target)
     }
 }
 impl UpdateStore for Seen {
@@ -251,6 +296,17 @@ impl UpdateStore for Seen {
                     let (n, digest) = new.map_or((0, ""), |s| (s.last_sequence, &*s.last_digest));
                     check_monotonic_sequence(Some(old), n, digest).map(drop)
                 });
+                // The signature was good and the number counts from here on, so the version does too.
+                // It is on the disk first: a number without its version would let an older one in.
+                let named = self.named.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if changed
+                    && back.is_ok()
+                    && data.sequences_by_channel != before
+                    && let Some((n, version)) = named
+                    && data.sequences_by_channel.values().any(|s| s.last_sequence == n)
+                {
+                    back = self.raise(&version);
+                }
                 changed && back.is_ok()
             })?;
             back.map(|()| done)
@@ -289,37 +345,26 @@ impl Platform for ByHand {
 /// The updater for how this copy was installed.
 fn platform(exe: &Path, config: &UpdaterConfig) -> Option<Arc<dyn Platform>> {
     let dir = config.updates_dir.as_ref()?;
-    super::owned::sign(dir);
     let feed = StaticJsonFeed::new(feed()).with_expected_identity(APP, ARTIFACT, CHANNEL);
+    let seen = Arc::new(Seen::new(dir));
     let engine = Arc::new(UpdateEngine::new(
         config.clone(),
-        Arc::new(feed),
+        Arc::new(Named(feed, seen.clone())),
         Arc::new(UreqTransport::new()),
-        Arc::new(Seen::new(dir)),
+        seen,
     ));
-    let in_place = if may_replace(exe, dir) {
+    let in_place = if may_replace(exe) {
         in_place(exe, config, engine.clone())
     } else {
         None
     };
     Some(in_place.unwrap_or_else(|| Arc::new(ByHand(engine))))
 }
-/// Only a copy whose files we can prove to be ours is replaced.
-fn may_replace(exe: &Path, dir: &Path) -> bool {
-    let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    let whole = if cfg!(target_os = "macos") {
-        exe.ancestors().nth(3).map(Path::to_path_buf)
-    } else {
-        image
-    };
-    let Some(app) = whole else {
-        return super::install::root(exe).is_some();
-    };
-    let other = super::owned::stranger_beside(&app, dir);
-    if let Some(p) = &other {
-        tracing::warn!("no update in place, {} is not ours", p.display());
-    }
-    other.is_none()
+/// Only a copy that was installed is replaced, and only where the updater finds nothing that it would
+/// take for its own. Whether the copy is still whole is looked at once there is a new version.
+fn may_replace(exe: &Path) -> bool {
+    let one = cfg!(target_os = "macos") || std::env::var_os("APPIMAGE").is_some();
+    (one || super::install::root(exe).is_some()) && super::install::alone(exe).is_none()
 }
 fn in_place(
     exe: &Path,
@@ -377,21 +422,51 @@ impl Offer {
     }
 }
 
+/// What a closer look at a new version said.
+#[derive(Clone, Debug, PartialEq)]
+enum Verdict {
+    /// This device was offered a higher one before.
+    Old,
+    Good,
+    /// This copy is not what was installed. The sentence says why.
+    ByHand(String),
+}
+/// Reads every file of this copy, so not on the thread that draws.
+fn look(version: &str) -> Verdict {
+    if !dir().is_some_and(|d| Seen::new(&d).still(version)) {
+        return Verdict::Old;
+    }
+    let whole = std::env::current_exe().map_err(|e| e.to_string());
+    match whole.and_then(|exe| super::install::whole(&exe)) {
+        Ok(()) => Verdict::Good,
+        Err(why) => Verdict::ByHand(why),
+    }
+}
+
 #[derive(Default)]
 pub struct Update {
     service: Option<UpdaterService>,
+    app: Option<AppHandle<State>>,
     /// A check somebody asked for. It says how it ended; the others are silent.
     asked: Option<Ticket>,
     install: Option<Ticket>,
     offer: Option<Offer>,
-    /// The last version that came up, and whether it may be offered.
-    judged: Option<(String, bool)>,
+    /// The last version that came up and what is known about it, as of the newest one then.
+    judged: Option<(String, Option<SystemTime>, Verdict)>,
+    looking: bool,
     /// Somebody asked from the search, which cannot start a check itself.
     pub(crate) wanted: bool,
 }
 impl Update {
     pub fn offer(&self) -> Option<&Offer> {
         self.offer.as_ref()
+    }
+    /// Why this copy does not replace itself, if there is a reason a person can do something about.
+    pub fn why(&self) -> Option<&str> {
+        match &self.judged {
+            Some((.., Verdict::ByHand(why))) => Some(why),
+            _ => None,
+        }
     }
     /// For pictures and tests.
     pub fn pretend(&mut self, offer: Offer) {
@@ -402,6 +477,7 @@ impl Update {
             return;
         }
         let config = config();
+        self.app = Some(app.clone());
         let wake = app.clone();
         let quit: QuitRequester = Arc::new(move |_, reply| {
             let reply = Mutex::new(Some(reply));
@@ -466,19 +542,63 @@ pub fn take(s: &mut State, tx: &mut Tx) {
         Some(Offer::Download(v)) if tx.open_url(&page(&v)).is_err() => {
             say(s, tx, format!("Zack {v} is on github.com/duozokker/zack"));
         }
-        Some(Offer::Download(_)) | None => {}
+        Some(Offer::Download(_)) => {
+            if let Some(why) = s.shell.update.why().map(String::from) {
+                say(s, tx, why);
+            }
+        }
+        None => {}
     }
 }
 fn restart(s: &mut State, tx: &mut Tx) {
+    if s.shell.update.looking {
+        return;
+    }
     if s.shell.update.service.is_some()
         && let Err(why) = s.shell.leave.alone()
     {
         return say(s, tx, why);
     }
-    if let Some(u) = &mut s.shell.update.service {
-        s.shell.update.install = Some(u.install());
-        poll(s, tx);
+    // No other window can note a version or change this copy now, so what was seen when the button
+    // came up is looked at again.
+    if let Some(offer) = s.shell.update.offer.clone() {
+        examine(&mut s.shell.update, offer.version(), true);
     }
+}
+/// Looks at a version on a thread of its own, and goes on with [`judge`].
+fn examine(up: &mut Update, version: &str, go: bool) {
+    let Some(app) = up.app.clone().filter(|_| !up.looking) else {
+        return;
+    };
+    up.looking = true;
+    let version = version.to_string();
+    std::thread::spawn(move || {
+        let stamp = dir().and_then(|d| Seen::new(&d).stamp());
+        let verdict = look(&version);
+        app.update(move |s: &mut State, tx: &mut Tx| judge(s, (version, stamp, verdict), go, tx));
+    });
+}
+fn judge(s: &mut State, seen: (String, Option<SystemTime>, Verdict), go: bool, tx: &mut Tx) {
+    let up = &mut s.shell.update;
+    up.looking = false;
+    let verdict = seen.2.clone();
+    up.judged = Some(seen);
+    if go {
+        if verdict == Verdict::Good {
+            up.install = up.service.as_mut().map(UpdaterService::install);
+        } else {
+            s.shell.leave.share();
+            let up = &mut s.shell.update;
+            let words = if let Verdict::ByHand(why) = verdict {
+                why
+            } else {
+                up.asked = up.service.as_mut().map(UpdaterService::check);
+                "There is a newer version of Zack. Getting it now".into()
+            };
+            say(s, tx, words);
+        }
+    }
+    poll(s, tx);
 }
 fn say(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
     s.say(text, ToastAct::None);
@@ -531,32 +651,48 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
-    let fresh = proof() && up.install.is_none() && matches!(u.snapshot().state, View::Ready(_));
-    if fresh {
-        up.install = Some(u.install());
-    }
-    let offer = match &u.snapshot().state {
-        View::Ready(v) | View::Installing(v) => Some(Offer::Restart(v.clone())),
-        View::DownloadRequired(v) => Some(Offer::Download(v.clone())),
+    let ready = match &u.snapshot().state {
+        View::Ready(v) | View::Installing(v) => Some((v.clone(), true)),
+        View::DownloadRequired(v) => Some((v.clone(), false)),
         _ => None,
     };
-    let offer = offer.filter(|o| {
-        let known = up.judged.as_ref().filter(|(v, _)| v == o.version());
-        let good = match known {
-            Some((_, good)) => *good,
-            None => dir().is_some_and(|d| Seen::new(&d).newest(o.version())),
-        };
-        up.judged = Some((o.version().to_string(), good));
-        good
+    let handing = u.take_handoff_quit();
+    let relaunches = u.relaunches();
+    let mut unknown = None;
+    let offer = ready.and_then(|(v, here)| {
+        // Another copy of Zack may have seen a higher one meanwhile.
+        let stamp = dir().and_then(|d| Seen::new(&d).stamp());
+        match &up.judged {
+            Some((of, at, verdict)) if *of == v && *at == stamp => match verdict {
+                Verdict::Old => None,
+                Verdict::Good if here => Some(Offer::Restart(v)),
+                _ => Some(Offer::Download(v)),
+            },
+            _ => {
+                unknown = Some(v);
+                None
+            }
+        }
     });
+    if let Some(v) = unknown {
+        examine(up, &v, false);
+    }
     let changed = offer != up.offer;
     up.offer = offer;
-    if u.take_handoff_quit() {
-        if u.relaunches() {
+    let fresh = proof() && changed && up.install.is_none();
+    if fresh {
+        println!("offer: {:?} {:?}", up.offer, up.why());
+    }
+    let fresh = fresh && matches!(up.offer, Some(Offer::Restart(_)));
+    if handing {
+        if relaunches {
             tx.relaunch();
         } else {
             tx.quit();
         }
+    }
+    if fresh {
+        restart(s, tx);
     }
     let spoke = words.is_some();
     if let Some(words) = words {
@@ -631,26 +767,55 @@ mod tests {
             }
         });
         assert_eq!(last(), 29);
-        // 0.3.0 was there. 0.2.0 is no news, not even with a higher number in a signed feed.
-        let newest = |v: &str| Seen::new(&dir).newest(v);
-        assert!(newest("0.3.0") && !newest("0.2.0") && newest("0.3.0"));
-        assert!(newest("0.10.0") && !newest("0.9.0") && !newest("words"));
         // Another kind of package keeps its own count.
-        let other = dir.join("other");
-        assert!(Seen::new(&other).newest("0.2.0"));
-        assert!(
-            Seen::new(&other)
-                .load()
-                .unwrap()
-                .sequences_by_channel
-                .is_empty()
+        let other = Seen::new(&dir.join("other")).load().unwrap();
+        assert!(other.sequences_by_channel.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Two copies of Zack on one device, and a feed that goes back to an older version.
+    #[test]
+    fn a_version_counts_with_the_feed_that_named_it() {
+        use rune_update::trust::SequenceState;
+        let dir = std::env::temp_dir().join(format!("zack-named-{}", uuid::Uuid::new_v4()));
+        // What the engine does once the signature of a feed was good.
+        let accept = |of: &Seen, n: u64, version: &str| {
+            *of.named.lock().unwrap() = Some((n, version.into()));
+            let state = SequenceState {
+                last_sequence: n,
+                last_digest: version.into(),
+            };
+            of.modify(&mut |d| d.record_channel_sequence(CHANNEL, CHANNEL, state.clone()))
+        };
+        let (a, b) = (Seen::new(&dir), Seen::new(&dir));
+        accept(&a, 7, "0.2.0").unwrap();
+        assert!(a.still("0.2.0"));
+        let before = a.stamp();
+        // The other copy sees 0.3.0. Its download may fail or not, the version was there.
+        accept(&b, 8, "0.3.0").unwrap();
+        assert!(a.stamp() != before && !a.still("0.2.0") && a.still("0.3.0"));
+        // After a restart, 0.2.0 is no news, not even with a higher number in a signed feed.
+        let c = Seen::new(&dir);
+        assert!(accept(&c, 9, "0.2.0").is_err());
+        assert_eq!(
+            c.load().unwrap().sequences_by_channel[CHANNEL].last_sequence,
+            8
         );
+        accept(&c, 9, "0.10.0").unwrap();
+        assert!(!c.still("0.9.0") && !c.still("words"));
+        // A feed whose signature was bad never gets as far as the store.
+        *c.named.lock().unwrap() = Some((10, "9.0.0".into()));
+        c.write_ready("0.10.0").unwrap();
+        assert!(c.still("0.10.0"));
+        // What cannot be read is no fresh start.
+        std::fs::remove_file(c.newest()).unwrap();
+        std::fs::create_dir(c.newest()).unwrap();
+        assert!(!c.still("0.10.0") && accept(&c, 11, "0.11.0").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn a_copy_that_was_not_installed_is_not_replaced() {
         let exe = std::env::current_exe().unwrap();
-        assert!(!may_replace(&exe, Path::new("/nowhere")));
+        assert!(!may_replace(&exe));
         assert!(page("0.3.0").ends_with("/releases/tag/v2-desktop-0.3.0"));
     }
     #[test]

@@ -2,9 +2,9 @@
 //! is one bundle in Applications.
 //!
 //! rune-update brings an installer too, but it removes and replaces whole folders. This one only
-//! touches what [`super::owned`] has on its list, and uses Rune for the parts of the system: the
+//! touches what is on the receipt of [`super::owned`], and uses Rune for the parts of the system: the
 //! registry, shortcuts, the desktop entry. An update stays Rune's work. Before it swaps the folders,
-//! [`before_the_swap`] writes the next list and brings along what is not ours.
+//! [`before_the_swap`] makes sure that nothing in the old one is anybody else's.
 //!
 //! Zack lives in a folder within a folder of its own, `zack-app/app` or `Zack\app`. Rune keeps its
 //! downloads and half-finished swaps beside the inner one, so never beside somebody's files.
@@ -42,32 +42,63 @@ pub(super) fn boot() {
 
 fn before_the_swap(args: &[OsString]) -> Result<(), String> {
     use rune_update::apply;
-    if let Some(dir) = update::dir() {
-        owned::sign(&dir);
-    }
-    if let Some(dir) = crate::app::data_dir() {
-        super::leave::hold(&dir);
-    }
+    let dir = crate::app::data_dir().ok_or("there is no data folder")?;
+    super::leave::hold(&dir)?;
     #[cfg(target_os = "linux")]
     if let Some(a) = apply::parse_linux_apply_argv(args).filter(|a| a.unpacked) {
-        return owned::carry(&a.dest, &a.ready_dir.join(&a.staged_name), &a.version);
+        return owned::hand_over(&a.dest, &a.ready_dir.join(&a.staged_name), &a.version);
     }
     #[cfg(windows)]
     if let Some(a) = apply::parse_windows_apply_argv(args) {
-        return owned::carry(&a.root, &a.staged, &a.version);
+        return owned::hand_over(&a.root, &a.staged, &a.version);
     }
-    // A bundle is signed as a whole, nothing may be added to the next one.
     #[cfg(target_os = "macos")]
-    if let Some(a) = apply::parse_macos_apply_argv(args)
-        && let Some(dir) = crate::app::data_dir()
-    {
-        owned::rescue(&a.dest, &dir.join("kept"));
+    if let Some(a) = apply::parse_macos_apply_argv(args) {
+        return bundle(&a.dest);
     }
     let _ = args;
     Ok(())
 }
+#[cfg(target_os = "macos")]
+fn bundle(app: &Path) -> Result<(), String> {
+    let mut check = std::process::Command::new("/usr/bin/codesign");
+    check.args(["--verify", "--deep", "--strict"]).arg(app);
+    owned::exact_bundle(app, check.output().is_ok_and(|o| o.status.success()))
+}
 
-/// The folder this program is installed in, if [`super::owned`] has it on a list.
+/// Whether the updater may replace this copy as a whole: it is exactly what was installed. Otherwise
+/// a sentence that says why not. Reads every file.
+pub(super) fn whole(exe: &Path) -> Result<(), String> {
+    if let Some(p) = alone(exe) {
+        return Err(p);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(app) = exe.ancestors().nth(3) {
+        return bundle(app);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Some(root) = root(exe) {
+        return owned::exact(&root).map(drop);
+    }
+    // An AppImage is one file.
+    Ok(())
+}
+/// The first thing beside this copy that the updater would take for its own.
+pub(super) fn alone(exe: &Path) -> Option<String> {
+    let app = if cfg!(target_os = "macos") {
+        exe.ancestors().nth(3).map(Path::to_path_buf)
+    } else {
+        let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        image.or_else(|| root(exe))
+    };
+    let other = owned::beside(&app?)?;
+    let name = other.file_name().unwrap_or_default().to_string_lossy();
+    Some(format!(
+        "{name} is in the way beside Zack, so Zack does not replace itself"
+    ))
+}
+
+/// The folder this program is installed in, if [`super::owned`] has a receipt for it.
 pub(super) fn root(exe: &Path) -> Option<PathBuf> {
     let exe = exe.canonicalize().ok()?;
     let up = if cfg!(windows) { 1 } else { 2 };
@@ -179,14 +210,9 @@ mod os {
     pub(super) fn install(root: &Path, exe: &Path, show: bool) -> Result<(), String> {
         let chose = xdg::default_prefix(&update::linux()).as_deref() != root.parent();
         owned::may_take(root, chose)?;
-        let _alone = owned::lock(root).map_err(|e| e.to_string())?;
-        let tree = root.with_file_name(format!(".new-{}", uuid::Uuid::new_v4().simple()));
-        let done = fill(&tree, exe).and_then(|()| owned::place(&tree, root, VERSION));
-        if let Err(e) = done {
-            // Made a moment ago, under a name nobody else has.
-            let _ = fs::remove_dir_all(&tree);
-            return Err(format!("not installed in {}: {e}", root.display()));
-        }
+        let (_alone, made) = owned::lock(root).map_err(|e| e.to_string())?;
+        let package = files(exe).map_err(|e| format!("the package cannot be read: {e}"))?;
+        owned::install(root, &package, VERSION, made)?;
         command(root);
         if show {
             owned::show(root, entries(root)).map_err(|e| e.to_string())?;
@@ -194,24 +220,20 @@ mod os {
         }
         Ok(())
     }
-    fn fill(tree: &Path, exe: &Path) -> std::io::Result<()> {
+    fn files(exe: &Path) -> std::io::Result<Vec<owned::File>> {
+        let mut out = vec![];
         for (from, rel) in package(exe) {
-            let to = tree.join(rel);
-            fs::create_dir_all(to.parent().unwrap_or(tree))?;
-            fs::copy(from, to)?;
+            let program = rel.starts_with("bin/");
+            out.push((rel, fs::read(from)?, program));
         }
+        // Rune's note. It would write and remove those files elsewhere by name, `owned::show` does
+        // it by digest.
         let cfg = update::linux();
-        let note = unpacked::InstallReceipt {
-            schema: unpacked::INSTALL_SCHEMA,
-            channel: cfg
-                .normalize_channel(cfg.effective_build_channel())
-                .to_owned(),
-            installed_at: 0,
-            // Rune would write and remove those files by name. `owned::show` does it by digest.
-            xdg_registered: false,
-            installed_icons: Vec::new(),
-        };
-        unpacked::write_install_receipt(tree, &note).map_err(std::io::Error::other)
+        let channel = cfg.normalize_channel(cfg.effective_build_channel());
+        let note = serde_json::json!({"schema": unpacked::INSTALL_SCHEMA, "channel": channel,
+            "installed_at": 0, "xdg_registered": false, "installed_icons": []});
+        out.push((owned::NOTE.into(), serde_json::to_vec(&note)?, false));
+        Ok(out)
     }
 
     /// `~/.local/bin/zack-app`, unless something else has that name.
@@ -293,7 +315,7 @@ mod os {
                 root.display()
             ));
         }
-        let alone = owned::lock(root).map_err(|e| e.to_string())?;
+        let _alone = owned::lock(root).map_err(|e| e.to_string())?;
         let left = owned::remove(root)?;
         if let Some(link) = xdg::local_bin_dir().map(|d| d.join(BIN))
             && leads_to(&link, root)
@@ -301,7 +323,6 @@ mod os {
             let _ = fs::remove_file(link);
         }
         tell();
-        owned::unlock(root, alone);
         Ok(left)
     }
 
@@ -324,6 +345,8 @@ mod os {
             install(&root, &exe, false).unwrap();
             assert!(!root.join("bin/other").exists());
             assert!(super::super::root(&root.join("bin/zack-app")).is_some());
+            // Rune reads its note. Without it there is no update in place.
+            assert!(unpacked::read_install_receipt(&root).is_some());
             fs::write(root.join("notes.txt"), "mine").unwrap();
             fs::write(lab.join("opt/zack/.app.rollback-notes"), "mine").unwrap();
             install(&root, &exe, false).unwrap();
@@ -334,7 +357,11 @@ mod os {
             // Rune's own note alone proves nothing.
             let theirs = lab.join("theirs/app");
             fs::create_dir_all(theirs.join("bin")).unwrap();
-            fill(&theirs, &exe).unwrap();
+            for (name, bytes, _) in files(&exe).unwrap() {
+                let at = theirs.join(name);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, bytes).unwrap();
+            }
             assert!(install(&theirs, &exe, false).is_err() && uninstall(&theirs).is_err());
             assert!(theirs.join("bin/zack-app").exists());
             fs::remove_dir_all(lab).unwrap();
@@ -425,7 +452,7 @@ mod os {
         let at = win::InstallLocation::resolve(&spec, chosen.as_deref())?;
         let root = at.root().to_path_buf();
         owned::may_take(&root, chosen.is_some())?;
-        let _alone = owned::lock(&root).map_err(|e| e.to_string())?;
+        let (_alone, made) = owned::lock(&root).map_err(|e| e.to_string())?;
         if !at.close_running(Duration::from_secs(10), true) {
             return Err("Zack is still running. Quit it and start the installer again.".into());
         }
@@ -441,12 +468,13 @@ mod os {
         let done = unpacked.and_then(|()| {
             let top = top(&tree).ok_or("the package holds no Zack")?;
             at.revalidate(&spec)?;
-            owned::place(&top, &root, &spec.version).map_err(|e| e.to_string())
+            note(&spec, &top, &root)?;
+            let package = files(&top).map_err(|e| format!("{}: {e}", top.display()))?;
+            owned::install(&root, &package, &spec.version, made)
         });
-        // Made a moment ago, under a name nobody else has. Empty by now if all went well.
+        // Made a moment ago, under a name nobody else has.
         win::remove_dir(&tree);
         done.map_err(|e| format!("Zack was not installed: {e}"))?;
-        win::write_receipt(&spec, &root)?;
         win::register(&named(spec), &root, f.desktop)?;
         if !f.stay {
             let mut start = Command::new(root.join(EXE));
@@ -454,6 +482,26 @@ mod os {
             start.spawn().map_err(|e| e.to_string())?;
         }
         Ok(Some(format!("Zack is installed in {}", root.display())))
+    }
+    /// Rune's note about the installation at `root`, among the files that go there. Rune itself
+    /// would write over whatever has that name later.
+    fn note(spec: &ProductSpec, tree: &Path, root: &Path) -> Result<(), String> {
+        win::write_receipt(spec, tree)?;
+        let at = tree.join(owned::NOTE);
+        let read = || -> std::io::Result<()> {
+            let mut note: serde_json::Value = serde_json::from_slice(&fs::read(&at)?)?;
+            note["root"] = root.to_string_lossy().into();
+            fs::write(&at, serde_json::to_vec(&note)?)
+        };
+        read().map_err(|e| format!("{}: {e}", at.display()))
+    }
+    fn files(top: &Path) -> std::io::Result<Vec<owned::File>> {
+        let mut out = vec![];
+        for rel in owned::leaves(top) {
+            let name: Vec<_> = rel.iter().map(|p| p.to_string_lossy()).collect();
+            out.push((name.join("/"), fs::read(top.join(&rel))?, false));
+        }
+        Ok(out)
     }
     /// The archive holds the files, or one folder with them.
     fn top(tree: &Path) -> Option<PathBuf> {
@@ -543,13 +591,13 @@ mod os {
         for name in NAMES {
             win::unregister(&update::product().with_shortcut_basename(name), &root);
         }
-        // Rune's own notes name what it left beside the folder: a downloaded update and its locks.
+        // Rune's own note names what it left beside the folder: a downloaded update.
         if let Some(ready) = win::read_stage_receipt(&root) {
             win::remove_dir(&root.with_file_name(ready.dir));
             win::clear_stage_receipt(&root, None);
         }
         let left = owned::remove(&root)?;
-        owned::unlock(&root, alone);
+        drop(alone);
         if !left.is_empty() && !f.quiet {
             use rune_update::dialog::{Kind, alert};
             alert(Kind::Info, "Zack", &gone(&root, &left));
