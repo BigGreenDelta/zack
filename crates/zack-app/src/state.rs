@@ -318,6 +318,8 @@ pub enum Act {
     Health(Health),
     /// The last day of a project, counted as in [`Timeline`].
     Target(String, i32),
+    /// Which one of these issues to open: title, anchor, issues.
+    DueMenu(String, String, Vec<String>),
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
@@ -3646,6 +3648,17 @@ impl State {
                 let input = json!({"target_date": date.to_string()});
                 self.send("project.save", p.remote, input);
             }
+            Act::DueMenu(title, anchor, ids) => {
+                let issues = ids.iter().filter_map(|id| self.db.issue(id));
+                let items = issues.map(|i| MenuItem {
+                    glyph: Glyph::Ring(i.st),
+                    text: format!("{} {}", i.number(), i.title),
+                    on: false,
+                    act: Act::Open(i.lasting().into()),
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, &title, &anchor, items);
+            }
             Act::Facts => self.facts = !self.facts,
             Act::Jump(k) => {
                 if k == "facts" {
@@ -4356,7 +4369,6 @@ impl State {
             act: Act::Due(ids, Some(d)),
         })
     }
-    /// The text of the palette changed. The rows we know come at once, the server's follow.
     /// Whether there is glass to turn: the system can draw it and the look on screen has some.
     pub fn can_glass(&self) -> bool {
         let own = match &self.t.file {
@@ -4365,6 +4377,7 @@ impl State {
         };
         self.shell.glass.can() && (own || self.t.glass > 0)
     }
+    /// The text of the palette changed. The rows we know come at once, the server's follow.
     pub fn palette_typed(&mut self) {
         self.pick_first();
         if let Some(live) = &self.live {
