@@ -178,25 +178,7 @@ impl Session {
                 session.because(Why::Gone);
             });
         }
-        let mut pinged = Clock::now();
-        let mut why = self.0.why.lock().unwrap();
-        let why = loop {
-            if let Some(why) = *why {
-                break why;
-            }
-            let left = self.left().unwrap_or(TICK);
-            if left.is_zero() {
-                break Why::Time;
-            }
-            if heard.lock().unwrap().elapsed() > SILENCE_LIMIT {
-                break Why::Silent;
-            }
-            if pinged.elapsed() >= PING_INTERVAL {
-                pinged = Clock::now();
-                replies.control(Frame::new(PING, 0, json!({})));
-            }
-            why = self.0.ending.wait_timeout(why, left.min(TICK)).unwrap().0;
-        };
+        let why = self.wait_for_end(&heard, &replies);
         let stopped = self.stop(why);
         // Commands answer once they are gone; what else still waits for this request ends here.
         server.cancel_all();
@@ -205,6 +187,29 @@ impl Session {
         replies.close();
         let _ = written.recv_timeout(GOODBYE_LIMIT);
         stopped
+    }
+
+    /// Why the session has to end now. Greets the other side meanwhile.
+    fn wait_for_end(&self, heard: &Mutex<Clock>, replies: &Output) -> Why {
+        let mut pinged = Clock::now();
+        let mut why = self.0.why.lock().unwrap();
+        loop {
+            if let Some(why) = *why {
+                return why;
+            }
+            let left = self.left().unwrap_or(TICK);
+            if left.is_zero() {
+                return Why::Time;
+            }
+            if heard.lock().unwrap().elapsed() > SILENCE_LIMIT {
+                return Why::Silent;
+            }
+            if pinged.elapsed() >= PING_INTERVAL {
+                pinged = Clock::now();
+                replies.control(Frame::new(PING, 0, json!({})));
+            }
+            why = self.0.ending.wait_timeout(why, left.min(TICK)).unwrap().0;
+        }
     }
 
     /// Notes why the session ends; the first reason stays.
@@ -219,6 +224,7 @@ impl Session {
         self.0.why.lock().unwrap().is_some() || self.left().is_some_and(|left| left.is_zero())
     }
 
+    /// Refuses everything new, then ends what runs.
     fn stop(&self, why: Why) -> Stopped {
         let why = self.because(why);
         // Whoever comes second waits for the first.

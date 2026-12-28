@@ -23,6 +23,7 @@ mod staged;
 mod sys;
 
 pub use client::{Call, Client, Event};
+pub use clock::Clock;
 pub use errors::Failure;
 pub use frame::{Frame, MAX_PAYLOAD};
 pub use session::{Level, Session, Stopped, Why};

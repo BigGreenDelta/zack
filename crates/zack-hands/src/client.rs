@@ -149,6 +149,29 @@ impl Client {
         read
     }
 
+    /// What is in a folder, as `readdir` describes it.
+    pub fn entries(&self, path: &str) -> Result<Vec<Value>, Failure> {
+        let open = self.ask(json!({ "op": "opendir", "path": path }), Vec::new())?;
+        let handle = &open.json["handle"];
+        let mut entries = Vec::new();
+        let read = loop {
+            match self.ask(
+                json!({ "op": "readdir", "handle": handle, "max": 1000 }),
+                Vec::new(),
+            ) {
+                Ok(part) => {
+                    entries.extend(part.json["entries"].as_array().cloned().unwrap_or_default());
+                    if part.json["done"] != false {
+                        break Ok(entries);
+                    }
+                }
+                Err(failure) => break Err(failure),
+            }
+        };
+        self.ask(json!({ "op": "close", "handle": handle }), Vec::new())?;
+        read
+    }
+
     /// Writes a file and the folders it needs. A large one changes only once all of it has arrived.
     pub fn write(&self, path: &str, content: &[u8]) -> Result<(), Failure> {
         let (first, rest) = content.split_at(content.len().min(CHUNK));
