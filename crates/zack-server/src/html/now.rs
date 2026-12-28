@@ -2,9 +2,10 @@
 //! loads itself again, so it needs no script.
 use super::{home::*, *};
 use zack_core::now::{self, Shown};
-use zack_proto::now::{Standing, line, standing};
+use zack_proto::now::{Standing, parts, standing};
 
 pub(super) const NOW: &str = "/now";
+pub(super) const CSS: &str = include_str!("now.css");
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new().route(NOW, routing::get(page).post(page_post))
@@ -32,7 +33,7 @@ async fn page(State(app): AppRef, request: Request) -> Response {
         all.sort_by_key(|(standing, ..)| *standing);
         let busy = all.iter().any(|(s, ..)| *s == Standing::Working);
         let head = format!(
-            "<meta http-equiv=\"refresh\" content=\"{}\">",
+            "<meta http-equiv=\"refresh\" content=\"{}\"><style>{CSS}</style>",
             if busy { 10 } else { 30 }
         );
         Ok(phone::shell_with(200, "Now", NOW, 0, &head, &list(&all)))
@@ -46,7 +47,7 @@ fn list(all: &[(Standing, Option<i64>, Shown)]) -> String {
     let mut out = String::from("<section class=\"card\"><ul class=\"live\">");
     for (n, (standing, age, s)) in all.iter().enumerate() {
         // The end of the page and the line about the rest need room too.
-        if out.len() > CARD - 2_000 {
+        if out.len() > CARD - CSS.len() - 2_000 {
             let _ = write!(out, "<li><div>And {} more</div>", all.len() - n);
             break;
         }
@@ -55,14 +56,15 @@ fn list(all: &[(Standing, Option<i64>, Shown)]) -> String {
             Standing::Working => " class=\"working\"",
             Standing::Quiet | Standing::Idle => "",
         };
-        let words = line(s.live.state, s.live.doing.as_ref(), *age);
+        let (words, age) = parts(s.live.state, s.live.doing.as_ref(), *age);
+        let age = age.map_or(String::new(), |age| format!("<i> · {}</i>", esc(&age)));
         let title = s.project.as_ref().unwrap_or(&s.agent);
         let mut about = s.issue.as_ref().map_or(String::new(), |(number, title)| {
             format!("Z-{number} {} · ", cut(title, 120))
         });
         let _ = write!(about, "{} · {}", cut(&s.agent, 80), cut(&s.machine, 80));
         let row = format!(
-            "<b>{}</b><span>{}</span><small>{about}</small>",
+            "<b>{}</b><span><em>{}</em>{age}</span><small>{about}</small>",
             cut(title, 80),
             esc(&words)
         );

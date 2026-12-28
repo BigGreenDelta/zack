@@ -1,5 +1,5 @@
-:root{color-scheme:light;--canvas:#FAFAFB;--card:#FFFFFF;--line:rgba(17,18,21,.08);--line2:rgba(17,18,21,.14);--ink:#111215;--ink2:#4A4D55;--ink3:#5C606A;--field:#868B95;--solid:#4C658C;--solid2:#425A7F;--sel:rgba(17,18,21,.055);--plate:#F1F2F4;--mark:#6B84A8;--link:#546C8F;--needs:#C23E00;--done:#027C48;--working:#BA7C05;--urgent:#E05A2B;--wm1:#111215;--wm2:#111215;--shadow:0 1px 2px rgba(17,18,21,.05)}
-@media(prefers-color-scheme:dark){:root{color-scheme:dark;--canvas:#0B0C0F;--card:#12141A;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);--ink:#F2F3F5;--ink2:#B4B8C0;--ink3:#9A9FA9;--field:#666C78;--solid:#486085;--solid2:#54709A;--sel:rgba(255,255,255,.07);--plate:#1E2229;--link:#7993B7;--needs:#F0683A;--done:#25A667;--working:#D9962B;--wm1:#FFFFFF;--wm2:#B9C7EC;--shadow:none}}
+:root{color-scheme:light;--canvas:#FAFAFB;--card:#FFFFFF;--line:rgba(17,18,21,.08);--line2:rgba(17,18,21,.14);--ink:#111215;--ink2:#4A4D55;--ink3:#5C606A;--field:#868B95;--solid:#4C658C;--solid2:#425A7F;--sel:rgba(17,18,21,.055);--plate:#F1F2F4;--mark:#6B84A8;--link:#546C8F;--needs:#C23E00;--done:#027C48;--wm1:#111215;--wm2:#111215;--shadow:0 1px 2px rgba(17,18,21,.05)}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--canvas:#0B0C0F;--card:#12141A;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);--ink:#F2F3F5;--ink2:#B4B8C0;--ink3:#9A9FA9;--field:#666C78;--solid:#486085;--solid2:#54709A;--sel:rgba(255,255,255,.07);--plate:#1E2229;--link:#7993B7;--needs:#F0683A;--done:#25A667;--wm1:#FFFFFF;--wm2:#B9C7EC;--shadow:none}}
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 body{font:400 15px/24px Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--canvas);-webkit-text-size-adjust:100%;min-height:100dvh;padding:calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
 main{max-width:520px;margin:0 auto}
@@ -127,18 +127,6 @@ a.chip{text-decoration:none;display:inline-flex;align-items:center;min-height:44
 .pick b{color:var(--ink)}.pick .c{margin-top:0;padding:10px 0}.pick .c+.c{border-top:1px solid var(--line)}
 .keys .fine{display:block}.keys code+.fine{margin-top:8px}
 .ends button{width:auto;flex:none;min-height:44px;margin:0;padding:0 14px}.ends div{align-items:center}form .ends{margin-top:0;color:var(--ink)}
-.live{list-style:none;padding:0;margin:0}
-.live li{border-top:1px solid var(--line)}
-.live li:first-child{border-top:0}
-.live a,.live div{display:block;position:relative;padding:14px 0 14px 32px;color:var(--ink);text-decoration:none}
-.live a::before,.live div::before{content:"";position:absolute;left:4px;top:24px;width:12px;height:12px;border:2px solid var(--field);border-radius:50%}
-.live .needs::before{border-color:var(--urgent);background:var(--urgent)}
-.live .working::before{border-color:var(--working);background:var(--working)}
-.live b,.live span,.live small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.live b{font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.015em}
-.live span{font-size:18px;line-height:26px;color:var(--ink2);font-variant-numeric:tabular-nums}
-.live small{font-size:13px;line-height:20px;color:var(--ink3)}
-@media(min-width:900px){main:has(.live){max-width:none;padding:0 24px}.live b{font-size:44px;line-height:56px}.live span{font-size:32px;line-height:44px}.live small{font-size:18px;line-height:28px}.live a,.live div{padding:20px 0 20px 56px}.live a::before,.live div::before{top:36px;width:24px;height:24px}}
 nav{position:fixed;inset:auto 0 0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--line);padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 nav a{flex:1;max-width:200px;min-height:52px;display:flex;align-items:center;justify-content:center;font-size:14px;color:var(--ink2);text-decoration:none}
 nav [aria-current],.lists [aria-current]{color:var(--ink);font-weight:600;box-shadow:inset 0 2px var(--mark)}
