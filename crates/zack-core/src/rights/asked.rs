@@ -8,12 +8,13 @@ use zack_proto::{ErrorCode::*, *};
 pub fn says(who: &str, name: &str, level: Level, issue: Option<i64>) -> String {
     let what = match level {
         Level::Ask => format!("{who} may ask for {name}"),
-        Level::Look | Level::Work => {
-            format!("{who} may look at everything in {name}, and change nothing")
-        }
+        Level::Look => format!("{who} may look at everything in {name}, and change nothing"),
+        Level::Work => format!(
+            "{who} may change things in {name}. Whatever could delete something asks a person first, each time"
+        ),
     };
     match issue {
-        Some(number) => format!("{what}, until Z-{number} is closed."),
+        Some(number) => format!("{what}. It ends when Z-{number} is closed."),
         None => format!("{what}."),
     }
 }
@@ -58,8 +59,8 @@ pub(crate) async fn asked(
 ) -> Result<Vec<Opens>, ErrorCode> {
     let mut open: Vec<Opens> = vec![];
     for want in wants {
-        // Agents only look at services so far. The other kinds follow with their modules.
-        if want.kind != PassKind::Service || want.level != Level::Look {
+        // Only services so far. The other kinds follow with their modules.
+        if want.kind != PassKind::Service || want.level == Level::Ask {
             return Err(InvalidInput);
         }
         let (id, name) = services::named(tx, viewer.workspace, viewer.actor, &want.name)

@@ -1002,11 +1002,11 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let told = hub.find(other, json!({ "query": "logs" })).await;
     let step = told["next_step"].as_str().unwrap();
     assert!(step.contains("request.ask"), "{step}");
-    // Only what is there, and only to look.
+    // Only what is there, and nothing that they have already.
     let mut odd = ask(hub.owner, both.clone());
     odd["options"] = json!(["Yes", "No"]);
     sends(&odd).await.is(400);
-    for (field, value) in [("level", "work"), ("level", "ask"), ("kind", "machine")] {
+    for (field, value) in [("level", "ask"), ("kind", "machine")] {
         let mut one = want("railway");
         one[field] = json!(value);
         sends(&ask(hub.owner, json!([one]))).await.is(400);
@@ -1019,7 +1019,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
         .unwrap();
     let refused = sends(&ask(ben, both.clone())).await.is(403);
     let error = refused.json()["error"].clone();
-    let says = "Only an owner or admin can open this, and the person in to is neither.";
+    let says = "The person in to cannot decide this. An owner or admin can.";
     assert_eq!(error["message"], says);
 
     // Nobody answers it for the person: no agent, and not the sign-in of the app.
@@ -1056,12 +1056,12 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let number = issue["number"].as_i64().unwrap();
     for name in ["Railway", "Context7"] {
         let line = format!(
-            "may look at everything in {name}, and change nothing, until Z-{number} is closed."
+            "may look at everything in {name}, and change nothing. It ends when Z-{number} is closed."
         );
         assert!(card.body.contains(&line), "{line} {}", card.body);
     }
     assert_eq!(lab.count(given).await, 2);
-    let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%, until Z-% is closed.'
+    let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%. It ends when Z-% is closed.'
         AND issue_id IS NOT NULL AND to_kind='agent'";
     assert_eq!(lab.count(kept).await, 2);
     let read = json!({ "id": asked["id"] });
@@ -1099,4 +1099,176 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let (refused, _) = hub.call(other, "railway/get-logs").await;
     assert_eq!(refused["error"]["code"], "forbidden");
     assert_eq!(lab.count(given).await, 0);
+}
+
+/// Whoever may change things still asks for every call that could delete something, and one yes in the
+/// browser is one call with exactly what stood on the card.
+#[tokio::test]
+async fn a_call_that_could_delete_something_waits_for_a_yes() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    let (agent, other) = (&hub.agent, &hub.other);
+    // Nobody may do more with the look they have.
+    let (refused, _) = hub.call(agent, "railway/redeploy").await;
+    let step = refused["error"]["next_step"].as_str().unwrap();
+    assert!(step.contains("\"level\":\"work\""), "{step}");
+    hub.press("railway", &[("action", "work"), ("role", "members")])
+        .await
+        .is(303);
+    let page = hub.page().await;
+    assert!(page.contains("May change things"), "{page}");
+    assert!(page.contains("Asks first."), "{page}");
+
+    let found = hub.find(agent, json!({ "query": "deploys changes" })).await;
+    let found = found["tools"].to_string();
+    for line in [
+        "railway/redeploy  Deploys a service again.  changes",
+        "railway/status  Says nothing about what it changes.  asks first",
+    ] {
+        assert!(found.contains(line), "{found}");
+    }
+    let (answer, failed) = hub.call(agent, "railway/redeploy").await;
+    assert!(!failed, "{answer}");
+    // Changing something is no way around the switch for secrets.
+    assert!(hub.call(agent, "railway/list-variables").await.1);
+    assert_eq!(hub.calls(), 1);
+
+    let with = json!({ "service": "web", "note": "<b>all of it</b>" });
+    let makes = async |who: &Device, arguments: &Value, approved: Option<&Value>| {
+        let mut input = json!({ "name": "railway/status", "arguments": arguments });
+        if let Some(id) = approved {
+            input["approved"] = id.clone();
+        }
+        let key = format!("makes-{}", Id::new_v4());
+        let sent = json!({ "op": "tool.call", "input": input, "idempotency_key": key });
+        let (answer, failed) = who.tool(lab, "/mcp", "zack_write", sent).await;
+        (
+            answer["error"]["code"].as_str().map(str::to_owned),
+            answer,
+            failed,
+        )
+    };
+    let (code, answer, _) = makes(agent, &with, None).await;
+    assert_eq!(code.as_deref(), Some("forbidden"));
+    let step = answer["error"]["next_step"].as_str().unwrap();
+    assert!(
+        step.contains("request.ask to your person with call"),
+        "{step}"
+    );
+
+    let ask = |to: Id, name: &str| {
+        json!({ "id": Id::new_v4(), "to": to, "question": "May I clean up?",
+            "call": { "name": name, "arguments": with }, "deadline": Utc::now() + TimeDelta::hours(1) })
+    };
+    let sends = async |who: &Device, input: &Value| {
+        let key = format!("asks-{}", Id::new_v4());
+        who.op(lab, "request.ask", input.clone(), &key).await
+    };
+    // What needs no question gets no card, and nobody decides for the agent of somebody else.
+    sends(agent, &ask(hub.owner, "railway/redeploy"))
+        .await
+        .is(400);
+    sends(agent, &ask(hub.owner, "railway/nothing"))
+        .await
+        .is(404);
+    let ben: Id = sqlx::query_scalar("SELECT id FROM actors WHERE workspace_id=$1 AND name='ben'")
+        .bind(lab.ws)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    sends(agent, &ask(ben, "railway/status")).await.is(403);
+
+    let press = async |cookie: &str, id: &Value, action: &str| {
+        let path = format!("/approve/{}", id.as_str().unwrap());
+        let card = lab.get(&path, cookie).await.is(200);
+        let (csrf, rev) = (card.hidden("csrf"), card.hidden("rev"));
+        let form = [
+            ("csrf", &*csrf),
+            ("rev", &*rev),
+            ("action", action),
+            ("answer", "Yes, do it"),
+        ];
+        lab.submit(&path, cookie, &form).await.is(303);
+        card
+    };
+    let asked = ask(ben, "railway/status");
+    let sent = data(sends(other, &asked).await);
+    let id = &asked["id"];
+    // Before the yes, and for whoever tries to say it in the place of the person.
+    assert_eq!(
+        makes(other, &with, Some(id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    let yes = json!({ "id": id, "expected": sent["rev"], "reply": { "type": "allow" } });
+    let app = lab.connect(&hub.other_cookie, "Zack", "zack-app").await;
+    for (who, key) in [(other, "allows-itself-001"), (&app, "allows-in-app-001")] {
+        who.op(lab, "request.answer", yes.clone(), key)
+            .await
+            .is(403);
+    }
+    let card = press(&hub.other_cookie, id, "allow").await;
+    check_page("a card for one call", &card);
+    for part in [
+        "railway/status",
+        "&lt;b&gt;all of it&lt;/b&gt;",
+        "Railway says",
+        "Allow this call",
+        "delete something for good",
+    ] {
+        assert!(card.body.contains(part), "{part} {}", card.body);
+    }
+    assert_eq!(hub.calls(), 1);
+
+    // Only this agent, only exactly this, and only once.
+    let more = json!({ "service": "database" });
+    assert_eq!(
+        makes(other, &more, Some(id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    assert_eq!(
+        makes(agent, &with, Some(id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    let both = tokio::join!(makes(other, &with, Some(id)), makes(other, &with, Some(id)));
+    assert!(both.0.2 != both.1.2, "{both:?}");
+    assert_eq!(
+        makes(other, &with, Some(id)).await.0.as_deref(),
+        Some("consumed")
+    );
+    assert_eq!(hub.calls(), 2);
+    assert_eq!(
+        hub.service.world().calls[1],
+        ("status".into(), with.clone())
+    );
+
+    // Words are no yes, a yes ends after an hour, and it goes with the access.
+    let decided = async |action: &str| {
+        let asked = ask(ben, "railway/status");
+        data(sends(other, &asked).await);
+        press(&hub.other_cookie, &asked["id"], action).await;
+        asked["id"].clone()
+    };
+    for action in ["answer", "no"] {
+        let id = decided(action).await;
+        assert_eq!(
+            makes(other, &with, Some(&id)).await.0.as_deref(),
+            Some("forbidden")
+        );
+    }
+    let id = decided("allow").await;
+    let old = "UPDATE requests SET body=jsonb_set(body,'{_allowed}',to_jsonb(clock_timestamp()-interval '61 minutes'))
+        WHERE workspace_id=$1 AND body ? '_allowed'";
+    lab.exec(old).await;
+    assert_eq!(
+        makes(other, &with, Some(&id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    let id = decided("allow").await;
+    lab.exec("UPDATE passes SET ended_at=clock_timestamp() WHERE workspace_id=$1 AND level='work'")
+        .await;
+    assert_eq!(
+        makes(other, &with, Some(&id)).await.0.as_deref(),
+        Some("not_found")
+    );
+    assert_eq!(hub.calls(), 2);
 }

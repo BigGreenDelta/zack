@@ -221,7 +221,21 @@ struct Job {
     /// As the caller wrote it.
     name: String,
     arguments: Map<String, Value>,
+    /// The card on which a person allowed it.
+    approved: Option<Id>,
     key: String,
+}
+impl Job {
+    /// Whether nobody allowed a call that has to be allowed.
+    async fn unasked(&self, tx: &mut Tx<'_>, tool: &Usable) -> Result<bool, ErrorCode> {
+        Ok(tool.asks
+            && match self.approved {
+                Some(id) => {
+                    !services::approved(tx, self.p, id, &self.name, &self.arguments).await?
+                }
+                None => true,
+            })
+    }
 }
 /// Calls one tool. Everything in `input` is the caller's word.
 pub(crate) async fn call(
@@ -240,7 +254,12 @@ pub(crate) async fn call(
         p,
         name: input.name,
         arguments: input.arguments,
-        key: key.into(),
+        approved: input.approved,
+        // One yes is one call, whatever key the caller picks.
+        key: match input.approved {
+            Some(id) => format!("approved:{id}"),
+            None => key.into(),
+        },
     };
     let server = {
         let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -253,12 +272,15 @@ pub(crate) async fn call(
         )
         .bind(p.workspace)
         .bind(p.connection)
-        .bind(key)
+        .bind(&job.key)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
         if let Some(outcome) = made {
             return Err(repeated(outcome.as_deref()));
+        }
+        if job.unasked(&mut tx, &tool).await? {
+            return Err(closed(app, &job.name, &No::Asks));
         }
         let all = servers(&mut tx, p.workspace).await?;
         let server = all.into_iter().find(|server| server.id == tool.server);
@@ -368,11 +390,16 @@ async fn note(app: &App, job: &Job) -> Result<Noted, Stop> {
     let p = job.p;
     let told = |error| Stop::Told(Box::new(error));
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let Usable {
-        server, name, pass, ..
-    } = services::usable(&mut tx, p.workspace, p.actor, &job.name)
+    let tool = services::usable(&mut tx, p.workspace, p.actor, &job.name)
         .await
         .map_err(|no| told(closed(app, &job.name, &no)))?;
+    // The service may have changed what it says about the tool a moment ago.
+    if job.unasked(&mut tx, &tool).await? {
+        return Err(told(closed(app, &job.name, &No::Asks)));
+    }
+    let Usable {
+        server, name, pass, ..
+    } = tool;
     let used = rights::use_pass(&mut tx, p.workspace, p.actor, pass.id, "call").await?;
     let id: Option<Id> = sqlx::query_scalar(
         "INSERT INTO hub_calls(workspace_id,actor_id,connection_id,use_id,server_id,tool,idempotency_key)

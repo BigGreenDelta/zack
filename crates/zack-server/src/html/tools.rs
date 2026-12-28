@@ -266,7 +266,7 @@ fn service_page(
                 }
             }
             let give = format!(
-                "<label class=\"f\">Give access to<select class=\"t\" name=\"role\"><option value=\"person:{me}\">You and your agents</option><option value=\"everyone\">Everyone here</option><option value=\"owners\">Owners</option><option value=\"admins\">Admins</option><option value=\"members\">Members</option>{}</select></label><button name=\"action\" value=\"give\">May look</button><button class=\"q\" name=\"action\" value=\"ask\">May only ask for it</button>",
+                "<label class=\"f\">Give access to<select class=\"t\" name=\"role\"><option value=\"person:{me}\">You and your agents</option><option value=\"everyone\">Everyone here</option><option value=\"owners\">Owners</option><option value=\"admins\">Admins</option><option value=\"members\">Members</option>{}</select></label><button name=\"action\" value=\"give\">May look</button><button name=\"action\" value=\"work\">May change things</button><p class=\"fine\">Whatever could delete something asks a person first, each time.</p><button class=\"q\" name=\"action\" value=\"ask\">May only ask for it</button>",
                 people.html
             );
             let _ = write!(
@@ -301,7 +301,7 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
     let mut out = String::from("<section class=\"card\"><h2>Tools</h2>");
     let of = |state: &str| {
         let state = state.to_owned();
-        let fits = move |tool: &&setup::Listed| tool.read_only && tool.state == state;
+        let fits = move |tool: &&setup::Listed| tool.state == state;
         shown.tools.iter().filter(fits)
     };
     let mut room = Bounded::new(TOOLS);
@@ -335,8 +335,13 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
                 )),
                 false => String::new(),
             };
+            let kind = match (tool.read_only, tool.destructive) {
+                (true, _) => "",
+                (_, false) => "Changes things. ",
+                _ => "Asks first. ",
+            };
             let row = format!(
-                "<li><div><span><b>{}</b><small>{}</small></span>{press}</div></li>",
+                "<li><div><span><b>{}</b><small>{kind}{}</small></span>{press}</div></li>",
                 esc(&tool.name),
                 cut(&tool.about, 160)
             );
@@ -348,13 +353,6 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
         }
         out += &rows;
         out += "</ul></details>";
-    }
-    let changing = shown.tools.iter().filter(|tool| !tool.read_only).count();
-    if changing > 0 {
-        let _ = write!(
-            out,
-            "<p class=\"fine\">{changing} more can change something. Nobody can use them through Zack.</p>"
-        );
     }
     out + "</section>"
 }
@@ -470,15 +468,15 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
         let to = match form.action.as_str() {
             "me" => Some(PassTo::Person(me)),
             "everyone" => Some(PassTo::Everyone),
-            "give" | "ask" => Some(chosen(&form.role).ok_or(ErrorCode::InvalidInput)?),
+            "give" | "work" | "ask" => Some(chosen(&form.role).ok_or(ErrorCode::InvalidInput)?),
             _ => None,
         };
         match (to, form.action.as_str()) {
             (Some(to), action) if connected => {
-                let level = if action == "ask" {
-                    Level::Ask
-                } else {
-                    Level::Look
+                let level = match action {
+                    "ask" => Level::Ask,
+                    "work" => Level::Work,
+                    _ => Level::Look,
                 };
                 let who = receiver(&found.team, me, &to);
                 let decision = says(&who, known.name, level, None);

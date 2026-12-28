@@ -149,6 +149,7 @@ pub(crate) struct Listed {
     pub name: String,
     pub about: String,
     pub read_only: bool,
+    pub destructive: bool,
     pub state: String,
 }
 /// Somebody who can get a pass.
@@ -189,7 +190,7 @@ pub(crate) async fn show(
         .await
         .map_err(db)?;
     let tools = sqlx::query(
-        "SELECT name,about,read_only,state FROM hub_tools
+        "SELECT name,about,read_only,destructive,state FROM hub_tools
          WHERE workspace_id=$1 AND server_id=$2 AND NOT gone ORDER BY name",
     )
     .bind(p.workspace)
@@ -219,6 +220,7 @@ pub(crate) async fn show(
                 name: row.get("name"),
                 about: row.get("about"),
                 read_only: row.get("read_only"),
+                destructive: row.get("destructive"),
                 state: row.get("state"),
             })
             .collect(),
