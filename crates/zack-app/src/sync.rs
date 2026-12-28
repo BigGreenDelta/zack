@@ -958,22 +958,16 @@ impl Worker {
                         return Err(lost);
                     }
                     self.stale = true;
-                    // A change can land after the last pull. Retry only when both
-                    // revisions are known and every field being edited is unchanged.
                     if e["code"] == "stale_revision"
-                        && p.op == "issue.update"
+                        && matches!(p.op.as_str(), "issue.update" | "issue.transition")
                         && let Some(rev) = e["current_rev"].as_str().filter(|r| *r != p.base_rev)
-                        && let Some(fields) = p.input["patch"].as_object()
-                        && fields
-                            .keys()
-                            .all(|k| matches!(k.as_str(), "title" | "body"))
-                        && let Some(before) = self.store.issue_at(id, &p.base_rev).map_err(sql)?
-                        && self.pull().await?
-                        && let Some(after) = self.store.issue_at(id, rev).map_err(sql)?
-                        && fields.keys().all(|k| before[k] == after[k])
                     {
-                        self.store.rebase(&p.key, rev).map_err(sql)?;
-                        continue;
+                        // The current revision may already have arrived on a previous pull.
+                        self.pull().await?;
+                        if self.store.unchanged(&p, rev).map_err(sql)? {
+                            self.store.rebase(&p.key, rev).map_err(sql)?;
+                            continue;
+                        }
                     }
                     let why = match e["code"].as_str() {
                         _ if p.op == "event.undo" => {

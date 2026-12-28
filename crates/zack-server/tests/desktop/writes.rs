@@ -188,7 +188,15 @@ async fn desktop_writes() {
         s.offline && s.queued == 3
     })
     .await;
+    let base = ui.state.db.issue(&id).unwrap().remote.clone().unwrap();
     drop(ui);
+    // Both queued edits must survive a change to an unrelated field.
+    stack
+        .op(
+            "issue.update",
+            json!({"id":base.id,"expected":base.rev,"patch":{"priority":"high"}}),
+        )
+        .await;
     let (_, proxy) = relay(&stack.origin, port).await;
     ui = window(&login, &file);
     until(&mut ui, "restart", |s| {
@@ -201,6 +209,7 @@ async fn desktop_writes() {
     assert_eq!(ui.state.db.issue(&id).unwrap().title, "Offline title");
     assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Offline description");
     let comments = stack.op("issue.get", json!({"ref":id})).await;
+    assert_eq!(comments["priority"], "high");
     let bodies: Vec<_> = comments["comments"]["items"]
         .as_array()
         .unwrap()
