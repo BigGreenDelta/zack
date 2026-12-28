@@ -109,7 +109,7 @@ fn release() -> &'static Release {
         let app = r#"lib="$HOME/.local/lib/zack-app" bin="$HOME/.local/bin/zack-app"
 case $1 in
 --install-linux)
-  mkdir -p "$lib/bin" "$HOME/.local/bin"; cp "$0" "$lib/bin/zack-app"
+  mkdir -p "$lib/bin" "$HOME/.local/bin"; cp "$0" "$lib/bin/zack-app"; cp "${0%-app}" "$lib/bin/zack"
   if [ -e "$bin" ] && [ "$(readlink "$bin")" != "$lib/bin/zack-app" ]; then echo refusing >&2; exit 0; fi
   ln -sfn "$lib/bin/zack-app" "$bin";;
 --uninstall-linux)

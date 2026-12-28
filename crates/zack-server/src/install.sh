@@ -87,7 +87,8 @@ install_mac() {
 }
 install_linux() {
   [ "$arch" = x86_64 ] || fail "there is no Linux build for $arch yet. See $ORIGIN/download"
-  if [ -n "$screen" ]; then
+  # With the app, the command is a link into it.
+  if [ -n "$screen" ] || [ -h "$BIN/zack" ]; then
     download Zack-linux-x64.tar.gz
     tar -xzf "$tmp/Zack-linux-x64.tar.gz" -C "$tmp" || fail 'the app could not be unpacked'
     install "$tmp/Zack/bin/zack" "$tmp/Zack"

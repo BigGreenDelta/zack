@@ -11,7 +11,9 @@ use crate::{
     receipt::{Line, Receipt, State, What, digest},
 };
 use clap::{Args, Subcommand};
+use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -154,18 +156,15 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
         let target = apps.join("Zack.app/Contents/Resources/bin/zack");
         receipt.link(&command, &target)?;
         commands::print_line(&format!("Zack is in {}", apps.display()))?;
+    } else if let Some(viewer) = viewer {
+        place_viewer(receipt, &viewer, &new.from.join("bin/zack-app"))?;
+        // The app brings the command and updates both together.
+        receipt.link(&command, &viewer.program.with_file_name("zack"))?;
+        commands::print_line("Zack is in your applications")?;
     } else {
-        let from = viewer
-            .as_ref()
-            .map_or(new.from.clone(), |_| new.from.join("bin/zack"));
-        let bytes = fs::read(&from).at(from.display())?;
+        let bytes = fs::read(&new.from).at(new.from.display())?;
         receipt.place(What::Command, &command, &bytes, 0o755)?;
-        if let Some(viewer) = viewer {
-            place_viewer(receipt, &viewer, &new.from.join("bin/zack-app"))?;
-            commands::print_line("Zack is in your applications")?;
-        } else {
-            commands::print_line(&format!("Installed {}", command.display()))?;
-        }
+        commands::print_line(&format!("Installed {}", command.display()))?;
     }
     on_path(receipt, &new.shell, &new.bin)?;
     remember(receipt, store, &new.origin)
@@ -495,6 +494,11 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     commands::print_line("Zack is removed")
 }
 fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
+    if app.extension().is_none()
+        && let Some(now) = updated(app)
+    {
+        receipt.expect(What::App, app, &now)?;
+    }
     if app.extension().is_none() && receipt.state(app) == State::Ours {
         // It takes its icons and menu entries along.
         let _ = Command::new(app).arg("--uninstall-linux").output();
@@ -502,6 +506,22 @@ fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) ->
         return take_bundle(receipt, app, say);
     }
     receipt.take_one(app, "app", say)
+}
+/// The digest of an app for Linux, if its own list says that Zack put exactly this one there. It
+/// updates itself, and then only that list knows.
+fn updated(program: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Own {
+        product: String,
+        root: PathBuf,
+        files: BTreeMap<String, String>,
+    }
+    let root = fs::canonicalize(program.ancestors().nth(2)?).ok()?;
+    let own: Own = serde_json::from_slice(&fs::read(root.join("zack-files.json")).ok()?).ok()?;
+    let name = program.strip_prefix(program.ancestors().nth(2)?).ok()?;
+    let now = digest(&fs::read(program).ok()?);
+    let same = own.files.get(name.to_str()?) == Some(&now);
+    (own.product == ID && own.root == root && same).then_some(now)
 }
 fn take_bundle(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
     if is_zack(app) && is_sealed(app) {

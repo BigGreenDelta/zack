@@ -43,6 +43,9 @@ fn an_install_is_an_update_in_place_and_leaves_nothing_behind() {
             assert_eq!(fs::read_link(&command).unwrap(), target);
             assert!(said.starts_with("Zack is in "), "{said}");
         } else {
+            let program = fs::read_link(life.home.join(VIEWER)).unwrap();
+            let target = program.with_file_name("zack");
+            assert_eq!(fs::read_link(&command).unwrap(), target);
             assert_eq!(mode(&command), 0o755);
             assert!(life.home.join(VIEWER).is_file(), "{said}");
         }
@@ -132,14 +135,10 @@ fn what_cannot_be_changed_is_named_and_a_second_try_finishes() {
         assert!(said.contains(COMMAND), "{said}");
         assert!(!said.contains("Zack is removed"), "{said}");
         chmod(&bin, 0o755);
-        if system == "Linux" {
-            life.ok(&["--uninstall"]);
-        } else {
-            // Its app is gone, so the link leads nowhere.
-            life.no(&["--uninstall"]);
-            life.ok(&[]);
-            life.ok(&["--uninstall"]);
-        }
+        // Its app is gone, so the link leads nowhere.
+        life.no(&["--uninstall"]);
+        life.ok(&[]);
+        life.ok(&["--uninstall"]);
         assert!(life.left().is_empty(), "{:?}", life.left());
     }
 }
@@ -524,4 +523,69 @@ fn agents_that_start_zack_are_named_without_a_command_and_a_list() {
         assert_eq!(life.ok(&["--uninstall"]), "Zack is removed\n");
         assert_eq!(super::home::tree(&life.home), before);
     }
+}
+
+/// The app for Linux replaces itself and writes that down in its own list. The installer's list still
+/// has the first one.
+#[test]
+fn an_app_that_updated_itself_goes_and_a_changed_one_stays() {
+    for case in ["updated", "changed", "changed after the update", "copied"] {
+        let mut life = Life::new("Linux", &[]);
+        life.ok(&[]);
+        let program = fs::read_link(life.home.join(VIEWER)).unwrap();
+        let root = program.ancestors().nth(2).unwrap();
+        let mut bytes = fs::read(&program).unwrap();
+        bytes.extend(b"# newer\n");
+        fs::write(&program, &bytes).unwrap();
+        if case != "changed" {
+            let of = if case == "copied" {
+                Path::new("/elsewhere")
+            } else {
+                root
+            };
+            let list = serde_json::json!({
+                "product": "io.github.duozokker.zack",
+                "root": of,
+                "version": "9.9.9",
+                "files": { "bin/zack-app": zack_cli::receipt::digest(&bytes) },
+            });
+            fs::write(root.join("zack-files.json"), list.to_string()).unwrap();
+        }
+        if case == "changed after the update" {
+            bytes.extend(b"# mine\n");
+            fs::write(&program, &bytes).unwrap();
+        }
+        let said = life.ok(&["--uninstall"]);
+        let stays = format!("Your own version of the app stays in {}", program.display());
+        assert_eq!(said.contains(&stays), case != "updated", "{case}: {said}");
+        if case == "updated" {
+            assert!(life.left().is_empty(), "{:?}", life.left());
+        } else {
+            assert_eq!(fs::read(&program).unwrap(), bytes, "{case}");
+        }
+    }
+}
+
+/// Agents and the listener start the link, which leads to the command of the app also after an
+/// update. A command from before the app was a file, and it becomes the link.
+#[test]
+fn the_command_is_the_one_of_the_app() {
+    let mut life = Life::new("Linux", &[(CURSOR, "{}".into())]);
+    let bare = life.home.with_extension("bare");
+    fs::copy(env!("CARGO_BIN_EXE_zack"), &bare).unwrap();
+    let line = "exec \"$0\" setup install \"$0\" --bin \"$HOME/.local/bin\" --apps \"$HOME/apps\" \
+                --shell \"$HOME/.profile\" --origin http://127.0.0.1:1";
+    assert!(life.run(Command::new("sh").args(["-c", line]).arg(&bare)));
+    let command = life.home.join(COMMAND);
+    assert!(!command.is_symlink());
+    life.ok(&[]);
+    let program = fs::read_link(&command).unwrap();
+    assert!(program.starts_with(life.home.join(".local/lib")));
+    fs::rename(&bare, &program).unwrap();
+    // Signs in with the command of the test, then the installed one looks after it.
+    life.step(&Step::Connect);
+    life.run(Command::new(&command).arg("doctor"));
+    let entry: serde_json::Value = serde_json::from_str(&life.read(CURSOR)).unwrap();
+    let entry = entry["mcpServers"]["zack"]["command"].as_str().unwrap();
+    assert_eq!(Path::new(entry), command, "{}", life.story);
 }
