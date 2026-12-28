@@ -308,14 +308,25 @@ fn a_file_that_became_invalid_is_left_alone_until_it_is_repaired() {
     for (_, file, text, _) in twice {
         home.write(file, text);
     }
+    // JSON has a parser that reads this, but only the last of the two sections.
+    let own = "{\"mcpServers\":{\"mine\":{\"url\":\"u\"}}}";
+    home.write(CURSOR, own);
     home.connect(false);
+    let cursor = home.read(CURSOR);
+    let both = format!("{},{}", &own[..own.len() - 1], &cursor[1..]);
+    home.write(CURSOR, &both);
     let good = twice.map(|(_, file, ..)| home.read(file));
     let broken = twice.map(|(_, file, _, again)| {
         home.write(file, home.read(file) + again);
         home.read(file)
     });
     let (gone, said) = home.disconnect();
-    assert!(!gone, "{said}");
+    assert!(
+        !gone && said.contains("Cursor still has its Zack entry."),
+        "{said}"
+    );
+    assert_eq!(home.read(CURSOR), both);
+    home.write(CURSOR, &cursor);
     for (n, (client, file, ..)) in twice.into_iter().enumerate() {
         let line = format!("{client} still has its Zack entry.");
         assert!(said.contains(&line), "{said}");
@@ -327,6 +338,7 @@ fn a_file_that_became_invalid_is_left_alone_until_it_is_repaired() {
     for (_, file, text, _) in twice {
         assert_eq!(home.read(file), text);
     }
+    assert_eq!(home.read(CURSOR), own);
 }
 
 /// The same before Zack comes: nothing is written, and the line names the file and the reason.
@@ -627,9 +639,7 @@ impl Kind {
                 text += "\n# last words";
             }
             (5, _) => text.truncate(text.trim_end().len()),
-            (6, Kind::Json) if text.contains('{') => {
-                text = jsonc::remove(&text, section, "other", false).unwrap()
-            }
+            (6, Kind::Json) => text = jsonc::remove(&text, section, "other", false).unwrap(),
             _ => {}
         }
         if windows != (what == 7) {
@@ -649,7 +659,7 @@ fn words(text: &str) -> String {
 fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
     let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
     // More of them: ZACK_CASES=5000 TMPDIR=/dev/shm cargo test --test way_out any_file
-    let cases = number("ZACK_CASES").unwrap_or(60);
+    let cases = number("ZACK_CASES").unwrap_or(300);
     let first = number("ZACK_SEED").unwrap_or(1);
     let files = [
         (CURSOR, Kind::Json),
@@ -670,13 +680,21 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
         let before = plain.clone();
         home.connect(dice.yes());
         let edits = dice.roll(4);
+        let mut moved = [false; 4];
         for _ in 0..edits {
             if dice.roll(4) == 0 {
                 home.connect(dice.yes());
             }
             for (n, (file, kind)) in files.into_iter().enumerate() {
-                let what = dice.roll(9);
+                let mut what = dice.roll(9);
                 let section = kind.section(file);
+                let own = kind.data(&plain[n]);
+                if matches!(kind, Kind::Json) && own.is_null() && matches!(what, 3 | 6) {
+                    // A blank file has no braces to write a comment into, and no servers.
+                    what = 8;
+                }
+                // Added into the section that Zack made, it stands elsewhere than without Zack.
+                moved[n] |= what == 2 && own[section].is_null();
                 plain[n] = kind.edit(what, &plain[n], section);
                 // What the person writes is valid without us.
                 kind.data(&plain[n]);
@@ -701,7 +719,16 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
                 assert!(["", "{}"].contains(&&*words(&left)), "{story}");
             } else {
                 assert_eq!(kind.data(&left), kind.data(&plain[n]), "{story}");
-                assert_eq!(words(&left), own, "{story}");
+                let sorted = |text: &str| {
+                    let mut all: Vec<char> = text.chars().collect();
+                    all.sort_unstable();
+                    all
+                };
+                if moved[n] {
+                    assert_eq!(sorted(&words(&left)), sorted(&own), "{story}");
+                } else {
+                    assert_eq!(words(&left), own, "{story}");
+                }
             }
             if edits == 0 {
                 assert_eq!(left, before[n], "{story}");

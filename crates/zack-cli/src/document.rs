@@ -13,7 +13,7 @@ fn other(text: impl ToString) -> Value {
 pub fn json(text: &str) -> Parsed {
     match text.trim() {
         "" => Ok(Value::Null),
-        _ => Ok(crate::jsonc::parse(text)?.to_value()),
+        _ => crate::jsonc::read(text),
     }
 }
 
@@ -90,6 +90,7 @@ mod tests {
         for text in ["a: 1\na: 2\n", "a: 1\n---\nb: 1\n", "a: [\n"] {
             assert!(yaml(text).is_err(), "{text}");
         }
+        assert!(json("{\"m\":{\"a\":1,\"a\":2}}").is_err());
         assert_eq!((yaml(""), json(" ")), (Ok(Value::Null), Ok(Value::Null)));
     }
 }
