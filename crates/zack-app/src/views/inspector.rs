@@ -164,14 +164,17 @@ pub(super) fn drawer(s: &State, key: &'static str, label: String, parts: [El; 3]
         .border_sides([0.0, 0.0, 0.0, 1.0], t.line2)
         .role("complementary")
         .label(label)
-        .children(parts);
+        .child(motion::slide(
+            s.pointer,
+            col().grow(1.0).min_h(0.0).children(parts),
+        ));
     for x in t.overlay_shadow() {
         e = e.box_shadow(x);
     }
     if t.glass() {
         e = e.backdrop_blur(t.overlay_blur());
     }
-    sheen(t, motion::slide(s.pointer, e))
+    sheen(t, e)
 }
 
 pub(super) fn section(s: &State, title: &str, note: &str) -> El {
