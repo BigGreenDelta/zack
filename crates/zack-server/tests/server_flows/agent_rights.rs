@@ -1058,6 +1058,11 @@ async fn a_refusal_names_the_field_first_and_the_proof_second() {
         }
         input
     };
+    let without_words = |mut input: Value| {
+        input["evidence"] = cites(&source);
+        input["evidence"]["note"] = json!(" ");
+        input
+    };
     let cases = [
         ("issue.create", create("A find"), "evidence"),
         ("issue.update", reword("Better words"), "evidence"),
@@ -1065,6 +1070,12 @@ async fn a_refusal_names_the_field_first_and_the_proof_second() {
         ("issue.update", reword("  "), "title"),
         ("project.save", dates(Some(cites(&source))), "target_date"),
         ("project.save", dates(None), "target_date"),
+        ("issue.create", without_words(create("A find")), "evidence"),
+        (
+            "project.save",
+            without_words(project(desk.project, "1", "Cart")),
+            "evidence",
+        ),
     ];
     for (op, input, field) in cases {
         let error = desk.refused(agent, 400, op, input.clone()).await;
@@ -1082,9 +1093,9 @@ async fn a_refusal_names_the_field_first_and_the_proof_second() {
         for said in [&error, &grouped, &batch] {
             let said = said.to_string();
             assert!(said.contains(field), "{op}: {said}");
-            assert_eq!(
-                said.contains("valid evidence"),
-                field == "evidence",
+            // Who sent a wrong field is not told that a proof is missing.
+            assert!(
+                field == "evidence" || !said.contains("valid evidence"),
                 "{op}: {said}"
             );
         }
@@ -1290,7 +1301,22 @@ async fn the_lead_decides_about_a_project_somebody_else_made() {
     input["evidence"] = cites(&source);
     let card = desk.staged(agent, "project.save", input).await;
     assert_eq!(card["recipient"], noor.to_string());
-    desk.decide(&desk.person, &card, "approve").await.is(404);
+    // The person of the agent sees what it suggested, but the lead decides.
+    let list = async |who: &Device| {
+        let all = desk.ok(who, "proposal.list", json!({})).await;
+        all.to_string().contains(card["id"].as_str().unwrap())
+    };
+    assert!(list(&desk.person).await);
+    desk.decide(&desk.person, &card, "approve").await.is(403);
+    // Somebody else does not even learn that there is one.
+    let (_, email) = desk.lab.human("kim", "member").await;
+    let cookie = desk.lab.sign_in(&email).await;
+    let kim = desk.lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    assert!(!list(&kim).await);
+    let hidden = desk.decide(&kim, &card, "approve").await.is(404).json();
+    let unknown = json!({ "id": Id::new_v4(), "rev": "1" });
+    let nothing = desk.decide(&kim, &unknown, "approve").await.is(404).json();
+    assert_eq!(hidden["error"], nothing["error"]);
     desk.decide(&theirs, &card, "approve").await.is(200);
 }
 

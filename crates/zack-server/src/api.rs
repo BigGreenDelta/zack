@@ -249,9 +249,10 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
 
 /// Names the offending field without repeating any submitted value.
 pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
-    let sent: BTreeSet<String> = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| Some(v.as_object()?.keys().cloned().collect()))
+    let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let sent: BTreeSet<String> = value
+        .as_object()
+        .map(|v| v.keys().cloned().collect())
         .unwrap_or_default();
     let schema = op.spec().input_schema;
     let known = schema.get("properties").and_then(|p| p.as_object());
@@ -268,20 +269,44 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
             .filter(plain)
             .find(|name| !known.contains_key(*name))
     });
-    let detail = match (missing, unknown) {
-        (Some(name), _) => format!("{} needs the field {name}.", op.name),
-        (None, Some(name)) => format!("{} has no field {name}.", op.name),
+    let odd = misfit(&value).filter(|_| missing.is_none() && unknown.is_none());
+    let detail = match (missing, unknown, odd) {
+        (Some(name), ..) => format!("{} needs the field {name}.", op.name),
+        (_, Some(name), _) => format!("{} has no field {name}.", op.name),
+        (.., Some(name)) => format!("{} does not accept this value for {name}.", op.name),
         _ => format!(
             "A field of {} has the wrong type, value or a duplicate.",
             op.name
         ),
     };
     let mut error = problem(ErrorCode::InvalidInput, Some(detail));
-    error.next_step = format!(
-        "Read ops with name {} and correct the named field.",
-        op.name
-    );
+    let named = missing.is_some() || unknown.is_some() || odd.is_some();
+    let step = if named {
+        "correct the named field"
+    } else {
+        "check every field"
+    };
+    error.next_step = format!("Read ops with name {} and {step}.", op.name);
     error
+}
+/// The text of a write that is empty or too long, by the limits that all operations share.
+fn misfit(sent: &serde_json::Value) -> Option<&'static str> {
+    let long = |v: &serde_json::Value, max| v.as_str().is_some_and(|t| t.chars().count() > max);
+    let blank = |v: &serde_json::Value| v.as_str().is_some_and(|t| t.trim().is_empty());
+    for part in [sent, &sent["fields"], &sent["patch"]] {
+        let short = ["title", "name", "slug", "color"];
+        if let Some(name) = short
+            .into_iter()
+            .find(|n| blank(&part[*n]) || long(&part[*n], 180))
+        {
+            return Some(name);
+        }
+        if long(&part["body"], 4000) {
+            return Some("body");
+        }
+    }
+    let note = &sent["evidence"]["note"];
+    (blank(note) || long(note, 4000)).then_some("evidence")
 }
 /// Core only reports the code. The revision is readable for whoever got this
 /// far, because a hidden object answers not_found instead.
