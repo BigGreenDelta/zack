@@ -11,6 +11,7 @@ use axum::{
 struct Faults {
     // Drop replies *after* the real server stores the writes.
     lose_comment: bool,
+    cut_comment: bool,
     lose_priority: bool,
     attempts: Vec<(String, Bytes)>,
     vault_reads: usize,
@@ -77,9 +78,15 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                         "{name}"
                     );
                 }
+                if path.ends_with("/issue.comment")
+                    && std::mem::take(&mut rules.lock().unwrap().cut_comment)
+                {
+                    // Hold back even the headers until the relay cuts the connection.
+                    return std::future::pending().await;
+                }
                 let mut r = rules.lock().unwrap();
                 if path.ends_with("/issue.comment") && std::mem::take(&mut r.lose_comment) {
-                    return StatusCode::BAD_GATEWAY.into_response();
+                    return StatusCode::NOT_FOUND.into_response();
                 }
                 if path.ends_with("/issue.update") {
                     if serde_json::from_slice::<Value>(&body).unwrap()["patch"]["priority"]
@@ -114,7 +121,10 @@ async fn lost_replies_keep_the_payload_and_undo_the_stored_comment() {
     stack.issue("Alpha").await;
     let home = Temp::new();
     let file = home.0.join("db");
-    let (login, faults) = intercept(&stack).await;
+    let (mut login, faults) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
     let mut ui = window(&login, &file);
     until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
     faults.lock().unwrap().lose_priority = true;
@@ -148,6 +158,33 @@ async fn lost_replies_keep_the_payload_and_undo_the_stored_comment() {
     let issue = stack.op("issue.get", json!({"ref":"Z-1"})).await;
     assert_eq!(issue["comments"]["items"], json!([]));
     assert_eq!(issue["priority"], "high");
+
+    faults.lock().unwrap().cut_comment = true;
+    ui.state.comment.text = "Cut before headers".into();
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "stored before cut", |_| {
+        !faults.lock().unwrap().cut_comment
+    })
+    .await;
+    proxy.abort();
+    assert!(proxy.await.unwrap_err().is_cancelled());
+    until(&mut ui, "cut connection", |s| s.offline && s.queued == 1).await;
+    ui.state.apply(Act::Undo { sure: false });
+    until(&mut ui, "undo while disconnected", |s| {
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.text == "Undo queued" || t.text.contains("cancelled"))
+    })
+    .await;
+    assert_eq!(ui.state.toast.as_ref().unwrap().text, "Undo queued");
+    let (_, proxy) = relay(&upstream, port).await;
+    until(&mut ui, "undo after reconnect", |s| {
+        !s.offline && s.queued == 0 && s.toast.as_ref().is_some_and(|t| t.text == "Undone")
+    })
+    .await;
+    let issue = stack.op("issue.get", json!({"ref":"Z-1"})).await;
+    assert_eq!(issue["comments"]["items"], json!([]));
+    proxy.abort();
 }
 
 #[tokio::test]
@@ -310,6 +347,7 @@ async fn undo_of_a_creation_with_a_later_comment_reports_refusal() {
             .is_some_and(|t| t.text.starts_with("Could not undo"))
     })
     .await;
+    ui.state.toast = None;
     check(&stack, &mut ui, "issue remains").await;
     assert_eq!(ui.state.db.issue("Z-1").unwrap().act[0].text, "Later");
 }
