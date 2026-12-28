@@ -350,8 +350,8 @@ fn two_installs_at_once_and_one_that_died_leave_one_whole_app() {
 
     // The other one stopped where the old app is away and the new one is not there yet.
     let staging = life.home.join("apps/.zack-new-1");
-    fs::create_dir(&staging).unwrap();
-    fs::rename(life.home.join(APP), staging.join("old.app")).unwrap();
+    fs::create_dir_all(staging.join("old")).unwrap();
+    fs::rename(life.home.join(APP), staging.join("old/Zack.app")).unwrap();
     let list = life.read(".config/zack/receipt.json");
     let other = life.home.join(".local/bin/.zack.0.tmp");
     fs::write(&other, "half of a comm").unwrap();
@@ -439,204 +439,287 @@ fn a_folder_with_the_name_of_the_command_stops_the_install() {
     }
 }
 
-/// Somebody dragged the app out of its disk image before. It is updated as long as its seal is
-/// whole. With one more file in it, it goes to the trash as it is, also when the installer put it there.
+/// Somebody dragged the app out of its disk image before, and maybe changed it. Whatever is not on
+/// the list goes to the trash as it is, and never away for good.
 #[test]
-fn an_app_from_the_disk_image_is_replaced_and_a_changed_one_can_come_back() {
-    let info: &'static str = "apps/Zack.app/Contents/Info.plist";
-    let mut life = Life::new("Darwin", &[(info, plist("io.github.duozokker.zack"))]);
-    let app = life.home.join(APP);
-    seal(&app);
-    let said = life.ok(&[]);
-    assert!(app.join("Contents/MacOS/zack-app").exists());
-    assert!(!said.contains("Trash"), "{said}");
+fn an_app_that_the_installer_did_not_put_there_can_come_back() {
+    for more in ["", "Contents/notes.txt"] {
+        let info: &'static str = "apps/Zack.app/Contents/Info.plist";
+        let mut life = Life::new("Darwin", &[(info, plist("io.github.duozokker.zack"))]);
+        let app = life.home.join(APP);
+        seal(&app);
+        if !more.is_empty() {
+            fs::write(app.join(more), "mine").unwrap();
+        }
+        let before = super::home::tree(&app);
+        let said = life.ok(&[]);
+        assert!(
+            said.contains("1 older copy of Zack is in the Trash.\n"),
+            "{said}"
+        );
+        let trash = life.home.join(".Trash/Zack.app");
+        assert_eq!(super::home::tree(&trash), before);
+        assert!(app.join("Contents/MacOS/zack-app").exists());
+        let said = life.ok(&[]);
+        assert!(!said.contains("Trash"), "{said}");
+        // Whoever takes Zack away keeps an app that somebody changed.
+        fs::write(app.join("Contents/notes.txt"), "mine").unwrap();
+        let changed = super::home::tree(&app);
+        let said = life.ok(&["--uninstall"]);
+        assert!(said.contains(APP), "{said}");
+        assert_eq!(super::home::tree(&app), changed);
+    }
+}
 
-    let whole = super::home::tree(&app);
-    let notes = app.join("Contents/notes.txt");
-    fs::write(&notes, "mine").unwrap();
-    let before = super::home::tree(&app);
+/// It has our name, our program and a whole seal, and it is where Zack was.
+#[test]
+fn an_app_of_somebody_else_is_never_replaced_or_removed() {
+    let mut life = Life::new("Darwin", &[]);
+    let app = life.home.join(APP);
+    for installed in [false, true] {
+        if installed {
+            fs::remove_dir_all(&app).unwrap();
+            life.ok(&[]);
+            fs::remove_dir_all(&app).unwrap();
+        }
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/zack-app"), "theirs").unwrap();
+        fs::write(app.join("Contents/Info.plist"), plist("org.example.other")).unwrap();
+        seal(&app);
+        let before = super::home::tree(&life.home);
+        for _ in 0..2 {
+            let said = life.no(&[]);
+            assert!(
+                said.contains("is another app, so nothing was installed"),
+                "{said}"
+            );
+            assert_eq!(super::home::tree(&life.home), before);
+        }
+    }
+    // The command was in the app, so the script says what is left.
+    let before = super::home::tree(&life.home);
+    let said = life.no(&["--uninstall"]);
+    assert!(said.contains("the zack command is gone"), "{said}");
+    assert_eq!(super::home::tree(&life.home), before);
+}
+
+fn version_1() -> String {
+    plist("io.github.duozokker.zack").replace("zack-app", "zack-desktop")
+}
+/// The folder that version 1 for Linux came in.
+fn unpacked(dir: &str) -> Vec<(&'static str, String)> {
+    let names = [
+        "LICENSE",
+        "OFL-GeistMono.txt",
+        "OFL-InstrumentSans.txt",
+        "THIRD_PARTY_NOTICES.txt",
+        "io.github.duozokker.zack.png",
+        "zack-desktop",
+    ];
+    let mut all: Vec<_> = names
+        .map(|name| (format!("{dir}/{name}"), "x".into()))
+        .into();
+    all.push((
+        format!("{dir}/io.github.duozokker.zack.desktop"),
+        ENTRY.into(),
+    ));
+    let all = all.into_iter();
+    all.map(|(path, text)| (&*path.leak(), text)).collect()
+}
+const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Zack\nExec=zack-desktop %u\nIcon=io.github.duozokker.zack\nCategories=Office;\nTerminal=false\nMimeType=x-scheme-handler/zack;\n";
+const MENU: &str = ".local/share/applications/io.github.duozokker.zack.desktop";
+/// Copies of version 1 in the places where people had them, and things that only look like one.
+fn earlier(system: &str) -> (Vec<(&'static str, String)>, Vec<(&'static str, String)>) {
+    let mut theirs = vec![
+        ("Downloads/zack/.git/HEAD", "ref".into()),
+        (
+            "Downloads/zack/target/release/zack-app",
+            "X-Zack-Proof".into(),
+        ),
+        (
+            "Downloads/.zack-update-mine/previous/notes.txt",
+            "mine".into(),
+        ),
+        ("Downloads/Zack notes.txt", "mine".into()),
+        (".config/zack/config.json", "{}".into()),
+    ];
+    let mut old = vec![];
+    if system == "Darwin" {
+        let info = |at: &str| -> &'static str { format!("{at}/Contents/Info.plist").leak() };
+        for place in [APP, "Applications/Zack.app", "Downloads/Zack.app"] {
+            old.push((info(place), version_1()));
+        }
+        theirs.push((info("Desktop/Zack.app"), plist("org.example.other")));
+    } else {
+        old.extend(unpacked("Downloads/Zack"));
+        old.extend(unpacked("opt/Zack"));
+        old.push((MENU, ENTRY.into()));
+    }
+    (old, theirs)
+}
+#[test]
+fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
+    for system in ["Linux", "Darwin"] {
+        let (old, theirs) = earlier(system);
+        let mut life = Life::new(system, &[&*old, &*theirs].concat());
+        let said = life.ok(&[]);
+        let (n, trash, all) = match system {
+            "Darwin" => (3, ".Trash", 3),
+            _ => (2, ".local/share/Trash/files", 3),
+        };
+        let line = format!("{n} older copies of Zack are in the Trash.\n");
+        assert!(said.ends_with(&line), "{said}");
+        let stays = |life: &Life| {
+            for (path, text) in &theirs {
+                assert_eq!(life.read(path), *text, "{path}");
+            }
+        };
+        stays(&life);
+        for (path, _) in old.iter().filter(|(path, _)| !path.starts_with(APP)) {
+            assert!(!life.home.join(path).exists(), "{path}");
+        }
+        let command = fs::read_link(life.home.join(COMMAND)).unwrap();
+        assert!(command.is_file(), "{command:?}");
+        let trash = fs::read_dir(life.home.join(trash)).unwrap();
+        assert_eq!(trash.count(), all);
+        // The second time there is nothing to do and nothing to say.
+        let once = super::home::tree(&life.home);
+        let said = life.ok(&[]);
+        assert!(!said.contains("older"), "{said}");
+        assert_eq!(super::home::tree(&life.home), once);
+        life.ok(&["--uninstall"]);
+        stays(&life);
+    }
+}
+
+/// The new app is there already when its command does not start in its place.
+#[test]
+fn an_install_that_stops_in_the_middle_leaves_the_old_zack_in_its_place() {
+    for system in ["Linux", "Darwin"] {
+        for known in [false, true] {
+            let mut life = Life::new(system, &[]);
+            if known {
+                life.ok(&[]);
+                if system == "Darwin" {
+                    chmod(&life.home.join(APP).join("Contents/MacOS/zack-app"), 0o644);
+                }
+            } else {
+                for (path, text) in earlier(system).0 {
+                    let at = life.home.join(path);
+                    fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    fs::write(at, text).unwrap();
+                }
+            }
+            fs::write(life.home.join("broken"), "").unwrap();
+            let before = super::home::tree(&life.home);
+            let said = life.no(&[]);
+            assert!(said.contains("command does not start"), "{said}");
+            let after = super::home::tree(&life.home);
+            let all: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+            let other = all.into_iter().filter(|p| before.get(*p) != after.get(*p));
+            // Empty folders, and the list, which knows that Zack made them.
+            let fine = [
+                ".local",
+                ".local/bin",
+                ".local/lib",
+                ".config",
+                ".config/zack",
+            ];
+            let list = ".config/zack/receipt.json";
+            let fine = |p: &str| p == list || !known && fine.contains(&p);
+            let other: Vec<_> = other.filter(|p| !fine(p)).collect();
+            assert!(
+                other.is_empty(),
+                "{system}, {known}: {other:?}\n{}",
+                life.story
+            );
+            // And then it works.
+            fs::remove_file(life.home.join("broken")).unwrap();
+            life.ok(&[]);
+        }
+    }
+}
+
+/// The app moves itself out of its disk image. What was there waits until the new one starts.
+#[test]
+fn an_app_that_moves_in_keeps_the_old_one_until_the_new_one_starts() {
+    let info: &'static str = "apps/Zack.app/Contents/Info.plist";
+    let mut life = Life::new("Darwin", &[(info, version_1())]);
+    let zack = env!("CARGO_BIN_EXE_zack");
+    let place = |life: &mut Life, from: &Path| {
+        let mut command = Command::new(zack);
+        command.args(["setup", "place"]).arg(from).arg("--apps");
+        life.said.clear();
+        let apps = life.home.join("apps");
+        life.run(command.arg(apps))
+    };
+    let image = super::home::bundle();
+    let old = super::home::tree(&life.home.join(APP));
+    // Half an app, and one of somebody else.
+    let half = life.home.join("half/Zack.app");
+    fs::create_dir_all(half.join("Contents")).unwrap();
+    fs::write(half.join("Contents/Info.plist"), version_1()).unwrap();
+    assert!(!place(&mut life, &half));
+    assert_eq!(super::home::tree(&life.home.join(APP)), old);
+    fs::remove_dir_all(life.home.join("half")).unwrap();
+
+    assert!(place(&mut life, &image), "{}", life.story);
+    assert_eq!(
+        super::home::tree(&life.home.join(APP)),
+        super::home::tree(&image)
+    );
+    let waits = |life: &Life| {
+        let all = fs::read_dir(life.home.join("apps")).unwrap();
+        let all = all.map(|e| e.unwrap().path().join("kept/Zack.app"));
+        all.into_iter().find(|p| p.exists())
+    };
+    assert_eq!(super::home::tree(&waits(&life).unwrap()), old);
+    assert!(!life.home.join(".Trash").exists());
     let said = life.ok(&[]);
     assert!(
         said.contains("1 older copy of Zack is in the Trash."),
         "{said}"
     );
-    assert_eq!(super::home::tree(&app), whole);
-    assert_eq!(
-        super::home::tree(&life.home.join(".Trash/Zack.app")),
-        before
-    );
-    // Whoever takes Zack away keeps such an app.
-    fs::write(&notes, "mine").unwrap();
-    let said = life.ok(&["--uninstall"]);
-    assert!(said.contains(APP), "{said}");
-    assert_eq!(super::home::tree(&app), before);
-
-    // Now another app has its name.
-    fs::remove_dir_all(&app).unwrap();
-    fs::create_dir_all(app.join("Contents")).unwrap();
-    fs::write(life.home.join(info), plist("org.example")).unwrap();
-    seal(&app);
-    let said = life.no(&[]);
-    assert!(said.contains("is another app"), "{said}");
-    assert!(life.home.join(info).exists());
-}
-
-const PROGRAM: &str = "\x7fELF X-Zack-Proof";
-fn version_1() -> String {
-    let more = "<key>CFBundleExecutable</key><string>zack-desktop</string>\n</dict>";
-    plist("io.github.duozokker.zack").replace("</dict>", more)
-}
-/// Copies of two earlier versions in all the places where people had them.
-fn earlier(system: &str) -> Vec<(&'static str, String)> {
-    let mut all = vec![
-        ("Downloads/zack-v2-0.1.0/zack", PROGRAM.into()),
-        ("Downloads/zack-v2-0.1.0/zack-app", PROGRAM.into()),
-        (COMMAND, PROGRAM.into()),
-        // These are somebody's.
-        ("Downloads/zack/.git/HEAD", "ref".into()),
-        ("Downloads/zack/target/release/zack-app", PROGRAM.into()),
-        ("Downloads/Zack notes.txt", "mine".into()),
-        (".config/zack/config.json", "{}".into()),
-    ];
-    if system == "Darwin" {
-        let info = |at: &str| -> &'static str { format!("{at}/Contents/Info.plist").leak() };
-        for place in [
-            APP,
-            "Applications/Zack.app",
-            "Downloads/Zack-0.6.1/Zack.app",
-        ] {
-            all.push((info(place), version_1()));
-        }
-        all.push((info("Desktop/Zack.app"), plist("org.example")));
-    } else {
-        all.push(("Downloads/Zack/zack-desktop", PROGRAM.into()));
-        all.push(("Downloads/Zack/LICENSE", "MIT".into()));
-        all.push((VIEWER, PROGRAM.into()));
-        let entry = "[Desktop Entry]\nName=Zack\nExec=zack-desktop %u\n";
-        all.push((
-            ".local/share/applications/io.github.duozokker.zack.desktop",
-            entry.into(),
-        ));
-        all.push((".config/autostart/zack.desktop", entry.into()));
-    }
-    all
-}
-#[test]
-fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
-    for system in ["Linux", "Darwin"] {
-        let mut life = Life::new(system, &earlier(system));
-        let mine: Vec<_> = earlier(system)
-            .into_iter()
-            .filter(|(path, _)| {
-                let theirs = [
-                    "Downloads/zack/",
-                    "Desktop/",
-                    "Downloads/Zack notes",
-                    ".config/zack/",
-                ];
-                theirs.iter().any(|dir| path.starts_with(dir))
-            })
-            .collect();
-        let said = life.ok(&[]);
-        let n = if system == "Darwin" { 5 } else { 4 };
-        assert!(
-            said.contains(&format!("{n} older copies of Zack are in the Trash.\n")),
-            "{said}"
-        );
-        for (path, text) in &mine {
-            assert_eq!(life.read(path), *text, "{path}");
-        }
-        assert!(!life.home.join("Downloads/zack-v2-0.1.0").exists());
-        let command = fs::read_link(life.home.join(COMMAND)).unwrap();
-        let (trash, all) = if system == "Darwin" {
-            assert!(command.starts_with(life.home.join(APP)));
-            assert!(life.home.join(APP).join("Contents/MacOS/zack-app").exists());
-            assert!(!life.home.join("Applications/Zack.app").exists());
-            assert!(said.contains("Desktop/Zack.app is another app"), "{said}");
-            (".Trash", 5)
-        } else {
-            assert!(command.starts_with(life.home.join(".local/lib")));
-            assert!(!life.home.join("Downloads/Zack").exists());
-            let menu = ".local/share/applications/io.github.duozokker.zack.desktop";
-            assert!(!life.home.join(menu).exists(), "the new app writes its own");
-            let start = life.read(".config/autostart/zack.desktop");
-            assert!(
-                start.contains(".local/lib/zack-app/app/bin/zack-app %u"),
-                "{start}"
-            );
-            (".local/share/Trash/files", 5)
-        };
-        assert_eq!(fs::read_dir(life.home.join(trash)).unwrap().count(), all);
-        // The second time there is nothing to do and nothing to say.
-        let once = super::home::tree(&life.home);
-        let said = life.ok(&[]);
-        assert!(
-            !said.contains("older") && !said.contains("another app"),
-            "{said}"
-        );
-        assert_eq!(super::home::tree(&life.home), once);
-        life.ok(&["--uninstall"]);
-        for (path, text) in &mine {
-            assert_eq!(life.read(path), *text, "{path}");
-        }
-    }
-}
-
-/// A server without a desktop. Nobody ever looks into a trash there.
-#[test]
-fn without_a_trash_an_older_zack_is_kept_in_the_folder_of_zack() {
-    let mut life = Life::new("Linux", &earlier("Linux"));
-    fs::write(life.home.join("no-screen"), "").unwrap();
-    let old = super::home::tree(&life.home.join("Downloads/zack-v2-0.1.0"));
-    let said = life.ok(&[]);
-    assert!(
-        said.contains("4 older copies of Zack are in /") && said.contains("/v1-backup.\n"),
-        "{said}"
-    );
-    let kept = life.home.join(".config/zack/v1-backup/zack-v2-0.1.0");
-    assert_eq!(super::home::tree(&kept), old);
-    assert!(!life.home.join(".local/share/Trash").exists());
+    assert_eq!(waits(&life), None);
+    assert_eq!(super::home::tree(&life.home.join(".Trash/Zack.app")), old);
 }
 
 /// macOS would ask the person whether this terminal may look into Downloads.
 #[test]
-fn where_macos_would_ask_nothing_is_touched_and_the_copy_is_named() {
-    let mut life = Life::new("Darwin", &earlier("Darwin"));
+fn where_macos_would_ask_nothing_is_touched() {
+    let mut life = Life::new("Darwin", &earlier("Darwin").0);
     fs::write(life.home.join("ask"), "").unwrap();
     let before = super::home::tree(&life.home.join("Downloads"));
     let said = life.ok(&[]);
     assert!(
-        said.contains("3 older copies of Zack are in the Trash."),
+        said.contains("2 older copies of Zack are in the Trash."),
         "{said}"
     );
-    let at = life.home.join("Downloads/Zack-0.6.1/Zack.app");
-    let line = format!("because macOS would ask you first: {}.", at.display());
-    assert!(said.contains(&line), "{said}");
     assert_eq!(super::home::tree(&life.home.join("Downloads")), before);
 }
 
-/// Somebody else looks after this computer. In the proper place nothing new can be installed then,
-/// and everywhere else the install goes on.
+/// Somebody else looks after this computer. The new one works, the old ones stay, and the next run
+/// tries it again.
 #[test]
-fn a_copy_that_macos_does_not_let_go_is_named() {
-    let mut life = Life::new("Darwin", &earlier("Darwin"));
+fn what_macos_does_not_let_go_stays_and_is_named() {
+    let mut life = Life::new("Darwin", &earlier("Darwin").0);
     fs::write(life.home.join("locked"), "").unwrap();
-    let before = super::home::tree(&life.home.join("apps"));
-    let said = life.no(&[]);
-    assert!(
-        said.contains("You have no permission. Move it to the Trash, then"),
-        "{said}"
-    );
-    assert_eq!(super::home::tree(&life.home.join("apps")), before);
-    fs::remove_dir_all(life.home.join(APP)).unwrap();
-    fs::remove_file(life.home.join(COMMAND)).unwrap();
     let said = life.ok(&[]);
     let at = life.home.join("Applications/Zack.app");
-    let line = format!("still in {}: You have no permission. Move", at.display());
+    let line = format!(
+        "still in {}: You have no permission. Zack tries",
+        at.display()
+    );
     assert!(
-        said.contains(&line) && !said.contains("in the Trash."),
+        said.contains(&line) && said.contains("kept/Zack.app"),
         "{said}"
     );
+    assert!(!said.contains("in the Trash."), "{said}");
+    assert!(at.exists() && life.home.join(APP).join("Contents/MacOS/zack-app").exists());
+    // Without a second try it is the person's.
+    let said = life.ok(&["--uninstall"]);
+    assert!(said.contains("An older Zack stays in "), "{said}");
+    fs::remove_file(life.home.join("locked")).unwrap();
 }
 
 /// A new folder in the old place is an app that the system does not know yet, and a running one loses

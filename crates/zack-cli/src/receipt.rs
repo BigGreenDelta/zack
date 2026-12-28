@@ -327,7 +327,7 @@ impl<'a> Receipt<'a> {
         })
     }
     /// `false`: it is not on the list like that, so it is still there.
-    fn remove(&self, path: &Path) -> io::Result<bool> {
+    pub fn remove(&self, path: &Path) -> io::Result<bool> {
         let ours = |now: &str| self.wrote(path, now);
         match self.list().links.get(path) {
             Some(to) if path.is_symlink() => take(path, Ours::Link(to)),

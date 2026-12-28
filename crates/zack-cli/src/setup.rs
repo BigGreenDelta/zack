@@ -9,6 +9,7 @@ use crate::{
     error::{Context, Error, Result},
     profile::Store,
     receipt::{Line, Receipt, State, What, digest},
+    swap::{self, OVER, Swap},
     tidy::{self, Here, Tidy, is_app},
 };
 use clap::{Args, Subcommand};
@@ -35,6 +36,13 @@ pub enum Setup {
     },
     /// Names what starts Zack here. Reads only the files of agents, and changes nothing.
     Look,
+    /// Puts `Zack.app` into a folder, for the app that moves itself there. What was there waits
+    /// beside it until the new one starts, and is there again when anything fails.
+    Place {
+        from: PathBuf,
+        #[arg(long)]
+        apps: PathBuf,
+    },
     /// Moves older copies of Zack to the trash. The app calls this from its proper place.
     Tidy {
         /// One JSON object for the app.
@@ -45,17 +53,17 @@ pub enum Setup {
 #[derive(Args)]
 pub struct Install {
     /// `Zack.app`, a folder with `bin/zack` and `bin/zack-app`, or only the command.
-    from: PathBuf,
+    pub from: PathBuf,
     #[arg(long)]
-    bin: PathBuf,
+    pub bin: PathBuf,
     #[arg(long)]
-    apps: PathBuf,
+    pub apps: PathBuf,
     /// The profile of the person's shell.
     #[arg(long)]
-    shell: PathBuf,
+    pub shell: PathBuf,
     /// The server this release came from.
     #[arg(long)]
-    origin: String,
+    pub origin: String,
 }
 pub async fn run(homes: &Homes, action: Setup) -> Result<()> {
     if matches!(action, Setup::Look) {
@@ -68,6 +76,7 @@ pub async fn run(homes: &Homes, action: Setup) -> Result<()> {
     let store = &Store::from_env_for_setup(&homes.home)?;
     match action {
         Setup::Look | Setup::Tidy { .. } => Ok(()),
+        Setup::Place { from, apps } => move_in(store, &homes.home, &from, &apps).await,
         Setup::Install(new) => install(store, &homes.home, &new).await,
         Setup::Uninstall { data } => uninstall(store, homes, &data).await,
     }
@@ -79,14 +88,8 @@ fn is_sealed(app: &Path) -> Result<bool> {
     let check = check.args(["--verify", "--strict"]).arg(app).output();
     Ok(check.at("codesign")?.status.success())
 }
-const STAGING: &str = ".zack-new-";
-/// An app that nobody needs any more has this name in a folder of `STAGING`. It was looked at
-/// before it got the name, and it got it in one step. So whoever stops halfway leaves no half app
-/// in its place, and the next run deletes the rest without asking whose it is.
-const OVER: &str = "over.app";
-fn unique() -> String {
-    format!("{STAGING}{}", uuid::Uuid::new_v4().simple())
-}
+/// The command in the app.
+const INNER: &str = "Contents/Resources/bin/zack";
 /// The app for Linux installs itself, with its own list of icons and menu entries.
 struct Viewer {
     link: PathBuf,
@@ -113,7 +116,7 @@ fn said(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
+pub async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
     let done = place(&receipt, store, home, new);
@@ -133,29 +136,29 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
     if bundle && !writable(&apps) {
         apps = home.join("Applications");
     }
-    let (stays, inner) = match &viewer {
-        _ if bundle => (apps.join("Zack.app"), "Contents/Resources/bin/zack"),
-        Some(_) => (home.join(LINUX_APP), "bin/zack"),
-        None => (command.clone(), ""),
+    let app = apps.join("Zack.app");
+    let stays = match &viewer {
+        _ if bundle => app.clone(),
+        Some(_) => home.join(LINUX_APP),
+        None => command.clone(),
     };
     let here = Here {
         home: home.into(),
-        command: stays.join(inner),
+        command: match &viewer {
+            _ if bundle => app.join(INNER),
+            Some(viewer) => viewer.program.with_file_name("zack"),
+            None => command.clone(),
+        },
         stays,
     };
-    let mut tidy = Tidy::new(here, Some(receipt.home()));
+    let mut tidy = Tidy::new(here, receipt);
+    tidy.retire()?;
 
     // Before anything is in its place, so that an install is whole or not there.
+    let old = tidy.in_the_way(&command)?;
     let taken = viewer.as_ref().filter(|v| !v.made_the_link());
-    let taken = taken.map(|v| &v.link);
-    for path in [&command].into_iter().chain(taken) {
-        if receipt.state(path) == State::Theirs && !tidy.is_old(path) {
-            return Err(Error::invalid(format!(
-                "{} is not from this installer, so nothing was installed. Move it away, then run this again",
-                path.display()
-            )));
-        }
-    }
+    let taken = taken.map(|v| Ok((&v.link, tidy.in_the_way(&v.link)?)));
+    let taken: Option<(_, _)> = taken.transpose()?;
     let room = |dir: &Path| match receipt.folder(dir) {
         Ok(()) if writable(dir) => Ok(()),
         _ => Err(Error::invalid(format!(
@@ -164,45 +167,83 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
         ))),
     };
     room(&new.bin)?;
-    let free = |path: &Path, tidy: &mut Tidy| match receipt.state(path) {
-        State::Theirs => tidy.clear(path),
-        _ => Ok(()),
-    };
 
-    if bundle {
-        room(&apps)?;
-        place_bundle(receipt, &new.from, &apps, &mut tidy)?;
-        free(&command, &mut tidy)?;
-        let app = apps.join("Zack.app");
-        receipt.link(&command, &app.join("Contents/Resources/bin/zack"))?;
-        commands::print_line(&format!("Zack is in {}", apps.display()))?;
-        if let Err(why) = register(&app) {
-            commands::print_line(&format!(
-                "Links to Zack may open nothing until you open the app once. {why}"
-            ))?;
+    let mut swap = Swap::new(receipt);
+    let fresh = viewer.as_ref().is_some_and(|v| !v.program.exists());
+    let done = (|| {
+        if bundle {
+            room(&apps)?;
+            place_app(&tidy, receipt, &mut swap, &new.from, &app)?;
+            tidy.link(&mut swap, &command, old.as_ref())?;
+        } else if let Some(viewer) = &viewer {
+            if let Some((link, Some(old))) = &taken {
+                tidy.close(old)?;
+                swap.begin(link)?;
+                swap.aside(old)?;
+            }
+            if let Some(entry) = tidy.old_entry() {
+                swap.begin(&entry.path)?;
+                swap.aside(&entry)?;
+            }
+            place_viewer(receipt, home, viewer, &new.from.join("bin/zack-app"))?;
+            // The app brings the command and updates both together.
+            tidy.link(&mut swap, &command, old.as_ref())?;
+        } else {
+            let bytes = fs::read(&new.from).at(new.from.display())?;
+            if let Some(old) = old
+                .as_ref()
+                .filter(|_| receipt.state(&command) == State::Theirs)
+            {
+                swap.begin(&command)?;
+                swap.aside(old)?;
+            }
+            receipt.place(What::Command, &command, &bytes, 0o755)?;
+            tidy::works(&command)?;
         }
-    } else if let Some(viewer) = viewer {
-        if !viewer.made_the_link() {
-            free(&viewer.link, &mut tidy)?;
+        remember(receipt, store, &new.origin)
+    })();
+    if let Err(why) = done {
+        if let Some(viewer) = viewer.filter(|v| fresh && v.program.exists()) {
+            // It takes along what it brought, so the old ones find their places free.
+            let _ = take_viewer(receipt, &viewer.program, &mut |_, _| {});
         }
-        free(&command, &mut tidy)?;
-        tidy.menu(Some(receipt));
-        place_viewer(receipt, home, &viewer, &new.from.join("bin/zack-app"))?;
-        // The app brings the command and updates both together.
-        receipt.link(&command, &viewer.program.with_file_name("zack"))?;
-        commands::print_line("Zack is in your applications")?;
-    } else {
-        let bytes = fs::read(&new.from).at(new.from.display())?;
-        free(&command, &mut tidy)?;
-        receipt.place(What::Command, &command, &bytes, 0o755)?;
-        commands::print_line(&format!("Installed {}", command.display()))?;
+        return swap.undo().and(Err(why));
+    }
+    commands::print_line(&match &viewer {
+        _ if bundle => format!("Zack is in {}", apps.display()),
+        Some(_) => "Zack is in your applications".into(),
+        None => format!("Installed {}", command.display()),
+    })?;
+    if let Err(why) = if bundle { register(&app) } else { Ok(()) } {
+        commands::print_line(&format!(
+            "Links to Zack may open nothing until you open the app once. {why}"
+        ))?;
     }
     on_path(receipt, &new.shell, &new.bin)?;
-    remember(receipt, store, &new.origin)?;
-    tidy.rest(Some(receipt));
-    tidy.forget(receipt)?;
+    tidy.retire()?;
+    tidy.rest(true)?;
     let mut said = tidy.said().into_iter();
     said.try_for_each(|line| commands::print_line(&line))
+}
+/// The app moves itself. Its command and what waits beside it come with the first start.
+async fn move_in(store: &Store, home: &Path, from: &Path, apps: &Path) -> Result<()> {
+    let _lock = store.lock_clients().await?;
+    let receipt = &Receipt::of(store)?;
+    let app = apps.join("Zack.app");
+    let here = Here {
+        home: home.into(),
+        command: app.join(INNER),
+        stays: app.clone(),
+    };
+    let mut tidy = Tidy::new(here, receipt);
+    tidy.retire()?;
+    receipt.folder(apps)?;
+    let mut swap = Swap::new(receipt);
+    if let Err(why) = place_app(&tidy, receipt, &mut swap, from, &app) {
+        return swap.undo().and(Err(why));
+    }
+    let _ = register(&app);
+    commands::print_line(&app.display().to_string())
 }
 fn place_viewer(receipt: &Receipt, home: &Path, viewer: &Viewer, from: &Path) -> Result<()> {
     // `LINUX_AROUND` itself is the app's own.
@@ -263,92 +304,50 @@ fn is_same(one: &Path, other: &Path) -> std::io::Result<bool> {
     Ok(tree_digest(one)? == tree_digest(other)? && modes(one)? == modes(other)?)
 }
 
-/// Swaps the app in one rename, from a folder on the same disk. The same app stays where it is. One of
-/// version 1, or one that somebody changed, goes to the trash.
-fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path, tidy: &mut Tidy) -> Result<()> {
-    clear_staging(receipt)?;
-    let app = apps.join("Zack.app");
-    let state = receipt.state(&app);
-    let mut old = false;
-    if state == State::Theirs {
-        if !is_app(&app) {
-            return Err(Error::invalid(format!(
-                "{} is another app, so nothing was installed. Move it away, then run this again",
-                app.display()
-            )));
+/// The one way an app for the Mac gets into its place. The new one is ready and starts before the
+/// old one moves. The same app stays where it is.
+pub fn place_app(
+    tidy: &Tidy,
+    receipt: &Receipt,
+    swap: &mut Swap,
+    from: &Path,
+    app: &Path,
+) -> Result<()> {
+    let old = tidy.in_the_way(app)?;
+    if old.is_some() && is_same(from, app).at(app.display())? {
+        let now = tree_digest(app).at(app.display())?;
+        receipt.expect(What::App, app, &now)?;
+        return receipt.settled(app);
+    }
+    let new = swap.begin(app)?.join("Zack.app");
+    // Keeps the signature and everything else that a plain copy would lose. Who allowed this copy
+    // is not asked again for the next.
+    let mut copy = Command::new("ditto");
+    let copied = copy.arg("--noqtn").arg(from).arg(&new).output();
+    let copied = copied.at("ditto")?;
+    if !copied.status.success() || !is_app(&new) || !is_sealed(&new)? {
+        let why = format!("the app could not be unpacked. {}", said(&copied.stderr));
+        return Err(Error::invalid(why.trim_end()));
+    }
+    tidy::works(&new.join(INNER))?;
+    let now = tree_digest(&new).at(new.display())?;
+    receipt.expect(What::App, app, &now)?;
+    let done = (|| {
+        if let Some(old) = &old {
+            tidy.close(old)?;
+            swap.aside(old)?;
         }
-        old = tidy::is_version_1(&app) || !is_sealed(&app)?;
-    }
-    if state == State::Theirs && !old {
-        // Somebody dragged it out of the disk image. It is as Zack made it.
-        let now = tree_digest(&app).at(app.display())?;
-        receipt.expect(What::App, &app, &now)?;
-    }
-    if state != State::Gone && is_same(from, &app).at(app.display())? {
-        return receipt.settled(&app);
-    }
-    let staging = apps.join(unique());
-    receipt.note(|list| list.unfinished.insert(staging.clone()))?;
-    let result = (|| {
-        fs::create_dir(&staging).at(staging.display())?;
-        let new = staging.join("Zack.app");
-        // Keeps the signature and everything else that a plain copy would lose.
-        let copied = Command::new("ditto").arg(from).arg(&new).output();
-        let copied = copied.at("ditto")?;
-        if !copied.status.success() || !is_app(&new) {
-            let why = format!("the app could not be unpacked. {}", said(&copied.stderr));
-            return Err(Error::invalid(why.trim_end()));
+        match shift(&new, app, &|now| receipt.wrote(app, now)).at(app.display())? {
+            true => Ok(()),
+            false => Err(Error::invalid("somebody changed it just now")),
         }
-        let now = tree_digest(&new).at(new.display())?;
-        receipt.expect(What::App, &app, &now)?;
-        let ours = |now: &str| receipt.wrote(&app, now);
-        let away = match state {
-            State::Gone => Ok(true),
-            _ if old => {
-                tidy.clear(&app)?;
-                Ok(true)
-            }
-            _ => shift(&app, &staging.join("old.app"), &ours),
-        };
-        let why = match away.and_then(|away| Ok(away && shift(&new, &app, &ours)?)) {
-            Ok(true) => return Ok(()),
-            Ok(false) => "somebody changed it just now".into(),
-            Err(e) => e.to_string(),
-        };
-        Err(Error::invalid(format!(
+    })();
+    done.map_err(|why: Error| {
+        Error::invalid(format!(
             "{} cannot be replaced, so it stays as it is: {why}",
             app.display()
-        )))
-    })();
-    clear_staging(receipt)?;
-    receipt.settled(&app)?;
-    result
-}
-/// Ends an unfinished swap. The earlier app is there again, or its folder stays.
-fn clear_staging(receipt: &Receipt) -> Result<()> {
-    let all = receipt.list().unfinished.clone();
-    for staging in all {
-        let name = staging.file_name().unwrap_or_default().to_string_lossy();
-        if !name.starts_with(STAGING) {
-            continue;
-        }
-        let (app, old) = (staging.with_file_name("Zack.app"), staging.join("old.app"));
-        if old.exists() && app.symlink_metadata().is_err() {
-            let _ = shift(&old, &app, &|_| true);
-        }
-        let over = staging.join(OVER);
-        if app.exists() {
-            let _ = shift(&old, &over, &|now| receipt.wrote(&app, now));
-        }
-        // The other one never was in its place. Nobody but `ditto` wrote there.
-        for rest in [over, staging.join("Zack.app")] {
-            let _ = take(&rest, Ours::Tree);
-        }
-        if let Ok(true) = take(&staging, Ours::Empty) {
-            receipt.note(|list| list.unfinished.remove(&staging))?;
-        }
-    }
-    Ok(())
+        ))
+    })
 }
 
 const MARK: &str = "# added by the Zack installer";
@@ -558,7 +557,7 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
         stays |= stay;
         let _ = commands::print_line(&text);
     };
-    clear_staging(&receipt)?;
+    retire(&receipt, homes, &mut say)?;
     let files = receipt.list().files.clone();
     for (app, _) in files.iter().filter(|(_, placed)| placed.what == What::App) {
         take_app(&receipt, app, &mut say)?;
@@ -606,6 +605,22 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     } else {
         "Zack is removed"
     })
+}
+/// An older Zack that still waits goes to the trash now, or it is the person's.
+fn retire(receipt: &Receipt, homes: &Homes, say: &mut dyn FnMut(bool, String)) -> Result<()> {
+    let files = receipt.list().files.clone();
+    let app = files.into_keys().find(|p| p.extension().is_some());
+    let stays = app.unwrap_or_else(|| homes.home.join(LINUX_APP));
+    let here = Here {
+        home: homes.home.clone(),
+        command: stays.clone(),
+        stays,
+    };
+    Tidy::new(here, receipt).retire()?;
+    for path in swap::let_go(receipt)? {
+        say(false, format!("An older Zack stays in {}", path.display()));
+    }
+    Ok(())
 }
 fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
     if let Some(now) = updated(app) {
@@ -693,11 +708,10 @@ fn take_bundle(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String))
         let now = tree_digest(app).at(app.display())?;
         receipt.expect(What::App, app, &now)?;
     }
-    let staging = app.with_file_name(unique());
-    receipt.note(|list| list.unfinished.insert(staging.clone()))?;
     let ours = |now: &str| receipt.wrote(app, now);
-    let moved = fs::create_dir(&staging).and_then(|()| shift(app, &staging.join(OVER), &ours));
-    clear_staging(receipt)?;
+    let moved = swap::staging(receipt, app)
+        .and_then(|dir| shift(app, &dir.join(OVER), &ours).at("it cannot be moved"));
+    swap::finish(receipt, &mut |_, _| {})?;
     match moved {
         // One that somebody changed is named there, and it is theirs from now on.
         Ok(_) => receipt.take_one(app, "app", say),

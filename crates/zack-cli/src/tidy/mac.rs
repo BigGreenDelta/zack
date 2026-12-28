@@ -1,5 +1,6 @@
 //! The part of `tidy.rs` that only macOS can answer or do.
-use super::{APP_ID, answer};
+use super::{IDS, answer};
+use crate::door::trash::Seen;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -30,28 +31,24 @@ fn text(path: &Path) -> &str {
 pub struct Looked {
     /// What Spotlight and LaunchServices know by the identifier.
     pub known: Vec<PathBuf>,
-    /// What Spotlight knows by the name.
-    pub named: Vec<PathBuf>,
     pub open: Vec<PathBuf>,
     /// Places where the person would have to answer a question first.
     pub closed: Vec<(&'static str, PathBuf)>,
 }
 pub fn look(home: &Path) -> Looked {
-    let spotlight = |query: String| {
-        let found = answer(Command::new("mdfind").arg(query), Duration::from_secs(2));
-        let found = found.unwrap_or_default();
-        found.lines().map(PathBuf::from).collect::<BTreeSet<_>>()
-    };
+    let query = IDS.map(|id| format!("kMDItemCFBundleIdentifier == '{id}'"));
     // At the same time, because each of them takes a moment.
-    let (known, found, named, allowed) = std::thread::scope(|scope| {
-        let known = scope.spawn(|| ask(2, "known", &[APP_ID]));
-        let found = scope.spawn(|| spotlight(format!("kMDItemCFBundleIdentifier == '{APP_ID}'")));
-        let named = scope.spawn(|| spotlight("kMDItemFSName == 'Zack.app'".into()));
+    let (known, found, allowed) = std::thread::scope(|scope| {
+        let known = scope.spawn(|| ask(2, "known", &IDS));
+        let mut mdfind = Command::new("mdfind");
+        mdfind.arg(query.join(" || "));
+        let found = scope.spawn(move || answer(&mut mdfind, Duration::from_secs(2)));
         let rights = [GUARDED[0].1, GUARDED[1].1, GUARDED[2].1, EVERYTHING];
         let allowed = ask(2, "allowed", &rights);
-        (known.join(), found.join(), named.join(), allowed)
+        (known.join(), found.join(), allowed)
     });
-    let mut all = found.unwrap_or_default();
+    let found = found.ok().flatten().unwrap_or_default();
+    let mut all: BTreeSet<PathBuf> = found.lines().map(PathBuf::from).collect();
     let known = known.ok().flatten();
     let known = known.iter().filter_map(Value::as_array).flatten();
     all.extend(known.filter_map(Value::as_str).map(PathBuf::from));
@@ -62,7 +59,6 @@ pub fn look(home: &Path) -> Looked {
         .partition(|(n, ..)| yes(*n) || yes(GUARDED.len()));
     Looked {
         known: all.into_iter().collect(),
-        named: named.unwrap_or_default().into_iter().collect(),
         // Nobody keeps apps in Documents, so only what the system knows there counts.
         open: open.into_iter().filter(|p| p.0 < 2).map(|p| p.2).collect(),
         closed: closed
@@ -71,37 +67,32 @@ pub fn look(home: &Path) -> Looked {
             .collect(),
     }
 }
-/// Every process of this computer with its program.
-pub fn running() -> Vec<(u32, PathBuf)> {
-    let mut list = Command::new("ps");
-    let all = answer(
-        list.args(["-axww", "-o", "pid=", "-o", "comm="]),
-        Duration::from_secs(2),
-    );
-    let all = all.unwrap_or_default();
+/// Every process of this computer with its program. `None`: nobody can tell.
+pub fn running() -> Option<Vec<(u32, PathBuf)>> {
+    processes(Command::new("ps").args(["-axww", "-o", "pid=", "-o", "comm="]))
+}
+pub fn processes(ps: &mut Command) -> Option<Vec<(u32, PathBuf)>> {
+    let all = answer(ps, Duration::from_secs(2));
+    let all = all.filter(|all| !all.trim().is_empty())?;
     let one = |line: &str| {
         let (pid, program) = line.trim().split_once(' ')?;
         Some((pid.parse().ok()?, PathBuf::from(program.trim())))
     };
-    all.lines().filter_map(one).collect()
+    Some(all.lines().filter_map(one).collect())
 }
 pub fn quit<'a>(pids: impl Iterator<Item = &'a u32>) {
     let pids: Vec<String> = pids.map(u32::to_string).collect();
     let pids: Vec<&str> = pids.iter().map(String::as_str).collect();
     let _ = ask(5, "quit", &pids);
 }
-/// `false`: the disk has no trash.
-pub fn trash(path: &Path) -> Result<bool, String> {
-    /// `NSFeatureUnsupportedError`
-    const NONE: i64 = 3328;
-    let done = ask(20, "trash", &[text(path)]).ok_or("macOS did not answer")?;
-    match done["code"].as_i64() {
-        None => Ok(true),
-        Some(NONE) => Ok(false),
-        Some(_) => {
-            let why = done["why"].as_str().unwrap_or("macOS refused");
-            Err(why.trim_end_matches('.').into())
-        }
+/// The script looks again whether it is the same thing, because it takes a moment to start.
+pub fn trash(old: &Seen) -> Result<(), String> {
+    old.is_still().map_err(|e| e.to_string())?;
+    let args = [text(&old.path), &old.inode().to_string()];
+    let why = ask(20, "trash", &args).ok_or("macOS did not answer")?;
+    match why.as_str() {
+        None => Ok(()),
+        Some(why) => Err(why.trim_end_matches('.').into()),
     }
 }
 /// The Dock and `zack://` lead to the app that stays.

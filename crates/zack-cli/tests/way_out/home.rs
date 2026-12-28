@@ -36,7 +36,7 @@ fn program(path: &Path, text: &str) {
 }
 pub fn plist(id: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>Zack</string>\n<key>CFBundleIdentifier</key>\n<string>{id}</string>\n</dict></plist>\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>Zack</string>\n<key>CFBundleIdentifier</key>\n<string>{id}</string>\n<key>CFBundleExecutable</key><string>zack-app</string>\n</dict></plist>\n"
     )
 }
 const SEAL: &str = "find . -type f ! -path '*/_CodeSignature/*' | sort | xargs sha256sum";
@@ -96,13 +96,21 @@ fn server() -> String {
     });
     origin
 }
+/// The new app, as it is on its disk image.
+pub fn bundle() -> PathBuf {
+    release().dir.join("release/mac/Zack.app")
+}
 fn release() -> &'static Release {
     static ONE: OnceLock<Release> = OnceLock::new();
     ONE.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("zack-release-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let release = dir.join("release");
-        let zack = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_zack"));
+        // It can work in the app and not in its place.
+        let zack = format!(
+            "case $0 in */.local/bin/*) [ ! -e \"$HOME/broken\" ] || exit 1;; esac\nexec '{}' \"$@\"",
+            env!("CARGO_BIN_EXE_zack")
+        );
         // Like the real one, it looks after its own files and refuses those of others.
         let app = r#"lib="$HOME/.local/lib/zack-app/app" bin="$HOME/.local/bin/zack-app"
 case $1 in
@@ -148,7 +156,7 @@ esac"#;
         );
         let system = "case $1 in -s) echo $SYSTEM;; *) echo x86_64;; esac";
         program(&bin.join("uname"), system);
-        let ditto = "[ \"$1\" != -x ] || { mkdir -p \"$4\"; exec tar -xf \"$3\" -C \"$4\"; }\n[ ! -e \"$HOME/full\" ] || { echo 'ditto: No space left' >&2; exit 1; }\nexec cp -R \"$1\" \"$2\"";
+        let ditto = "[ \"$1\" != -x ] || { mkdir -p \"$4\"; exec tar -xf \"$3\" -C \"$4\"; }\n[ ! -e \"$HOME/full\" ] || { echo 'ditto: No space left' >&2; exit 1; }\n[ \"$1\" != --noqtn ] || shift\nexec cp -R \"$1\" \"$2\"";
         program(&bin.join("ditto"), ditto);
         // The parts of macOS that `tidy/mac.js` asks. The script itself needs a Mac.
         let script = r#"shift 4; verb=$1; shift
@@ -156,14 +164,17 @@ case $verb in
 known) echo '[]';;
 allowed) if [ -e "$HOME/ask" ]; then echo '[false,false,false,false]'; else echo '[true,true,true,false]'; fi;;
 trash)
-  if [ -e "$HOME/locked" ]; then echo '{"code":513,"why":"You have no permission."}'; exit; fi
+  if [ -e "$HOME/locked" ]; then echo '"You have no permission."'; exit; fi
   mkdir -p "$HOME/.Trash"; to=$HOME/.Trash/${1##*/}; while [ -e "$to" ]; do to=$to.2; done
-  mv "$1" "$to" && echo "{\"to\":\"$to\"}";;
+  mv "$1" "$to" && echo null;;
 *) echo 0;;
 esac"#;
         program(&bin.join("osascript"), script);
         let found = r#"[ ! -d "$HOME/Downloads" ] || find "$HOME/Downloads" -name Zack.app"#;
         program(&bin.join("mdfind"), found);
+        // A sign-in shell has no path there.
+        let ps = "echo '  1 /sbin/launchd'; echo ' 77 -zsh'";
+        program(&bin.join("ps"), ps);
         for (name, text) in [("open", ""), ("nohup", ""), ("sysctl", "exit 1"), ("pgrep", "exit 1")] {
             program(&bin.join(name), text);
         }
@@ -354,7 +365,7 @@ impl Life {
             .env("ZACK_APPS_DIR", self.home.join("apps"))
             .env("ZACK_NO_CONNECT", "1")
             .env("SYSTEM", self.system)
-            .envs((!self.home.join("no-screen").exists()).then_some(("DISPLAY", ":0")))
+            .env("DISPLAY", ":0")
             .env("PATH", path)
             .output()
             .unwrap();

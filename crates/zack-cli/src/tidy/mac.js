@@ -6,10 +6,10 @@ const url = path => $.NSURL.fileURLWithPath(path)
 const list = array => js(array) || []
 
 const verbs = {
-  // Apps that the system starts for this identifier, wherever they are.
-  known(id) {
-    const all = $.NSWorkspace.sharedWorkspace.URLsForApplicationsWithBundleIdentifier(id)
-    return list(all.valueForKey('path'))
+  // Apps that the system starts for these identifiers, wherever they are.
+  known(...ids) {
+    const all = id => $.NSWorkspace.sharedWorkspace.URLsForApplicationsWithBundleIdentifier(id)
+    return ids.flatMap(id => list(all(id).valueForKey('path')))
   },
   // Which of these the person allowed before. Anything but a clear yes is a no, so nobody is asked.
   allowed(...services) {
@@ -25,11 +25,14 @@ const verbs = {
       return app.isNil() || Boolean(app.terminate)
     })
   },
-  trash(path) {
+  // Says why not.
+  trash(path, inode) {
     const [to, why] = [Ref(), Ref()]
     const files = $.NSFileManager.defaultManager
-    if (files.trashItemAtURLResultingItemURLError(url(path), to, why)) return { to: js(to[0].path) }
-    return { code: Number(why[0].code), why: js(why[0].localizedDescription) }
+    const now = files.attributesOfItemAtPathError(path, null)
+    if (now.isNil() || String(js(now.objectForKey('NSFileSystemFileNumber'))) !== inode) return 'somebody changed it just now'
+    if (files.trashItemAtURLResultingItemURLError(url(path), to, why)) return null
+    return js(why[0].localizedDescription) || 'macOS refused'
   },
   // Dock entries of the old apps become one of the app that stays, in the place of the first.
   dock(stays, ...gone) {

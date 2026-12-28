@@ -27,6 +27,7 @@ pub mod proof;
 pub mod receipt;
 pub mod seat;
 pub mod setup;
+pub mod swap;
 pub mod terms;
 pub mod tidy;
 pub mod toml_section;

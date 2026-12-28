@@ -1,6 +1,7 @@
 //! One Zack on this computer. After the first start in its proper place and after an update, the
 //! command that came with the app moves older copies to the trash. It knows how, see `tidy.rs` in
 //! `zack-cli`. Here is only when, and the line that the person reads.
+use crate::signin::cli_beside;
 use crate::state::{State, ToastAct};
 use rune::{AppHandle, Tx};
 use serde_json::Value;
@@ -10,12 +11,6 @@ use std::process::{Command, Stdio};
 /// Holds the version that tidied up last.
 const DONE: &str = "tidied";
 
-/// The command in this package. Another one belongs to another Zack.
-fn command(exe: &Path) -> Option<PathBuf> {
-    let here = exe.parent()?;
-    let beside = [here.join("zack"), here.join("../Resources/bin/zack")];
-    beside.into_iter().find(|path| path.is_file())
-}
 fn is_done(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(DONE)).is_ok_and(|v| v == super::VERSION)
 }
@@ -32,15 +27,13 @@ pub(super) fn start(app: AppHandle<State>, dir: Option<PathBuf>) {
     std::thread::spawn(move || {
         let dir = dir.filter(|dir| !is_done(dir))?;
         let exe = std::env::current_exe().and_then(std::fs::canonicalize);
-        let mut run = Command::new(command(&exe.ok()?)?);
+        let mut run = Command::new(cli_beside(&exe.ok()?)?);
         run.args(["setup", "tidy", "--json"]);
         let out = run.stdin(Stdio::null()).stderr(Stdio::null()).output();
         let (text, again) = heard(&out.ok()?.stdout)?;
+        // The entry of an older version was in the way.
         #[cfg(target_os = "linux")]
-        if !text.is_empty() {
-            // The entry of an older version was in the way.
-            super::install::refresh(true);
-        }
+        super::install::refresh(true);
         if !again && let Err(e) = super::owned::put(&dir.join(DONE), super::VERSION.as_bytes()) {
             tracing::warn!("Zack will look for older copies again: {e}");
         }
@@ -69,9 +62,9 @@ mod tests {
         assert!(is_done(&dir));
 
         let exe = dir.join("bin/zack-app");
-        assert_eq!(command(&exe), None);
+        assert_eq!(cli_beside(&exe), None);
         std::fs::write(dir.join("bin/zack"), "").unwrap();
-        assert_eq!(command(&exe), Some(dir.join("bin/zack")));
+        assert_eq!(cli_beside(&exe), Some(dir.join("bin/zack")));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

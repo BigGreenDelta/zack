@@ -483,7 +483,7 @@ def earlier(work):
     if MAC:
         other = HOME / "Desktop/Zack.app/Contents"
         other.mkdir(parents=True)
-        (other / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.zack", "CFBundleName": "Zack"}))
+        (other / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.zack", "CFBundleName": "Zack", "CFBundleExecutable": "zack-app"}))
         stay.append(other.parent)
         gone += [HOME / "Applications/Zack.app", DOWNLOADS / "Zack.app"]
     else:
@@ -524,8 +524,9 @@ def may_look():
 def one_zack_is_left(gone, stay, what):
     check(not [p for p in gone if os.path.lexists(p)], "every older copy is away from its place")
     check(what == {p: digest_of(p) for p in stay}, "the draft, the checkout and the app of somebody else are as they were")
-    names = run(*SHELL, "which -a zack", env=person()).stdout.split()
-    check(names == [str(HOME / ".local/bin/zack")], f"a new terminal knows one zack: {names}")
+    # A folder can be on the PATH twice.
+    names = set(run(*SHELL, "which -a zack", env=person()).stdout.split())
+    check(names == {str(HOME / ".local/bin/zack")}, f"a new terminal knows one zack: {names}")
     if MAC:
         closed = {str(p) for p in stay}
 
@@ -576,7 +577,7 @@ def one_zack(site, work, packages):
         if not look:
             check("in the Trash." not in said, "once more, and there is nothing to move")
             continue
-        check("older" not in said.lower() and "another app" not in said.split("Zack is in")[0], "once more, and it has nothing to say")
+        check("older" not in said.lower(), "once more, and it has nothing to say")
 
     if not look:
         check("macOS would ask you first" in said, "zack doctor names the place where it did not look")
