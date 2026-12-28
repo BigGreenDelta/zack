@@ -552,7 +552,8 @@ fn what_went_wrong_before_is_asked() {
 }
 
 /// A limit everybody should know: the same words typed into the same line are there once, also when it
-/// was still empty. A line both added can be meant twice, so that is asked.
+/// was still empty. A line both added can be meant twice, so that is a question here. The app does not
+/// come here when both pages are equal: then that page is taken, see `rebase` in `sync/pages.rs`.
 #[test]
 fn the_same_words_in_the_same_line_are_there_once() {
     for (base, both) in [
