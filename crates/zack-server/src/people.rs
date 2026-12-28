@@ -19,6 +19,7 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use std::time::Duration;
 use zack_core::Tx;
 use zack_proto::{ErrorCode, Id};
+use zack_vault::store::OPENS;
 
 /// Any number, as long as every start of a server takes the same one.
 const HOME_LOCK: i64 = 0x7A61_636B_0040;
@@ -391,10 +392,8 @@ impl Team {
                a.verified_email IS NOT NULL AS joined,coalesce(i.open,false) AS invited,
                (SELECT count(*) FROM actors g WHERE g.workspace_id=$1 AND g.owner_id=a.id AND g.enabled
                  AND g.archived_at IS NULL) AS agents,
-               (SELECT count(*) FROM key_collections c JOIN actors o ON o.workspace_id=$1 AND o.id=c.owner_id
-                 WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND a.id IN (o.id,o.owner_id)
-                 AND NOT EXISTS(SELECT FROM actors h WHERE h.workspace_id=$1 AND h.id=ANY(c.approvers||c.writers)
-                   AND h.id<>a.id AND h.kind='human' AND h.enabled AND h.archived_at IS NULL)) AS closes
+               (SELECT count(*) FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL
+                 AND ARRAY[a.id]=(SELECT array_agg(h.id) FROM actors h WHERE {OPENS})) AS closes
              FROM actors a LEFT JOIN LATERAL (SELECT email,revoked_at IS NULL AND expires_at>clock_timestamp() AS open
                FROM invites WHERE workspace_id=$1 AND actor_id=a.id ORDER BY created_at DESC LIMIT 1) i ON true
              WHERE a.workspace_id=$1 AND {ACTIVE} ORDER BY a.created_at,a.id"

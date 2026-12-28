@@ -334,8 +334,8 @@ fn person_page(app: &App, caller: &Caller, who: &Person, last: bool) -> Response
         ));
         let keys = match who.closes {
             0 => String::new(),
-            1 => "<p>1 key collection that only they can open stays closed.</p>".into(),
-            n => format!("<p>{n} key collections that only they can open stay closed.</p>"),
+            1 => "<p>1 key collection that only they can open stays closed. To use its keys again, store them in a new one.</p>".into(),
+            n => format!("<p>{n} key collections that only they can open stay closed. To use their keys again, store them in a new one.</p>"),
         };
         let _ = write!(
             body,
