@@ -72,6 +72,21 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast -- --test-threads=4
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+      # Whoever tries out a branch takes the programs this job tested instead of building them again.
+      - name: Collect the programs
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir programs
+          for name in zack zack-server zack-app; do
+            if [ -f "target/debug/$name" ]; then strip --strip-debug -o "programs/$name" "target/debug/$name"; fi
+          done
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: programs
+          path: programs/
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Keep shrunk tear-pbt failures
         if: failure()
         uses: actions/upload-artifact@v7
