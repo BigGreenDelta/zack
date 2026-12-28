@@ -10,6 +10,7 @@ use crate::{
     door::{Ours, own, take},
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
+    loopback::{self, Back},
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
     receipt::{EARLIER, RECEIPT, Receipt, State, What},
@@ -27,7 +28,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     time::Instant,
 };
-use zack_proto::{ErrorCode, Id, Seq};
+use zack_proto::{ErrorCode, Id, Seq, fork, loopback::browser};
 use zeroize::Zeroizing;
 
 /// `install.sh` writes the address of the server it came from here.
@@ -158,9 +159,9 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         json!({"event":"signed_in","origin":origin,"name":name}),
         format!("\nConnected to {origin} as {name}"),
     )?;
-    if let Some(Before { person, problem }) = switched {
+    if let Some(Before { person, problems }) = switched {
         commands::print_line(&json!({"event":"switched","before":person}).to_string())?;
-        if let Some(text) = problem {
+        for text in problems {
             commands::print_line(&json!({"event":"problem","text":text}).to_string())?;
         }
     }
@@ -229,7 +230,8 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
 /// For whom the agents of this computer acted until now.
 struct Before {
     person: Option<String>,
-    problem: Option<String>,
+    /// What is still there of the earlier sign-in.
+    problems: Vec<String>,
 }
 /// The app signs a person in while the agents here already have a sign-in. It says who that is on
 /// stdin. For the same person nothing changes. For another one the approval that the app just got
@@ -251,7 +253,7 @@ async fn same_person(
     };
     let name = name.and_then(|p| p["name"].as_str().map(str::to_owned));
     let label = options.label.clone().unwrap_or_else(device_label);
-    let request = match ask(origin, CLIENT_ID, label, None, options.second).await {
+    let request = match ask(origin, CLIENT_ID, label, None, None, options.second).await {
         Ok(request) => request,
         Err(e) => {
             // The app still learns whose agents these are, and says so.
@@ -284,18 +286,18 @@ async fn same_person(
     if id == old {
         return Ok((id, None));
     }
-    {
+    let mut problems = {
         let _lock = store.lock_clients().await?;
-        end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?;
-    }
+        end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?
+    };
     let ended = revoke(&store.load(&old)?).await;
     store.update(&old, Profile::clear_credentials).await?;
-    let problem = ended.err().map(|e| {
-        format!("{origin} still lists the earlier sign-in of the agents. It can be revoked in the app under Agents & Vault. {e}")
-    });
+    problems.extend(ended.err().map(|e| {
+        format!("{origin} still lists the earlier sign-in of the agents. Sign it out there, on the start page in the browser. {e}")
+    }));
     let before = Before {
         person: name,
-        problem,
+        problems,
     };
     Ok((id, Some(before)))
 }
@@ -456,7 +458,7 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     for profile in &profiles {
         match revoke(profile).await {
             Err(e) => commands::print_line(&format!(
-                "{} still lists this computer. Revoke it in the app under Agents & Vault. {e}",
+                "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
                 profile.origin
             ))?,
             // The profile stays until its listener is gone, but not what it signs in with.
@@ -471,7 +473,7 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
         left.stays |= gone.stays;
         commands::print_line(&gone.text)?;
     }
-    for (name, path) in adapters::unlisted(homes, receipt) {
+    for (name, path) in adapters::unlisted(homes, Some(receipt)) {
         left.stays = true;
         commands::print_line(&format!(
             "{name} still starts Zack. That entry is not on Zack's list, so you added it yourself or the list is gone. Take it out of {}",
@@ -516,7 +518,7 @@ enum Holds {
     Stays,
 }
 /// Every file of Zack in its private folder. A folder is ours when one of these is below it.
-const OWN: [(&str, Holds); 17] = [
+const OWN: [(&str, Holds); 21] = [
     (RECEIPT, Holds::Stays),
     (SERVER_FILE, Holds::Stays),
     ("clients.lock", Holds::Nothing),
@@ -537,6 +539,10 @@ const OWN: [(&str, Holds); 17] = [
         "profiles/<profile>/offloads/zack-result-<id>-<id>.json",
         Holds::Anything,
     ),
+    ("profiles/<profile>/asks/<id>.json", Holds::Object),
+    ("profiles/<profile>/asks/<id>.read", Holds::Object),
+    ("profiles/<profile>/asks/<id>.done", Holds::Nothing),
+    ("profiles/<profile>/wakes/<id>.json", Holds::Object),
     (
         "profiles/<profile>/connections/<id>/daemon.lock",
         Holds::Nothing,
@@ -691,13 +697,21 @@ async fn end_listener(
     });
     let mut stays: Vec<String> = theirs.collect();
     if stays.is_empty() {
-        let mut files = files.iter();
-        let say = &mut |_, text| stays.push(text);
-        daemon::end_service(id, homes, || {
-            files.try_for_each(|file| receipt.take_one(file, "listener", say))
-        })?;
+        let there = files.iter().any(|file| file.exists());
+        match daemon::end_service(id, homes) {
+            Err(why) => stays.push(format!("The listener is still set up. {why}")),
+            Ok(()) => {
+                let say = &mut |_, text| stays.push(text);
+                files
+                    .iter()
+                    .try_for_each(|file| receipt.take_one(file, "listener", say))?;
+                if there {
+                    daemon::forget_services(homes);
+                }
+            }
+        }
     }
-    daemon::stop(store, id).await;
+    stays.extend(daemon::stop(store, id).await.err());
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
@@ -801,19 +815,23 @@ async fn ask(
     client: &'static str,
     label: String,
     with: Option<&str>,
+    back: Option<&Back>,
     second: Duration,
 ) -> Result<Request> {
     let key = ProofKey::generate();
     let public = key.public_b64();
     let (verifier, challenge) = pkce();
+    let host = device_label();
     let mut pairs = vec![
         ("client_id", client),
         ("label", &*label),
+        ("host", &*host),
         ("proof_public_key", &*public),
         ("code_challenge", &*challenge),
         ("code_challenge_method", "S256"),
     ];
     pairs.extend(with.map(|code| ("with", code)));
+    pairs.extend(back.iter().flat_map(|back| back.fields()));
     let http = http_client(origin)?;
     let device: Device =
         match post_oauth(&http, origin, "/oauth/device/code", &pairs, &key, "").await? {
@@ -831,6 +849,24 @@ async fn ask(
         device,
         label,
     })
+}
+/// The sign-in for the code that the browser brought from the page of this request.
+async fn redeem(origin: &str, request: &Request, code: &str) -> Result<TokenReply> {
+    let pairs = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ("client_id", request.client),
+        ("device_code", &request.device.device_code),
+        ("code_verifier", &request.verifier),
+        ("code", code),
+    ];
+    let http = http_client(origin)?;
+    match post_oauth(&http, origin, "/oauth/token", &pairs, &request.key, "").await? {
+        Posted::Ok(token) => Ok(token),
+        Posted::Refused(e) => {
+            let why = format!("Sign-in failed: {}.", e.reason());
+            Err(reconnect(origin, &why))
+        }
+    }
 }
 /// Waits until a person decided on this request.
 /// `wait` is the time until the first question. A person needs some to decide.
@@ -884,7 +920,10 @@ async fn decided(
 }
 async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
     let label = options.label.clone().unwrap_or_else(device_label);
-    let agents = ask(origin, CLIENT_ID, label, None, options.second).await?;
+    // The app asks for its own sign-in and waits for the browser itself.
+    let back = (!options.json).then(Back::open).flatten();
+    let way = back.as_ref();
+    let agents = ask(origin, CLIENT_ID, label, None, way, options.second).await?;
     // One approval can serve the app too, so a person with the app signs in once.
     let app = if wants_app(store, options) {
         let label = format!(
@@ -896,12 +935,13 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
             }
         );
         let with = Some(&*agents.device.device_code);
-        let app = ask(origin, APP_CLIENT, label, with, options.second).await;
+        let app = ask(origin, APP_CLIENT, label, with, way, options.second).await;
         app.ok().filter(|app| app.device.linked)
     } else {
         None
     };
-    let device = &app.as_ref().unwrap_or(&agents).device;
+    let shown = app.as_ref().unwrap_or(&agents);
+    let device = &shown.device;
     let link = sign_in_link(&device.verification_uri_complete, origin).ok_or_else(|| {
         reconnect(
             origin,
@@ -910,25 +950,52 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
     })?;
     let code = device.user_code.chars().filter(|c| !c.is_control());
     let code: String = code.collect();
+    let mut hint = None;
     commands::print_line(&if options.json {
         // The parent process asks for its own sign-in with this code, and shows that one.
         json!({"event":"waiting","origin":origin,"link":link.as_str(),"code":code,
             "device_code":agents.device.device_code})
         .to_string()
     } else if std::io::stdout().is_terminal() && !options.homes.isolated && open_browser(&link) {
-        format!(
-            "Your browser shows the sign-in page. If not, open this link on any device:\n  {link}\nCode {code}\nWaiting for your approval. This continues on its own."
-        )
+        let typed = format!(
+            "If your browser shows nothing, open this page on any device:\n  {origin}/connect\nIt asks for this code: {code}"
+        );
+        let start =
+            "Your browser shows the sign-in page. Approve there. This continues on its own.";
+        if back.is_some() {
+            hint = Some(typed);
+            start.into()
+        } else {
+            format!("{start}\n{typed}")
+        }
     } else {
         format!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.")
     })?;
     let first = options.second * agents.device.interval.max(1);
-    let token = decided(origin, &agents, first, options.second).await?;
+    let (agents_token, app_token) = loopback::wait(
+        back,
+        decided(origin, &agents, first, options.second),
+        async |code| redeem(origin, shown, &code).await,
+        link.as_str(),
+        app.is_none(),
+        hint,
+        options.second,
+    )
+    .await?;
+    // Without the app the browser brought the sign-in of the agents.
+    let (token, app_token) = match (agents_token, app_token) {
+        (Some(token), app) => (token, app),
+        (None, Some(token)) => (token, None),
+        (None, None) => return Err(reconnect(origin, "Sign-in failed.")),
+    };
     let id = keep(store, origin, &agents, token).await?;
     if let Some(app) = app {
         // Decided in the same moment, so this answers at once. Without it the app asks itself.
         let kept = async {
-            let token = decided(origin, &app, Duration::ZERO, options.second).await?;
+            let token = match app_token {
+                Some(token) => token,
+                None => decided(origin, &app, Duration::ZERO, options.second).await?,
+            };
             let profile = profile(origin, &app, token, new_profile_id(origin))?;
             let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
             let dir = store.home().private_child(APP_DIR)?;
@@ -961,28 +1028,19 @@ fn wants_app(store: &Store, options: &Options) -> bool {
     beside
         && !options.json
         && !options.homes.isolated
-        && has_screen()
+        && browser().is_some()
         && (options.mode == Mode::Switch || signed_in() != Some(true))
 }
-fn has_screen() -> bool {
-    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let local = !set("SSH_CONNECTION") && !set("SSH_TTY");
-    local && (cfg!(target_os = "macos") || set("DISPLAY") || set("WAYLAND_DISPLAY"))
-}
 fn open_browser(link: &reqwest::Url) -> bool {
-    let opener = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "xdg-open"
-    };
-    has_screen()
-        && std::process::Command::new(opener)
+    browser().is_some_and(|opener| {
+        std::process::Command::new(opener)
             .arg(link.as_str())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .is_ok()
+    })
 }
 fn profile(
     origin: &str,
@@ -1060,15 +1118,15 @@ async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
     } else {
         zack_proto::MCP_GROUPED_TOOLS_LIST_JSON
     };
-    let mut child = tokio::process::Command::new(&launch.command)
+    let mut command = tokio::process::Command::new(&launch.command);
+    command
         .args(&launch.args)
         .env("ZACK_HOME", store.root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .at(&launch.command)?;
+        .kill_on_drop(true);
+    let mut child = fork::patiently(|| command.spawn()).at(&launch.command)?;
     let failed = || Error::invalid(format!("Unexpected reply from {}.", launch.command));
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(failed());

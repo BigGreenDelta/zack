@@ -323,14 +323,15 @@ def connect(lab, who):
     link = None
     for _ in range(200):
         link = re.search(r"Open http://127\.0\.0\.1:\d+(/connect/\S+)\n", out.read_text())
-        if link or child.poll() is not None:
+        typed = re.search(r"Code (\S+)\n", out.read_text())
+        if link and typed or child.poll() is not None:
             break
         time.sleep(0.05)
-    if not link:
+    if not (link and typed):
         child.kill()
         raise Fail(f"zack connect: {out.read_text()}")
     _, _, page = lab.browser("GET", link[1])
-    status, _, body = lab.form(link[1], csrf=hidden(page, "csrf"), action="approve")
+    status, _, body = lab.form(link[1], csrf=hidden(page, "csrf"), action="approve", code=typed[1])
     if status != 303 or child.wait(timeout=30):
         raise Fail(f"zack connect: HTTP {status}\n{out.read_text()}")
     # One line for each client, once its MCP server has answered.
@@ -364,8 +365,6 @@ def receipt():
 def seed(lab, a, b):
     ws, ids = lab["workspace"], {}
     owner = rows("SELECT id FROM actors WHERE workspace_id=:'ws' AND kind='human'", ws=ws)[0]["id"]
-    # No operation or page of the product sets this policy, so the operator does.
-    sql("UPDATE actors SET policy='{\"complete\":true}' WHERE workspace_id=:'ws' AND id=:'a';", ws=ws, a=a["actor"])
     project = new()
     lab.owner("project.save", {"id": project, "expected": "0", "name": "Checkout", "slug": "checkout",
                                "tier": "produkt", "side": "produkt", "health": "on_track", "archived": False})

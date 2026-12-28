@@ -1,10 +1,15 @@
 //! What `install.sh` puts in its place with the real command, and how it takes that back.
 use super::{
-    CURSOR, chmod,
+    CLIENTS, CODEX, CURSOR, HERMES, OPENCODE, chmod,
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, symlink},
+    path::Path,
+    process::Command,
+};
 
 const APP: &str = "apps/Zack.app";
 impl Life {
@@ -43,6 +48,9 @@ fn an_install_is_an_update_in_place_and_leaves_nothing_behind() {
             assert_eq!(fs::read_link(&command).unwrap(), target);
             assert!(said.starts_with("Zack is in "), "{said}");
         } else {
+            let program = fs::read_link(life.home.join(VIEWER)).unwrap();
+            let target = program.with_file_name("zack");
+            assert_eq!(fs::read_link(&command).unwrap(), target);
             assert_eq!(mode(&command), 0o755);
             assert!(life.home.join(VIEWER).is_file(), "{said}");
         }
@@ -131,16 +139,117 @@ fn what_cannot_be_changed_is_named_and_a_second_try_finishes() {
         let said = life.no(&["--uninstall"]);
         assert!(said.contains(COMMAND), "{said}");
         assert!(!said.contains("Zack is removed"), "{said}");
+        // The link still leads to its app, so the second try needs no new installation.
+        assert!(life.home.join(COMMAND).exists(), "{said}");
         chmod(&bin, 0o755);
-        if system == "Linux" {
-            life.ok(&["--uninstall"]);
-        } else {
-            // Its app is gone, so the link leads nowhere.
-            life.no(&["--uninstall"]);
+        life.ok(&["--uninstall"]);
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
+}
+
+/// The app takes away what only it knows. What it says about that reaches the person, and as long as
+/// it fails everything is there for another try.
+#[test]
+fn the_app_says_what_stays_and_why_it_cannot_go() {
+    let mut life = Life::new("Linux", &[]);
+    life.ok(&[]);
+    let before = super::home::tree(&life.home);
+    let refuse = life.home.join("refuse");
+    fs::write(
+        &refuse,
+        "zack-app: Zack is being installed or removed already\n",
+    )
+    .unwrap();
+    let said = life.no(&["--uninstall"]);
+    assert!(said.contains("removed already"), "{said}");
+    assert!(!said.contains("Zack is removed"), "{said}");
+    fs::remove_file(&refuse).unwrap();
+    let after = super::home::tree(&life.home);
+    for path in [COMMAND, VIEWER, ".config/zack/receipt.json"] {
+        assert!(life.home.join(path).exists(), "{path}");
+        assert!(before.contains_key(path) && after.contains_key(path));
+    }
+    // A menu entry that the person changed.
+    let says = life.home.join("says");
+    fs::write(
+        &says,
+        "Your own version of the menu entry stays\nThe app is gone.\n",
+    )
+    .unwrap();
+    let said = life.ok(&["--uninstall"]);
+    assert!(said.contains("menu entry stays\n"), "{said}");
+    assert!(!said.contains("The app is gone"), "{said}");
+    assert!(!said.contains("Zack is removed"), "{said}");
+    assert!(said.ends_with("What is named above stays\n"), "{said}");
+    fs::remove_file(&says).unwrap();
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
+#[test]
+fn an_app_that_cannot_be_unpacked_says_why() {
+    let mut life = Life::new("Darwin", &[]);
+    let full = life.home.join("full");
+    fs::write(&full, "").unwrap();
+    let said = life.no(&[]);
+    assert!(
+        said.contains("could not be unpacked. ditto: No space left"),
+        "{said}"
+    );
+    fs::remove_file(&full).unwrap();
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
+/// Without its program nobody can take the rest of the app away.
+#[test]
+fn an_app_without_its_program_is_not_called_removed() {
+    let mut life = Life::new("Linux", &[]);
+    life.ok(&[]);
+    let program = fs::read_link(life.home.join(VIEWER)).unwrap();
+    let root = program.ancestors().nth(2).unwrap();
+    let list = |links: serde_json::Value| {
+        serde_json::json!({ "product": "io.github.duozokker.zack", "root": root,
+            "files": { "bin/zack-app": "0" }, "links": links })
+        .to_string()
+    };
+    fs::write(root.join("zack-files.json"), list(serde_json::json!({}))).unwrap();
+    fs::remove_file(&program).unwrap();
+    let said = life.no(&["--uninstall"]);
+    assert!(said.contains("Install Zack again"), "{said}");
+    life.ok(&[]);
+    life.ok(&["--uninstall"]);
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
+/// A link of the same name to the same place was made by somebody, unless a list says that it is ours.
+#[test]
+fn a_link_to_the_app_that_was_there_before_is_not_zacks() {
+    for listed in [false, true] {
+        let mut life = Life::new("Linux", &[]);
+        let (link, root) = (
+            life.home.join(VIEWER),
+            life.home.join(".local/lib/zack-app/app"),
+        );
+        let program = root.join("bin/zack-app");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&program, &link).unwrap();
+        if listed {
+            // Somebody installed the app by hand.
+            fs::create_dir_all(&root).unwrap();
+            let list = serde_json::json!({ "product": "io.github.duozokker.zack", "root": root,
+                "files": {}, "links": { link.to_str().unwrap(): program } });
+            fs::write(root.join("zack-files.json"), list.to_string()).unwrap();
             life.ok(&[]);
             life.ok(&["--uninstall"]);
+            assert!(!link.is_symlink());
+            continue;
         }
-        assert!(life.left().is_empty(), "{:?}", life.left());
+        let said = life.no(&[]);
+        assert!(
+            said.contains(VIEWER) && said.contains("Move it away"),
+            "{said}"
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), program);
+        assert_eq!(life.left(), [".local", ".local/bin", VIEWER]);
     }
 }
 
@@ -213,7 +322,7 @@ fn a_list_that_is_not_understood_changes_nothing() {
         assert!(life.said.contains(why), "{}", life.said);
         assert_eq!(super::home::tree(&life.home), before);
     }
-    fs::write(&path, whole.to_string()).unwrap();
+    fs::write(&path, serde_json::to_string_pretty(&whole).unwrap()).unwrap();
     life.ok(&["--uninstall"]);
     assert!(life.left().is_empty(), "{:?}", life.left());
 }
@@ -363,6 +472,31 @@ fn an_app_from_the_disk_image_is_replaced_and_a_changed_one_is_not() {
     assert!(life.home.join(info).exists());
 }
 
+/// A new folder in the old place is an app that the system does not know yet, and a running one loses
+/// its files. So only another version is swapped, or one that lost a mode.
+#[test]
+fn the_same_app_stays_where_it_is() {
+    let mut life = Life::new("Darwin", &[]);
+    let said = life.ok(&[]);
+    // This system has no such tool. That is said and stops nothing.
+    assert!(
+        said.contains("until you open the app once. lsregister: "),
+        "{said}"
+    );
+    let app = life.home.join(APP);
+    let place = || fs::metadata(&app).unwrap().ino();
+    let (first, whole) = (place(), super::home::tree(&app));
+    life.ok(&[]);
+    assert_eq!(place(), first);
+
+    chmod(&app.join("Contents/MacOS/zack-app"), 0o644);
+    life.ok(&[]);
+    assert_ne!(place(), first);
+    assert_eq!(super::home::tree(&app), whole);
+    life.ok(&["--uninstall"]);
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
 /// A whole app takes a while to delete. Whoever is stopped halfway has no half app in its place,
 /// and the next run finishes without asking who changed it.
 #[test]
@@ -372,6 +506,8 @@ fn half_of_a_deleted_app_is_finished_by_the_next_run() {
         life.ok(&[]);
         let app = life.home.join(APP);
         let locked = |at: &Path| at.join("Contents/Resources");
+        // The same app would stay where it is.
+        chmod(&app.join("Contents/MacOS/zack-app"), 0o644);
         // This folder cannot be emptied, so the deletion stops there.
         chmod(&locked(&app), 0o555);
         let args = if update { &[][..] } else { &["--uninstall"] };
@@ -395,4 +531,198 @@ fn half_of_a_deleted_app_is_finished_by_the_next_run() {
         life.ok(&["--uninstall"]);
         assert!(life.left().is_empty(), "{:?}", life.left());
     }
+}
+
+/// The shell profile that the installer made is the person's as soon as it is anywhere else.
+#[test]
+fn an_empty_profile_goes_only_where_the_installer_made_it() {
+    for (system, name) in [("Linux", ".profile"), ("Darwin", ".zprofile")] {
+        for case in ["untouched", "moved", "back", "linked", "own"] {
+            for again in [false, true] {
+                let what = format!("{system}, {case}, installed again: {again}");
+                let mut life = Life::new(system, &[]);
+                life.ok(&[]);
+                let (at, other) = (life.home.join(name), life.home.join("dot"));
+                match case {
+                    "moved" | "back" => fs::rename(&at, &other).unwrap(),
+                    "linked" | "own" => {
+                        fs::remove_file(&at).unwrap();
+                        let empty = if case == "own" { &at } else { &other };
+                        fs::write(empty, "").unwrap();
+                        chmod(empty, 0o640);
+                    }
+                    _ => {}
+                }
+                if other.exists() {
+                    symlink("dot", &at).unwrap();
+                }
+                if case == "back" {
+                    life.ok(&[]);
+                    fs::remove_file(&at).unwrap();
+                    fs::rename(&other, &at).unwrap();
+                }
+                if again {
+                    life.ok(&[]);
+                }
+                life.ok(&["--uninstall"]);
+                // Back in its place it is the file of the list again.
+                let gone = matches!(case, "untouched" | "back");
+                assert_eq!(at.exists(), !gone, "{what}");
+                if at.exists() {
+                    assert_eq!(fs::read(&at).unwrap(), b"", "{what}");
+                }
+                let link = matches!(case, "moved" | "linked");
+                assert_eq!(at.is_symlink(), link, "{what}");
+            }
+        }
+    }
+}
+
+/// The list has the other place, so the line is not ours to take.
+#[test]
+fn a_line_in_a_profile_that_was_moved_is_named() {
+    let files = [
+        (".profile", "-> dot/profile".into()),
+        ("dot/profile", "a\n".into()),
+    ];
+    let mut life = Life::new("Linux", &files);
+    life.ok(&[]);
+    let at = life.home.join(".profile");
+    fs::remove_file(&at).unwrap();
+    fs::rename(life.home.join("dot/profile"), &at).unwrap();
+    let before = life.read(".profile");
+    let said = life.ok(&["--uninstall"]);
+    let line = format!("{} was moved, so the line", at.display());
+    assert!(said.contains(&line), "{said}");
+    assert_eq!(life.read(".profile"), before);
+}
+
+/// The files of agents came back from a backup, and nothing else of Zack did. A command from the
+/// release looks into them. Without one the script says what nobody checked.
+#[test]
+fn agents_that_start_zack_are_named_without_a_command_and_a_list() {
+    let exe = "/home/x/.local/bin/zack";
+    let args = ["mcp", "--code", "--profile", "example-01234567"];
+    let entry = |file: &str| {
+        let one = serde_json::json!({ "command": exe, "args": args });
+        let all: Vec<&str> = [exe].into_iter().chain(args).collect();
+        let text = match file {
+            CODEX => format!("[mcp_servers.zack]\ncommand = {exe:?}\nargs = {args:?}\n"),
+            HERMES => format!("mcp_servers:\n  zack:\n    command: {exe}\n    args: {args:?}\n"),
+            f if f.contains("opencode") => {
+                let one = serde_json::json!({"type":"local","enabled":true,"command":all});
+                format!("// personal\n{}\n", serde_json::json!({"mcp":{"zack":one}}))
+            }
+            _ => format!("{}\n", serde_json::json!({"mcpServers":{"zack":one}})),
+        };
+        format!("\u{feff}{}", text.replace('\n', "\r\n"))
+    };
+    let raw = concat!(env!("CARGO_MANIFEST_DIR"), "/../zack-server/src/install.sh");
+    for system in ["Linux", "Darwin"] {
+        let files = CLIENTS.map(|f| (f, entry(f)));
+        let mut life = Life::new(system, &files);
+        for (n, file) in CLIENTS.into_iter().enumerate() {
+            let to = life.home.join(format!("dot-{n}"));
+            fs::rename(life.home.join(file), &to).unwrap();
+            symlink(&to, life.home.join(file)).unwrap();
+        }
+        let before = super::home::tree(&life.home);
+        let checked = life.no(&["--uninstall"]);
+        life.said.clear();
+        assert!(!life.run(Command::new("sh").args([raw, "--uninstall"])));
+        for (said, has) in [
+            (&checked, "Agents still start Zack"),
+            (&life.said, "nobody checked them"),
+        ] {
+            assert!(
+                said.contains(has) && !said.contains("Zack is removed"),
+                "{said}"
+            );
+            for file in CLIENTS {
+                let at = life.home.join(file).display().to_string();
+                assert!(said.lines().any(|l| l.ends_with(&at)), "{file}: {said}");
+            }
+        }
+        assert!(!checked.contains("nobody checked"), "{checked}");
+        assert_eq!(super::home::tree(&life.home), before);
+
+        // The word alone starts nothing, and nobody can tell with half of a file.
+        let files = [
+            (CURSOR, "{\"theme\": \"zack\"}".to_owned()),
+            (OPENCODE, "{\"mcp\": {\"zack\": ".into()),
+        ];
+        let mut life = Life::new(system, &files);
+        let said = life.no(&["--uninstall"]);
+        assert!(said.contains("nobody can read"), "{said}");
+        assert!(said.contains(OPENCODE) && !said.contains(CURSOR), "{said}");
+        fs::remove_file(life.home.join(OPENCODE)).unwrap();
+        let before = super::home::tree(&life.home);
+        assert_eq!(life.ok(&["--uninstall"]), "Zack is removed\n");
+        assert_eq!(super::home::tree(&life.home), before);
+    }
+}
+
+/// The app for Linux replaces itself and writes that down in its own list. The installer's list still
+/// has the first one.
+#[test]
+fn an_app_that_updated_itself_goes_and_a_changed_one_stays() {
+    for case in ["updated", "changed", "changed after the update", "copied"] {
+        let mut life = Life::new("Linux", &[]);
+        life.ok(&[]);
+        let program = fs::read_link(life.home.join(VIEWER)).unwrap();
+        let root = program.ancestors().nth(2).unwrap();
+        let mut bytes = fs::read(&program).unwrap();
+        bytes.extend(b"# newer\n");
+        fs::write(&program, &bytes).unwrap();
+        if case != "changed" {
+            let of = if case == "copied" {
+                Path::new("/elsewhere")
+            } else {
+                root
+            };
+            let list = serde_json::json!({
+                "product": "io.github.duozokker.zack",
+                "root": of,
+                "version": "9.9.9",
+                "files": { "bin/zack-app": zack_cli::receipt::digest(&bytes) },
+            });
+            fs::write(root.join("zack-files.json"), list.to_string()).unwrap();
+        }
+        if case == "changed after the update" {
+            bytes.extend(b"# mine\n");
+            fs::write(&program, &bytes).unwrap();
+        }
+        let said = life.ok(&["--uninstall"]);
+        let stays = format!("Your own version of the app stays in {}", program.display());
+        assert_eq!(said.contains(&stays), case != "updated", "{case}: {said}");
+        if case == "updated" {
+            assert!(life.left().is_empty(), "{:?}", life.left());
+        } else {
+            assert_eq!(fs::read(&program).unwrap(), bytes, "{case}");
+        }
+    }
+}
+
+/// Agents and the listener start the link, which leads to the command of the app also after an
+/// update. A command from before the app was a file, and it becomes the link.
+#[test]
+fn the_command_is_the_one_of_the_app() {
+    let mut life = Life::new("Linux", &[(CURSOR, "{}".into())]);
+    let bare = life.home.with_extension("bare");
+    fs::copy(env!("CARGO_BIN_EXE_zack"), &bare).unwrap();
+    let line = "exec \"$0\" setup install \"$0\" --bin \"$HOME/.local/bin\" --apps \"$HOME/apps\" \
+                --shell \"$HOME/.profile\" --origin http://127.0.0.1:1";
+    assert!(life.run(Command::new("sh").args(["-c", line]).arg(&bare)));
+    let command = life.home.join(COMMAND);
+    assert!(!command.is_symlink());
+    life.ok(&[]);
+    let program = fs::read_link(&command).unwrap();
+    assert!(program.starts_with(life.home.join(".local/lib")));
+    fs::rename(&bare, &program).unwrap();
+    // Signs in with the command of the test, then the installed one looks after it.
+    life.step(&Step::Connect);
+    life.run(Command::new(&command).arg("doctor"));
+    let entry: serde_json::Value = serde_json::from_str(&life.read(CURSOR)).unwrap();
+    let entry = entry["mcpServers"]["zack"]["command"].as_str().unwrap();
+    assert_eq!(Path::new(entry), command, "{}", life.story);
 }
