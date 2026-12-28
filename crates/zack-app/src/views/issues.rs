@@ -462,7 +462,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
         foot = foot.child(pr_chip(t, n, st, false));
     }
     // While something is selected every card can be ticked. It stands on the right, so nothing moves.
-    let pick = (!s.sel.is_empty()).then(|| tick_box(s, i));
+    let pick = (!s.sel.is_empty()).then(|| tick_box(s, i).key(format!("tick-{}", i.id)));
     let mut e = blank_card(t)
         .child(
             row()

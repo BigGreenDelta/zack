@@ -122,8 +122,8 @@ fn a_menu_changes_what_is_marked_and_stands_there() {
         }
         assert_eq!(d.ui.state.cur, "Z-205");
         let (marked, other) = (d.heard("Z-200"), d.heard("Z-205"));
-        assert!(marked.contains("\"checked\""), "{marked}");
-        assert!(!other.contains("\"checked\""), "{other}");
+        assert!(marked.contains("\"selected\""), "{marked}");
+        assert!(other.contains("\"unselected\""), "{other}");
         d.keys("p");
         assert_eq!(d.title(), "Priority, Z-200");
         let menu = d.ui.find("menu").unwrap();
@@ -165,7 +165,8 @@ fn a_menu_goes_with_its_target() {
     };
     let ranked = |d: &mut Db| issue(d, "Z-200").prio = 4;
     let given = |d: &mut Db| issue(d, "Z-200").who = "jonas".into();
-    let cases: [(&str, fn(&mut Db), &str); 7] = [
+    type Case = (&'static str, fn(&mut Db), &'static str);
+    let cases: [Case; 7] = [
         ("s", gone, LOST),
         ("s", moved, OTHER),
         ("p", ranked, OTHER),

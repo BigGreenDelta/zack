@@ -1253,8 +1253,8 @@ impl State {
             self.cols
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
-        self.repair();
         self.tidy(place);
+        self.repair();
         if let Some((typing, title, desc, remote, mut seen, title_edit, desc_edit)) = edits
             && typing.contains(&true)
             && let Some(base) = &mut self.inspector_base
