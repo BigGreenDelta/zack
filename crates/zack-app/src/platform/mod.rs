@@ -4,6 +4,7 @@
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
 pub mod context;
 pub mod frame;
+pub mod glass;
 pub mod links;
 pub mod menu;
 pub mod notify;
