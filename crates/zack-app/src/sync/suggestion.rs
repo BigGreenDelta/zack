@@ -1,13 +1,8 @@
 //! A change that somebody suggests to this person, as a card in the Inbox: what, why, and every value
-//! before and after.
+//! before and after. `zack_proto::card` puts it into words and decides what the card may offer.
 use super::*;
-
-/// Nobody approves a change they cannot see whole. A card with more text than this only rejects.
-const SHOWN: usize = 20_000;
-const OUTDATED: &str = "This was suggested for an older version, so it cannot be approved any more. Reject it and ask for a fresh suggestion.";
-const UNSEEN: &str =
-    "The current version is not available to you, so this cannot be approved here.";
-const TOO_LONG: &str = "This change is too long to show in full, so it cannot be approved here.";
+use crate::model::Suggested;
+use zack_proto::card::{self, Base, Named, drawn};
 
 type Rows<'a> = BTreeMap<&'a str, Vec<&'a Row>>;
 
@@ -49,7 +44,7 @@ pub(super) fn card(
         v["title"]
             .as_str()
             .or(v["name"].as_str())
-            .map(plain)
+            .map(drawn)
             .unwrap_or_default()
     };
     let (new, was) = (title(fields), old.map(title).unwrap_or_default());
@@ -64,56 +59,21 @@ pub(super) fn card(
         _ => format!("Publish the page “{new}”?"),
     };
 
-    let mut lines = vec![];
-    if let Some(why) = d["evidence"]["note"].as_str() {
-        lines.push(format!("Reason: {}", plain(why)));
-    }
-    // These are saved whole, so what the suggestion leaves out is cleared.
-    let cleared: &[&str] = match op {
-        "project.save" => &["side", "goal", "lead_id", "start_date", "target_date"],
-        "page.save" => &["project"],
-        _ => &[],
+    let base = match now {
+        _ if fresh => Base::Same,
+        None => Base::Unseen,
+        Some(x) if input["expected"] != x.rev.as_str() => Base::Moved,
+        Some(_) => Base::Same,
     };
-    let left_out = cleared
-        .iter()
-        .filter(|k| !fresh && fields.get(**k).is_none());
-    let sent = fields
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| (k.as_str(), v));
-    for (field, value) in sent.chain(left_out.map(|k| (*k, &Value::Null))) {
-        if matches!(field, "id" | "expected" | "evidence") {
-            continue;
-        }
-        let (before, after) = (old.map(|o| shown(by, &o[field])), shown(by, value));
-        let field = heading(field);
-        match before {
-            Some(before) if before == after => {}
-            Some(before) => lines.push(format!("{field}: {before} → {after}")),
-            None => lines.push(format!("{field}: {after}")),
-        }
+    let mut card = card::suggestion(op, input, old, base, &names(by));
+    for (field, part) in [("Reason", "note"), ("Quote", "quote")] {
+        card.note(field, d["evidence"][part].as_str().unwrap_or_default());
     }
-    let outdated = now.is_some_and(|x| !fresh && input["expected"] != x.rev.as_str());
-    let stop = if outdated {
-        Some(OUTDATED)
-    } else if !fresh && now.is_none() {
-        Some(UNSEEN)
-    } else {
-        (lines.iter().map(String::len).sum::<usize>() > SHOWN).then_some(TOO_LONG)
-    };
-    if let Some(why) = stop {
-        for l in &mut lines {
-            *l = short_text(l);
-        }
-        lines.push(why.into());
-    }
+    let page = format!("/approve/{}", r.id);
+    let suggested = Suggested::new(card, page);
     let number = now
         .filter(|_| kind == "issue")
         .and_then(|x| x.data["number"].as_u64());
-    let opts = [APPROVE, REJECT]
-        .into_iter()
-        .filter(|o| stop.is_none() || *o != APPROVE);
     Some(Ask {
         id: r.id.clone(),
         issue: number.map(|n| format!("Z-{n}")).unwrap_or_default(),
@@ -122,16 +82,11 @@ pub(super) fn card(
         to: person(&d["reviewer"]),
         at: String::new(),
         q,
-        cx: lines.join("\n"),
+        cx: String::new(),
         key: String::new(),
         collection: String::new(),
-        opts: opts
-            .map(|o| Opt {
-                label: o.into(),
-                note: String::new(),
-                on: false,
-            })
-            .collect(),
+        opts: suggested.options(),
+        suggested: Some(suggested),
         keys: vec![],
         minutes: None,
         remote: Some(Remote {
@@ -141,69 +96,37 @@ pub(super) fn card(
         target: None,
     })
 }
-fn short_text(s: &str) -> String {
-    match s.char_indices().nth(600) {
-        Some((at, _)) => format!("{}…", &s[..at]),
-        None => s.into(),
-    }
-}
-fn heading(field: &str) -> String {
-    match field {
-        "body" => "Description".into(),
-        "markdown" => "Text".into(),
-        "lead_id" => "Lead".into(),
-        "due_on" => "Due".into(),
-        "planned_on" => "Planned".into(),
-        _ => {
-            let mut c = field.chars();
-            let first = c.next().map(|c| c.to_ascii_uppercase());
-            first
-                .into_iter()
-                .chain(c)
-                .collect::<String>()
-                .replace('_', " ")
-        }
-    }
-}
-/// On one line, so no text can pass for another line of the card, and with nothing invisible in it.
-fn plain(s: &str) -> String {
-    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::with_capacity(words.len());
-    for c in words.chars() {
-        let hidden = matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-        if hidden || c.is_control() {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-/// A value in words. An id becomes the name of what it stands for.
-fn shown(by: &Rows, v: &Value) -> String {
-    let text = match v {
-        Value::Null => String::new(),
-        Value::String(s) => match s.parse::<Id>().ok().and_then(|_| named(by, s)) {
-            Some(name) => name,
-            None => plain(s),
-        },
-        Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
-        Value::Array(l) => l
-            .iter()
-            .map(|v| shown(by, v))
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(m) => {
-            let part = |(k, v): (&String, &Value)| format!("{}: {}", heading(k), shown(by, v));
-            m.iter().map(part).collect::<Vec<_>>().join(", ")
-        }
-        other => other.to_string(),
+/// Everything an id in a suggestion can mean, with what tells two of one name apart.
+fn names(by: &Rows) -> Vec<Named> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let of = |kind: &'static str| by.get(kind).into_iter().flatten().map(move |r| (kind, *r));
+    let slug = |id: &Value| {
+        let project = of("project").find(|(_, p)| *id == p.id.as_str());
+        project.map_or_else(String::new, |(_, p)| text(&p.data["slug"]))
     };
-    if text.is_empty() {
-        "empty".into()
-    } else {
-        text
-    }
+    ["actor", "project", "label", "milestone", "cycle", "issue"]
+        .into_iter()
+        .flat_map(of)
+        .map(|(kind, r)| {
+            let d = &r.data;
+            let (name, handle) = match kind {
+                "actor" => (text(&d["name"]), text(&d["handle"])),
+                "project" => (text(&d["name"]), text(&d["slug"])),
+                "milestone" | "cycle" => (text(&d["name"]), slug(&d["project"])),
+                "issue" => (
+                    format!("Z-{} {}", d["number"], text(&d["title"])),
+                    String::new(),
+                ),
+                _ => (text(&d["name"]), String::new()),
+            };
+            Named {
+                kind: kind.into(),
+                id: r.id.clone(),
+                name,
+                handle,
+            }
+        })
+        .collect()
 }
 /// What a person calls the object behind an id, if they can see it.
 pub(super) fn named(by: &Rows, id: &str) -> Option<String> {
@@ -244,7 +167,8 @@ pub(super) fn proof(rows: &[Row], v: &Value) -> Option<Proof> {
         "comment" => find(kind, &|r| r.id == key).map(|r| {
             let d = &r.data;
             let on = d["issue"].as_str().and_then(|i| named(&by, i));
-            let who = shown(&by, &d["author"]);
+            let who = d["author"].as_str().and_then(|a| named(&by, a));
+            let who = who.unwrap_or_else(|| "somebody".into());
             let on = on.map(|i| format!(" on {i}")).unwrap_or_default();
             format!("Comment by {who}{on}")
         }),
@@ -259,10 +183,17 @@ pub(super) fn proof(rows: &[Row], v: &Value) -> Option<Proof> {
     Some(Proof {
         note: v["note"].as_str().unwrap_or_default().into(),
         quote: v["quote"].as_str().unwrap_or_default().into(),
-        by: match v["by"].as_str() {
-            Some("pull_request") => "The pull request was merged",
-            Some("person") => "A person",
-            _ => "Only the agent itself",
+        by: {
+            let who = v["who"].as_str().and_then(|id| named(&by, id));
+            let cites = v["cites"]
+                .as_str()
+                .map(|c| format!(", citing {}", drawn(c)));
+            match (v["by"].as_str(), who) {
+                (Some("pull_request"), _) => "The pull request was merged".into(),
+                (_, Some(who)) => who + &cites.unwrap_or_default(),
+                (Some("person"), None) => "A person".into(),
+                _ => "An agent".into(),
+            }
         },
         source: source.unwrap_or_else(|| cited.into()),
     })

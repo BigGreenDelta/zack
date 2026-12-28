@@ -311,7 +311,7 @@ fn proof(s: &State, i: &Issue) -> Option<El> {
             if !p.quote.is_empty() {
                 rows.push(("Quote", p.quote.clone(), t.ink));
             }
-            rows.push(("Word of", p.by.into(), t.ink));
+            rows.push(("Word of", p.by.clone(), t.ink));
             rows.push(("Source", p.source.clone(), t.ink2));
         }
     }

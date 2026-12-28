@@ -2152,6 +2152,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             label,
             note: note.into(),
             on: false,
+            does: Does::Answer,
         };
         let access = card["changes"]
             .as_array()
@@ -2240,6 +2241,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                 .and_then(|n| u16::try_from(n).ok()),
             collection: s(&b["domain"]),
             opts,
+            suggested: None,
             keys,
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),

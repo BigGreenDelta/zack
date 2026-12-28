@@ -3,7 +3,9 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{ACCESS, Act, State, access_label};
+use crate::theme::Tokens;
 use rune::{El, TextEdit, col, el, row, text_input};
+use zack_proto::card::Offer;
 
 /// Below this a line of the card no longer holds a label and its note side by side.
 const TIGHT: f32 = 490.0;
@@ -224,7 +226,10 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
                 .mb(6.0)
                 .role("heading"),
         )
-        .child(para(whole(s, &a.cx), CONTEXT, t.ink2));
+        .child(match &a.suggested {
+            Some(x) => changes(t, x),
+            None => para(whole(s, &a.cx), CONTEXT, t.ink2),
+        });
     body = match a.kind {
         AskKind::Handoff => body
             .child(route(s, a))
@@ -287,6 +292,42 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
         foot = foot.child(txt(format!("Unblocks {}", i.blocks.join(", ")), META, t.ink3).pr(10.0));
     }
     sheen(t, card(body).child(foot))
+}
+
+/// Every change with what it replaces, each on its own, so no text can pass for another field. Then
+/// why it cannot be approved here, if that is so.
+fn changes(t: &Tokens, x: &Suggested) -> El {
+    let short = |s: &str| s.chars().count() <= 24 && !s.contains('\n');
+    let shown = x.card.shown(x.full);
+    let more = x.card.lines.len() - shown.len();
+    let mut e = col().gap(10.0).mt(8.0);
+    for l in shown {
+        let name = txt(l.field, META, t.ink3);
+        let arrow = || ic(&icons::RIGHT, 12.0, t.ink3);
+        let after = |a: &str| para(a, CONTEXT, t.ink);
+        let value = match &l.before {
+            None => after(&l.after),
+            Some(b) if short(b) && short(&l.after) => row()
+                .gap(8.0)
+                .items_center()
+                .child(txt(b, CONTEXT, t.ink3))
+                .child(arrow())
+                .child(txt(&l.after, CONTEXT, t.ink)),
+            Some(b) => col()
+                .gap(4.0)
+                .child(para(b, CONTEXT, t.ink3))
+                .child(arrow())
+                .child(after(&l.after)),
+        };
+        e = e.child(col().child(name).child(value));
+    }
+    if more > 0 {
+        e = e.child(txt(format!("{more} more fields"), META, t.ink3));
+    }
+    match x.offer() {
+        Offer::Never(why) => e.child(para(why, CONTEXT, t.ink2)),
+        _ => e,
+    }
 }
 
 /// From → to, with the machines.
