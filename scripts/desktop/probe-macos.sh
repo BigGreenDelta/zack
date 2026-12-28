@@ -11,15 +11,9 @@ note "$(sw_vers -productVersion) $(uname -m)"
 shot() { screencapture -x "$out/$1.png"; }
 reduced() { "$work/material" reduced; }
 note "reduce transparency at first: $(reduced)"
-defaults write com.apple.universalaccess reduceTransparency -bool false 2>&1 | tee -a "$report"; sleep 1.5
-note "after defaults: $(reduced)"
-if [ "$(reduced)" = true ]; then killall cfprefsd universalaccessd 2>&1 | tee -a "$report"; sleep 2; note "after a restart of the service: $(reduced)"; fi
-if [ "$(reduced)" = true ]; then
-  open "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Seeing_Display"; sleep 5; shot settings
-  p=$(pgrep -x "System Settings" | head -1); "$work/desk" tree "$p" | grep -n -i -B2 -A2 transparen | head -40 >> "$report"
-  "$work/desk" press "$p" "Reduce transparency" | tee -a "$report"; sleep 2; shot settings-after
-  note "after the switch: $(reduced)"; killall "System Settings"
-fi
+"$here/transparency.sh" "$work/desk" 2>&1 | tee -a "$report"
+note "reduce transparency now: $(reduced)"
+if [ "$(reduced)" = true ]; then open "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Seeing_Display"; sleep 5; shot settings; "$work/desk" tree "$(pgrep -x "System Settings" | head -1)" > "$out/settings.txt"; killall "System Settings"; fi
 "$work/desk" move 5 700
 mkfifo "$work/b" "$work/m"; "$work/backdrop" < "$work/b" & exec 3> "$work/b"
 "$work/material" < "$work/m" & exec 4> "$work/m"

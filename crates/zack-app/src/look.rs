@@ -43,7 +43,7 @@ impl Behind {
         let gray = |v: u8| Color::srgb_u8(v, v, v);
         match (self, dark) {
             (Behind::Blur, _) => [gray(0), gray(255)],
-            // Measured on macOS 26 over a black and a white screen, with room to spare.
+            // An estimate with room to spare, until the desktop job has measured it.
             (Behind::Mac, true) => [gray(0), gray(140)],
             (Behind::Mac, false) => [gray(120), gray(255)],
             // Microsoft's recipe: 96 % luminosity and 15 to 50 % of #202020 or #F3F3F3.
@@ -217,7 +217,10 @@ const GLYPH: f32 = 3.05;
 /// The tints at the clearest setting: over the whole window, then the panel's own on top of it.
 fn clearest(behind: Behind, theme: Theme) -> (f32, f32) {
     match (behind, theme.is_dark()) {
-        (Behind::Mac | Behind::Acrylic, _) => (0.35, 0.6),
+        (Behind::Mac, true) => (0.64, 0.55),
+        (Behind::Mac, false) => (0.5, 0.55),
+        (Behind::Acrylic, true) => (0.55, 0.55),
+        (Behind::Acrylic, false) => (0.35, 0.6),
         (Behind::Blur, true) => (0.8, 0.5),
         (Behind::Blur, false) => (0.8, 0.5),
     }
