@@ -1,22 +1,18 @@
 //! Adds the managed `zack` MCP entry and the base skill to installed agent clients.
 use crate::{
-    dir::{Dir, atomic_replace, atomic_write},
-    document,
+    door::{Edit, Form, Rules, edit_file},
     error::{Context, Error, Result},
     jsonc, legacy,
-    profile::Store,
+    receipt::{Gone, Receipt, What, digest},
     toml_section::{self, Entry},
     yaml_entry,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
-    fmt, fs, io,
-    os::unix::fs::PermissionsExt,
+    collections::BTreeSet,
+    fmt, fs,
     path::{Path, PathBuf},
 };
 
@@ -111,7 +107,7 @@ impl fmt::Display for Report {
 }
 
 /// The command and arguments of a managed entry. An entry counts as ours only when it equals
-/// the one we recorded for that file, the one we are about to write, or what version 1 wrote.
+/// one on the receipt for that file, the one we are about to write, or what version 1 wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub command: String,
@@ -134,25 +130,19 @@ impl Launch {
         })
     }
 }
-fn ours(current: Option<&Launch>, launch: &Launch, owned: Option<&Launch>) -> bool {
-    current.is_some_and(|c| c == launch || Some(c) == owned || legacy::is_server(c))
+fn ours(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) -> bool {
+    current
+        .is_some_and(|c| c == launch || known.is_some_and(|k| k.wrote(c)) || legacy::is_server(c))
 }
 
-pub enum Edit {
-    Write(String, Outcome),
-    Collision(String),
-}
 fn json_edit(
     text: &str,
+    root: &Value,
     section: &str,
     launch: &Launch,
-    owned: Option<&Launch>,
+    known: Option<&Installed>,
     argv: bool,
 ) -> Result<Edit, String> {
-    let root = match text.trim() {
-        "" => Value::Null,
-        _ => jsonc::parse(text)?.to_value(),
-    };
     let entry = &root[section]["zack"];
     let args: Vec<&str> = launch.args.iter().map(String::as_str).collect();
     let mut command = vec![launch.command.as_str()];
@@ -186,7 +176,7 @@ fn json_edit(
                 args,
             })
     };
-    if !ours(current.as_ref(), launch, owned) {
+    if !ours(current.as_ref(), launch, known) {
         return Ok(Edit::Collision(format!("{section}.zack")));
     }
     // Neighbouring fields such as env or timeouts belong to the user.
@@ -203,7 +193,7 @@ fn json_edit(
     }
     Ok(Edit::Write(text, Outcome::Updated))
 }
-fn toml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit, String> {
+fn toml_edit(text: &str, launch: &Launch, known: Option<&Installed>) -> Result<Edit, String> {
     let table = ["mcp_servers", "zack"];
     let outcome = match toml_section::read(text, &table)? {
         Entry::Absent => Outcome::Installed,
@@ -211,7 +201,7 @@ fn toml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit
             let current = command
                 .zip(args)
                 .map(|(command, args)| Launch { command, args });
-            if !ours(current.as_ref(), launch, owned) {
+            if !ours(current.as_ref(), launch, known) {
                 return Ok(Edit::Collision("mcp_servers.zack".into()));
             }
             Outcome::Updated
@@ -222,10 +212,10 @@ fn toml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit
     Ok(Edit::Write(text, outcome))
 }
 
-fn yaml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit, String> {
+fn yaml_edit(text: &str, launch: &Launch, known: Option<&Installed>) -> Result<Edit, String> {
     let outcome = match yaml_entry::read(text)? {
         yaml_entry::Entry::Absent => Outcome::Installed,
-        yaml_entry::Entry::Found(current) if ours(current.as_ref(), launch, owned) => {
+        yaml_entry::Entry::Found(current) if ours(current.as_ref(), launch, known) => {
             Outcome::Updated
         }
         yaml_entry::Entry::Found(_) => return Ok(Edit::Collision("mcp_servers.zack".into())),
@@ -233,250 +223,71 @@ fn yaml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit
     Ok(Edit::Write(yaml_entry::write(text, launch)?, outcome))
 }
 
-fn read_text(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).at("cannot read"),
-    }
-}
-/// A file that its owner protected, or a link whose file is missing, is not ours to replace.
-fn may_replace(path: &Path) -> Result<()> {
-    let link = fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-    match fs::metadata(path) {
-        Err(_) if link => Err(Error::invalid("it is a link to a file that is missing")),
-        Err(_) => Ok(()),
-        Ok(meta) => {
-            let refused = |e: io::Error| {
-                use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
-                matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem)
-            };
-            // Opening changes nothing. It also sees other owners and access lists.
-            let opened = fs::OpenOptions::new().write(true).open(path);
-            if meta.permissions().readonly() || opened.err().is_some_and(refused) {
-                return Err(Error::invalid("the file is read-only"));
-            }
-            Ok(())
-        }
-    }
-}
-/// Edits a config in place of its final target, so dotfile links survive. `edit` sees plain line
-/// feeds and no byte order mark. A file that has the mark or Windows line endings keeps them.
-/// `copies` gets the file as it is now, unless it has an earlier one.
-pub fn edit_file(
-    path: &Path,
-    copies: Option<&Copies>,
-    edit: impl Fn(&str) -> Result<Edit, String>,
-) -> Result<Outcome> {
-    let path = &real(path);
-    for _ in 0..3 {
-        let before = read_text(path)?;
-        let text = before.as_deref().unwrap_or_default();
-        let (mark, text) = match text.strip_prefix(MARK) {
-            Some(text) => (MARK, text),
-            None => ("", text),
-        };
-        let windows = text.contains('\n') && !text.replace("\r\n", "").contains('\n');
-        let plain = match windows {
-            true => Cow::Owned(text.replace("\r\n", "\n")),
-            false => Cow::Borrowed(text),
-        };
-        let (after, outcome) = match edit(&plain).map_err(Error::Invalid)? {
-            Edit::Collision(what) => return Ok(Outcome::Collision(what)),
-            Edit::Write(after, _) if after == plain => return Ok(Outcome::Unchanged),
-            Edit::Write(after, outcome) if windows => (after.replace('\n', "\r\n"), outcome),
-            Edit::Write(after, outcome) => (after, outcome),
-        };
-        may_replace(path)?;
-        let mode = match fs::metadata(path) {
-            Ok(meta) => meta.permissions().mode() & 0o777,
-            Err(_) => 0o600,
-        };
-        if let Some(before) = &before {
-            if let Some(copies) = copies {
-                copies.keep(path, before.as_bytes())?;
-            }
-        } else if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).at("cannot create the directory")?;
-        }
-        let after = [mark, &after].concat();
-        let mut raced = false;
-        let written = atomic_replace(path, after.as_bytes(), mode, || {
-            raced = read_text(path)? != before;
-            if raced {
-                return Err(Error::invalid(
-                    "the client keeps changing this file. Try again",
-                ));
-            }
-            Ok(())
-        });
-        if raced {
-            continue;
-        }
-        return written.map(|()| outcome);
-    }
-    Err(Error::invalid(
-        "the client keeps changing this file. Try again",
-    ))
-}
-const MARK: &str = "\u{feff}";
-
-/// The files as they were before Zack first changed them. They may hold credentials of other
-/// tools, so they are in Zack's own private folder.
-pub struct Copies<'a> {
-    home: &'a Dir,
-    /// The name of the copy of each file.
-    names: RefCell<BTreeMap<PathBuf, String>>,
-}
-const COPIES: &str = "config-backup";
-const COPY_NAMES: &str = "config-backup.json";
-impl<'a> Copies<'a> {
-    pub fn of(store: &'a Store) -> Self {
-        Self {
-            home: store.home(),
-            names: RefCell::new(load_record(store, COPY_NAMES)),
-        }
-    }
-    fn keep(&self, place: &Path, bytes: &[u8]) -> Result<()> {
-        let dir = self.home.private_child(COPIES)?;
-        let mut names = self.names.borrow_mut();
-        if names.get(place).is_some_and(|n| dir.entry(n).is_ok()) {
-            return Ok(());
-        }
-        let name = place.file_name().unwrap_or_default().to_string_lossy();
-        names.insert(place.into(), dir.keep(&name, bytes)?);
-        self.save(&names)
-    }
-    fn save(&self, names: &BTreeMap<PathBuf, String>) -> Result<()> {
-        let bytes = serde_json::to_vec(names).map_err(|_| Error::invalid("record encoding"))?;
-        self.home.write(COPY_NAMES, &bytes, 0o600)
-    }
-    /// A copy goes once its file has the same bytes again. Every other one stays and is named,
-    /// and those of `open` files are still needed. Returns a sentence for the person.
-    fn settle(self, open: &Record) -> Result<Option<String>> {
-        let (open, done): (BTreeMap<_, _>, BTreeMap<_, _>) = self
-            .names
-            .take()
-            .into_iter()
-            .partition(|(place, _)| open.contains_key(place));
-        let mut stay = vec![];
-        if let Ok(dir) = self.home.child(COPIES) {
-            for (place, name) in &done {
-                let copy = dir.read_private(name).ok();
-                let same = |bytes: Vec<u8>| copy.is_some_and(|copy| *copy == bytes);
-                if !fs::read(place).is_ok_and(same) || dir.remove(name).is_err() {
-                    stay.push(format!("\n  {} of {}", name, place.display()));
-                }
-            }
-        }
-        if open.is_empty() {
-            let _ = self.home.remove(COPY_NAMES);
-        } else {
-            self.save(&open)?;
-        }
-        let place = self.home.path().join(COPIES);
-        // Only an empty folder goes.
-        let _ = fs::remove_dir(&place);
-        Ok((!stay.is_empty()).then(|| {
-            format!(
-                "Copies of your files from before Zack stay in {}:{}",
-                place.display(),
-                stay.concat()
-            )
-        }))
-    }
-}
-
+/// How one client writes down its servers.
 #[derive(Clone, Copy)]
-enum Form {
-    /// `command` and `args` below this section.
-    Json(&'static str),
-    /// One `command` list below this section.
-    Argv(&'static str),
-    Toml,
-    Yaml,
+struct Client {
+    form: Form,
+    section: &'static str,
 }
-impl Form {
-    /// Every client writes its servers in one way.
-    fn of(client: &str) -> Self {
-        match client {
-            "Codex" => Self::Toml,
-            "Hermes" => Self::Yaml,
-            "OpenCode" => Self::Argv("mcp"),
-            _ => Self::Json("mcpServers"),
-        }
+impl Client {
+    fn of(name: &str) -> Self {
+        let (form, section) = match name {
+            "Codex" => (Form::Toml, "mcp_servers"),
+            "Hermes" => (Form::Yaml, "mcp_servers"),
+            // One `command` list. It reads comments in both of its files.
+            "OpenCode" => (Form::Jsonc, "mcp"),
+            _ => (Form::Json, "mcpServers"),
+        };
+        Self { form, section }
     }
-    fn section(self) -> &'static str {
-        match self {
-            Self::Json(section) | Self::Argv(section) => section,
-            Self::Toml | Self::Yaml => "mcp_servers",
-        }
-    }
-    /// The whole file, read by a full parser.
-    fn data(self, text: &str) -> Result<Value, String> {
-        match self {
-            Self::Json(_) | Self::Argv(_) => document::json(text),
-            Self::Toml => document::toml(text),
-            Self::Yaml => document::yaml(text),
-        }
-    }
-    fn put(self, text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit, String> {
-        match self {
-            Self::Json(section) => json_edit(text, section, launch, owned, false),
-            Self::Argv(section) => json_edit(text, section, launch, owned, true),
-            Self::Toml => toml_edit(text, launch, owned),
-            Self::Yaml => yaml_edit(text, launch, owned),
+    fn put(
+        self,
+        text: &str,
+        data: &Value,
+        launch: &Launch,
+        known: Option<&Installed>,
+    ) -> Result<Edit, String> {
+        match self.form {
+            Form::Toml => toml_edit(text, launch, known),
+            Form::Yaml => yaml_edit(text, launch, known),
+            form => json_edit(text, data, self.section, launch, known, form == Form::Jsonc),
         }
     }
     /// Takes the entry out by its structure. `made`: the section came with it.
     fn cut(self, text: &str, made: bool) -> Result<String, String> {
-        match self {
-            Self::Json(section) | Self::Argv(section) => jsonc::remove(text, section, "zack", made),
-            Self::Toml => {
+        match self.form {
+            Form::Toml => {
                 toml_section::remove(text, &["mcp_servers", "zack"], "# zack connect: MCP")
             }
-            Self::Yaml => yaml_entry::remove(text, made),
+            Form::Yaml => yaml_entry::remove(text, made),
+            _ => jsonc::remove(text, self.section, "zack", made),
         }
     }
     /// What the entry holds when nobody added anything to it.
     fn entry(self, launch: &Launch) -> Value {
         let Launch { command, args } = launch;
-        match self {
-            Self::Argv(_) => {
-                let argv: Vec<_> = std::iter::once(command).chain(args).collect();
-                json!({"type":"local","enabled":true,"command":argv})
-            }
-            _ => json!({"command":command,"args":args}),
+        if self.form == Form::Jsonc {
+            let argv: Vec<_> = std::iter::once(command).chain(args).collect();
+            return json!({"type":"local","enabled":true,"command":argv});
         }
+        json!({"command":command,"args":args})
     }
     /// Whether the entry in the file starts this launch.
     fn starts(self, entry: &Value, launch: &Launch) -> bool {
         let ours = self.entry(launch);
         ["command", "args"].iter().all(|k| entry[k] == ours[k])
     }
-    /// An edit may change the entry and nothing else. Both texts are read as a whole.
-    fn check(self, before: &str, after: &str) -> Result<(), String> {
-        let others = |text: &str| -> Result<Value, String> {
-            let mut data = self.data(text)?;
-            if let Some(root) = data.as_object_mut() {
-                let section = root.get_mut(self.section());
-                let section = section.and_then(Value::as_object_mut);
-                section.map(|s| s.remove("zack"));
-                // An empty section says as much as none.
-                let blank = |v: &Value| v.is_null() || *v == json!({});
-                if root.get(self.section()).is_some_and(blank) {
-                    root.remove(self.section());
-                }
-                if root.is_empty() {
-                    return Ok(Value::Null);
-                }
-            }
-            Ok(data)
+    /// Leaves everything but the entry. An empty section says as much as none.
+    fn others(self, data: &mut Value) {
+        let Some(root) = data.as_object_mut() else {
+            return;
         };
-        if others(before)? == others(after)? {
-            return Ok(());
+        let section = root.get_mut(self.section).and_then(Value::as_object_mut);
+        section.map(|s| s.remove("zack"));
+        let blank = |v: &Value| v.is_null() || *v == json!({});
+        if root.get(self.section).is_some_and(blank) {
+            root.remove(self.section);
         }
-        Err("the file is written in a way that Zack cannot edit safely".into())
     }
 }
 struct Target {
@@ -484,7 +295,7 @@ struct Target {
     path: PathBuf,
 }
 /// The configuration files of every client that is on this machine.
-fn targets(homes: &Homes, record: &Record) -> Vec<Target> {
+fn targets(homes: &Homes, receipt: &Receipt) -> Vec<Target> {
     let opencode = homes.config.join("opencode");
     let files = ["opencode.jsonc", "opencode.json"].map(|name| opencode.join(name));
     let read = files.iter().find(|p| p.exists() || p.is_symlink());
@@ -492,7 +303,7 @@ fn targets(homes: &Homes, record: &Record) -> Vec<Target> {
     // An entry in the file that OpenCode read earlier is still ours.
     let earlier = files
         .into_iter()
-        .filter(|p| *p != read && p.exists() && record.contains_key(&real(p)));
+        .filter(|p| *p != read && p.exists() && receipt.list().clients.contains_key(&real(p)));
     let gemini = homes.home.join(".gemini");
     let antigravity = gemini.join("antigravity");
     let (cursor, hermes) = (homes.home.join(".cursor"), homes.home.join(".hermes"));
@@ -519,16 +330,16 @@ fn targets(homes: &Homes, record: &Record) -> Vec<Target> {
     .map(|(name, path, _)| Target { name, path })
     .collect()
 }
-const CLIENTS: &str = "installed-clients.json";
-const SKILLS: &str = "installed-skills.json";
-type Record = BTreeMap<PathBuf, Installed>;
 /// What we wrote into one file.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Installed {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installed {
     #[serde(default)]
     client: String,
     #[serde(flatten)]
     launch: Launch,
+    /// What stood there before. It still does when the last edit was cut short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    earlier: Option<Launch>,
     /// The way back to the file without the entry, byte for byte. Without it the entry goes by
     /// its structure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,8 +351,13 @@ struct Installed {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     created: bool,
 }
+impl Installed {
+    fn wrote(&self, launch: &Launch) -> bool {
+        self.launch == *launch || self.earlier.as_ref() == Some(launch)
+    }
+}
 /// Takes one edit back, as long as the whole file still is the one that it made.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Undo {
     /// Of the file with the edit.
     digest: String,
@@ -575,123 +391,139 @@ impl Undo {
         Some([head, &self.was, rest].concat())
     }
 }
-/// Without a readable record, only an entry equal to the new one counts as ours.
-fn load_record<T: Default + serde::de::DeserializeOwned>(store: &Store, name: &str) -> T {
-    let bytes = store.home().read_private(name).ok();
-    bytes
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// The file behind all links. For one that is not there yet, its folder counts.
+pub fn real(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).or_else(|e| match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => fs::canonicalize(dir).map(|dir| dir.join(name)),
+        _ => Err(e),
+    });
+    canonical.unwrap_or_else(|_| path.into())
 }
-fn real(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.into())
+/// Where a file of a client is now. OpenCode reads its file under two names, so a person may have
+/// given it the other one.
+fn found(place: &Path) -> Option<PathBuf> {
+    if place.exists() {
+        return Some(place.into());
+    }
+    let other = match place.file_name()?.to_str()? {
+        "opencode.json" => "opencode.jsonc",
+        "opencode.jsonc" => "opencode.json",
+        _ => return None,
+    };
+    Some(place.with_file_name(other)).filter(|p| p.exists())
 }
 
 /// Whether the entries on this machine start the two-tool surface.
-pub fn uses_code(store: &Store, profile: &str) -> bool {
-    load_record::<Record>(store, CLIENTS)
+pub fn uses_code(receipt: &Receipt, profile: &str) -> bool {
+    let list = receipt.list();
+    list.clients
         .values()
         .map(|i| &i.launch)
         .any(|l| l.args.iter().any(|a| a == "--code") && l.args.iter().any(|a| a == profile))
 }
 
 /// Callers hold the `lock_clients` lock.
-pub fn install_clients(
-    homes: &Homes,
-    store: &Store,
-    copies: &Copies,
-    launch: &Launch,
-) -> Vec<Report> {
-    let mut record: Record = load_record(store, CLIENTS);
-    let before = record.clone();
-    let mut reports: Vec<Report> = targets(homes, &record)
-        .into_iter()
-        .map(|Target { name, path }| {
-            let form = Form::of(name);
-            let place = real(&path);
-            let known = record.get(&place).cloned();
-            let owned = known.as_ref().map(|k| &k.launch);
-            let created = known.as_ref().map_or(!place.exists(), |k| k.created);
-            let removed = Cell::new(0);
-            let back = RefCell::new((None, false));
-            let result = edit_file(&path, Some(copies), |text| {
-                // One edit, so that the copy is the file as it was.
-                let (text, hooks) = match form {
-                    Form::Json(_) => jsonc::prune(text, &legacy::old_hooks)?,
-                    _ => (text.to_owned(), 0),
-                };
-                removed.set(hooks);
-                let edit = form.put(&text, launch, owned)?;
-                if let Edit::Write(after, outcome) = &edit {
-                    form.check(&text, after)?;
-                    let data = form.data(&text)?;
-                    let entry = &data[form.section()]["zack"];
-                    // The file as it would be without us. An entry of version 1 is not part of
-                    // that. When the person changed the file since, nobody knows.
-                    let clean = match (outcome, &known) {
-                        (Outcome::Installed, _) => Some(text),
-                        (_, Some(k)) => k.back.as_ref().and_then(|b| b.apply(&text)),
-                        _ if form.starts(entry, launch) => None,
-                        _ => Some(form.cut(&text, false)?),
-                    };
-                    let made = match (outcome, &known) {
-                        (Outcome::Installed, _) => data.get(form.section()).is_none(),
-                        (_, known) => known.as_ref().is_some_and(|k| k.made),
-                    };
-                    back.replace((clean.map(|clean| Undo::between(&clean, after)), made));
-                }
-                Ok(edit)
-            });
-            if matches!(
-                result,
-                Ok(Outcome::Installed | Outcome::Updated | Outcome::Unchanged)
-            ) {
-                let (back, made) = back.take();
-                let installed = Installed {
-                    client: name.into(),
-                    launch: launch.clone(),
-                    back,
-                    made,
-                    created,
-                };
-                // The place of a new file has its final name only now.
-                record.insert(real(&path), installed);
-            }
-            Report {
-                name,
-                path,
-                removed: match &result {
-                    Ok(Outcome::Installed | Outcome::Updated) => removed.get(),
-                    _ => 0,
-                },
-                outcome: result.unwrap_or_else(|e| Outcome::Failed(e.to_string())),
-            }
-        })
-        .collect();
-    if record != before {
-        let saved = serde_json::to_vec(&record)
-            .map_err(|_| Error::invalid("record encoding"))
-            .and_then(|bytes| store.home().write(CLIENTS, &bytes, 0o600));
-        if let Err(e) = saved {
-            reports.push(Report {
-                name: "Record of installed entries",
-                path: store.root().join(CLIENTS),
-                outcome: Outcome::Failed(e.to_string()),
-                removed: 0,
-            });
-        }
+pub fn install_clients(homes: &Homes, receipt: &Receipt, launch: &Launch) -> Vec<Report> {
+    let mut reports = vec![];
+    for Target { name, path } in targets(homes, receipt) {
+        let removed = Cell::new(0);
+        let result = install_client(name, &path, receipt, launch, &removed);
+        reports.push(Report {
+            name,
+            path,
+            removed: match &result {
+                Ok(Outcome::Installed | Outcome::Updated) => removed.get(),
+                _ => 0,
+            },
+            outcome: result.unwrap_or_else(|e| Outcome::Failed(e.to_string())),
+        });
     }
     reports
 }
-
-fn digest(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+fn install_client(
+    name: &'static str,
+    path: &Path,
+    receipt: &Receipt,
+    launch: &Launch,
+    removed: &Cell<usize>,
+) -> Result<Outcome> {
+    let client = Client::of(name);
+    let place = real(path);
+    // The file may have had its other name when we wrote into it.
+    let before = {
+        let list = receipt.list();
+        let mut clients = list.clients.iter();
+        let same = clients.find(|(p, _)| found(p).as_ref() == Some(&place));
+        same.map(|(p, k)| (p.clone(), k.clone()))
+    };
+    let known = before.as_ref().map(|(_, k)| k);
+    // Only Gemini CLI has hooks and servers in one file. One edit, so that the copy is the file
+    // as it was.
+    let hooks = legacy::old_hooks("Gemini CLI");
+    let gone = |at: &[&str], value: &Value| name == "Gemini CLI" && hooks(at, value);
+    let mine = RefCell::new(Installed {
+        client: name.into(),
+        launch: launch.clone(),
+        earlier: known.map(|k| k.launch.clone()).filter(|l| l != launch),
+        back: None,
+        made: known.is_some_and(|k| k.made),
+        created: known.map_or(!place.exists(), |k| k.created),
+    });
+    let record = || {
+        receipt.note(|list| {
+            if let Some((old, _)) = &before {
+                list.clients.remove(old);
+            }
+            list.clients.insert(place.clone(), mine.borrow().clone());
+        })
+    };
+    let rules = Rules {
+        form: client.form,
+        without: &|data| {
+            jsonc::prune_value(data, &mut vec![], &gone);
+            client.others(data);
+        },
+        ready: &|text| {
+            if let Some(text) = text {
+                receipt.copy(&place, text.as_bytes())?;
+            }
+            record()
+        },
+    };
+    let outcome = edit_file(&place, &rules, |text, data| {
+        let (text, hooks) = match client.form {
+            Form::Json => jsonc::prune(text, &gone)?,
+            _ => (text.to_owned(), 0),
+        };
+        removed.set(hooks);
+        let edit = client.put(&text, data, launch, known)?;
+        if let Edit::Write(after, outcome) = &edit {
+            let entry = &data[client.section]["zack"];
+            // The file as it would be without us. An entry of version 1 is not part of that.
+            // When the person changed the file since, nobody knows.
+            let clean = match (outcome, known) {
+                (Outcome::Installed, _) => Some(text),
+                (_, Some(k)) => k.back.as_ref().and_then(|b| b.apply(&text)),
+                _ if client.starts(entry, launch) => None,
+                _ => Some(client.cut(&text, false)?),
+            };
+            let mut mine = mine.borrow_mut();
+            mine.back = clean.map(|clean| Undo::between(&clean, after));
+            if *outcome == Outcome::Installed {
+                mine.made = data.get(client.section).is_none();
+            }
+        }
+        Ok(edit)
+    })?;
+    if outcome == Outcome::Unchanged {
+        record()?;
+    }
+    Ok(outcome)
 }
 
 /// Installs the base skill once per distinct root. A file with other content stays as it is
 /// unless an earlier `zack connect` wrote exactly that content.
-pub fn install_skills(homes: &Homes, store: &Store) -> Vec<Report> {
-    let mut manifest: BTreeMap<PathBuf, String> = load_record(store, SKILLS);
-    let skill = zack_proto::BASE_SKILL_MD.as_bytes();
+pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
     let gemini = homes.home.join(".gemini");
     let mut seen = BTreeSet::new();
     let mut reports = vec![];
@@ -707,142 +539,89 @@ pub fn install_skills(homes: &Homes, store: &Store) -> Vec<Report> {
         if !marker.is_dir() {
             continue;
         }
-        let result = (|| {
-            fs::create_dir_all(root.join("zack")).at("cannot create the directory")?;
-            let path = fs::canonicalize(root.join("zack"))
-                .at("cannot open")?
-                .join("SKILL.md");
+        let dir = root.join("zack");
+        let result = receipt.folder(&dir).and_then(|()| {
+            let path = fs::canonicalize(&dir).at("cannot open")?.join("SKILL.md");
             if !seen.insert(path.clone()) {
                 return Ok(None);
             }
-            let old = match fs::read(&path) {
-                Ok(bytes) => Some(bytes),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e).at("cannot read"),
+            let skill = zack_proto::BASE_SKILL_MD.as_bytes();
+            // Somebody else put the same words there.
+            let outcome = match fs::read(&path) {
+                Ok(old) if old == skill => Outcome::Unchanged,
+                _ => receipt.place(What::Skill, &path, skill, 0o644)?,
             };
-            let outcome = match &old {
-                None => Outcome::Installed,
-                Some(old) if old == skill => Outcome::Unchanged,
-                Some(old) if manifest.get(&path) == Some(&digest(old)) => Outcome::Updated,
-                Some(_) => return Ok(Some((path, Outcome::Collision("zack skill".into())))),
-            };
-            if outcome != Outcome::Unchanged {
-                may_replace(&path)?;
-                atomic_write(&path, skill, 0o644)?;
-            }
-            manifest.insert(path.clone(), digest(skill));
             Ok(Some((path, outcome)))
-        })();
-        match result {
-            Ok(None) => {}
-            Ok(Some((path, outcome))) => reports.push(Report {
-                name,
-                path,
-                outcome,
-                removed: 0,
-            }),
-            Err(e) => reports.push(Report {
-                name,
-                path: root.join("zack/SKILL.md"),
-                outcome: Outcome::Failed(Error::to_string(&e)),
-                removed: 0,
-            }),
-        }
-    }
-    if let Ok(bytes) = serde_json::to_vec(&manifest) {
-        // Losing the record only means a later release leaves the skill alone.
-        let _ = store.home().write(SKILLS, &bytes, 0o600);
+        });
+        let (path, outcome) = match result {
+            Ok(None) => continue,
+            Ok(Some(done)) => done,
+            Err(e) => (dir.join("SKILL.md"), Outcome::Failed(e.to_string())),
+        };
+        reports.push(Report {
+            name,
+            path,
+            outcome,
+            removed: 0,
+        });
     }
     reports
 }
 
-/// What became of one thing that `zack connect` put here.
-#[derive(Debug)]
-pub struct Gone {
-    /// One sentence for the person.
-    pub text: String,
-    /// It is still there, and a second try may take it away.
-    pub stays: bool,
-}
 enum Found {
     Nothing,
     /// The person's own fields that go with the entry.
     Ours(Vec<String>),
     Changed,
 }
-/// Takes back every entry and skill that `zack connect` made here, and nothing else. Callers hold
-/// the `lock_clients` lock.
-pub fn remove_clients(homes: &Homes, store: &Store) -> Vec<Gone> {
+/// Takes back every entry, skill and copy that `zack connect` made here, and nothing else.
+/// Callers hold the `lock_clients` lock.
+pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
     let mut gone: Vec<Gone> = vec![];
     let mut say = |stays: bool, text: String| {
         if gone.iter().all(|g| g.text != text) {
             gone.push(Gone { text, stays });
         }
     };
-    let record: Record = match read_record(store, CLIENTS) {
-        Ok(record) => record,
-        Err(why) => {
-            say(true, why);
-            return gone;
-        }
-    };
-    let known = targets(homes, &record);
-    let mut left = Record::new();
-    for (place, mine) in record {
-        let mut name = mine.client.clone();
-        // Earlier records do not name the client.
-        if let Some(t) = known.iter().find(|t| real(&t.path) == place) {
-            name = t.name.into();
-        }
-        let form = Form::of(&name);
-        let found = RefCell::new(Found::Nothing);
-        let result = edit_file(&place, None, |text| {
-            let data = form.data(text)?;
-            let entry = &data[form.section()]["zack"];
-            let keep = |what| {
-                found.replace(what);
-                Ok(Edit::Write(text.into(), Outcome::Unchanged))
-            };
-            if entry.is_null() {
-                return keep(Found::Nothing);
-            }
-            if !form.starts(entry, &mine.launch) {
-                return keep(Found::Changed);
-            }
-            let ours = form.entry(&mine.launch);
-            let fields = entry.as_object().into_iter().flatten();
-            let own = fields.filter(|(k, v)| ours.get(k) != Some(v));
-            found.replace(Found::Ours(own.map(|(k, _)| k.clone()).collect()));
-            let after = match mine.back.as_ref().and_then(|b| b.apply(text)) {
-                Some(before) => before,
-                None => {
-                    let after = form.cut(text, mine.made)?;
-                    form.check(text, &after)?;
-                    after
-                }
-            };
-            if !form.data(&after)?[form.section()]["zack"].is_null() {
-                return Err("the entry is written in a way that Zack cannot edit safely".into());
-            }
-            Ok(Edit::Write(after, Outcome::Updated))
-        });
-        let at = place.display();
-        match (result, found.into_inner()) {
-            (Err(e), _) => {
+    let clients = receipt.list().clients.clone();
+    for (old, mine) in clients {
+        let name = match &*mine.client {
+            // Version 0.1.0 did not write down the client.
+            "" => match old.file_name().and_then(|n| n.to_str()) {
+                Some("config.toml") => "Codex",
+                Some("opencode.json" | "opencode.jsonc") => "OpenCode",
+                _ => "A client",
+            },
+            name => name,
+        };
+        let forget = || receipt.note(|list| list.clients.remove(&old));
+        let Some(place) = found(&old) else {
+            let at = old.display();
+            say(
+                true,
+                format!("{at} is gone. If you moved it, take the zack entry out of it yourself"),
+            );
+            forget()?;
+            continue;
+        };
+        match remove_client(name, &place, &mine) {
+            Err(e) => {
+                let at = place.display();
                 say(true, format!("{name} still has its Zack entry. {at}: {e}"));
-                left.insert(place, mine);
+                continue;
             }
-            (_, Found::Changed) => {
+            Ok(Found::Changed) => {
+                let at = place.display();
                 say(
                     true,
                     format!(
                         "{name} keeps its Zack entry, because it was changed. Remove it from {at}, then run this again"
                     ),
                 );
-                left.insert(place, mine);
+                continue;
             }
-            (_, Found::Nothing) => {}
-            (_, Found::Ours(own)) => {
+            Ok(Found::Nothing) => {}
+            Ok(Found::Ours(own)) => {
                 if mine.created && fs::read(&place).is_ok_and(|bytes| bytes.is_empty()) {
                     let _ = fs::remove_file(&place);
                 }
@@ -854,66 +633,43 @@ pub fn remove_clients(homes: &Homes, store: &Store) -> Vec<Gone> {
                 say(false, format!("{name} disconnected{own}"));
             }
         }
+        forget()?;
     }
-    match read_record::<BTreeMap<PathBuf, String>>(store, SKILLS) {
-        Err(why) => say(true, why),
-        Ok(mut skills) => {
-            skills.retain(|path, hash| {
-                let at = path.display();
-                let removed = match fs::read(path) {
-                    Ok(bytes) if digest(&bytes) == *hash => fs::remove_file(path),
-                    Ok(_) => {
-                        say(
-                            false,
-                            format!("Your own version of the Zack skill stays in {at}"),
-                        );
-                        return false;
-                    }
-                    Err(e) => Err(e),
-                };
-                // Only an empty folder goes.
-                let _ = path.parent().map(fs::remove_dir);
-                match removed {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        say(true, format!("The Zack skill is still in {at}: {e}"));
-                        true
-                    }
-                    _ => false,
-                }
+    receipt.take(What::Skill, &mut say)?;
+    receipt.settle(&mut say)?;
+    Ok(gone)
+}
+fn remove_client(name: &str, place: &Path, mine: &Installed) -> Result<Found> {
+    let client = Client::of(name);
+    let found = RefCell::new(Found::Nothing);
+    let rules = Rules {
+        form: client.form,
+        without: &|data| client.others(data),
+        ready: &|_| Ok(()),
+    };
+    edit_file(place, &rules, |text, data| {
+        let entry = &data[client.section]["zack"];
+        let launches = [Some(&mine.launch), mine.earlier.as_ref()];
+        let mut launches = launches.into_iter().flatten();
+        let Some(launch) = launches.find(|l| client.starts(entry, l)) else {
+            found.replace(match entry.is_null() {
+                true => Found::Nothing,
+                false => Found::Changed,
             });
-            save_record(store, SKILLS, &skills, skills.is_empty());
+            return Ok(Edit::Write(text.into(), Outcome::Unchanged));
+        };
+        let ours = client.entry(launch);
+        let fields = entry.as_object().into_iter().flatten();
+        let own = fields.filter(|(k, v)| ours.get(k) != Some(v));
+        found.replace(Found::Ours(own.map(|(k, _)| k.clone()).collect()));
+        let after = match mine.back.as_ref().and_then(|b| b.apply(text)) {
+            Some(before) => before,
+            None => client.cut(text, mine.made)?,
+        };
+        if !client.form.read(&after)?[client.section]["zack"].is_null() {
+            return Err("the entry is written in a way that Zack cannot edit safely".into());
         }
-    }
-    match Copies::of(store).settle(&left) {
-        Ok(text) => text.into_iter().for_each(|text| say(false, text)),
-        Err(e) => say(true, e.to_string()),
-    }
-    // What could not be edited stays known, so that the next try takes it back.
-    save_record(store, CLIENTS, &left, left.is_empty());
-    gone
-}
-/// Unlike `load_record`, this does not take an unreadable record for an empty one.
-fn read_record<T: Default + serde::de::DeserializeOwned>(
-    store: &Store,
-    name: &str,
-) -> Result<T, String> {
-    let why = match store.home().read_private(name) {
-        Err(e) if e.is_not_found() => return Ok(T::default()),
-        Err(e) => e.to_string(),
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(record) => return Ok(record),
-            Err(e) => e.to_string(),
-        },
-    };
-    let path = store.root().join(name);
-    Err(format!(
-        "Nobody can tell what Zack added here, so it stays. {}: {why}",
-        path.display()
-    ))
-}
-fn save_record(store: &Store, name: &str, record: &impl Serialize, empty: bool) {
-    let _ = match serde_json::to_vec(record) {
-        Ok(bytes) if !empty => store.home().write(name, &bytes, 0o600),
-        _ => store.home().remove(name).at("cannot remove"),
-    };
+        Ok(Edit::Write(after, Outcome::Updated))
+    })?;
+    Ok(found.into_inner())
 }

@@ -133,10 +133,11 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             .label("Address of your Zack server")
             .placeholder(SERVER, t.ink3)
             .color(t.ink)
-            .autofocus()
+            // `autofocus` is for dialogs only.
+            .on_mount(|_: &mut State, tx| tx.focus("server", false))
             .on_edit(|s: &mut State| &mut s.server)
             .on_submit(on(Act::SignIn));
-        el().w(WIDTH).child(field(t, input, s.server.focused))
+        field(t, input, s.server.focused).w(WIDTH)
     });
     col()
         .key("welcome")

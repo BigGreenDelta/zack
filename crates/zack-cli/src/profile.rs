@@ -2,6 +2,7 @@
 use crate::{
     dir::{Access, Accounts, Dir},
     error::{Context, Error, Result},
+    receipt::Receipt,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -48,6 +49,11 @@ impl Drop for Profile {
 impl Profile {
     pub fn signed_in(&self) -> bool {
         !self.refresh_token.is_empty()
+    }
+    /// Ends the sign-in at the server. The access token does it when there is no other.
+    pub fn last_token(&self) -> Option<&str> {
+        let tokens = [&*self.refresh_token, &*self.access_token];
+        tokens.into_iter().find(|t| !t.is_empty())
     }
     pub fn clear_credentials(&mut self) {
         self.access_token.zeroize();
@@ -104,6 +110,7 @@ pub struct Store {
     root: Dir,
     profiles: Dir,
     closed: Vec<PathBuf>,
+    made: Vec<PathBuf>,
 }
 /// Released when dropped or when the process dies, so a crash never leaves it stale.
 pub struct Lock {
@@ -184,11 +191,19 @@ impl Store {
         match home.into_iter().flatten().find(|h| Path::new(h).is_dir()) {
             Some(home) => Self::open_at_home(root, Path::new(&home), &Accounts::here(), false),
             None => Self::open(root),
-        }
+        }?
+        .noted()
     }
     /// For `zack connect`, see `Dir::trusted_at_home`.
     pub fn from_env_for_setup(home: &Path) -> Result<Self> {
-        Self::open_at_home(env_root()?, home, &Accounts::here(), true)
+        Self::open_at_home(env_root()?, home, &Accounts::here(), true)?.noted()
+    }
+    /// Only whoever creates a folder knows that it was not there before.
+    fn noted(self) -> Result<Self> {
+        if !self.made.is_empty() {
+            Receipt::of(&self)?;
+        }
+        Ok(self)
     }
     pub fn open_at_home(
         root: impl AsRef<Path>,
@@ -215,6 +230,9 @@ impl Store {
                 path.display()
             )));
         };
+        let missing = |p: &&Path| p.symlink_metadata().is_err();
+        let made = path.ancestors().take_while(missing).map(Into::into);
+        let made = made.collect();
         let (dir, closed) = walk(above)?;
         let root = dir.shown_as(above.into()).private_child(name)?;
         let profiles = root.private_child("profiles")?;
@@ -222,11 +240,16 @@ impl Store {
             root,
             profiles,
             closed,
+            made,
         })
     }
     /// Folders above the store that only now nobody but the user can write to.
     pub fn closed(&self) -> &[PathBuf] {
         &self.closed
+    }
+    /// The store and the folders above it, as far as they were not there before.
+    pub fn made(&self) -> &[PathBuf] {
+        &self.made
     }
     pub fn root(&self) -> &Path {
         self.root.path()

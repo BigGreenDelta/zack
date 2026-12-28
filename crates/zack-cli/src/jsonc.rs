@@ -315,6 +315,43 @@ pub fn prune(text: &str, gone: &dyn Fn(&[&str], &Value) -> bool) -> Parsed<(Stri
     let count = cut.count;
     Ok((cut.done(), count))
 }
+/// A group of hooks without a hook is only a matcher that matches nothing.
+fn is_group<'a>(keys: impl IntoIterator<Item = &'a String>) -> bool {
+    let keys: Vec<&str> = keys.into_iter().map(String::as_str).collect();
+    keys.contains(&"hooks") && keys.iter().all(|key| ["hooks", "matcher"].contains(key))
+}
+/// The same on what a document says. Whether the value itself goes.
+pub fn prune_value(
+    value: &mut Value,
+    path: &mut Vec<String>,
+    gone: &dyn Fn(&[&str], &Value) -> bool,
+) -> bool {
+    let at: Vec<&str> = path.iter().map(String::as_str).collect();
+    if gone(&at, value) {
+        return true;
+    }
+    let listed = path.last().is_some_and(|key| key == "[]");
+    let mut inside = |key: &str, value: &mut Value| {
+        path.push(key.into());
+        let goes = prune_value(value, path, gone);
+        path.pop();
+        !goes
+    };
+    match value {
+        Value::Object(members) => {
+            let before = members.len();
+            let group = listed && is_group(members.keys());
+            members.retain(|key, value| inside(key, value));
+            before > 0 && (members.is_empty() || group && !members.contains_key("hooks"))
+        }
+        Value::Array(items) => {
+            let before = items.len();
+            items.retain_mut(|value| inside("[]", value));
+            items.is_empty() && before > 0
+        }
+        _ => false,
+    }
+}
 /// Removes `section.key` and nothing else. With `made`, the section goes too once not even a
 /// comment is in it.
 pub fn remove(text: &str, section: &str, key: &str, made: bool) -> Parsed<String> {
@@ -390,12 +427,12 @@ impl Cut<'_> {
                 }
             }
             Kind::Object(members) => {
+                let group = listed && is_group(members.iter().map(|m| &m.key));
                 for m in members {
                     path.push(&m.key);
                     let all = self.all(&m.value, path);
                     path.pop();
-                    // A group of hooks without a hook is only a matcher that matches nothing.
-                    handlers |= all && listed && m.key == "hooks";
+                    handlers |= all && group && m.key == "hooks";
                     children.push((m.key_start, m.value.end, all));
                 }
             }

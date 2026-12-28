@@ -9,6 +9,7 @@ pub mod connect;
 pub mod daemon;
 pub mod dir;
 pub mod document;
+pub mod door;
 pub mod error;
 pub mod export;
 pub mod jsonc;
@@ -19,6 +20,8 @@ pub mod mcp_stdio;
 mod migrate;
 pub mod profile;
 pub mod proof;
+pub mod receipt;
+pub mod setup;
 pub mod toml_section;
 pub mod yaml_entry;
 
@@ -77,6 +80,12 @@ pub enum Command {
     Doctor,
     /// Sign this computer out and remove Zack from every agent client.
     Disconnect,
+    /// For `install.sh`, which checked the release before.
+    #[command(hide = true)]
+    Setup {
+        #[command(subcommand)]
+        action: setup::Setup,
+    },
     /// Wake registered local agent sessions when an outcome arrives.
     Daemon {
         #[arg(long)]
@@ -407,7 +416,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let options = connect::Options {
                 url: Some(store.load(&id)?.origin.clone()),
                 mode: connect::Mode::Repair,
-                code: adapters::uses_code(&store, &id),
+                code: adapters::uses_code(&receipt::Receipt::of(&store)?, &id),
                 daemon: true,
                 label: None,
                 exe: exe()?,
@@ -419,6 +428,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Disconnect => {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
+        }
+        Command::Setup { action } => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
+            setup::run(&store, &homes, action).await?;
         }
         Command::Daemon {
             foreground,

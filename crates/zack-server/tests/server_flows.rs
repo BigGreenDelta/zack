@@ -688,6 +688,11 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "cycle.save",
     "label.save",
     "view.save",
+    // A person outside of the workspace. No field of a contact or its notes names a key, and
+    // `contacts.rs` writes to no table of keys, collections or access.
+    "contact.list",
+    "contact.save",
+    "note.save",
     "issue.list",
     "issue.get",
     "issue.create",
@@ -713,8 +718,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "key.list",
     "key.get",
     "connector.list",
-    "contact.list",
-    "contact.save",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user
@@ -4418,7 +4421,7 @@ async fn download_links_name_released_files() {
         .map(|rest| rest.split('"').next().unwrap())
         .collect();
     println!("downloads: {files:?}");
-    assert_eq!(files.len(), 11);
+    assert_eq!(files.len(), 9);
     let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
     // The names are agreed with the packaging, which may arrive after this page.
     let packaged = workflow.contains("Zack.dmg");
@@ -4445,7 +4448,7 @@ async fn the_download_page_offers_one_way_per_computer() {
         check_page(agent, &page);
         page.body
     };
-    // Until the first fold ends, a page has either the line to paste or one button.
+    // Until the first fold ends, a page has either the line to paste or one link.
     let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
     let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
     let first = |body: &str| body.split("<details").next().unwrap().to_owned();
@@ -4458,12 +4461,7 @@ async fn the_download_page_offers_one_way_per_computer() {
     for (agent, title, command, button) in [
         (mac, "Get Zack for Mac", true, ""),
         ("(X11; Linux x86_64)", "Get Zack for Linux", true, ""),
-        (
-            windows,
-            "Get Zack for Windows",
-            false,
-            "Zack-windows-x64-setup.exe",
-        ),
+        (windows, "Get Zack for Windows", false, "/"),
         (phone, "Zack runs on your computer", false, "/"),
     ] {
         let body = page(&released, agent).await;
@@ -4472,18 +4470,21 @@ async fn the_download_page_offers_one_way_per_computer() {
         assert_eq!(fold.contains(&line), command, "{agent}");
         assert_eq!(
             fold.matches("class=\"p\"").count(),
-            usize::from(!command),
+            usize::from(agent == phone),
             "{agent}"
         );
         assert!(command || fold.contains(&format!("{button}\">")), "{agent}");
-        // The app from a file knows no server, so the page shows what to enter.
-        assert_eq!(fold.contains(&address), agent == windows, "{agent}");
+        // Release 1 has nothing for Windows.
+        let soon = body.contains("Windows comes with the next version");
+        assert_eq!(soon, agent == windows, "{agent}");
+        assert!(!body.contains("Zack-windows"), "{agent}");
         assert!(body.contains("og:title") && !body.contains("Get zack"));
     }
     // A disk image from a browser is a dead end until Apple knows it.
     assert!(!first(&page(&released, mac).await).contains("Zack.dmg"));
     let notarized = first(&page(&with_release(&lab, base, true), mac).await);
     assert!(notarized.contains("Zack.dmg\">Download for Mac</a>") && !notarized.contains("curl"));
+    // The app from a file knows no server, so the page shows what to enter.
     assert!(notarized.contains(&address));
 }
 

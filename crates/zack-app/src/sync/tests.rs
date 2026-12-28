@@ -219,6 +219,8 @@ struct Fake {
     quiet: bool,
     /// Workspace, actor and connection behind a token. Every other token is [1, 2, 3].
     who: HashMap<String, [u128; 3]>,
+    /// Answer one write with a newer revision.
+    refuse: bool,
     /// Token, part of the address, status and code of requests that are refused. The codes `EMPTY`
     /// and `PAGE` stand for a refusal without JSON, as a proxy sends it.
     denied: Vec<Denied>,
@@ -354,6 +356,12 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         )
     } else if f.down {
         (503, json!({"error": {"code": "unavailable"}}))
+    } else if f.refuse {
+        f.refuse = false;
+        (
+            409,
+            json!({"error": {"code": "stale_revision", "message": "stale","next_step":"Refresh", "current_rev": f.rev.to_string()}}),
+        )
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
         if let Some(t) = input["patch"]["title"].as_str() {
@@ -2414,9 +2422,7 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
     act(&mut ui, ContactAct::Open(C1.into()));
     {
         let mut f = fake.lock().unwrap();
-        f.rev = 9;
-        let stale = ("t".into(), "/op/contact.save", 409, "stale_revision");
-        f.denied.push(stale);
+        (f.refuse, f.rev) = (true, 9);
         f.more = vec![lena("9", "Vogt & Sons")];
     }
     act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
@@ -2425,7 +2431,6 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         s.db.contact(C1)
             .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
     });
-    fake.lock().unwrap().denied.clear();
     let toast = ui.state.toast.clone().unwrap();
     let crate::state::ToastAct::Retry(key) = toast.act else {
         panic!("no way to try again")

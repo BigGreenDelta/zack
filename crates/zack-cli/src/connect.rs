@@ -6,10 +6,12 @@ use crate::{
         CLIENT_ID, Client, Posted, TokenReply, backoff, http_client, normalize_origin, post_oauth,
     },
     commands, daemon,
+    dir::Dir,
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
-    profile::{Profile, ProfileLock, Store, new_profile_id},
+    profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
+    receipt::{RECEIPT, Receipt, State, What, digest},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -106,6 +108,13 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     if !options.json {
         closed.iter().try_for_each(|t| commands::print_line(t))?;
     }
+    // The same choices as in the app, which words them itself.
+    let unreachable = |e| match e {
+        Error::Network(why) if !options.json => Error::Network(format!(
+            "{why} Try again:\nzack connect --url {origin}\nOr use another server:\nzack connect --url https://zack.example.com"
+        )),
+        e => e,
+    };
     let mut offline = None;
     let known = match reusable(store, &origin).await {
         _ if options.mode == Mode::Switch => None,
@@ -114,7 +123,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
             offline = Some(why);
             signed_in(store, &origin)?.into_iter().next()
         }
-        known => known?,
+        known => known.map_err(unreachable)?,
     };
     let mut switched = None;
     let known = match known {
@@ -128,7 +137,9 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     let id = match known {
         Some(id) => id,
         None if options.mode == Mode::Repair => return Err(Error::Reconnect(origin)),
-        None => sign_in(store, &origin, &options).await?,
+        None => sign_in(store, &origin, &options)
+            .await
+            .map_err(unreachable)?,
     };
     store.set_default(&id)?;
     let client = Client::open(store.clone(), &id)?;
@@ -156,10 +167,10 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     let launch = Launch::new(&options.exe, &id, options.code)?;
     let (lines, runner) = {
         let _lock = store.lock_clients().await?;
-        let copies = adapters::Copies::of(store);
-        let reports = adapters::install_clients(&options.homes, store, &copies, &launch);
-        let cleaned = legacy::clean(&options.homes, &copies);
-        let skills = adapters::install_skills(&options.homes, store);
+        let receipt = Receipt::of(store)?;
+        let reports = adapters::install_clients(&options.homes, &receipt, &launch);
+        let cleaned = legacy::clean(&options.homes, &receipt);
+        let skills = adapters::install_skills(&options.homes, &receipt);
         let runner = legacy::retire(&options.homes, store.home());
         (summary(&reports, &cleaned, &skills), runner)
     };
@@ -186,11 +197,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         problems.push(format!("The Zack server for agents does not start. {e}"));
     }
     if options.daemon {
-        problems.extend(
-            daemon::ensure_running(store, &id, &options.exe, &options.homes)
-                .await
-                .err(),
-        );
+        problems.extend(start_listener(store, &id, &options).await.err());
     }
     problems
         .extend(offline.map(|why| format!("{why} Everything here is ready for when it is back.")));
@@ -265,8 +272,10 @@ async fn same_person(
     if id == old {
         return Ok((id, None));
     }
-    daemon::remove_service(&old, &options.homes);
-    daemon::stop(store, &old).await;
+    {
+        let _lock = store.lock_clients().await?;
+        end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?;
+    }
     let ended = revoke(&store.load(&old)?).await;
     store.update(&old, Profile::clear_credentials).await?;
     let problem = ended.err().map(|e| {
@@ -362,20 +371,30 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
 /// Ends the sign-ins of this computer and removes everything `zack connect` put on it. An error
 /// means that something is still there, and that the same command can finish later.
 pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
+    let _lock = store.lock_clients().await?;
+    let receipt = Receipt::of(store)?;
+    let stays = leave(store, homes, &receipt).await?;
+    sweep(store.home())?;
+    receipt.close()?;
+    if stays {
+        return Err(Error::invalid(
+            "Not everything of Zack is gone, see above. Then run zack disconnect again.",
+        ));
+    }
+    Ok(())
+}
+/// Everything but Zack's own folder. Callers hold the `lock_clients` lock. Returns whether
+/// something is still there that has to go.
+pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<bool> {
     let mut stays = false;
-    let app = store.home().child(APP_DIR).ok();
     // Before the sign-in ends, or the listener would go on with one that is gone.
     for id in store.list()? {
-        daemon::remove_service(&id, homes);
-        daemon::stop(store, &id).await;
-        for file in listener_files(&id, homes) {
-            if file.symlink_metadata().is_ok() {
-                stays = true;
-                commands::print_line(&format!(
-                    "The listener is still set up in {}. Remove that file",
-                    file.display()
-                ))?;
-            }
+        for file in end_listener(store, receipt, &id, homes).await? {
+            stays = true;
+            commands::print_line(&format!(
+                "The listener is still set up in {}. Remove that file",
+                file.display()
+            ))?;
         }
     }
     let mut profiles: Vec<Profile> = store
@@ -383,13 +402,10 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
         .iter()
         .filter_map(|id| store.load(id).ok())
         .collect();
+    let app = store.home().child(APP_DIR).ok();
     let own = app.and_then(|dir| dir.read_private("profile.json").ok());
     profiles.extend(own.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
-    // An access token works for minutes after its refresh token is gone.
-    for profile in profiles
-        .iter()
-        .filter(|p| p.signed_in() || !p.access_token.is_empty())
-    {
+    for profile in &profiles {
         if let Err(e) = revoke(profile).await {
             commands::print_line(&format!(
                 "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
@@ -397,38 +413,141 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
             ))?;
         }
     }
-    {
-        let _lock = store.lock_clients().await?;
-        for gone in adapters::remove_clients(homes, store) {
-            stays |= gone.stays;
-            commands::print_line(&gone.text)?;
-        }
+    for gone in adapters::remove_clients(receipt)? {
+        stays |= gone.stays;
+        commands::print_line(&gone.text)?;
     }
-    let home = store.home();
-    for name in home.names()? {
-        let text = name.to_string_lossy();
-        let ours = ["profiles", APP_DIR, "default-profile", "clients.lock"].contains(&&*text)
-            || text.starts_with("daemon-") && text.ends_with(".sock");
-        if ours && home.remove(&name).is_err() {
-            home.remove_tree(&name)?;
-        }
-    }
-    // Goes only when nothing else is in it.
-    let _ = std::fs::remove_dir(store.root());
-    if home.entry(legacy::KEPT).is_ok() {
-        let place = home.path().join(legacy::KEPT);
+    if store.home().entry(legacy::KEPT).is_ok() {
+        let place = store.root().join(legacy::KEPT);
         commands::print_line(&format!(
             "Files of version 1 stay in {}. Delete them when you want.",
             place.display()
         ))?;
     }
     commands::print_line("This computer is signed out of Zack.")?;
-    if stays {
-        return Err(Error::invalid(
-            "Not everything of Zack is gone, see above. Then run zack disconnect again.",
-        ));
+    Ok(stays)
+}
+/// Whether Zack itself writes something of this name into its private folder. These files change
+/// all the time, so their place tells whose they are and no digest. Any other name is not ours.
+fn is_own(folders: &[String], name: &str, folder: bool) -> bool {
+    let id = |id: &str| id.parse::<Id>().is_ok();
+    // An unfinished write, see `Dir::replace`.
+    let unfinished = || {
+        let (name, unique) = name
+            .strip_prefix('.')?
+            .strip_suffix(".tmp")?
+            .rsplit_once('.')?;
+        id(unique).then_some(name)
+    };
+    let cut = unfinished();
+    let name = cut.unwrap_or(name);
+    let part = |start: &str, end: &str| name.strip_prefix(start)?.strip_suffix(end);
+    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+    match (&*folders, folder) {
+        ([], true) => ["profiles", APP_DIR].contains(&name),
+        ([], false) => {
+            ["default-profile", "clients.lock"].contains(&name)
+                || part("daemon-", ".sock").is_some_and(valid_profile_id)
+                || cut.is_some_and(|name| [RECEIPT, SERVER_FILE].contains(&name))
+        }
+        ([APP_DIR], false) => ["profile.json", "profile.lock", "agents.json"].contains(&name),
+        (["profiles"], true) => valid_profile_id(name),
+        (["profiles", _], true) => ["connections", "offloads"].contains(&name),
+        (["profiles", _, "connections"], true) => id(name),
+        (["profiles", _, "offloads"], false) => part("zack-result-", ".json").is_some(),
+        (["profiles", _] | ["profiles", _, "connections", _], false) => [
+            "profile.json",
+            "profile.lock",
+            "daemon.lock",
+            "journal.jsonl",
+            "sessions.json",
+        ]
+        .contains(&name),
+        _ => false,
     }
-    Ok(())
+}
+/// Empties Zack's private folder of what Zack wrote there.
+pub fn sweep(home: &Dir) -> Result<()> {
+    fn below(dir: &Dir, folders: &mut Vec<String>) -> Result<()> {
+        for name in dir.names()? {
+            let Some(name) = name.to_str() else { continue };
+            let Ok(meta) = dir.entry(name) else { continue };
+            if !is_own(folders, name, meta.is_dir()) {
+                continue;
+            }
+            let at = dir.path().join(name);
+            if meta.is_dir() {
+                folders.push(name.into());
+                below(&dir.child(name)?, folders)?;
+                folders.pop();
+                // Goes only when nothing else is in it.
+                let _ = std::fs::remove_dir(at);
+            } else {
+                dir.remove(name).at(at.display())?;
+            }
+        }
+        Ok(())
+    }
+    below(home, &mut vec![])
+}
+/// Sets the listener up, unless somebody else has a file in its place.
+async fn start_listener(store: &Store, id: &str, options: &Options) -> Result<(), String> {
+    let _lock = store.lock_clients().await.map_err(|e| e.to_string())?;
+    let noted = async {
+        let receipt = Receipt::of(store)?;
+        let file = listener_files(id, &options.homes);
+        let file = file[usize::from(!cfg!(target_os = "macos"))].clone();
+        let text = listener_text(store, id, options).await?;
+        let same = std::fs::read(&file).is_ok_and(|old| old == text);
+        if !same && receipt.state(&file) == State::Theirs {
+            return Err(Error::invalid(format!(
+                "The listener is not set up, because {} is not from here. Remove that file, then run zack connect",
+                file.display()
+            )));
+        }
+        if let Some(dir) = file.parent() {
+            receipt.folder(dir)?;
+        }
+        if receipt.state(&file) != State::Theirs {
+            receipt.expect(What::Listener, &file, &digest(&text))?;
+        }
+        Ok((receipt, file))
+    };
+    let (receipt, file) = noted.await.map_err(|e: Error| e.to_string())?;
+    let running = daemon::ensure_running(store, id, &options.exe, &options.homes).await;
+    receipt.settled(&file).map_err(|e| e.to_string())?;
+    running
+}
+/// What `daemon` will write for the service manager. It writes it into an empty home first.
+async fn listener_text(store: &Store, id: &str, options: &Options) -> Result<Vec<u8>> {
+    let name = format!("zack-{}", uuid::Uuid::new_v4().simple());
+    let home = std::env::temp_dir().join(name);
+    std::fs::create_dir(&home).at(home.display())?;
+    let homes = Homes::at(&home);
+    let written = daemon::install_service(store, id, &options.exe, &homes).await;
+    let text = written.and_then(|path| std::fs::read(&path).at(path.display()));
+    let _ = std::fs::remove_dir_all(&home);
+    text
+}
+/// Stops the listener of a profile. Returns its files that are still there.
+async fn end_listener(
+    store: &Store,
+    receipt: &Receipt<'_>,
+    id: &str,
+    homes: &Homes,
+) -> Result<Vec<PathBuf>> {
+    let files = listener_files(id, homes);
+    if files.iter().all(|f| receipt.state(f) != State::Theirs) {
+        daemon::remove_service(id, homes);
+        for file in &files {
+            receipt.settled(file)?;
+        }
+    }
+    daemon::stop(store, id).await;
+    Ok(files
+        .into_iter()
+        .filter(|f| f.symlink_metadata().is_ok())
+        .collect())
 }
 /// Where `daemon` sets up the listener of a profile.
 fn listener_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
@@ -441,10 +560,8 @@ fn listener_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
 async fn revoke(profile: &Profile) -> Result<()> {
     let http = http_client(&profile.origin)?;
     let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
-    let token = if profile.signed_in() {
-        &*profile.refresh_token
-    } else {
-        &*profile.access_token
+    let Some(token) = profile.last_token() else {
+        return Ok(());
     };
     let pairs = [("client_id", CLIENT_ID), ("token", token)];
     match post_oauth::<Value>(&http, &profile.origin, "/oauth/revoke", &pairs, &key, token).await? {
