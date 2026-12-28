@@ -28,7 +28,7 @@ mod may {
     pub const WRITE_RIGHTS: u32 = 0x4_0000;
     pub const READ: u32 = 0x12_0089;
     pub const WRITE: u32 = 0x12_0116;
-    pub const APPEND: u32 = WRITE & !2;
+
     /// What every handle of a folder may.
     pub const FOLDER: u32 = LIST | TRAVERSE | LOOK | READ_RIGHTS;
     /// Opens a folder, and a link itself instead of what it leads to.
@@ -41,8 +41,6 @@ pub enum Access {
     Read,
     /// Creates the file when it is missing.
     Lock,
-    /// Creates the file when it is missing.
-    Append,
     /// The file must not exist yet.
     New,
 }
@@ -51,7 +49,6 @@ impl Access {
         match self {
             Self::Read => (may::READ, Make::No),
             Self::Lock => (may::READ | may::WRITE, Make::IfMissing),
-            Self::Append => (may::APPEND | may::LOOK, Make::IfMissing),
             Self::New => (may::WRITE, Make::New),
         }
     }
@@ -405,36 +402,23 @@ impl Dir {
             files::rename(&file, to)
         })
     }
-    fn unlink(&self, name: &OsStr, folder: bool) -> io::Result<()> {
+    /// Removes a file or a link.
+    pub(super) fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         patiently(|| {
             let access = may::DELETE | may::LOOK;
-            let file = open_in(&self.handle, name, access, Make::No, Kind::Any, false)?;
-            if file.metadata()?.is_dir() != folder {
-                return Err(match folder {
-                    true => io::ErrorKind::NotADirectory.into(),
-                    false => io::ErrorKind::IsADirectory.into(),
-                });
+            let file = open_in(
+                &self.handle,
+                name.as_ref(),
+                access,
+                Make::No,
+                Kind::Any,
+                false,
+            )?;
+            if file.metadata()?.is_dir() {
+                return Err(io::ErrorKind::IsADirectory.into());
             }
             files::remove(&file)
         })
-    }
-    /// Removes a file or a link.
-    pub(super) fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
-        self.unlink(name.as_ref(), false)
-    }
-    /// Removes a directory with everything in it. Links inside go, their targets stay.
-    pub(super) fn remove_tree(&self, name: impl AsRef<OsStr>) -> Result<()> {
-        let name = name.as_ref();
-        let child = self.child(name)?;
-        for inner in child.names()? {
-            let what = child.path.join(&inner);
-            if child.entry(&inner).at(what.display())?.is_dir() {
-                child.remove_tree(&inner)?;
-            } else {
-                child.remove(&inner).at(what.display())?;
-            }
-        }
-        self.unlink(name, true).at(child.path.display())
     }
     /// Names to try. std lists by path only, so after a swap they can be those of another
     /// directory. Whatever happens to them still goes through this handle.

@@ -279,12 +279,6 @@ pub fn prints_pw() -> Vec<String> {
 pub fn says_bye(ready: &Path) -> Vec<String> {
     part("bye", Some(ready.display().to_string()))
 }
-pub fn deaf(code: u8) -> Vec<String> {
-    part("deaf", Some(code.to_string()))
-}
-pub fn copies(to: &Path) -> Vec<String> {
-    part("copy", Some(to.display().to_string()))
-}
 /// This command in a console of its own, with somebody who types.
 pub fn typed(command: &tokio::process::Command, text: &str) -> tokio::process::Command {
     let command = command.as_std();
@@ -308,10 +302,6 @@ fn plays(at: &Path, lines: &[&str]) -> PathBuf {
     fs::copy(stand_in(), &exe).unwrap();
     fs::write(at.with_extension("part"), lines.join("\n")).unwrap();
     exe
-}
-pub fn hook(at: &Path, log: &Path, gate: Option<&Path>) -> PathBuf {
-    let gate = gate.map_or("", |gate| gate.to_str().unwrap());
-    plays(at, &["hook", log.to_str().unwrap(), gate])
 }
 pub fn claude(home: &Path, record: &str) {
     plays(

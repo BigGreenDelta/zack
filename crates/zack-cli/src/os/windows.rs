@@ -210,7 +210,3 @@ pub fn program(name: &str) -> PathBuf {
     };
     found.unwrap_or_else(|| own.into())
 }
-/// The name of this computer.
-pub fn computer() -> Option<String> {
-    var("COMPUTERNAME")?.into_string().ok()
-}
