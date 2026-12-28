@@ -238,15 +238,21 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
     let turn =
         |sel: usize, n: usize, down: bool| (sel + if down { 1 } else { n.max(1) - 1 }) % n.max(1);
     match ov {
-        Overlay::Palette { sel } => match k {
+        Overlay::Palette { pick } => match k {
             K::Down | K::Up => {
-                let sel = turn(sel, s.result_count(), matches!(k, K::Down));
-                s.ov = Some(Overlay::Palette { sel });
-                tx.instant();
-                tx.scroll_into_view(format!("pal-{sel}"));
+                let all = s.result_ids();
+                let down = matches!(k, K::Down);
+                // Nothing is marked when the marked result went away. Then it starts at an end.
+                let at = all.iter().position(|id| *id == pick);
+                let at = at.unwrap_or(if down { all.len().max(1) - 1 } else { 0 });
+                if let Some(pick) = all.get(turn(at, all.len(), down)).cloned() {
+                    tx.instant();
+                    tx.scroll_into_view(format!("pal-{pick}"));
+                    s.ov = Some(Overlay::Palette { pick });
+                }
                 true
             }
-            K::Enter => go(s, Act::PaletteRun(sel)),
+            K::Enter => go(s, Act::PaletteRun(pick)),
             K::Tab => true,
             _ => false,
         },
@@ -517,6 +523,8 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
             });
             true
         }
+        // In the inspector it saves what was written there.
+        K::Enter => go(s, Act::Open(cur)),
         K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
         K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
         K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),

@@ -9,6 +9,7 @@ use std::rc::Rc;
 const LOST: &str = "Menu closed. What it was for is no longer here.";
 const OTHER: &str = "Menu closed. What it was for has just changed.";
 const UNDRAWN: &str = "Not counted. The menu was not in sight yet.";
+pub(super) const NO_RESULT: &str = "Not counted. That result is no longer here.";
 const UNSEEN: &str = "Not counted. The selected row was out of sight.";
 
 /// The target of a menu.
@@ -171,7 +172,20 @@ impl State {
         } else if news && let Some(Overlay::Menu(m)) = &self.ov {
             tx.instant();
             tx.scroll_into_view(m.anchor.clone());
+        } else if news && let Some(Overlay::Palette { pick }) = &self.ov {
+            tx.instant();
+            tx.scroll_into_view(format!("pal-{pick}"));
         }
+    }
+
+    /// Names of the palette's results, top to bottom.
+    pub fn result_ids(&self) -> Vec<String> {
+        self.results().iter().flatten().map(PalItem::id).collect()
+    }
+    /// The palette marks the first result of what was typed. From then on it is that one that is meant.
+    pub fn pick_first(&mut self) {
+        let pick = self.result_ids().into_iter().next().unwrap_or_default();
+        self.ov = Some(Overlay::Palette { pick });
     }
 
     /// The scroll panes around the rows.
@@ -193,7 +207,7 @@ impl State {
         }
     }
     /// Asks the last frame whether it drew these, and tells `then`. The row under the cursor also has
-    /// to stand inside its panes.
+    /// to stand inside its panes. What a menu hangs on may be invisible: some buttons show on hover.
     fn drawn(
         &self,
         keys: Vec<String>,
@@ -216,11 +230,12 @@ impl State {
         for key in keys {
             let (ok, room) = (ok.clone(), room.clone());
             let row = row.as_ref() == Some(&key);
+            let hidden_ok = !row && key != "menu";
             tx.read_presented(key, move |_: &mut State, at, _| {
                 let on = at.is_some_and(|([x, y, w, h], opacity)| {
                     let (x, y, r) = (x + w / 2.0, y + h / 2.0, room.get());
                     let inside = x > r[0] && x < r[2] && y > r[1] && y < r[3];
-                    w > 0.0 && h > 0.0 && opacity > 0.0 && (inside || !row)
+                    w > 0.0 && h > 0.0 && (opacity > 0.0 || hidden_ok) && (inside || !row)
                 });
                 ok.set(ok.get() && on);
             });

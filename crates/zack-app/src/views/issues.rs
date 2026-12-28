@@ -250,12 +250,23 @@ fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
     }
 }
 
+/// The box on a card, left of the badge. What takes the press is 28 px wide and high, so a press
+/// beside the small box picks too and never opens the card.
 fn tick_box(s: &State, i: &Issue) -> El {
     let sel = s.sel.contains(&i.id);
-    let e = el().size(14.0, 14.0).child(checkbox(&s.t, sel));
-    let e = e.role("checkbox").checked(sel);
-    let e = e.label(format!("Select {}", i.number()));
-    focusable(e.on_press(on(Act::Pick(i.id.clone()))), &s.t)
+    let press = row()
+        .key(format!("pick-{}", i.id))
+        .pin(None, Some(6.0), Some(32.0), None)
+        .size(28.0, 28.0)
+        .radius(6.0)
+        .items_center()
+        .justify_center()
+        .child(checkbox(&s.t, sel))
+        .role("checkbox")
+        .checked(sel)
+        .label(format!("Select {}", i.number()))
+        .on_press(on(Act::Pick(i.id.clone())));
+    focusable(press, &s.t)
 }
 pub fn issue_row(s: &State, i: &Issue) -> El {
     let t = &s.t;
@@ -276,7 +287,14 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
     // Every row reserves the checkbox, so nothing moves when it appears.
     let mut pick = el().size(14.0, 14.0);
     if sel || cur || !s.sel.is_empty() {
-        pick = tick_box(s, i);
+        pick = focusable(
+            pick.child(checkbox(t, sel))
+                .role("checkbox")
+                .checked(sel)
+                .label(format!("Select {}", i.number()))
+                .on_press(on(Act::Pick(i.id.clone()))),
+            t,
+        );
     }
     if cur {
         // Keyboard focus. The fill alone is too faint on some themes.
@@ -461,8 +479,6 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     } else if let Some((n, st)) = i.pr {
         foot = foot.child(pr_chip(t, n, st, false));
     }
-    // While something is selected every card can be ticked. It stands on the right, so nothing moves.
-    let pick = (!s.sel.is_empty()).then(|| tick_box(s, i).key(format!("tick-{}", i.id)));
     let mut e = blank_card(t)
         .child(
             row()
@@ -470,7 +486,6 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .items_center()
                 .child(number(t, i, META, t.ink3))
                 .child(gap())
-                .children(pick)
                 .child(badge(s, &i.who)),
         )
         .child(
@@ -483,6 +498,10 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     let sel = s.sel.contains(&i.id);
     if sel {
         e = e.fill(t.accent.tint);
+    }
+    if !s.sel.is_empty() {
+        // Last and with a key, so the rest of the card keeps its place and its identity.
+        e = e.child(tick_box(s, i));
     }
     let edge = if s.cur == i.id { t.accent.mark } else { t.line };
     e = if i.draft {

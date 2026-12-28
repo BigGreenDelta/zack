@@ -81,8 +81,9 @@ pub struct Menu {
 }
 #[derive(Clone, Debug)]
 pub enum Overlay {
+    /// `pick`: the marked result, by its name. News may move it, never replace it.
     Palette {
-        sel: usize,
+        pick: String,
     },
     Peek {
         id: String,
@@ -171,7 +172,8 @@ pub enum Act {
     SaveKey,
     OpenVault,
     Palette,
-    PaletteRun(usize),
+    /// Runs the result with this name, see `PalItem::id`.
+    PaletteRun(String),
     MenuRun(usize),
     SubmitEvidence,
     CloseOverlay,
@@ -378,6 +380,17 @@ pub struct PalItem {
     pub draft: bool,
     pub keys: &'static str,
     pub act: Act,
+}
+
+impl PalItem {
+    /// Tells one result from every other, wherever it stands in the list. All agents lead to the
+    /// same screen, so there the text decides.
+    pub fn id(&self) -> String {
+        match &self.act {
+            Act::Go(_) => self.text.clone(),
+            act => format!("{act:?}"),
+        }
+    }
 }
 
 fn draft() -> Draft {
@@ -2421,14 +2434,18 @@ impl State {
             Act::Palette => {
                 self.query.clear();
                 self.team = false;
-                self.ov = Some(Overlay::Palette { sel: 0 });
+                self.pick_first();
             }
-            Act::PaletteRun(n) => {
-                let act = self.results().into_iter().flatten().nth(n).map(|i| i.act);
+            Act::PaletteRun(id) => {
+                let found = self.results().into_iter().flatten().find(|i| i.id() == id);
+                let Some(found) = found else {
+                    let kept = self.kept.take();
+                    self.say(target::NO_RESULT, ToastAct::None);
+                    self.kept = kept;
+                    return;
+                };
                 self.ov = None;
-                if let Some(a) = act {
-                    self.apply(a);
-                }
+                self.apply(found.act);
             }
             Act::MenuRun(n) => {
                 let Some(Overlay::Menu(m)) = self.ov.take() else {
@@ -3039,7 +3056,10 @@ impl State {
         };
         let cmds = self.commands().into_iter().filter(|c| hit(&c.text));
         if q.is_empty() {
+            // Two questions about one issue are one result.
+            let mut seen = HashSet::new();
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
+            let waiting = waiting.filter(|i| seen.insert(&i.id));
             group(
                 "Waiting for you",
                 waiting.map(|i| row(i, Act::Answer(i.id.clone()))).collect(),
@@ -3114,9 +3134,6 @@ impl State {
             )],
         );
         out
-    }
-    pub fn result_count(&self) -> usize {
-        self.results().iter().filter(|r| r.is_ok()).count()
     }
 
     // ── Chord ──────────────────────────────────────────────────────────────

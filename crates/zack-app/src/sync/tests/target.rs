@@ -472,3 +472,82 @@ fn menus_without_a_row_keep_working() {
     assert_eq!(d.writes(), []);
     assert_eq!(d.title(), "");
 }
+
+#[test]
+fn a_result_is_meant_by_name_not_by_place() {
+    let ask = |typed: &str| {
+        let mut d = Desk::issues(false);
+        d.act(Act::Palette);
+        d.wait(0.0);
+        d.keys(typed);
+        d
+    };
+    let add = |db: &mut Db, id: &str, title: &str| {
+        db.issues.insert(0, Issue::new(id, title, Stored::Todo));
+    };
+    // The news and Enter wait together. Somebody else's new issue is first now.
+    let mut d = ask("more work 4");
+    assert_eq!(d.marked(), Some(0));
+    d.down(Key::Enter);
+    d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
+    d.next(1.0 / 60.0);
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
+
+    // One frame later the mark went down with its row, and a click takes the row it is on.
+    let mut d = ask("more work 4");
+    d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
+    d.wait(0.0);
+    assert_eq!(d.marked(), Some(1));
+    d.click("pal-Open(\"Z-204\")");
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
+
+    // A pointer that rests marks nothing by itself, one that moves does.
+    let mut d = ask("more work 4");
+    let (x, y) = d.ui.find("pal-Open(\"Z-214\")").unwrap();
+    d.ui.pointer_move(x, y);
+    d.wait(0.0);
+    assert_eq!(d.marked(), Some(1));
+    d.sync(|db| add(db, "Z-900", "More work 4 and 5"));
+    d.wait(0.0);
+    assert_eq!(d.marked(), Some(2));
+    d.enter();
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
+
+    // It went away: Enter runs nothing until something is marked again.
+    let mut d = ask("more work 4");
+    d.down(Key::Enter);
+    d.sync(|db| db.issues.retain(|i| i.id != "Z-204"));
+    d.next(1.0 / 60.0);
+    d.wait(0.0);
+    d.enter();
+    assert_eq!(d.ui.state.open, None);
+    assert!(d.toast().contains("result is no longer here"));
+    assert_eq!(d.marked(), None);
+    d.key(Key::Down);
+    assert_eq!(d.marked(), Some(0));
+    d.enter();
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-214"));
+
+    // Every result has a name of its own, with nothing typed too.
+    for typed in ["", "a", "o"] {
+        let ids = ask(typed).ui.state.result_ids();
+        let all: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(all.len(), ids.len(), "{ids:?}");
+    }
+}
+
+#[test]
+fn a_press_beside_the_box_of_a_card_picks_and_never_opens() {
+    let mut d = Desk::issues(true);
+    d.at("Z-200");
+    d.keys("x");
+    d.wait(0.0);
+    let (x, y) = d.ui.find("pick-Z-201").unwrap();
+    for (dx, dy) in [(-13.0, -13.0), (13.0, -13.0), (-13.0, 13.0), (13.0, 13.0)] {
+        d.click_at(x + dx, y + dy);
+        assert_eq!(d.selected(), ["Z-200", "Z-201"], "{dx} {dy}");
+        d.click_at(x + dx, y + dy);
+        assert_eq!(d.selected(), ["Z-200"], "{dx} {dy}");
+        assert_eq!(d.ui.state.open, None);
+    }
+}

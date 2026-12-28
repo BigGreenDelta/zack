@@ -79,6 +79,13 @@ impl Desk {
         self.down(key);
         self.next(1.0 / 60.0);
     }
+    /// Where the marked result of the palette stands.
+    pub(super) fn marked(&self) -> Option<usize> {
+        let Some(Overlay::Palette { pick }) = &self.ui.state.ov else {
+            return None;
+        };
+        self.ui.state.result_ids().iter().position(|id| id == pick)
+    }
     pub(super) fn enter(&mut self) {
         self.key(Key::Enter);
     }
@@ -545,12 +552,12 @@ fn a_held_key_types_and_moves_but_runs_nothing_twice() {
         );
         d.next(1.0 / 30.0);
     }
-    assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel: 0 })));
+    assert_eq!(d.marked(), Some(0));
     // Moving and typing go on. The list starts over at its end.
-    let rows = d.ui.state.result_count();
+    let rows = d.ui.state.result_ids().len();
     d.hold(PhysicalKeyCode::ArrowDown, Key::Down);
     assert!(rows > 1 && rows < 60);
-    assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel }) if sel == 60 % rows));
+    assert_eq!(d.marked(), Some(60 % rows));
     d.hold(PhysicalKeyCode::KeyA, Key::Text("a".into()));
     assert!(d.ui.state.query.text.len() > 20);
 }
