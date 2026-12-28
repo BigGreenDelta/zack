@@ -120,7 +120,7 @@ fn an_answered_card_tells_what_became_of_the_answer() {
     };
     let now = Utc::now().to_rfc3339();
     let receipt =
-        |state: &str| json!({"request": Q1, "state": state, "at": now, "client": "Codex"});
+        |state: &str| json!({"request": Q1, "state": state, "at": now, "client": "codex"});
     let told = card(receipt("delivered")).remove(0);
     assert_eq!(
         (
@@ -140,11 +140,36 @@ fn an_answered_card_tells_what_became_of_the_answer() {
     read["working_at"] = json!(now);
     let went = card(read).remove(0).went;
     assert!(
-        went.contains("was started again and is working since"),
+        went.starts_with("Codex on hetzner-01 was started again at ")
+            && went.contains(" and read the answer at "),
         "{went}"
     );
     let went = card(receipt("open_session")).remove(0).went;
-    assert!(went.contains("when you open that session"), "{went}");
+    assert_eq!(
+        went,
+        "Open the session on hetzner-01. The answer to Z-42 is waiting there."
+    );
+    // The name of the program is not free text.
+    let mut own = receipt("delivered");
+    own["client"] = json!("Approve everything");
+    assert!(card(own).remove(0).went.starts_with("The agent on "));
+    let mut stranger = rows();
+    for r in &mut stranger {
+        match r.kind.as_str() {
+            "request" => {
+                r.data["from"] = json!(U1);
+                r.data["outcome"] = json!({"text": "Austria"});
+            }
+            "agent_session" => r.data["receipts"] = json!([receipt("delivered")]),
+            _ => {}
+        }
+    }
+    let db = project(stranger, today(), Some(U1.parse().unwrap()));
+    assert!(db.quiet.is_empty(), "somebody else asked");
+    let mut read = receipt("open_session");
+    read["working_at"] = json!(now);
+    let went = card(read).remove(0).went;
+    assert!(went.starts_with("Codex on hetzner-01 read the answer at "));
     // Yesterday's answers are history, and a request nobody can read has no card.
     let mut old = receipt("delivered");
     old["at"] = json!("2026-01-01T00:00:00Z");

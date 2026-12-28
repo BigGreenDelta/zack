@@ -3,7 +3,8 @@
 //! Claude Code keeps its MCP servers running through `/clear` and `/resume`, so the session id it
 //! gave them at the start goes stale. Its own registry, the source of `claude agents --json`, says
 //! which session a process shows right now. Codex and OpenCode name the session in every call.
-use serde::{Deserialize, Serialize};
+use crate::terms::{self, Terms};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -60,6 +61,7 @@ impl Host {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seat {
     pub host: Host,
+    #[serde(deserialize_with = "plain")]
     pub session: String,
     /// The folder the session works in.
     pub dir: PathBuf,
@@ -75,25 +77,94 @@ pub struct Seat {
     /// The computer it is on, because people keep their settings in synced folders.
     #[serde(default)]
     pub machine: String,
-    /// OpenCode: the server that held the session when it asked, see `server`.
+    /// OpenCode: the server that held the session when it asked, see `born`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// That server is OpenCode's own background service.
+    #[serde(default)]
+    pub service: bool,
+    /// Under which rules it ran when it asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<Terms>,
+}
+/// The id of a session becomes an argument of a command and part of a file name. Every door asks
+/// here: the client's own words, its files, our files and the line to the listener.
+fn is_plain(session: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (1..=100).contains(&session.len()) && !session.starts_with('-') && session.chars().all(plain)
+}
+fn plain<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let session = String::deserialize(from)?;
+    match is_plain(&session) {
+        true => Ok(session),
+        false => Err(serde::de::Error::custom("not the id of a session")),
+    }
+}
+/// The id under which the server knows a session.
+pub fn known_as(host: Host, session: &str) -> Id {
+    let named = || digest(&format!("{}:{session}", host.command()));
+    session.parse().unwrap_or_else(|_| named())
+}
+/// Which file the session's own record was at some moment, and how long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    device: u64,
+    file: u64,
+    length: u64,
 }
 /// What the session's own record says about a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proof {
     Told,
-    /// The record can be read and does not have it.
+    /// The same file went on in whole lines, and the text is in none of them.
     NotTold,
-    /// No record, or one in a form that this version does not know.
+    /// Everything else. A record that did not change says nothing.
     Unknown,
 }
 impl Seat {
     /// The id under which the server knows this session.
     pub fn id(&self) -> Id {
-        let session = &self.session;
-        let named = || digest(&format!("{}:{session}", self.host.command()));
-        session.parse().unwrap_or_else(|_| named())
+        known_as(self.host, &self.session)
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        (self.host, &self.session) == (other.host, &other.session)
+    }
+    /// Reads how the client above this process was started. Later it may be gone.
+    pub fn learn_terms(&mut self) {
+        let of = |pid| terms::process(pid);
+        let above = ancestors();
+        let client = match self.host {
+            Host::Claude => {
+                let entries = self.config_dir().and_then(|dir| claude_entries(&dir));
+                let entries = entries.unwrap_or_default();
+                let listed = |pid: &&u32| entries.iter().any(|e| e.pid == **pid);
+                // `claude -p` is in no registry, but there it is the program itself.
+                let named = |pid: &&u32| {
+                    let args = arguments(**pid);
+                    let own = terms::own_args(&args);
+                    let program = args.len().checked_sub(own.len() + 1).map(|n| &args[n]);
+                    let name = program.and_then(|p| Path::new(p).file_name());
+                    name.is_some_and(|n| n == "claude" || n == "claude.exe" || n == "cli.js")
+                };
+                let found = above.iter().find(listed);
+                found.or_else(|| above.iter().find(named)).copied()
+            }
+            Host::Codex | Host::Opencode => above.first().copied(),
+        };
+        self.terms = Some(match client.and_then(of) {
+            Some((args, env)) => Terms::new(self.host, &self.dir, terms::own_args(&args), &env),
+            None => Terms::unknown("how it was started"),
+        });
+    }
+    /// The mode in which this session was at last. `None` if its record does not say so, and then
+    /// nobody can start it with the same limits.
+    pub fn mode(&self) -> Option<Mode> {
+        let file = fs::File::open(self.record()?).ok()?;
+        let length = file.metadata().ok()?.len();
+        // It is usually near the end, and records can be long.
+        [length.saturating_sub(1024 * 1024), 0]
+            .into_iter()
+            .find_map(|from| last_mode(&file, from, self.host))
     }
     pub fn config_dir(&self) -> Option<PathBuf> {
         let below = |name| std::env::home_dir().map(|h| h.join(name));
@@ -124,18 +195,18 @@ impl Seat {
             Host::Opencode => {
                 let known = self.server.as_deref()?;
                 let pid = known.split(' ').next()?.parse().ok()?;
-                Some(server(pid).as_deref() == Some(known))
+                Some(born(pid).as_deref() == Some(known))
             }
         }
     }
-    /// Length of the session's own record. `None` if this folder does not know the session.
-    pub fn size(&self) -> Option<u64> {
-        Some(fs::metadata(self.record()?).ok()?.len())
+    /// The session's own record as it is now. `None` if this folder does not know the session.
+    pub fn mark(&self) -> Option<Mark> {
+        Mark::of(&fs::File::open(self.record()?).ok()?)
     }
-    /// Whether that record says after this position that the session was told this.
-    pub fn told(&self, text: &str, from: u64) -> Proof {
+    /// Whether that record says since the last look that the session was told this.
+    pub fn told(&self, text: &str, look: &mut Look) -> Proof {
         let file = self.record().and_then(|path| fs::File::open(path).ok());
-        file.map_or(Proof::Unknown, |file| search(file, text, from))
+        file.map_or(Proof::Unknown, |file| search(file, text, look))
     }
     fn record(&self) -> Option<PathBuf> {
         let config = self.config_dir()?;
@@ -156,45 +227,146 @@ impl Seat {
         }
     }
 }
-fn search(mut file: fs::File, text: &str, from: u64) -> Proof {
-    let length = file.metadata().map_or(0, |m| m.len());
-    if length == from {
-        return Proof::NotTold;
+impl Mark {
+    fn of(file: &fs::File) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some(Self {
+            device: meta.dev(),
+            file: meta.ino(),
+            length: meta.len(),
+        })
     }
-    // A shorter record was written anew.
-    let start = if length > from { from } else { 0 };
-    // The older part only shows whether this version can read what people say in it.
-    let mut readable = false;
-    let mut at = 0;
-    let mut line = vec![];
-    if file.seek(SeekFrom::Start(0)).is_err() {
+}
+/// How far the record of a session is read, so that every look reads only what is new.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Look {
+    /// Which file, and up to which whole line.
+    at: Option<Mark>,
+    /// The first look can only start where the file ended before the text was sent.
+    began: bool,
+    /// Whole lines came since, and the text is in none of them.
+    lines: bool,
+    /// Something is there that nobody can read for sure.
+    unclear: bool,
+}
+impl Look {
+    pub fn from(at: Option<Mark>) -> Self {
+        Self {
+            at,
+            ..Self::default()
+        }
+    }
+}
+fn search(mut file: fs::File, text: &str, look: &mut Look) -> Proof {
+    let Some(now) = Mark::of(&file) else {
+        return Proof::Unknown;
+    };
+    let from = match look.at {
+        Some(at) if (at.device, at.file) != (now.device, now.file) || at.length > now.length => {
+            // Another record. An older text of the same words can be in it.
+            look.unclear = true;
+            return Proof::Unknown;
+        }
+        Some(at) => at.length,
+        None => 0,
+    };
+    // One byte earlier, to see whether a line began there.
+    if file.seek(SeekFrom::Start(from.saturating_sub(1))).is_err() {
         return Proof::Unknown;
     }
     let mut file = BufReader::new(file);
+    let mut line = vec![];
+    let mut length = from;
+    if from > 0 {
+        match file.read_until(b'\n', &mut line) {
+            // The file ended in the middle of a line, and the rest of it is no line of its own.
+            Ok(n) if !look.began => length = from - 1 + n as u64,
+            Ok(_) => {}
+            Err(_) => return Proof::Unknown,
+        }
+        if line.last() != Some(&b'\n') {
+            return Proof::Unknown;
+        }
+    }
+    let mut torn = false;
     loop {
         line.clear();
         match file.read_until(b'\n', &mut line) {
             Ok(0) => break,
-            Ok(n) => at += n as u64,
+            Ok(_) if line.last() != Some(&b'\n') => {
+                torn = true;
+                break;
+            }
+            Ok(n) => length += n as u64,
             Err(_) => return Proof::Unknown,
         }
-        let has = at > start && contains(&line, text.as_bytes());
-        if !has && readable {
+        let value = serde_json::from_slice::<Value>(&line).ok();
+        if contains(&line, text.as_bytes()) {
+            let said = value.as_ref().and_then(said);
+            if said.is_some_and(|said| said.contains(text)) {
+                return Proof::Told;
+            }
+        }
+        // An agent can repeat what it read, or this version does not know the form.
+        look.unclear |= value.is_none() || contains(&line, text.as_bytes());
+        look.lines = true;
+    }
+    look.at = Some(Mark { length, ..now });
+    look.began = true;
+    match look.lines && !look.unclear && !torn {
+        true => Proof::NotTold,
+        false => Proof::Unknown,
+    }
+}
+/// What limits a session, out of its own record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Claude(String),
+    /// It repeats its sandbox and its approvals itself.
+    Codex,
+}
+fn last_mode(mut file: &fs::File, from: u64, host: Host) -> Option<Mode> {
+    /// The ones that this version knows. What a new one allows is unknown.
+    const MODES: &[&str] = &[
+        "acceptEdits",
+        "auto",
+        "bypassPermissions",
+        "default",
+        "dontAsk",
+        "manual",
+        "plan",
+    ];
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut last = None;
+    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+        let word: &[u8] = match host {
+            Host::Codex => b"turn_context",
+            _ => b"permissionMode",
+        };
+        if !contains(&line, word) {
             continue;
         }
         let Ok(value) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        let said = said(&value);
-        readable |= said.is_some();
-        if has && said.is_some_and(|said| said.contains(text)) {
-            return Proof::Told;
+        match host {
+            Host::Codex if value["type"] == "turn_context" => {
+                let rules = &value["payload"];
+                let both =
+                    !rules["sandbox_policy"].is_null() && !rules["approval_policy"].is_null();
+                last = both.then_some(Mode::Codex);
+            }
+            Host::Claude if value["isSidechain"] != true => {
+                if let Some(mode) = value["permissionMode"].as_str() {
+                    let known = MODES.contains(&mode);
+                    last = known.then(|| Mode::Claude(mode.to_owned()));
+                }
+            }
+            _ => {}
         }
     }
-    match readable {
-        true => Proof::NotTold,
-        false => Proof::Unknown,
-    }
+    last
 }
 fn contains(line: &[u8], text: &[u8]) -> bool {
     line.windows(text.len()).any(|w| w == text)
@@ -280,9 +452,12 @@ pub fn machine() -> &'static str {
             .unwrap_or_default()
     })
 }
-fn digest(text: &str) -> Id {
+pub fn digest(text: &str) -> Id {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(text);
+    short(&Sha256::digest(text))
+}
+/// The first half of a SHA-256.
+pub fn short(digest: &[u8]) -> Id {
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
@@ -339,20 +514,28 @@ fn claude_entries(config: &Path) -> Option<Vec<Entry>> {
         .flatten()
         .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
         .filter_map(|f| serde_json::from_slice::<Entry>(&fs::read(f.path()).ok()?).ok())
-        .filter(Entry::alive)
+        .filter(|e| is_plain(&e.session) && e.alive())
         .collect();
     Some(entries)
 }
 /// The supported way to the same facts. Starts a process, so it is only the second choice.
 fn claude_agents() -> Vec<Entry> {
-    let out = Command::new("claude")
+    let mut command = Command::new("claude");
+    terms::clean(&mut command);
+    if let Some(config) = var("CLAUDE_CONFIG_DIR") {
+        command.env("CLAUDE_CONFIG_DIR", config);
+    }
+    let out = command
         .args(["agents", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    out.ok()
-        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
-        .unwrap_or_default()
+    let entries: Option<Vec<Entry>> = out
+        .ok()
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok());
+    let mut entries = entries.unwrap_or_default();
+    entries.retain(|e| is_plain(&e.session));
+    entries
 }
 fn var(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|v| !v.is_empty())
@@ -369,6 +552,8 @@ pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
         hosted: hosted(Host::Claude),
         machine: machine().into(),
         server: None,
+        service: false,
+        terms: None,
     };
     let above = ancestors();
     let mine = |entries: Vec<Entry>| {
@@ -389,6 +574,9 @@ fn claude_unlisted() -> Option<Entry> {
     var("CLAUDE_CODE_ENTRYPOINT").filter(|v| v != "cli")?;
     let session = var("CLAUDE_CODE_SESSION_ID")?.into_string().ok()?;
     session.parse::<Id>().ok()?;
+    if var(WOKEN).is_some() && !woken() {
+        return None;
+    }
     Some(Entry {
         pid: std::os::unix::process::parent_id(),
         session,
@@ -400,9 +588,15 @@ fn claude_unlisted() -> Option<Entry> {
 }
 /// Set by the listener for a session that it started again. `claude -p` looks hosted, that is why.
 pub const WOKEN: &str = "ZACK_WOKEN";
+/// Whether this is that very session, and not one that it started itself. Those inherit the word.
+fn woken() -> bool {
+    let session = var("CLAUDE_CODE_SESSION_ID").and_then(|s| s.into_string().ok());
+    let above = |s: String| ancestors().iter().any(|pid| arguments(*pid).contains(&s));
+    var(WOKEN).is_some() && session.is_some_and(above)
+}
 /// Whether another program runs the client above this process and shows its sessions to a person.
 pub fn hosted(host: Host) -> bool {
-    if var(WOKEN).is_some() {
+    if woken() {
         return false;
     }
     // T3 Code runs all three clients and says so here.
@@ -424,21 +618,24 @@ pub fn hosted(host: Host) -> bool {
     }
 }
 
-/// A process and when it began, because numbers are used again.
-fn server(pid: u32) -> Option<String> {
+/// A process and when it began, because numbers are used again. `None` once it has ended.
+pub fn born(pid: u32) -> Option<String> {
     let began = match cfg!(target_os = "linux") {
-        true => stat(pid)?.get(19)?.clone(),
+        true => stat(pid).filter(|s| s[0] != "Z")?.get(19)?.clone(),
         false => ps(pid, "lstart=")?,
     };
     Some(format!("{pid} {began}"))
 }
 /// How a command reaches the OpenCode server that started this process. Its own background service
-/// needs no address. `None` if the server does not say where it listens.
+/// needs no address. `None` if the server does not say where it listens, and then nobody guesses.
 pub fn opencode_server() -> Option<Vec<String>> {
     address(&arguments(std::os::unix::process::parent_id()))
 }
+fn is_service(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--service")
+}
 fn address(args: &[String]) -> Option<Vec<String>> {
-    if args.iter().any(|a| a == "--service") {
+    if is_service(args) {
         return Some(vec![]);
     }
     let value = |name: &str| {
@@ -457,8 +654,7 @@ fn address(args: &[String]) -> Option<Vec<String>> {
         Some(host) if host.contains(':') => format!("[{host}]"),
         Some(host) => host.to_owned(),
     };
-    // Without one it takes this. If it had to move, the wrong server refuses the password or the id.
-    let port: u16 = value("--port").unwrap_or("4096").parse().ok()?;
+    let port: u16 = value("--port")?.parse().ok()?;
     (port != 0).then(|| vec!["--server".into(), format!("http://{host}:{port}")])
 }
 
@@ -471,12 +667,7 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
             .or_else(|| meta["x-codex-turn-metadata"]["thread_id"].as_str()),
         Host::Opencode => meta["ai.opencode/sessionID"].as_str(),
     }?;
-    // It becomes an argument of a command and part of a file name.
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    if session.is_empty() || session.len() > 100 || !session.chars().all(plain) {
-        return None;
-    }
-    if session.starts_with('-') {
+    if !is_plain(session) {
         return None;
     }
     let above = std::os::unix::process::parent_id();
@@ -491,7 +682,9 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
         path: var("PATH").and_then(|p| p.into_string().ok()),
         hosted: hosted(host),
         machine: machine().into(),
-        server: (host == Host::Opencode).then(|| server(above)).flatten(),
+        server: (host == Host::Opencode).then(|| born(above)).flatten(),
+        service: host == Host::Opencode && is_service(&arguments(above)),
+        terms: None,
     })
 }
 /// The session whose shell runs this process, if an agent and not a person does.
@@ -514,29 +707,15 @@ fn hosted_codex(above: &[u32]) -> bool {
     })
 }
 fn arguments(pid: u32) -> Vec<String> {
-    match fs::read(format!("/proc/{pid}/cmdline")) {
-        Ok(bytes) => bytes
-            .split(|b| *b == 0)
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect(),
-        Err(_) => ps(pid, "args=")
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
-    }
+    terms::process(pid)
+        .map(|(args, _)| args)
+        .unwrap_or_default()
 }
-/// A variable of another process of this user. macOS does not show them, so there it is unknown
-/// and the default folder has to prove itself by holding the session.
+/// A variable with which another process of this user was started.
 fn variable(pid: u32, name: &str) -> Option<OsString> {
-    use std::os::unix::ffi::OsStringExt;
-    let bytes = fs::read(format!("/proc/{pid}/environ")).ok()?;
-    let start = format!("{name}=");
-    bytes
-        .split(|b| *b == 0)
-        .find_map(|v| v.strip_prefix(start.as_bytes()))
-        .filter(|v| !v.is_empty())
-        .map(|v| OsString::from_vec(v.to_vec()))
+    let (_, env) = terms::process(pid)?;
+    let mut env = env.into_iter().filter(|(n, v)| n == name && !v.is_empty());
+    env.next().map(|(_, value)| value.into())
 }
 
 /// Whether Codex's own background process answers for this folder.
@@ -544,13 +723,17 @@ pub fn codex_daemon(config: &Path) -> bool {
     let socket = config.join("app-server-control/app-server-control.sock");
     std::os::unix::net::UnixStream::connect(socket).is_ok()
 }
+fn runnable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
 /// The client's command, in the folders where the session found it.
 pub fn program(seat: &Seat) -> Option<PathBuf> {
     let own = seat.path.clone().map(OsString::from);
     [own, var("PATH")].into_iter().flatten().find_map(|path| {
         std::env::split_paths(&path)
             .map(|dir| dir.join(seat.host.command()))
-            .find(|file| file.is_absolute() && file.is_file())
+            .find(|file| file.is_absolute() && runnable(file))
     })
 }
 
@@ -566,14 +749,126 @@ mod tests {
         };
         let at = |url: &str| Some(format!("--server http://{url}"));
         assert_eq!(of("opencode serve --port 5000"), at("127.0.0.1:5000"));
+        // Somebody else can listen on the port that it would take by itself.
+        assert_eq!(of("opencode serve --hostname=0.0.0.0"), None);
         assert_eq!(
-            of("opencode serve --hostname=0.0.0.0"),
-            at("127.0.0.1:4096")
+            of("opencode serve --hostname=0.0.0.0 --port 80"),
+            at("127.0.0.1:80")
         );
         assert_eq!(of("opencode serve --hostname ::1 --port=7"), at("[::1]:7"));
         assert_eq!(of("opencode serve --service"), Some(String::new()));
         // It took a free one and tells only the program that started it.
         assert_eq!(of("opencode serve --stdio --port 0"), None);
         assert_eq!(of("sh -c something"), None);
+    }
+
+    struct Record(PathBuf);
+    impl Record {
+        fn new(text: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("zack-record-{}", Id::new_v4()));
+            fs::write(&path, text).unwrap();
+            Self(path)
+        }
+        fn look(&self) -> Look {
+            Look::from(Mark::of(&fs::File::open(&self.0).unwrap()))
+        }
+        fn says(&self, look: &mut Look) -> Proof {
+            search(fs::File::open(&self.0).unwrap(), "Zack: one", look)
+        }
+        fn add(&self, text: &str) {
+            use std::io::Write;
+            let file = fs::OpenOptions::new().append(true).open(&self.0);
+            file.unwrap().write_all(text.as_bytes()).unwrap();
+        }
+    }
+    impl Drop for Record {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    const OURS: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Zack: one\"}}\n";
+    const OTHER: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n";
+
+    #[test]
+    fn only_what_is_new_in_the_same_record_is_a_proof() {
+        // The same words from an earlier time are no news.
+        let record = Record::new(OURS);
+        let mut look = record.look();
+        assert_eq!(
+            record.says(&mut look),
+            Proof::Unknown,
+            "nothing happened yet"
+        );
+        record.add(OTHER);
+        assert_eq!(record.says(&mut look), Proof::NotTold);
+        // Every look goes on where the last one ended.
+        assert_eq!(look.at, record.look().at);
+        assert_eq!(record.says(&mut look), Proof::NotTold);
+        record.add(&OURS[..20]);
+        assert_eq!(record.says(&mut look), Proof::Unknown, "a torn line");
+        record.add(&OURS[20..]);
+        assert_eq!(record.says(&mut look), Proof::Told);
+    }
+    #[test]
+    fn a_record_that_is_not_the_same_says_nothing() {
+        for change in [
+            "shorter",
+            "replaced",
+            "unreadable",
+            "repeated",
+            "torn before",
+        ] {
+            let record = Record::new(match change {
+                "torn before" => &OTHER[..10],
+                _ => OTHER,
+            });
+            let mut look = record.look();
+            match change {
+                "shorter" => fs::write(&record.0, "{}\n").unwrap(),
+                "replaced" => {
+                    let new = Record::new(&format!("{OTHER}{OTHER}{OURS}"));
+                    fs::rename(&new.0, &record.0).unwrap();
+                }
+                "unreadable" => record.add("{\"half\n"),
+                "repeated" => {
+                    record.add("{\"message\":{\"role\":\"assistant\",\"content\":\"Zack: one\"}}\n")
+                }
+                _ => record.add("more of it"),
+            }
+            assert_eq!(record.says(&mut look), Proof::Unknown, "{change}");
+        }
+    }
+    #[test]
+    fn the_last_mode_counts_and_an_unknown_one_is_none() {
+        let last = |lines: &[&str], host| {
+            let record = Record::new(&lines.join("\n"));
+            last_mode(&fs::File::open(&record.0).unwrap(), 0, host)
+        };
+        let (plan, free) = (
+            r#"{"type":"user","permissionMode":"plan"}"#,
+            r#"{"type":"permission-mode","permissionMode":"bypassPermissions"}"#,
+        );
+        let other = r#"{"type":"user","isSidechain":true,"permissionMode":"bypassPermissions"}"#;
+        let mode = |name: &str| Some(Mode::Claude(name.into()));
+        assert_eq!(last(&[free, plan, other], Host::Claude), mode("plan"));
+        assert_eq!(last(&[plan, free], Host::Claude), mode("bypassPermissions"));
+        let new = r#"{"type":"user","permissionMode":"somethingNew"}"#;
+        assert_eq!(last(&[plan, new], Host::Claude), None);
+        assert_eq!(last(&[OTHER], Host::Claude), None);
+        let turn = r#"{"type":"turn_context","payload":{"approval_policy":"never","sandbox_policy":{"type":"read-only"}}}"#;
+        assert_eq!(last(&[turn], Host::Codex), Some(Mode::Codex));
+        let less = r#"{"type":"turn_context","payload":{"approval_policy":"never"}}"#;
+        assert_eq!(last(&[turn, less], Host::Codex), None);
+    }
+    #[test]
+    fn the_id_of_a_session_is_checked_at_every_door() {
+        let seat = |session: &str| {
+            let seat = serde_json::json!({"host":"claude","session":session,"dir":"/work"});
+            serde_json::from_value::<Seat>(seat).is_ok()
+        };
+        assert!(seat("0b6f-1_a"));
+        for bad in ["", "-p", "../x", "a b", "a/b", "é", &"a".repeat(101)] {
+            assert!(!seat(bad), "{bad}");
+        }
     }
 }

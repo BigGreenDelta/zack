@@ -455,9 +455,9 @@ fn is_own(folders: &[String], name: &str, folder: bool) -> bool {
         (["profiles", _], true) => ["connections", "offloads", "asks", "wakes"].contains(&name),
         (["profiles", _, "connections"], true) => id(name),
         (["profiles", _, "offloads"], false) => part("zack-result-", ".json").is_some(),
-        (["profiles", _, "asks" | "wakes"], false) => {
-            part("", ".json").is_some_and(id) || part("", ".lock").is_some_and(id)
-        }
+        (["profiles", _, "asks" | "wakes"], false) => [".json", ".read", ".done"]
+            .iter()
+            .any(|end| part("", end).is_some_and(id)),
         (["profiles", _] | ["profiles", _, "connections", _], false) => [
             "profile.json",
             "profile.lock",

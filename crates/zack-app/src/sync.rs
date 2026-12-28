@@ -1718,7 +1718,10 @@ fn handled<'a>(
             else {
                 continue;
             };
-            if Utc::now() - time.to_utc() > Duration::days(1) {
+            // The one who asked, or for released work the one who took it over. The server takes a
+            // receipt only from exactly that connection.
+            let theirs = session.data["actor"] == data["from"] || data["kind"] == "handoff";
+            if !theirs || Utc::now() - time.to_utc() > Duration::days(1) {
                 continue;
             }
             let (from, machine, issue) = names(data, &session.data);
@@ -1726,13 +1729,14 @@ fn handled<'a>(
                 |a: &Value, b: &Value| Some(word(a)).filter(|a| !a.is_empty()).unwrap_or(word(b));
             let quiet = Quiet {
                 id: format!("d-{request}"),
-                issue,
                 from,
                 at: ago(&at),
                 q: first(&data["body"]["question"], &data["card"]["summary"]),
                 text: first(&data["outcome"]["text"], &data["state"]),
-                went: went(receipt, &machine),
+                went: went(receipt, &machine, &issue),
+                issue,
                 receipt: Receipt::None,
+                made: None,
             };
             found.push((time.to_utc(), quiet));
         }
@@ -1740,26 +1744,40 @@ fn handled<'a>(
     found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     found.into_iter().map(|(_, quiet)| quiet).collect()
 }
-/// What the card says about the way of an answer. Only the session itself proves that it goes on.
-fn went(receipt: &Value, machine: &str) -> String {
+/// What the card says about the way of an answer: only what happened, with its time, so that it
+/// stays true. The words for the clients are ours.
+fn went(receipt: &Value, machine: &str, issue: &str) -> String {
     let clock = |at: &Value| {
         let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
         Some(at.with_timezone(&Local).format("%H:%M").to_string())
     };
-    let client = receipt["client"].as_str().unwrap_or("The agent");
-    let place = match machine {
-        "" => client.to_owned(),
-        machine => format!("{client} on {machine}"),
+    let client = match receipt["client"].as_str() {
+        Some("claude") => "Claude Code",
+        Some("codex") => "Codex",
+        Some("opencode") => "OpenCode",
+        _ => "The agent",
     };
+    let on = match machine {
+        "" => String::new(),
+        machine => format!(" on {machine}"),
+    };
+    let who = format!("{client}{on}");
     let at = clock(&receipt["at"]).unwrap_or_default();
     match (receipt["state"].as_str(), clock(&receipt["working_at"])) {
-        (Some("resumed"), Some(at)) => {
-            format!("{place} was started again and is working since {at}.")
+        (Some("resumed"), Some(read)) => {
+            format!("{who} was started again at {at} and read the answer at {read}.")
         }
-        (_, Some(at)) => format!("{place} read the answer and is working since {at}."),
-        (Some("delivered"), None) => format!("{place} was told at {at}."),
-        (Some("resumed"), None) => format!("{place} was started again at {at}."),
-        _ => format!("{place} reads the answer when you open that session."),
+        (_, Some(read)) => format!("{who} read the answer at {read}."),
+        (Some("working"), None) => format!("{who} read the answer at {at}."),
+        (Some("delivered"), None) => format!("{who} was told at {at}."),
+        (Some("resumed"), None) => format!("{who} was started again at {at}."),
+        _ => {
+            let to = match issue {
+                "" => String::new(),
+                issue => format!(" to {issue}"),
+            };
+            format!("Open the session{on}. The answer{to} is waiting there.")
+        }
     }
 }
 
@@ -2163,6 +2181,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
         let kind = match d["kind"].as_str() {
             Some("handoff" | "takeover") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
+            _ if b["notice"] == true => AskKind::Notice,
             _ => AskKind::Single,
         };
         let from = person(&d["from"]);

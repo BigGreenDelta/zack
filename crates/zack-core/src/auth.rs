@@ -244,10 +244,27 @@ async fn note_receipts(
         .map_err(db)?;
     let old: Vec<AnswerReceipt> = unjson(old)?;
     let mut all = old.clone();
+    let ids: Vec<Id> = news.iter().map(|r| r.request).collect();
+    // Others can see the request too, but only whoever waited for it knows what became of it.
+    let waited: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE workspace_id=$1 AND id=ANY($2)
+           AND (requester_connection_id=$3 AND state NOT IN ('pending','open','pending_release','released','withdrawn','expired')
+             OR claimant_connection_id=$3 AND state='released')",
+    )
+    .bind(viewer.workspace)
+    .bind(ids)
+    .bind(viewer.connection)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut read = vec![];
     for mut new in news {
         // The listener does not know every request that was removed in the meantime.
-        if !visible(tx, viewer, "request", new.request).await? {
+        if !waited.contains(&new.request) || !visible(tx, viewer, "request", new.request).await? {
             continue;
+        }
+        if new.state == ReceiptState::Working {
+            read.push(new.request);
         }
         new.at = new.at.min(now);
         new.working_at = (new.state == ReceiptState::Working).then_some(new.at);
@@ -256,12 +273,23 @@ async fn note_receipts(
             Some(known) if new.state == ReceiptState::Working => {
                 known.working_at = known.working_at.or(new.working_at);
             }
+            // Said twice, for example after a restart.
+            Some(known) if known.state == new.state => {}
             Some(known) => {
                 new.working_at = known.working_at;
                 *known = new;
             }
             None => all.push(new),
         }
+    }
+    if !read.is_empty() {
+        sqlx::query("UPDATE requests SET read_at=$3 WHERE workspace_id=$1 AND id=ANY($2) AND read_at IS NULL")
+            .bind(viewer.workspace)
+            .bind(read)
+            .bind(now)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
     }
     all.drain(..all.len().saturating_sub(KEPT));
     if all == old {

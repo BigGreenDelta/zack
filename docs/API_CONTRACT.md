@@ -54,7 +54,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 34 | `memory.embed` | write | `source:VersionedRef,vector:Vector` | `EmbeddingReceipt` | zack_memory / apply |
 | 35 | `skill.export` | read | `project?:Id,pages?:Id[],as_of?:Time` | `Bundle` | zack_memory / execute |
 | 36 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_request / execute |
-| 37 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,deadline:Time` | `Request` | zack_request / apply |
+| 37 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,deadline:Time` | `Request` | zack_request / apply |
 | 38 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_request / apply |
 | 39 | `request.claim` | write | `V` | `Request` | zack_request / apply |
 | 40 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_request / apply |
@@ -90,7 +90,7 @@ Presence = working | waiting_for_human | handing_off | idle
 Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[],enabled:bool}
 ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
 AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[]}
-AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client:string,working_at?:Time}
+AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client?:claude|codex|opencode,working_at?:Time}
 Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[]}
 OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,group?:str,channel:public|private|mixed}
 Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time}

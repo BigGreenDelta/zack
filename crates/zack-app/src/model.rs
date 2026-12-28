@@ -308,6 +308,8 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// Something to know that cannot be answered here.
+    Notice,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -364,6 +366,8 @@ pub struct Quiet {
     /// What became of the answer in the session that waited for it.
     pub went: String,
     pub receipt: Receipt,
+    /// When it was answered here. The server has no such card yet, or never will.
+    pub made: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

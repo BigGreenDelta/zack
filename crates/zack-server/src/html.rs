@@ -809,6 +809,8 @@ struct Decision {
     target: Option<Target>,
     options: Vec<String>,
     recommended: Option<String>,
+    /// Something to know that cannot be answered here.
+    notice: bool,
     changes: Vec<(String, String, String)>,
     /// A change to something this person cannot read, or that is gone.
     unseen: bool,
@@ -1017,6 +1019,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         target: None,
         options: vec![],
         recommended: field("recommended"),
+        notice: body["notice"] == true,
         changes: vec![],
         unseen: false,
         stale: false,
@@ -1306,6 +1309,7 @@ async fn proposal(
         target: None,
         options: vec![],
         recommended: None,
+        notice: false,
         changes: vec![],
         unseen: false,
         stale: false,
@@ -1437,6 +1441,10 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             d.outcome()
         );
         return page(status, "Decision", &out);
+    }
+    if d.notice {
+        out.push_str(BACK);
+        return page(status, "Notice", &out);
     }
     let path = format!("/approve/{}", d.id);
     let form = format!(
@@ -1959,6 +1967,7 @@ mod tests {
             target: None,
             options: vec!["Yes".into()],
             recommended: None,
+            notice: false,
             changes: vec![],
             unseen: false,
             stale: false,

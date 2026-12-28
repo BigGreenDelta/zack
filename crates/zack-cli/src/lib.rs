@@ -25,6 +25,7 @@ pub mod proof;
 pub mod receipt;
 pub mod seat;
 pub mod setup;
+pub mod terms;
 pub mod toml_section;
 pub mod wake;
 pub mod yaml_entry;

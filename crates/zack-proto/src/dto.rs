@@ -159,10 +159,13 @@ pub struct AnswerReceipt {
     pub request: Id,
     pub state: ReceiptState,
     pub at: Time,
-    /// The program the session runs in.
-    #[serde(deserialize_with = "text::<_, 40>")]
-    #[schemars(length(max = 40))]
-    pub client: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "AgentClient")]
+    pub client: Option<AgentClient>,
     /// When the session itself read the answer. Nothing else proves that it goes on.
     #[serde(
         default,
@@ -171,6 +174,16 @@ pub struct AnswerReceipt {
     )]
     #[schemars(with = "Time")]
     pub working_at: Option<Time>,
+}
+/// The program an agent session runs in.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentClient {
+    Claude,
+    Codex,
+    Opencode,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1560,6 +1573,9 @@ pub enum RequestBody {
         )]
         #[schemars(with = "String")]
         fallback: Option<String>,
+        /// Something to know that cannot be answered here.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notice: bool,
     },
     Handoff {
         #[serde(
@@ -3183,6 +3199,9 @@ pub struct RequestAskInput {
     #[schemars(with = "String")]
     #[schemars(length(max = 4000))]
     pub fallback: Option<String>,
+    /// Something to know that cannot be answered here. It has no options and takes no answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice: bool,
     pub deadline: Time,
 }
 pub type RequestAskOutput = Request;

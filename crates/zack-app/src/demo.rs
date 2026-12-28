@@ -63,6 +63,7 @@ fn quiet(id: &str, issue: &str, from: &str, at: &str, q: &str, text: &str) -> Qu
         text: s(text),
         went: String::new(),
         receipt: Receipt::None,
+        made: None,
     }
 }
 fn fact(date: &str, text: &str, source: &str, superseded: Option<&str>) -> Fact {

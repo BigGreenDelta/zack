@@ -707,6 +707,9 @@ impl State {
         let Some(ask) = self.ask(id).cloned() else {
             return;
         };
+        if ask.kind == AskKind::Notice {
+            return;
+        }
         if self.live.is_some()
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
@@ -789,6 +792,7 @@ impl State {
                 json!({"type": "answer", "text": on.join(", ")})
             }
             (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Notice, _) => return,
         };
         self.send(
             "request.answer",
@@ -1793,7 +1797,11 @@ impl State {
             }
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
-                if let Some(a) = self.ask(&id).cloned() {
+                if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
+                    self.change("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                    self.send("request.stop", a.remote, json!({"reason":"Seen"}));
+                    self.item = next;
+                } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.change(
                         format!("Closed without an answer. {} is blocked.", a.issue),
@@ -1817,6 +1825,7 @@ impl State {
                             a.remote,
                             json!({"reply":{"type":"reject"}}),
                         ),
+                        AskKind::Notice => {}
                     }
                     self.item = next;
                 } else {
@@ -3160,6 +3169,7 @@ fn answer(
                     stand = Some(Box::new(|s| s.needs.clear()));
                 }
             }
+            (AskKind::Notice, _) => return String::new(),
             (AskKind::Multi, _) => {
                 let on: Vec<&str> = a
                     .opts
@@ -3215,14 +3225,18 @@ fn answer(
             text: result,
             went: String::new(),
             receipt,
+            made: Some(std::time::Instant::now()),
         },
     );
     msg
 }
 
-/// Handled cards that the replica does not have yet stay, and dismissed ones stay away.
+/// Cards that were handled here stay for a day like all others, although the replica does not have
+/// them yet. Dismissed ones stay away.
 fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
-    for card in &old.quiet {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    let young = |q: &&Quiet| q.made.is_some_and(|at| at.elapsed() < DAY);
+    for card in old.quiet.iter().filter(young) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {

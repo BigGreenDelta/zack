@@ -3007,7 +3007,7 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
     );
 
     let beat = |receipts: Value| json!({"session_id":session,"state":"working","listener":true,"receipts":receipts});
-    let receipt = |request: &str, state: &str| json!({"request":request,"state":state,"at":soon(-1),"client":"Claude Code"});
+    let receipt = |request: &str, state: &str| json!({"request":request,"state":state,"at":soon(-1),"client":"claude"});
     let row = async |who| {
         let rows = snapshot(&w, who, 100).await.rows;
         let found = rows
@@ -3048,6 +3048,56 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
     assert_eq!(shown[0]["state"], "resumed");
     assert!(shown[0]["working_at"].is_string());
     assert!(!waiting().await.contains("ANSWERED"));
+}
+
+/// Whoever answered sees the request too, and so do neighbours. None of them can say that the agent
+/// goes on, and nobody can before there is an answer. What was read stays read, however much follows.
+#[tokio::test]
+async fn only_who_asked_says_what_became_of_an_answer() {
+    let w = World::new().await;
+    let session = id();
+    let ask = async || {
+        let request = id();
+        let ask = json!({"id":request,"to":w.ada.actor,"question":"Ship?","deadline":soon(60)});
+        w.ok(w.ada_agent, "request.ask", ask).await;
+        request
+    };
+    let beat = async |who, requests: &[&String]| {
+        let news: Vec<Value> = (requests.iter())
+            .map(|r| json!({"request":r,"state":"working","at":soon(-1),"client":"codex"}))
+            .collect();
+        let beat = json!({"session_id":session,"state":"working","listener":true,"receipts":news});
+        w.ok(who, "session.beat", beat).await;
+    };
+    let told = async || {
+        w.count("SELECT count(*) FROM agent_sessions WHERE workspace_id=$1 AND receipts<>'[]'")
+            .await
+    };
+    let answer = async |request: &String| {
+        let answer = json!({"id":request,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+        w.ok(w.ada, "request.answer", answer).await;
+    };
+    let first = ask().await;
+    beat(w.ada_agent, &[&first]).await;
+    assert_eq!(told().await, 0, "nobody answered yet");
+    let taken = ask().await;
+    let stop = json!({"id":taken,"expected":"1","reason":"Not needed"});
+    w.ok(w.ada_agent, "request.stop", stop).await;
+    beat(w.ada_agent, &[&taken]).await;
+    assert_eq!(told().await, 0, "there is no answer");
+    answer(&first).await;
+    beat(w.ada, &[&first]).await;
+    beat(w.bob_agent, &[&first]).await;
+    assert_eq!(told().await, 0, "they did not ask");
+    beat(w.ada_agent, &[&first]).await;
+    assert_eq!(told().await, 1);
+    for _ in 0..21 {
+        let next = ask().await;
+        answer(&next).await;
+        beat(w.ada_agent, &[&next]).await;
+    }
+    let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+    assert!(!brief["lines"].to_string().contains("ANSWERED"), "{brief}");
 }
 
 #[tokio::test]

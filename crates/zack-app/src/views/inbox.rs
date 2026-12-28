@@ -200,6 +200,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
     let verb = match a.kind {
         AskKind::Handoff => "hands over",
         AskKind::Keys => "asks for keys",
+        AskKind::Notice => "waits in its own window",
         _ => "asks",
     };
     let ago = match a.at.as_str() {
@@ -239,6 +240,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             .child(options(s, a, tight)),
         AskKind::Single => body.child(options(s, a, tight)),
         AskKind::Multi => body.child(ticks(s, a, tight)).child(confirm(s, a)),
+        AskKind::Notice => body,
     };
     let none = TextEdit::default();
     let edit = s.reply.get(&a.id).unwrap_or(&none);
@@ -256,11 +258,13 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             tx.blur();
         });
     let focused = edit.focused;
-    body = body.child(
-        field(t, input, focused)
-            .child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
-            .mt(12.0),
-    );
+    if a.kind != AskKind::Notice {
+        body = body.child(
+            field(t, input, focused)
+                .child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
+                .mt(12.0),
+        );
+    }
     let mut foot = footer(s)
         .child(
             button(

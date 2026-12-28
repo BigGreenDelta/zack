@@ -5,9 +5,9 @@ use crate::{
     client::{Client, SseParser, backoff},
     dir::{Access, Dir, atomic_write, effective_uid},
     error::{Context, Error, Result},
-    keys::strip_credentials,
     mcp_stdio::purge_expired,
     profile::Store,
+    terms,
     wake::Waker,
 };
 use serde::{Deserialize, Serialize};
@@ -678,13 +678,14 @@ impl Daemon {
 /// Runs the locally registered command. Exit 0 means it durably took over the event.
 pub async fn run_hook(session: &Session, input: &str) -> Result<()> {
     let name = session.hook_cmd.display().to_string();
-    let mut command = tokio::process::Command::new(&session.hook_cmd);
+    let mut command = std::process::Command::new(&session.hook_cmd);
+    terms::clean(&mut command);
+    let mut command = tokio::process::Command::from(command);
     command
         .args(&session.hook_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .kill_on_drop(true);
-    strip_credentials(&mut command);
     let mut child = command.spawn().at(&name)?;
     let stdin = child.stdin.take();
     let exchange = async {
@@ -803,7 +804,7 @@ pub async fn start_detached(
     if let Some(socket) = &socket {
         command.arg("--socket").arg(socket);
     }
-    command
+    terms::clean(&mut command)
         .env("ZACK_HOME", store.root())
         .stdin(Stdio::null())
         .stdout(Stdio::null())

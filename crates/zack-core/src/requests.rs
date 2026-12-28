@@ -469,6 +469,7 @@ async fn card(
                 options,
                 recommended,
                 fallback,
+                ..
             } => {
                 let mut changes = vec![];
                 if let Some(options) = options {
@@ -875,7 +876,7 @@ pub(crate) async fn unread(
     Ok(out)
 }
 
-/// Settled requests of this connection that none of its sessions has read, latest first: id,
+/// Settled requests of this connection that nobody there has read, latest first: id,
 /// state, time, what it was about, and the number of the issue that waits.
 pub(crate) async fn answered(
     tx: &mut Tx<'_>,
@@ -887,9 +888,8 @@ pub(crate) async fn answered(
          FROM requests r WHERE r.workspace_id=$1 AND r.archived_at IS NULL
            AND (r.requester_connection_id=$2 AND r.state NOT IN ('pending','open','pending_release','released','withdrawn')
              OR r.claimant_connection_id=$2 AND r.state='released')
-           AND r.updated_at>clock_timestamp()-interval '7 days'
-           AND NOT EXISTS(SELECT FROM agent_sessions s,jsonb_array_elements(s.receipts) x
-             WHERE s.workspace_id=$1 AND s.connection_id=$2 AND x->>'request'=r.id::text AND x ? 'working_at')
+           AND r.updated_at>clock_timestamp()-interval '7 days' AND r.read_at IS NULL
+           AND r.body->>'notice' IS DISTINCT FROM 'true'
          ORDER BY r.updated_at DESC,r.id LIMIT $3",
     )
     .bind(viewer.workspace)
@@ -1350,6 +1350,7 @@ pub async fn request_ask(
             .as_ref()
             .is_some_and(|r| !options.contains(r))
         || input.fallback.as_ref().is_some_and(|f| f.trim().is_empty())
+        || input.notice && (!options.is_empty() || input.fallback.is_some())
     {
         return Err(InvalidInput);
     }
@@ -1377,6 +1378,7 @@ pub async fn request_ask(
         options: input.options,
         recommended: input.recommended,
         fallback: input.fallback,
+        notice: input.notice,
     };
     let new = New {
         id: input.id,
@@ -1687,8 +1689,8 @@ pub async fn request_answer(
         }
         Reply::Snooze { .. } => return Err(InvalidInput),
     };
-    // Only key.grant decides about keys.
-    if r.kind == RequestKind::Key {
+    // Only key.grant decides about keys, and a notice decides nothing.
+    if r.kind == RequestKind::Key || r.body["notice"] == true {
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;

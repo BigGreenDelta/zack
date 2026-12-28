@@ -305,7 +305,7 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         return false;
     };
     match k {
-        K::Char("r" | "R") => {
+        K::Char("r" | "R") if ask.kind != AskKind::Notice => {
             tx.instant();
             tx.focus("reply", false);
             true
