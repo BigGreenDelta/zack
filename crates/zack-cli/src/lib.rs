@@ -564,6 +564,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 daemon::lasting(&status)?;
             }
         }
+        Command::Runner { .. } if cfg!(windows) => {
+            return Err(Error::invalid("The runner works on Mac and Linux for now."));
+        }
         Command::Runner { action } => {
             let runner = || runner::Runner::open(open()?);
             commands::print_line(&match action {

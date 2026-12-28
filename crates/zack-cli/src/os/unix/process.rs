@@ -1,8 +1,9 @@
 //! Processes of this user, as far as the system tells about them.
-use super::super::{Env, Started};
+use super::super::{Env, MARK, Started};
 use std::{
     fs, io,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::AsyncWriteExt,
@@ -54,6 +55,88 @@ pub async fn end(pid: u32, hard: bool) {
     let kill = kill.args(["-c", &format!("kill -s {signal} -- -{pid}")]);
     let _ = kill.stderr(Stdio::null()).status().await;
 }
+/// Every process and its group. One that has ended and still waits for its starter does not count.
+fn everybody() -> io::Result<Vec<(u32, u32)>> {
+    if cfg!(target_os = "linux") {
+        let files = fs::read_dir("/proc")?.flatten();
+        let pids = files.filter_map(|file| file.file_name().to_str()?.parse().ok());
+        let all = pids.filter_map(|pid| {
+            let stat = stat(pid).filter(|s| s[0] != "Z")?;
+            Some((pid, stat.get(2)?.parse().ok()?))
+        });
+        return Ok(all.collect());
+    }
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="])
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other("ps"));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let all = text.lines().filter_map(|line| {
+        let mut parts = line.split_whitespace();
+        let (pid, group) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        (!parts.next()?.starts_with('Z')).then_some((pid, group))
+    });
+    Ok(all.collect())
+}
+/// macOS does not tell what its own programs carry.
+fn carries(pid: u32, mark: &str) -> bool {
+    let env = process(pid).map(|(_, env)| env).unwrap_or_default();
+    env.iter()
+        .any(|(name, value)| name == MARK && value == mark)
+}
+/// The group of a client from `born`, if it is still there. Without the client itself only the mark
+/// says so: the number may belong to somebody else by now, who is gone as well.
+fn group_of(client: &str, mark: &str, all: &[(u32, u32)]) -> Option<u32> {
+    let id = client.split(' ').next()?.parse().ok()?;
+    let ours = match born(id) {
+        Some(now) => now == client,
+        None => all.iter().any(|(pid, of)| *of == id && carries(*pid, mark)),
+    };
+    (ours && id > 1).then_some(id)
+}
+/// Whether something of this client is left in its group. Who cannot tell says yes.
+pub fn is_left(client: &str, mark: &str) -> bool {
+    everybody().map_or(true, |all| group_of(client, mark, &all).is_some())
+}
+/// Ends these clients and all they started, politely first, also when a client itself is gone.
+/// `false`: something still runs, or nobody can tell.
+pub async fn end_all(clients: &[String], mark: &str) -> bool {
+    let Ok(all) = everybody() else {
+        return false;
+    };
+    let groups = clients.iter().filter_map(|c| group_of(c, mark, &all));
+    let groups: Vec<u32> = groups.collect();
+    let begun = Instant::now();
+    let mut signal = Some("TERM");
+    while begun.elapsed() < Duration::from_secs(20) {
+        let Ok(all) = everybody() else {
+            return false;
+        };
+        // An agent can be the one that stops everything here.
+        let all = all
+            .into_iter()
+            .filter(|(pid, _)| *pid != std::process::id());
+        let left = all.filter(|(pid, of)| groups.contains(of) || carries(*pid, mark));
+        let left: Vec<String> = left.map(|(pid, _)| pid.to_string()).collect();
+        if left.is_empty() {
+            return true;
+        }
+        if begun.elapsed() >= Duration::from_secs(10) {
+            signal = Some("KILL");
+        }
+        if let Some(signal) = signal.take() {
+            let mut kill = tokio::process::Command::new("/bin/sh");
+            let kill = kill
+                .args(["-c", "kill -s \"$0\" -- \"$@\"", signal])
+                .args(left);
+            let _ = kill.stderr(Stdio::null()).status().await;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
 pub(super) fn stat(pid: u32) -> Option<Vec<String>> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name before the last bracket can hold anything.
@@ -74,7 +157,13 @@ pub fn started(pid: u32) -> Started {
 }
 pub(super) fn ps(pid: u32, what: &str) -> Option<String> {
     let args = ["-o", what, "-p", &pid.to_string()];
-    let out = Command::new("ps").args(args).output().ok()?;
+    // The times that it names are compared, and not every process has the same place and language.
+    let out = Command::new("ps")
+        .args(args)
+        .env("TZ", "UTC")
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
@@ -173,4 +262,57 @@ fn raw(pid: u32) -> Option<(Parts, Parts)> {
     let args: Parts = parts.by_ref().take(count).collect();
     let env = parts.take_while(|part| !part.is_empty()).collect();
     (args.len() == count).then_some((args, env))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::process::Command;
+
+    fn shell(script: &str, mark: &str) -> Child {
+        let mut shell = Command::new("/bin/sh");
+        own_group(shell.as_std_mut());
+        let shell = shell.args(["-c", script]).env(MARK, mark);
+        shell.stdin(Stdio::null()).spawn().unwrap()
+    }
+    /// A client that has ended. What it started goes on in its group.
+    async fn ended(script: &str, mark: &str) -> u32 {
+        let mut client = shell(script, mark);
+        let id = client.id().unwrap();
+        client.wait().await.unwrap();
+        assert!(born(id).is_none());
+        id
+    }
+    fn there(group: u32) -> bool {
+        everybody().unwrap().iter().any(|(_, of)| *of == group)
+    }
+
+    #[tokio::test]
+    async fn what_a_client_left_behind_ends_with_it() {
+        let mark = format!("left-{}", std::process::id());
+        // One takes the mark off, and one does not listen.
+        let script = "env -u ZACK_RUN sleep 60 & (trap '' TERM; while :; do sleep 0.1; done) &";
+        let group = ended(script, &mark).await;
+        let client = format!("{group} earlier");
+        assert!(is_left(&client, &mark) && there(group));
+        assert!(end_all(std::slice::from_ref(&client), &mark).await);
+        assert!(!is_left(&client, &mark) && !there(group));
+    }
+    #[tokio::test]
+    async fn a_number_that_somebody_else_has_now_is_left_alone() {
+        let mark = format!("mine-{}", std::process::id());
+        // Whoever has it is there, or is gone too and left something in its group.
+        let mut here = shell("sleep 60; :", "theirs");
+        let gone = ended("sleep 60 &", "theirs").await;
+        let both = [here.id().unwrap(), gone];
+        let mut clients = both.map(|id| format!("{id} earlier")).to_vec();
+        clients.extend(["", "0 0", "1 1", "-1 1"].map(String::from));
+        assert!(clients.iter().all(|client| !is_left(client, &mark)));
+        assert!(end_all(&clients, &mark).await);
+        assert!(both.iter().all(|group| there(*group)));
+        for group in both {
+            end(group, true).await;
+        }
+        here.wait().await.unwrap();
+    }
 }
