@@ -504,6 +504,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             } else {
                 let status = daemon::start_detached(&store, &id, &exe(&store)?, socket).await?;
                 commands::print_line(&status.to_string())?;
+                daemon::lasting(&status)?;
             }
         }
         Command::Prime { since, project } => {

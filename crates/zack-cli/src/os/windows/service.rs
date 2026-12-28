@@ -86,6 +86,10 @@ pub async fn wake(store: &Store, id: &str) -> Option<Result<()>> {
     let known = known(store, id).ok()?;
     Some(launch(store, id, &known).await)
 }
+/// `Invoke-CimMethod` takes up to 25 seconds below Codex, which hands on few variables: its module
+/// loads that long. This needs none and takes 0.3. After an error there is no number at all.
+const ASK: &str =
+    "$r = ([wmiclass]'Win32_Process').Create($env:ZACK_LINE); exit [int]($r.ReturnValue -ne 0)";
 /// Agents end what they started: some with everything below it, some with a job that nobody can
 /// leave. So this starts a process outside the job, which starts the listener and ends at once.
 /// Then nothing leads from the agent to the listener any more. If the job allows nobody to leave,
@@ -107,19 +111,13 @@ async fn launch(store: &Store, id: &str, known: &Known) -> Result<()> {
     if status.is_ok_and(|status| status.success()) {
         return Ok(());
     }
-    // `Invoke-CimMethod` takes up to 25 seconds below Codex, which hands on few variables: its
-    // module loads that long. This needs none and takes 0.3.
-    const ASK: &str =
-        "$r = ([wmiclass]'Win32_Process').Create($env:ZACK_LINE); exit $r.ReturnValue";
     let mut command = std::process::Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
     command.args(["-NoProfile", "-NonInteractive", "-Command", ASK]);
     terms::clean(&mut command).env("ZACK_LINE", &known.line);
     let asked = quiet(own_group(&mut command)).status();
     match tokio::time::timeout(Duration::from_secs(20), asked).await {
         Ok(Ok(status)) if status.success() => Ok(()),
-        _ => Err(Error::invalid(
-            "The listener ends together with this agent, because Windows did not start it. Run zack daemon in a terminal",
-        )),
+        _ => Err(Error::invalid("Windows did not start the listener.")),
     }
 }
 fn quiet(command: &mut std::process::Command) -> tokio::process::Command {
@@ -297,6 +295,18 @@ pub fn forget_services(_: &Homes) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_that_says_nothing_has_not_started_it() {
+        let asks = |ask: &str| {
+            let mut shell =
+                std::process::Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
+            shell.args(["-NoProfile", "-NonInteractive", "-Command", ask]);
+            let shell = own_group(shell.env("ZACK_LINE", "cmd.exe /c exit"));
+            shell.output().unwrap().status.success()
+        };
+        assert!(asks(ASK));
+        assert!(!asks(&ASK.replace(".Create(", ".Refuse(")));
+    }
     #[test]
     fn a_line_at_sign_in_has_whole_arguments() {
         let (exe, root) = (Path::new(r"C:\Jörg & Co\zack.exe"), Path::new(r"D:\"));

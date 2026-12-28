@@ -12,6 +12,10 @@ use tokio::{
 pub fn parent_id() -> u32 {
     std::os::unix::process::parent_id()
 }
+/// Only Windows ends a process because its starter ends.
+pub fn is_bound() -> bool {
+    false
+}
 /// Whoever ends the starter does not end this one, and it can be ended with all that it starts.
 pub fn own_group(command: &mut Command) -> &mut Command {
     std::os::unix::process::CommandExt::process_group(command, 0)
