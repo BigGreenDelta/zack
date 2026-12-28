@@ -285,8 +285,10 @@ impl Pending {
     }
 
     pub(crate) fn is_save(&self) -> bool {
-        matches!(self.op.as_str(), "contact.save" | "note.save")
-            || !full_fields(&self.op).is_empty()
+        matches!(
+            self.op.as_str(),
+            "contact.save" | "note.save" | "time.save" | "time.worth"
+        ) || !full_fields(&self.op).is_empty()
     }
 
     /// A page that says itself what it started from. It is merged by block, see `sync/pages.rs`, and its
@@ -368,6 +370,7 @@ impl Pending {
                 }
                 "note.save" => self.input["contact"].is_string() && self.input["text"].is_string(),
                 "project.save" => self.input["name"].is_string(),
+                "time.save" => self.input["start"].is_string(),
                 _ => false,
             }
     }
@@ -383,6 +386,7 @@ impl Pending {
             "project.save" => vec![&v["name"], &v["goal"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
             "note.save" => vec![&v["text"]],
+            "time.save" => vec![&v["note"]],
             "request.ask" => vec![&v["question"]],
             "request.answer" => vec![&v["reply"]["text"]],
             _ => vec![],
@@ -433,14 +437,18 @@ impl Pending {
                     }
                 }
             }
+            "time.save" => {
+                // It only decides which day this is.
+                fields.remove("zone");
+                for key in ["start", "end"] {
+                    if let Some(at) = fields.get_mut(key).filter(|at| !at.is_null()) {
+                        *at = instant(at)?;
+                    }
+                }
+            }
             "note.save" => {
                 if let Some(at) = fields.get_mut("at") {
-                    // UTC +00:00 and Z denote the same instant. Postgres
-                    // timestamps have microsecond precision.
-                    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
-                    *at = serde_json::json!(zack_proto::Time::from_timestamp_micros(
-                        time.timestamp_micros()
-                    )?);
+                    *at = instant(at)?;
                 }
                 if let Some(names) = fields.get_mut("attendees") {
                     let all = names
@@ -466,9 +474,32 @@ impl Pending {
         }
     }
 
+    /// The operation and its input as the server gets them. An entry and what a project is worth are
+    /// two kinds of rows here and one operation there.
+    pub(crate) fn wire(&self) -> (&str, Value) {
+        let mut input = self.input.clone();
+        match self.op.as_str() {
+            "time.save" => {
+                // A stop holds whatever the server knows of the timer by now, as long as it is there.
+                let stop = |o: &serde_json::Map<String, Value>| {
+                    o.len() == 3 && o.get("end").is_some_and(Value::is_string)
+                };
+                if input["expected"] == "0" && input.as_object().is_some_and(stop) {
+                    input["expected"] = "1".into();
+                }
+                ("time.save", serde_json::json!({ "entry": input }))
+            }
+            "time.worth" => ("time.save", serde_json::json!({ "project": input })),
+            "time.import" => ("time.save", serde_json::json!({ "import": input })),
+            op => (op, input),
+        }
+    }
+
     pub fn subject(&self) -> &str {
         self.input["issue"]
             .as_str()
+            // An entry only mentions its issue.
+            .filter(|_| self.op != "time.save")
             .or_else(|| self.input["id"].as_str())
             .unwrap_or_default()
     }
@@ -496,7 +527,15 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("project.save", "project"),
     ("contact.save", "contact"),
     ("note.save", "contact_note"),
+    ("time.save", "time_entry"),
+    ("time.worth", "time_project"),
 ];
+/// UTC +00:00 and Z denote the same instant. Postgres timestamps have microsecond precision.
+fn instant(at: &Value) -> Option<Value> {
+    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
+    let time = zack_proto::Time::from_timestamp_micros(time.timestamp_micros())?;
+    Some(serde_json::json!(time))
+}
 pub(crate) fn replacement(op: &str) -> Option<&'static str> {
     REPLACEMENTS
         .iter()
@@ -1057,8 +1096,10 @@ impl Store {
                         before: old,
                     });
                 }
-                if matches!(p.op.as_str(), "contact.save" | "note.save" | "project.save")
-                    && current["archived"] != true
+                if matches!(
+                    p.op.as_str(),
+                    "contact.save" | "note.save" | "project.save" | "time.save" | "time.worth"
+                ) && current["archived"] != true
                     && let Some(changes) = p.changes(&old, &current)
                     && changes.keys().all(|k| current[k] == old[k])
                 {
@@ -1681,7 +1722,9 @@ mod tests {
         use std::collections::BTreeSet;
         let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
         let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        // What a project is worth goes to the server as the same operation as an entry.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
+        let editable = editable.filter(|op| *op != "time.worth");
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
             editable
@@ -1707,6 +1750,8 @@ mod tests {
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
                 "note.save" => ("text", "First", "Last"),
+                "time.save" => ("note", "First", "Last"),
+                "time.worth" => ("currency", "USD", "CHF"),
                 other => panic!("missing replacement case for {other}"),
             };
             let mut s = Store::open(None).unwrap();
@@ -1732,7 +1777,7 @@ mod tests {
             let write = edit(first, "1");
             assert_eq!(
                 write.draft_text().as_deref(),
-                (op != "issue.transition").then_some(first),
+                (!matches!(op, "issue.transition" | "time.worth")).then_some(first),
                 "{op}"
             );
             s.push(&write).unwrap();

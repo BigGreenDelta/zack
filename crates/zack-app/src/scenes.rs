@@ -2,6 +2,7 @@
 use crate::model::{Ask, AskKind, Db, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
+use crate::state::time::{Doubt, Spot, TimeAct};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
@@ -150,6 +151,55 @@ fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     at(s, acts.map(Act::Contact));
 }
 
+fn time(s: &mut State, acts: impl IntoIterator<Item = TimeAct>) {
+    let acts = acts.into_iter().map(Act::Time);
+    at(s, [Act::Go(Screen::Time)].into_iter().chain(acts));
+}
+/// The timer of this person runs since that many hours.
+fn runs(s: &mut State, hours: i64) {
+    at(s, [Act::Time(TimeAct::Toggle(Some("Z-42".into())))]);
+    let id = s.running().map(|w| w.id.clone()).unwrap_or_default();
+    if let Some(w) = s.db.work_mut(&id) {
+        w.start -= chrono::Duration::minutes(hours * 60 + 12);
+    }
+}
+/// What another program exports: a project nobody has here, a person nobody knows, a broken line.
+const REPORT: &str = "Project,Description,User,Billable,Start Date,Start Time,End Date,End Time
+Checkout,Call about Z-42,Leo,Yes,14/12/2026,09:00,14/12/2026,10:30
+Online shop of the previous agency,Review,Mara,No,15/12/2026,11:00,15/12/2026,12:00
+Checkout,,Somebody Else,No,15/12/2026,11:00,15/12/2026,12:00
+Checkout,,Leo,No,,,,
+";
+/// Many entries, on things with long names and with short ones.
+fn many(s: &mut State, count: usize) {
+    let long = "Reconcile international settlement reports with the ledger of the previous year";
+    let names = [long, "Q", "Verify everything once more"];
+    let mut db = s.db.clone();
+    for (n, i) in (0_usize..).zip(["Z-42", "Z-45", "Z-53"]) {
+        if let Some(i) = db.issue_mut(i) {
+            i.title = names[n].into();
+        }
+    }
+    if let Some(p) = db.projects.row(|p| p.id == "checkout") {
+        p.name = "Checkout for Germany, Austria and Switzerland with invoices".into();
+    }
+    let whole: Vec<_> = db.work.iter().cloned().collect();
+    let here = |n: usize| &whole[n % whole.len()];
+    let more = (0..count).map(|n| {
+        let mut w = (**here(n)).clone();
+        w.id = format!("many-{n}");
+        w.note = long.repeat(1 + n % 3);
+        if n % 2 == 0 {
+            w.day = s.today();
+            (w.issue, w.project) = (String::new(), db.projects[n % 4].id.clone());
+        }
+        std::sync::Arc::new(w)
+    });
+    let more: Vec<_> = more.collect();
+    db.work.extend(more);
+    s.replace_db(db);
+}
+
 type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
@@ -247,6 +297,78 @@ pub static SCENES: &[Scene] = &[
     ("welcome-sample", |s| {
         *s = State::demo();
         at(s, [Act::Go(Screen::Inbox)]);
+    }),
+    ("time-week", |s| time(s, [])),
+    ("time-light", |s| {
+        theme(s, Theme::Light);
+        time(s, []);
+    }),
+    ("time-team", |s| time(s, [TimeAct::Team(true)])),
+    ("time-team-light", |s| {
+        theme(s, Theme::Light);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-filter", |s| {
+        time(s, [TimeAct::Team(true), TimeAct::FilterMenu])
+    }),
+    ("time-export", |s| time(s, [TimeAct::ExportMenu])),
+    ("time-empty", |s| time(s, [TimeAct::Turn(-3)])),
+    ("time-team-empty", |s| {
+        time(s, [TimeAct::Team(true), TimeAct::Turn(-3)])
+    }),
+    ("time-cell", |s| {
+        let who = s.db.me.clone();
+        let spot = Spot {
+            who,
+            project: "checkout".into(),
+            issue: "Z-45".into(),
+        };
+        time(s, [TimeAct::Cell(spot, 1)]);
+    }),
+    ("time-fix", |s| time(s, [TimeAct::Fix("w10".into())])),
+    ("time-more", |s| time(s, [TimeAct::More("w10".into())])),
+    ("time-running", |s| {
+        runs(s, 1);
+        time(s, []);
+    }),
+    ("time-doubt", |s| {
+        runs(s, 11);
+        time(s, []);
+        s.time.doubt = s.running().map(|w| Doubt {
+            id: w.id.clone(),
+            end: w.start + chrono::Duration::hours(8),
+            slept: false,
+        });
+    }),
+    ("time-slept", |s| {
+        theme(s, Theme::Light);
+        runs(s, 4);
+        time(s, []);
+        s.time.doubt = s.running().map(|w| Doubt {
+            id: w.id.clone(),
+            end: w.start + chrono::Duration::hours(1),
+            slept: true,
+        });
+    }),
+    ("time-import", |s| {
+        time(s, []);
+        s.time.brought = s.read_table(REPORT).ok();
+    }),
+    ("time-many", |s| {
+        many(s, 200);
+        time(s, []);
+    }),
+    ("time-team-many", |s| {
+        many(s, 200);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-issue", |s| {
+        runs(s, 1);
+        issues(s);
+        at(s, [Act::Open("Z-42".into())]);
+    }),
+    ("time-project", |s| {
+        at(s, [Act::OpenProject("checkout".into())])
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),

@@ -37,6 +37,7 @@ lucide! {
     CHEVL = "chevl", r##"<path d="m15 18-6-6 6-6"/>"##;
     CHEV = "chev", r##"<path d="m9 18 6-6-6-6"/>"##;
     DOWN = "down", r##"<path d="m6 9 6 6 6-6"/>"##;
+    STOP = "stop", r##"<rect width="12" height="12" x="6" y="6" rx="2"/>"##;
     CLOCK = "clock", r##"<circle cx="12" cy="12" r="10"/><path d="M12 6v6h4"/>"##;
     REPLY = "reply", r##"<path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/>"##;
     UNDO = "undo", r##"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>"##;

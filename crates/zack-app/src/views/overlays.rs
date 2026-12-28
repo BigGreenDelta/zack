@@ -799,6 +799,14 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "scope" => "Visibility",
         "owner" => "Owner",
         "next" => "Next step",
+        "issue" => "Issue",
+        "start" => "Start",
+        "end" => "End",
+        "note" => "Description",
+        "billable" => "Billable",
+        "rate_cents" => "Hourly rate",
+        "currency" => "Currency",
+        "budget_minutes" => "Budget",
         _ => field,
     };
     let show = |v: &serde_json::Value| -> String {
@@ -825,7 +833,16 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
             serde_json::Value::String(s) if matches!(field, "start_date" | "target_date") => s
                 .parse::<chrono::NaiveDate>()
                 .map_or_else(|_| s.clone(), |d| d.format("%b %-d %Y").to_string()),
-            serde_json::Value::String(s) if field == "at" => {
+            serde_json::Value::Number(n) if field == "rate_cents" => {
+                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0)
+            }
+            serde_json::Value::Number(n) if field == "budget_minutes" => {
+                zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
+            }
+            serde_json::Value::String(s) if field == "issue" => {
+                reference(db, "next", s).unwrap_or(s).to_owned()
+            }
+            serde_json::Value::String(s) if matches!(field, "at" | "start" | "end") => {
                 chrono::DateTime::parse_from_rfc3339(s).map_or_else(
                     |_| s.clone(),
                     |d| {
@@ -923,6 +940,13 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let subject = match p.op.as_str() {
         "project.save" | "contact.save" => name("name").map(String::from),
         "page.save" => name("title").map(String::from),
+        "time.save" => name("issue")
+            .and_then(|id| reference(&s.db, "next", id))
+            .or_else(|| name("project").and_then(|id| reference(&s.db, "project", id)))
+            .map(|name| format!("Time for {name}")),
+        "time.worth" => name("id")
+            .and_then(|id| reference(&s.db, "project", id))
+            .map(String::from),
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
             .map(|name| format!("Note for {name}")),
@@ -1066,6 +1090,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             let why = match p.op.as_str() {
                 "project.save" => "This project was archived.",
                 "contact.save" => "This contact was removed from the project.",
+                "time.save" => "This time was removed.",
                 _ => "This note was removed.",
             };
             body = body.child(para(why, BODY, t.ink3));
@@ -1147,6 +1172,11 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.relate" => "Link issues".into(),
                 "event.undo" => "Undo a change".into(),
                 "view.save" => "Save view".into(),
+                "time.save" if p.input["archived"] == true => "Remove time".into(),
+                "time.save" if p.input["start"].is_string() => "Add time".into(),
+                "time.save" => "Change time".into(),
+                "time.worth" => "Change rate and budget".into(),
+                "time.import" => "Import time".into(),
                 "proposal.resolve" if p.input["decision"] == "reject" => "Reject proposal".into(),
                 "proposal.resolve" => "Approve proposal".into(),
                 "request.answer" => match p.input["reply"]["type"].as_str() {

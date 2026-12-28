@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::platform::context::{self, Entry};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
+use crate::state::time::TimeAct;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use rune::{El, Icon};
@@ -116,6 +117,16 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     if let [i] = found[..]
         && !i.draft
     {
+        let name = match s.runs_on(&i.id) {
+            true => "Stop timer",
+            false => "Start timer",
+        };
+        let act = Act::Time(TimeAct::Toggle(Some(i.lasting().into())));
+        out.push(row(&icons::CLOCK, name, "T", 1, act));
+    }
+    if let [i] = found[..]
+        && !i.draft
+    {
         out.push(away("Archive issue", Act::Archive(i.id.clone())));
     }
     let running = |i: &&&Issue| !i.draft && i.stored.plain() != St::Done;
@@ -194,6 +205,7 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::PROJECT, "Projects", "G P", Projects),
         go(&icons::VIEWS, "Views", "G V", Views),
         go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
+        go(&icons::CLOCK, "Time", "G T", Time),
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
@@ -202,6 +214,22 @@ fn app(s: &State) -> Vec<Row> {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, "Add contact", keys, act));
+    }
+    let time = Act::Time(TimeAct::New);
+    let keys = if s.screen == Time { "N" } else { "" };
+    v.push(c(&icons::CLOCK, "New time", keys, time));
+    // Without an issue under the cursor the key is about the timer alone.
+    if !matches!(current(s), On::Issues(ids) if ids.iter().any(|i| s.db.issue(i).is_some())) {
+        let name = match s.running() {
+            Some(_) => "Stop timer",
+            None => "Start timer",
+        };
+        v.push(c(
+            &icons::CLOCK,
+            name,
+            "T",
+            Act::Time(TimeAct::Toggle(None)),
+        ));
     }
     if s.screen == Issues {
         v.push(c(&icons::FILTER, "Filter", "F", Act::FilterMenu));

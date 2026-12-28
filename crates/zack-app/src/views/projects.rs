@@ -1,6 +1,7 @@
 //! Projects: overview, roadmap, cycles, project page. Also the list of saved views.
 use super::contacts;
 use super::issues::{TIGHT, capsule, groups};
+use super::time;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
@@ -694,7 +695,8 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                     num(BODY),
                     t.ink2,
                 )),
-        );
+        )
+        .children(time::facts(s, p));
     let mut inner = col()
         .w_full()
         .max_w(824.0)
@@ -703,7 +705,8 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .pb(20.0)
         .child(para(&p.name, TITLE, t.ink).role("heading"))
         .child(para(&p.goal, CONTEXT, t.ink2).mt(4.0))
-        .child(facts);
+        .child(facts)
+        .children(time::terms(s, p));
     if !p.ms.is_empty() {
         let today = s.db.timeline.today;
         inner = inner.child(

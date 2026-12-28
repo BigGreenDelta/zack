@@ -301,7 +301,8 @@ fn props(s: &State, i: &Issue) -> El {
     if let Some(p) = s.db.project(&i.project) {
         e = e.child(chip(Prop::Project, bead(t, p.bead), &p.name));
     }
-    e.children(
+    let time = (!i.draft).then(|| super::time::chip(s, i));
+    e.children(time).children(
         i.labels
             .iter()
             .map(|l| tag(t, l).h(26.0).px(9.0).radius(6.0)),

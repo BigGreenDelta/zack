@@ -19,12 +19,14 @@ mod drafts;
 pub mod lists;
 mod shown;
 mod target;
+pub mod time;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
+use time::{Time, TimeAct};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -34,6 +36,7 @@ pub enum Screen {
     Projects,
     Views,
     Wiki,
+    Time,
     Agents,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,6 +390,7 @@ pub enum Act {
     Retry(String),
     OpenUrl(String),
     Contact(ContactAct),
+    Time(TimeAct),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,6 +456,8 @@ enum Timer {
     /// A minute more that an agent on screen is quiet.
     Quiet,
     SavePage,
+    /// The timer goes on.
+    Minute,
     /// What was typed since the last action goes to the disk.
     Drafts,
     /// Another try to save what is on screen before the workspace closes.
@@ -581,6 +587,7 @@ pub struct State {
     pub landing: Option<(String, Group)>,
     pub drop_on: Option<Group>,
     pub contacts: Contacts,
+    pub time: Time,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -777,6 +784,7 @@ impl State {
             landing: None,
             drop_on: None,
             contacts: Contacts::default(),
+            time: Time::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -1575,6 +1583,7 @@ impl State {
     pub fn choices(&self, act: &Act) -> Vec<MenuItem> {
         match act {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
+            Act::Time(TimeAct::More(id)) => self.time_items(id),
             Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
             Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             _ => vec![],
@@ -2037,6 +2046,7 @@ impl State {
         }
         self.follow_inspector();
         self.repair_contacts();
+        self.follow_worth();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
     /// where it is, and a new agent goes below.
@@ -2180,6 +2190,7 @@ impl State {
         self.run_from(act, true, tx);
     }
     fn run_from(&mut self, act: Act, pressed: bool, tx: &mut Tx) {
+        self.time_touch();
         if self.stops(&act, tx) {
             return;
         }
@@ -2213,6 +2224,15 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::Time(TimeAct::Import) => {
+                let options = rune::FileDialogOptions::new().filter("CSV", &["csv"]);
+                tx.open_file(options, |s: &mut Self, answer, tx| {
+                    if let Ok(Some(path)) = answer {
+                        s.take_table(&path);
+                        tx.instant();
+                    }
+                });
+            }
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2256,7 +2276,7 @@ impl State {
         self.apply(act);
         self.landed();
         let field = self.field();
-        if let Some(key) = self.contacts.focus.take() {
+        if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
             tx.focus_when_shown(key, false);
         } else if confirm {
             tx.focus_when_shown("keep", true);
@@ -2342,6 +2362,11 @@ impl State {
         let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Quiet));
         if !ticks && self.shows_quiet() {
             self.after(60.0, Timer::Quiet);
+        }
+        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Minute));
+        if !ticks && self.time_ticks() {
+            let first = self.first_tick();
+            self.after(if first { 0.5 } else { 60.0 }, Timer::Minute);
         }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
@@ -2725,6 +2750,7 @@ impl State {
                 true
             }
             Timer::Quiet => self.shows_quiet(),
+            Timer::Minute => self.time_tick(),
             Timer::Lease => {
                 self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
@@ -2749,6 +2775,7 @@ impl State {
                     short: "cs".into(),
                     gone: false,
                     client: String::new(),
+                    admin: false,
                     remote: None,
                 });
             }
@@ -3002,6 +3029,7 @@ impl State {
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
+                self.leave_time();
                 self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
@@ -3015,6 +3043,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
+                self.follow_worth();
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
@@ -4002,6 +4031,7 @@ impl State {
             }
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),
+            Act::Time(a) => self.act_time(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault

@@ -6,7 +6,9 @@ use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
 use crate::theme::Bead;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Url;
 use serde::Deserialize;
@@ -1823,10 +1825,10 @@ impl Worker {
         Ok(first)
     }
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
-        let input = &p.input;
+        let (op, input) = p.wire();
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
-        if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
+        if !zack_proto::operation(op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
             let message = if fields["title"]
                 .as_str()
@@ -1844,7 +1846,7 @@ impl Worker {
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
         let (login, http) = (self.login.clone(), self.http.clone());
-        self.receiving(login.post(&http, &p.op, Some(attempt), restores, body))
+        self.receiving(login.post(&http, op, Some(attempt), restores, body))
             .await
     }
 
@@ -2348,7 +2350,11 @@ fn staged(op: &str, data: &Value) -> bool {
 /// our old screen. A merge, even a successful one, needs a fresh comparison.
 fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let data = &reply["data"];
-    let row = data.get("value").unwrap_or(data);
+    let row = match p.op.as_str() {
+        "time.save" => &data["entry"],
+        "time.worth" => &data["project"],
+        _ => data.get("value").unwrap_or(data),
+    };
     let to = row["rev"].as_str()?;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
@@ -2503,6 +2509,28 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                         && (x.0 != "archived" || p.op == "project.save")
                 }) {
                     set(&mut rows, k, v.clone());
+                }
+            }
+            "time.save" | "time.worth" if p.input["archived"] == true => {
+                rows.retain(|r| !r.is(kind, id))
+            }
+            "time.save" | "time.worth" if at.is_none() => {
+                let mut data = p.input.clone();
+                data["timer"] = json!(p.op == "time.save" && data["end"].is_null());
+                add(&mut rows, data);
+            }
+            "time.save" | "time.worth" => {
+                for (k, v) in p.patch().into_iter().flatten() {
+                    // The project comes with the issue, and the day with the start.
+                    match k.as_str() {
+                        "issue" if !v.is_null() => set(&mut rows, "project", Value::Null),
+                        "start" => {
+                            set(&mut rows, "day", Value::Null);
+                            set(&mut rows, "offset", Value::Null);
+                        }
+                        _ => {}
+                    }
+                    set(&mut rows, &k, v);
                 }
             }
             "page.save" => add(&mut rows, pages::row(p)),
@@ -2740,6 +2768,19 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
     }
 }
 
+/// What waits here can hold a timer that the server ends as soon as it hears of the next one. Newest
+/// first, as they stand here.
+pub(crate) fn cut_timers(work: &mut [Work]) {
+    let mut next: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for w in work.iter_mut().filter(|w| w.timer && !w.agent) {
+        if let Some(at) = next.insert(w.who.clone(), w.start)
+            && w.end.is_none_or(|end| end > at)
+        {
+            (w.end, w.cut) = (Some(at), true);
+        }
+    }
+}
+
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<impl Into<Arc<Row>>>, today: NaiveDate, actor: Option<Id>) -> Db {
     let rows: Vec<_> = rows.into_iter().map(Into::into).collect();
@@ -2805,6 +2846,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             short,
             gone: r.data["enabled"] == false,
             client: s(&r.data["client"]),
+            admin: r.data["admin"] == true,
             remote: remote(r),
         });
     }
@@ -3105,6 +3147,19 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }));
     }
 
+    for r in all("time_project") {
+        let d = &r.data;
+        let number = |v: &Value| v.as_u64().and_then(|n| n.try_into().ok());
+        db.worth.push(Worth {
+            id: r.id.clone(),
+            rev: r.rev.clone(),
+            billable: d["billable"] == true,
+            rate: number(&d["rate_cents"]),
+            currency: d["currency"].as_str().unwrap_or("EUR").into(),
+            budget: number(&d["budget_minutes"]),
+        });
+    }
+
     for r in present(all("agent_session")) {
         let id = person(&r.data["actor"]);
         let state = match r.data["state"].as_str() {
@@ -3187,6 +3242,46 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     db.me = actor
         .and_then(|id| who.get(&id.to_string()).cloned())
         .unwrap_or_default();
+    let mut work: Vec<Work> = all("time_entry")
+        .filter(|r| r.data["archived"] != true)
+        .filter_map(|r| {
+            let d = &r.data;
+            let at = |v: &Value| v.as_str()?.parse::<DateTime<Utc>>().ok();
+            let start = at(&d["start"])?;
+            let east = d["offset"]
+                .as_i64()
+                .and_then(|m| i32::try_from(m * 60).ok());
+            let offset = east.and_then(FixedOffset::east_opt);
+            let here = start.with_timezone(&Local).date_naive();
+            let mine = |who: String| if who.is_empty() { db.me.clone() } else { who };
+            let issue = number(&d["issue"]);
+            let project = d["project"].as_str().and_then(|p| projects.get(p)).cloned();
+            Some(Work {
+                id: r.id.clone(),
+                rev: r.rev.clone(),
+                who: mine(person(&d["person"])),
+                author: mine(person(&d["author"])),
+                agent: d["agent"] == true,
+                project: project
+                    .or_else(|| Some(db.issue(&issue)?.project.clone()))
+                    .unwrap_or_default(),
+                issue,
+                note: s(&d["note"]),
+                start,
+                end: at(&d["end"]),
+                day: d["day"].as_str().and_then(date).unwrap_or(here),
+                offset,
+                timer: d["timer"] == true,
+                cut: d["cut"] == true,
+                billable: d["billable"] == true,
+                rate: d["rate_cents"].as_u64().and_then(|n| n.try_into().ok()),
+                locked: d["locked"] == true,
+            })
+        })
+        .collect();
+    work.sort_by(|a, b| (b.start, &b.id).cmp(&(a.start, &a.id)));
+    cut_timers(&mut work);
+    db.work = work.into_iter().map(Arc::new).collect();
     // What still waits here has no author yet.
     for c in db.contacts.iter_mut().map(Arc::make_mut) {
         let notes = c.notes.iter_mut().map(|n| &mut n.who);

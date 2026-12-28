@@ -2,6 +2,8 @@
 use crate::model::*;
 use crate::theme::Bead;
 
+mod time;
+
 fn s(x: &str) -> String {
     x.into()
 }
@@ -17,6 +19,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         short: s(short),
         gone: false,
         client: String::new(),
+        admin: id == "leo",
         remote: None,
     }
 }
@@ -124,6 +127,8 @@ pub const LAST_NUMBER: u32 = 62;
 pub fn db() -> Db {
     let mut db = Db {
         archived: vec![].into(),
+        work: vec![].into(),
+        worth: vec![].into(),
         me: s("leo"),
         who: people().into(),
         projects: projects().into(),
@@ -268,6 +273,8 @@ pub fn db() -> Db {
         in_cycle: std::collections::HashSet::new(),
         clock: Clock::default(),
     };
+    let today = db.timeline.date(db.timeline.today);
+    time::fill(&mut db, zack_proto::phrase::monday(today));
     db.in_cycle = db
         .issues
         .iter()
