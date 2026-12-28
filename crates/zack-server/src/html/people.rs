@@ -53,15 +53,13 @@ fn email_field(label: &str, value: &str, more: &str) -> String {
 /// One line of plain text a person typed as a name.
 fn clean_name(text: &str) -> Result<&str, ErrorCode> {
     let name = text.trim();
-    let fits = (1..=80).contains(&name.chars().count()) && !name.contains(unprintable);
-    (fits && !name.contains(['\n', '\r', '\t']))
-        .then_some(name)
-        .ok_or(ErrorCode::InvalidInput)
+    let fits = (1..=80).contains(&name.chars().count()) && !crate::deceives(name);
+    fits.then_some(name).ok_or(ErrorCode::InvalidInput)
 }
 
 struct Opened<'a> {
     app: &'a Arc<App>,
-    path: &'a str,
+    parts: &'a Parts,
     token: &'a str,
     link: Link,
 }
@@ -86,12 +84,12 @@ impl Opened<'_> {
         )
     }
     fn wrap(&self, pre: &str, status: u16, message: Option<&str>, fields: &str) -> Response {
-        let token = csrf(self.app, pre, self.path);
+        let token = csrf(self.app, pre, self.parts.uri.path());
         let body = format!(
             "{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{fields}</form>",
             note(message),
             self.intro(),
-            esc(self.path)
+            esc(self.parts.uri.path())
         );
         let mut reply = page(status, "Join", &body);
         reply.headers_mut().insert(
@@ -157,7 +155,8 @@ impl Opened<'_> {
                     let now = team::find(self.app, self.token, Some(pre)).await?;
                     if let Some(link) = now.filter(|link| link.used) {
                         let email = link.email.clone().unwrap_or_default();
-                        let cookie = team::join(self.app, &link, "", &email, None, pre).await;
+                        let cookie =
+                            team::join(self.app, self.parts, &link, "", &email, None, pre).await;
                         return match cookie {
                             Ok(cookie) => Ok(inside(&link, cookie)),
                             Err(No::Code(code)) => Err(code),
@@ -194,7 +193,7 @@ impl Opened<'_> {
                 .await
                 .map(|id| self.code(pre, 200, None, id, &email))
         } else {
-            team::join(self.app, &self.link, name, &email, code, pre)
+            team::join(self.app, self.parts, &self.link, name, &email, code, pre)
                 .await
                 .map(|cookie| inside(&self.link, cookie))
         };
@@ -254,7 +253,7 @@ async fn open(State(app): AppRef, Path(token): Path<String>, request: Request) -
         };
         let opened = Opened {
             app: &app,
-            path,
+            parts: &parts,
             token: &token,
             link,
         };
@@ -276,7 +275,7 @@ async fn open_post(State(app): AppRef, Path(token): Path<String>, request: Reque
         };
         let opened = Opened {
             app: &app,
-            path,
+            parts: &parts,
             token: &token,
             link,
         };

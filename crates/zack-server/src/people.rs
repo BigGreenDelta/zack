@@ -11,7 +11,7 @@ use crate::{
     oauth, set_scope,
     sync::advance,
 };
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, request::Parts};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use std::time::Duration;
@@ -426,6 +426,7 @@ async fn free(tx: &mut Tx<'_>, link: &Link, email: &str) -> Result<bool, ErrorCo
 /// for `email`. Without one, whoever holds the link is only who it says, not who that was before.
 pub(crate) async fn join(
     app: &App,
+    parts: &Parts,
     link: &Link,
     name: &str,
     email: &str,
@@ -548,7 +549,7 @@ pub(crate) async fn join(
             (actor, Some(hint))
         }
     };
-    let cookie = auth::open_browser_session(app, &mut tx, workspace, actor).await?;
+    let cookie = auth::open_browser_session(app, parts, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
     for connection in ended.into_iter().flatten() {
         app.forget(connection);

@@ -302,7 +302,7 @@ impl Lab {
         let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
         let asked = self.ask_device(&key).await.is(200).json();
-        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+        let path = card_of(&asked);
         self.act(&path, cookie, &[("action", "approve")])
             .await
             .is(303);
@@ -394,6 +394,11 @@ impl Agent {
     }
 }
 
+/// The path of the page where this request is approved, as the asking computer shows it.
+fn card_of(asked: &Value) -> String {
+    let link = asked["verification_uri_complete"].as_str().unwrap();
+    link.strip_prefix(ORIGIN).unwrap().into()
+}
 fn form(fields: &[(&str, &str)]) -> String {
     let escape = |text: &str| -> String {
         text.bytes()
@@ -1288,6 +1293,11 @@ async fn a_role_changes_at_once() {
             .await
             .is(400);
     }
+    // A name that reads as another one.
+    for name in ["No\u{200B}or", "\u{202E}rooN", "Noor\nMara"] {
+        let fields = [("action", "invite"), ("name", name), ("role", "member")];
+        lab.act("/people", &owner, &fields).await.is(400);
+    }
     let roles: Value = sqlx::query_scalar(
         "SELECT jsonb_agg(safe_changes->0->>'after' ORDER BY sync_seq) FROM audit_events WHERE op='person.role'",
     )
@@ -1311,7 +1321,7 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
     let waiting = lab.ask_device(&key).await.is(200).json();
-    let path = format!("/connect/{}", waiting["user_code"].as_str().unwrap());
+    let path = card_of(&waiting);
     lab.act(&path, &session, &[("action", "approve")])
         .await
         .is(303);
