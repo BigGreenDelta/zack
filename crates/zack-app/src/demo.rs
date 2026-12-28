@@ -564,7 +564,7 @@ fn issues() -> Vec<Issue> {
                 Stored::InProgress,
                 "checkout",
                 4,
-                "codex-hetzner",
+                "claude-macbook",
                 "4m",
                 "Reject every webhook whose signature does not match. Unsigned events currently reach the ledger, so a forged call could mark an order as paid.",
             )
