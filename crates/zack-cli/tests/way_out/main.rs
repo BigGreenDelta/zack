@@ -328,14 +328,12 @@ fn an_empty_file_goes_only_where_zack_made_it() {
                 }
             }
             if case == "back" {
-                home.connect(false);
                 for (n, file) in files.iter().enumerate() {
                     fs::remove_file(home.at(file)).unwrap();
                     fs::rename(home.at(&format!("dot/{n}")), home.at(file)).unwrap();
                 }
             }
-            // Without another connect the list still names the other place, so the entry stays.
-            if again || case == "back" {
+            if again {
                 home.connect(true);
             }
             let (gone, said) = home.disconnect();
@@ -343,7 +341,8 @@ fn an_empty_file_goes_only_where_zack_made_it() {
             for file in &files {
                 let at = home.at(file);
                 let stays = match case {
-                    "untouched" => false,
+                    // Back in its place it is the file of the list again.
+                    "untouched" | "back" => false,
                     "folder" => file.contains('/'),
                     _ => true,
                 };
@@ -360,6 +359,22 @@ fn an_empty_file_goes_only_where_zack_made_it() {
             }
         }
     }
+}
+/// The list followed a file to the other place, and then the person took it back. No list says
+/// that this entry is Zack's, so it stays and is named.
+#[test]
+fn an_entry_that_was_moved_twice_stays_and_is_named() {
+    let home = Home::new();
+    home.write(CURSOR, sample(CURSOR));
+    let (place, _) = move_behind_link(&home, 0, CURSOR);
+    home.connect(false);
+    fs::remove_file(home.at(CURSOR)).unwrap();
+    fs::rename(&place, home.at(CURSOR)).unwrap();
+    let before = home.read(CURSOR);
+    let (gone, said) = home.disconnect();
+    assert!(!gone, "{said}");
+    assert!(said.contains("Cursor still starts Zack"), "{said}");
+    assert_eq!(home.read(CURSOR), before);
 }
 /// The person moves the file or its link while Zack works on it.
 #[test]

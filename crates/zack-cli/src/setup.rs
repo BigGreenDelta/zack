@@ -18,6 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+use zack_proto::place::{APP_ID as ID, APP_LIST, LINUX_APP, LINUX_AROUND};
 
 #[derive(Subcommand)]
 pub enum Setup {
@@ -58,7 +59,6 @@ pub async fn run(homes: &Homes, action: Setup) -> Result<()> {
     }
 }
 
-const ID: &str = "io.github.duozokker.zack";
 /// The identifier in the property list of an app. Nothing else in the file says whose app it is.
 fn bundle_id(app: &Path) -> Option<String> {
     let text = fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
@@ -102,7 +102,7 @@ impl Viewer {
     fn at(home: &Path) -> Self {
         Self {
             link: home.join(".local/bin/zack-app"),
-            program: home.join(".local/lib/zack-app/bin/zack-app"),
+            program: home.join(LINUX_APP).join("bin/zack-app"),
         }
     }
     fn is_linked(&self) -> bool {
@@ -157,7 +157,7 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
         receipt.link(&command, &target)?;
         commands::print_line(&format!("Zack is in {}", apps.display()))?;
     } else if let Some(viewer) = viewer {
-        place_viewer(receipt, &viewer, &new.from.join("bin/zack-app"))?;
+        place_viewer(receipt, home, &viewer, &new.from.join("bin/zack-app"))?;
         // The app brings the command and updates both together.
         receipt.link(&command, &viewer.program.with_file_name("zack"))?;
         commands::print_line("Zack is in your applications")?;
@@ -169,13 +169,10 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
     on_path(receipt, &new.shell, &new.bin)?;
     remember(receipt, store, &new.origin)
 }
-fn place_viewer(receipt: &Receipt, viewer: &Viewer, from: &Path) -> Result<()> {
-    for path in [&viewer.link, &viewer.program] {
-        // `~/.local/lib/zack-app` is the app's own.
-        let dir = path
-            .ancestors()
-            .nth(if path == &viewer.link { 1 } else { 3 });
-        dir.map_or(Ok(()), |dir| receipt.folder(dir))?;
+fn place_viewer(receipt: &Receipt, home: &Path, viewer: &Viewer, from: &Path) -> Result<()> {
+    // `LINUX_AROUND` itself is the app's own.
+    for path in [&viewer.link, &home.join(LINUX_AROUND)] {
+        path.parent().map_or(Ok(()), |dir| receipt.folder(dir))?;
     }
     let new = fs::read(from).at(from.display())?;
     receipt.expect(What::App, &viewer.program, &digest(&new))?;
@@ -502,9 +499,7 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     commands::print_line("Zack is removed")
 }
 fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
-    if app.extension().is_none()
-        && let Some(now) = updated(app)
-    {
+    if let Some(now) = updated(app) {
         receipt.expect(What::App, app, &now)?;
     }
     if app.extension().is_none() && receipt.state(app) == State::Ours {
@@ -525,7 +520,7 @@ fn updated(program: &Path) -> Option<String> {
         files: BTreeMap<String, String>,
     }
     let root = fs::canonicalize(program.ancestors().nth(2)?).ok()?;
-    let own: Own = serde_json::from_slice(&fs::read(root.join("zack-files.json")).ok()?).ok()?;
+    let own: Own = serde_json::from_slice(&fs::read(root.join(APP_LIST)).ok()?).ok()?;
     let name = program.strip_prefix(program.ancestors().nth(2)?).ok()?;
     let now = digest(&fs::read(program).ok()?);
     let same = own.files.get(name.to_str()?) == Some(&now);

@@ -106,7 +106,7 @@ fn release() -> &'static Release {
         let release = dir.join("release");
         let zack = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_zack"));
         // Like the real one, it looks after its own files and refuses those of others.
-        let app = r#"lib="$HOME/.local/lib/zack-app" bin="$HOME/.local/bin/zack-app"
+        let app = r#"lib="$HOME/.local/lib/zack-app/app" bin="$HOME/.local/bin/zack-app"
 case $1 in
 --install-linux)
   mkdir -p "$lib/bin" "$HOME/.local/bin"; cp "$0" "$lib/bin/zack-app"; cp "${0%-app}" "$lib/bin/zack"
@@ -114,7 +114,7 @@ case $1 in
   ln -sfn "$lib/bin/zack-app" "$bin";;
 --uninstall-linux)
   if [ "$(readlink "$bin")" = "$lib/bin/zack-app" ]; then rm -f "$bin"; fi
-  rm -rf "$lib"; rmdir "$HOME/.local/lib" 2>/dev/null || :;;
+  rm -rf "$HOME/.local/lib/zack-app"; rmdir "$HOME/.local/lib" 2>/dev/null || :;;
 esac"#;
         for system in ["unknown-linux-gnu", "apple-darwin"] {
             program(&release.join(format!("zack-x86_64-{system}")), &zack);
