@@ -19,6 +19,7 @@ WORKDIR /app
 COPY --from=model /model ./model
 COPY --from=build /src/target/release/zack-server /src/target/release/zack /usr/local/bin/
 COPY migrations ./migrations
+COPY licenses ./licenses
 # Railway passes RAILWAY_GIT_COMMIT_SHA. Elsewhere use --build-arg ZACK_GIT_SHA=...
 ARG ZACK_GIT_SHA
 ARG RAILWAY_GIT_COMMIT_SHA

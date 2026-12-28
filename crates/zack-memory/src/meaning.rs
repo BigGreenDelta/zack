@@ -3,9 +3,10 @@
 //! and search stays a word search.
 use crate::{
     Tx,
+    asked::Asked,
     index::FOLDED,
     scope::{OBJECTS, Viewer, open},
-    search::{Found, QUERY, SCORE, named, split_query, vector_literal},
+    search::{Found, SCORE, named, query, split_query, vector_literal},
     wire::db,
 };
 use zack_proto::*;
@@ -75,16 +76,21 @@ pub async fn available(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
         .map_err(db)
 }
 
-/// Lists everything this model has not read yet, behind what is written from now on. Needed
-/// once per start. After that the database keeps the list itself.
+/// Lists everything this model has not read as it is now, behind what is written from now on.
+/// Needed once per start. After that the database keeps the list itself. A passage that says
+/// it was made from another text is made again, however that came about.
 pub async fn renew(tx: &mut Tx<'_>, workspace: Id, model: &str) -> Result<(), ErrorCode> {
-    sqlx::query(
-        "INSERT INTO search_unread(workspace_id,document_id,since)
-         SELECT $1,d.id,to_timestamp(0) FROM search_documents d JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-         WHERE d.workspace_id=$1 AND e.kind<>'actor' AND NOT EXISTS (SELECT FROM search_passages p
-            WHERE p.workspace_id=$1 AND p.document_id=d.id AND p.model=$2 AND p.digest IS NOT NULL)
-         ON CONFLICT DO NOTHING",
-    )
+    sqlx::query(&format!(
+        "WITH {OBJECTS} INSERT INTO search_unread(workspace_id,document_id,since)
+         SELECT $1,d.id,clock_timestamp()-interval '1000 years' FROM search_documents d
+         JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+         LEFT JOIN objects o ON o.kind=e.kind AND o.id=e.object_id
+         WHERE d.workspace_id=$1 AND e.kind<>'actor' AND (
+            SELECT bool_and(p.model=$2 AND coalesce(p.digest=t.digest,false)) FROM (SELECT {READ} AS digest OFFSET 0) t
+            JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id
+         ) IS NOT TRUE
+         ON CONFLICT DO NOTHING"
+    ))
     .bind(workspace)
     .bind(model)
     .execute(&mut **tx)
@@ -149,8 +155,9 @@ pub fn prepare(model: &dyn Model, title: &str, body: &str) -> Option<Ready> {
     passages.into_iter().map(read).collect()
 }
 
-/// Replaces the passages of a document that still exists. A title that was changed meanwhile
-/// has moved `since`, so the document stays on the list. Until then its digest does not fit.
+/// Replaces the passages of a document, if they were made from the text it has now. Whoever
+/// takes the document off the list may write. A server that read an older version, or was
+/// overtaken by another one, finds its line gone or changed and leaves everything as it is.
 pub async fn store(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -158,29 +165,28 @@ pub async fn store(
     source: &Source,
     ready: &Ready,
 ) -> Result<bool, ErrorCode> {
-    let alive: Option<Id> = sqlx::query_scalar(
-        "SELECT id FROM search_documents WHERE workspace_id=$1 AND id=$2 FOR KEY SHARE",
-    )
-    .bind(workspace)
-    .bind(source.document)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?;
-    if alive.is_none() {
-        return Ok(false);
-    }
+    // In the order a writer takes them, the document before its line on the list.
     for sql in [
-        "DELETE FROM search_unread WHERE workspace_id=$1 AND document_id=$2 AND since=$3",
-        "DELETE FROM search_passages WHERE workspace_id=$1 AND document_id=$2 AND $3::timestamptz IS NOT NULL",
+        "SELECT id FROM search_documents WHERE workspace_id=$1 AND id=$2 AND $3::timestamptz IS NOT NULL FOR KEY SHARE",
+        "DELETE FROM search_unread WHERE workspace_id=$1 AND document_id=$2 AND since=$3 RETURNING document_id",
     ] {
-        sqlx::query(sql)
+        let mine: Option<Id> = sqlx::query_scalar(sql)
             .bind(workspace)
             .bind(source.document)
             .bind(source.since)
-            .execute(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db)?;
+        if mine.is_none() {
+            return Ok(false);
+        }
     }
+    sqlx::query("DELETE FROM search_passages WHERE workspace_id=$1 AND document_id=$2")
+        .bind(workspace)
+        .bind(source.document)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     // Its next revision puts it on the list again.
     let Some(digest) = &source.digest else {
         return Ok(false);
@@ -218,13 +224,16 @@ pub(crate) async fn found(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     question: &Question,
+    asked: &Asked,
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
 ) -> Result<Vec<Found>, ErrorCode> {
     // The nearest few hundred are enough, unless the reader may not see most of them.
     for most in [600, 6_000, i64::MAX] {
-        if let Some(found) = found_among(tx, viewer, question, input, kinds, at, most).await? {
+        if let Some(found) =
+            found_among(tx, viewer, question, asked, input, kinds, at, most).await?
+        {
             return Ok(found);
         }
     }
@@ -238,27 +247,20 @@ async fn found_among(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     question: &Question,
+    asked: &Asked,
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
     most: i64,
 ) -> Result<Option<Vec<Found>>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
-    // A match has all words of the query as one of the dictionaries reads them. So it has the
-    // longest, which few texts share. With an operator a text can match without it.
-    let operator = |w: &str| w.eq_ignore_ascii_case("or");
-    let known = |c: char| c.is_alphanumeric() || c.is_whitespace() || "?!.,:;".contains(c);
-    let plain = input.query.chars().all(known)
-        && !input
-            .query
-            .split(|c: char| !c.is_alphanumeric())
-            .any(operator);
-    let sharing = if plain {
-        "d.id=ANY(ARRAY(SELECT document_id FROM search_postings WHERE workspace_id=$1 AND term=ANY(ARRAY(
-            SELECT DISTINCT ON (n) 'w'||word FROM (VALUES (1,to_tsvector('german',$6)),(2,to_tsvector('english',$6)),(3,to_tsvector('simple',$6))) t(n,ts),
-                unnest(tsvector_to_array(ts)) word ORDER BY n,length(word) DESC,word)))) AND"
+    let [typed, alike] = asked.all();
+    // With the terms of every word the index alone says which texts have them all. With an operator
+    // every text is read.
+    let matching = if asked.many > 0 {
+        "counted c JOIN search_documents d ON c.has=$16 AND d.workspace_id=$1 AND d.id=c.doc"
     } else {
-        ""
+        "search_documents d WHERE d.workspace_id=$1 AND d.ts_multi @@ q.multi"
     };
     let only = if kinds.is_some() {
         "AND document_id IN (SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
@@ -283,10 +285,11 @@ async fn found_among(
         Option<i64>,
     );
     // `OFFSET 0` keeps Postgres from reading texts that the condition before it leaves out.
-    // Letters are compared with the 50 nearest texts: one that differs from the query by a typo
-    // is among them. What the model has not read, or never reads, is compared as a whole.
+    // Letters are compared with the 50 nearest passages, and with the whole of the ten texts that
+    // have most of the words, wherever their meaning is. So the closest spelling is found when no text
+    // has all of them. What the model has not read, or never reads, is compared as a whole.
     let rows: Vec<Columns> = sqlx::query_as(&format!(
-        "WITH {OBJECTS}, {QUERY}, taken AS MATERIALIZED (
+        "WITH {OBJECTS}, {query}, taken AS MATERIALIZED (
             SELECT * FROM (SELECT document_id,ordinal,digest,-(embedding <#> (SELECT $10::vector)) AS near
                 FROM search_passages WHERE workspace_id=$1 AND model=$9 AND embedding IS NOT NULL {only}) p
             ORDER BY near DESC,document_id,ordinal LIMIT $12
@@ -298,26 +301,34 @@ async fn found_among(
             UNION SELECT document_id FROM search_passages WHERE workspace_id=$1 AND embedding IS NULL
             UNION SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
                 WHERE e.workspace_id=$1 AND e.kind='actor'
+         ), counted AS MATERIALIZED (
+            SELECT p.document_id AS doc,count(DISTINCT t.n) AS has FROM unnest($13::int[],$14::text[]) t(n,term)
+                JOIN search_postings p ON p.workspace_id=$1 AND p.term=t.term
+                GROUP BY p.document_id HAVING count(DISTINCT t.n)*2>=$16
+         ), partly AS MATERIALIZED (
+            SELECT doc,has FROM counted WHERE has<$16 ORDER BY has DESC,doc LIMIT $12/4
          ), texts AS MATERIALIZED (
-            SELECT doc,max(words) AS words,bool_or(whole) AS whole FROM (
-                SELECT d.id AS doc,{SCORE} AS words,false AS whole
-                    FROM q,search_documents d WHERE d.workspace_id=$1 AND {sharing} d.ts_multi @@ q.multi
-                UNION ALL SELECT document_id,NULL,false FROM nearest
-                UNION ALL SELECT doc,NULL,true FROM unread
+            SELECT doc,max(words) AS words,bool_or(whole) AS whole,max(has) AS has FROM (
+                SELECT d.id AS doc,{SCORE} AS words,false AS whole,NULL::bigint AS has FROM q,{matching}
+                UNION ALL SELECT document_id,NULL,false,NULL FROM nearest
+                UNION ALL SELECT doc,NULL,true,NULL FROM unread
+                UNION ALL SELECT doc,NULL,false,has FROM partly
             ) x GROUP BY doc
          ), known AS MATERIALIZED (
-            SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.doc,t.words,t.whole,n.near,n.ordinal,n.digest
+            SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.doc,t.words,t.whole,t.has,n.near,n.ordinal,n.digest,
+                    t.words IS NOT NULL AND d.ts_multi @@ q.multi AS exact
                 FROM q,texts t LEFT JOIN nearest n ON n.document_id=t.doc
                 JOIN LATERAL (SELECT * FROM search_documents WHERE workspace_id=$1 AND id=t.doc LIMIT 1) d ON true
                 JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
                 WHERE $8='' OR NOT d.ts_multi @@ q.excluded
             UNION ALL
-            SELECT kind,object_id,NULL,NULL,NULL,true,NULL,NULL,NULL FROM search_sources
+            SELECT kind,object_id,NULL,NULL,NULL,true,NULL,NULL,NULL,NULL,NULL FROM search_sources
                 WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
          ), visible AS MATERIALIZED (
-            SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,k.doc,k.ordinal,k.whole,f.body AS folded,k.near AS close,
+            SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,k.doc,k.ordinal,k.whole,k.has,f.body AS folded,k.near AS close,
                 CASE WHEN k.near>=$11 AND k.digest={READ} THEN k.near END AS near,
-                coalesce(k.words,CASE WHEN f.ts @@ q.multi THEN ts_rank_cd(f.ts,q.multi) END) AS words,
+                coalesce(k.words,CASE WHEN f.ts @@ q.alike THEN ts_rank_cd(f.ts,q.alike) END) AS words,
+                coalesce(k.exact,f.ts @@ q.multi) AS exact,
                 {named} AS named
             FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
             LEFT JOIN LATERAL (
@@ -329,28 +340,34 @@ async fn found_among(
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
             AND {open}
          ), spelled AS (
-            SELECT v.*,l.alike FROM (SELECT *,row_number() OVER (ORDER BY close DESC NULLS LAST,kind,id) AS turn FROM visible) v
+            SELECT v.*,l.alike FROM (SELECT *,bool_or(words IS NOT NULL) OVER () AS said,bool_or(exact) OVER () AS typed,
+                row_number() OVER (ORDER BY close DESC NULLS LAST,kind,id) AS turn,
+                row_number() OVER (ORDER BY has DESC NULLS LAST,doc) AS most FROM visible) v
             CROSS JOIN q LEFT JOIN LATERAL (
                 SELECT greatest(similarity(t.title,q.fuzzy),word_similarity(q.fuzzy,t.title),word_similarity(q.fuzzy,t.body)) AS alike,
                     similarity(t.title,q.fuzzy) AS title FROM (
                     SELECT CASE WHEN v.kind IN ('fact','comment') THEN '' ELSE lower(v.title) END AS title,
                         CASE WHEN v.folded IS NOT NULL THEN v.folded
-                            WHEN v.whole THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
+                            WHEN v.whole OR v.has IS NOT NULL AND v.most<=10 AND NOT v.said THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
                         END AS body) t
-                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=50 OFFSET 0
+                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=50 OR v.has IS NOT NULL AND v.most<=10 AND NOT v.said OFFSET 0
             ) l ON l.alike>=0.35::float8 OR l.title>=0.3::float8
          ), ranked AS (
             SELECT kind,id,rev,title,at,source_ref,named,words IS NOT NULL AS said,alike,
                 CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY words DESC NULLS LAST,kind='fact',kind,id) END AS words,
                 CASE WHEN alike IS NOT NULL THEN row_number() OVER (ORDER BY alike DESC NULLS LAST,kind='fact',kind,id) END AS letters,
                 CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
-            FROM spelled
-         ) SELECT (SELECT count(*) FROM taken)<$12 AND (SELECT count(*) FROM nearest)<$12/4
-                OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM nearest))>=100 AS complete,
+            FROM (SELECT kind,id,rev,title,at,source_ref,named,alike,near,
+                    CASE WHEN exact OR NOT coalesce(typed,false) THEN words END AS words FROM spelled) s
+         ) SELECT ((SELECT count(*) FROM taken)<$12 AND (SELECT count(*) FROM nearest)<$12/4
+                    OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM nearest))>=100)
+                AND ((SELECT count(*) FROM partly)<$12/4 OR EXISTS (SELECT FROM visible WHERE words IS NOT NULL)
+                    OR (SELECT count(*) FROM visible WHERE has IS NOT NULL)>=10) AS complete,
                 kind,id,rev,title,at,source_ref,named,said,CASE WHEN words<=100 THEN words END,
                 CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
             FROM (SELECT) one LEFT JOIN ranked ON named OR words<=100 OR letters<=100 OR near<=100",
+        query = query(15, 17),
         named = named(),
         open = open("o.kind", "o.id"),
     ))
@@ -366,6 +383,11 @@ async fn found_among(
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
     .bind(most)
+    .bind(&asked.number)
+    .bind(&asked.term)
+    .bind(typed)
+    .bind(asked.many)
+    .bind(alike)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -410,7 +432,7 @@ fn passages(body: &str) -> Vec<Passage> {
     let mut lines = without_front_matter(body).lines().peekable();
     let mut columns: Option<String> = None;
     let mut fenced = false;
-    while let Some(line) = lines.next() {
+    while let Some(line) = lines.next().filter(|_| out.done.len() < MOST) {
         let line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
             fenced = !fenced;
@@ -505,14 +527,15 @@ impl Splitter {
         if std::mem::take(&mut self.bare) && !self.heading.is_empty() {
             self.done.push(Passage {
                 heading: String::new(),
-                text: cut(&self.heading).next().unwrap_or_default().to_owned(),
+                text: self.heading.clone(),
             });
         }
     }
     fn heading(&mut self, text: &str) {
         self.flush();
         self.unused();
-        self.heading = text.to_owned();
+        // It is repeated for every passage below it.
+        self.heading = cut(text).next().unwrap_or_default().to_owned();
         self.bare = true;
     }
 }
@@ -620,5 +643,14 @@ mod tests {
         assert_eq!(split(&"Ein Satz. ".repeat(100_000)).len(), MOST);
         // One line without a break. Looking back at every letter would take minutes.
         assert_eq!(split(&"x".repeat(1_000_000)).len(), MOST);
+        // A heading without a break is not copied whole for every passage.
+        let endless = format!(
+            "# {}\n{}",
+            "x".repeat(1_000_000),
+            "Ein Satz.\n\n".repeat(100_000)
+        );
+        let parts = split(&endless);
+        assert_eq!(parts.len(), MOST);
+        assert!(parts.iter().all(|(h, _)| h.chars().count() < LONG));
     }
 }

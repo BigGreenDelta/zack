@@ -1,5 +1,6 @@
 //! Page history, temporal facts, graph, retrieval and portable exports.
 //! Every function runs on the caller's transaction and never commits.
+mod asked;
 pub mod export;
 pub mod facts;
 pub mod graph;

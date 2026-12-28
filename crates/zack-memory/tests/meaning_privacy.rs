@@ -115,13 +115,23 @@ impl World {
             .await
             .unwrap()
     }
-    async fn store(&self, source: &Source) {
+    async fn store(&self, source: &Source) -> bool {
         let ready = meaning::prepare(&Triples, &source.title, &source.body).unwrap();
         let mut tx = self.begin(Id::nil(), false).await;
-        meaning::store(&mut tx, self.workspace, "triples", source, &ready)
+        let stored = meaning::store(&mut tx, self.workspace, "triples", source, &ready)
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        stored
+    }
+    /// What a start of the server puts on the list.
+    async fn renew(&self) -> usize {
+        let mut tx = self.begin(Id::nil(), false).await;
+        meaning::renew(&mut tx, self.workspace, "triples")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        self.waiting(50).await.len()
     }
     async fn read(&self, limit: i64) -> usize {
         let waiting = self.waiting(limit).await;
@@ -440,15 +450,78 @@ async fn a_passage_counts_only_for_the_text_it_was_made_from() {
     w.sql("UPDATE search_passages SET digest=NULL WHERE workspace_id=$1")
         .await;
     assert_eq!(calibrate().await, last, "shown from the page itself");
-    let mut tx = w.begin(Id::nil(), false).await;
-    meaning::renew(&mut tx, w.workspace, "triples")
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    w.renew().await;
     let new = w.page(w.ada, "workspace", "New", "Just written.").await;
     w.refresh(&[(EntityKind::Page, new)]).await;
     let waiting = w.waiting(50).await;
     assert_eq!(waiting.len(), 6);
     assert_eq!(waiting[0].body, "Just written.");
+    w.done().await;
+}
+
+/// Two servers read the same list. The one that began with an older text and ends last must not
+/// write it over the newer one, and what is wrong already is found by the next start.
+#[tokio::test]
+async fn a_slower_server_leaves_the_newer_result_alone() {
+    let w = World::new().await;
+    let (issue, comment, fact) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let zoo = w.page(w.ada, "workspace", "Elephants at the zoo", "").await;
+    w.sql(&format!(
+        "INSERT INTO issues(workspace_id,id,number,title,body,creator_id) VALUES ($1,'{issue}',1,'Feeding elephants','','{}')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO comments(workspace_id,id,issue_id,author_id,body) VALUES ($1,'{comment}','{issue}','{}','Done.')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO memory_facts(workspace_id,id,page_id,kind,text,source_ref,valid_from,owner_id,author_id)
+         VALUES ($1,'{fact}','{zoo}','fact','Closed.','page:{zoo}','2026-01-01','{0}','{0}')",
+        w.ada
+    ))
+    .await;
+    let all = [
+        (EntityKind::Page, zoo),
+        (EntityKind::Issue, issue),
+        (EntityKind::Comment, comment),
+        (EntityKind::Fact, fact),
+    ];
+    w.refresh(&all).await;
+    let found = async |when: &str| {
+        for kind in [EntityKind::Comment, EntityKind::Fact] {
+            let mut input = question("Ledger review", 20);
+            input.kinds = Some(vec![kind]);
+            let hits = w.ask(w.bob, input).await.total_count;
+            assert_eq!(hits, 1, "{kind:?} {when}");
+        }
+    };
+
+    let slow = w.waiting(50).await;
+    assert_eq!(slow.len(), 4);
+    for (table, id) in [("issues", issue), ("pages", zoo)] {
+        w.sql(&format!(
+            "UPDATE {table} SET title='Ledger review',rev=rev+1 WHERE workspace_id=$1 AND id='{id}'"
+        ))
+        .await;
+    }
+    w.refresh(&all[..2]).await;
+    // Both servers have the new version, one of them is done with it first.
+    let same = w.waiting(50).await;
+    while w.read(16).await > 0 {}
+    found("after the faster server").await;
+    for source in slow.iter().chain(&same) {
+        assert!(!w.store(source).await, "written twice");
+        found("after the slower server").await;
+    }
+    assert_eq!(w.renew().await, 0, "nothing is wrong");
+
+    // As an overtaken server left it before this was checked.
+    w.sql("UPDATE search_passages SET digest=sha256('another text') WHERE workspace_id=$1")
+        .await;
+    assert_eq!(w.renew().await, 4);
+    while w.read(16).await > 0 {}
+    found("after the next start").await;
     w.done().await;
 }

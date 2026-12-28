@@ -2,6 +2,7 @@
 //! fused by reciprocal rank behind an exact name. No model is called here.
 use crate::{
     Tx,
+    asked::Asked,
     index::{self, FOLDED},
     meaning::{self, Question, READ},
     scope::{self, OBJECTS, Viewer, object_ref, open},
@@ -72,7 +73,7 @@ const CANDIDATES: &str = r#"terms AS MATERIALIZED (
     SELECT e.object_id FROM (
         SELECT p.document_id FROM search_postings p
         WHERE p.workspace_id=$1 AND p.term=ANY(ARRAY(
-            SELECT 'w'||unnest(words) FROM terms UNION ALL SELECT 't'||unnest(grams) FROM terms
+            SELECT 'w'||unnest(words) FROM terms UNION ALL SELECT 't'||unnest(grams) FROM terms UNION ALL SELECT unnest($10::text[])
         ))
         GROUP BY p.document_id
         HAVING bool_or(left(p.term,1)='w') OR count(*)*10 >= 3*(SELECT cardinality(grams) FROM terms)
@@ -81,16 +82,29 @@ const CANDIDATES: &str = r#"terms AS MATERIALIZED (
     JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
 ), "#;
 
-/// The query as both ways through the search read it. `$7` has its words without operators,
-/// `$8` what it excludes.
-pub(crate) const QUERY: &str = r#"q AS MATERIALIZED (
-    SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
-        websearch_to_tsquery('simple',$6) AS plain,
-        websearch_to_tsquery('german',$8)||websearch_to_tsquery('english',$8)||websearch_to_tsquery('simple',$8) AS excluded,
+/// The query as both ways through the search read it: with every word that matters as `multi`, with
+/// close spellings of them as `alike`. `$7` has its words without operators, `$8` what it excludes.
+/// The two parameters are [`Asked::all`].
+pub(crate) fn query(typed: u8, alike: u8) -> String {
+    let web = |config: &str, n: u8| format!("websearch_to_tsquery('{config}',${n})");
+    let all = |n: u8| {
+        ["german", "english", "simple"]
+            .map(|c| web(c, n))
+            .join("||")
+    };
+    format!(
+        r"q AS MATERIALIZED (
+    SELECT coalesce(${typed}::tsquery,{asked}) AS multi,coalesce(${alike}::tsquery,{asked}) AS alike,
+        {plain} AS plain,{excluded} AS excluded,
         btrim(lower(regexp_replace(normalize($7),'\s+',' ','g'))) AS fuzzy
-)"#;
+)",
+        asked = all(6),
+        plain = web("simple", 6),
+        excluded = all(8),
+    )
+}
 /// How well document `d` has the words.
-pub(crate) const SCORE: &str = "ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain)";
+pub(crate) const SCORE: &str = "ts_rank_cd(d.ts_multi,CASE WHEN d.ts_multi @@ q.multi THEN q.multi ELSE q.alike END)+ts_rank_cd(d.search,q.plain)";
 /// Whether the query is the whole name of object `o`. Case, spaces and marks at the ends do
 /// not matter. A fact or a comment has no name of its own.
 pub(crate) fn named() -> String {
@@ -102,8 +116,8 @@ pub(crate) fn named() -> String {
         asked = name("q.fuzzy")
     )
 }
-/// From this share of equal letters on a text is the query with a typo, or continues it.
-const TYPO: f64 = 0.5;
+/// From this share of equal letters on a text comes first when none has all the words.
+const CLOSE: f64 = 0.5;
 
 /// `document`: the search form of every eligible object. Objects written without a
 /// refresh have no current document and are folded on the fly, so nothing visible is missing.
@@ -119,13 +133,15 @@ eligible AS MATERIALIZED (
     SELECT o.ref,f.title,f.body,setweight(to_tsvector('simple',f.title),'A')||setweight(to_tsvector('simple',f.body),'B') AS search,
         to_tsvector('german',f.title||' '||f.body)||to_tsvector('english',f.title||' '||f.body)||to_tsvector('simple',f.title||' '||f.body) AS ts_multi
     FROM eligible o CROSS JOIN LATERAL (SELECT title,left(body,100000) AS body FROM (SELECT ELIGIBLE_FOLDED) x) f WHERE o.doc IS NULL
-), fts AS (
-    SELECT ref,ts_rank_cd(ts_multi,q.multi)+ts_rank_cd(search,q.plain) AS score FROM loose,q
-        WHERE ts_multi @@ q.multi OR search @@ q.plain
+), matches AS (
+    SELECT d.ref,DOCUMENT_SCORE AS score,d.ts_multi @@ q.multi OR d.search @@ q.plain AS exact
+        FROM loose d,q WHERE d.ts_multi @@ q.alike OR d.search @@ q.plain
     UNION ALL
-    SELECT o.ref,DOCUMENT_SCORE FROM q
-        JOIN search_documents d ON d.workspace_id=$1 AND (d.ts_multi @@ q.multi OR d.search @@ q.plain)
+    SELECT o.ref,DOCUMENT_SCORE,d.ts_multi @@ q.multi OR d.search @@ q.plain FROM q
+        JOIN search_documents d ON d.workspace_id=$1 AND (d.ts_multi @@ q.alike OR d.search @@ q.plain)
         JOIN eligible o ON o.doc=d.id
+), fts AS MATERIALIZED (
+    SELECT ref,score FROM (SELECT *,bool_or(exact) OVER () AS typed FROM matches) m WHERE exact OR NOT typed
 ), similarities AS MATERIALIZED (
     SELECT ref,similarity(lower(title),q.fuzzy) AS whole,word_similarity(q.fuzzy,lower(title)) AS heading,
            word_similarity(q.fuzzy,body) AS passage
@@ -144,8 +160,8 @@ eligible AS MATERIALIZED (
 /// Model and dimension are filtered before any distance is computed.
 const NEAREST: &str = r#", comparable AS MATERIALIZED (
     SELECT o.ref,d.embedding FROM eligible o JOIN search_documents d ON d.workspace_id=$1 AND d.id=o.doc,q
-    WHERE d.model=$10 AND d.embedding IS NOT NULL AND vector_dims(d.embedding)=$11 AND NOT d.ts_multi @@ q.excluded
-), nearest AS (SELECT ref,embedding <=> (SELECT $12::vector) AS score FROM comparable)"#;
+    WHERE d.model=$13 AND d.embedding IS NOT NULL AND vector_dims(d.embedding)=$14 AND NOT d.ts_multi @@ q.excluded
+), nearest AS (SELECT ref,embedding <=> (SELECT $15::vector) AS score FROM comparable)"#;
 
 /// An object with its places in the lists that name it.
 pub(crate) struct Found {
@@ -157,7 +173,7 @@ pub(crate) struct Found {
     pub source_ref: Option<String>,
     /// The query is its whole title, name or number.
     pub named: bool,
-    /// It contains the words of the query.
+    /// It contains every word that matters, or, when no text does, every one but for a slip.
     pub said: bool,
     pub words: Option<i64>,
     pub letters: Option<i64>,
@@ -167,15 +183,16 @@ pub(crate) struct Found {
 }
 impl Found {
     fn found_by(&self) -> FoundBy {
-        if self.named || self.said || self.alike.is_some_and(|a| a >= TYPO) {
+        if self.named || self.said {
             FoundBy::Words
         } else {
             FoundBy::Similarity
         }
     }
 }
-/// Best first: what is named exactly, then the closest spelling when nothing has the words,
-/// then the sum of the ranks.
+/// Best first: the issue with this number, what is named exactly, the text that has the words best
+/// or, when none has them, the closest spelling, then the sum of the ranks. The first three do not
+/// need the model, so it cannot take the first place from what the words alone put there.
 type Place = (u8, Rrf);
 
 pub async fn search(
@@ -235,13 +252,19 @@ pub async fn search_with(
         _ => None,
     };
     let vector = nearest.as_deref().zip(model);
+    let (included, excluded) = split_query(&input.query);
+    let asked = &Asked::read(tx, viewer.workspace, &input.query, &included, &excluded).await?;
+    let number = numbered(tx, viewer, &input.query).await?;
     let found = match question {
-        None => words(tx, viewer, &input, &kinds, at, vector).await?,
+        None => words(tx, viewer, asked, &input, &kinds, at, number, vector).await?,
         Some(question) => {
-            let found = meaning::found(tx, viewer, question, &input, &kinds, at).await?;
+            let found = meaning::found(tx, viewer, question, asked, &input, &kinds, at).await?;
             // A misspelled word or two can stand anywhere in a long text, so all are compared.
             if !found.iter().any(|f| f.said) && input.query.split_whitespace().count() <= 3 {
-                join(words(tx, viewer, &input, &kinds, at, vector).await?, found)
+                join(
+                    words(tx, viewer, asked, &input, &kinds, at, number, vector).await?,
+                    found,
+                )
             } else {
                 found
             }
@@ -250,11 +273,15 @@ pub async fn search_with(
     let said = found.iter().any(|f| f.said);
     let only_related = found.iter().all(|f| f.found_by() == FoundBy::Similarity);
     let place = |f: &Found| -> Place {
-        let spelled = question.is_some() && !said && f.letters == Some(1);
-        let lead = if f.named {
+        let best = f.words == Some(1);
+        let closest = !said && f.letters == Some(1) && f.alike.is_some_and(|a| a >= CLOSE);
+        let lead = if f.kind == "issue" && number == Some(f.id) {
+            3
+        } else if f.named {
             2
         } else {
-            u8::from(spelled && f.found_by() == FoundBy::Words)
+            // An agent that brings its own vector weighs it itself.
+            u8::from(vector.is_none() && (best || closest))
         };
         // Beside the server's model an exact word counts twice, so it keeps its lead over a page
         // that only means something similar.
@@ -285,7 +312,7 @@ pub async fn search_with(
             reference.clone(),
         ])
     });
-    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question, said).await?;
+    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question, asked).await?;
     let items = hits
         .into_iter()
         .map(|(reference, (_, rrf), hit)| {
@@ -315,27 +342,33 @@ pub async fn search_with(
     })
 }
 
+/// The issue that is asked for by its number.
+async fn numbered(tx: &mut Tx<'_>, viewer: &Viewer, query: &str) -> Result<Option<Id>, ErrorCode> {
+    let Some(number) = Ref::typed_issue(query) else {
+        return Ok(None);
+    };
+    sqlx::query_scalar("SELECT id FROM issues WHERE workspace_id=$1 AND number=$2")
+        .bind(viewer.workspace)
+        .bind(i64::from(number))
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)
+}
+
 /// The search by words and letters, with the vector of an agent that brings one.
+#[allow(clippy::too_many_arguments)]
 async fn words(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    asked: &Asked,
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
+    number: Option<Id>,
     nearest: Option<(&[f32], &str)>,
 ) -> Result<Vec<Found>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
-    let number: Option<Id> = match Ref::typed_issue(&input.query) {
-        Some(number) => {
-            sqlx::query_scalar("SELECT id FROM issues WHERE workspace_id=$1 AND number=$2")
-                .bind(viewer.workspace)
-                .bind(i64::from(number))
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(db)?
-        }
-        None => None,
-    };
+    let [typed, alike] = asked.all();
     // Score each body once. Evaluating the trigram operators and then the
     // scores for all survivors would parse the same large text twice.
     // Operators, phrases, negations and vectors can match without a shared
@@ -361,7 +394,7 @@ async fn words(
         );
     let channel = |number: u8, table: &str, order: &str| {
         format!(
-            "(SELECT ref,{number} AS channel,score::float8 AS score,row_number() OVER (ORDER BY score {order},ref COLLATE \"C\") AS rank FROM {table} ORDER BY rank LIMIT 100)"
+            "(SELECT ref,{number} AS channel,score::float8 AS score,row_number() OVER (ORDER BY score {order},ref LIKE 'fact:%',ref COLLATE \"C\") AS rank FROM {table} ORDER BY rank LIMIT 100)"
         )
     };
     let mut channels = vec![
@@ -375,11 +408,12 @@ async fn words(
         channels.push(channel(3, "nearest", "ASC"));
     }
     let sql = format!(
-        "WITH {OBJECTS}, {QUERY}, {documents}{extra}, ranked AS ({})
+        "WITH {OBJECTS}, {}, {documents}{extra}, ranked AS ({})
          SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,r.named,o.ref IN (SELECT ref FROM fts),r.words,r.letters,r.alike,r.near FROM
             (SELECT ref,bool_or(channel=0) AS named,min(rank) FILTER (WHERE channel=1) AS words,min(rank) FILTER (WHERE channel=2) AS letters,
                 max(score) FILTER (WHERE channel=2) AS alike,min(rank) FILTER (WHERE channel=3) AS near
              FROM ranked GROUP BY ref) r JOIN eligible o USING (ref)",
+        query(11, 12),
         channels.join(" UNION ALL ")
     );
     type Columns = (
@@ -396,7 +430,7 @@ async fn words(
         Option<f64>,
         Option<i64>,
     );
-    let mut query = sqlx::query_as::<_, Columns>(&sql)
+    let mut rows = sqlx::query_as::<_, Columns>(&sql)
         .bind(viewer.workspace)
         .bind(viewer.reader)
         .bind(input.project)
@@ -405,14 +439,17 @@ async fn words(
         .bind(&input.query)
         .bind(included)
         .bind(&excluded)
-        .bind(number);
+        .bind(number)
+        .bind(&asked.term)
+        .bind(typed)
+        .bind(alike);
     if let Some((unit, model)) = nearest {
-        query = query
+        rows = rows
             .bind(model)
             .bind(unit.len() as i32)
             .bind(vector_literal(unit));
     }
-    let rows = query.fetch_all(&mut **tx).await.map_err(db)?;
+    let rows = rows.fetch_all(&mut **tx).await.map_err(db)?;
     let found = |row: Columns| Found {
         kind: row.0,
         id: row.1,
@@ -447,28 +484,35 @@ fn join(mut rows: Vec<Found>, found: Vec<Found>) -> Vec<Found> {
     rows
 }
 
-/// Short passages around the matches, marked with `**`. With a question it is the passage
-/// that answers it best: of the three nearest, one with the words of the query first. A passage
-/// of another text than the current one is never shown. Otherwise, without a lexical match, it
-/// is the start.
+/// Short passages around the matches, marked with `**`. With a question it is the passage that
+/// answers it best. What was found by its words or letters shows them: of the three nearest
+/// passages the one with all of those the text has, or else the place in the text itself, which
+/// may be a heading or lie where the model does not read. A passage of another text than the
+/// current one is never shown. Without any match it is the start.
 async fn excerpts(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     hits: &[(String, Place, Found)],
     query: &str,
     question: Option<&Question>,
-    exact: bool,
+    asked: &Asked,
 ) -> Result<std::collections::HashMap<String, String>, ErrorCode> {
     let kinds: Vec<_> = hits.iter().map(|(_, _, h)| h.kind.clone()).collect();
     let ids: Vec<_> = hits.iter().map(|(_, _, h)| h.id).collect();
-    let words = "(websearch_to_tsquery('german',$5)||websearch_to_tsquery('english',$5)||websearch_to_tsquery('simple',$5))";
-    // No passage has all words of the query when no text has.
-    let first = if exact {
+    let shows = |(_, place, h): &(String, Place, Found)| place.0 > 0 || h.said || h.near.is_none();
+    let shows: Vec<bool> = hits.iter().map(shows).collect();
+    let web = "websearch_to_tsquery('german',$5)||websearch_to_tsquery('english',$5)||websearch_to_tsquery('simple',$5)";
+    let read = |text: &str| {
+        ["german", "english", "simple"]
+            .map(|c| format!("to_tsvector('{c}',{text})"))
+            .join("||")
+    };
+    let body = "left(coalesce(o.body,''),60000)";
+    let place = |config: &str| {
         format!(
-            "(to_tsvector('german',p.content)||to_tsvector('english',p.content)||to_tsvector('simple',p.content)) @@ {words} DESC,"
+            "ts_headline('{config}',{body},coalesce(w.here,w.every),
+                'StartSel=**,StopSel=**,MaxFragments=2,MinWords=10,MaxWords=30,FragmentDelimiter=\" … \"')"
         )
-    } else {
-        String::new()
     };
     let (passage, best) = match question {
         Some(_) => (
@@ -476,22 +520,34 @@ async fn excerpts(
             format!(
                 "LEFT JOIN LATERAL (SELECT p.content FROM (SELECT p.* FROM (SELECT {READ} AS digest OFFSET 0) r CROSS JOIN memory_entities e
                     JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
-                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL AND p.digest=r.digest
+                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$8 AND p.embedding IS NOT NULL AND p.digest=r.digest
                     WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
-                    ORDER BY p.embedding <=> (SELECT $7::vector),p.ordinal LIMIT 3) p
-                    ORDER BY {first} p.embedding <=> (SELECT $7::vector),p.ordinal LIMIT 1) b ON true"
+                    ORDER BY p.embedding <=> (SELECT $9::vector),p.ordinal LIMIT 3) p
+                    WHERE w.here IS NULL OR ({}) @@ w.here
+                    ORDER BY p.embedding <=> (SELECT $9::vector),p.ordinal LIMIT 1) b ON true",
+                read("p.content")
             ),
         ),
         None => ("NULL::text", String::new()),
     };
     let sql = format!(
-        "WITH {OBJECTS}
+        "WITH {OBJECTS}, words AS MATERIALIZED (
+            SELECT word::tsquery AS word FROM unnest($7::text[]) word UNION ALL SELECT {web} WHERE cardinality($7::text[])=0 AND numnode({web})>0
+         )
          SELECT o.kind||':'||o.id,CASE WHEN {passage} IS NOT NULL
-            THEN ts_headline('german',{passage},{words},'StartSel=**,StopSel=**,HighlightAll=true')
-            ELSE ts_headline('german',left(coalesce(o.body,''),60000),{words},
-                'StartSel=**,StopSel=**,MaxFragments=2,MinWords=10,MaxWords=30,FragmentDelimiter=\" … \"') END
-         FROM objects o JOIN unnest($3::text[],$4::uuid[]) t(kind,id) ON o.kind=t.kind AND o.id=t.id {best}
+            THEN ts_headline('german',{passage},w.every,'StartSel=**,StopSel=**,HighlightAll=true')
+            WHEN w.here IS NULL OR strpos(h.text,'**')>0 THEN h.text ELSE {} END
+         FROM objects o JOIN unnest($3::text[],$4::uuid[],$6::bool[]) t(kind,id,shows) ON o.kind=t.kind AND o.id=t.id
+         CROSS JOIN LATERAL (
+            SELECT (string_agg('('||word::text||')','&') FILTER (WHERE x.ts @@ word))::tsquery AS here,
+                coalesce(string_agg('('||word::text||')','|'),'')::tsquery AS every
+            FROM words CROSS JOIN (SELECT CASE WHEN t.shows THEN {} END AS ts OFFSET 0) x
+         ) w {best}
+         LEFT JOIN LATERAL (SELECT {} AS text OFFSET 0) h ON {passage} IS NULL
          WHERE o.id=ANY($4) AND {}",
+        place("english"),
+        read(body),
+        place("german"),
         open("o.kind", "o.id")
     );
     let mut rows = sqlx::query_as::<_, (String, String)>(&sql)
@@ -499,7 +555,9 @@ async fn excerpts(
         .bind(viewer.reader)
         .bind(kinds)
         .bind(ids)
-        .bind(query);
+        .bind(query)
+        .bind(shows)
+        .bind(&asked.alike);
     if let Some(question) = question {
         rows = rows
             .bind(&question.model)

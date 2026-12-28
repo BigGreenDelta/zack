@@ -3422,7 +3422,10 @@ impl State {
             .iter()
             .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
-        issues.sort_by_key(|i| !numbered(i));
+        // The whole name comes before names that contain it, or six of those would hide it.
+        let whole = |name: &str| name.trim().to_lowercase() == q;
+        issues.sort_by_key(|i| (!numbered(i), !whole(&i.title)));
+        let sure = issues.first().is_some_and(|i| numbered(i));
         issues.truncate(6);
         let listed: Vec<_> = issues.iter().map(|i| i.id.clone()).collect();
         let issues = issues
@@ -3440,24 +3443,28 @@ impl State {
             group("Issues", issues);
         } else {
             // Who types a name means the person, not the issues that mention them.
-            if named(&contacts) {
+            if named(&contacts) && !sure {
                 group("Contacts", std::mem::take(&mut contacts));
             }
             group("Issues", issues);
             group("Commands", cmds);
         }
         group("Contacts", contacts);
-        let projects = self.db.projects.iter().filter(|p| hit(&p.name));
+        let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
+        projects.sort_by_key(|p| !whole(&p.name));
         group(
             "Projects",
             projects
+                .into_iter()
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
                 .collect(),
         );
-        let pages = self.db.pages.iter().filter(|p| hit(&p.name));
+        let mut pages: Vec<_> = self.db.pages.iter().filter(|p| hit(&p.name)).collect();
+        pages.sort_by_key(|p| !whole(&p.name));
         group(
             "Pages",
             pages
+                .into_iter()
                 .map(|p| {
                     plain(
                         Glyph::Icon(&icons::PAGE),

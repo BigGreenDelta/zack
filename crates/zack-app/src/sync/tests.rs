@@ -3469,6 +3469,18 @@ fn the_palette_shows_what_the_server_found_by_meaning() {
             "{text}"
         );
     }
+
+    // The whole name is first, however many longer ones stand before it in the list.
+    let one = ui.state.db.issues[0].clone();
+    let longer = (1..8).map(|n| format!("Harbour rules {n}"));
+    for (n, title) in longer.chain(["Harbour rules".into()]).enumerate() {
+        let id = format!("Z-{}", 900 + n);
+        let mut issue = one.clone();
+        (issue.id, issue.title) = (id, title);
+        ui.state.db.issues.push(issue);
+    }
+    kind(&mut ui, "harbour rules");
+    assert_eq!(under(&ui.state, "Issues").as_deref(), Some("Z-907"));
 }
 
 #[test]
