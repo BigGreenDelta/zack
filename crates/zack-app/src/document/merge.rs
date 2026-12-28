@@ -235,15 +235,12 @@ fn within(a: &Range<usize>, b: &Range<usize>) -> bool {
 fn text(x: &[Block]) -> String {
     x.iter().map(Block::source).collect()
 }
-/// Both did the same to these blocks, and it cannot be meant twice: no new line, and none of several
-/// equal ones gone.
-fn agree(old: &[Block], mine: &[Block], theirs: &[Block]) -> bool {
+/// Both did the same to these blocks, and it cannot be meant twice: no new line, and none that the page
+/// has more than once, because each of them could have meant another one.
+fn agree(done: &[Change], old: &[Block], mine: &[Block], theirs: &[Block]) -> bool {
     text(mine).trim_end() == text(theirs).trim_end()
         && (old.len() == 1 && mine.len() == 1
-            || added(old, mine).is_empty()
-                && added(mine, old)
-                    .iter()
-                    .all(|gone| mine.iter().all(|b| face(b) != face(gone))))
+            || added(old, mine).is_empty() && done.iter().all(|c| c.twins.is_empty()))
 }
 
 /// The page with what both sides changed since `base`. Two equal pages can still be a question: both
@@ -334,7 +331,7 @@ fn join(
         (at, here) = (over.end, [mine.end, theirs.end]);
         let (old, mine, theirs) = (&b[over], &m[mine], &t[theirs]);
         let by = |side: usize| now.iter().any(|c| c.side == side);
-        let clash = by(0) && by(1) && !agree(old, mine, theirs);
+        let clash = by(0) && by(1) && !agree(now, old, mine, theirs);
         let take = if clash || !by(1) { mine } else { theirs };
         if clash {
             let tail = take.last().map_or(0, |b| b.tail.len());

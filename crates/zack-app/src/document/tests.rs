@@ -397,10 +397,12 @@ fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool 
     }
     false
 }
+/// No list line has the words of a paragraph: made into one it would be that paragraph for everybody who
+/// only sees the pages, and nobody could ask.
 const WORDS: &[&str] = &[
     "A",
     "B",
-    "- A",
+    "- two",
     "- one",
     "C\n\n    D",
     "# E",
@@ -424,7 +426,31 @@ fn a_merge_is_one_after_the_other_or_a_question() {
                 apart.pop();
             }
         }
-        asks_or_is_one_after_the_other(&apart, &a, &b);
+        // Only what can be done to this page: throwing away the rest would leave next to nothing.
+        let names = apart.iter().map(|n| WORDS[*n].to_string());
+        let base = Named(names.enumerate().collect());
+        let able = |acts: Vec<Act>| -> Vec<Act> {
+            let mut now = base.clone();
+            let near = acts.into_iter().map(|(what, at, to)| match what {
+                0 => (what, at, to),
+                _ => (what, at % apart.len(), to % apart.len()),
+            });
+            let done = near.filter(|act| {
+                let mut next = now.clone();
+                let done = next.act(*act, 0, "", true);
+                if done {
+                    now = next;
+                }
+                done
+            });
+            let done: Vec<Act> = done.collect();
+            // What somebody does to a line and then deletes it is nothing.
+            let gone = |n: usize, at| done[n + 1..].iter().any(|act| act.0 == 1 && act.1 == at);
+            let all = done.iter().enumerate();
+            let left = all.filter(|(n, act)| act.0 == 0 || !gone(*n, act.1));
+            left.map(|x| *x.1).collect()
+        };
+        asks_or_is_one_after_the_other(&apart, &able(a), &able(b));
     })
     .runs(runs(40_000))
     .check();
@@ -432,7 +458,7 @@ fn a_merge_is_one_after_the_other_or_a_question() {
 /// What the random pages found once.
 #[test]
 fn what_went_wrong_before_is_asked() {
-    let found: [(&[usize], &[Act], &[Act]); 6] = [
+    let found: [(&[usize], &[Act], &[Act]); 7] = [
         // Both add the same line at the end, and one of them writes somewhere else.
         (&[0, 1], &[(0, 1, 0)], &[(4, 0, 0), (0, 1, 0)]),
         (&[1, 5, 0, 1, 3], &[(0, 4, 0)], &[(4, 1, 0), (0, 4, 0)]),
@@ -443,6 +469,8 @@ fn what_went_wrong_before_is_asked() {
         (&[4, 1, 4, 1], &[(4, 0, 0)], &[(2, 0, 0)]),
         // One writes in the first of two equal lines, the other one deletes it and adds another line.
         (&[2, 2], &[(4, 0, 0)], &[(0, 1, 0), (1, 0, 0)]),
+        // Each moves another one of two equal lines, and both pages look the same.
+        (&[0, 0, 1], &[(2, 1, 1)], &[(2, 0, 0)]),
     ];
     for (page, a, b) in found {
         assert!(
