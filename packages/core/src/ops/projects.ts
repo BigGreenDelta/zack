@@ -29,6 +29,7 @@ import {
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
+import { meetingEvents, timelineVisible } from "../meetings/visibility.ts";
 import {
   freeSlug,
   pickProjectColor,
@@ -371,6 +372,7 @@ async function roadmap(ctx: RunContext, projectId: string) {
       .from(s.timelineEntry)
       .where(
         and(
+          timelineVisible(ctx.actor),
           eq(s.timelineEntry.projectId, projectId),
           eq(s.timelineEntry.kind, "milestone"),
           gte(
@@ -938,6 +940,7 @@ async function similarEntries(
     .innerJoin(s.actor, eq(s.actor.id, s.timelineEntry.actorId))
     .where(
       and(
+        timelineVisible(ctx.actor),
         projectId
           ? eq(s.timelineEntry.projectId, projectId)
           : isNull(s.timelineEntry.projectId),
@@ -1052,6 +1055,7 @@ const timelineList = defineOp({
       .leftJoin(s.task, eq(s.task.id, s.timelineEntry.taskId))
       .where(
         and(
+          timelineVisible(ctx.actor),
           parent ? eq(s.timelineEntry.projectId, parent.id) : undefined,
           level ? lte(s.timelineEntry.level, level) : undefined,
           kind ? eq(s.timelineEntry.kind, kind) : undefined,
@@ -1075,7 +1079,15 @@ const timelineRemove = defineOp({
     const [row] = await ctx.db
       .select()
       .from(s.timelineEntry)
-      .where(eq(s.timelineEntry.id, id));
+      .where(and(eq(s.timelineEntry.id, id), timelineVisible(ctx.actor)));
+    // Removal records the full entry in history, including its title.
+    if (row?.sourceId) {
+      const meeting = await ctx.db.query.meeting.findFirst({
+        columns: { ownerId: true, sharedAt: true },
+        where: eq(s.meeting.sourceId, row.sourceId),
+      });
+      if (meeting) ctx.audit.restrictTo(meetingEvents(meeting));
+    }
     const plan = new Deletion(ctx, id, dryRun);
     plan.remove(
       "timeline",

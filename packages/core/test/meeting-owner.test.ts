@@ -148,6 +148,93 @@ beforeAll(async () => {
 afterAll(async () => database?.close());
 
 describe("one meeting, one owner", () => {
+  it("keeps timeline entries linked to a private meeting with its owner until shared", async () => {
+    const added = await callOp(
+      as(jonas, { extractor: new FakeExtractor(none) }),
+      "meeting.add",
+      { title: "Planning", text: "Discuss the next release." },
+    );
+    await drain();
+    const meeting = await row(added.id);
+    expect(meeting.sourceId).toBeTruthy();
+    const [project] = await database.db
+      .select()
+      .from(s.project)
+      .where(eq(s.project.slug, "intern"));
+    // Meeting extraction does not create this link. Exercise the read guard
+    // with a stored entry that points at the private source.
+    const title = "Kingfisher milestone";
+    const [entry] = await database.db
+      .insert(s.timelineEntry)
+      .values({
+        projectId: project.id,
+        actorId: jonas.id,
+        sourceId: meeting.sourceId,
+        title,
+        at: now.toISOString(),
+        kind: "milestone",
+      })
+      .returning();
+    const [personal, other, limited] = await database.db
+      .insert(s.actor)
+      .values(
+        [jonas, mara, toni].map((person) => ({
+          kind: "agent" as const,
+          name: `${person.name} helper`,
+          handle: `${person.handle}-helper`,
+          ownerId: person.id,
+        })),
+      )
+      .returning();
+    await callOp(as(toni), "access.limit", {
+      agent: limited.handle,
+      projects: [{ project: "intern", level: "edit" }],
+    });
+    const check = async (actor: Actor, visible: boolean) => {
+      const { timeline } = await callOp(as(actor), "search", {
+        query: "Kingfisher",
+      });
+      const list = await callOp(as(actor), "timeline.list", {
+        project: "intern",
+      });
+      const { roadmap } = await callOp(as(actor), "project.get", {
+        slug: "intern",
+        brief: true,
+      });
+      for (const rows of [timeline, list, roadmap])
+        expect(
+          rows?.some((entry) => entry.title === title),
+          actor.handle,
+        ).toBe(visible);
+    };
+    for (const actor of [jonas, personal]) await check(actor, true);
+    const others = [toni, mara, other, limited];
+    for (const actor of others) await check(actor, false);
+    await expect(
+      callOp(as(toni), "timeline.remove", { id: entry.id, dryRun: true }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const removed = await callOp(as(jonas), "timeline.remove", {
+      id: entry.id,
+    });
+    const history = (actor: Actor) =>
+      callOp(as(actor), "history.list", {
+        entity: "timeline",
+        entityId: entry.id,
+      });
+    expect(JSON.stringify(await history(jonas))).toContain(title);
+    for (const actor of others) {
+      expect(await history(actor)).toEqual([]);
+      const brief = await callOp(as(actor), "prime", {
+        since: "2026-12-08T11:00:00Z",
+        topic: "Kingfisher",
+      });
+      expect(JSON.stringify(brief)).not.toContain(entry.id);
+    }
+    await callOp(as(jonas), "history.revert", { id: removed.eventId ?? "" });
+    await callOp(as(jonas), "meeting.file", { id: added.id, team: true });
+    for (const actor of others) await check(actor, true);
+  });
+
   it("belongs to its organizer, who alone sees it and gets the one card", async () => {
     const meeting = await meet(
       ["toni", "jonas", "mara"],

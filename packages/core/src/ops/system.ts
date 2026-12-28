@@ -62,7 +62,11 @@ import {
   workspaceLanguage,
 } from "../language.ts";
 import { type ManualItem, manualItems, renderManual } from "../manual.ts";
-import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
+import {
+  eventVisible,
+  liveMeeting,
+  timelineVisible,
+} from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
 import { runOutputReaders, snapshotRunIdentity } from "../run-fields.ts";
 import { taskLabels } from "../task-keys.ts";
@@ -1150,6 +1154,7 @@ const search = defineOp({
         .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
         .where(
           and(
+            timelineVisible(ctx.actor),
             ne(s.timelineEntry.kind, "done"),
             project ? eq(s.project.slug, project) : undefined,
             includeArchived

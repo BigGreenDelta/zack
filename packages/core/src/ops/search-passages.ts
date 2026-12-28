@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Saved } from "../chores/saved.ts";
 import * as s from "../db/schema.ts";
-import { sourceVisible } from "../meetings/visibility.ts";
+import { sourceVisible, timelineVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "./define.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 import { hitsOf, plainDigits, queryWords, type Term } from "./search-words.ts";
@@ -190,7 +190,6 @@ export async function findTexts(
   // A meeting's content stays with its owner (and the owner's agents) until
   // it is shared: its source, and anything that points at that source.
   const reader = ctx.actor.ownerId ?? ctx.actor.id;
-  const meetingOpen = sql`not exists (select 1 from meeting m where m.source_id = ${s.timelineEntry.sourceId} and not (m.owner_id = ${reader} or m.shared_at is not null))`;
   const words = terms.map(({ word }) => word);
   // Ours: what a word counts for, by how few of the pages, facts, timeline
   // entries and sources have it.
@@ -358,7 +357,7 @@ export async function findTexts(
         and(
           vis.canSeeProject(),
           ne(s.timelineEntry.kind, "done"),
-          meetingOpen,
+          timelineVisible(ctx.actor),
           inProject,
           liveProject,
         ),
