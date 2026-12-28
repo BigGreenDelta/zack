@@ -735,6 +735,75 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
 
 fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let t = &s.t;
+    // A sync between pointer down and pointer up can retire a question.
+    // Bind both the control and the answer to the version that was drawn.
+    let choice = |id: &str, kind: Kind, label: &str, act: Act| {
+        let key = p.key.clone();
+        let reviewed = p.reviewed(s);
+        let run = on(act);
+        button_press(t, kind, None, label, "", move |s, tx| {
+            if let Some(Overlay::Conflict(now)) = &s.ov
+                && now.key == key
+                && now.reviewed(s) == reviewed
+            {
+                run(s, tx);
+            }
+        })
+        .key(format!("{id}-{}", p.key))
+    };
+    if let Some(question) = p.delivery {
+        let resend = question == DeliveryQuestion::Resend;
+        let heading = if resend {
+            "Was this undone?"
+        } else {
+            "Check the change you wanted to undo"
+        };
+        let reason = if resend {
+            "The connection ended before Zack got an answer. If you still see it, undo it again."
+        } else {
+            "Zack lost the receipt and cannot undo this change automatically. Check the current version and edit it if needed."
+        };
+        let detail = if p.op == "event.undo" {
+            p.before
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(
+                    || "Undo a previous change".to_owned(),
+                    |text| format!("Undo this change\n{text}"),
+                )
+        } else {
+            p.draft_text()
+                .unwrap_or_else(|| "Check your last change in the workspace.".into())
+        };
+        let body = pane("delivery-text")
+            .max_h(size.1 * 0.52)
+            .px(20.)
+            .pt(18.)
+            .pb(14.)
+            .gap(8.)
+            .child(para(heading, SECTION, t.ink))
+            .child(para(reason, BODY, t.ink3))
+            .child(para(detail, SECTION, t.ink));
+        let mut bar = foot(s).child(choice(
+            "keep",
+            Kind::Quiet,
+            if resend {
+                "It is already undone"
+            } else {
+                "Close"
+            },
+            Act::CloseOverlay,
+        ));
+        if resend {
+            bar = bar.child(choice(
+                "retry",
+                Kind::Primary,
+                "Undo again",
+                Act::Retry(p.key.clone()),
+            ));
+        }
+        return dialog(s, size, heading, 560., col().child(body).child(bar));
+    }
     let patch = &p.input["patch"];
     let current =
         s.db.issues
@@ -754,10 +823,12 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         _ => current.map(|i| format!("{}  {}", i.id, i.title)),
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
-    let heading = subject.map_or_else(
-        || "Edit not saved".to_owned(),
-        |name| format!("{name} · Edit not saved"),
-    );
+    let title = if p.decision.is_some() {
+        "Check your decision"
+    } else {
+        "Edit not saved"
+    };
+    let heading = subject.map_or_else(|| title.to_owned(), |name| format!("{name} · {title}"));
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
@@ -765,28 +836,15 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         .pb(14.)
         .gap(8.)
         .child(para(heading.as_str(), SECTION, t.ink));
-    // A sync between pointer down and pointer up can retire a question.
-    // Bind both the control and the answer to the version that was drawn.
-    let choice = |id: &str, kind: Kind, label: &str, act: Act| {
-        let key = p.key.clone();
-        let reviewed = p.reviewed(s);
-        let run = on(act);
-        button_press(t, kind, None, label, "", move |s, tx| {
-            if let Some(Overlay::Conflict(now)) = &s.ov
-                && now.key == key
-                && now.reviewed(s) == reviewed
-            {
-                run(s, tx);
-            }
-        })
-        .key(format!("{id}-{}", p.key))
-    };
     let mut bar = foot(s).child(choice(
         "keep",
         Kind::Quiet,
         if missing { "Close" } else { "Keep current" },
         Act::CloseOverlay,
     ));
+    if let Some(message) = &p.decision {
+        body = body.child(para(message.as_str(), BODY, t.ink3));
+    }
     if p.has_command() {
         body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
     }
@@ -840,8 +898,13 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 }
             }
         } else if let Some(text) = draft {
+            let label = if p.op == "request.answer" {
+                "Your answer"
+            } else {
+                "Your draft"
+            };
             body = body
-                .child(para("Your draft", BODY, t.ink3))
+                .child(para(label, BODY, t.ink3))
                 .child(para(text, SECTION, t.ink));
         } else {
             // Several writes can be refused by a single restore. Give each
@@ -861,17 +924,26 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
                 "issue.update" if p.has_command() => String::new(),
                 "issue.update" => "Change project".into(),
+                "issue.relate" if p.input["relation"] == "blocks" && p.input["remove"] != true => {
+                    let target = p.input["to"]
+                        .as_str()
+                        .and_then(|id| reference(&s.db, "next", id))
+                        .unwrap_or("another issue");
+                    format!("Block {target}")
+                }
                 "issue.relate" => "Link issues".into(),
                 "event.undo" => "Undo a change".into(),
                 "view.save" => "Save view".into(),
                 "proposal.resolve" => "Resolve proposal".into(),
+                "request.answer" if p.input["reply"]["type"] == "snooze" => "Snooze request".into(),
                 "request.answer" => "Answer request".into(),
+                "request.stop" => "Stop request".into(),
                 "key.grant" => "Review access request".into(),
                 "key.extend" => "Extend access".into(),
                 "key.revoke" => "Revoke access".into(),
                 _ => "Retry unsaved change".into(),
             };
-            if !p.has_command() {
+            if !p.has_command() && p.decision.is_none() {
                 body = body.child(para("Workspace restored", BODY, t.ink3));
             }
             if !action.is_empty() {

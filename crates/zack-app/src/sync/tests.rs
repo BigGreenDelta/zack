@@ -2617,6 +2617,34 @@ fn another_window_shows_what_the_first_one_pulled() {
     });
 }
 
+/// Work of an earlier connection arrives in a file that is in use, and the server no longer knows
+/// where that file stands. Both are repaired in one round, and not tried again for ever.
+#[test]
+fn work_of_an_earlier_connection_survives_an_old_place_in_the_history() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    drop(ui);
+    let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    s.push(&Pending {
+        key: "late".into(),
+        op: "issue.update".into(),
+        input: edit("Mine"),
+        base_rev: "4".into(),
+    })
+    .unwrap();
+    drop(s);
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute("UPDATE pending SET sent_on='earlier'", [])
+        .unwrap();
+    deny(&fake, "since=4", 410, "cursor_expired");
+    let mut ui = window(&device);
+    wait(&mut ui, "the late work", |s| {
+        fake.lock().unwrap().title == "Mine" && s.queued == 0 && !s.offline
+    });
+}
+
 #[test]
 fn a_closed_worker_never_reports_a_write_as_saved() {
     let (tx, cmds) = chan::unbounded_channel();

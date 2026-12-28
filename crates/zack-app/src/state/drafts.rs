@@ -256,10 +256,12 @@ impl State {
         }
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
-        if let Some(line) = d["contact_lines"][0].as_str()
-            && !typed(&self.contacts.add)
-        {
-            self.contacts.add = TextEdit::new(line);
+        if !typed(&self.contacts.add) {
+            let lines = list("contact_lines");
+            let lines = lines.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            if !lines.is_empty() {
+                self.contacts.add = TextEdit::new(lines.join("\n"));
+            }
         }
         self.offer_comment();
     }

@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use zack_proto::{REPLICA_KINDS, ReplicaRow, Rev};
 
+mod recovery;
+pub(crate) use recovery::export;
+
 pub const SCHEMA: &str = r#"
  CREATE TABLE IF NOT EXISTS replica(
   kind TEXT NOT NULL,id TEXT NOT NULL,rev TEXT NOT NULL,json TEXT NOT NULL CHECK(json_valid(json)),
@@ -98,6 +101,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
         }
     }
+    recovery::migrate(&tx)?;
+    fix_old_queue(&tx)?;
+    tx.commit()
+}
+
+fn fix_old_queue(tx: &Connection) -> Result<()> {
     // The first generation of every workspace is zero. Never bless legacy
     // pending edits with the generation of a later snapshot.
     tx.execute("UPDATE pending SET restores='0' WHERE restores IS NULL", [])?;
@@ -109,7 +118,7 @@ pub fn init(db: &mut Connection) -> Result<()> {
          UPDATE conflicts SET local=json_set(json_patch('{}',local),'$.input.mode','commit')
          WHERE json_extract(local,'$.op')='issue.create' AND json_extract(local,'$.input.mode')='create';"
     )?;
-    tx.commit()
+    Ok(())
 }
 
 /// Strict decoding against the shared protocol types.
@@ -187,6 +196,13 @@ pub(crate) struct View {
     pub restores: Option<String>,
 }
 
+/// Keep the words and restore generation of the original change with its receipt.
+pub(crate) struct UndoReceipt {
+    pub event: String,
+    pub text: Option<String>,
+    pub restores: Option<String>,
+}
+
 pub(crate) struct Delivery {
     pub write: Pending,
     pub attempt: String,
@@ -218,6 +234,8 @@ pub(crate) struct Queued {
     pub write: Pending,
     /// The key of the request that carries it.
     pub attempt: String,
+    /// A request may have carried it already.
+    pub sent: bool,
     /// Only of a new one: what its editor showed.
     pub restores: Option<String>,
     pub seen: Option<Row>,
@@ -268,8 +286,34 @@ impl Pending {
         self.op == "page.save" && self.input["base"].is_object()
     }
 
-    pub(crate) fn reviewable(&self) -> bool {
-        self.is_save() || self.has_command() || self.draft_text().is_some()
+    /// The request as the server gets it. What the window notes in a page for itself stays here.
+    pub(crate) fn request(&self) -> Value {
+        let mut input = self.input.clone();
+        if self.op == "page.save"
+            && let Some(o) = input.as_object_mut()
+        {
+            o.retain(|k, _| !matches!(k.as_str(), "base" | "own" | "from"));
+        }
+        input
+    }
+    pub(crate) fn is_decision(&self) -> bool {
+        matches!(
+            self.op.as_str(),
+            "key.grant"
+                | "key.extend"
+                | "key.revoke"
+                | "request.stop"
+                | "request.answer"
+                | "issue.relate"
+                | "proposal.resolve"
+        )
+    }
+
+    pub(crate) fn reviewable(&self, stale: bool) -> bool {
+        self.is_save()
+            || self.has_command()
+            || self.draft_text().is_some()
+            || (stale && self.is_decision())
     }
 
     /// The same comparison drives the dialog and its answer. Compare normalized
@@ -431,16 +475,11 @@ impl Legacy {
 /// Legacy caches in `dir` with unsent edits. `open` is the replica in use. Bound replicas are named
 /// after a hash, everything else is from before.
 pub fn legacy(dir: &Path, open: &Path) -> Vec<Legacy> {
-    let bound = |p: &Path| {
-        p.file_stem().is_some_and(|s| {
-            s.len() == 64 && s.to_string_lossy().bytes().all(|b| b.is_ascii_hexdigit())
-        })
-    };
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut found: Vec<Legacy> = files
         .map(|f| f.path())
         .filter(|p| p.extension().is_some_and(|x| x == "sqlite3") && p.is_file())
-        .filter(|p| p.file_name() != open.file_name() && !bound(p))
+        .filter(|p| p.file_name() != open.file_name() && !recovery::bound(p))
         .map(|path| {
             let unsent = unsent(&path).map(|q| q.len());
             if let Err(e) = &unsent {
@@ -462,8 +501,11 @@ pub fn unsent(path: &Path) -> Result<Vec<Pending>> {
     // Not `immutable`: after a crash the newest edits are still in the write-ahead log.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
-    if has_table(&db, "pending")? {
-        queue(&db)
+    read_queue(&db)
+}
+fn read_queue(db: &Connection) -> Result<Vec<Pending>> {
+    if has_table(db, "pending")? {
+        queue(db)
     } else {
         Ok(vec![])
     }
@@ -520,6 +562,7 @@ fn private_dir(dir: &Path) {
 static HANDOFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Store {
     db: Connection,
+    pub(crate) unreadable: Vec<Legacy>,
 }
 impl Store {
     pub(crate) fn close(self) {
@@ -546,7 +589,10 @@ impl Store {
             db.pragma_update(None, "journal_mode", "WAL")?;
         }
         init(&mut db)?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            unreadable: Vec::new(),
+        })
     }
 
     /// Claim an empty store for `who`. False when it already holds anything of somebody else, or
@@ -840,8 +886,8 @@ impl Store {
             }
         }
         db.execute(
-            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores)
-             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6)",
+            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores,sent_on)
+             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6,'')",
             params![p.key, p.op, input.to_string(), base, before, restores],
         )?;
         Ok(())
@@ -991,7 +1037,7 @@ impl Store {
     /// and queue position, but commit a new idempotency key with the new bytes.
     pub fn rebase(&self, p: &Pending, rev: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3
+            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3,sent_on=''
              WHERE key=?1 AND base_rev=?4 AND undo_after=0",
             params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev],
         )?;
@@ -1012,20 +1058,26 @@ impl Store {
         Ok(out)
     }
 
-    fn inverse(tx: &Connection, event: &str, position: Option<i64>) -> Result<()> {
+    fn inverse(tx: &Connection, receipt: &UndoReceipt, position: Option<i64>) -> Result<()> {
         let key = uuid::Uuid::new_v4().to_string();
         Self::insert(
             tx,
             &Pending {
                 key: key.clone(),
                 op: "event.undo".into(),
-                input: serde_json::json!({"event_id":event}),
+                input: serde_json::json!({"event_id":receipt.event}),
                 base_rev: "0".into(),
             },
-            restores(tx)?.as_deref(),
+            receipt.restores.as_deref(),
             None,
             None,
         )?;
+        if let Some(text) = &receipt.text {
+            tx.execute(
+                "UPDATE pending SET before_json=json_quote(?1) WHERE key=?2",
+                params![text, key],
+            )?;
+        }
         if let Some(position) = position {
             // The newer part of a step was still in flight at Undo. Its
             // inverse belongs ahead of those already queued for older parts.
@@ -1039,10 +1091,10 @@ impl Store {
 
     /// Cancel a whole local action. A missing reply is not proof of non-delivery:
     /// in that case keep the original key and invert its receipt when it arrives.
-    pub fn undo(
+    pub(crate) fn undo(
         &mut self,
         keys: &[String],
-        done: &std::collections::HashMap<String, String>,
+        done: &std::collections::HashMap<String, UndoReceipt>,
         uncertain: &std::collections::HashSet<String>,
     ) -> Result<bool> {
         let tx = self
@@ -1053,7 +1105,11 @@ impl Store {
             if let Some(event) = done.get(key) {
                 Self::inverse(&tx, event, None)?;
                 queued = true;
-            } else if uncertain.contains(key) {
+            } else if uncertain.contains(key)
+                || tx
+                    .prepare_cached("SELECT 1 FROM pending WHERE key=?1 AND sent_on<>''")?
+                    .exists([key])?
+            {
                 tx.execute("UPDATE pending SET undo_after=1 WHERE key=?1", [key])?;
                 queued = true;
             } else if tx.execute("DELETE FROM pending WHERE key=?1", [key])? == 0 {
@@ -1139,7 +1195,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
-                AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
+                AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
         }
@@ -1171,9 +1227,9 @@ impl Store {
                 params![kind, id, from, row.to_string(), to],
             )?;
         }
-        let inverse = taken(&tx, key, event)?;
+        let requested = taken(&tx, key, event)?;
         tx.commit()?;
-        Ok(inverse)
+        Ok(requested)
     }
 
     /// A rejected write leaves the queue and is kept for Retry.
@@ -1207,17 +1263,18 @@ impl Store {
         q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
     }
     pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
+        Self::write_drafts(&self.db, drafts, Value::Null)
+    }
+    fn write_drafts(db: &Connection, drafts: Option<&Value>, joins: Value) -> Result<()> {
         match drafts {
-            Some(d) => self.db.execute(
+            Some(d) => db.execute(
                 "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,'{}')",
                 params![
                     DRAFTS,
-                    serde_json::json!({"op": DRAFTS, "input": d}).to_string()
+                    serde_json::json!({"op": DRAFTS, "input": d, "joins":joins}).to_string()
                 ],
             ),
-            None => self
-                .db
-                .execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
+            None => db.execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
         }
         .map(drop)
     }
@@ -1259,6 +1316,9 @@ impl Store {
         let Some((local, remote)) = found else {
             return Ok(false);
         };
+        if remote["code"] == "delivery_unknown" && local["undo"] == true {
+            return Ok(false);
+        }
         let mut write = Pending {
             key: new_key.into(),
             op: local["op"]
@@ -1294,7 +1354,15 @@ impl Store {
         if write.input.get("expected").is_some() && !write.is_merged() {
             write.input["expected"] = serde_json::json!(write.base_rev);
         }
-        Self::insert(&tx, &write, restores(&tx)?.as_deref(), None, before)?;
+        let epoch = restores(&tx)?;
+        let original = local["restores"].as_str().or(epoch.as_deref());
+        Self::insert(&tx, &write, original, None, before)?;
+        if let Some(text) = local["undo_text"].as_str() {
+            tx.execute(
+                "UPDATE pending SET before_json=json_quote(?1) WHERE key=?2",
+                params![text, new_key],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -1305,7 +1373,8 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
         .prepare_cached(
             "SELECT key,json_extract(local,'$.input'),remote FROM conflicts
              WHERE json_extract(local,'$.op')='page.save' AND json_extract(local,'$.input.id')=?1
-             AND json_type(local,'$.input.base')='object' ORDER BY rowid",
+             AND json_type(local,'$.input.base')='object'
+             AND json_extract(remote,'$.code') IS NOT 'delivery_unknown' ORDER BY rowid",
         )?
         .query_map([page], |r| {
             Ok(Held {
@@ -1317,7 +1386,7 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
         .collect::<Result<Vec<_>>>()?;
     let queue = tx
         .prepare_cached(
-            "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending
+            "SELECT key,op,input,base_rev,coalesce(attempt,key),sent_on<>'' FROM pending
              WHERE op='page.save' AND json_extract(input,'$.id')=?1 AND undo_after=0
              ORDER BY order_no",
         )?
@@ -1325,6 +1394,7 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
             Ok(Queued {
                 write: pending_row(r)?,
                 attempt: r.get(4)?,
+                sent: r.get(5)?,
                 restores: None,
                 seen: None,
             })
@@ -1354,7 +1424,8 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
             Some(new) => {
                 let q = &new.write;
                 tx.execute(
-                    "UPDATE pending SET input=?2,base_rev=?3,attempt=?4 WHERE key=?1",
+                    "UPDATE pending SET input=?2,base_rev=?3,attempt=?4,
+                     sent_on=CASE WHEN coalesce(attempt,key)=?4 THEN sent_on ELSE '' END WHERE key=?1",
                     params![q.key, q.input.to_string(), q.base_rev, new.attempt],
                 )?;
             }
@@ -1370,18 +1441,31 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
 /// The queue lets go of a write the server took. True when somebody took it back meanwhile.
 fn taken(tx: &Connection, key: &str, event: Option<&str>) -> Result<bool> {
     // Another window may have settled this same idempotent receipt.
-    let (inverse, position): (bool, i64) = tx
+    let inverse = tx
         .query_row(
-            "DELETE FROM pending WHERE key=?1 RETURNING undo_after,order_no",
+            "DELETE FROM pending WHERE key=?1
+             RETURNING key,op,input,base_rev,undo_after,order_no,restores",
             [key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                if !r.get::<_, bool>(4)? {
+                    return Ok(None);
+                }
+                let text = pending_row(r)?.draft_text();
+                Ok(Some((r.get::<_, i64>(5)?, r.get(6)?, text)))
+            },
         )
         .optional()?
-        .unwrap_or_default();
-    if inverse && let Some(event) = event {
-        Store::inverse(tx, event, Some(position))?;
+        .flatten();
+    let requested = inverse.is_some();
+    if let (Some((position, restores, text)), Some(event)) = (inverse, event) {
+        let receipt = UndoReceipt {
+            event: event.into(),
+            text,
+            restores,
+        };
+        Store::inverse(tx, &receipt, Some(position))?;
     }
-    Ok(inverse)
+    Ok(requested)
 }
 fn json(s: String) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
@@ -1637,7 +1721,15 @@ mod tests {
             base_rev: "3".into(),
         })
         .unwrap();
-        let done = [("create".into(), "older".into())].into();
+        let done = [(
+            "create".into(),
+            UndoReceipt {
+                event: "older".into(),
+                text: None,
+                restores: None,
+            },
+        )]
+        .into();
         let uncertain = ["link".into()].into();
         assert!(
             s.undo(&["create".into(), "link".into()], &done, &uncertain)
@@ -1664,7 +1756,15 @@ mod tests {
         s.push(&write("first")).unwrap();
         s.push(&write("second")).unwrap();
         let keys = ["first".into(), "second".into()];
-        let done = [("first".into(), "old".into())].into();
+        let done = [(
+            "first".into(),
+            UndoReceipt {
+                event: "old".into(),
+                text: None,
+                restores: None,
+            },
+        )]
+        .into();
         let uncertain = ["second".into()].into();
         s.db.execute_batch(
             "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",

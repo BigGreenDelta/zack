@@ -19,8 +19,12 @@ pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 use zack_proto::{Id, Seq};
 
+const CHANGED_DECISION: &str =
+    "This changed before your decision arrived. Check it and decide again if needed.";
+
 /// Worker to UI.
 pub enum News {
+    Unreadable(Legacy),
     Db(Box<Db>),
     VaultUnavailable(bool),
     Link {
@@ -29,6 +33,11 @@ pub enum News {
         unconfirmed: bool,
     },
     Retired(String),
+    UnknownDelivery {
+        write: Pending,
+        undo: bool,
+        original: Option<String>,
+    },
     Rejected {
         write: Pending,
         before: Option<Value>,
@@ -603,7 +612,9 @@ pub fn start(
     let broken = |e| format!("local replica: {e}");
     let mut store = Store::open(path.as_deref()).map_err(broken)?;
     let file = path.unwrap_or_default();
-    if !store.bind(&login.identity()).map_err(broken)? {
+    if !store.bind(&login.identity()).map_err(broken)?
+        && !store.same_person(&login.identity()).map_err(broken)?
+    {
         return Err(format!("{} belongs to another login", file.display()));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
@@ -661,7 +672,7 @@ struct Worker {
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     /// Server receipts keyed by the exact local write that produced them.
-    done: HashMap<String, String>,
+    done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
@@ -673,6 +684,7 @@ struct Worker {
     unconfirmed: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
+    resumed: bool,
     actor: Option<Id>,
     /// The rows may be on screen.
     shown: bool,
@@ -683,6 +695,7 @@ struct Worker {
     unanswered: bool,
     /// The same for typed text.
     undrafted: Option<Option<Value>>,
+    seen_drafts: Option<Value>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
@@ -743,6 +756,7 @@ impl Worker {
             unstored: vec![],
             unkept: vec![],
             undrafted: None,
+            seen_drafts: None,
             unsaved: None,
             seen: 0,
             cmds,
@@ -759,6 +773,7 @@ impl Worker {
             offline: false,
             unconfirmed: false,
             proven: false,
+            resumed: false,
             actor,
             shown: false,
             locked: false,
@@ -777,6 +792,9 @@ impl Worker {
         }
     }
     fn link(&self) {
+        if !self.owned() {
+            return;
+        }
         let Ok(pending) = self.store.pending() else {
             return self.tell(News::Say(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
@@ -806,7 +824,11 @@ impl Worker {
             self.receiving(crate::signin::renew(&http, file, None))
                 .await;
         }
-        let Some(new) = self.login.renewed(self.locked)?.filter(|_| self.owned()) else {
+        let Some(new) = self
+            .login
+            .renewed(self.locked)?
+            .filter(|_| !self.resumed || self.owned())
+        else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
@@ -831,6 +853,12 @@ impl Worker {
             let Some(actor) = confirmed? else {
                 return Ok(false);
             };
+            if !self.resumed {
+                if new.reload().is_none() || !self.store.resume(&new.identity()).map_err(sql)? {
+                    return Ok(false);
+                }
+                self.resumed_work();
+            }
             self.stale |= self.actor != Some(actor);
             self.actor = Some(actor);
             self.login = new;
@@ -870,7 +898,7 @@ impl Worker {
         }
     }
 
-    fn restore_conflicts(&self) {
+    fn restore_conflicts(&mut self) {
         if !self.shown || !self.owned() {
             return;
         }
@@ -889,18 +917,29 @@ impl Worker {
                 input: input.clone(),
                 base_rev: input["expected"].as_str().unwrap_or("0").into(),
             };
+            if error["code"] == "delivery_unknown" {
+                self.tell(News::UnknownDelivery {
+                    write,
+                    undo: local["undo"] == true,
+                    original: local["undo_text"].as_str().map(String::from),
+                });
+                continue;
+            }
             // Edits of a page are shown in the page.
             if pages::kept(&write, &error).is_some() {
                 continue;
             }
             let restored = error["code"] == "cursor_expired";
-            if restored || write.reviewable() {
+            let decision = stale && write.is_decision();
+            if restored || write.reviewable(stale) {
                 self.tell(News::Rejected {
                     write,
                     before: local.get("before").filter(|b| b.is_object()).cloned(),
                     stale,
                     restored,
-                    text: if restored {
+                    text: if decision {
+                        CHANGED_DECISION
+                    } else if restored {
                         "Workspace changed. Review your unsaved edit before retrying."
                     } else {
                         "Not saved. Review your edit."
@@ -910,7 +949,10 @@ impl Worker {
             }
         }
         match self.store.drafts() {
-            Ok(d) => self.tell(News::Drafts(d)),
+            Ok(d) => {
+                self.seen_drafts = d.clone();
+                self.tell(News::Drafts(d));
+            }
             Err(e) => tracing::warn!("drafts not read: {e}"),
         }
     }
@@ -1023,12 +1065,37 @@ impl Worker {
         }
     }
 
+    fn resumed_work(&mut self) {
+        self.resumed = true;
+        for file in std::mem::take(&mut self.store.unreadable) {
+            self.tell(News::Unreadable(file));
+        }
+    }
+
     async fn run(&mut self) {
-        // Without a connection, only an installation the server confirmed before sees its rows.
-        let known = self.login.reload().map(|l| l.installation());
-        self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
-        if self.shown && self.owned() {
-            self.tell_kept();
+        // Import before the first Drafts message. The editor must never be replaced
+        // after the person starts typing. Recheck the proof under the import lock.
+        if let Some(known) = self.login.reload()
+            && self.owned()
+        {
+            let proof = known.installation();
+            match self.store.is_proven(&proof).and_then(|confirmed| {
+                if confirmed {
+                    self.store.resume_for(&known.identity(), Some(&proof))
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => {
+                    self.resumed_work();
+                    self.shown = true;
+                    self.tell_kept();
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.failed(sql(e));
+                }
+            }
         }
         self.publish();
         self.restore_conflicts();
@@ -1110,27 +1177,26 @@ impl Worker {
             }
         }
         self.store_rest();
+        let who = self.login.identity();
+        match self.store.needs_recovery(&who.connection_id) {
+            Ok(true) => {
+                if let Err(e) = self.pull_all().await {
+                    return self.failed(e);
+                }
+                if let Err(e) = self.store.reconcile(&who) {
+                    return self.failed(sql(e));
+                }
+                self.stale = true;
+            }
+            Ok(false) => {}
+            Err(e) => return self.failed(sql(e)),
+        }
         let flushed = match self.flush().await {
             Err(e @ (Fail::No(_) | Fail::Lost(_))) => return self.failed(e),
             done => done,
         };
         self.answer(true).await;
-        let mut pulled = self.pull().await;
-        if matches!(pulled, Err(Fail::Reset)) {
-            // Start at zero. The old rows stay on screen until the new ones are complete. Rows this
-            // login was never confirmed for are not on screen, and stay as they are until then.
-            match self.confirmed() {
-                Ok(true) => {
-                    self.own_revs.clear();
-                    if let Err(e) = self.store.refresh_snapshot() {
-                        return self.failed(sql(e));
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => return self.failed(e),
-            }
-            pulled = self.pull().await;
-        }
+        let pulled = self.pull_all().await;
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
@@ -1145,7 +1211,7 @@ impl Worker {
                 self.leases = leases;
             }
             // Locked by a command since `admit`: this round may not open the window again.
-            if !self.proven {
+            if !self.proven || !self.owned() {
                 return false;
             }
             self.show();
@@ -1277,9 +1343,12 @@ impl Worker {
             self.unkept.remove(0);
         }
         if let Some(d) = &self.undrafted
-            && self.store.set_drafts(d.as_ref()).is_ok()
+            && self
+                .store
+                .save_drafts(d.as_ref(), self.seen_drafts.as_ref())
+                .is_ok()
         {
-            self.undrafted = None;
+            self.seen_drafts = self.undrafted.take().flatten();
         }
         self.undrafted.is_none()
     }
@@ -1393,18 +1462,30 @@ impl Worker {
             if page && self.fold(id)? {
                 continue;
             }
+            let Some(first) = self.mark(&p, &attempt)? else {
+                continue;
+            };
             let new = self.unsent.remove(&p.key);
             let fresh = self.uncertain.insert(p.key.clone());
-            let response = if page {
-                let sent = pages::Attempt {
-                    key: attempt,
-                    restores,
-                    first: fresh,
-                };
-                self.save_page(&mut p, sent, &mut saved).await
-            } else {
-                self.call(&p, &attempt, restores.as_deref()).await
+            let mut sent = pages::Attempt {
+                key: attempt,
+                restores: restores.clone(),
+                first,
             };
+            let response = if page {
+                self.save_page(&mut p, &mut sent, &mut saved).await
+            } else {
+                self.call(&p, &sent.key, restores.as_deref()).await
+            };
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
+            if sent.first && matches!(response, Err(Fail::Later(_))) {
+                let connection = self.login.identity().connection_id;
+                self.store
+                    .not_sent(&p.key, &sent.key, &connection)
+                    .map_err(sql)?;
+            }
             if fresh && !matches!(response, Err(Fail::Uncertain)) {
                 self.uncertain.remove(&p.key);
             }
@@ -1424,7 +1505,14 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        self.done.insert(p.key.clone(), e.into());
+                        self.done.insert(
+                            p.key.clone(),
+                            store::UndoReceipt {
+                                event: e.into(),
+                                text: p.draft_text(),
+                                restores,
+                            },
+                        );
                     }
                     self.uncertain.remove(&p.key);
                     let event = v["event_id"].as_str();
@@ -1508,6 +1596,7 @@ impl Worker {
                         Some("cursor_expired") => {
                             "Workspace changed. Review your unsaved edit before retrying.".into()
                         }
+                        Some("stale_revision") if p.is_decision() => CHANGED_DECISION.into(),
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
                         }
@@ -1583,6 +1672,22 @@ impl Worker {
         }
     }
 
+    /// Notes on the disk that this request goes out now, in which case it may have arrived whatever
+    /// happens next. `None` when the queue has it no longer, or not like this.
+    fn mark(&mut self, p: &Pending, attempt: &str) -> Res<Option<bool>> {
+        let connection = self.login.identity().connection_id;
+        let first = self.store.sending(p, attempt, &connection).map_err(sql)?;
+        if first.is_none() {
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
+            // Another window may have imported a queue between recovery and flush.
+            if self.store.needs_recovery(&connection).map_err(sql)? {
+                return Err(Fail::Uncertain);
+            }
+        }
+        Ok(first)
+    }
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
         let body = input.to_string().into_bytes();
@@ -1615,6 +1720,21 @@ impl Worker {
         proven.map_err(sql)
     }
 
+    /// `pull`, and from zero where the server cannot go on from where we are. The old rows stay on screen
+    /// until the new ones are complete. Rows this login was never confirmed for are not on screen, and
+    /// stay as they are until then.
+    async fn pull_all(&mut self) -> Res<bool> {
+        match self.pull().await {
+            Err(Fail::Reset) => {
+                if self.confirmed()? {
+                    self.own_revs.clear();
+                    self.store.refresh_snapshot().map_err(sql)?;
+                }
+                self.pull().await
+            }
+            done => done,
+        }
+    }
     /// True when rows changed. For a store this login is not confirmed for, `Ok` always means that a
     /// complete snapshot has replaced it: `show` relies on that.
     async fn pull(&mut self) -> Res<bool> {
@@ -1661,6 +1781,9 @@ impl Worker {
                 }
                 x => x?,
             };
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
                 return Err(invalid());
