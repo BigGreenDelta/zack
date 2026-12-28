@@ -35,6 +35,7 @@ use zack_cli::{
     profile::{Profile, Store},
     proof::ProofKey,
     receipt::{Gone, Receipt},
+    runner::Runner,
     seat,
     terms::Terms,
     wake,
@@ -4024,7 +4025,7 @@ impl Desk {
         program(
             &bench.home.0.join("bin/claude"),
             &format!(
-                "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
+                "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nif [ -e '{0}/leaves' ]; then env -u ZACK_RUN sleep 300 & echo $! >> '{0}/leaves'; fi\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
                 bench.home.0.display(),
                 record
             ),
@@ -4263,14 +4264,86 @@ async fn a_stop_without_a_listener_leaves_no_work_behind() {
     known["folder"] = Value::Null;
     *desk.known.lock().unwrap() = known;
     let file = desk.runs(&desk.seat(1));
-    let client = Client::open(desk.bench.store.clone(), PROFILE).unwrap();
-    let runner = zack_cli::runner::Runner::open(client).unwrap();
-    assert_eq!(runner.stop().await.unwrap(), "Stopped.");
+    assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
     assert!(!file.exists());
     let cards = desk.mock.op("request.ask");
     assert_eq!(cards.len(), 1);
     let said = cards[0].json()["question"].to_string();
     assert!(said.contains("Z-50: It was stopped."), "{said}");
+}
+
+/// The other one is at work. Nobody reads "Stopped." while its agent goes on or its server says On.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_for_every_profile_of_the_computer() {
+    const OTHER: &str = "other-0a1b2c3d";
+    for reachable in [true, false] {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        let mut known = at_work(true);
+        known["folder"] = Value::Null;
+        *desk.known.lock().unwrap() = known;
+        let mut other = desk.bench.store.load(PROFILE).unwrap();
+        other.profile_id = OTHER.into();
+        other.access_token = "at-other".into();
+        if !reachable {
+            other.origin = "http://127.0.0.1:9".into();
+        }
+        desk.bench.store.save(&other).unwrap();
+        let mut client = tokio::process::Command::new("/bin/sleep")
+            .arg("300")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let born = seat::born(client.id().unwrap()).unwrap();
+        let file = desk.runs(&desk.seat(1));
+        let run = fs::read_to_string(&file).unwrap();
+        fs::write(&file, run.replace("999999999 1", &born)).unwrap();
+
+        let stop = ["--profile", OTHER, "runner", "stop"];
+        let stop = desk.bench.zack(&stop, "").await;
+        let said = out(&stop);
+        if reachable {
+            assert_eq!(said, "Stopped.\n", "{}", err(&stop));
+        } else {
+            let left = format!("The server of {OTHER} does not know it yet");
+            assert!(
+                said.starts_with("Stopped here.") && said.contains(&left),
+                "{said}"
+            );
+            assert!(!said.contains(PROFILE), "{said}");
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(5), client.wait()).await;
+        assert!(ended.is_ok(), "the agent of the other profile goes on");
+        let told = desk.mock.to("/api/v1/runner/stop");
+        assert_eq!(told.len(), 1 + usize::from(reachable));
+        assert!(!file.exists());
+        assert_eq!(desk.mock.op("request.ask").len(), 1);
+    }
+}
+
+/// Only Linux finds a process by its mark. Elsewhere the group of each turn is all there is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_what_every_turn_left_in_its_group() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    *desk.known.lock().unwrap() = at_work(true);
+    desk.runs(&desk.seat(1));
+    let left = desk.bench.home.write("leaves", "");
+    let (mut child, _) = listener(&desk.bench).await;
+    for n in [101, 102] {
+        let request = desk.answered(n, true, desk.seat(1));
+        desk.signal(&request);
+        until("the receipt", || desk.told(&request, "resumed")).await;
+    }
+    child.kill().await.unwrap();
+    let left = fs::read_to_string(left).unwrap();
+    let left: Vec<u32> = left.lines().map(|pid| pid.parse().unwrap()).collect();
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|pid| seat::born(*pid).is_some()));
+    assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
+    assert!(
+        left.iter().all(|pid| seat::born(*pid).is_none()),
+        "{left:?}"
+    );
 }
 
 /// They name the sessions of this computer, so they go with the sign-in. A file of the person stays.

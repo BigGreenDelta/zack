@@ -146,6 +146,9 @@ struct Desk {
     /// anything, so without it nothing was started.
     #[serde(default)]
     runner: Option<String>,
+    /// Each one that was started. What an earlier one left behind is still in its group.
+    #[serde(default)]
+    groups: Vec<String>,
 }
 impl Desk {
     fn new(seat: Seat) -> Self {
@@ -163,6 +166,7 @@ impl Desk {
             shut: vec![],
             stood: false,
             runner: None,
+            groups: vec![],
         }
     }
     fn tired(&self, now: Time) -> bool {
@@ -1212,7 +1216,13 @@ impl Waker {
         let ended = move || nudge.notify_one();
         let ours = runner::started(&self.client, &seat)?.is_some();
         let mark = if ours { &*seat.session } else { "" };
+        for group in std::mem::take(&mut desk.groups) {
+            if stop(&group, mark, "0").await {
+                desk.groups.push(group);
+            }
+        }
         let posted = launch(mark, &allowed, &args, ended, |runner| {
+            desk.groups.push(runner.clone());
             desk.runner = Some(runner);
             self.save(desk)?;
             // `halt` ends the questions first and looks for the number after that.
@@ -1242,10 +1252,11 @@ impl Waker {
         for ask in self.asks.list()?.iter().filter(|a| a.seat.same(seat)) {
             self.asks.done(ask.request);
         }
-        match self.desk(seat)?.and_then(|desk| desk.runner) {
-            Some(runner) => Ok(stop(&runner, &seat.session, signal).await),
-            None => Ok(false),
+        let mut runs = false;
+        for group in self.desk(seat)?.iter().flat_map(|desk| &desk.groups) {
+            runs |= stop(group, &seat.session, signal).await;
         }
+        Ok(runs)
     }
 
     // ---- What people see ----

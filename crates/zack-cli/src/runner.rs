@@ -8,6 +8,7 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Context, Error, Result},
+    profile::Store,
     seat::{self, Seat},
     terms::{self, Allowed},
     wake::{self, Waker},
@@ -436,34 +437,51 @@ impl Runner {
         let page = format!("{}/runner", profile.origin);
         let link =
             reqwest::Url::parse_with_params(&page, fields).map_err(|_| Error::invalid(page))?;
-        use std::io::IsTerminal;
-        if std::io::stdout().is_terminal() {
+        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
             open_browser(&link);
         }
         Ok(format!("Allow it in the browser:\n{link}"))
     }
-    /// Holds without a network too. Only the page can switch this computer on again.
-    pub async fn stop(&self) -> Result<String> {
-        own::write(&self.dir, STOP, b"")?;
-        let _lock = self.client.store().lock_runner().await?;
-        let run = self.at_work()?.filter(|run| self.mine(run));
-        if let Some(run) = &run {
-            self.end(run).await?;
-        }
-        let told = self.off().await;
-        // No listener may be there to clear the place that all profiles share.
-        if let Some(run) = run {
-            if told.is_ok() {
-                let work = ask(&self.client, Some(&run)).await?;
-                self.follow(run, &work, Presence::Idle).await?;
-            } else {
-                self.over()?;
+    /// Stops the whole computer, whichever profile it is called from, also without a network. Only
+    /// the page can switch it on again.
+    pub async fn stop(store: &Store) -> Result<String> {
+        let (mut all, mut left) = (vec![], String::new());
+        let mut not = |id: &str, e| {
+            left += &format!("\nThe server of {id} does not know it yet: {e}");
+        };
+        for id in store.list()? {
+            match Client::open(store.clone(), &id).and_then(Self::open) {
+                Ok(runner) => {
+                    own::write(&runner.dir, STOP, b"")?;
+                    all.push(runner);
+                }
+                Err(e) => not(&id, e),
             }
         }
-        Ok(match told {
-            Ok(()) => "Stopped.".into(),
-            Err(e) => format!("Stopped here. The server does not know it yet: {e}"),
-        })
+        // From here on nothing starts. A listener may do any of this too.
+        let lock = store.lock_runner().await?;
+        let run = all.first().map(Self::at_work).transpose()?.flatten();
+        all.sort_by_key(|r| !run.iter().any(|run| r.mine(run)));
+        if let (Some(run), Some(first)) = (&run, all.first()) {
+            first.end(run).await?;
+        }
+        drop(lock);
+        for runner in &all {
+            // The first step tells the server, the second one says so on the issue.
+            let told = async {
+                runner.round(true).await?;
+                runner.round(true).await
+            };
+            if let Err(e) = told.await
+                && runner.client.profile().signed_in()
+            {
+                not(runner.client.id(), e);
+            }
+        }
+        // Without a network it is still there, and all profiles share this place.
+        let _ = all.first().map(Self::over);
+        let here = if left.is_empty() { "" } else { " here" };
+        Ok(format!("Stopped{here}.{left}"))
     }
     pub async fn status(&self) -> Result<String> {
         let work = ask(&self.client, None).await?;
@@ -481,7 +499,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::{Profile, Store};
+    use crate::profile::Profile;
     use zack_proto::Seq;
 
     const PROFILES: [&str; 2] = ["one-00000001", "two-00000002"];
@@ -554,19 +572,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_stop_waits_for_a_start_and_forbids_it() {
-        let (home, store, [one, _]) = computer();
+        let (home, store, [one, two]) = computer();
         one.save(&at_work(PROFILES[0])).unwrap();
-        let one = Arc::new(one);
         // The listener is in the middle of a step.
         let step = store.lock_runner().await.unwrap();
         let stop = tokio::spawn({
-            let one = one.clone();
-            async move { one.stop().await }
+            let store = store.clone();
+            async move { Runner::stop(&store).await }
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(one.stopped() && !stop.is_finished());
+        assert!(one.stopped() && two.stopped() && !stop.is_finished());
         drop(step);
-        assert!(stop.await.unwrap().unwrap().contains("Stopped here"));
+        let said = stop.await.unwrap().unwrap();
+        assert!(said.starts_with("Stopped here."), "{said}");
+        assert!(PROFILES.iter().all(|id| said.contains(id)), "{said}");
         // The other profile does not wait for a listener of this one.
         assert!(one.at_work().unwrap().is_none());
         // Without a network the order stands, and no step goes on.

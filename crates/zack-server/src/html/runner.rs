@@ -94,7 +94,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         ];
         let _ = write!(
             main,
-            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when {who} assigned it to {agent} and moved it to Todo. {agent} works in its own copy, runs as you and hands everything in. It does not merge or release.</p>{}</section>",
+            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when {who} assigned it to {agent} and moved it to Todo. {agent} works in its own copy, runs as you and hands everything in. It is told not to merge, push or release.</p>{}</section>",
             cut(row.get("project"), 180),
             cut(row.get("computer"), 80),
             tagless(&asked.folder),

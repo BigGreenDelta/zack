@@ -279,7 +279,7 @@ pub enum RunnerAction {
         #[arg(long)]
         project: String,
     },
-    /// End what runs and switch this computer off.
+    /// End what runs and switch this computer off, for every profile.
     Stop,
     /// What runs and what may start next.
     Status,
@@ -512,11 +512,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
             }
         }
         Command::Runner { action } => {
-            let runner = runner::Runner::open(open()?)?;
+            let runner = || runner::Runner::open(open()?);
             commands::print_line(&match action {
-                RunnerAction::On { project } => runner.on(&project).await?,
-                RunnerAction::Stop => runner.stop().await?,
-                RunnerAction::Status => runner.status().await?,
+                RunnerAction::On { project } => runner()?.on(&project).await?,
+                RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
+                RunnerAction::Status => runner()?.status().await?,
             })?;
         }
         Command::Prime { since, project } => {
