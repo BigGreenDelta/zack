@@ -524,10 +524,6 @@ mod tests {
                 .unwrap()
                 .starts_with("You typed an address already")
         );
-        // The same address is no news.
-        s.toast = None;
-        opened(&mut s, &connect("https://mine.example"), &mut tx);
-        assert_eq!((s.server.text.as_str(), line(&s)), ("mine.example", None));
         // What another link put there nobody typed, until somebody changes it.
         let (mut s, mut tx) = linked("https://zack.example");
         opened(&mut s, &connect("https://next.example"), &mut tx);

@@ -1414,6 +1414,11 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             let open = micro(t, "Open page", "Open page".into(), Act::OpenPage(p.clone()));
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Move => {
+            let go = crate::platform::moving::go;
+            let go = button_press(t, Kind::Secondary, None, "Move to Applications", "", go);
+            e.pr(6.0).child(go)
+        }
         ToastAct::Lost(p) => {
             let act = Act::Wiki(crate::state::wiki::Do::Lost(p.clone()));
             let open = micro(t, "Show my text", "Show my text".into(), act);

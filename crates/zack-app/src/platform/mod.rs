@@ -10,6 +10,7 @@ mod install;
 pub mod leave;
 pub mod links;
 pub mod menu;
+pub mod moving;
 pub mod notify;
 mod owned;
 pub mod update;
@@ -34,6 +35,7 @@ pub struct Shell {
     pub notes: notify::Notes,
     pub rehearsal: notify::Rehearsal,
     pub update: update::Update,
+    pub(crate) moved: bool,
     /// The context menu Rune asks us to draw where the system has none.
     pub menu: Option<context::Open>,
     pub(crate) window: Option<WindowHandle>,
@@ -108,6 +110,9 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     }
     #[cfg(target_os = "linux")]
     std::thread::spawn(install::refresh);
+    if std::env::args().any(|a| a == moving::MOVED) {
+        std::thread::spawn(moving::eject);
+    }
     let handle = app.handle();
     notify::on_click(handle.clone());
     alone::listen(&handle);
@@ -122,6 +127,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
+            moving::offer(s);
             s.shell.update.start(updates);
         });
     })
@@ -135,6 +141,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         window::save(s);
         s.shell.update.quitting();
         alone::done();
+        s.shell.moved.then(moving::open);
     })
 }
 

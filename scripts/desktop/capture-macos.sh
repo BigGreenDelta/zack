@@ -280,6 +280,36 @@ if [ -n "${CI:-}" ]; then
     sudo -n spctl --global-enable 2>&1 | tee -a "$report"
     note "Gatekeeper, switched on: $(spctl --status 2>&1 | head -1)"
   fi
+
+  # A copy that nobody dragged anywhere moves itself.
+  moves() { # moves <app> <name>
+    local before; before=$(terminals)
+    home dark steel 160 110 1200 760
+    open -n -a "$1" --env HOME="$home"
+    check "$2: Zack offers to move to Applications" soon 40 eval 'desk tree "$(copy)" | grep -q "AXButton.*Move to Applications"'
+    desktop "move-$2"
+    check "$2: the button can be pressed" desk press "$(copy)" "Move to Applications"
+    check "$2: Zack opens from Applications" soon 80 eval '[ -n "$(pid)" ]'
+    check "$2: the disk image is ejected" soon 80 eval '[ ! -d /Volumes/Zack ]'
+    check "$2: only the new copy runs" test "$(pgrep -f 'Zack.app/Contents/MacOS/zack-app' | wc -l | tr -d ' ')" = 1
+    check "$2: it is whole" codesign --verify --deep --strict "$app"
+    check "$2: nothing is left beside it" test -z "$(find "$(dirname "$app")" -maxdepth 1 -iname '.zack*')"
+    check "$2: no terminal opens" test "$(terminals)" = "$before"
+    desktop "moved-$2"; quit
+    hdiutil detach /Volumes/Zack -force > /dev/null 2>&1
+  }
+  version() { defaults read "$app/Contents/Info" CFBundleShortVersionString; }
+  now=$(version)
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.0.1" "$app/Contents/Info.plist"
+  codesign --force --deep --sign - "$app" 2> /dev/null
+  hdiutil attach "$dmg" -mountpoint /Volumes/Zack > /dev/null
+  moves /Volumes/Zack/Zack.app image
+  check "image: the older Zack gave way" test "$(version)" = "$now"
+  hdiutil attach "$dmg" -mountpoint /Volumes/Zack > /dev/null
+  aside=$(security translocate-create /Volumes/Zack/Zack.app 2>&1 | grep -o '/.*Zack.app' | tail -1)
+  note "macOS sets a download aside at: ${aside:-nowhere}"; mount | grep AppTranslocation | tee -a "$report"
+  [ ! -d "$aside" ] || moves "$aside" aside
+
   mkdir -p "$HOME/Downloads"; cp "$dmg" "$got"
   mark="0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
   xattr -w com.apple.quarantine "$mark" "$got"

@@ -54,12 +54,8 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     let (text, action) = match &w.step {
         Step::Ready if linked.is_some() => {
             let host = linked.map(|o| o.trim_start_matches("https://"));
-            let title = match w.returning {
-                true => "Sign in again",
-                false => "Welcome to Zack",
-            };
             again(
-                title,
+                "Welcome to Zack",
                 &format!(
                     "A link filled in this address. Sign in only if {} is your team's server.",
                     host.unwrap_or_default()

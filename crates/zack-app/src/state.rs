@@ -366,6 +366,8 @@ pub enum ToastAct {
     Lost(String),
     /// Open this wiki page.
     Page(String),
+    /// This copy goes to Applications. It stays until something else is said.
+    Move,
 }
 /// What a dialog is about is not here. Nothing is sent without it.
 pub(crate) const GONE: &str = "This issue is not in your workspace now.";
@@ -894,7 +896,7 @@ impl State {
     pub fn say(&mut self, text: impl Into<String>, act: ToastAct) {
         self.kept = None;
         self.ids += 1;
-        let id = self.ids;
+        let (id, stays) = (self.ids, act == ToastAct::Move);
         self.toast = Some(Toast {
             id,
             text: text.into(),
@@ -903,7 +905,9 @@ impl State {
         });
         self.pending.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
         self.timers.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
-        self.after(7.0, Timer::Toast(id));
+        if !stays {
+            self.after(7.0, Timer::Toast(id));
+        }
     }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
@@ -2385,9 +2389,7 @@ impl State {
         }
         let typed = self.server.text.trim();
         if !typed.is_empty() && self.linked() != Some(typed) {
-            let same = sync::canonical_origin(typed).is_ok_and(|t| t == origin);
-            let line = "You typed an address already, so the link changed nothing";
-            return (!same).then(|| line.into());
+            return Some("You typed an address already, so the link changed nothing".into());
         }
         let old = self.welcome.take();
         self.ov = None;
