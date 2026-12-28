@@ -1,5 +1,6 @@
 -- Who belongs to this server: its first owner and the people that owner invites.
 SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '60s';
 
 -- The one workspace of this server, so nobody has to look up its id. One row. A login under row
 -- security cannot list workspaces, but it may read this. `several` says that there was no single one.
