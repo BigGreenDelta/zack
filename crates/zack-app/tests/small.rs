@@ -507,7 +507,8 @@ fn the_pressed_row_stays_in_sight() {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    for n in 1..4 {
+    // The panel slides in, and the row is there when it stands.
+    for n in 1..30 {
         rt.frame(0.02 * f64::from(n));
     }
     assert!(rt.state.open.is_some());

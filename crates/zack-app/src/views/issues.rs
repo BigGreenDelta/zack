@@ -281,7 +281,6 @@ fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
         s.run(act, tx);
         if alone && s.open.is_some() {
             // The list gets narrower and what stands above it higher. The row stays in sight.
-            tx.instant();
             tx.scroll_into_view(format!("row-{id}"));
         }
     }
