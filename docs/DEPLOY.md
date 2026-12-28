@@ -56,6 +56,8 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` makes the Mac download the main button. Until then `/download` leads with the command, which opens without a warning |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
+Notifications on phones need no setting. The server creates its own key on first use and seals it with `ZACK_REQUEST_SECRET_KEY`. It calls `*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com` over HTTPS, so an outbound filter has to allow them. Browsers accept notifications only from an HTTPS address.
+
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
 
 ### Vault keys
@@ -78,6 +80,8 @@ To rotate, and to retire the old key:
 3. Remove `ZACK_PREVIOUS_REQUEST_SECRET_KEY`, keep `ZACK_KEY_EPOCH`, and restart. If a value still needs the old key, the server refuses to start. Then set the old key again and repeat step 2.
 
 Sign-ins depend on the same keys. After step 3, browsers and agents that still hold a token from before step 1 have to sign in or run `zack connect` again. Browser sessions last 30 days. If the old key leaked, do not wait for them.
+
+Step 2 leaves out the key behind notifications on phones. After step 3 the server makes a new one, and everybody has to switch notifications on again.
 
 ### Background work
 
