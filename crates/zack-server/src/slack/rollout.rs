@@ -186,3 +186,49 @@ async fn incomplete_history_delays_but_never_discards_decisions_and_summaries() 
         assert_eq!(l.fake.lock().unwrap().posts.len(), 1, "{case}");
     }
 }
+
+#[tokio::test]
+async fn previews_use_the_sender_and_local_time_without_private_text() {
+    let l = setup().await;
+    l.issue(l.b.actor).await;
+    assert!(
+        l.last().await["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("A assigned you")
+    );
+    l.sql("UPDATE actors SET slack_zone='Asia/Tokyo' WHERE workspace_id=$1")
+        .await;
+    let deadline = soon();
+    l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"to":l.a.actor,"question":"Proceed?","options":["Yes"],"deadline":deadline})).await;
+    let m = l.last().await;
+    let local = (deadline + chrono::Duration::hours(9))
+        .format("%Y-%m-%d %H:%M Asia/Tokyo")
+        .to_string();
+    assert!(m.to_string().contains(&local));
+    l.press(&m, "UA", "1").await;
+    l.drain().await;
+    assert!(
+        l.fake
+            .lock()
+            .unwrap()
+            .edits
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Asia/Tokyo")
+    );
+    l.sql("UPDATE connections SET scopes=ARRAY['private'] WHERE workspace_id=$1")
+        .await;
+    let issue = Id::new_v4();
+    l.op(
+        l.a,
+        "issue.create",
+        json!({"id":issue,"mode":"commit","fields":{"scope":"private","title":"Hidden title"}}),
+    )
+    .await;
+    l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"issue":issue,"to":l.a.actor,"question":"Hidden title?","options":["Hidden choice"],"deadline":soon()})).await;
+    let m = l.last().await;
+    assert_eq!(m["text"], "worker needs your answer");
+    assert!(!m.to_string().contains("Hidden"));
+}

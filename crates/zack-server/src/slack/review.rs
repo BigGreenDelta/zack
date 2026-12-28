@@ -127,6 +127,8 @@ async fn release_and_takeover() {
     l.drain().await;
     let f = l.fake.lock().unwrap();
     assert_eq!(f.posts.len(), 2);
+    assert_eq!(f.posts[0].1["text"], "B asks: Release handoff · Review");
+    assert_eq!(f.posts[1].1["text"], "worker asks: Take over · Sign in");
     open_only(&f.posts[0].1, id);
     open_only(&f.posts[1].1, child);
     assert_eq!(f.edits.len(), 1);
@@ -142,10 +144,10 @@ async fn key_decision() {
     )
     .await;
     let batch=l.op(l.agent,"key.request",json!({"refs":[{"ref":"deploy/TOKEN","version":"1"}],"target":{"actor":l.agent.actor,"connection":l.agent.connection},"minutes":15,"reason":"To deploy"})).await;
-    open_only(
-        &l.last().await,
-        serde_json::from_value(batch["id"].clone()).unwrap(),
-    );
+    let msg = l.last().await;
+    assert_eq!(msg["text"], "worker asks: Approve key access for 15 min");
+    assert!(!msg.to_string().contains("deploy/TOKEN"));
+    open_only(&msg, serde_json::from_value(batch["id"].clone()).unwrap());
 }
 #[tokio::test]
 async fn crash_paged_history_and_fenced_lease() {
@@ -292,8 +294,7 @@ async fn fallback_text() {
     let l = setup().await;
     l.ask().await;
     let msg = l.last().await;
-    assert!(msg["text"].as_str().unwrap().contains("question"));
-    assert!(!msg["text"].as_str().unwrap().contains("Proceed"));
+    assert_eq!(msg["text"], "worker asks: Proceed?");
 }
 #[tokio::test]
 async fn reuse_identity() {

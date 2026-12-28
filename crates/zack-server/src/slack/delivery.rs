@@ -780,8 +780,7 @@ fn decision_context(r: &PgRow, body: &Value, buttons: bool) -> String {
         lines.push(format!("Waiting {minutes} min"));
     }
     let mut text = lines.join(" · ");
-    if let Some(deadline) = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("deadline") {
-        let when = deadline.format("%Y-%m-%d %H:%M UTC");
+    if let Some(when) = r.get::<Option<&str>, _>("local_deadline") {
         if let Some(fallback) = body["fallback"].as_str() {
             text.push_str(&format!("\nNo answer by {when} → {fallback}"));
         } else {
@@ -814,8 +813,19 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
     let mut buttons = vec![];
     let mut context = None;
     let (text, path, fallback) = if kind == "issue" {
-        let r=sqlx::query("SELECT number,title,assignee_id,status,scope FROM issues WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
-          .bind(j.ws).bind(id).fetch_optional(&mut **tx).await?.ok_or(Skip("removed"))?;
+        let r = sqlx::query(
+            "SELECT i.number,i.title,i.assignee_id,i.status,i.scope,a.name AS author
+            FROM issues i JOIN notification_outbox o ON o.workspace_id=i.workspace_id AND o.id=$3
+            JOIN audit_events e ON e.workspace_id=i.workspace_id AND e.id=o.event_id
+            JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
+            WHERE i.workspace_id=$1 AND i.id=$2 AND i.archived_at IS NULL",
+        )
+        .bind(j.ws)
+        .bind(id)
+        .bind(j.id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Skip("removed"))?;
         let assigned = r.get::<Option<Id>, _>("assignee_id") == Some(j.person);
         let status = r.get::<&str, _>("status");
         if r.get::<&str, _>("scope") != "workspace" {
@@ -842,28 +852,31 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             _ if assigned => "Assigned to you",
             _ => "Assignment changed",
         };
-        (
-            format!(
-                "{label} · Z-{} · {}",
-                r.get::<i64, _>("number"),
-                r.get::<&str, _>("title")
-            ),
-            format!("issues/{id}"),
-            if status == "done" {
-                "Zack work completed"
-            } else {
-                "Zack assignment"
-            },
-        )
+        let author = r.get::<&str, _>("author");
+        let label = match j.event.as_str() {
+            "issue.assigned" => format!("{author} assigned you"),
+            "issue.done" => format!("{author} completed"),
+            _ => label.to_owned(),
+        };
+        let text = format!(
+            "{label} · Z-{} · {}",
+            r.get::<i64, _>("number"),
+            r.get::<&str, _>("title")
+        );
+        (text.clone(), format!("issues/{id}"), text)
     } else {
         let r = sqlx::query(
             "SELECT r.*,coalesce(r.deadline>clock_timestamp(),true) AS timely,
-            i.number,i.title,author.name AS requester,
+            i.number,i.title,author.name AS requester,k.minutes AS key_minutes,
+            to_char(r.deadline AT TIME ZONE recipient.slack_zone,'YYYY-MM-DD HH24:MI')||' '||recipient.slack_zone AS local_deadline,
+            to_char(answer.created_at AT TIME ZONE recipient.slack_zone,'YYYY-MM-DD HH24:MI')||' '||recipient.slack_zone AS local_answer,
             floor(extract(epoch from clock_timestamp()-r.created_at)/60)::bigint AS minutes,
-            answer.name AS answered_by,answer.created_at AS answered_at,answer.choice,
+            answer.name AS answered_by,answer.choice,
             coalesce(claimant.owner_id,claimant.id) AS releaser,(r.issue_id IS NULL OR
             (i.scope='workspace' AND i.archived_at IS NULL AND i.id IS NOT NULL)) AS public
             FROM requests r JOIN actors author ON author.workspace_id=r.workspace_id AND author.id=r.requester_id
+            JOIN actors recipient ON recipient.workspace_id=r.workspace_id AND recipient.id=$3
+            LEFT JOIN key_batches k ON k.workspace_id=r.workspace_id AND k.request_id=r.id AND r.kind='key'
             LEFT JOIN LATERAL (
                 SELECT a.name,m.created_at,m.reply->>'text' AS choice FROM request_messages m
                 JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.author_id
@@ -876,6 +889,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         )
         .bind(j.ws)
         .bind(id)
+        .bind(j.person)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Skip("removed"))?;
@@ -944,11 +958,11 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         {
             if let (Some(name), Some(at)) = (
                 r.get::<Option<&str>, _>("answered_by"),
-                r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("answered_at"),
+                r.get::<Option<&str, _>>("local_answer"),
             ) {
                 context = Some(format!(
                     "Answered by {name} at {} · {}",
-                    at.format("%Y-%m-%d %H:%M UTC"),
+                    at,
                     r.get::<&str, _>("choice")
                 ));
             }
@@ -963,7 +977,25 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 ("handoff", "pending_release") | ("key" | "takeover", "pending")
             )
         {
-            format!("{fallback} needs your decision.")
+            if r.get::<bool, _>("public") {
+                context = Some(decision_context(&r, &body, true));
+                match category {
+                    "handoff" => format!(
+                        "Release handoff · {}",
+                        body["need"].as_str().unwrap_or("Review work")
+                    ),
+                    "takeover" => format!(
+                        "Take over · {}",
+                        body["instruction"].as_str().unwrap_or("Review request")
+                    ),
+                    _ => match r.get::<Option<i32>, _>("key_minutes") {
+                        Some(minutes) => format!("Approve key access for {minutes} min"),
+                        None => "Approve key access".into(),
+                    },
+                }
+            } else {
+                "A private request needs your answer.".into()
+            }
         } else if r.get::<Id, _>("requester_id") == j.person
             && matches!(state, "answered" | "delivered")
         {
@@ -1003,9 +1035,25 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 .map(|issue| format!("issues/{issue}"))
                 .unwrap_or_default()
         };
-        (text, path, fallback)
+        let author = r.get::<&str, _>("requester");
+        let preview = if !r.get::<bool, _>("public") {
+            if target && matches!(state, "pending" | "fallback" | "pending_release") {
+                format!("{author} needs your answer")
+            } else {
+                "Private request updated".into()
+            }
+        } else if target && category == "ask" && state == "answered" {
+            context
+                .clone()
+                .unwrap_or_else(|| "Question answered".into())
+        } else if target && matches!(state, "pending" | "fallback" | "pending_release") {
+            format!("{author} asks: {text}")
+        } else {
+            text.clone()
+        };
+        (text, path, preview)
     };
-    let mut message = card(app, j, &text, &path, fallback, buttons);
+    let mut message = card(app, j, &text, &path, &fallback, buttons);
     if let Some(details) = context {
         sections(message["blocks"].as_array_mut().unwrap(), &details);
     }
@@ -1028,7 +1076,18 @@ fn card(
     sections(&mut blocks, text);
     blocks[0]["block_id"] = json!(j.id);
     blocks.push(json!({"type":"actions","elements":buttons}));
-    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
+    let preview: String = fallback
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect();
+    let preview = preview
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    json!({"text":preview,"mrkdwn":false,"parse":"none","blocks":blocks,"unfurl_links":false,"unfurl_media":false})
 }
 
 fn sections(blocks: &mut Vec<Value>, text: &str) {
