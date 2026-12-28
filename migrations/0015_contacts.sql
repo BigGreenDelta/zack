@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
 -- Who a project talks to, and what was said. The next step of a contact is an ordinary issue, so
 -- it needs neither a table nor a reminder of its own.
 CREATE TABLE contacts (
@@ -45,10 +48,13 @@ CREATE TABLE contact_notes (
 );
 CREATE INDEX contact_timeline ON contact_notes(workspace_id,contact_id,at DESC,id DESC);
 
+-- One more kind. Every row already passed the shorter list, so nothing has to be scanned again. The
+-- check that is dropped is replaced by the wider one in the same statement.
 ALTER TABLE memory_entities
+    -- squawk-ignore ban-drop-constraint
     DROP CONSTRAINT memory_entities_kind_check,
     ADD CONSTRAINT memory_entities_kind_check
-        CHECK (kind IN ('issue','project','page','fact','actor','comment','contact'));
+        CHECK (kind IN ('issue','project','page','fact','actor','comment','contact')) NOT VALID;
 
 DO $$
 DECLARE
