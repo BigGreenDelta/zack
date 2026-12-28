@@ -39,6 +39,10 @@ pub mod own {
     pub fn remove(dir: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
         dir.remove(name)
     }
+    /// Only the name changes, so there is no moment without the file, and nothing to wait for.
+    pub fn rename(dir: &Dir, from: &str, to: &str) -> io::Result<()> {
+        dir.rename(from.as_ref(), to.as_ref())
+    }
     /// The state of a connection that is over.
     pub fn remove_tree(dir: &Dir, name: impl AsRef<OsStr>) -> Result<()> {
         dir.remove_tree(name)

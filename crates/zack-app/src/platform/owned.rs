@@ -8,9 +8,11 @@
 use crate::store::hex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use zack_proto::fork::Held;
 
 /// The receipt, at the top of the installed folder.
 pub use zack_proto::place::APP_LIST as RECORD;
@@ -19,6 +21,8 @@ pub const NOTE: &str = "install.json";
 
 /// Path below the folder, always with `/`, and the SHA-256 of what Zack wrote.
 type Files = BTreeMap<String, String>;
+/// The digest of nothing.
+const THEIRS: &str = "";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -31,12 +35,16 @@ pub struct Record {
     /// An installation that has begun. Afterwards there is none.
     #[serde(default)]
     step: Option<Step>,
-    /// Files elsewhere: the desktop entry, the icons.
+    /// Files elsewhere: the desktop entry, the icons. What somebody changed stays on it with the
+    /// digest of ours, and `THEIRS` marks what had the place before.
     #[serde(default)]
     pub outside: BTreeMap<PathBuf, String>,
     /// The folders that were not there before those files.
     #[serde(default)]
     folders: BTreeSet<PathBuf>,
+    /// Links that Zack made, and where they lead.
+    #[serde(default)]
+    links: BTreeMap<PathBuf, PathBuf>,
     /// The version that wrote them.
     #[serde(default)]
     shown: String,
@@ -56,12 +64,15 @@ struct Step {
 /// A file of a package: where it goes, what is in it, whether it is a program.
 pub type File = (String, Vec<u8>, bool);
 
-fn digest(path: &Path) -> io::Result<String> {
+pub fn digest(path: &Path) -> io::Result<String> {
     Ok(hex(fs::read(path)?))
 }
 /// A plain file that still holds exactly these bytes.
 fn is(path: &Path, sum: &str) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && digest(path).is_ok_and(|d| d == sum)
+}
+fn leads(link: &Path, to: &Path) -> bool {
+    fs::read_link(link).is_ok_and(|now| now == to)
 }
 pub fn there(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
@@ -266,22 +277,30 @@ pub fn beside(app: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Opens a file that is only there to be locked. Whatever it holds stays.
+pub fn lock_file(at: &Path) -> io::Result<fs::File> {
+    let mut how = fs::File::options();
+    how.read(true).write(true).create(true).truncate(false);
+    how.open(at)
+}
 /// One program at a time changes a folder. On Linux that is a lock on the folder around it, so no
 /// file is needed. Also says whether it made that folder.
-pub fn lock(root: &Path) -> io::Result<(fs::File, bool)> {
+pub fn lock(root: &Path) -> io::Result<(Held, bool)> {
     let dir = root.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let made = !there(dir);
     fs::create_dir_all(dir)?;
     let file = if cfg!(windows) {
-        let mut how = fs::File::options();
-        // Whatever has that name already is not emptied.
-        how.write(true).create(true).truncate(false);
-        how.open(dir.join(".zack.lock"))?
+        lock_file(&dir.join(".zack.lock"))?
     } else {
         fs::File::open(dir)?
     };
-    file.try_lock()
-        .map_err(|_| io::Error::other("Zack is being installed or removed already"))?;
+    let file = Held::new(file);
+    file.try_lock().map_err(|e| match e {
+        fs::TryLockError::Error(e) => e,
+        fs::TryLockError::WouldBlock => {
+            io::Error::other("Zack is being installed or removed already")
+        }
+    })?;
     Ok((file, made))
 }
 
@@ -303,9 +322,12 @@ pub fn may_take(root: &Path, chose: bool) -> Result<(), String> {
     ))
 }
 
-/// Removes our files and the folders that leaves empty.
+/// Removes our files and the folders that leaves empty. The programs go last, because only they can
+/// finish what did not work.
 fn take_apart(root: &Path, files: &Files) -> io::Result<()> {
-    for (name, sum) in files {
+    let program = |name: &String| name.starts_with("bin/");
+    let rest = files.iter().filter(|(name, _)| !program(name));
+    for (name, sum) in rest.chain(files.iter().filter(|(name, _)| program(name))) {
         if let Some(path) = at(root, name).filter(|path| is(path, sum)) {
             patiently(|| fs::remove_file(&path))?;
         }
@@ -329,9 +351,10 @@ fn take_apart(root: &Path, files: &Files) -> io::Result<()> {
     Ok(())
 }
 /// The one unfinished file of an installation that was cut short.
-fn drop_part(root: &Path, r: &Record) {
-    if let Some(step) = &r.step {
-        let _ = fs::remove_file(root.join(&step.part));
+fn drop_part(root: &Path, r: &Record) -> io::Result<()> {
+    match r.step.as_ref().map(|s| fs::remove_file(root.join(&s.part))) {
+        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -357,7 +380,7 @@ pub fn install(root: &Path, package: &[File], version: &str, made: bool) -> Resu
     let io = |e: io::Error| format!("{}: {e}", root.display());
     fs::create_dir_all(root).map_err(io)?;
     if let Some(old) = &old {
-        drop_part(root, old);
+        drop_part(root, old).map_err(io)?;
     }
     let mut r = Record {
         product: super::APP_ID.into(),
@@ -414,65 +437,158 @@ pub fn hand_over(root: &Path, staged: &Path, version: &str) -> Result<(), String
 /// What the desktop writes into a folder about the files in it.
 const CACHES: [&str; 2] = ["mimeinfo.cache", "icon-theme.cache"];
 
+/// Whether such a cache speaks of no file but these. Nobody else can read the one about icons, and
+/// without an icon beside it there is nothing in it.
+fn only_about(cache: &Path, ours: &[&OsStr]) -> io::Result<bool> {
+    if cache.file_name() != Some(CACHES[0].as_ref()) {
+        return Ok(true);
+    }
+    // `text/plain=one.desktop;two.desktop;`
+    let text = String::from_utf8_lossy(&fs::read(cache)?).into_owned();
+    let mut lists = text
+        .lines()
+        .filter_map(|line| Some(line.split_once('=')?.1));
+    Ok(lists.all(|list| {
+        let mut names = list.split(';').map(str::trim).filter(|n| !n.is_empty());
+        names.all(|n| ours.contains(&n.as_ref()))
+    }))
+}
 /// Removes a folder of ours that holds nothing any more, or only what the desktop knew about our
 /// files.
-fn take_folder(dir: &Path) {
-    let all = fs::read_dir(dir).and_then(Iterator::collect::<io::Result<Vec<_>>>);
-    let Ok(all) = all else { return };
-    let cache = |e: &fs::DirEntry| {
-        let name = e.file_name();
-        CACHES.iter().any(|c| name == *c) && e.file_type().is_ok_and(|t| t.is_file())
-    };
-    if is_dir(dir) && all.iter().all(cache) {
-        for e in all {
-            let _ = fs::remove_file(e.path());
-        }
-        let _ = fs::remove_dir(dir);
+fn take_folder(dir: &Path, ours: &[&OsStr]) -> io::Result<()> {
+    if !is_dir(dir) {
+        return Ok(());
     }
+    let all = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    for e in &all {
+        let name = e.file_name();
+        let cache = CACHES.iter().any(|c| name == *c) && e.file_type()?.is_file();
+        if !cache || !only_about(&e.path(), ours)? {
+            return Ok(());
+        }
+    }
+    for e in all {
+        fs::remove_file(e.path())?;
+    }
+    fs::remove_dir(dir)
 }
-/// Removes the installation and nothing else. Returns what stays in the folder.
-pub fn remove(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut r = Record::of(root).ok_or_else(|| {
+/// Whether files in this folder can go. Asked before the first one does, so that a removal that
+/// cannot be finished is not begun and a second try finds everything.
+fn may_change(dir: &Path) -> io::Result<()> {
+    let probe = dir.join(unique());
+    fs::File::create_new(&probe)?;
+    patiently(|| fs::remove_file(&probe))
+}
+
+/// Whether a file elsewhere names the program of this installation.
+pub fn starts(path: &Path, root: &Path) -> bool {
+    let program = root.join("bin/zack-app");
+    let text = fs::read(path).unwrap_or_default();
+    String::from_utf8_lossy(&text).contains(&*program.to_string_lossy())
+}
+
+/// What is still there after a removal.
+#[derive(Debug, Default, PartialEq)]
+pub struct Left {
+    /// In the folder.
+    pub inside: Vec<PathBuf>,
+    /// Files elsewhere that somebody changed.
+    pub outside: Vec<PathBuf>,
+}
+/// Removes the installation and nothing else. After an error the receipt and the programs are still
+/// there for another try.
+pub fn remove(root: &Path) -> Result<Left, String> {
+    let r = Record::of(root).ok_or_else(|| {
         format!(
             "{} is not an installation of Zack. Nothing was changed.",
             root.display()
         )
     })?;
-    for (path, sum) in std::mem::take(&mut r.outside) {
-        if is(&path, &sum) {
-            let _ = fs::remove_file(path);
-        }
-    }
-    // The longer path is the deeper one.
-    for dir in std::mem::take(&mut r.folders).iter().rev() {
-        take_folder(dir);
-    }
-    for lock in std::mem::take(&mut r.locks) {
-        if is(&lock, &hex("")) {
-            let _ = fs::remove_file(lock);
-        }
-    }
-    drop_part(root, &r);
+    let stays = |path: &Path, e: io::Error| format!("{} cannot be removed: {e}", path.display());
     let known = r.known(root);
-    take_apart(root, &known).map_err(|_| format!("{} is still in use", root.display()))?;
-    let mut left = leaves(root);
-    left.retain(|rel| rel != Path::new(RECORD));
-    if left.is_empty() {
+    let (ours, changed): (Vec<_>, Vec<_>) = r
+        .outside
+        .iter()
+        .filter(|(path, _)| there(path))
+        .partition(|(path, sum)| is(path, sum));
+    let links = r.links.iter().filter(|(at, to)| leads(at, to));
+    let elsewhere: Vec<&PathBuf> = links.map(|l| l.0).chain(ours.iter().map(|f| f.0)).collect();
+    let mut all: Vec<PathBuf> = known.keys().filter_map(|name| at(root, name)).collect();
+    all.extend(elsewhere.iter().map(|path| path.to_path_buf()));
+    all.extend([root.to_path_buf(), root.join(RECORD)]);
+    let dirs: BTreeSet<_> = all.iter().filter_map(|path| path.parent()).collect();
+    for dir in dirs {
+        may_change(dir).map_err(|e| {
+            let dir = dir.display();
+            format!("{dir} cannot be changed, so nothing was removed: {e}")
+        })?;
+    }
+
+    for path in elsewhere {
+        fs::remove_file(path).map_err(|e| stays(path, e))?;
+    }
+    let names: Vec<_> = r.outside.keys().filter_map(|p| p.file_name()).collect();
+    // The longer path is the deeper one.
+    for dir in r.folders.iter().rev() {
+        take_folder(dir, &names).map_err(|e| stays(dir, e))?;
+    }
+    // One that was somebody's before is worth a word only if it starts Zack.
+    let outside = changed.into_iter();
+    let outside = outside.filter(|(path, sum)| *sum != THEIRS || starts(path, root));
+    let outside = outside.map(|(path, _)| path.clone()).collect();
+
+    for lock in &r.locks {
+        if is(lock, &hex("")) {
+            fs::remove_file(lock).map_err(|e| stays(lock, e))?;
+        }
+    }
+    drop_part(root, &r).map_err(|e| stays(root, e))?;
+    take_apart(root, &known).map_err(|e| stays(root, e))?;
+    let mut inside = leaves(root);
+    inside.retain(|rel| rel != Path::new(RECORD));
+    if inside.is_empty() {
         let gone = patiently(|| fs::remove_file(root.join(RECORD)));
         gone.and_then(|()| patiently(|| fs::remove_dir(root)))
-            .map_err(|e| format!("{} could not be removed: {e}", root.display()))?;
+            .map_err(|e| stays(root, e))?;
         // It goes too if nothing else is in it.
         if let Some(dir) = root.parent().filter(|_| r.around) {
             let _ = fs::remove_dir(dir);
         }
     } else {
         // Still ours to install into, with nothing left to remove.
-        r.files.clear();
-        r.shown.clear();
-        r.step = None;
+        let r = Record {
+            product: r.product,
+            root: r.root,
+            version: r.version,
+            around: r.around,
+            ..Record::default()
+        };
         r.write(root).map_err(|e| e.to_string())?;
     }
-    Ok(left)
+    Ok(Left { inside, outside })
+}
+
+/// Puts a link in a free place and says whether it is there. One that was there before is somebody
+/// else's, also if it leads to the same file.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(unix)]
+pub fn link(root: &Path, at: &Path, to: &Path) -> io::Result<bool> {
+    let Some(mut r) = Record::of(root) else {
+        return Ok(false);
+    };
+    if there(at) {
+        return Ok(r.links.get(at).is_some_and(|to| leads(at, to)));
+    }
+    fs::create_dir_all(at.parent().unwrap_or(root))?;
+    // The receipt first here too.
+    r.links.insert(at.into(), to.into());
+    r.write(root)?;
+    std::os::unix::fs::symlink(to, at).or_else(|e| {
+        r.links.remove(at);
+        r.write(root)?;
+        Err(e)
+    })?;
+    Ok(true)
 }
 
 /// Brings files elsewhere up to date, such as the desktop entry. A path that holds something else
@@ -484,15 +600,25 @@ pub fn show(root: &Path, want: Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
     };
     let was = std::mem::take(&mut r.outside);
     let mine = |path: &Path| !there(path) || was.get(path).is_some_and(|sum| is(path, sum));
-    let want: Vec<_> = want.into_iter().filter(|(path, _)| mine(path)).collect();
-    let new: BTreeMap<_, _> = want
+    let (want, theirs): (Vec<_>, Vec<_>) = want.into_iter().partition(|(path, _)| mine(path));
+    let theirs = theirs.into_iter().map(|(path, _)| path);
+    let mut new: BTreeMap<_, _> = want
         .iter()
         .map(|(path, bytes)| (path.clone(), hex(bytes)))
         .collect();
-    for (path, sum) in was.iter().filter(|(path, _)| !new.contains_key(*path)) {
-        if is(path, sum) {
-            let _ = fs::remove_file(path);
+    let old: Vec<_> = was
+        .iter()
+        .filter(|(path, _)| !new.contains_key(*path))
+        .collect();
+    for (path, sum) in old {
+        // What cannot go now, or is somebody's version, is still there when Zack goes.
+        let gone = is(path, sum) && fs::remove_file(path).is_ok();
+        if !gone && there(path) {
+            new.insert(path.clone(), sum.clone());
         }
+    }
+    for path in theirs {
+        new.entry(path).or_insert_with(|| THEIRS.into());
     }
     // The receipt first here too.
     r.outside = new;
@@ -595,7 +721,7 @@ mod tests {
         let lab = Lab::new();
         lab.install("1").unwrap();
         assert!(exact(&lab.root()).is_ok());
-        assert_eq!(remove(&lab.root()).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(remove(&lab.root()).unwrap(), Left::default());
         assert!(!there(&lab.0.join("zack")), "{:?}", lab.all());
 
         // A folder that was there stays.
@@ -616,7 +742,10 @@ mod tests {
             );
         }
         lab.put("zack/app/notes.txt", "mine");
-        assert_eq!(remove(&lab.root()).unwrap(), [Path::new("notes.txt")]);
+        assert_eq!(
+            remove(&lab.root()).unwrap().inside,
+            [Path::new("notes.txt")]
+        );
         assert_eq!(lab.version(), None);
         // And Zack may come back to it.
         lab.install("2").unwrap();
@@ -815,6 +944,58 @@ mod tests {
         assert!(updated > 30 && refused > 30, "{updated} {refused}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn only_a_link_we_made_goes_with_us() {
+        let lab = Lab::new();
+        let (root, at) = (lab.root(), lab.0.join("bin/zack-app"));
+        let to = root.join("bin/zack-app");
+        let is_there = || fs::read_link(&at).is_ok();
+        let make = |to: &Path| std::os::unix::fs::symlink(to, &at).unwrap();
+        // Ours, over an installation and an update.
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        lab.install("2").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        lab.update("3").unwrap();
+        remove(&root).unwrap();
+        assert!(!is_there());
+        // Somebody made it before, exactly the same.
+        make(&to);
+        lab.install("1").unwrap();
+        assert!(!link(&root, &at, &to).unwrap());
+        lab.install("2").unwrap();
+        assert!(!link(&root, &at, &to).unwrap());
+        remove(&root).unwrap();
+        assert!(is_there());
+        fs::remove_file(&at).unwrap();
+        // Ended between the receipt and the link: the next try makes it, and it goes with us.
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        fs::remove_file(&at).unwrap();
+        assert!(link(&root, &at, &to).unwrap() && is_there());
+        remove(&root).unwrap();
+        assert!(!is_there());
+        // Whoever cannot write the receipt makes no link.
+        lab.install("1").unwrap();
+        let lock = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        lock(0o555);
+        assert!(link(&root, &at, &to).is_err());
+        assert!(!is_there(), "a link without a receipt");
+        lock(0o755);
+        remove(&root).unwrap();
+        // Ours, and then somebody led it elsewhere.
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        fs::remove_file(&at).unwrap();
+        make(Path::new("/elsewhere"));
+        assert!(!link(&root, &at, &to).unwrap());
+        remove(&root).unwrap();
+        assert!(is_there());
+    }
     #[test]
     fn only_what_the_updater_would_remove_is_in_the_way() {
         let lab = Lab::new();
@@ -938,6 +1119,19 @@ mod tests {
         assert_eq!(lab.get("share/icons/32/theirs.png").unwrap(), "theirs");
         assert!(there(&lab.0.join("share/icons/icon-theme.cache")));
 
+        // What the desktop knows about the files of others stays, and its folder with it.
+        for (others, stays) in [("", false), ("text/plain=theirs.desktop;\n", true)] {
+            let lab = Lab::new();
+            lab.install("1").unwrap();
+            let at = lab.0.join("apps/zack.desktop");
+            show(&lab.root(), vec![(at, b"1".to_vec())]).unwrap();
+            let text = format!("[MIME Cache]\nx-scheme-handler/zack=zack.desktop;\n{others}");
+            lab.put("apps/mimeinfo.cache", &text);
+            remove(&lab.root()).unwrap();
+            assert_eq!(lab.get("apps/mimeinfo.cache"), stays.then_some(text));
+            assert_eq!(there(&lab.0.join("apps")), stays);
+        }
+
         // A folder that was there stays, also with nothing in it.
         let lab = Lab::new();
         lab.install("1").unwrap();
@@ -947,5 +1141,94 @@ mod tests {
         remove(&lab.root()).unwrap();
         assert!(lab.0.join("share/apps").is_dir());
         assert_eq!(fs::read_dir(lab.0.join("share/apps")).unwrap().count(), 0);
+    }
+    /// Nobody hears "removed" about a menu entry that is still there, also after an update that left it
+    /// alone, and also when it was there before Zack.
+    #[test]
+    fn a_changed_file_elsewhere_stays_and_is_named() {
+        let lab = Lab::new();
+        let exec = format!("Exec={}/bin/zack-app %U\n", lab.root().display());
+        lab.put("share/before.desktop", &format!("{exec}Name=Before\n"));
+        lab.put("share/other.desktop", "Exec=other\n");
+        lab.install("1").unwrap();
+        let want = |version: &str| {
+            ["before.desktop", "changed.desktop", "other.desktop"]
+                .map(|n| (lab.0.join("share").join(n), format!("{exec}{version}")))
+                .map(|(at, text)| (at, text.into_bytes()))
+                .to_vec()
+        };
+        show(&lab.root(), want("1")).unwrap();
+        let mine = format!("{exec}1\nComment=mine\n");
+        lab.put("share/changed.desktop", &mine);
+        lab.update("2").unwrap();
+        show(&lab.root(), want("2")).unwrap();
+        let left = remove(&lab.root()).unwrap();
+        let named = ["before.desktop", "changed.desktop"].map(|n| lab.0.join("share").join(n));
+        assert_eq!(left.outside, named);
+        assert_eq!(lab.get("share/changed.desktop").unwrap(), mine);
+        assert!(there(&lab.0.join("share/other.desktop")));
+        assert!(!there(&lab.root()));
+    }
+    /// A folder that cannot be changed stops the removal before anything is gone, and the next try
+    /// finishes it.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_that_cannot_finish_does_not_begin() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |dir: &Path, mode| {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for dir in [
+            "menu",
+            "links",
+            "zack",
+            "zack/app",
+            "zack/app/bin",
+            "zack/app/share/deep/er",
+        ] {
+            let lab = Lab::new();
+            lab.install("1").unwrap();
+            for dir in ["menu", "links"] {
+                fs::create_dir(lab.0.join(dir)).unwrap();
+            }
+            let entry = lab.0.join("menu/zack.desktop");
+            show(&lab.root(), vec![(entry, b"1".to_vec())]).unwrap();
+            let program = lab.root().join("bin/zack-app");
+            assert!(link(&lab.root(), &lab.0.join("links/zack-app"), &program).unwrap());
+            let before = lab.all();
+            let at = lab.0.join(dir);
+            mode(&at, 0o555);
+            let why = remove(&lab.root()).unwrap_err();
+            mode(&at, 0o755);
+            assert!(why.starts_with(&*at.to_string_lossy()), "{dir}: {why}");
+            assert_eq!(lab.all(), before, "{dir}");
+            assert_eq!(remove(&lab.root()).unwrap(), Left::default(), "{dir}");
+            assert_eq!(
+                leaves(&lab.0),
+                ["links", "menu"].map(PathBuf::from),
+                "{dir}"
+            );
+        }
+    }
+    /// The same words in a link do not make it ours.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_was_there_before_stays() {
+        let lab = Lab::new();
+        let (at, to) = (lab.0.join("zack-app"), lab.root().join("bin/zack-app"));
+        for before in [true, false] {
+            if before {
+                std::os::unix::fs::symlink(&to, &at).unwrap();
+            }
+            // Twice, like an installer that runs again.
+            for version in ["1", "2"] {
+                lab.install(version).unwrap();
+                assert_eq!(link(&lab.root(), &at, &to).unwrap(), !before);
+            }
+            lab.update("3").unwrap();
+            remove(&lab.root()).unwrap();
+            assert_eq!(there(&at), before);
+            let _ = fs::remove_file(&at);
+        }
     }
 }

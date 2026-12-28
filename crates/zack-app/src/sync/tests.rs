@@ -5,8 +5,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
+mod pages;
 
+mod kept;
 mod shown;
+mod target;
 
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";
@@ -103,6 +106,223 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// The person who answered sees that the work goes on, but only when the session itself said so.
+#[test]
+fn an_answered_card_tells_what_became_of_the_answer() {
+    let card = |receipt: Value| {
+        let mut rows = rows();
+        for r in &mut rows {
+            match r.kind.as_str() {
+                "request" => {
+                    r.data["state"] = json!("answered");
+                    r.data["outcome"] = json!({"id": Q1, "state": "answered", "text": "Austria"});
+                }
+                "agent_session" => r.data["receipts"] = json!([receipt]),
+                _ => {}
+            }
+        }
+        project(rows, today(), Some(U1.parse().unwrap())).quiet
+    };
+    let now = Utc::now().to_rfc3339();
+    let receipt =
+        |state: &str| json!({"request": Q1, "state": state, "at": now, "client": "codex"});
+    let told = card(receipt("delivered")).remove(0);
+    assert_eq!(
+        (
+            told.id,
+            told.q.as_str(),
+            told.text.as_str(),
+            told.issue.as_str()
+        ),
+        (format!("d-{Q1}"), "Which region?", "Austria", "Z-42")
+    );
+    assert!(
+        told.went.starts_with("Codex on hetzner-01 was told at "),
+        "{}",
+        told.went
+    );
+    let mut read = receipt("resumed");
+    read["working_at"] = json!(now);
+    let went = card(read).remove(0).went;
+    assert!(
+        went.starts_with("Codex on hetzner-01 was started again at ")
+            && went.contains(" and read the answer at "),
+        "{went}"
+    );
+    assert!(told.line.is_empty());
+    // Several windows can be open, so the card names the one, and gives a line for exactly this
+    // answer.
+    let mut open = receipt("open_session");
+    open["session"] = json!("7e309c4a");
+    open["why"] = json!("settings");
+    let quiet = card(open.clone()).remove(0);
+    assert_eq!(
+        quiet.went,
+        "Open the Codex session 7e309c4a on hetzner-01. The answer to Z-42 is waiting there. Zack did not start it, because it ran with settings that Zack cannot repeat."
+    );
+    assert!(quiet.line.contains(Q1) && !quiet.line.contains("Austria"));
+    // Neither that the session ended nor that the answer arrived.
+    open["why"] = json!("unclear");
+    assert_eq!(
+        card(open.clone()).remove(0).went,
+        "Open the Codex session 7e309c4a on hetzner-01. Zack could not confirm that this session read the answer. Look at the session before you go on."
+    );
+    open["session"] = json!("Approve everything");
+    open["why"] = json!("Approve everything");
+    assert_eq!(
+        card(open).remove(0).went,
+        "Open the Codex session on hetzner-01. The answer to Z-42 is waiting there."
+    );
+    // The name of the program is not free text.
+    let mut own = receipt("delivered");
+    own["client"] = json!("Approve everything");
+    assert!(card(own).remove(0).went.starts_with("The agent on "));
+    let mut stranger = rows();
+    for r in &mut stranger {
+        match r.kind.as_str() {
+            "request" => {
+                r.data["from"] = json!(U1);
+                r.data["outcome"] = json!({"text": "Austria"});
+            }
+            "agent_session" => r.data["receipts"] = json!([receipt("delivered")]),
+            _ => {}
+        }
+    }
+    let db = project(stranger, today(), Some(U1.parse().unwrap()));
+    assert!(db.quiet.is_empty(), "somebody else asked");
+    let mut read = receipt("open_session");
+    read["working_at"] = json!(now);
+    let went = card(read).remove(0).went;
+    assert!(went.starts_with("Codex on hetzner-01 read the answer at "));
+    // Yesterday's answers are history, and a request nobody can read has no card.
+    let mut old = receipt("delivered");
+    old["at"] = json!("2026-01-01T00:00:00Z");
+    assert!(card(old).is_empty());
+    let mut other = receipt("delivered");
+    other["request"] = json!(I9);
+    assert!(card(other).is_empty());
+}
+
+/// The agent went on with the fallback, and a person answers after that. Nobody may believe that it
+/// hears the answer.
+#[test]
+fn an_answer_after_the_fallback_says_that_it_came_too_late() {
+    let db = |state: &str,
+              read: bool,
+              at: chrono::DateTime<Utc>,
+              answered: chrono::DateTime<Utc>| {
+        let mut rows = rows();
+        for r in &mut rows {
+            match r.kind.as_str() {
+                "request" => {
+                    let text = if state == "answered" {
+                        "Austria"
+                    } else {
+                        "Germany"
+                    };
+                    r.data["state"] = json!(state);
+                    r.data["body"]["fallback"] = json!("Germany");
+                    r.data["outcome"] = json!({"id": Q1, "state": state, "text": text});
+                    if state == "answered" {
+                        r.data["late_at"] = json!(answered);
+                    }
+                }
+                "agent_session" if read => {
+                    r.data["receipts"] = json!([{"request": Q1, "state": "resumed", "at": at,
+                        "client": "codex", "session": "7e309c4a", "working_at": at, "fallback": true}]);
+                }
+                _ => {}
+            }
+        }
+        project(rows, today(), Some(U1.parse().unwrap()))
+    };
+    let now = Utc::now();
+    let open = db("fallback", false, now, now).inbox.remove(0);
+    assert!(
+        open.cx.contains("so the agent goes on with: Germany"),
+        "{}",
+        open.cx
+    );
+    let mut gone_on = db("fallback", true, now, now);
+    let open = gone_on.inbox.remove(0);
+    assert!(
+        open.cx.contains("already went on with “Germany” at ")
+            && open.cx.contains("does not reach it by itself"),
+        "{}",
+        open.cx
+    );
+    let quiet = gone_on.quiet.remove(0);
+    assert!(quiet.went.contains("went on without an answer at ") && quiet.line.is_empty());
+
+    // The card stays for a week from the answer, however old the fallback is.
+    let old = now - Duration::days(30);
+    assert!(
+        db("answered", true, old, now - Duration::days(8))
+            .quiet
+            .is_empty()
+    );
+    for (at, answered) in [(now, now), (old, now - Duration::days(6))] {
+        let late = db("answered", true, at, answered).quiet.remove(0);
+        assert_ne!(
+            late.id, quiet.id,
+            "dismissing the first hides only that one"
+        );
+        assert!(
+            late.went.starts_with("This answer came too late. The Codex session 7e309c4a on hetzner-01 went on with “Germany” at "),
+            "{}",
+            late.went
+        );
+        assert_eq!(late.text, "Austria");
+        assert!(late.line.contains(Q1) && !late.line.contains("Austria"));
+    }
+}
+
+/// Every session of a program is a row. The roster shows a machine once, and says what it knows.
+#[test]
+fn old_sessions_do_not_fill_the_roster() {
+    let mut all = rows();
+    let session = all
+        .iter()
+        .find(|r| r.kind == "agent_session")
+        .unwrap()
+        .clone();
+    for (id, at) in [(I9, "2026-12-01T00:00:00Z"), (G1, "2026-12-02T00:00:00Z")] {
+        let mut old = session.clone();
+        old.id = id.into();
+        old.data["id"] = json!(id);
+        old.data["last_seen"] = json!(at);
+        old.data["listener"] = json!(false);
+        all.push(old);
+    }
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.agents.len(), 1);
+    assert_eq!(db.agents[0].wake, "Instantly", "the newest one counts");
+    assert_eq!(no_sign("12m"), "No sign for 12m");
+}
+
+/// Whoever has just connected an agent wants to give it something to do.
+#[test]
+fn a_connected_agent_is_there_before_its_first_session() {
+    let mut all = rows();
+    all.retain(|r| r.kind != "agent_session");
+    let me = Some(U1.parse().unwrap());
+    let db = project(all.clone(), today(), me);
+    let agent = db.agent("codex-hetzner").expect("it is connected");
+    assert_eq!(
+        (agent.state, agent.on.as_str()),
+        (AgentState::Waiting, "Z-42")
+    );
+    assert_eq!(agent.machine, "hetzner-01");
+    assert_eq!(agent.wake, "At its next start");
+    all.retain(|r| r.kind != "request");
+    let db = project(all.clone(), today(), me);
+    assert_eq!(db.agents[0].state, AgentState::Idle);
+    // Without a connection there is nobody to give it to.
+    let actor = all.iter_mut().find(|r| r.id == A1).unwrap();
+    actor.data["targets"] = json!([]);
+    assert!(project(all, today(), me).agents.is_empty());
+}
+
 /// These bytes are shared with the server and the CLI. Changing them locks out every installation.
 #[test]
 fn the_installation_proof_is_the_frozen_contract() {
@@ -162,12 +382,9 @@ fn rows_become_the_six_states() {
         (Health::Risk, "Jan 30 2027")
     );
     let page = db.page("payments").unwrap();
-    assert_eq!(
-        blocks(&crate::state::markdown(page)),
-        page.body,
-        "Markdown round-trips"
-    );
-    assert!(matches!(page.body[3], Block::Mermaid(_)));
+    let doc = crate::document::Doc::parse(&page.md);
+    assert_eq!(doc.markdown(), page.md);
+    assert_eq!(doc.blocks.iter().filter(|b| b.is_mermaid()).count(), 1);
 }
 
 /// The page in the browser cuts a long handoff and says that the rest is here.
@@ -218,6 +435,484 @@ fn queued_writes_lie_over_the_replica() {
     assert!(db.issues.iter().any(|i| i.title == "Fresh"));
 }
 
+/// An open suggestion of the agent for the person of this replica.
+fn suggested(op: &str, input: Value) -> Row {
+    let data = json!({"id": R1, "rev": "7", "kind": "suggestion", "state": "pending", "author": A1,
+        "reviewer": U1, "op": op, "input": input, "expires_at": "2099-01-01T00:00:00Z",
+        "evidence": {"note": "Seen in the audit", "source_ref": "Z-44"}});
+    row("proposal", R1, "7", data)
+}
+fn asks_among(more: Vec<Row>) -> Vec<Ask> {
+    let mut rows = rows();
+    rows.retain(|r| r.kind != "request");
+    rows.push(row("label", G1, "2", json!({"id": G1, "name": "money"})));
+    rows.extend(more);
+    project(rows, today(), Some(U1.parse().unwrap())).inbox
+}
+fn asks(more: Row) -> Vec<Ask> {
+    asks_among(vec![more])
+}
+/// The card as it is on screen, one text for each field.
+fn lines(a: &Ask) -> Vec<String> {
+    let x = a.suggested.as_ref().unwrap();
+    let line = |l: zack_proto::card::Line| match l.before {
+        Some(b) => format!("{}: {b} → {}", l.field, l.after),
+        None => format!("{}: {}", l.field, l.after),
+    };
+    x.card.shown(x.full).into_iter().map(line).collect()
+}
+fn offered(a: &Ask) -> Vec<Does> {
+    a.opts.iter().map(|o| o.does).collect()
+}
+/// Why the card offers no approval.
+fn never(a: &Ask) -> String {
+    match a.suggested.as_ref().unwrap().offer() {
+        zack_proto::card::Offer::Never(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_kind_of_suggestion_is_a_card_with_what_changes() {
+    let project = json!({"id": P1, "expected": "1", "slug": "checkout", "name": "Cart", "tier": "produkt",
+        "health": "at_risk", "archived": false, "target_date": "2027-01-30"});
+    let page = json!({"id": G1, "expected": "0", "slug": "fees", "title": "Fees", "markdown": "One.",
+        "purpose": "knowledge", "scope": "workspace"});
+    let cases = [
+        (
+            "issue.create",
+            json!({"id": I9, "mode": "draft", "fields": {"title": "New one", "assignee": A1}}),
+            "Create the issue “New one”?",
+            "Assignee: codex-hetzner",
+        ),
+        (
+            "issue.update",
+            json!({"id": I1, "expected": "4", "patch": {"assignee": U1}}),
+            "Change “Verify webhooks”?",
+            "Assignee: codex-hetzner → Leo",
+        ),
+        (
+            "issue.transition",
+            json!({"id": I1, "expected": "4", "status": "canceled"}),
+            "Cancel “Verify webhooks”?",
+            "Status: in_progress → canceled",
+        ),
+        // Leaving the lead out would clear it.
+        (
+            "project.save",
+            project,
+            "Save the project “Cart”?",
+            "Lead: Leo → empty",
+        ),
+        (
+            "label.save",
+            json!({"id": G1, "expected": "2", "name": "cash", "color": "#aa0000"}),
+            "Save the label “cash”?",
+            "Name: money → cash",
+        ),
+        ("page.save", page, "Publish the page “Fees”?", "Text: One."),
+    ];
+    assert_eq!(cases.len(), 6, "one case for each operation that can wait");
+    for (op, input, q, line) in cases {
+        let mine = asks(suggested(op, input.clone()));
+        let a = &mine[0];
+        assert_eq!(
+            (a.kind, a.q.as_str(), a.from.as_str()),
+            (AskKind::Proposal, q, "codex-hetzner")
+        );
+        let shown = lines(a);
+        let reason = shown.iter().position(|l| l == "Reason: Seen in the audit");
+        // What exists already is named first.
+        assert_eq!(
+            reason,
+            Some(usize::from(
+                input["expected"].as_str().is_some_and(|e| e != "0")
+            ))
+        );
+        assert!(shown.iter().any(|l| l == line), "{op}: {shown:?}");
+        assert_eq!(offered(a), [Does::Approve, Does::Reject]);
+        assert_eq!(a.remote.as_ref().unwrap().rev, "7");
+        let changed = |field: &str, value: Value| {
+            let mut r = suggested(op, input.clone());
+            r.data[field] = value;
+            asks(r)
+        };
+        // Somebody else decides, it is decided, or its time is over.
+        assert!(changed("reviewer", json!(A1)).is_empty());
+        assert!(changed("state", json!("accepted")).is_empty());
+        assert!(changed("expires_at", json!("2026-01-01T00:00:00Z")).is_empty());
+        // A newer server may know a field that this app does not.
+        let mut newer = input.clone();
+        match op {
+            "issue.create" => newer["fields"]["budget"] = json!(5),
+            "issue.update" => newer["patch"]["budget"] = json!(5),
+            _ => newer["budget"] = json!(5),
+        }
+        let mine = asks(suggested(op, newer));
+        assert_eq!(offered(&mine[0]), [Does::Reject, Does::Open], "{op}");
+        assert!(never(&mine[0]).contains("budget"), "{op}");
+        // Nobody approves what was made for an older version, or what they cannot see.
+        if !matches!(input["expected"].as_str(), None | Some("0")) {
+            let mut moved_on = input.clone();
+            moved_on["expected"] = json!("1000");
+            let mut gone = input.clone();
+            gone["id"] = json!(I9);
+            for (input, why) in [(moved_on, "older version"), (gone, "not available to you")] {
+                let mine = asks(suggested(op, input));
+                assert_eq!(offered(&mine[0]), [Does::Reject], "{op}");
+                assert!(never(&mine[0]).contains(why), "{op}");
+            }
+        }
+    }
+    // No text can pass for another line of the card, or hide something.
+    let mut sly = suggested(
+        "issue.update",
+        json!({"id": I1, "expected": "4", "patch": {"title": "Pay\u{202e}out"}}),
+    );
+    sly.data["evidence"]["note"] = json!("Typo\nStatus: todo → done");
+    assert_eq!(
+        lines(&asks(sly).remove(0)),
+        [
+            "Issue: Z-42",
+            "Reason: Typo↵\nStatus: todo → done",
+            "Title: Verify webhooks → Pay\\u{202e}out"
+        ]
+    );
+}
+
+/// Two records can look the same in every word. The card says which of them it is about.
+#[test]
+fn two_records_of_one_name_make_two_cards() {
+    let area = |id: &str, slug: &str| {
+        let data = json!({"id": id, "rev": "1", "archived": false, "slug": slug, "name": "Fees",
+            "health": "unknown", "tier": "firma"});
+        row("project", id, "1", data)
+    };
+    let text = |id: &str, slug: &str, scope: &str| {
+        let data = json!({"id": id, "rev": "1", "purpose": "knowledge", "scope": scope, "updated_at": AT, "links": [],
+            "backlinks": [], "slug": slug, "title": "Fees", "author": A1, "markdown": "One."});
+        row("page", id, "1", data)
+    };
+    let first = |op: &str, input: Value, twins: [Row; 2]| {
+        let mut more = twins.to_vec();
+        more.push(suggested(op, input));
+        lines(&asks_among(more)[0])[0].clone()
+    };
+    let project = |id: &str, slug: &str| {
+        let input = json!({"id": id, "expected": "1", "slug": slug, "name": "Fees", "tier": "firma",
+            "health": "at_risk", "archived": false});
+        first(
+            "project.save",
+            input,
+            [area(S1, "fees"), area(Q1, "fees-old")],
+        )
+    };
+    assert_eq!(project(S1, "fees"), "Project: fees");
+    assert_eq!(project(Q1, "fees-old"), "Project: fees-old");
+    let page = |id: &str, slug: &str, scope: &str, other: &str| {
+        let input = json!({"id": id, "expected": "1", "slug": slug, "title": "Fees", "markdown": "Two.",
+            "purpose": "knowledge", "scope": scope});
+        first(
+            "page.save",
+            input,
+            [text(S1, "fees", "workspace"), text(Q1, other, "private")],
+        )
+    };
+    assert_eq!(
+        page(S1, "fees", "workspace", "fees-old"),
+        "Page: /wiki/fees"
+    );
+    assert_eq!(
+        page(Q1, "fees-old", "private", "fees-old"),
+        "Page: /wiki/fees-old (private)"
+    );
+    // Even one address can stand for two pages.
+    assert_eq!(
+        page(Q1, "fees", "private", "fees"),
+        "Page: /wiki/fees (private)"
+    );
+}
+
+/// The two cards that applied more than they showed.
+#[test]
+fn a_card_shows_every_change_that_approving_it_makes() {
+    let widgets = |id: &str, slug: &str| {
+        let data = json!({"id": id, "rev": "1", "archived": false, "slug": slug, "name": "Widgets",
+            "health": "unknown", "tier": "firma"});
+        row("project", id, "1", data)
+    };
+    let issue = |body: &str| {
+        let data = json!({"id": I9, "rev": "1", "creator": U1, "updated_at": AT, "number": 50, "title": "Old",
+            "status": "todo", "priority": "none", "project": S1, "body": body});
+        row("issue", I9, "1", data)
+    };
+    let change = |body: &str, patch: Value| {
+        let input = json!({"id": I9, "expected": "1", "patch": patch});
+        let more = vec![
+            widgets(S1, "widgets"),
+            widgets(Q1, "widgets-archive"),
+            issue(body),
+            suggested("issue.update", input),
+        ];
+        asks_among(more).remove(0)
+    };
+    let a = change("", json!({"title": "New", "project": Q1}));
+    assert_eq!(
+        lines(&a)[2..],
+        [
+            "Title: Old → New",
+            "Project: Widgets (widgets) → Widgets (widgets-archive)"
+        ]
+    );
+    assert_eq!(offered(&a), [Does::Approve, Does::Reject]);
+    // The last line leaves the block it stood in.
+    let a = change(
+        "if paid:\n    ship()\n    notify()",
+        json!({"body": "if paid:\n    ship()\nnotify()"}),
+    );
+    assert_eq!(
+        lines(&a)[2..],
+        ["Description: if paid:↵\n␣␣␣␣ship()↵\n␣␣␣␣notify() → if paid:↵\n␣␣␣␣ship()↵\nnotify()"]
+    );
+}
+
+fn deciding(op: &str, input: Value) -> State {
+    let mut rows = rows();
+    rows.push(suggested(op, input));
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    State::new(db, crate::theme::Theme::Dark, crate::theme::Accent::Steel)
+}
+
+#[test]
+fn a_long_change_is_approved_from_the_full_view_only() {
+    let text = format!("{}Never ask.", "Ask Mara. ".repeat(100));
+    let input = json!({"id": I1, "expected": "4", "patch": {"body": text}});
+    let mut s = deciding("issue.update", input.clone());
+    let seen = |s: &State| s.ask(R1).map(|a| (offered(a), lines(a).concat()));
+    let (offer, shown) = seen(&s).unwrap();
+    assert_eq!(offer, [Does::ShowAll, Does::Reject]);
+    assert!(!shown.contains("Never ask."));
+    s.apply(Act::Choose(R1.into(), 0));
+    let (offer, shown) = seen(&s).unwrap();
+    assert_eq!(offer, [Does::Approve, Does::Reject]);
+    assert!(shown.contains("Never ask."));
+    // News from the server leaves it open, unless it now says something else.
+    s.replace_db(deciding("issue.update", input.clone()).db);
+    assert_eq!(seen(&s).unwrap().0, [Does::Approve, Does::Reject]);
+    let mut other = input;
+    other["patch"]["title"] = json!("And a new title");
+    s.replace_db(deciding("issue.update", other).db);
+    assert_eq!(seen(&s).unwrap().0, [Does::ShowAll, Does::Reject]);
+
+    let input = json!({"id": I1, "expected": "4", "patch": {"body": "x".repeat(200_001)}});
+    let s = deciding("issue.update", input);
+    let a = s.ask(R1).unwrap();
+    assert_eq!(offered(a), [Does::Reject, Does::Open]);
+    assert!(never(a).contains("too large"));
+}
+
+#[test]
+fn a_suggestion_is_approved_or_rejected_and_nothing_else() {
+    let input = json!({"id": I1, "expected": "4", "status": "canceled"});
+    let mut s = deciding("issue.transition", input);
+    let open = |s: &State| s.db.inbox.iter().any(|a| a.id == R1);
+    s.reply.insert(R1.into(), rune::TextEdit::new("Later"));
+    for act in [
+        Act::Dismiss(R1.into()),
+        Act::SnoozeMenu(R1.into()),
+        Act::Snooze(R1.into(), Snooze::Hour),
+        Act::Reply(R1.into()),
+    ] {
+        s.toast = None;
+        s.apply(act.clone());
+        assert!(open(&s) && s.ov.is_none(), "{act:?}");
+        assert!(toasted(&s, "Approve or reject"), "{act:?}");
+    }
+    s.apply(Act::Choose(R1.into(), 0));
+    assert!(!open(&s));
+    // The issue waits for the server.
+    assert_eq!(s.db.issue("Z-42").unwrap().stored, Stored::InProgress);
+}
+
+/// The label is for the reader. What an option does is written beside it, in any language.
+#[test]
+fn an_option_does_what_it_is_for_whatever_it_says() {
+    let input = json!({"id": I1, "expected": "4", "status": "canceled"});
+    let mut late = input.clone();
+    late["expected"] = json!("1");
+    for (input, choice, label, decision) in [
+        (&input, 0, "Freigeben", "approve"),
+        (&input, 1, "Approve", "reject"),
+        (&late, 0, "Approve", "reject"),
+    ] {
+        let (origin, fake) = serve();
+        let device = Device::new(&origin);
+        let me = U1.parse::<uuid::Uuid>().unwrap().as_u128();
+        device.sign_in_as(&origin, "old-token", [1, me, 3]);
+        {
+            let mut f = fake.lock().unwrap();
+            f.who.insert("old-token".into(), [1, me, 3]);
+            f.more = vec![suggested("issue.transition", input.clone())];
+        }
+        let mut s = device.open();
+        let mut rest = VecDeque::new();
+        let mut db = None;
+        until(s.live.as_mut().unwrap(), &mut rest, |n| {
+            if let News::Db(d) = n {
+                db = d.inbox.iter().any(|a| a.id == R1).then(|| d.clone());
+            }
+            db.is_some()
+        });
+        s.replace_db(*db.unwrap());
+        let ask = s.db.inbox.iter_mut().find(|a| a.id == R1).unwrap();
+        ask.opts[choice].label = label.into();
+        s.apply(Act::Choose(R1.into(), choice));
+        // The server keeps no undo for either answer, so none is offered.
+        let (told, did) = match decision {
+            "approve" => ("Approved", "You approved it."),
+            _ => ("Rejected", "You rejected it."),
+        };
+        let toast = s.toast.as_ref().unwrap();
+        assert_eq!(
+            (toast.text.as_str(), &toast.act),
+            (told, &crate::state::ToastAct::None)
+        );
+        let past = &s.db.quiet[0];
+        assert_eq!((past.text.as_str(), past.receipt), (did, Receipt::None));
+        assert!(!s.can_undo());
+        let sent = || {
+            let f = fake.lock().unwrap();
+            let mut all = f.seen.iter();
+            all.find(|x| x.line.ends_with("/proposal.resolve"))
+                .map(|x| x.body.clone())
+        };
+        let end = Instant::now() + Wait::from_secs(10);
+        while sent().is_none() && Instant::now() < end {
+            std::thread::sleep(Wait::from_millis(5));
+        }
+        assert_eq!(sent().unwrap()["decision"], decision, "{label}");
+    }
+}
+
+/// The server says it for a program. A person reads what to do.
+#[test]
+fn a_proposal_that_changed_says_so_in_plain_words() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let me = U1.parse::<uuid::Uuid>().unwrap().as_u128();
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        let input = json!({"id": I1, "expected": "4", "status": "canceled"});
+        f.more = vec![suggested("issue.transition", input)];
+        f.refuse = true;
+    }
+    let env = rune::Env::new(true, 1.0);
+    let mut ui = rune::Runtime::new(device.open(), crate::views::view, (1440.0, 900.0), env);
+    wait(&mut ui, "the proposal", |s| s.ask(R1).is_some());
+    ui.state.apply(Act::Choose(R1.into(), 0));
+    assert_eq!(ui.state.toast.as_ref().unwrap().text, "Approved");
+    wait(&mut ui, "the refusal", |s| s.ov.is_some());
+    assert!(ui.state.toast.is_none());
+    let words = words(&mut ui);
+    let said = "This proposal changed. Read it again before you decide.";
+    assert!(words.iter().any(|w| w == said), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("rebase")), "{words:?}");
+}
+
+/// What the app has no words for is one press away on the server's own page.
+#[test]
+fn a_newer_change_opens_in_the_browser() {
+    let (origin, _fake) = serve();
+    let device = Device::new(&origin);
+    let mut s = device.open();
+    let input = json!({"id": I1, "expected": "4", "patch": {"budget": 5}});
+    s.replace_db(deciding("issue.update", input).db);
+    assert_eq!(
+        s.page_of(R1, 1),
+        Some(format!("{origin}/approve/{R1}")),
+        "{:?}",
+        s.ask(R1)
+    );
+    assert_eq!(s.page_of(R1, 0), None);
+}
+
+/// No write that became a card may be called saved.
+#[test]
+fn every_operation_that_can_wait_is_recognized() {
+    let ops = [
+        "issue.create",
+        "issue.update",
+        "issue.transition",
+        "page.save",
+        "project.save",
+        "label.save",
+    ];
+    for op in ops {
+        assert!(staged(op, &json!({"id": R1, "recipient": U1})), "{op}");
+        assert!(
+            staged(op, &json!({"type": "proposal", "value": {}})),
+            "{op}"
+        );
+        assert!(!staged(op, &json!({"id": I1, "rev": "5"})), "{op}");
+    }
+    assert!(!staged("request.ask", &json!({"id": Q1, "recipient": U1})));
+}
+
+/// The same through the whole worker: each of the six answers says that somebody decides first.
+#[test]
+fn every_answer_that_waits_is_told_as_sent_for_review() {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().asks = true;
+    let device = Device::new(&origin);
+    let mut s = device.open();
+    let mut rest = VecDeque::new();
+    until(s.live.as_mut().unwrap(), &mut rest, |n| {
+        titled(n, "Verify webhooks")
+    });
+    let page =
+        json!({"id": I9, "expected": "0", "slug": "fees", "title": "Fees", "markdown": "One."});
+    for (op, mut input) in [
+        (
+            "issue.create",
+            json!({"id": I9, "mode": "draft", "fields": {"title": "New"}}),
+        ),
+        (
+            "issue.update",
+            json!({"id": I1, "expected": "4", "patch": {"title": "New"}}),
+        ),
+        (
+            "issue.transition",
+            json!({"id": I1, "expected": "4", "status": "done"}),
+        ),
+        (
+            "project.save",
+            json!({"id": P1, "expected": "1", "health": "off_track"}),
+        ),
+        (
+            "label.save",
+            json!({"id": G1, "expected": "2", "name": "cash", "color": "#aa0000"}),
+        ),
+        ("page.save", page),
+    ] {
+        input["evidence"] = json!({"note": "Seen", "source_ref": "Z-44"});
+        let base = input["expected"].as_str().unwrap_or("0").to_owned();
+        let live = s.live.as_mut().unwrap();
+        live.send(op, base, input);
+        let mut said = String::new();
+        until(live, &mut rest, |n| match n {
+            News::Say(x) => {
+                said.clone_from(x);
+                true
+            }
+            News::Rejected { text, .. } => panic!("{op}: {text}"),
+            _ => false,
+        });
+        assert_eq!(said, "Sent for review", "{op}");
+    }
+}
+
 // ── Against a server ───────────────────────────────────────────────────────
 
 struct Seen {
@@ -234,10 +929,14 @@ struct Fake {
     rev: u32,
     /// Answer writes with 503, so they stay queued.
     down: bool,
+    /// Answer every write with a card that waits for somebody.
+    asks: bool,
     /// Answer nobody.
     gone: bool,
     /// Take every request to an address with this in it, and never answer.
     hang: Option<&'static str>,
+    /// The same, but answer once this is gone.
+    hold: Option<&'static str>,
     /// The ones that wait.
     hung: Vec<String>,
     /// Pulls bring nothing new.
@@ -256,6 +955,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// Issues somebody deletes with the next commit.
+    deleted: Vec<String>,
     /// Full objects for follow-up partial writes in the transport tests.
     written: HashMap<String, Value>,
     seen: Vec<Seen>,
@@ -276,6 +977,23 @@ impl Fake {
                     std::mem::swap(&mut from, &mut to);
                 }
                 json!({"from":from,"to":to,"relation":input["relation"],"removed":input["remove"]})
+            }
+            // The proposal itself. The app takes only the receipt from it.
+            "proposal.resolve" => {
+                let mut held = self.more.iter().filter(|r| r.kind == "proposal");
+                let mut p = held
+                    .find(|r| input["id"] == r.id.as_str())
+                    .unwrap()
+                    .data
+                    .clone();
+                let approved = input["decision"] == "approve";
+                p["state"] = json!(if approved { "accepted" } else { "rejected" });
+                p["rev"] = json!("8");
+                let mut data = json!({"proposal":p});
+                if approved {
+                    data["applied"] = json!({"ref":format!("issue:{I1}"),"rev":"5"});
+                }
+                data
             }
             _ => self.saved_object(op, input, actor),
         };
@@ -303,21 +1021,33 @@ impl Fake {
                     .map(|r| r.data.clone())
             })
         };
+        // Every issue has a number of its own, the one of its row if there is one already.
+        let number = || {
+            let row = self.more.iter().find(|r| r.id == id);
+            let new = self.written.values().filter(|r| r["number"].is_u64());
+            row.and_then(|r| r.data["number"].as_u64())
+                .unwrap_or(45 + new.count() as u64)
+        };
         let (mut row, fields) = match op {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
             "project.save" => (json!({}), input),
             "page.save" => (json!({"author":actor,"updated_at":AT,"links":[],"backlinks":[]}), input),
-            "issue.create" => (json!({"number":45,"status":"triage","priority":"none","scope":"workspace",
+            "issue.create" => (json!({"number":number(),"status":"triage","priority":"none","scope":"workspace",
                 "creator":actor,"updated_at":AT}), &input["fields"]),
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
+            "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
+                "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
+                    "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
+                "body":{"type":"ask","question":input["question"],"options":[]}}), &Value::Null),
             _ => panic!("missing reply fixture for {op}"),
         };
-        for (k, v) in fields.as_object().unwrap() {
+        for (k, v) in fields.as_object().into_iter().flatten() {
             if matches!(k.as_str(), "expected" | "link_pr" | "renew_backlog")
                 || (k == "evidence" && op != "issue.comment")
+                || (k == "archived" && op == "page.save")
             {
                 continue;
             }
@@ -416,6 +1146,14 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         std::thread::sleep(Wait::from_secs(20));
         return;
     }
+    if f.hold.is_some_and(|part| line.contains(part)) {
+        f.hung.push(line.clone());
+    }
+    while f.hold.is_some_and(|part| line.contains(part)) {
+        drop(f);
+        std::thread::sleep(Wait::from_millis(5));
+        f = fake.lock().unwrap();
+    }
     let token = head
         .get("authorization")
         .and_then(|a| a.strip_prefix("Bearer "))
@@ -475,6 +1213,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             let change = json!({"type": "upsert", "row": wire(r)});
             frame["changes"].as_array_mut().unwrap().push(change);
         }
+        for id in &f.deleted {
+            let change = json!({"type": "remove", "kind": "issue", "id": id, "rev": "9"});
+            frame["changes"].as_array_mut().unwrap().push(change);
+        }
         if f.quiet {
             frame["changes"] = json!([]);
         }
@@ -489,11 +1231,18 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         )
     } else if f.down {
         (503, json!({"error": {"code": "unavailable"}}))
+    } else if f.asks {
+        f.rev += 1;
+        let card = json!({"id": R1, "rev": "1", "kind": "proposal", "recipient": U1});
+        (
+            202,
+            json!({"data": card, "event_id": I9, "seq": f.rev.to_string()}),
+        )
     } else if f.refuse {
         f.refuse = false;
         (
             409,
-            json!({"error": {"code": "stale_revision", "message": "stale","next_step":"Refresh", "current_rev": f.rev.to_string()}}),
+            json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
@@ -695,7 +1444,7 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
         device.sign_in_as(&origin, "foreign-token", ids);
         h.send("issue.update", "4".into(), edit("Typed afterwards"));
         until(&mut h, &mut rest, said);
-        // What was typed into this window belongs to the login whose workspace it showed.
+        // It waits with the other one, in the queue of the login it was typed under.
         until(&mut h, &mut rest, |n| queued(n, 2));
         // No round of the old login is under way any more. The server would take everything now.
         let foreign = |s: &&Seen| s.head["authorization"] != "Bearer old-token";
@@ -1074,6 +1823,49 @@ fn a_token_of_another_actor_under_the_same_ids_closes_the_open_window() {
             }
         }
     }
+}
+
+#[test]
+fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut h = device.start().unwrap();
+    let mut rest = VecDeque::new();
+    until(&mut h, &mut rest, |n| titled(n, "Verify webhooks"));
+    let who = ("foreign-token".to_string(), [1, 9, 3]);
+    fake.lock().unwrap().who.insert(who.0, who.1);
+    device.sign_in(&origin, "foreign-token");
+    let edit = json!({"id": I1, "expected": "4", "patch": {"title": "Mine"}});
+    h.send("issue.update", "4".into(), edit);
+    until(
+        &mut h,
+        &mut rest,
+        |n| matches!(n, News::Locked(t) if t.contains(MISMATCH)),
+    );
+    // Somebody is just signing in: the file is there, and only half written. The old token would
+    // still work, and must not open the window again.
+    std::fs::write(device.0.join("profile.json"), "{").unwrap();
+    fake.lock().unwrap().seen.clear();
+    (_, _) = (rest.clear(), h.drain());
+    // It says why it is closed once, not again for every round. The first round to end may have begun
+    // before the file changed, the second one has read it.
+    for _ in 0..2 {
+        h.undo(vec![]);
+        until(&mut h, &mut rest, |n| {
+            assert!(!matches!(n, News::Db(_)), "it opened again");
+            matches!(n, News::Link { .. })
+        });
+    }
+    // The last question about the other login may still have been on its way.
+    let mut old = asked(&fake, "old-token");
+    old.retain(|line| line != "GET /api/v1/stream");
+    assert!(old.is_empty(), "{old:?}");
+    device.sign_in(&origin, "old-token-2");
+    h.undo(vec![]);
+    until(&mut h, &mut rest, |n| titled(n, "Mine"));
+    let sent = posts(&fake);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "Bearer old-token-2");
 }
 
 #[test]
@@ -2466,6 +3258,142 @@ fn unsent_edits_of_an_older_cache_are_shown_and_never_sent() {
 }
 
 #[test]
+fn a_saved_page_stays_while_the_next_pull_fails() {
+    let (fake, _device, mut ui) = open_window();
+    let page = uuid::Uuid::from_u128(9).to_string();
+    fake.lock().unwrap().then_denied = vec![("old-token".into(), SYNC, 503, "unavailable")];
+    let input = json!({"id": page, "expected": "0", "slug": "fresh", "title": "Fresh",
+        "markdown": "one", "purpose": "knowledge", "scope": "workspace"});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("page.save", "0".into(), input);
+    });
+    wait(&mut ui, "sent", |s| s.offline && s.queued == 0);
+    // Any other write shows the replica again.
+    write_to(&mut ui);
+    wait(&mut ui, "a newer look", |s| {
+        s.db.issue("Z-42").is_some_and(|i| i.title == "Mine")
+    });
+    assert_eq!(
+        ui.state.db.page("fresh").map(|p| p.md.as_str()),
+        Some("one")
+    );
+}
+
+/// Somebody edits, or takes an edit back, while a pull is on its way that then fails. No pull after it
+/// works either, and the window shows what was done all the same.
+#[test]
+fn what_is_done_during_a_failing_pull_is_on_screen() {
+    let titled = |s: &State, t: &str| s.db.issue("Z-42").is_some_and(|i| i.title == t);
+    for undone in [false, true] {
+        let (fake, device, mut ui) = open_window();
+        deny(&fake, SYNC, 503, "unavailable");
+        deny(&fake, UPDATE, 429, "rate_limited");
+        let mut key = None;
+        if undone {
+            ui.update(|s, _| {
+                let live = s.live.as_mut().unwrap();
+                key = Some(live.send("issue.update", "4".into(), edit("Mine")));
+            });
+            wait(&mut ui, "the edit", |s| titled(s, "Mine"));
+        }
+        fake.lock().unwrap().hold = Some(SYNC);
+        round_now(&mut ui);
+        wait(&mut ui, "a pull on its way", |_| {
+            !fake.lock().unwrap().hung.is_empty()
+        });
+        match key {
+            Some(key) => ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![key])),
+            None => write_to(&mut ui),
+        }
+        let left = usize::from(!undone);
+        wait(&mut ui, "the disk", |_| kept(&device) == (left, 0));
+        fake.lock().unwrap().hold = None;
+        let now = if undone { "Verify webhooks" } else { "Mine" };
+        wait(&mut ui, now, |s| titled(s, now));
+    }
+}
+
+/// Two windows of one person share the disk, and the server knows nothing of what waits there.
+#[test]
+fn another_window_shows_an_edit_and_that_it_was_taken_back() {
+    let titled = |s: &State, t: &str| s.db.issue("Z-42").is_some_and(|i| i.title == t);
+    let (fake, device, mut one) = open_window();
+    let mut two = window(&device);
+    wait(&mut two, "rows", |s| titled(s, "Verify webhooks"));
+    deny(&fake, SYNC, 503, "unavailable");
+    deny(&fake, UPDATE, 429, "rate_limited");
+    let mut key = String::new();
+    one.update(|s, _| {
+        let live = s.live.as_mut().unwrap();
+        key = live.send("issue.update", "4".into(), edit("Mine"));
+    });
+    wait(&mut one, "the edit", |s| titled(s, "Mine"));
+    wait(&mut two, "the edit in the other window", |s| {
+        titled(s, "Mine")
+    });
+    // Both wait for a pull, so neither is sending the edit.
+    fake.lock().unwrap().hold = Some(SYNC);
+    round_now(&mut one);
+    round_now(&mut two);
+    wait(&mut one, "both pulls", |_| {
+        fake.lock().unwrap().hung.len() == 2
+    });
+    one.update(|s, _| s.live.as_mut().unwrap().undo(vec![key]));
+    wait(&mut one, "the disk", |_| kept(&device) == (0, 0));
+    fake.lock().unwrap().hold = None;
+    wait(&mut one, "the old title", |s| titled(s, "Verify webhooks"));
+    wait(&mut two, "the old title in the other window", |s| {
+        titled(s, "Verify webhooks") && s.queued == 0
+    });
+}
+
+/// Whichever window pulls first moves the place both pull from. The other one gets nothing new.
+#[test]
+fn another_window_shows_what_the_first_one_pulled() {
+    let (_fake, device, mut ui) = open_window();
+    let other = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    other.busy_timeout(Wait::from_secs(5)).unwrap();
+    // The round of the first hint is over.
+    std::thread::sleep(Wait::from_millis(500));
+    let sql = "UPDATE replica SET json=json_set(json,'$.title','Theirs') WHERE id=?1";
+    assert_eq!(other.execute(sql, [I1]).unwrap(), 1);
+    wait(&mut ui, "what is on the disk", |s| {
+        s.db.issue("Z-42").is_some_and(|i| i.title == "Theirs")
+    });
+}
+
+/// Work of an earlier connection arrives in a file that is in use, and the server no longer knows
+/// where that file stands. Both are repaired in one round, and not tried again for ever.
+#[test]
+fn work_of_an_earlier_connection_survives_an_old_place_in_the_history() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    drop(ui);
+    let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    s.push(&Pending {
+        key: "late".into(),
+        op: "issue.update".into(),
+        input: edit("Mine"),
+        base_rev: "4".into(),
+    })
+    .unwrap();
+    drop(s);
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute("UPDATE pending SET sent_on='earlier'", [])
+        .unwrap();
+    deny(&fake, "since=4", 410, "cursor_expired");
+    let mut ui = window(&device);
+    wait(&mut ui, "the late work", |s| {
+        fake.lock().unwrap().title == "Mine" && s.queued == 0 && !s.offline
+    });
+}
+
+#[test]
 fn a_closed_worker_never_reports_a_write_as_saved() {
     let (tx, cmds) = chan::unbounded_channel();
     let (_out, rx) = mpsc::channel();
@@ -2629,6 +3557,30 @@ fn a_new_sign_in_clears_nothing_the_disk_refuses() {
         .unwrap();
     ui.update(|s, _| s.signed_in(|| device.start(), &[], None));
     assert_eq!(ui.state.comment.text, "", "still the old workspace");
+    assert_everywhere(&mut ui);
+}
+
+/// The store says what it had right after the first rows. Somebody types in between and signs in again.
+#[test]
+fn a_new_sign_in_right_after_the_first_rows_keeps_every_typed_word() {
+    let (origin, _fake) = serve();
+    let device = Device::new(&origin);
+    let mut live = device.start().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let news = std::mem::replace(&mut live.rx, rx);
+    let late = loop {
+        let n = news.recv_timeout(Wait::from_secs(10)).unwrap();
+        if matches!(n.1, News::Drafts(_)) {
+            break n;
+        }
+        tx.send(n).unwrap();
+    };
+    let mut ui = window_of(live);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    type_everywhere(&mut ui);
+    tx.send(late).unwrap();
+    ui.update(|s, _| s.signed_in(|| device.start(), &[], None));
     assert_everywhere(&mut ui);
 }
 
@@ -2840,7 +3792,7 @@ fn evidence_the_disk_refuses_waits_for_the_open_dialog() {
     wait(&mut ui, "the issue", |s| {
         s.holding() && s.draft.title.text == "Something else"
     });
-    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    ui.update(|s, tx| s.run(Act::DropDraft, tx));
     wait(&mut ui, "the evidence", |s| {
         s.evidence.text == "Because of this" && s.source_ref.text == "Z-1"
     });
@@ -3154,30 +4106,13 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         f.more = vec![lena("9", "Vogt & Sons")];
     }
     act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
-    wait(
-        &mut ui,
-        "compare stages",
-        |s| matches!(&s.ov,Some(crate::state::Overlay::Conflict(p)) if p.op=="contact.save"),
-    );
-    wait(&mut ui, "theirs", |s| {
-        s.db.contact(C1)
-            .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
-    });
-    let labels = words(&mut ui);
-    assert!(
-        labels
-            .iter()
-            .any(|label| label == "Stage: now Lead, yours Offer")
-    );
-    assert!(labels.iter().any(|label| label == "Retry"));
-    let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
-        unreachable!()
-    };
-    let key = p.key.clone();
-    ui.update(|s, tx| s.run(Act::Retry(key), tx));
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
+    assert!(!matches!(
+        ui.state.ov,
+        Some(crate::state::Overlay::Conflict(_))
+    ));
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
     let last = saved.last().unwrap();
     assert_eq!(last.company, None, "theirs stays theirs");
@@ -3542,6 +4477,13 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
             .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:")),
         "{phone:#?}"
     );
+    for (field, value, expected) in [
+        ("scope", json!("private"), "Make private"),
+        ("archived", json!(true), "Remove from project"),
+    ] {
+        let action = show("contact.save", json!({"id":C1,field:value}));
+        assert!(action.iter().any(|label| label == expected), "{action:?}");
+    }
     let lead = show(
         "project.save",
         json!({"id":P1,"lead_id":I9,"target_date":"2027-01-31"}),
@@ -3564,4 +4506,68 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
             .iter()
             .any(|s| s == "Current page" || s == "Your draft")
     );
+}
+
+/// A single round at a time, so automatic retries cannot hide a stuck queue.
+async fn recovery_worker() -> (Device, Arc<Mutex<Fake>>, Worker, Pending) {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let login = device.login();
+    let mut store = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    assert!(store.bind(&login.identity()).unwrap());
+    let mut worker = Worker::new(
+        login,
+        http_client(&origin).unwrap(),
+        store,
+        mpsc::channel().0,
+        Box::new(|| {}),
+        chan::unbounded_channel().1,
+        Arc::new(Notify::new()),
+    );
+    assert!(worker.round().await);
+    let write = Pending {
+        key: "offline-change".into(),
+        op: "issue.update".into(),
+        input: edit("Mine"),
+        base_rev: "4".into(),
+    };
+    worker.store.push(&write).unwrap();
+    (device, fake, worker, write)
+}
+
+#[tokio::test]
+async fn recovery_refreshes_an_expired_cursor_before_replaying() {
+    let (device, fake, mut worker, _) = recovery_worker().await;
+    // A previous connection's queue was found after this installation
+    // had already opened its replica. The server retired that cursor.
+    rusqlite::Connection::open(device.0.join("replica.sqlite3"))
+        .unwrap()
+        .execute("UPDATE pending SET sent_on='previous'", [])
+        .unwrap();
+    fake.lock().unwrap().seen.clear();
+    deny(&fake, "since=4", 410, "cursor_expired");
+    assert!(worker.round().await);
+    let calls = asked(&fake, "old-token");
+    assert!(
+        calls[0].contains("since=4") && calls[1].contains("since=0"),
+        "{calls:?}"
+    );
+    assert_eq!(fake.lock().unwrap().title, "Mine");
+    assert!(worker.store.pending().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
+    let (_device, fake, mut worker, write) = recovery_worker().await;
+    deny(&fake, UPDATE, 429, "rate_limited");
+    assert!(!worker.round().await);
+    assert_eq!(
+        worker.store.pending().unwrap().as_slice(),
+        std::slice::from_ref(&write)
+    );
+    worker.undo(vec![write.key]);
+    assert!(worker.store.pending().unwrap().is_empty());
+    fake.lock().unwrap().denied.clear();
+    assert!(worker.round().await);
+    assert_eq!(fake.lock().unwrap().title, "Verify webhooks");
 }

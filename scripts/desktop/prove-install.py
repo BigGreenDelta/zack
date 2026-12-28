@@ -77,6 +77,11 @@ def sh(*cmd, **kw):
     return done.stdout
 
 
+def quiet(text):
+    """For the log, which everybody can read. The codes are only good here, but no log should hold one."""
+    return re.sub(r"(?m)^(Code |.*Sign-in code for \S+ )\S+", r"\1…", text)
+
+
 def soon(what, test, seconds=30):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -88,6 +93,16 @@ def soon(what, test, seconds=30):
 
 # ---- The website, with a release and a person ----
 
+def sign(work):
+    release, key = work / "release", work / "release.pem"
+    names = sorted(p.name for p in release.iterdir() if not p.name.startswith("SHA256SUMS"))
+    sums = [f"{hashlib.sha256((release / n).read_bytes()).hexdigest()}  {n}\n" for n in names]
+    (release / "SHA256SUMS").write_text("".join(sums))
+    sh("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", release / "SHA256SUMS",
+       "-out", release / "SHA256SUMS.sig")
+    sh("sh", REPO / "scripts/sshsig.sh", key, release / "SHA256SUMS")
+
+
 def publish(work, packages, cli):
     """The files of a release under their names, signed with a key of this run, on https://localhost."""
     machine = {"arm64": "aarch64", "aarch64": "aarch64"}.get(platform.machine(), "x86_64")
@@ -96,14 +111,9 @@ def publish(work, packages, cli):
     package = "Zack-macos.zip" if MAC else "Zack-linux-x64.tar.gz"
     shutil.copy(packages / package, release)
     shutil.copy(cli, release / f"zack-{machine}-{'apple-darwin' if MAC else 'unknown-linux-gnu'}")
-    names = sorted(p.name for p in release.iterdir())
-    sums = [f"{hashlib.sha256((release / n).read_bytes()).hexdigest()}  {n}\n" for n in names]
-    (release / "SHA256SUMS").write_text("".join(sums))
     key = work / "release.pem"
     sh("openssl", "genpkey", "-algorithm", "ed25519", "-out", key)
-    sh("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", release / "SHA256SUMS",
-       "-out", release / "SHA256SUMS.sig")
-    sh("sh", REPO / "scripts/sshsig.sh", key, release / "SHA256SUMS")
+    sign(work)
     sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
        "-addext", "subjectAltName=DNS:localhost", "-keyout", work / "tls.key", "-out", work / "tls.pem")
 
@@ -145,7 +155,7 @@ class Website:
         try:
             return soon("the server is up", found)[1]
         except SystemExit:
-            print(self.log.read_text()[-2000:])
+            print(quiet(self.log.read_text())[-2000:])
             raise
 
     def http(self, method, path, body=None, kind="application/json"):
@@ -163,13 +173,30 @@ class Website:
             fail(f"{path}: HTTP {status} {body}")
         return json.loads(body)
 
-    def approve(self, path):
-        """The person reads the page and presses the button."""
+    def approve(self, path, code):
+        """The person reads the page and presses the button. With a `code` nothing listens on that computer, so
+        the person types it. Without one the page leads the browser back to the command, which listens here."""
         _, page = self.http("GET", path)
+        check(('name="code"' in page) == bool(code), f"the page asks for {'the' if code else 'no'} code")
         token = html.unescape(re.search(r'name="csrf" value="([^"]*)"', page)[1])
-        form = urllib.parse.urlencode({"csrf": token, "action": "approve"})
+        form = urllib.parse.urlencode({"csrf": token, "action": "approve", "code": code})
         status, body = self.http("POST", path, form, "application/x-www-form-urlencoded")
-        check(status == 303, f"the sign-in is approved in the browser (HTTP {status}{'' if status == 303 else body})")
+        # Never the page itself: it holds the code that the command waits for.
+        title = re.search(r"<h1>([^<]*)", body) or re.search(r"<title>([^<]*)", body)
+        answer = f"HTTP {status}, {title[1] if title else 'no title'}"
+        if code:
+            check(status == 303, f"the sign-in is approved in the browser ({answer})")
+            return
+        back = re.search(r'href="(http://127\.0\.0\.1:\d+/zack\?[^"]+)"', body)
+        check(status == 200 and back, f"the page leads the browser back to the command ({answer})")
+        to = urllib.parse.urlsplit(html.unescape(back[1]))
+        link = http.client.HTTPConnection("127.0.0.1", to.port, timeout=40)
+        link.request("GET", f"{to.path}?{to.query}")
+        reply = link.getresponse()
+        check(reply.status == 303 and reply.getheader("location") == self.origin + path,
+              f"the command answers and sends the browser to the page of the sign-in (HTTP {reply.status})")
+        status, body = self.http("GET", path)
+        check(status == 200 and "Zack is connected" in body, f"that page says that Zack is connected (HTTP {status})")
 
 
 # ---- What is on this computer ----
@@ -293,29 +320,84 @@ def person(**more):
     return {**{n: os.environ[n] for n in names if n in os.environ}, "PATH": ":".join(path), **more}
 
 
-def line(site, work, *args):
-    """The line from the website in a terminal. The person approves the sign-in if it asks for one."""
-    end = f" -s -- {' '.join(args)}" if args else ""
-    command = f"curl -fsSL {site.origin}/install.sh | sh{end}"
-    print(f"\n$ {command}", flush=True)
+def attended(site, work, command, env, typed=False):
+    """Runs a command in a terminal. The person approves the sign-in if it asks for one."""
     said = work / "said.txt"
     with open(said, "wb") as out:
-        # The system trusts no certificate for localhost, so curl gets this one.
-        child = subprocess.Popen(["sh", "-c", command], stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=HOME,
-                                 env=person(CURL_CA_BUNDLE=str(work / "tls.pem")))
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=env["HOME"], env=env)
     asked, until = False, time.monotonic() + 180
     while child.poll() is None and time.monotonic() < until:
-        link = re.search(r"http://127\.0\.0\.1:\d+(/connect/\S+)", said.read_text())
+        link = re.search(r"http://127\.0\.0\.1:\d+(/connect/\S+)\nCode (\S+)\n", said.read_text())
         if link and not asked:
             asked = True
-            site.approve(link[1])
+            site.approve(link[1], link[2] if typed else "")
         time.sleep(0.1)
     if child.poll() is None:
         child.kill()
+        child.wait()
     text = said.read_text()
-    print(text, flush=True)
-    check(child.returncode == 0, f"the line ends well (status {child.returncode})")
+    print(quiet(text), flush=True)
+    return child.returncode, text, asked
+
+
+def line(site, work, *args, good=True):
+    """The line from the website."""
+    end = f" -s -- {' '.join(args)}" if args else ""
+    command = f"curl -fsSL {site.origin}/install.sh | sh{end}"
+    print(f"\n$ {command}", flush=True)
+    # The system trusts no certificate for localhost, so curl gets this one.
+    env = person(CURL_CA_BUNDLE=str(work / "tls.pem"))
+    status, text, asked = attended(site, work, ["sh", "-c", command], env)
+    check((status == 0) == good, f"the line ends {'well' if good else 'with an error'} (status {status})")
     return text, asked
+
+
+def over_ssh(site, work, cli):
+    """The person sits at another computer, so nothing listens on this one. In a home of its own."""
+    home = work / "far"
+    (home / ".claude").mkdir(parents=True)
+    env = person(HOME=str(home), SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22")
+    command = [cli, "connect", "--url", site.origin, "--label", "far", "--no-daemon"]
+    print("\n$ zack connect, over SSH", flush=True)
+    status, text, asked = attended(site, work, command, env, typed=True)
+    check(status == 0 and asked and f"Connected to {site.origin}" in text,
+          f"with the typed code the command ends signed in (status {status})")
+
+
+def handler():
+    """The app that this Mac starts for a zack:// link right now."""
+    return sh("osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); const app = $.NSWorkspace.sharedWorkspace'
+              '.URLForApplicationToOpenURL($.NSURL.URLWithString("zack://inbox")); app.isNil() ? "none" : app.path.js').strip()
+
+
+def links_lead_here(when):
+    now = handler()
+    check(now == str(BUNDLE), f"zack:// links lead to the installed app {when} ({now})")
+
+
+def other_app(work, packages, name):
+    """The app as another version of it would be. Returns where it is."""
+    new = work / name
+    new.mkdir()
+    sh("ditto", "-x", "-k", packages / "Zack-macos.zip", new)
+    info = new / "Zack.app/Contents/Info.plist"
+    info.write_bytes(info.read_bytes() + b"\n" * len(name))
+    sh("codesign", "--force", "--sign", "-", new / "Zack.app")
+    return new / "Zack.app"
+
+
+def another_version(site, work, packages):
+    """The next release, by the line from the website, while the app is open. Nobody opens the new one."""
+    package = work / "release/Zack-macos.zip"
+    package.unlink()
+    sh("ditto", "-c", "-k", "--keepParent", other_app(work, packages, "next"), package)
+    sign(work)
+    place = BUNDLE.stat().st_ino
+    said, _ = line(site, work)
+    links_lead_here("right after another version came")
+    check("Links to Zack" not in said, "the installer registered the app")
+    check(BUNDLE.stat().st_ino != place, "that version is in its place")
+    by_link()
 
 
 def by_link():
@@ -337,16 +419,15 @@ def update(work, packages):
     """The app replaces itself, and nothing tells the installer. prove-update.py proves the update, this one
     makes only what is left afterwards: another program in the same place."""
     quit_app()
-    new = work / "new"
-    new.mkdir()
     if MAC:
-        sh("ditto", "-x", "-k", packages / "Zack-macos.zip", new)
-        info = new / "Zack.app/Contents/Info.plist"
-        info.write_bytes(info.read_bytes() + b"\n")
-        sh("codesign", "--force", "--sign", "-", new / "Zack.app")
+        new = other_app(work, packages, "updated")
         shutil.rmtree(BUNDLE)
-        sh("ditto", new / "Zack.app", BUNDLE)
+        sh("ditto", new, BUNDLE)
+        # The updater does this after its swap, too.
+        sh("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", BUNDLE)
     else:
+        new = work / "new"
+        new.mkdir()
         sh("tar", "-C", new, "-xzf", packages / "Zack-linux-x64.tar.gz")
         with open(new / "Zack/bin/zack-app", "ab") as program:
             program.write(b"\n")
@@ -366,8 +447,9 @@ def prove(work, packages, server, cli):
         fail("Zack is on this computer already")
     site = Website(work, server, *publish(work, packages, cli))
     try:
-        _, asked = line(site, work)
-        check(asked, "the first run signs in")
+        over_ssh(site, work, cli)
+        text, asked = line(site, work)
+        check(asked and f"Connected to {site.origin}" in text, "the first run signs in")
         app_runs("opened by the install line")
         app_shows_the_workspace()
         if MAC:
@@ -380,18 +462,34 @@ def prove(work, packages, server, cli):
         check(inside(), "the command is a link into the app")
         check(str(command) in (HOME / ".cursor/mcp.json").read_text(), "agents start that link")
 
+        if MAC:
+            links_lead_here("before the second run")
+            place = BUNDLE.stat().st_ino
         once = installed(tree())
         _, asked = line(site, work)
+        if MAC:
+            links_lead_here("right after the second run")
+            check(BUNDLE.stat().st_ino == place, "the same app stays where it is")
         changed = differ(once, installed(tree()))
         check(not asked and not changed, f"the second run changes nothing and asks nothing{changed}")
         listener()
         app_runs("still, after the second run")
         by_link()
+        if MAC:
+            another_version(site, work, packages)
 
         update(work, packages)
         doctor()
         check(inside(), "the command still is the one of the app")
         quit_app()
+        # Somebody protected a folder. Nothing may be gone but the connection, and the next try finishes.
+        if not MAC:
+            locked = HOME / ".local/share/applications"
+            locked.chmod(0o555)
+            said, _ = line(site, work, "--uninstall", good=False)
+            locked.chmod(0o755)
+            check(str(locked) in said and "Zack is removed" not in said, "it names the folder that cannot be changed")
+            check(inside() and (app_home() / "app/bin/zack-app").exists(), "the app and the command are there for a second try")
         said, _ = line(site, work, "--uninstall")
         check(said.endswith("Zack is removed\n") and str(DATA) in said, "it says what it did and where the app's data is")
         left = differ(before, tree())
@@ -400,7 +498,7 @@ def prove(work, packages, server, cli):
         check(not programs("zack"), "no listener runs any more")
         check(run(*SHELL, "command -v zack", env=person()).returncode != 0, "a new terminal knows no zack")
     except BaseException:
-        print(f"\nThe server said last:\n{site.log.read_text()[-3000:]}")
+        print(f"\nThe server said last:\n{quiet(site.log.read_text())[-3000:]}")
         raise
     finally:
         site.process.terminate()
