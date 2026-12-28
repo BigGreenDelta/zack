@@ -3575,6 +3575,37 @@ impl Lab {
     }
 }
 
+/// One row nobody can read must not lock everybody out of everything else.
+#[tokio::test]
+async fn an_unreadable_connector_is_only_left_out() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let project = Id::new_v4();
+    let slack = json!({ "type": "slack", "team_id": "T1", "channel_id": "C1", "project": project, "events": [] });
+    let good = lab.connector("slack", slack).await;
+    let bad = lab.connector("github", json!({ "type": "github" })).await;
+    let sync = device
+        .read(&lab, "/api/v1/sync?since=0&limit=500")
+        .await
+        .is(200)
+        .json();
+    let of = |kind: &str| -> Vec<&str> {
+        let rows = sync["objects"].as_array().unwrap().iter();
+        rows.filter(|o| o["kind"] == kind)
+            .map(|o| o["id"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(of("connector"), [good.to_string()]);
+    assert!(!of("actor").is_empty());
+    let list = device
+        .op(&lab, "connector.list", json!({}), "connectors-000001")
+        .await
+        .is(200)
+        .body;
+    assert!(list.contains(&good.to_string()) && !list.contains(&bad.to_string()));
+}
+
 #[tokio::test]
 async fn github_deliveries_are_signed_and_counted_once() {
     let lab = Lab::new().await;
