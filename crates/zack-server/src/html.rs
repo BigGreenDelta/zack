@@ -1496,12 +1496,14 @@ const LEASES: [(u16, &str); 5] = [
 ];
 
 /// Everything this person may know about a request on an issue that is hidden from them.
-fn withheld(status: u16) -> Response {
-    notice(
-        status,
-        "This belongs to a private issue",
-        "You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.",
-    )
+/// `typed` is an answer that was on its way.
+fn withheld(status: u16, typed: &str) -> Response {
+    let title = "This belongs to a private issue";
+    let body = format!(
+        "<h1>{title}</h1><p>You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.</p>{}{BACK}",
+        unsent(typed)
+    );
+    page(status, title, &body)
 }
 /// Bytes of markup for the question, one line of context and one answer to pick.
 const QUESTION: usize = 1_600;
@@ -1530,7 +1532,7 @@ fn card(
     typed: &str,
 ) -> Response {
     if d.withheld {
-        return withheld(status);
+        return withheld(status, typed);
     }
     let mut out = note(message);
     let why = match d.kind {
@@ -2015,11 +2017,7 @@ async fn decide_now(
         .ok_or(ErrorCode::NotFound)?;
     // Nobody decides about something that is hidden from them.
     if current.withheld {
-        return if form.answer.trim().is_empty() {
-            Ok(withheld(403))
-        } else {
-            Err(ErrorCode::NotFound)
-        };
+        return Ok(withheld(403, &tidy(&form.answer)));
     }
     let typed = tidy(&form.answer);
     let again = |status, message| {

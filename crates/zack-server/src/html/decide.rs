@@ -213,7 +213,7 @@ pub(super) async fn all(State(app): AppRef, Path(id): Path<String>, request: Req
             .await?
             .ok_or(ErrorCode::NotFound)?;
         if d.withheld {
-            return Ok(withheld(403));
+            return Ok(withheld(403, ""));
         }
         let rows = everything(&d);
         let leaves = leaves(&rows);

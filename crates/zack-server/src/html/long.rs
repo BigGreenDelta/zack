@@ -176,6 +176,16 @@ pub(super) fn merge(base: &str, now: &str, range: Range<usize>, mine: &str) -> M
     let edge =
         |text: &str, at: usize| at == 0 || at == text.len() || text.as_bytes()[at - 1] == b'\n';
     if let Some(at) = place(base, now, old) {
+        // The same edit may be there already, around what it replaced. A page that always
+        // looked like that does not tell.
+        let there = |text: &str, at: usize| {
+            let start = at.checked_sub(mine.find(old)?)?;
+            let here = start..start + mine.len();
+            (text.get(here.clone()) == Some(mine)).then_some(here)
+        };
+        if let Some(here) = there(now, at).filter(|_| there(base, range.start).is_none()) {
+            return Merge::Clean(here);
+        }
         let here = at..at + old.len();
         if edge(now, here.start) >= edge(base, range.start)
             && edge(now, here.end) >= edge(base, range.end)
@@ -327,6 +337,16 @@ mod tests {
         let busy = "zero\none\nTWO!\nthree\nfour\n";
         assert_eq!(merged(base, busy, two.clone(), "2\n"), clash(9..14));
         assert_eq!(merged(base, busy, two.clone(), "TWO!\n"), clean(busy));
+        // The same edit once more, after somebody wrote above it, adds nothing.
+        for mine in ["two\nmore\n", "more\ntwo\n", "2\n"] {
+            let now = format!("zero\none\n{mine}three\n");
+            assert_eq!(merged(base, &now, two.clone(), mine), clean(&now));
+        }
+        // A line that was there before is no sign of it.
+        assert_eq!(
+            merged(base, "zero\none\ntwo\nthree\n", two.clone(), "two\nthree\n"),
+            clean("zero\none\ntwo\nthree\nthree\n")
+        );
         // The same at the first and the last line.
         assert_eq!(merged(base, "1\ntwo\n3\n", 0..4, "I\n"), clash(0..2));
         assert_eq!(merged(base, "1\ntwo\n3\n", 8..14, "3!\n"), clash(6..8));

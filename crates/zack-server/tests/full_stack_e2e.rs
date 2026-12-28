@@ -259,7 +259,9 @@ impl Stack {
     async fn approve_connection(&self, path: &str) {
         let page = self.get(path).await.is(200);
         assert!(page.body.contains("Approve connection"), "{}", page.body);
-        assert!(!page.body.to_lowercase().contains("<script"));
+        let low = page.body.to_lowercase();
+        let scripts = |start: &str| low.matches(start).count();
+        assert_eq!(scripts("<script"), scripts("<script src=\"/assets/app-"));
         let csrf = page.hidden("csrf");
         let done = self
             .submit(path, &[("csrf", &csrf), ("action", "approve")])

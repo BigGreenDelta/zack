@@ -3961,8 +3961,7 @@ async fn a_handoff_is_released_with_its_key() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, handoff card", &page);
     for text in [
-        "Release with key",
-        "Release without key",
+        "Read all of it",
         ">Reject<",
         "STRIPE_RESTRICTED_KEY",
         "Finish the refund webhook",
@@ -3970,6 +3969,20 @@ async fn a_handoff_is_released_with_its_key() {
         assert!(page.body.contains(text), "{text}");
     }
     assert!(!page.body.contains("<b>\"") && !page.body.contains(CANARY));
+    // The reason is cut here, so the key is released at the end of all of it.
+    assert!(!page.body.contains("Release with"));
+    let mut end = lab
+        .get(&phone::link(&page, "Read all of it").unwrap(), &p.cookie)
+        .await
+        .is(200);
+    while let Some(next) = phone::link(&end, "Read on →") {
+        end = lab.get(&next, &p.cookie).await.is(200);
+    }
+    check_page("approve, end of the handoff", &end);
+    for text in ["Release with key", "Release without key", ">Reject<"] {
+        assert!(end.body.contains(text), "{text}");
+    }
+    assert!(!end.body.contains(CANARY));
     // The agent carries the name of its machine, so the route says it once.
     assert!(page.body.contains("<span>to</span><b>Claude</b></div>"));
     lab.get(&path, &noor).await.is(404);
@@ -3986,14 +3999,11 @@ async fn a_handoff_is_released_with_its_key() {
         .is(303);
     assert_eq!(key_card.header("location"), path);
 
-    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
-    let press = [
-        ("csrf", csrf.as_str()),
-        ("rev", &rev),
-        ("action", "with_key"),
-        ("minutes", "480"),
-    ];
-    lab.submit(&path, &p.cookie, &press).await.is(303);
+    let press = [("action", "with_key"), ("minutes", "480")];
+    let early = phone::with(phone::filled(&page, &path), &press);
+    lab.press(&path, &p.cookie, &early).await.is(413);
+    let press = phone::with(phone::filled(&end, &path), &press);
+    lab.press(&path, &p.cookie, &press).await.is(303);
     let page = lab.get(&path, &p.cookie).await.is(200);
     assert!(
         page.body.contains("You released this work."),
