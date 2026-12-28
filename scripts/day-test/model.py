@@ -128,12 +128,12 @@ def parting(seen):
         return None
     issue, heard = PART.search(said[last][1])[1], [text for _, text, result in said[last + 1:] if result]
     if not heard:
-        return {"name": "zack_issue", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{issue}"}}}
+        return {"name": "zack_read", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{issue}"}}}
     if len(heard) > 1:
         return {}
     rev = re.search(r'\\*"rev\\*":\s*\\*"(\d+)', heard[0])
     stand = {"goal": "Round up", "done": "Half of it", "next": "The other half", "where": "In price", "open": "Mind the cents"}
-    return {"name": "zack_issue", "arguments": {"op": "issue.update", "idempotency_key": f"stand-{uuid.uuid4()}",
+    return {"name": "zack_write", "arguments": {"op": "issue.update", "idempotency_key": f"stand-{uuid.uuid4()}",
                                                 "input": {"id": issue, "expected": rev and rev[1], "patch": {"stand": stand}}}}
 
 
