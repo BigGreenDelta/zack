@@ -3827,7 +3827,7 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
     let bench = Bench::new();
     let mock = bench.mock(|_| refused(404, "not_found")).await;
     bench.sign_in(&mock.origin, 900);
-    let id = format!("proof-{}", std::process::id());
+    let id = format!("proof-{:08x}", std::process::id());
     let mut profile = bench.store.load(PROFILE).unwrap();
     profile.profile_id = id.clone();
     bench.store.save(&profile).unwrap();

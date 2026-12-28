@@ -3773,7 +3773,7 @@ async fn the_download_page_offers_one_way_per_computer() {
     let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
     let first = |body: &str| body.split("<details").next().unwrap().to_owned();
     // One press selects all of it, without a script.
-    let body = page(&lab, "(X11; Linux x86_64)").await;
+    let body = page(&released, "(X11; Linux x86_64)").await;
     assert!(body.contains(&format!("<pre class=\"line\">{line}")));
     assert!(body.contains(".line{-webkit-user-select:all;user-select:all;"));
     let (mac, windows) = ("(Macintosh; Intel Mac OS X)", "(Windows NT 10.0)");
