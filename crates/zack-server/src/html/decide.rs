@@ -33,10 +33,10 @@ fn push(out: &mut Vec<Row>, kin: Kin, text: &str) {
     for line in plain(text).split('\n') {
         let mut rest = line;
         loop {
-            let end = rest
-                .char_indices()
-                .nth(ROW)
-                .map_or(rest.len(), |(at, _)| at);
+            // Between two words, as long as there are any.
+            let end = rest.char_indices().nth(ROW).map_or(rest.len(), |(at, _)| {
+                rest[..at].rfind(' ').map_or(at, |space| space + 1)
+            });
             out.push((kin, rest[..end].into()));
             rest = &rest[end..];
             if rest.is_empty() {
@@ -281,6 +281,24 @@ mod tests {
         assert_eq!(text(&compared("", "a")), "-|+a");
         // Nothing hides in characters without a shape.
         assert_eq!(text(&compared("a", "a\u{202E}")), "-a|+a⟨U+202E⟩");
+    }
+    #[test]
+    fn a_long_line_breaks_between_words_and_loses_nothing() {
+        let words = "two suppliers ".repeat(200);
+        for line in [
+            words.clone(),
+            "é".repeat(2_000),
+            format!(" {}", "x".repeat(2_000)),
+        ] {
+            let mut rows = vec![];
+            push(&mut rows, Kin::Plain, &line);
+            assert!(rows.len() > 2 && rows.iter().all(|(_, t)| t.chars().count() <= ROW));
+            assert_eq!(
+                rows.iter().map(|(_, t)| t.as_str()).collect::<String>(),
+                line
+            );
+            assert!(line != words || rows.iter().all(|(_, t)| t.ends_with(' ')));
+        }
     }
     #[test]
     fn a_long_question_starts_with_one_sentence() {
