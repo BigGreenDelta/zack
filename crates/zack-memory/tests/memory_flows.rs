@@ -206,17 +206,8 @@ impl World {
             .map(|(predicate, a, b)| (predicate, a.parse().unwrap(), b.parse().unwrap()))
             .collect()
     }
-    /// A vector as version 0.1 stored it next to the text of a page.
-    async fn embed(&self, page: &Page, model: &str, values: &[f64]) {
-        self.sql(&format!(
-            "UPDATE search_documents SET model='{model}',embedding='{values:?}'::vector WHERE workspace_id=$1
-             AND entity_id=(SELECT id FROM memory_entities WHERE workspace_id=$1 AND object_id='{}')",
-            page.id
-        ))
-        .await;
-    }
     async fn find(&self, actor: Id, query: &str) -> Vec<Hit> {
-        read!(self, actor, search::search, false, ask(query))
+        read!(self, actor, search::search, ask(query), None)
             .unwrap()
             .items
     }
@@ -354,15 +345,8 @@ fn ask(query: &str) -> SearchInput {
         project: None,
         kinds: None,
         as_of: None,
-        vector: None,
         limit: None,
         cursor: None,
-    }
-}
-fn vector(model: &str, values: &[f64]) -> Vector {
-    Vector {
-        model: model.into(),
-        values: values.into(),
     }
 }
 fn sources(hits: &[Hit]) -> Vec<Ref> {
@@ -940,7 +924,7 @@ async fn superseding_splits_validity_and_time_travel_finds_both() {
             kinds: Some(vec![EntityKind::Fact]),
             ..ask("Vertrag")
         };
-        let hits = read!(w, w.bob, search::search, false, hits).unwrap().items;
+        let hits = read!(w, w.bob, search::search, hits, None).unwrap().items;
         let expected: Vec<_> = expected.iter().map(|id| object("fact", *id)).collect();
         assert_eq!(sources(&hits), expected);
     }
@@ -1175,7 +1159,7 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
             project,
             ..ask("Papagei")
         };
-        let mut found = sources(&read!(w, actor, search::search, false, input).unwrap().items);
+        let mut found = sources(&read!(w, actor, search::search, input, None).unwrap().items);
         found.sort();
         found
     };
@@ -1218,7 +1202,7 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
         },
     );
     loop {
-        let next = read!(w, w.ada, search::search, false, input.clone()).unwrap();
+        let next = read!(w, w.ada, search::search, input.clone(), None).unwrap();
         assert_eq!(next.total_count as usize, whole.len());
         paged.extend(next.items);
         match next.cursor {
@@ -1232,7 +1216,7 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
         ..ask("other")
     };
     assert_eq!(
-        read!(w, w.ada, search::search, false, foreign),
+        read!(w, w.ada, search::search, foreign, None),
         Err(ErrorCode::CursorExpired)
     );
 
@@ -1244,106 +1228,6 @@ async fn search_covers_every_visible_kind_with_filters_and_pages() {
         Err(ErrorCode::NotFound)
     );
     stranger.done().await;
-    w.done().await;
-}
-
-#[tokio::test]
-async fn vectors_join_the_fusion_and_never_break_search() {
-    let w = World::new().await;
-    let near = w.page(w.ada, "near", "Nah", "Segelboot").await;
-    let far = w.page(w.ada, "far", "Fern", "Bergwerk").await;
-    let wide = w.page(w.ada, "wide", "Breit", "Wolke").await;
-    let hidden = w.save(w.ada, private("hidden", "Geheim", "Keller")).await;
-    w.embed(&near, "m-3", &[1.0, 0.1, 0.0]).await;
-    w.embed(&far, "m-3", &[0.0, 1.0, 0.0]).await;
-    w.embed(&hidden, "m-3", &[1.0, 0.0, 0.0]).await;
-    // Another model may use another dimension in the same column.
-    w.embed(&wide, "m-2", &[1.0, 1.0]).await;
-
-    let query = |text: &str, model: &str, values: &[f64]| SearchInput {
-        vector: Some(vector(model, values)),
-        ..ask(text)
-    };
-    let run = async |actor, enabled, input| {
-        read!(w, actor, search::search, enabled, input)
-            .unwrap()
-            .items
-    };
-    let by_vector = run(w.bob, true, query("", "m-3", &[2.0, 0.0, 0.0])).await;
-    assert_eq!(sources(&by_vector), [page_ref(&near), page_ref(&far)]);
-    assert_eq!(by_vector[0].rrf, 1.0 / 61.0);
-    assert_eq!(
-        sources(&run(w.ada, true, query("", "m-3", &[1.0, 0.0, 0.0])).await)[0],
-        page_ref(&hidden)
-    );
-    assert_eq!(
-        sources(&run(w.bob, true, query("", "m-2", &[1.0, 1.0])).await),
-        [page_ref(&wide)]
-    );
-    // "Bergwerk" leads both lexical channels, "near" only the vector channel.
-    let fused = run(w.bob, true, query("Bergwerk", "m-3", &[1.0, 0.0, 0.0])).await;
-    assert_eq!(sources(&fused), [page_ref(&far), page_ref(&near)]);
-    assert_eq!(fused[0].rrf, 1.0 / 61.0 + 1.0 / 61.0 + 1.0 / 62.0);
-
-    // Unknown model, foreign dimension and a disabled extension leave lexical results.
-    let lexical = w.find(w.bob, "Bergwerk").await;
-    for (enabled, input) in [
-        (true, query("Bergwerk", "unknown", &[1.0, 0.0, 0.0])),
-        (true, query("Bergwerk", "m-3", &[1.0, 0.0])),
-        (false, query("Bergwerk", "m-3", &[1.0, 0.0, 0.0])),
-        (true, ask("Bergwerk")),
-    ] {
-        assert_eq!(run(w.bob, enabled, input).await, lexical);
-    }
-    for bad in [vec![], vec![0.0, 0.0], vec![f64::NAN], vec![1.0; 4097]] {
-        assert_eq!(
-            read!(w, w.ada, search::search, true, query("x", "m-3", &bad)),
-            Err(ErrorCode::InvalidInput)
-        );
-    }
-    let full = vec![0.5; 4096];
-    w.embed(&wide, "m-4096", &full).await;
-    assert_eq!(run(w.bob, true, query("", "m-4096", &full)).await.len(), 1);
-    w.done().await;
-}
-
-#[tokio::test]
-async fn embeddings_live_exactly_as_long_as_their_text() {
-    let w = World::new().await;
-    let page = w.page(w.ada, "page", "Page", "same text").await;
-    w.embed(&page, "m", &[1.0, 0.0]).await;
-    let found = async || {
-        let input = SearchInput {
-            vector: Some(vector("m", &[1.0, 0.0])),
-            ..ask("")
-        };
-        read!(w, w.ada, search::search, true, input).unwrap().items
-    };
-    // A rename keeps the text, so the vector still describes the new revision.
-    let renamed = w
-        .save(
-            w.ada,
-            PageSaveInput {
-                slug: "renamed".into(),
-                ..edit(&page)
-            },
-        )
-        .await;
-    assert_eq!(found().await[0].source.rev, renamed.rev);
-    let changed = w
-        .save(
-            w.ada,
-            PageSaveInput {
-                markdown: "other text".into(),
-                ..edit(&renamed)
-            },
-        )
-        .await;
-    assert!(found().await.is_empty());
-    w.embed(&changed, "m", &[1.0, 0.0]).await;
-    assert_eq!(found().await.len(), 1);
-    let documents = "SELECT count(*) FROM search_documents WHERE workspace_id=$1";
-    assert_eq!(w.number(documents).await, 1);
     w.done().await;
 }
 
@@ -1558,7 +1442,7 @@ async fn an_agent_reads_private_records_only_over_a_granted_connection() {
     .await;
 
     let find = async |caller: (Id, Id)| {
-        read!(w, caller, search::search, false, ask("Zugvogel"))
+        read!(w, caller, search::search, ask("Zugvogel"), None)
             .unwrap()
             .items
             .len()
@@ -1727,53 +1611,6 @@ async fn creates_do_not_probe_private_names_or_facts() {
 }
 
 #[tokio::test]
-async fn equal_rank_sums_are_equal_hits() {
-    let w = World::new().await;
-    // Text rank follows the number of words, the all equal trigram similarity follows
-    // the id, and the vectors are free: ranks 8,1,2 for the first page, 1,2,8 for the second.
-    let mut ids: Vec<Id> = (0..8).map(|_| Uuid::new_v4()).collect();
-    ids.sort();
-    let words = [1, 3, 2, 2, 2, 2, 2, 2];
-    let angles = [0.2, 0.8, 0.1, 0.3, 0.4, 0.5, 0.6, 0.7];
-    for (i, id) in ids.iter().enumerate() {
-        let input = PageSaveInput {
-            id: *id,
-            ..draft(&format!("p{i}"), "Vogel", &"Kolibri ".repeat(words[i]))
-        };
-        let page = w.save(w.ada, input).await;
-        let angle: f64 = angles[i];
-        w.embed(&page, "m", &[angle.cos(), angle.sin()]).await;
-    }
-    let input = SearchInput {
-        vector: Some(vector("m", &[1.0, 0.0])),
-        ..ask("Kolibri")
-    };
-    let hits = read!(w, w.bob, search::search, true, input.clone())
-        .unwrap()
-        .items;
-    let place = |id: Id| sources(&hits).iter().position(|r| *r == object("page", id));
-    let (first, second) = (place(ids[0]).unwrap(), place(ids[1]).unwrap());
-    let by_channel = |r: [i32; 3]| r.iter().map(|r| 1.0 / f64::from(60 + r)).sum::<f64>();
-    assert!(by_channel([8, 1, 2]) < by_channel([1, 2, 8]));
-    assert!((hits[first].rrf - by_channel([8, 1, 2])).abs() < 1e-12);
-    assert_eq!(hits[first].rrf.to_bits(), hits[second].rrf.to_bits());
-    assert_eq!(second, first + 1);
-    // Paging splits the tie without losing or repeating a hit.
-    let (mut paged, mut input) = (Vec::new(), input);
-    input.limit = Some(1);
-    loop {
-        let next = read!(w, w.bob, search::search, true, input.clone()).unwrap();
-        paged.extend(next.items);
-        input.cursor = next.cursor;
-        if input.cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(paged, hits);
-    w.done().await;
-}
-
-#[tokio::test]
 async fn cursors_end_with_their_connection_and_access_epoch() {
     let w = World::new().await;
     let hub = w.page(w.ada, "hub", "Hub", "Papagei").await;
@@ -1805,7 +1642,7 @@ async fn cursors_end_with_their_connection_and_access_epoch() {
         [
             read!(w, caller, pages::history, history).map(|l| l.cursor),
             read!(w, caller, facts::list, facts).map(|l| l.cursor),
-            read!(w, caller, search::search, false, search).map(|l| l.cursor),
+            read!(w, caller, search::search, search, None).map(|l| l.cursor),
         ]
     };
     let cursors = paged(laptop, [const { None }; 3]).await.map(Result::unwrap);

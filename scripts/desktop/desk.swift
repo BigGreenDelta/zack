@@ -126,6 +126,12 @@ case "drag":
     for i in 1...20 { post(.leftMouseDragged, x + dx * Double(i) / 20, y + dy * Double(i) / 20) }
     usleep(200_000)
     post(.leftMouseUp, x + dx, y + dy)
+case "pixel":
+    // red green blue of a picture at x y
+    let c = NSBitmapImageRep(data: try! Data(contentsOf: URL(fileURLWithPath: args[1])))!.colorAt(x: Int(args[2])!, y: Int(args[3])!)!
+    print([c.redComponent, c.greenComponent, c.blueComponent].map { String(Int(($0 * 255).rounded())) }.joined(separator: " "))
+case "reduced":
+    print(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
 case "screen":
     for s in NSScreen.screens { print(Int(s.frame.width), Int(s.frame.height), s.backingScaleFactor) }
     print("screen capture allowed:", CGPreflightScreenCaptureAccess(), "control allowed:", AXIsProcessTrusted())
@@ -143,5 +149,5 @@ case "modes", "mode":
         if args[0] == "mode" { fflush(stdout); pause() }
     }
 default:
-    fatalError("window <pid> | tree <pid> | inside <pid> <words> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | screen | mode")
+    fatalError("window <pid> | tree <pid> | inside <pid> <words> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | pixel <png> x y | reduced | screen | mode")
 }

@@ -409,7 +409,57 @@ async fn a_person_makes_and_changes_a_collection_in_the_browser() {
     assert_eq!(lab.rights("card-payments").await.1, 2);
 }
 
-/// An agent whose person is gone keeps what it owns, and an owner of the workspace takes over.
+impl Lab {
+    /// A collection as older versions left it, which also belongs to agents.
+    async fn older(&self, slug: &str, owner: Id, sees: &[Id], adds: &[Id], ok: &[Id]) {
+        sqlx::query(
+            "INSERT INTO key_collections(workspace_id,slug,owner_id,purpose,visible_to,writers,approvers)
+             VALUES($1,$2,$3,'As before',$4,$5,$6)",
+        )
+        .bind(self.ws)
+        .bind(slug)
+        .bind(owner)
+        .bind(sees)
+        .bind(adds)
+        .bind(ok)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+    async fn enable(&self, who: Id, on: bool) {
+        let sql = format!("UPDATE actors SET enabled={on} WHERE workspace_id=$1 AND id=$2");
+        self.exec_with(&sql, who).await;
+    }
+    /// Whether this person can make the collection theirs. The page and the vault agree.
+    async fn takes(&self, by: &Person, slug: &str) -> bool {
+        let sql = "SELECT id,rev FROM key_collections WHERE workspace_id=$1 AND slug=$2";
+        let (id, rev): (Id, i64) = sqlx::query_as(sql)
+            .bind(self.ws)
+            .bind(slug)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let page = self.get("/keys", &by.cookie).await.is(200);
+        let offered = page.body.contains(&format!("?change={slug}\""));
+        let path = format!("/keys/collections?change={slug}");
+        let form = self.get(&path, &by.cookie).await.status.as_u16();
+        let input = json!({ "id": id, "expected": rev.to_string(), "slug": slug, "purpose": "",
+            "visible_to": [], "writers": [], "approvers": [by.id] });
+        let done = self.browser_op(&by.cookie, "key.collection", &input).await;
+        let after = self.rights(slug).await;
+        if done.status.as_u16() == 200 {
+            assert!(offered && form == 200, "{slug}: {form} {}", page.body);
+            assert_eq!((after.0, after.1), (by.id, rev + 1), "{slug}");
+            return true;
+        }
+        assert!(!offered && form == 404, "{slug}: {form} {}", page.body);
+        done.is(403);
+        assert_eq!(after.1, rev, "{slug}");
+        false
+    }
+}
+
+/// An agent whose person is gone keeps what it owns until somebody who approved there takes it.
 #[tokio::test]
 async fn an_orphaned_collection_belongs_to_whoever_takes_it_over() {
     let lab = Lab::new().await;
@@ -417,30 +467,74 @@ async fn an_orphaned_collection_belongs_to_whoever_takes_it_over() {
     let noor = Person::new(&lab, "noor", "admin").await;
     let bob = Person::new(&lab, "bob", "member").await;
     let agent = lab.on(&bob, "Codex", "studio").await.id("actor_id");
-    let id = lab
-        .shared(&mara, "legacy", &[agent, noor.id], &[noor.id])
+    lab.shared(&mara, "legacy", &[agent, noor.id], &[noor.id])
         .await;
     lab.exec_with(
         "UPDATE key_collections SET owner_id=$2 WHERE workspace_id=$1",
         agent,
     )
     .await;
-    lab.exec_with(
-        "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND id=$2",
-        bob.id,
-    )
-    .await;
-    let input = json!({ "id": id, "expected": "1", "slug": "legacy", "purpose": "", "visible_to": [],
-        "writers": [], "approvers": [mara.id] });
-    lab.browser_op(&noor.cookie, "key.collection", &input)
-        .await
-        .is(403);
-    let page = lab.get("/keys", &mara.cookie).await.is(200);
-    assert!(page.body.contains("change=legacy"), "{}", page.body);
-    lab.browser_op(&mara.cookie, "key.collection", &input)
-        .await
-        .is(200);
-    assert_eq!(lab.rights("legacy").await.0, mara.id);
+    lab.enable(bob.id, false).await;
+    // To own the workspace is no reason.
+    assert!(!lab.takes(&mara, "legacy").await);
+    assert!(lab.takes(&noor, "legacy").await);
+    assert!(!lab.takes(&mara, "legacy").await);
+}
+
+/// What an agent owns is for its person as long as that person is here.
+#[tokio::test]
+async fn a_collection_of_an_agent_is_for_its_person() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let noor = Person::new(&lab, "noor", "admin").await;
+    let bob = Person::new(&lab, "bob", "member").await;
+    let agent = lab.on(&bob, "Codex", "studio").await.id("actor_id");
+    let both = [mara.id, noor.id];
+    lab.older("made", agent, &both, &both, &both).await;
+    // It does not matter whether the agent itself still works.
+    lab.enable(agent, false).await;
+    for other in [&mara, &noor] {
+        assert!(!lab.takes(other, "made").await);
+    }
+    assert!(lab.takes(&bob, "made").await);
+}
+
+/// Nobody gets more than they had: whoever only wrote or knew the names never takes it over, also
+/// when nobody is left who approves. The page says that it is closed and what to do.
+#[tokio::test]
+async fn a_writer_never_takes_a_collection_over() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let noor = Person::new(&lab, "noor", "member").await;
+    let zoe = Person::new(&lab, "zoe", "member").await;
+    let bob = Person::new(&lab, "bob", "member").await;
+    let agent = lab.on(&bob, "Codex", "studio").await.id("actor_id");
+    for (slug, owner) in [("agents", agent), ("persons", bob.id)] {
+        let gone = [noor.id, bob.id];
+        lab.older(slug, owner, &[mara.id], &[zoe.id, bob.id], &gone)
+            .await;
+    }
+    lab.older("closed", bob.id, &[mara.id, zoe.id], &[bob.id], &[bob.id])
+        .await;
+    lab.enable(bob.id, false).await;
+    for slug in ["agents", "persons"] {
+        assert!(!lab.takes(&mara, slug).await);
+        assert!(!lab.takes(&zoe, slug).await, "noor still approves {slug}");
+    }
+    let closed = "Closed, because nobody is left who can approve its keys. Make a new collection";
+    let page = lab.get("/keys", &zoe.cookie).await.is(200);
+    assert!(!page.body.contains(closed), "{}", page.body);
+    lab.enable(noor.id, false).await;
+    for slug in ["agents", "persons"] {
+        assert!(!lab.takes(&mara, slug).await);
+        assert!(!lab.takes(&zoe, slug).await, "{slug}");
+    }
+    let page = lab.get("/keys", &zoe.cookie).await.is(200);
+    assert_eq!(page.body.matches(closed).count(), 2, "{}", page.body);
+    assert!(!page.body.contains("value=\"agents\" required checked"));
+    for person in [&mara, &zoe] {
+        assert!(!lab.takes(person, "closed").await);
+    }
 }
 
 // 2. The card shows everything or cannot be approved
@@ -515,7 +609,7 @@ async fn a_key_card_shows_every_name_or_cannot_be_approved() {
 // 3. The card says who gets it
 
 #[tokio::test]
-async fn a_key_card_says_who_receives_the_values() {
+async fn a_key_card_says_who_may_use_the_keys() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let bob = Person::new(&lab, "bob", "member").await;
@@ -536,31 +630,31 @@ async fn a_key_card_says_who_receives_the_values() {
         (
             &other,
             &two,
-            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, receives these values.",
+            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, may use these keys.",
             Some("agent"),
         ),
         (
             &own,
             &one,
-            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, receives this value.",
+            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, may use this key.",
             Some("agent"),
         ),
         (
             &lone,
             &one,
-            "<b>Codex</b> (@codex), bob's agent on alice-laptop, receives this value.",
+            "<b>Codex</b> (@codex), bob's agent on alice-laptop, may use this key.",
             None,
         ),
         (
             &like,
             &one,
-            "bob's agent on alice-laptop, receives this value.",
+            "bob's agent on alice-laptop, may use this key.",
             Some("person"),
         ),
     ] {
         let path = wants(&lab, agent, keys).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
-        check_page("approve, who receives", &page);
+        check_page("approve, who may use it", &page);
         assert!(page.body.contains(says), "{says}: {}", page.body);
         for kind in ["agent", "person"] {
             let warns = page
@@ -1138,7 +1232,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
             .map(|i| format!("{}_{i:03}", "K".repeat(len)))
             .collect()
     };
-    let (some, many) = (names(100, 120), names(100, 300));
+    let (some, many) = (names(100, 80), names(100, 300));
     for (slug, names) in [("fits", &some), ("wide", &many)] {
         let id = lab.shared(&mara, slug, &sees, &[mara.id]).await;
         lab.named(id, names).await;
@@ -1317,14 +1411,15 @@ async fn cookies_of_a_secure_server_stay_on_it() {
         ..ServerConfig::default()
     };
     let server = lab.restarted(core, config);
+    // Before there is an owner, the start page asks nobody to sign in.
+    let (_, owner) = lab.owner().await;
     let page = server.get("/", "").await.is(200);
     let cookie = page.header("set-cookie");
     assert!(cookie.starts_with("__Host-zack_pre="), "{cookie}");
     assert!(cookie.contains("; Secure") && cookie.contains("Path=/;"));
     // Coming back from Slack clears its cookie, which a browser only does for a secure one.
-    let (_, cookie) = lab.owner().await;
     let back = Request::get("/api/slack/callback?state=x&error=access_denied")
-        .header(header::COOKIE, format!("__Host-{cookie}"));
+        .header(header::COOKIE, format!("__Host-{owner}"));
     let back = server.send(back.body(Body::empty()).unwrap()).await;
     let cleared = back.header("set-cookie");
     assert!(cleared.starts_with("zack_slack_state=;"), "{cleared}");

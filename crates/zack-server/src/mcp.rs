@@ -3,7 +3,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    is_json, json, not_json,
+    calls, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, instructions,
-    operation,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
+    instructions,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -478,6 +478,8 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
+            // The words of another service name no records of this one.
+            KEY_CALL => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -823,7 +825,9 @@ fn invalid(message: impl Into<String>) -> ApiError {
 }
 /// The typed input, or an error that names the way out.
 fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Input), ApiError> {
-    let op = operation(name).ok_or_else(|| api::unknown_op(name))?;
+    let op = described()
+        .find(|op| op.name == name)
+        .ok_or_else(|| api::unknown_op(name))?;
     let Some(own) = op.tool() else {
         let mut error = problem(
             ErrorCode::Forbidden,
@@ -870,7 +874,12 @@ fn entry(reply: Reply) -> Result<Value, ErrorCode> {
     Ok(out)
 }
 
-async fn run(app: &App, caller: &Caller, tool: &str, arguments: &str) -> Result<Answer, ApiError> {
+async fn run(
+    app: &Arc<App>,
+    caller: &Caller,
+    tool: &str,
+    arguments: &str,
+) -> Result<Answer, ApiError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Arguments<'a> {
@@ -882,6 +891,15 @@ async fn run(app: &App, caller: &Caller, tool: &str, arguments: &str) -> Result<
     let args: Arguments = serde_json::from_str(arguments)
         .map_err(|_| invalid("Send op, input and for writes idempotency_key."))?;
     let raw = args.input.map_or("{}", RawValue::get);
+    if (tool, args.op.as_str()) == ("zack_write", KEY_CALL) {
+        let key = args.idempotency_key.as_deref();
+        check_key(key)?;
+        let data = calls::whole(app, caller, raw, key.unwrap_or_default()).await?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: KEY_CALL,
+        });
+    }
     let (op, input) = typed(&args.op, raw, tool)?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
@@ -908,13 +926,13 @@ async fn run(app: &App, caller: &Caller, tool: &str, arguments: &str) -> Result<
         Err(code) => Err(api::failure(app, caller, (op, needs), code, id, wanted.as_ref()).await),
     }
 }
-fn check_key(key: Option<&str>) -> Result<(), ApiError> {
+pub(crate) fn check_key(key: Option<&str>) -> Result<(), ApiError> {
     let valid = key.is_some_and(|k| {
         (16..=128).contains(&k.len()) && k.bytes().all(|b| (32..=126).contains(&b))
     });
     valid
         .then_some(())
-        .ok_or_else(|| invalid("Writes need an idempotency_key of 16 to 128 ASCII characters."))
+        .ok_or_else(|| invalid("Writes need an idempotency key of 16 to 128 ASCII characters."))
 }
 
 #[cfg(test)]

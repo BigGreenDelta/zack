@@ -82,11 +82,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev
+      - uses: actions/cache@v5
+        with:
+          path: ~/search-model
+          key: search-model-${{ hashFiles('scripts/search-model.sh') }}
+      - run: scripts/search-model.sh "$HOME/search-model"
       # The migration test passes without checking anything when DATABASE_URL is unset.
       # The tests of the app run in the job `desktop`, which is required as well.
       - name: Test, with live Postgres and the tear-pbt properties
-        run: cargo test --locked --workspace --exclude zack-app --no-fail-fast -- --test-threads=4
+        run: |
+          export ZACK_SEARCH_MODEL_DIR="$HOME/search-model"
+          cargo test --locked --workspace --exclude zack-app --no-fail-fast -- --test-threads=4
         env:
+          ZACK_SEARCH_MODEL_REQUIRED: "1"
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       # The programs just built, in the schema the tests left: two agents work through every case.
       - name: Two agents in the lab
@@ -261,6 +269,10 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose build --build-arg "ZACK_GIT_SHA=$GITHUB_SHA"
+      - name: The one command people start Zack with
+        run: |
+          shellcheck deploy/*.sh
+          ZACK_IMAGE=zack-v2-local-zack deploy/up.test.sh
       - name: Start the stack and check health
         run: |
           docker compose up -d --wait --wait-timeout 120 || { docker compose logs; exit 1; }
@@ -268,6 +280,9 @@ jobs:
           grep -q "\"commit\":\"$GITHUB_SHA\"" health.json
           test "$(docker compose exec -T zack id -u)" = 65532
           docker compose exec -T zack zack --version
+          docker compose exec -T zack cat licenses/hs-embed-1/NOTICE.md licenses/hs-embed-1/MIT.txt >/dev/null
+      - name: Memory and start time with and without the search model
+        run: scripts/search-memory.sh
 
   # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed. A draft

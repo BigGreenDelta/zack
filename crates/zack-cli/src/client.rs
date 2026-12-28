@@ -11,7 +11,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use zack_proto::{ApiError, ErrorCode, Id, Kind, OpChannel, Seq, Time, origin};
+use zack_proto::{ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const CLIENT_ID: &str = "zack-cli";
@@ -466,6 +466,25 @@ impl Rotation {
     }
 }
 
+/// What the service answered to `key_call`, without the key.
+pub struct KeyAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    response: Response,
+    origin: String,
+}
+impl KeyAnswer {
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        let chunk = self.response.chunk().await.map_err(|_| {
+            Error::Network(format!(
+                "{} ended the answer early. The request was sent.",
+                self.origin
+            ))
+        })?;
+        Ok(chunk.map(|c| c.to_vec()))
+    }
+}
+
 struct Request<'a> {
     method: Method,
     target: &'a str,
@@ -599,7 +618,8 @@ impl Client {
             .bearer_auth(token)
             .header("X-Zack-Timestamp", proof.timestamp)
             .header("X-Zack-Nonce", proof.nonce)
-            .header("X-Zack-Proof", proof.proof);
+            .header("X-Zack-Proof", proof.proof)
+            .header(zack_proto::KNOWS, zack_proto::knows());
         for (name, value) in &request.headers {
             builder = builder.header(*name, value);
         }
@@ -718,6 +738,18 @@ impl Client {
             Err(api_error(status, &bytes))
         }
     }
+    /// One signed GET, such as a page of `/api/v1/sync`.
+    pub async fn get(&self, target: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let request = Request {
+            method: Method::GET,
+            target,
+            body: b"",
+            headers: vec![],
+            // A first page of the replica collects the whole workspace.
+            timeout: Some(TIMEOUT * 2),
+        };
+        Ok(self.fetch(&request).await?.1)
+    }
     pub async fn get_ops(
         &self,
         name: Option<&str>,
@@ -751,6 +783,46 @@ impl Client {
             body,
             staged: false,
         })
+    }
+    /// Sends one request through Zack. Never repeated on its own, because the service may
+    /// have acted on a request whose answer was lost.
+    pub async fn key_call(&self, input: &KeyCallInput, key: Option<&str>) -> Result<KeyAnswer> {
+        let key = key.map_or_else(new_idempotency_key, str::to_owned);
+        let body = serde_json::to_vec(input).map_err(|_| Error::invalid("invalid input"))?;
+        let response = self
+            .send(&Request {
+                method: Method::POST,
+                target: "/api/v1/key/call",
+                body: &body,
+                headers: vec![("Idempotency-Key", key.clone())],
+                // The server ends it after five minutes at the latest.
+                timeout: Some(Duration::from_secs(330)),
+            })
+            .await
+            .map_err(|e| match e {
+                Error::Network(m) => Error::Network(format!(
+                    "{m} The request may have been sent. To find out, repeat the command with --idempotency-key {key}. It is never sent twice."
+                )),
+                e => e,
+            })?;
+        let sent = |name: &str| response.headers().get(name)?.to_str().ok();
+        let status = sent("x-zack-status").and_then(|s| s.parse().ok());
+        let headers = sent("x-zack-headers").and_then(|h| {
+            use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(h).ok()?).ok()
+        });
+        match (response.status().as_u16(), status, headers) {
+            (200, Some(status), Some(headers)) => Ok(KeyAnswer {
+                status,
+                headers,
+                response,
+                origin: self.origin.clone(),
+            }),
+            (status, ..) => {
+                let bytes = read_body(response, &self.origin).await?;
+                Err(api_error(status, &bytes))
+            }
+        }
     }
     pub async fn stream(&self, last: Seq) -> Result<Response> {
         let response = self

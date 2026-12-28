@@ -1,9 +1,13 @@
 # Allowlist: only what the build reads. zack-server embeds docs/brand.
 *
+!LICENSE
+!THIRD_PARTY_LICENSES.txt
 !Cargo.toml
 !Cargo.lock
 !crates
 !migrations
+!licenses
+!scripts/search-model.sh
 !docs/brand
 **/target
 **/.env

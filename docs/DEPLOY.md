@@ -1,6 +1,6 @@
 # Deploy Zack v2 and cut over from v1
 
-One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process.
+One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process, and an older replica beside a newer one would drop the host of a key that is saved.
 
 Zack v2 is live. The production import has run. The [v1 cutover](#cutover) below records the original procedure for installations still on v1. What the first released importer left behind follows with [`zack migrate-v1-rest`](#complete-an-earlier-import).
 
@@ -45,20 +45,46 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_PUBLIC_ORIGIN` | yes | `https://` origin people use. Replaces `BETTER_AUTH_URL` |
 | `ZACK_PREVIOUS_REQUEST_SECRET_KEY` | only during a rotation in v2 | The key before the current one. **Leave it unset for the import**, see [Vault keys](#vault-keys) |
 | `ZACK_KEY_EPOCH` | from the first rotation in v2 on | Number of the current key. Default 1, or 2 while a previous key is set. Keep it after the previous key is gone |
-| `ZACK_WORKSPACE_ID` | yes with the runtime login | The imported workspace. Row security hides the list of workspaces, so without it the hourly sweep cannot run. The [vault key check](#vault-keys) at startup and `--rewrap-root` work on this workspace. A value that is not a UUID stops the start |
+| `ZACK_WORKSPACE_ID` | only with several workspaces | When it starts, the server takes the workspace that has people, or makes one. With several in use it does not start until this names one. `--rewrap-root` and `--sign-in-link` follow the same rule. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
-| `RESEND_API_KEY`, `RESEND_FROM` | yes | Same as v1. Nobody can sign in without mail |
+| `ZACK_LOCAL_ONLY` | in a container with a `localhost` origin | `1` confirms that the port is published on `127.0.0.1` only, as in `deploy/compose.yml`. Then requests for `localhost` that come through Docker count as local. Without it they get 403. It does nothing for an `https://` origin. Never set it when the port is open to the network |
+| `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
+| `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` makes the Mac download the main button. Until then `/download` leads with the command, which opens without a warning |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
 Notifications on phones need no setting. The server creates its own key on first use and seals it with `ZACK_REQUEST_SECRET_KEY`. It calls `*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com` over HTTPS, so an outbound filter has to allow them. Browsers accept notifications only from an HTTPS address.
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
+
+### The published image
+
+Publishing a release `v2-desktop-<version>` also publishes `ghcr.io/duozokker/zack:<version>` through [server-image.yml](../.github/workflows/server-image.yml). `latest` moves only to the latest release on GitHub, so not to a prerelease. A version that is there is never replaced. The image brings `ZACK_RELEASE_BASE_URL` and `ZACK_RELEASE_PUBLIC_KEY` of its release along. The first push creates the package as private: make it public once, the workflow names the page.
+
+[`deploy/up.sh`](../deploy/up.sh) starts it with a Postgres on this computer, or with a domain and a certificate. `backup.sh` beside it saves the database, `.env` and the exact image, and `restore.sh` brings them back.
+
+### People
+
+- **The first owner.** While nobody is here, every start prints one link to the log. Whoever opens it and types a name and an address is the owner. It works once, for one hour. Keep the log private until then.
+- **Colleagues.** An owner opens `/people`, types a name, picks a role and sends the link. It works once, for 7 days, and whoever holds it gets in. With an address and mail set up, Zack mails it too. Work can be assigned to the person right away.
+- **Removing** somebody ends their sessions, their agents and what waited for them at once, for good. What they shared stays under their name. What only they could see stays closed for everybody, and so does a key collection that only they could open. The last owner cannot be removed.
+- **Inviting them again** makes a new person, also with the same address. That person sees nothing the old one kept private.
+- **Locked out**, because no code by mail arrives? On the machine of the server, `zack-server --sign-in-link ADDRESS` prints a link that signs in whoever has this address. With Docker: `docker compose exec zack zack-server --sign-in-link ADDRESS`. It works once, for one hour, and shows up in the history.
+- Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
+
+### Search by meaning
+
+The image contains a small embedding model (hs-embed-1, MIT, 187 MB). With it search finds a page when the question uses other words, or the other language. It runs inside the server: no text leaves it, and nothing is downloaded at the start. Its origin and licences are in `licenses/hs-embed-1`, in the image under `/app/licenses`.
+
+- It needs the Postgres extension `vector` and 320 MB of free memory at the start. If one is missing, the server logs why and searches by words.
+- `/api/health` names the model in `meta.search_model`, or `null` without one.
+- After the first start the server reads all existing text once, with at most half of one core. Until a page has been read it is found by its words. New and changed text follows within seconds.
+- `scripts/search-model.sh` downloads the two files and checks their digests. The image build needs access to huggingface.co for it.
 
 ### Vault keys
 
@@ -133,7 +159,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
    `DATABASE_URL` uses `zack_app`, `MIGRATION_DATABASE_URL` uses the owner. Railway's `postgres` login is a superuser and ignores row security. Serving requests with it would switch off tenant isolation in the database.
 
-3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema. Set `ZACK_WORKSPACE_ID` after the import.
+3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema and prints a link for a first owner. Do not use it when you import. Restart the server after the import, so it finds the imported workspace.
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
@@ -181,7 +207,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
    | `tables` | `read`, `imported`, `unchanged` and `skipped` per v1 table |
    | `excluded`, `notes` | v1 tables that stay behind, and what was left out or changed, by reason. Each v1 column with content that v2 has no field for is named here |
    | `rest` | What came over in another shape and what only the archive keeps, see [below](#complete-an-earlier-import) |
-   | `workspace` | The value for `ZACK_WORKSPACE_ID` |
+   | `workspace` | The imported workspace. The server finds it at the next start |
    | `applied` | `true` only after the commit |
 
    Everything is written in one transaction. With any blocker `--apply` writes nothing and exits with status 1. A wrong setting exits with 2. The dry run exits with 0 even when it lists blockers, so read the report. Running `--apply` again adds nothing twice.

@@ -16,7 +16,7 @@ pub struct Operation {
     pub accepts_reply: fn(&Value) -> bool,
 }
 
-fn schema<T: JsonSchema>() -> Map<String, Value> {
+pub(crate) fn schema<T: JsonSchema>() -> Map<String, Value> {
     let mut schema = schemars::schema_for!(T).to_value();
     let schema = schema.as_object_mut().unwrap();
     slim(schema);
@@ -176,17 +176,31 @@ registry! {
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
+/// Everything `ops` tells about: the operations, and `key.call` beside them.
+pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
+    OPERATIONS.iter().chain([&CALLED])
+}
+/// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
+static CALLED: Operation = Operation {
+    name: KEY_CALL,
+    kind: Kind::Destructive,
+    channel: OpChannel::Public,
+    listed: true,
+    input: schema::<KeyCallInput>,
+    output: schema::<KeyCallOutput>,
+    decode: |_| Err(ErrorCode::InvalidInput),
+    accepts_reply: |_| false,
+};
 /// The answer of `ops` to an agent: the names, or what one operation takes.
 pub fn ops_for_agents(input: &OpsInput) -> Option<Value> {
     let Some(name) = &input.name else {
-        let names: Vec<_> = OPERATIONS
-            .iter()
+        let names: Vec<_> = described()
             .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))
             .map(|op| op.name)
             .collect();
         return Some(json!({ "names": names }));
     };
-    let op = operation(name).filter(|op| op.tool().is_some())?;
+    let op = described().find(|op| op.name == name && op.tool().is_some())?;
     Some(op.told(true, input.output == Some(true)))
 }
 
@@ -296,16 +310,8 @@ impl Input {
             },
             PageSave(v) => crate::types::slug(&v.slug, true) && v.slug.len() <= 120,
             KeyRequest(v) => crate::fsm::vault::valid_refs(&v.refs),
-            Search(v) => v.vector.as_ref().is_none_or(Vector::valid),
             _ => true,
         };
         valid.then_some(()).ok_or(ErrorCode::InvalidInput)
-    }
-}
-impl Vector {
-    pub fn valid(&self) -> bool {
-        (1..=4096).contains(&self.values.len())
-            && self.values.iter().all(|x| x.is_finite())
-            && self.values.iter().any(|x| *x != 0.)
     }
 }

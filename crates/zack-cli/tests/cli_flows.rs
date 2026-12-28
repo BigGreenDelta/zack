@@ -30,7 +30,7 @@ use zack_cli::{
     dir::{Access, Accounts, Dir},
     door,
     error::Error,
-    keys::{Scrubber, dangerous_env},
+    keys::dangerous_env,
     profile::{Profile, Store},
     proof::ProofKey,
     receipt::{Gone, Receipt},
@@ -38,7 +38,7 @@ use zack_cli::{
     terms::Terms,
     wake,
 };
-use zack_proto::{Id, Secret, SecretMap, Seq};
+use zack_proto::{Id, Secret, SecretMap, Seq, scrub::Scrubber};
 
 const BIN: &str = env!("CARGO_BIN_EXE_zack");
 const PROFILE: &str = "test-0a1b2c3d";
@@ -95,6 +95,8 @@ enum Answer {
     Json(u16, Value),
     /// Reads the request, then drops the connection.
     Hangup,
+    /// The answer of another service, as Zack passes it on.
+    Passed(u16, Value, &'static str),
     /// Sends the text and keeps the connection open.
     Stream(String),
     /// Keeps the connection open, and says each time that there is something new.
@@ -185,6 +187,14 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
                 }
             }
             Answer::Hangup => return,
+            Answer::Passed(status, headers, body) => {
+                let headers = URL_SAFE_NO_PAD.encode(headers.to_string());
+                let head = format!(
+                    "HTTP/1.1 200 X\r\nx-zack-status: {status}\r\nx-zack-headers: {headers}\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.get_mut().write_all(head.as_bytes()).await;
+            }
             Answer::Stream(text) => {
                 let head =
                     format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n{text}");
@@ -1522,14 +1532,12 @@ fn base_skill_is_installed_byte_for_byte() {
 
 // Keys
 
-fn secrets(values: &[&str]) -> SecretMap {
-    let pairs = values.iter().enumerate();
-    pairs
-        .map(|(i, v)| (format!("K{i}"), Secret::new(v.to_string()).unwrap()))
-        .collect()
+fn scrubber(values: &[&str]) -> Scrubber {
+    let bytes = values.iter().map(|v| v.as_bytes().to_vec());
+    Scrubber::new(bytes.map(zeroize::Zeroizing::new).collect())
 }
 fn scrub(values: &[&str], chunks: &[&[u8]]) -> String {
-    let mut scrubber = Scrubber::new(&secrets(values));
+    let mut scrubber = scrubber(values);
     let mut clean = vec![];
     for chunk in chunks {
         clean.extend(scrubber.push(chunk));
@@ -1581,7 +1589,7 @@ fn scrubber_catches_secrets_whole_and_at_every_split() {
         "<[REDACTED]>"
     );
     // Text that could still become a secret waits, everything else passes at once.
-    let mut scrubber = Scrubber::new(&secrets(&[CANARY]));
+    let mut scrubber = scrubber(&[CANARY]);
     assert_eq!(scrubber.push(b"prompt> s3c"), b"prompt> ");
 }
 
@@ -1639,7 +1647,7 @@ async fn keys_run_injects_scrubs_and_reports_the_exit_code() {
         out(&output),
         format!("len={} [REDACTED].0\n$HOME;*\n", CANARY.len())
     );
-    assert_eq!(err(&output), "[REDACTED]\n");
+    assert_eq!(err(&output), "This program sees API_KEY.\n[REDACTED]\n");
     let redeem = &mock.op("key.redeem")[0];
     assert_eq!(
         redeem.json(),
@@ -1782,6 +1790,157 @@ async fn keys_set_reads_stdin_and_prints_only_the_reference() {
 }
 
 #[tokio::test]
+async fn keys_call_sends_one_request_and_prints_the_answer() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match call.json()["url"].as_str() {
+            Some("/v1/refunds") => {
+                Answer::Passed(201, json!([["request-id", "req_1"]]), "{\"id\":\"re_1\"}")
+            }
+            Some("/down") => Answer::Hangup,
+            _ => Answer::Passed(402, json!([]), "no money"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let call = |rest: &[&'static str]| [&["keys", "call", "pay/STRIPE_KEY"][..], rest].concat();
+    let sent = || {
+        let calls = mock.to("/api/v1/key/call");
+        let last = calls.last().unwrap();
+        assert!((16..=128).contains(&last.headers["idempotency-key"].len()));
+        last.json()
+    };
+
+    let form = ["post", "/v1/refunds", "-d", "charge=ch_1", "-d", "n=2"];
+    let output = bench.zack(&call(&form), "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "{\"id\":\"re_1\"}");
+    assert_eq!(err(&output), "");
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"POST","url":"/v1/refunds",
+            "headers":{"content-type":"application/x-www-form-urlencoded"},"body":"charge=ch_1&n=2"})
+    );
+
+    let piped = [
+        "PUT",
+        "/v1/refunds",
+        "--json",
+        "@-",
+        "-H",
+        "Stripe-Version: 2026-01-01",
+        "-i",
+    ];
+    let output = bench.zack(&call(&piped), "{\"a\":1}").await;
+    assert_eq!(
+        out(&output),
+        "HTTP 201\nrequest-id: req_1\n\n{\"id\":\"re_1\"}"
+    );
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"PUT","url":"/v1/refunds",
+            "headers":{"content-type":"application/json","stripe-version":"2026-01-01"},"body":"{\"a\":1}"})
+    );
+
+    let output = bench.zack(&call(&["GET", "/v1/balance"]), "").await;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(out(&output), "no money");
+    assert_eq!(err(&output), "The service answered 402.\n");
+
+    // A lost answer is not sent again. The person learns how to find out.
+    let before = mock.to("/api/v1/key/call").len();
+    let output = bench.zack(&call(&["GET", "/down"]), "").await;
+    assert!(!output.status.success());
+    let calls = mock.to("/api/v1/key/call");
+    assert_eq!(calls.len(), before + 1);
+    let key = &calls[before].headers["idempotency-key"];
+    assert!(
+        err(&output).contains(&format!("--idempotency-key {key}")),
+        "{}",
+        err(&output)
+    );
+}
+
+#[tokio::test]
+async fn a_key_with_a_host_is_set_asked_for_and_not_given_to_programs() {
+    let bench = Bench::new();
+    let hosted = json!({"key_ref":{"ref":"pay/STRIPE_KEY","version":"1"},"updated_at":"2026-01-01T00:00:00Z",
+        "use":{"host":"api.stripe.com","place":"bearer"}});
+    let show = Arc::new(Mutex::new(false));
+    let shown = show.clone();
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/key.set" => ok(json!({"ref":"pay/STRIPE_KEY","version":"1"})),
+            "/api/v1/op/key.get" => ok(hosted.clone()),
+            "/api/v1/op/key.request" => ok(json!({})),
+            "/api/v1/op/key.redeem" => ok(json!({"STRIPE_KEY":CANARY})),
+            "/api/v1/op/key.list" => {
+                let mut lease = json!({"id":Id::from_u128(20),"rev":"1","batch_id":Id::from_u128(9),
+                    "root_id":Id::from_u128(20),"target":{"actor":Id::from_u128(2),"connection":Id::from_u128(3)},
+                    "refs":[hosted["key_ref"]],"state":"active","expires_at":"2099-01-01T00:00:00Z"});
+                if *shown.lock().unwrap() {
+                    lease["show"] = json!(true);
+                }
+                ok(json!({"items":[{"id":Id::from_u128(8),"rev":"1","slug":"pay","purpose":"p",
+                    "owner":Id::from_u128(2),"visible_to":[],"writers":[],"approvers":[],
+                    "keys":[hosted],"leases":[lease]}],"total_count":1}))
+            }
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let set = [
+        "keys",
+        "set",
+        "pay/STRIPE_KEY",
+        "--host",
+        "api.stripe.com",
+        "--as",
+        "basic_user",
+    ];
+    let output = bench.zack(&set, CANARY).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert_eq!(
+        mock.op("key.set")[0].json()["use"],
+        json!({"host":"api.stripe.com","place":"basic_user"})
+    );
+    // Nothing leaves for a host that is an address, a place without a host or a split value.
+    for (bad, value) in [
+        (["--host", "127.0.0.1"], ""),
+        (["--as", "bearer"], ""),
+        (["--host", "api.stripe.com"], "12345678\nabc\n"),
+    ] {
+        let output = bench
+            .zack(
+                &[&["keys", "set", "pay/STRIPE_KEY"][..], &bad[..]].concat(),
+                value,
+            )
+            .await;
+        assert!(!output.status.success(), "{bad:?}");
+        assert!(!err(&output).contains(CANARY));
+    }
+    assert_eq!(mock.op("key.set").len(), 1);
+
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    bench.zack(&ask, "").await;
+    bench.zack(&[&ask[..], &["--show"]].concat(), "").await;
+    let asked = mock.op("key.request");
+    assert_eq!(asked[0].json().get("show"), None);
+    assert_eq!(asked[1].json()["show"], true);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "true"];
+    let output = bench.zack(&run, "").await;
+    assert!(!output.status.success());
+    for way in ["zack keys call pay/STRIPE_KEY", "--show"] {
+        assert!(err(&output).contains(way), "{}", err(&output));
+    }
+    assert!(mock.op("key.redeem").is_empty());
+    *show.lock().unwrap() = true;
+    let output = bench.zack(&run, "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(err(&output), "This program sees STRIPE_KEY.\n");
+}
+
+#[tokio::test]
 async fn one_use_credentials_are_requested_once() {
     let bench = Bench::new();
     let mock = bench.mock(vault()).await;
@@ -1911,7 +2070,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(
             hello["result"]["serverInfo"],
-            json!({"name":"zack","version":"2.0.0"})
+            json!({"name":"zack","version":env!("CARGO_PKG_VERSION")})
         );
         let list = lines[1]
             .strip_prefix(r#"{"jsonrpc":"2.0","id":"a","result":"#)
@@ -2144,10 +2303,12 @@ async fn tools_forward_and_keep_private_values_out() {
     let mock = bench
         .mock(|call| match &*call.target {
             "/api/v1/op/issue.get" => refused(404, "not_found"),
+            "/api/v1/key/call" => Answer::Passed(201, json!([["request-id", "req_1"]]), "made"),
             _ => ok(json!({"a":1})),
         })
         .await;
     bench.sign_in(&mock.origin, 900);
+    let service = json!({"ref":"pay/STRIPE_KEY","method":"POST","url":"/v1/refunds"});
     let credential = json!({"op":"request.deliver","input":{"id":Id::nil(),"expected":"1",
         "result":{"type":"credential","value":CANARY},"evidence":{"note":"n","source_ref":"Z-1"}}});
     let call = |id, name, op: &str, input: Value| tool(id, name, json!({"op":op,"input":input}));
@@ -2168,6 +2329,13 @@ async fn tools_forward_and_keep_private_values_out() {
                 json!({"op":"label.save","input":{},"extra":1}),
             ),
             call(7, "zack_read", "ops", json!({"name":"key.set"})),
+            call(12, "zack_read", "key.call", service.clone()),
+            call(13, "zack_write", "key.call", service.clone()),
+            tool(
+                14,
+                "zack_write",
+                json!({"op":"key.call","input":service,"idempotency_key":"stable-key-000002"}),
+            ),
             tool(8, "zack_write", write),
             call(9, "zack_read", "ops", json!({"name":"request.deliver"})),
             // Nobody tells an agent about this one, and it works.
@@ -2182,13 +2350,19 @@ async fn tools_forward_and_keep_private_values_out() {
             (r#"{"data":{"a":1},"seq":"7"}"#.into(), false)
         );
     }
-    for id in 2..=7 {
+    for id in [2, 3, 4, 5, 6, 7, 12, 13] {
         let (text, failed) = result(&lines, id);
         let error: Value = serde_json::from_str(&text).unwrap();
         assert!(failed && error["error"]["next_step"].is_string(), "{text}");
         assert!(!text.contains(CANARY));
     }
     assert!(result(&lines, 2).0.contains("zack_write"));
+    // One call to another service, with its answer as one value.
+    let calls = mock.to("/api/v1/key/call");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].headers["idempotency-key"], "stable-key-000002");
+    let made = json!({"data":{"status":201,"headers":[["request-id","req_1"]],"body":"made"}});
+    assert_eq!(result(&lines, 14), (made.to_string(), false));
     assert_eq!(
         mock.op("label.save")[0].headers["idempotency-key"],
         "stable-key-000001"
@@ -2399,6 +2573,19 @@ async fn connect_stops_on_denial_and_expiry_without_a_profile() {
         assert_eq!(
             zack_cli::client::normalize_origin(good).unwrap(),
             "https://example.org"
+        );
+    }
+    // What people type. The app reads the same.
+    for (typed, origin) in [
+        ("localhost:13710", "http://localhost:13710"),
+        ("127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        ("example.org:8443", "https://example.org:8443"),
+    ] {
+        assert_eq!(
+            zack_cli::client::normalize_origin(typed).unwrap(),
+            origin,
+            "{typed}"
         );
     }
 }
@@ -2657,7 +2844,7 @@ async fn namespace_help_lists_its_operations_without_side_effects() {
 async fn ops_names_all_and_explains_one() {
     let bench = Bench::new();
     let run = async |args: &[&str]| bench.zack(&[&["ops"], args].concat(), "").await;
-    let names: Vec<_> = zack_proto::OPERATIONS.iter().map(|op| op.name).collect();
+    let names: Vec<_> = zack_proto::described().map(|op| op.name).collect();
     // Older texts say `--names`.
     for args in [&[][..], &["--names"]] {
         let output = run(args).await;
@@ -2667,8 +2854,16 @@ async fn ops_names_all_and_explains_one() {
     let destructive = out(&run(&["--kind", "destructive"]).await);
     assert_eq!(
         destructive.lines().collect::<Vec<_>>(),
-        ["event.undo", "request.stop", "key.revoke", "key.receive"]
+        [
+            "event.undo",
+            "request.stop",
+            "key.revoke",
+            "key.receive",
+            "key.call"
+        ]
     );
+    let call = out(&run(&["--name", "key.call"]).await);
+    assert!(call.contains("`zack keys call "), "{call}");
     let op = zack_proto::operation("issue.update").unwrap();
     for (args, output) in [
         (&["--name", "issue.update"][..], false),
@@ -2765,6 +2960,72 @@ fn a_handle_stays_with_the_directory_it_opened() {
         assert!(door::own::remove(&root, name).is_err(), "{name}");
     }
     assert!(Dir::open(&out).is_err(), "a link is no root");
+}
+
+#[test]
+fn export_roots_are_created_below_checked_directories_only() {
+    let home = Temp::new();
+    let refused = |out: &Path| Dir::export_root(out).err().unwrap().to_string();
+    let empty = |dir: &Path| fs::read_dir(dir).unwrap().count() == 0;
+
+    // A link is refused as an ancestor and as the root itself, also when it leads to a
+    // directory of the same user.
+    let target = home.0.join("target");
+    fs::create_dir(&target).unwrap();
+    chmod(&target, 0o700);
+    let link = home.0.join("link");
+    symlink(&target, &link).unwrap();
+    symlink(home.0.join("nowhere"), home.0.join("dangling")).unwrap();
+    for out in [
+        "link",
+        "link/new",
+        "link/new/deep",
+        "link/../new",
+        "dangling/new",
+    ] {
+        let why = refused(&home.0.join(out));
+        assert!(why.contains("symbolic link"), "{out}: {why}");
+        assert!(empty(&target), "{out}: created through the link");
+    }
+    assert!(!home.0.join("nowhere").exists() && !home.0.join("new").exists());
+
+    // Whoever can write to an ancestor could swap what is below it.
+    let shared = home.0.join("shared");
+    let inner = shared.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    chmod(&inner, 0o700);
+    for wide in [0o770, 0o775, 0o720, 0o702, 0o777, 0o2770] {
+        chmod(&shared, wide);
+        for out in ["", "new", "new/deep", "inner", "inner/new/deep"] {
+            let why = refused(&shared.join(out));
+            assert!(why.contains("chmod go-w"), "{wide:o} {out}: {why}");
+            assert!(why.contains(shared.to_str().unwrap()), "{why}");
+            assert!(why.contains("export") && !why.contains("profile"), "{why}");
+        }
+        assert!(empty(&inner), "{wide:o}: created before the check");
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 1, "{wide:o}");
+    }
+    // Leaving a directory that would have to be created first is refused as well.
+    let why = refused(&home.0.join("missing/../shared/new"));
+    assert!(why.contains("does not exist"), "{why}");
+    assert!(!home.0.join("missing").exists());
+
+    // Nested missing roots appear below checked ancestors, and a second export accepts them.
+    for narrow in [0o700, 0o755, 0o1777] {
+        chmod(&shared, narrow);
+        let top = shared.join(format!("top{narrow:o}"));
+        let out = top.join("deep/backup");
+        for _ in 0..2 {
+            assert_eq!(Dir::export_root(&out).unwrap().path(), out);
+        }
+        for dir in [&top, &top.join("deep"), &out] {
+            assert_eq!(mode(dir) & 0o022, 0, "{}", dir.display());
+        }
+    }
+    let back = inner.join("../inner/./back");
+    let root = Dir::export_root(&back).unwrap();
+    assert_eq!(root.path(), inner.join("back"));
+    assert!(inner.join("back").is_dir());
 }
 
 #[cfg(not(feature = "migration"))]
@@ -3459,6 +3720,46 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     assert!(bench.store.list().unwrap_or_default().is_empty());
     let output = bench.zack(&["doctor"], "").await;
     assert!(!output.status.success() && err(&output).contains("zack connect"));
+}
+
+/// The app holds the input of the command open. When the app is gone, however it ended, nobody waits
+/// for this sign-in any more.
+#[tokio::test]
+async fn a_sign_in_ends_with_the_app_that_asked_for_it() {
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => oauth(400, "authorization_pending"),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let args = ["connect", "--url", &mock.origin, "--json", "--no-daemon"];
+    let start = |bench: &Bench, held: bool| {
+        let mut command = bench.command(&args);
+        if held {
+            command.env("ZACK_HELD", "1");
+        }
+        command.stdin(Stdio::piped()).spawn().unwrap()
+    };
+    let bench = Bench::new();
+    let mut child = start(&bench, true);
+    until("a question", || !mock.to("/oauth/token").is_empty()).await;
+    assert!(child.try_wait().unwrap().is_none(), "it waits with the app");
+    drop(child.stdin.take());
+    let ended = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await;
+    let output = ended.expect("it ends with the app").unwrap();
+    assert!(!output.status.success());
+    assert!(out(&output).contains("has ended"), "{}", out(&output));
+
+    // Anybody else may start it without an input.
+    let bench = Bench::new();
+    let mut child = start(&bench, false);
+    drop(child.stdin.take());
+    let asked = mock.to("/oauth/token").len();
+    until("two more questions", || {
+        mock.to("/oauth/token").len() > asked + 1
+    })
+    .await;
+    assert!(child.try_wait().unwrap().is_none());
 }
 
 // ---- An answer goes back to the session that asked ----

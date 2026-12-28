@@ -108,6 +108,7 @@ impl Lab {
             mcp: Default::default(),
             taps: Default::default(),
             core,
+            calls: crate::calls::Desk::new(None),
             slack: crate::slack::Api::new(),
             push,
             config: ServerConfig {

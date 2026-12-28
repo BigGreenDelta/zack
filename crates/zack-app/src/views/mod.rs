@@ -113,6 +113,7 @@ impl Room {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::platform::glass::look(s, cx);
     let t = &s.t;
     // No paragraph ends on a lone short word.
     rune::text::set_pretty_wrap(true);
@@ -133,11 +134,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => root.fill(t.canvas),
     };
     if s.welcome.is_some() {
-        let size = (size.0, size.1 - f.down);
-        return root
-            .child(welcome::view(s, size))
-            .children(overlays::view(s, size))
+        let room = (size.0, size.1 - f.down);
+        root = root
+            .child(welcome::view(s, room))
+            .children(overlays::view(s, room))
             .children(overlays::toast(s));
+        return crate::platform::glass::below(s, size, root);
     }
     let room = Room::new(s, size, f);
     let content = match s.screen {
@@ -231,14 +233,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(m) = crate::platform::context::view(s, size) {
         root = root.child(m);
     }
-    root
+    crate::platform::glass::below(s, size, root)
 }
+
+const NOTICE_ICON: f32 = 16.0;
 
 /// How high a notice gets in a column this wide, with the space below it. `action` is as wide as the
 /// button beside the text.
 fn notice_height(text: &str, more: &str, action: f32, width: f32) -> f32 {
     // The padding and the gap.
-    let line = Some((width - 14.0 - 8.0 - 10.0 - action).max(1.0));
+    let around = 14.0 + NOTICE_ICON + 10.0 + 10.0 + 8.0;
+    let line = Some((width - around - action).max(1.0));
     let high = |text: &str, style| rune::text::measure(text, &[], style, line).1;
     high(text, MEDIUM) + 2.0 + high(more, META) + 16.0 + 8.0
 }
@@ -263,9 +268,10 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
         .items_center()
         .radius(10.0)
         .fill(t.panel)
-        .border(1.0, t.line)
+        .border(1.0, t.needs.glyph)
         .role("status")
         .label(text)
+        .child(ic(&icons::WARN, NOTICE_ICON, t.needs.glyph))
         .child(
             col()
                 .grow(1.0)

@@ -17,6 +17,7 @@
 # Environment:
 #   DATABASE_URL    loopback Postgres, default postgres://zack:zack@127.0.0.1:54517/zack_v2
 #   ZACK_BIN_DIR    directory with zack and zack-server, default target/debug
+#   ZACK_SEARCH_MODEL_DIR  files of scripts/search-model.sh, default off: search by words
 #   ZACK_LAB_TRACE  1 records every connect() of the server with strace
 #
 # Everything an agent may see is in env.json, home-*/ and work-*/. The operator's files are in
@@ -270,6 +271,7 @@ def boot(lab):
                                  "MIGRATION_DATABASE_URL": DB, "MIGRATIONS_DIR": str(REPO / "migrations"),
                                  "ZACK_WORKSPACE_ID": lab["workspace"], "ZACK_DEV_MODE": "1",
                                  "ZACK_BIND_ADDR": "127.0.0.1:0",
+                                 "ZACK_SEARCH_MODEL_DIR": os.environ.get("ZACK_SEARCH_MODEL_DIR", "off"),
                                  "ZACK_REQUEST_SECRET_KEY": base64.b64encode(os.urandom(32)).decode()})
     until = time.monotonic() + 30
     while time.monotonic() < until:

@@ -1080,7 +1080,7 @@ pub(crate) async fn batch_changed(
         field: "access".into(),
         before: None,
         after: Some(
-            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target}),
+            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"says":batch.says}),
         ),
     };
     let audience = participants(tx, workspace, batch.id).await?;
@@ -1926,6 +1926,7 @@ async fn versioned(
             if now.rev == s.rev {
                 **s = AgentSession {
                     receipts: std::mem::take(&mut s.receipts),
+                    since: s.since,
                     ..now
                 };
             } else if let Some(issue) = s.issue
@@ -2727,8 +2728,7 @@ pub fn ops(auth: AuthContext, input: &OpsInput) -> Result<OpsOutput, ErrorCode> 
     let limit = crate::access::page_size(input.limit)? as usize;
     let cursors = Cursor::new(auth, &("ops", &input.name, input.kind))?;
     let skip = cursors.read::<usize>(input.cursor.as_deref())?.unwrap_or(0);
-    let found: Vec<_> = OPERATIONS
-        .iter()
+    let found: Vec<_> = described()
         .filter(|op| input.name.as_ref().is_none_or(|name| name == op.name))
         .filter(|op| input.kind.is_none_or(|kind| kind == op.kind))
         .collect();

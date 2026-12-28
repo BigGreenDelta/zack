@@ -8,8 +8,8 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, Id, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput, Rev, Seq,
-    card::spelled_json,
+    Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
+    Rev, Seq, card::spelled_json, described,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -245,16 +245,18 @@ fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
 /// `zack ops` from this binary's own registry.
 pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result<()> {
     if let Some(name) = name {
-        let op = zack_proto::operation(name).ok_or_else(|| unknown(name))?;
+        let op = described().find(|op| op.name == name);
+        let op = op.ok_or_else(|| unknown(name))?;
         return print_line(&op.told(false, output).to_string());
     }
-    let found = OPERATIONS
-        .iter()
-        .filter(|op| kind.is_none_or(|k| k == op.kind));
+    let found = described().filter(|op| kind.is_none_or(|k| k == op.kind));
     let names: Vec<_> = found.map(|op| op.name).collect();
     print_line(&names.join("\n"))
 }
 fn unknown(name: &str) -> Error {
+    if name == KEY_CALL {
+        return Error::invalid("Use zack keys call. Run zack keys call --help.");
+    }
     Error::invalid(format!(
         "Unknown operation {name:?}. Run zack ops for the list."
     ))

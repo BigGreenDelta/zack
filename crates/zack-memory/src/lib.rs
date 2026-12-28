@@ -3,6 +3,7 @@
 pub mod facts;
 pub mod index;
 mod links;
+pub mod meaning;
 pub mod pages;
 pub mod scope;
 pub mod search;

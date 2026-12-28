@@ -554,9 +554,19 @@ fn canonical_request_digest() {
         minutes: Minutes::Thirty,
         reason: "test".into(),
         issue: None,
+        show: false,
     };
     let hash = |i: &KeyRequestInput| vault::digest(&[1; 32], i);
     let expected = hash(&input).unwrap();
+    // Computed outside of this code from the format before `show` existed. Requests that
+    // wait for an answer during an update must still match.
+    assert_eq!(
+        expected,
+        [
+            197, 211, 166, 20, 91, 212, 152, 39, 106, 109, 68, 60, 16, 207, 110, 37, 201, 216, 214,
+            204, 255, 120, 143, 154, 184, 59, 254, 20, 156, 228, 83, 154
+        ]
+    );
     input.refs.reverse();
     assert_eq!(hash(&input).unwrap(), expected);
     for i in [
@@ -566,6 +576,11 @@ fn canonical_request_digest() {
         },
         KeyRequestInput {
             minutes: Minutes::Sixty,
+            ..input.clone()
+        },
+        // Nobody can turn an approved call into a look at the key.
+        KeyRequestInput {
+            show: true,
             ..input.clone()
         },
         KeyRequestInput {

@@ -1,0 +1,243 @@
+//! One workspace, two people and the real model, for the tests about search.
+#![allow(dead_code)]
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{path::Path, str::FromStr, sync::Arc, time::Duration};
+use tokio::time::Instant;
+use zack_core::{Core, Envelope, Output, Principal};
+use zack_embed::Embedder;
+use zack_proto::{Id, Kind, operation};
+
+#[path = "../../../zack-core/tests/common/mod.rs"]
+mod common;
+
+pub const CITIES: [&str; 10] = [
+    "Bremen", "Bristol", "Leipzig", "Glasgow", "Mainz", "Sydney", "Potsdam", "Denver", "Kiel",
+    "Leeds",
+];
+/// Title, text, and the question for one of the ten cities. The first ten use the words
+/// of the page, the next ten other words, the last ten the other language.
+pub const OFFICE: &str = include_str!("office.txt");
+
+#[derive(Deserialize)]
+pub struct Questions {
+    pub long: Vec<Long>,
+    pub nothing: Vec<String>,
+    pub missing: Vec<String>,
+    /// Written by a reviewer who did not know the code: thirty records with a question each,
+    /// and twenty questions none of them answers.
+    pub records: Vec<Record>,
+    pub unanswered: Vec<String>,
+}
+#[derive(Deserialize)]
+pub struct Record {
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    /// The place of the issue a comment belongs to.
+    pub on: Option<usize>,
+    pub text: String,
+    pub q: String,
+}
+#[derive(Deserialize)]
+pub struct Long {
+    pub q: String,
+    pub page: String,
+    pub answer: String,
+}
+
+/// Shown in the log of a passing run too, where the numbers are read.
+pub fn say(line: String) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "search: {line}");
+}
+pub fn questions() -> Questions {
+    serde_json::from_str(include_str!("questions.json")).unwrap()
+}
+/// Name, title and text of the eight long pages.
+pub fn long_pages() -> Vec<(String, String, String)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/search/pages");
+    let read = |file: std::io::Result<std::fs::DirEntry>| {
+        let path = file.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let title = text.lines().next().unwrap().trim_start_matches("# ");
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        (name.to_owned(), title.to_owned(), text)
+    };
+    let mut pages: Vec<_> = std::fs::read_dir(folder).unwrap().map(read).collect();
+    pages.sort();
+    pages
+}
+
+pub struct World {
+    pub admin: PgPool,
+    pub core: Arc<Core>,
+    /// Owns every page.
+    pub ada: Principal,
+    /// Asks. Sees what is shared and nothing else.
+    pub bob: Principal,
+}
+impl World {
+    pub async fn new() -> Self {
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+        let admin = PgPool::connect(&url).await.expect("local Postgres");
+        let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        zack_core::run_migrations(&admin, &migrations)
+            .await
+            .unwrap();
+        let ada = common::workspace(&admin).await;
+        let (actor, connection): (Id, Id) = sqlx::query_as(
+            "WITH a AS (INSERT INTO actors(workspace_id,name,handle,kind) VALUES($1,'Bob','bob','human') RETURNING id)
+             INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key)
+             SELECT $1,a.id,'test','test','' FROM a RETURNING actor_id,id",
+        )
+        .bind(ada.workspace)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        let bob = Principal {
+            actor,
+            connection,
+            ..ada
+        };
+        let options = PgConnectOptions::from_str(&url)
+            .unwrap()
+            .options([("role", "zack_runtime")]);
+        let pool = PgPoolOptions::new()
+            .max_connections(6)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let mut core = Core::new(pool, None);
+        core.pgvector_enabled = true;
+        Self {
+            admin,
+            core: Arc::new(core),
+            ada,
+            bob,
+        }
+    }
+    pub async fn call(&self, who: Principal, op: &str, input: Value) -> Value {
+        let operation = operation(op).unwrap();
+        let input = operation
+            .parse(input.to_string().as_bytes(), who.private)
+            .unwrap();
+        let envelope = Envelope {
+            input,
+            idempotency_key: (operation.kind != Kind::Read).then(|| Id::new_v4().to_string()),
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        match self.core.dispatch(who, envelope, deadline).await {
+            Ok(Output::Public(value)) => value,
+            Ok(_) => panic!("{op} answered with a secret"),
+            Err(error) => panic!("{op}: {error:?}"),
+        }
+    }
+    pub async fn sql(&self, sql: &str) {
+        let query = sqlx::query(sql).bind(self.ada.workspace);
+        query.execute(&self.admin).await.unwrap();
+    }
+    /// Saves a shared record. A comment names its issue instead of a title.
+    pub async fn save(&self, kind: &str, id: Id, project: Id, title: &str, text: &str) -> String {
+        let shared = "workspace";
+        let (op, input) = match kind {
+            "page" => (
+                "page.save",
+                json!({"id":id,"expected":"0","slug":format!("p-{id}"),"title":title,"markdown":text,
+                       "purpose":"knowledge","scope":shared}),
+            ),
+            "issue" => (
+                "issue.create",
+                json!({"id":id,"mode":"commit","fields":{"title":title,"body":text,"project":project}}),
+            ),
+            "comment" => ("issue.comment", json!({"id":id,"issue":title,"body":text})),
+            "contact" => (
+                "contact.save",
+                json!({"id":id,"expected":"0","name":title,"project":project,"scope":shared}),
+            ),
+            "project" => (
+                "project.save",
+                json!({"id":id,"expected":"0","name":title,"slug":format!("p-{id}"),"tier":"firma",
+                       "health":"unknown","archived":false}),
+            ),
+            _ => panic!("{kind}"),
+        };
+        self.call(self.ada, op, input).await;
+        if kind == "contact" {
+            let note = json!({"id":Id::new_v4(),"expected":"0","contact":id,"text":text});
+            self.call(self.ada, "note.save", note).await;
+        }
+        format!("{kind}:{id}")
+    }
+    pub async fn page(&self, scope: &str, title: &str, text: &str) -> String {
+        let id = Id::new_v4();
+        let slug = format!("p-{id}");
+        self.call(
+            self.ada,
+            "page.save",
+            json!({"id":id,"expected":"0","slug":slug,"title":title,"markdown":text,
+                   "purpose":"knowledge","scope":scope}),
+        )
+        .await;
+        format!("page:{id}")
+    }
+    pub async fn fact(&self, page: &str, text: &str) {
+        self.call(
+            self.ada,
+            "fact.record",
+            json!({"id":Id::new_v4(),"page":page.trim_start_matches("page:"),"kind":"fact","text":text,
+                   "source_ref":page,"valid_from":"2026-01-01T00:00:00Z"}),
+        )
+        .await;
+    }
+    pub async fn ask(&self, query: &str) -> Vec<Value> {
+        let found = self.answer(query).await;
+        found["items"].as_array().unwrap().clone()
+    }
+    pub async fn answer(&self, query: &str) -> Value {
+        let input = json!({"query":query,"limit":10});
+        self.call(self.bob, "search", input).await
+    }
+    pub async fn teardown(self) {
+        let sql = "SELECT table_name::text FROM information_schema.columns c JOIN information_schema.tables t
+             USING (table_schema,table_name) WHERE table_schema='public' AND column_name='workspace_id' AND table_type='BASE TABLE'";
+        let tables: Vec<String> = sqlx::query_scalar(sql)
+            .fetch_all(&self.admin)
+            .await
+            .unwrap();
+        let mut tx = self.admin.begin().await.unwrap();
+        sqlx::query("SET LOCAL session_replication_role=replica")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for table in tables {
+            sqlx::query(&format!("DELETE FROM {table} WHERE workspace_id=$1"))
+                .bind(self.ada.workspace)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM workspaces WHERE id=$1")
+            .bind(self.ada.workspace)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
+pub fn model() -> Option<Embedder> {
+    let Some(dir) = std::env::var_os("ZACK_SEARCH_MODEL_DIR") else {
+        assert!(
+            std::env::var_os("ZACK_SEARCH_MODEL_REQUIRED").is_none(),
+            "the model files are missing"
+        );
+        eprintln!("skipped, ZACK_SEARCH_MODEL_DIR is not set");
+        return None;
+    };
+    Some(Embedder::load(Path::new(&dir), 2).unwrap_or_else(|e| panic!("{e}")))
+}

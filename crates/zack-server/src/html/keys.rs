@@ -3,7 +3,8 @@
 //! keys.
 use super::*;
 use std::collections::{HashMap, HashSet};
-use zack_proto::{KeyCollectionInput, KeyName, KeySetInput};
+use zack_proto::{KeyCollectionInput, KeyName, KeySetInput, KeyUse};
+use zack_vault::store::{MAY_CHANGE, OPENS};
 
 const PATH: &str = "/keys";
 const COLLECTIONS: &str = "/keys/collections";
@@ -40,6 +41,64 @@ fn key_name(text: &str) -> String {
         .into()
 }
 
+/// How Zack can send a key, as the form offers it. The last two need a name.
+const WAYS: [(&str, &str); 4] = [
+    ("bearer", "Bearer token"),
+    ("basic_user", "User name, without a password"),
+    ("basic_password", "Password of a user"),
+    ("header", "Its own header"),
+];
+/// The folded part of the form. Left empty, the key works as every key did before.
+fn used(typed: &Form, replace: bool) -> String {
+    let mut out = format!(
+        "<details{}><summary>Where may it be used</summary><label class=\"f\">Host<input class=\"t\" name=\"host\" value=\"{}\" placeholder=\"api.stripe.com\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"253\"></label><p class=\"fine\">With a host, Zack sends the key there itself and agents never see it. {}</p><label class=\"f\">How it is sent<select class=\"t\" name=\"place\">",
+        if anywhere(typed) { "" } else { " open" },
+        cut(&typed.host, 253),
+        if replace {
+            "Left empty, a host that is stored stays."
+        } else {
+            "Left empty, agents receive the value."
+        }
+    );
+    for (place, label) in WAYS {
+        let on = if place == typed.place {
+            " selected"
+        } else {
+            ""
+        };
+        let _ = write!(out, "<option value=\"{place}\"{on}>{label}</option>");
+    }
+    let _ = write!(
+        out,
+        "</select></label><label class=\"f\">User or header name, if it needs one<input class=\"t\" name=\"with\" value=\"{}\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"128\"></label></details>",
+        cut(&typed.with, 128)
+    );
+    out
+}
+/// Nobody touched the folded part.
+fn anywhere(form: &Form) -> bool {
+    let empty = form.host.trim().is_empty() && form.with.trim().is_empty();
+    empty && matches!(form.place.as_str(), "" | "bearer")
+}
+/// What the folded part says, or an error when it makes no sense.
+fn typed_use(form: &Form) -> Result<Option<KeyUse>, ErrorCode> {
+    if anywhere(form) {
+        return Ok(None);
+    }
+    let host = form.host.trim().to_ascii_lowercase();
+    // An address copied from a browser names the host as well.
+    let host = host.trim_start_matches("https://").trim_end_matches('/');
+    let place = match form.place.as_str() {
+        "" => "bearer".to_owned(),
+        place @ ("bearer" | "basic_user") => place.to_owned(),
+        place => format!("{place}:{}", form.with.trim()),
+    };
+    Ok(Some(KeyUse {
+        host: host.parse()?,
+        place: place.parse()?,
+    }))
+}
+
 /// Somebody who has rights in a collection.
 #[derive(serde::Deserialize)]
 struct Also {
@@ -74,10 +133,15 @@ impl Also {
 struct Place {
     slug: String,
     who: Vec<Also>,
+    /// Nobody is left who could approve its keys.
+    closed: bool,
 }
 impl Place {
     /// What others can do with the keys in it, escaped. No agent replaces a key.
     fn others(&self) -> String {
+        if self.closed {
+            return "<small>Closed, because nobody is left who can approve its keys. Make a new collection and store the keys again.</small>".into();
+        }
         let mut lines = vec![];
         let mut line = |label: &str, who: Vec<&Also>| {
             // One collection never takes the room of the whole page.
@@ -115,8 +179,9 @@ async fn collections(
 ) -> Result<(Vec<Place>, i64), ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let rows = sqlx::query(
-        "SELECT c.slug,count(*) OVER () AS total,who.list FROM key_collections c
+    let rows = sqlx::query(&format!(
+        "SELECT c.slug,count(*) OVER () AS total,who.list,
+           NOT EXISTS(SELECT FROM actors h WHERE {OPENS}) AS closed FROM key_collections c
          CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('name',a.name,'handle',a.handle,
              'human',a.kind='human','of',o.name,'own',coalesce(a.owner_id=$2,false),'you',a.id=$2,
              'adds',a.id=c.owner_id OR a.id=ANY(c.writers),'approves',a.id=ANY(c.approvers))
@@ -126,8 +191,8 @@ async fn collections(
              AND a.enabled AND a.archived_at IS NULL
              AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))) who
          WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND (c.owner_id=$2 OR $2=ANY(c.writers))
-         ORDER BY c.slug<>$3,c.slug LIMIT 100",
-    )
+         ORDER BY c.slug<>$3,c.slug LIMIT 100"
+    ))
     .bind(p.workspace)
     .bind(p.actor)
     .bind(first)
@@ -138,6 +203,7 @@ async fn collections(
     let place = |r: sqlx::postgres::PgRow| {
         Ok(Place {
             slug: r.get("slug"),
+            closed: r.get("closed"),
             who: serde_json::from_value(r.get("list")).map_err(|_| ErrorCode::Unavailable)?,
         })
     };
@@ -165,8 +231,8 @@ async fn version(app: &App, caller: &Caller, key: &KeyName) -> Result<Option<i64
     .map_err(db)
 }
 
-/// A collection this person decides about: their own, or one without an active person for an
-/// owner of the workspace. The vault holds the same rule.
+/// A collection this person decides about, by the rule of the vault: their own, or one they may
+/// take over.
 struct Mine {
     id: Id,
     rev: i64,
@@ -179,14 +245,11 @@ struct Mine {
 async fn mine(app: &App, caller: &Caller, first: &str) -> Result<Vec<Mine>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT id,rev,slug,purpose,visible_to,writers,approvers FROM key_collections c
-         WHERE workspace_id=$1 AND archived_at IS NULL AND (owner_id=$2
-           OR EXISTS(SELECT FROM actors me WHERE me.workspace_id=$1 AND me.id=$2 AND me.role='owner')
-             AND NOT EXISTS(SELECT FROM actors o WHERE o.workspace_id=$1 AND o.id=c.owner_id
-               AND o.kind='human' AND o.enabled AND o.archived_at IS NULL))
-         ORDER BY slug<>$3,slug LIMIT 100",
-    )
+         WHERE workspace_id=$1 AND archived_at IS NULL AND {MAY_CHANGE}
+         ORDER BY slug<>$3,slug LIMIT 100"
+    ))
     .bind(p.workspace)
     .bind(p.actor)
     .bind(first)
@@ -247,7 +310,11 @@ async fn show(
             let row = format!(
                 "<label class=\"c\"><input type=\"radio\" name=\"collection\" value=\"{0}\" required{1}><span><b>{0}</b>{2}</span></label>",
                 esc(&place.slug),
-                if on { " checked" } else { "" },
+                match place.closed {
+                    true => " disabled",
+                    false if on => " checked",
+                    false => "",
+                },
                 place.others()
             );
             if !rows.push(&row) {
@@ -267,6 +334,7 @@ async fn show(
                 "<label class=\"c\"><input type=\"checkbox\" name=\"rev\" value=\"{version}\"><span>Replace the stored value. Agents that use it now lose their access.</span></label>"
             );
         }
+        out.push_str(&used(typed, replace.is_some()));
         out.push_str("<p class=\"fine\">Nobody can read the value back here. Agents ask before they use it. If the connection breaks, send it again. The key is stored once.</p><button class=\"p\" name=\"action\" value=\"save\">Save key</button>");
     }
     let _ = write!(out, "{}</form>", signed_in_as(caller));
@@ -695,10 +763,15 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
             let text = "Enter a value. Nothing was saved.";
             return show(&app, &caller, &form, 400, Some(text), None).await;
         }
+        let Ok(r#use) = typed_use(&form) else {
+            let text = "Enter a host such as api.stripe.com, and the user or header name where it needs one. Nothing was saved.";
+            return show(&app, &caller, &form, 400, Some(text), None).await;
+        };
         let input = Input::KeySet(Box::new(KeySetInput {
             r#ref: key.clone(),
             expected: form.rev.unwrap_or(Rev::ZERO),
             value,
+            r#use,
         }));
         // This page is the private channel of the browser. The session was checked above, the
         // value goes straight to the vault, and no answer has it.
@@ -731,6 +804,10 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
                 return show(&app, &caller, &form, 409, Some(&text), version).await;
             }
             Err(ErrorCode::Forbidden) => (403, "You may not add keys to this collection."),
+            Err(ErrorCode::InvalidInput) => (
+                400,
+                "Zack cannot send this value to a host. It needs 8 to 4096 characters on one line, without spaces at its ends.",
+            ),
             Err(ErrorCode::IdempotencyConflict) => {
                 (409, "This form was sent already. Enter the value again.")
             }

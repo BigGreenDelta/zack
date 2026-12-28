@@ -19,11 +19,13 @@ const CANARY: &str = "synthetic-slack-canary";
 #[derive(Default)]
 struct Fake {
     posts: Vec<(Instant, Value)>,
+    views: Vec<Value>,
     edits: Vec<Value>,
     error: u16,
     revoked: bool,
     deleted: bool,
     paged: bool,
+    truncated: bool,
     fail_lookup: bool,
     duplicate: bool,
     slow: bool,
@@ -99,10 +101,15 @@ async fn fake(
         }
         "conversations.history" => {
             let oldest = q["oldest"].as_str().unwrap_or("0").parse::<f64>().unwrap();
-            json!({"ok":true,"has_more":false,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+            json!({"ok":true,"has_more":f.truncated,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+        }
+        "views.open" => {
+            f.views.push(args);
+            json!({"ok":true,"view":{"id":"V1"}})
         }
         "chat.postMessage" => {
             match std::mem::take(&mut f.error) {
+                403 => return Json(json!({"ok":false,"error":"missing_scope"})).into_response(),
                 429 => {
                     return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "73")], "")
                         .into_response();
@@ -194,6 +201,7 @@ impl Lab {
         .unwrap();
         let core = Arc::new(Core::new(pool, Some(VaultRoot::new(1, [2; 32]))));
         let app = Arc::new(App {
+            calls: crate::calls::Desk::new(None),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
             limiter: Default::default(),
@@ -317,14 +325,27 @@ impl Lab {
         id
     }
     async fn press(&self, msg: &Value, uid: &str, nonce: &str) -> (StatusCode, Value) {
+        let button = msg["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["elements"][0])
+            .find(|b| b["action_id"] == "zack.answer.0")
+            .unwrap();
         let data = json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":uid},"channel":{"id":msg["channel"]},
-            "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":msg["blocks"][1]["elements"][0]["action_id"],
-            "value":msg["blocks"][1]["elements"][0]["value"]}]});
+            "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":button["action_id"],
+            "value":button["value"]}]});
         self.signed("/api/slack/actions", json!({"payload":data.to_string()}))
             .await
     }
     async fn signed(&self, path: &str, data: Value) -> (StatusCode, Value) {
-        let body = data.to_string();
+        let (parts, body) = if data["payload"].is_string() {
+            axum::Form(data).into_response()
+        } else {
+            Json(data).into_response()
+        }
+        .into_parts();
+        let body = String::from_utf8(to_bytes(body, 65536).await.unwrap().to_vec()).unwrap();
         let now = Utc::now().timestamp();
         use ring::hmac;
         let tag = hmac::sign(
@@ -335,7 +356,7 @@ impl Lab {
             .router()
             .oneshot(
                 Request::post(path)
-                    .header("content-type", "application/json")
+                    .header("content-type", &parts.headers["content-type"])
                     .header("x-slack-request-timestamp", now)
                     .header(
                         "x-slack-signature",
@@ -376,7 +397,8 @@ impl Lab {
         .unwrap()
     }
     async fn enable(&mut self) {
-        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery = Some("all".into());
+        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery =
+            Some(format!("{},{}", self.a.actor, self.b.actor));
         start(&self.app).await.unwrap();
     }
 }
@@ -666,14 +688,15 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
     l.ask().await;
     let job = claim(&l.app, l.ws).await.unwrap().unwrap();
     deliver(&l.app, &job).await.unwrap();
-    // Simulate Slack having no retained message when the sender comes back.
+    // The provider truncated history without a continuation cursor.
+    l.fake.lock().unwrap().truncated = true;
     l.fake.lock().unwrap().posts.clear();
     l.sql("UPDATE notification_outbox SET claim_until=now() WHERE workspace_id=$1")
         .await;
     l.drain().await;
     assert!(l.fake.lock().unwrap().posts.is_empty());
     assert_eq!(
-        l.count("status='parked' AND reason='unknown_delivery'")
+        l.count("status='pending' AND reason='unknown_delivery'")
             .await,
         1
     );

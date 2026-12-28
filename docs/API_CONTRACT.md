@@ -20,7 +20,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 |---:|---|---|---|---|---|
 | 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id,lines?:bool` | `Brief` | zack_read |
 | 2 | `ops` | read | `name?:str,kind?:Kind,output?:bool,P` | `List<OpSpec>` | zack_read |
-| 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,vector?:Vector,P` | `List<Hit>` | zack_read |
+| 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,P` | `List<Hit> + {hint?:str}` | zack_read |
 | 4 | `directory` | read | `actor?:Id,P` | `List<ActorDetail>` | zack_read |
 | 5 | `session.beat` | write | `session_id:Id,state:Presence,issue?:Id,listener:bool,receipts?:AnswerReceipt[1..20]` | `AgentSession` | zack_write, not listed |
 | 6 | `inbox.list` | read | `resolved?:bool,P` | `List<Card>` | zack_read |
@@ -50,7 +50,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
 | 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
 | 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
-| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,deadline:Time` | `Request` | zack_write |
+| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
 | 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
 | 35 | `request.claim` | write | `V` | `Request` | zack_write |
 | 36 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_write |
@@ -60,8 +60,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 40 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
 | 41 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
 | 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
-| 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret` | `KeyRef` | none |
-| 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id` | `Batch` | zack_write |
+| 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
+| 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
 | 45 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
 | 46 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
 | 47 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
@@ -83,11 +83,11 @@ Kind = read | write | destructive
 Presence = working | waiting_for_human | handing_off | idle
 Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[],enabled:bool}
 ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
-AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],undecided?:Id[]}
+AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],since?:Time,undecided?:Id[]}
 AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client?:claude|codex|opencode,session?:str,why?:settings|hosted|stopped|unread|unclear,working_at?:Time,fallback?:bool}
 Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[]}
 OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,channel:public|private|mixed}
-Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time}
+Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time,found_by:words|similarity}
 Event = {id:Id,seq:Seq,actor:Id,op:str,subjects:Ref[],at:Time,changes:Change[],undoable:bool,inverse_of?:Id}
 Change = {subject:Ref,field:str,before?:JSON,after?:JSON}
 Card = Row + {kind:proposal|approval|question|handoff|takeover|key|decay,subject:Ref,
@@ -149,14 +149,13 @@ FactKind = fact | decision | correction | learning | note
 Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,author:Id,valid_from:Time,
   valid_until?:Time,superseded_by?:Id}
 GraphEdge = Row + {from:Ref,to:Ref,predicate:str,source_ref:Ref,removed:bool}
-Vector = {model:str,values:number[]}
 Form = text | credential
 RequestState = pending | open | pending_release | released | fallback | answered | delivered
   | approved | rejected | expired | withdrawn | revoked
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
   key_batch_id?:Id,snoozed_until?:Time}
-RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str)
+RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)
   | restricted(capability?:str)
@@ -171,7 +170,7 @@ Signal = {seq:Seq,ordinal:uint,event_id:Id,kind:handoff|progress|answer|approval
 WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome}
 ```
 
-Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. Only unfiltered waits authenticated to the named session issue acknowledgment receipts. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it. Acknowledgment accepts the exact receipt without applying the plain-text length limit.
+Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it.
 
 ```text
 KeyName = collection/ENV_NAME
@@ -179,13 +178,16 @@ KeyRef = {ref:KeyName,version:Rev}
 Target = {actor:Id,connection:Id}
 Destination = Target + {device_label:str,enabled:bool}
 Minutes = 15 | 30 | 60 | 480 | 1440
-KeyMeta = {key_ref:KeyRef,updated_at:Time}
+KeyMeta = {key_ref:KeyRef,updated_at:Time,use?:KeyUse}
+KeyUse = {host:str,place:bearer|basic_user|basic_password:USER|header:NAME}
+KeyCalls = {count:uint,last_at:Time,last_status?:uint}
 Collection = Row + {slug:str,purpose:str,owner:Id,visible_to:Id[],writers:Id[],approvers:Id[],
   keys:KeyMeta[],leases:Lease[]}
 Batch = Row + {state:pending|approved|rejected|expired|revoked,refs:KeyRef[],target:Target,
-  minutes:Minutes,reason:str,issue?:Id,expires_at:Time,card?:Card,leases:Lease[]}
+  minutes:Minutes,reason:str,issue?:Id,expires_at:Time,card?:Card,leases:Lease[],
+  show?:bool,says?:str[]}
 Lease = Row + {batch_id:Id,root_id:Id,target:Target,refs:KeyRef[],state:active|expired|revoked,
-  expires_at:Time,used_at?:Time}
+  expires_at:Time,used_at?:Time,show?:bool,calls?:KeyCalls}
 PublicKey = Row + {actor:Id,public_key:str,fingerprint:str,verified:bool}
 Secret = private UTF-8 bytes encoded as a JSON string
 SecretMap = map<ENV_NAME,Secret>
@@ -196,6 +198,24 @@ Config = github(installation_id:str,repo_id:str,project:Id,on_open?:Status,on_me
 ```
 
 A collection belongs to a person: `key.collection` from an agent makes one for its person, who approves, and changes none. It names only this person and itself in `visible_to` and `writers`. `key.set` from an agent adds a new key and replaces none. Both refusals are `forbidden` and name `/keys`. Every person who approves in all collections of a batch may decide `key.grant`. Only ASCII uppercase identifier names with digits after the first character and underscores are valid env names. Collection slugs are immutable lowercase ASCII letters, digits and hyphens. Target selection always resolves a specific authenticated installation. `key.grant` uses the batch revision. `key.extend` and `key.revoke` use lease revisions. `key.receive` uses the one-use receipt revision. Require matching provider and config tag. See [connector configuration](CONNECTOR_SPEC.md) for event names and provider credential handling.
+
+## Calls with a key
+
+A key version can carry the one host it is for and its place in a request. Both are part of the encryption binding. A new version without `use` keeps them. A release of such a key is a call release: `key.redeem` refuses it, and Zack sends the requests itself. A request with `show` asks to see the keys. `says` has one sentence for each of `refs`: the agent never sees this key, or it receives this value. A person gives a key its host on `/keys`.
+
+`POST /api/v1/key/call` takes `{ref:KeyName,method:str,url:str,headers?:map<str,str>,body?:str,body_base64?:str}` and an `Idempotency-Key`. It is not an operation. Over MCP it is `key.call` in `zack_write`, and `ops` tells about it like about an operation. In a shell it is `zack keys call`.
+
+- One rule decides about `key.redeem` and this: the scope `keys` and an installation proof. A shared v1 token and a bearer without its proof are refused, over MCP too. The request is `application/json`.
+- The host comes from the key. `url` is a path, or an https address at exactly this host. Port 443 only. The name is resolved once, and an address that is not public is refused. So is the address of Zack itself.
+- The caller cannot set the header of the key, `Authorization`, `Host`, `Cookie`, `Range`, `Accept-Encoding`, or hop, proxy and forwarding headers. Redirects are returned, not followed.
+- An idempotency key sends one request, ever. Its second use answers `consumed` with the first status.
+- The answer has status 200, the status of the service in `X-Zack-Status`, its headers in `X-Zack-Headers` as Base64url of a JSON list of pairs, at most 4 KiB, and its body as a stream. The words after the status and the trailers do not go on. The key is taken out of header names, header values and the body: in capital and small letters, raw, in percent, JSON, HTML and Base64 form, and for a Basic login the encoded pair in all of these forms too. A compressed answer is dropped, unless it has no body. A stream that breaks off was cut.
+- Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, also when nobody reads the answer. At once 4 calls of a person or agent, 16 of a workspace and 64 in total. A key with a host has 8 to 4,096 characters. Over MCP 1 MiB out and 60 seconds.
+- `key_calls` records actor, connection, key, host, method, status and times. Never a path, query, header or body.
+
+## Newer fields
+
+Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there is `key-call`: `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`.
 
 ## Rights of an agent
 
@@ -277,7 +297,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:
@@ -315,7 +335,7 @@ Exact UTF-8 content including final LF, at most 400 bytes. It says only what the
 name: zack
 description: Use a key stored in Zack, or Zack without its tools.
 ---
-You never see a key. Request it with key.request for the installation that runs the command, then `zack keys run collection/NAME -- command`.
+You never see a key. Request it with key.request for the installation that uses it. Then `zack keys call collection/NAME GET /path` for a web API, or `zack keys run collection/NAME -- command`.
 Without the tools: `zack prime`, `zack ops --name issue.update`, `zack op issue.update` with the input on stdin.
 ```
 

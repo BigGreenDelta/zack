@@ -29,13 +29,14 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use zack_proto::{
-    ErrorCode, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput, instructions, ops_for_agents,
+    ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
+    described, instructions, ops_for_agents,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
 pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// The release in `serverInfo`, the same as `VERSION` in zack-server.
-pub const SERVER_VERSION: &str = "2.0.0";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const OFFLOAD_ABOVE: usize = 8_000;
 const KEEP: Duration = Duration::from_secs(15 * 60);
 /// How often a quiet process looks for expired results.
@@ -323,6 +324,9 @@ impl Server {
             return Ok(json!({ "data": told }));
         }
         let key = optional_key(arguments)?;
+        if op.name == KEY_CALL {
+            return Ok(json!({ "data": self.key_call(input, key).await? }));
+        }
         Ok(self.dispatch(op, &input, key, turn).await?.body)
     }
     async fn dispatch(
@@ -371,6 +375,31 @@ impl Server {
             bridge.own_lines(turn.meta, &mut reply.body["data"]).await;
         }
         Ok(reply)
+    }
+    /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
+    async fn key_call(&self, input: Value, key: Option<&str>) -> Result<KeyCallOutput> {
+        let key = key.ok_or_else(|| {
+            Error::invalid(format!(
+                "{KEY_CALL} needs an idempotency_key of 16 to 128 characters."
+            ))
+        })?;
+        let input = serde_json::from_value(input).map_err(|_| {
+            Error::invalid(format!(
+                "Read ops with name {KEY_CALL} for the fields of its input."
+            ))
+        })?;
+        let mut answer = self.client()?.key_call(&input, Some(key)).await?;
+        let (status, headers) = (answer.status, std::mem::take(&mut answer.headers));
+        let mut body = vec![];
+        while let Some(piece) = answer.next().await? {
+            body.extend(piece);
+            if body.len() > KeyCallOutput::LARGEST {
+                return Err(Error::invalid(format!(
+                    "The service answered {status}, but with more than 1 MiB. The request was sent. Use zack keys call for large answers."
+                )));
+            }
+        }
+        Ok(KeyCallOutput::new(status, headers, body))
     }
 
     /// The result itself, or a private file with a short preview when it would flood the
@@ -479,7 +508,8 @@ fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
-    let op = zack_proto::operation(name)
+    let op = described()
+        .find(|op| op.name == name)
         .ok_or_else(|| Error::invalid(format!("Unknown operation {name:?}.")))?;
     match map.get("input") {
         None => Ok((op, json!({}))),

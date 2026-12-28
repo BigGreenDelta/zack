@@ -434,7 +434,7 @@ impl State {
                 p.facts.clone_from(&old.facts);
             }
         }
-        self.db.pages = pages;
+        self.db.pages = pages.into();
     }
     fn keep(&mut self, k: Kept) {
         if let Some(live) = &mut self.live {
@@ -717,7 +717,7 @@ impl State {
             .retain(|step| !matches!(&*step.3, [Did::Archived(p, _)] if p.key() == page));
         let text = format!("{} is not archived. Somebody changed it", seen.title);
         self.wiki.changed.insert(page.clone(), seen);
-        self.say(text, ToastAct::Lost(page));
+        self.warn(text, ToastAct::Lost(page));
     }
     /// What the person saw when they wanted to archive the open page, which is another one now.
     pub fn changed_page(&self) -> Option<&Text> {
@@ -781,7 +781,7 @@ impl State {
         };
         if !(open && slug.is_some() && self.screen == Screen::Wiki) {
             let act = slug.map_or(ToastAct::Lost(page.into()), ToastAct::Page);
-            self.say(text, act);
+            self.warn(text, act);
         }
     }
 
@@ -798,13 +798,13 @@ impl State {
         self.guard = None;
         self.say(text, ToastAct::Undo);
     }
-    /// Take back what was done to whole pages. Says what came of it.
-    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> String {
+    /// Take back what was done to whole pages, or say why something of it stays.
+    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> Result<(), String> {
         self.wiki_save();
-        let mut said = "Undone".to_string();
+        let mut said = Ok(());
         for did in list.into_iter().rev() {
             if let Err(why) = self.undo_page(did) {
-                said = why;
+                said = Err(why);
             }
         }
         self.repair();
@@ -1026,6 +1026,9 @@ impl State {
                 let slug = self.new_page(parent.as_deref(), "", String::new());
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
+                if self.awaiting_proof.is_empty() {
+                    self.say(self.created("Page"), ToastAct::Undo);
+                }
                 // Not a whole action of its own: the page may just have asked for evidence.
                 self.act(Act::OpenPage(slug));
                 self.wiki_sync();
@@ -1034,21 +1037,7 @@ impl State {
             }
             Do::Menu(page) => {
                 let Some(p) = self.db.page(&page) else { return };
-                let item = |icon, text: &str, act| MenuItem {
-                    glyph: Glyph::Icon(icon),
-                    text: text.into(),
-                    on: false,
-                    act: Act::Wiki(act),
-                };
-                let mut items = vec![
-                    item(&icons::PLUS, "New page inside", Do::New(Some(page.clone()))),
-                    item(&icons::PAGE, "Rename", Do::Rename(page.clone())),
-                ];
-                if p.parent.is_some() {
-                    let act = Do::Move(page.clone(), None);
-                    items.push(item(&icons::PAGE, "Move to the top", act));
-                }
-                items.push(item(&icons::PAGE, "Archive", Do::Archive(page.clone())));
+                let items = self.action_items(&actions::On::Page(page.clone()), 1);
                 let title = p.name.clone();
                 self.menu(About::Nothing, &title, &format!("page-{page}"), items);
             }
@@ -1118,6 +1107,9 @@ impl State {
                 let Some(p) = self.db.page(&self.page).cloned() else {
                     return;
                 };
+                if (&p.name, &p.md) == (&v.title, &v.md) {
+                    return;
+                }
                 let text = Text {
                     title: v.title,
                     md: v.md,
@@ -1913,7 +1905,7 @@ impl State {
         let used = if title {
             self.title_key(e)
         } else if let Some(spot) = spot {
-            self.popup_key(e) || self.edit_key(spot, e, tx)
+            self.popup_key(e, tx) || self.edit_key(spot, e, tx)
         } else if !typing && tx.focused().is_none() {
             self.pick_key(e, tx)
         } else {
@@ -1965,7 +1957,7 @@ impl State {
         self.wiki.ed.place(c);
         self.wiki.want = Some(field_key(c.spot));
     }
-    fn popup_key(&mut self, e: &KeyEvent) -> bool {
+    fn popup_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let n = self.wiki_choices().len();
         let Some(p) = self.wiki.popup.as_mut().filter(|_| n > 0) else {
             return false;
@@ -1979,6 +1971,9 @@ impl State {
             }
             Key::Escape => self.wiki.popup = None,
             _ => return false,
+        }
+        if let Some(p) = &self.wiki.popup {
+            tx.scroll_into_view(format!("choice-{}", p.sel));
         }
         true
     }

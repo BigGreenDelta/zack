@@ -24,10 +24,11 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, OPERATIONS, instructions, proof};
+use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions, proof};
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
 #[path = "flows/phone.rs"]
@@ -430,6 +431,7 @@ impl Device {
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
+            (zack_proto::KNOWS, &zack_proto::knows()),
         ];
         let token = self.text("access_token");
         lab.proven(
@@ -555,8 +557,8 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null,
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
     // A queued write can occupy every request slot. Readiness still checks the database.
@@ -604,8 +606,8 @@ async fn health_tells_the_truth() {
     let empty = PgPoolOptions::new().connect_lazy_with(empty);
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
+        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -1050,6 +1052,55 @@ async fn cleartext_from_elsewhere_is_refused() {
     }
 }
 
+/// In a container the peer is the network of Docker, never loopback.
+#[tokio::test]
+async fn a_port_for_this_machine_only_opens_the_first_page() {
+    let lab = Lab::new().await;
+    let serve = |origin: &str, local_only: bool| {
+        let mut core = Core::new(lab.core.pool.clone(), Some(root()));
+        core.public_origin = origin.into();
+        let config = ServerConfig {
+            local_only,
+            ..ServerConfig::default()
+        };
+        lab.restarted(core, config)
+    };
+    let open = serve("http://localhost:3100", true);
+    let silent = serve("http://localhost:3100", false);
+    let public = serve("https://zack.example.test", true);
+    let bridge = "172.18.0.1:4000";
+    for (server, host, proto, status) in [
+        (&open, Some("localhost:3100"), None, 200),
+        (&open, Some("127.0.0.1:3100"), None, 200),
+        (&open, Some("[::1]:3100"), None, 200),
+        // Without the setting nothing changes.
+        (&silent, Some("localhost:3100"), None, 403),
+        // A server with a public address has a proxy for that.
+        (&public, Some("localhost:3100"), None, 403),
+        (&public, Some("zack.example.test"), Some("https"), 403),
+        // Another container, a web page with a name of its own, or nobody knows.
+        (&open, Some("zack:3000"), None, 403),
+        (&open, Some("rebind.example.test:3100"), None, 403),
+        (&open, Some("localhost.example.test"), None, 403),
+        (&open, None, None, 403),
+        // A proxy that took the request in the clear.
+        (&open, Some("localhost:3100"), Some("http"), 403),
+    ] {
+        for path in ["/", "/setup.md", "/download"] {
+            let mut request =
+                Request::get(path).extension(ConnectInfo(bridge.parse::<SocketAddr>().unwrap()));
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            if let Some(proto) = proto {
+                request = request.header("x-forwarded-proto", proto);
+            }
+            let reply = server.send(request.body(Body::empty()).unwrap()).await;
+            assert_eq!(reply.status, status, "{path} {host:?} {proto:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_new_server_key_keeps_everybody_signed_in() {
     let lab = Lab::new().await;
@@ -1191,6 +1242,7 @@ async fn an_old_root_retires_only_after_the_rewrap() {
         object: id,
         name: &recipient.to_string(),
         version: 1,
+        r#use: None,
     };
     let sealed = seal(
         &root(),
@@ -1357,7 +1409,7 @@ async fn mcp_sessions_are_bound_to_their_caller() {
     ] {
         let reply = device.mcp(&lab, "/mcp", hello(asked)).await.is(200);
         assert_eq!(reply.json()["result"]["protocolVersion"], answered);
-        let server = json!({ "name": "zack", "version": "2.0.0" });
+        let server = json!({ "name": "zack", "version": env!("CARGO_PKG_VERSION") });
         assert_eq!(reply.json()["result"]["serverInfo"], server);
     }
     let opened = device.mcp(&lab, "/mcp", hello("2025-03-26")).await;
@@ -1511,6 +1563,7 @@ async fn what_an_agent_reads_stays_small() {
     let tools = list["result"].to_string().len();
     let instruction = sent.max(instructions(true).len());
     let skill = BASE_SKILL_MD.len();
+    assert!(BASE_SKILL_MD.contains("`zack keys call "));
     // The text of the tool result, which is what the model gets.
     let read = async |op: &str, input: Value| -> usize {
         let args = json!({ "op": op, "input": input });
@@ -1549,7 +1602,7 @@ async fn what_an_agent_reads_stays_small() {
     let since = read("prime", json!({ "since": "1" })).await;
     let names = read("ops", json!({})).await;
     let mut largest = (0, "");
-    for op in OPERATIONS.iter().filter(|op| op.tool().is_some()) {
+    for op in described().filter(|op| op.tool().is_some()) {
         largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
     }
     let start = tools + instruction;
@@ -2928,6 +2981,98 @@ async fn rest_operations_answer_with_exact_codes() {
     device.read(&lab, "/nowhere").await.is(404);
 }
 
+/// The agent's record in a sync reply, snapshot or delta. The last one wins.
+fn record(reply: &Value, id: &str) -> Option<Value> {
+    match reply {
+        Value::Object(fields) if reply["kind"] == "actor" && reply["id"] == id => {
+            fields.get("data").cloned()
+        }
+        Value::Object(fields) => fields.values().rev().find_map(|v| record(v, id)),
+        Value::Array(items) => items.iter().rev().find_map(|v| record(v, id)),
+        _ => None,
+    }
+}
+
+/// One machine, one agent, two programs: its record names the one last at work, for its logo. A
+/// person gets none, and only agents carry a logo on the server pages.
+#[tokio::test]
+async fn the_agent_carries_the_program_it_was_last_at_work_in() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "build-01", "zack-cli").await;
+    let agent = device.text("actor_id").to_owned();
+    let beat = async |who: &Device, session: Id, state: &str, client: Option<&str>| {
+        let mut input = json!({"session_id":session,"state":state,"listener":true});
+        if let Some(client) = client {
+            input["client"] = json!(client);
+        }
+        let key = format!("beat-{}", Id::new_v4());
+        who.op(&lab, "session.beat", input, &key).await.status
+    };
+    let sync = async |since: &str| {
+        let path = format!("/api/v1/sync?since={since}&limit=500");
+        device.read(&lab, &path).await.is(200).json()
+    };
+    let now = async |id: &str| record(&sync("0").await, id).unwrap()["client"].clone();
+    let (codex, claude) = (Id::new_v4(), Id::new_v4());
+
+    // A released program sends none.
+    assert_eq!(beat(&device, codex, "idle", None).await, 200);
+    assert_eq!(now(&agent).await, Value::Null);
+    let first = sync("0").await;
+    let epoch = first["epoch"].as_str().unwrap();
+    let since = format!("{}&epoch={epoch}", first["high_water"].as_str().unwrap());
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    // A replica that is already there learns it too.
+    assert_eq!(
+        record(&sync(&since).await, &agent).unwrap()["client"],
+        "codex"
+    );
+    assert_eq!(beat(&device, claude, "working", Some("claude")).await, 200);
+    // Neither an unchanged heartbeat of the other window nor its end is a use of it.
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    assert_eq!(beat(&device, codex, "idle", Some("codex")).await, 200);
+    assert_eq!(now(&agent).await, "claude");
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    assert_eq!(now(&agent).await, "codex");
+    // Only the three programs can be named, so nothing from outside is kept.
+    for bad in ["newtool", "<script>", &"x".repeat(400)] {
+        assert_eq!(beat(&device, claude, "working", Some(bad)).await, 400);
+    }
+    let app = lab.connect(&cookie, "laptop", "zack-app").await;
+    assert_eq!(
+        beat(&app, Id::new_v4(), "working", Some("codex")).await,
+        200
+    );
+    assert_eq!(now(&mara.to_string()).await, Value::Null);
+
+    // The pages draw it, though the agent's name says nothing. A person called like a tool gets
+    // no logo.
+    let id = Id::new_v4();
+    let ask = json!({"id":id,"to":mara,"question":"Ship it?",
+        "deadline":Utc::now() + TimeDelta::minutes(60)});
+    device
+        .op(&lab, "request.ask", ask, "tool-ask-00000001")
+        .await
+        .is(200);
+    let mark = "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>";
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains(&format!("<b>{mark}build-01</b>")));
+    let home = lab.get("/", &cookie).await.is(200);
+    assert!(home.body.contains(&format!("{mark}From build-01")));
+    let agents = lab.get("/agents", &cookie).await.is(200);
+    assert!(agents.body.contains(&format!("<b>{mark}build-01</b>")));
+    sqlx::query("UPDATE actors SET kind='human',owner_id=NULL WHERE id=$1")
+        .bind(agent.parse::<Id>().unwrap())
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains("<b>build-01</b>"));
+    let drawing = lab.get("/marks/codex.svg", "").await.is(200);
+    assert_eq!(drawing.header("content-type"), "image/svg+xml");
+}
+
 #[tokio::test]
 async fn sync_serves_a_snapshot_then_deltas() {
     let lab = Lab::new().await;
@@ -3171,7 +3316,9 @@ async fn every_page_is_small_and_scriptless() {
         "approve, unknown",
         &lab.get(&missing, &cookie).await.is(404),
     );
-    check_page("download", &lab.get("/download", "").await.is(200));
+    let page = lab.get("/download", "").await.is(200);
+    assert!(!page.body.contains("<pre>"), "every command looks the same");
+    check_page("download", &page);
     let setup = lab.get("/setup.md", "").await.is(200);
     assert!(setup.header("content-type").starts_with("text/markdown"));
     assert!(setup.body.contains("zack connect --url"));
@@ -3516,8 +3663,9 @@ async fn home_shows_only_what_this_person_may_see() {
         link("issues", &own),
         link("wiki", &"ops/guide"),
         link("wiki", &"mine"),
-        "Give Codex 1 key?".into(),
+        "Let Codex use 1 key?".into(),
         "Ship it?".into(),
+        "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
         "Z-1 · Payments".into(),
         "Shared &lt;work&gt;".into(),
@@ -3827,8 +3975,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "<b>Codex</b> (@codex), your agent on Codex, receives this value.",
-        "STRIPE_RESTRICTED_KEY",
+        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
@@ -3846,6 +3994,8 @@ async fn a_key_is_released_from_the_approval_page() {
         );
     }
     assert!(page.body.contains("value=\"60\" checked"));
+    let time = "It asked for 60 minutes. For more time it has to ask again.";
+    assert!(page.body.contains(time));
     assert!(!page.body.contains(CANARY));
 
     // Somebody else sees the same as for a request that does not exist.
@@ -3981,7 +4131,9 @@ async fn a_handoff_is_released_with_its_key() {
     }
     assert!(!page.body.contains("<b>\"") && !page.body.contains(CANARY));
     // The route says who, the sentence below it says where.
-    assert!(page.body.contains("<span>to</span><b>Claude</b></div>"));
+    assert!(page.body.contains(
+        "<span>to</span><b><i class=\"mk mk-claudecode\" aria-hidden=\"true\"></i>Claude</b></div>"
+    ));
     lab.get(&path, &noor).await.is(404);
     // The key card itself defers to the handoff.
     let batch = "SELECT key_batch_id FROM requests WHERE workspace_id=$1 AND kind='handoff'";

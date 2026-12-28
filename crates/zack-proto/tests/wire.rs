@@ -140,15 +140,6 @@ fn reject_wrong_variants_and_bad_fields() {
             .parse(br#"{"query":"foo","limit":0}"#, false)
             .is_err()
     );
-    assert!(
-        operation("search")
-            .unwrap()
-            .parse(
-                br#"{"query":"foo","vector":{"model":"a","values":[0,0]}}"#,
-                false
-            )
-            .is_err()
-    );
     assert_eq!(to_value(Minutes::Fifteen).unwrap(), 15);
     assert!(from_str::<Minutes>("45").is_err());
 }
@@ -276,6 +267,25 @@ fn project_and_workspace_cycle_fields() {
     );
 }
 
+#[test]
+fn issue_numbers_as_people_type_them() {
+    for text in ["Z-42", "z42", "Z 42", " zck-42 "] {
+        assert_eq!(Ref::typed_issue(text), Some(42), "{text}");
+    }
+    for text in [
+        "42",
+        "z",
+        "Z-",
+        "Z-0",
+        "Z-+4",
+        "Z-4x",
+        "zoo 42",
+        "Z-4294967296",
+    ] {
+        assert_eq!(Ref::typed_issue(text), None, "{text}");
+    }
+}
+
 /// Released listeners refuse a field they do not know. So the new fields travel only when there
 /// is something in them, and the reply to a beat never has any.
 #[test]
@@ -298,6 +308,26 @@ fn receipts_and_lines_are_optional() {
     assert_eq!(
         to_value(from_value::<SessionBeatInput>(beat.clone()).unwrap()).unwrap(),
         beat
+    );
+    // A released program names none, a newer one does.
+    let mut told = beat;
+    told["client"] = json!("codex");
+    assert_eq!(
+        to_value(from_value::<SessionBeatInput>(told.clone()).unwrap()).unwrap(),
+        told
+    );
+    // The agent's own record carries one short word, and nothing at all where none is known.
+    let agent = json!({"id":Id::nil(),"rev":"1","name":"build-01","handle":"build-01",
+        "kind":"agent","capabilities":[],"enabled":true,"targets":[],"sessions":[],"keys":[]});
+    assert_eq!(
+        to_value(from_value::<ActorDetail>(agent.clone()).unwrap()).unwrap(),
+        agent
+    );
+    let mut used = agent;
+    used["client"] = json!("claude");
+    assert_eq!(
+        to_value(from_value::<ActorDetail>(used.clone()).unwrap()).unwrap(),
+        used
     );
     let brief =
         json!({"actor":Id::nil(),"through":"0","open":[],"unread":[],"changes":[],"more":false});

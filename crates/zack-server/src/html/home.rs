@@ -213,6 +213,7 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
                 Ok(page(200, "Signed in as you", &body))
             }
             Some(caller) => overview(&app, &caller).await,
+            None if crate::people::waiting(&app).await? => Ok(people::nobody_yet()),
             None => Ok(front("/").show(&app, &parts, 200, None)),
         }
     };
@@ -261,10 +262,11 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/agents\">Agents</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
+        mark::one("slack"),
         csrf(app, &holder(caller), "/logout")
     );
     Ok(phone::shell(200, "Inbox", "/", 0, &main))
@@ -377,12 +379,14 @@ pub(super) fn list<T>(
             href,
             title,
             detail,
+            from_agent,
             chip,
         } = item(row);
         let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
+            "<li><a href=\"{}\"><span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}</span></a></li>",
             esc(&href),
             cut(&title, 180),
+            logo(from_agent.as_deref()),
             cut(&detail, 160),
             esc(&chip)
         );
@@ -410,6 +414,8 @@ pub(super) struct Item {
     pub href: String,
     pub title: String,
     pub detail: String,
+    /// For an agent the detail names first: the word its logo, which leads the line, goes by.
+    pub from_agent: Option<String>,
     pub chip: String,
 }
 fn joined(parts: &[Option<String>]) -> String {
@@ -437,6 +443,7 @@ pub(super) async fn needs(
     sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
+                  CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
                   CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
@@ -457,7 +464,7 @@ pub(super) async fn needs(
                WHEN 'takeover' THEN false
                ELSE r.state='pending' AND coalesce(r.deadline>now(),true) END
            UNION ALL
-           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,0,
+           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
@@ -518,6 +525,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
+            from_agent: row.get("tool"),
             chip: chip(kind).into(),
         }
     }))
@@ -558,6 +566,7 @@ pub(super) async fn issues(
             Some(format!("Z-{}", row.get::<i64, _>("number"))),
             row.get("project"),
         ]),
+        from_agent: None,
         chip: words(row.get("status")),
     }))
 }
@@ -588,6 +597,7 @@ pub(super) async fn pages(
         href: format!("/wiki/{}", row.get::<&str, _>("name")),
         title: row.get("title"),
         detail: row.get("slug"),
+        from_agent: None,
         chip: match row.get("scope") {
             "private" => "Private".into(),
             _ => "Shared".into(),
@@ -738,7 +748,7 @@ pub(super) async fn issue_page(
     if let Some(proof) = &proof {
         cited = rights::cited(&mut tx, &viewer, Some(id), &proof.source_ref).await?;
         if let Some(actor) = proof.who {
-            who = Some(actor_name(&mut tx, viewer.workspace, actor).await?);
+            who = Some(super::actor(&mut tx, viewer.workspace, actor).await?.0);
         }
     }
     let within = (&mut tx, &viewer);
