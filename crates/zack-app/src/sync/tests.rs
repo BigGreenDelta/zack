@@ -218,6 +218,8 @@ struct Fake {
     down: bool,
     /// Answer nobody.
     gone: bool,
+    /// Take every request and never answer.
+    hang: bool,
     /// Pulls bring nothing new.
     quiet: bool,
     /// Workspace, actor and connection behind a token. Every other token is [1, 2, 3].
@@ -280,6 +282,11 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     }
     let mut f = fake.lock().unwrap();
     if f.gone {
+        return;
+    }
+    if f.hang {
+        drop(f);
+        std::thread::sleep(Wait::from_secs(20));
         return;
     }
     let token = head
@@ -744,7 +751,14 @@ fn a_cleartext_server_gets_no_request_and_no_key_value() {
         base_rev: "4".into(),
     };
     store.push(&write).unwrap();
-    let mut w = Worker::new(login(&remote), client(), store, out, Box::new(|| {}));
+    let mut w = Worker::new(
+        login(&remote),
+        client(),
+        store,
+        out,
+        Box::new(|| {}),
+        Arc::default(),
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -2499,6 +2513,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         bound: false,
         legacy: vec![],
         tx,
+        hurry: Arc::default(),
         rx,
         sent: 0,
         reported_stop: false,
@@ -2507,4 +2522,78 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
     handle.send("issue.create", "0".into(), json!({}));
     assert!(matches!(&handle.drain()[..],[News::Locked(t)] if t.contains("Restart")));
     assert!(handle.drain().is_empty());
+}
+
+/// Asks the window to quit, as the desktop does. How long it took, and whether it may go.
+fn quit(ui: &mut Window) -> (Wait, rune::QuitResponse) {
+    let (start, mut answer) = (Instant::now(), None);
+    ui.update(|s, tx| {
+        let asked = crate::platform::leave::quit(s, rune::QuitReason::User, tx);
+        answer = Some(asked);
+    });
+    (start.elapsed(), answer.unwrap())
+}
+
+/// The server takes requests and never answers. The window does not wait for it, and takes along
+/// neither the edit that is on its way nor the one still in an open field.
+#[test]
+fn a_window_that_goes_leaves_its_edits_on_the_disk() {
+    let (fake, device, mut ui) = open_window();
+    fake.lock().unwrap().hang = true;
+    write_to(&mut ui, "");
+    // The worker is inside a request now.
+    std::thread::sleep(Wait::from_millis(300));
+    ui.update(|s, _| s.desc_edit = rune::TextEdit::new("Typed and never left"));
+    let (took, answer) = quit(&mut ui);
+    assert_eq!(answer, rune::QuitResponse::Quit);
+    assert!(took < Wait::from_secs(2), "{took:?}");
+    // Read by somebody else, while this process still lives.
+    assert_eq!(kept(&device), (2, 0));
+    assert!(
+        !store::unsent(&device.0.join("replica.sqlite3"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A disk that takes nothing: the window stays and says why, the edit stays on screen, and it is
+/// saved as soon as there is room.
+#[test]
+fn an_edit_the_disk_refuses_keeps_the_window_open() {
+    let (fake, device, mut ui) = open_window();
+    fake.lock().unwrap().down = true;
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    ui.update(|s, _| s.title_edit = rune::TextEdit::new("Mine"));
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+    round_now(&mut ui);
+    let mine = |s: &State| s.db.issue("Z-42").is_some_and(|i| i.title == "Mine");
+    wait(&mut ui, "the edit on screen", mine);
+    assert_eq!(kept(&device).0, 0);
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    assert_eq!(kept(&device).0, 1);
+}
+
+/// Something typed into a dialog that the disk refused is back in the dialog, not lost with it.
+#[test]
+fn a_new_issue_the_disk_refuses_comes_back() {
+    let (_fake, device, mut ui) = open_window();
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    ui.update(|s, tx| {
+        s.run(Act::New("Mine".into()), tx);
+        s.run(Act::Create, tx);
+    });
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    wait(&mut ui, "the draft", |s| {
+        s.draft.title.text == "Mine" && s.holding()
+    });
 }

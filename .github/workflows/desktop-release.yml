@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # Empty: updates are off in every build of this run.
+      update_key: ${{ steps.key.outputs.update_key }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,6 +52,14 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print(f"version={version}", file=out)
           PY
+      # An app trusts the key it was built with for good. So the key is in the repository, and a secret
+      # that does not belong to it ends the run before anything is built.
+      - id: key
+        env:
+          ZACK_UPDATE_KEY: ${{ secrets.ZACK_V2_UPDATE_PRIVATE_KEY }}
+        run: |
+          key=$(python3 -I scripts/desktop/update-key.py)
+          echo "update_key=$key" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -73,7 +83,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       # Built in. Without it the app never looks for updates.
-      ZACK_UPDATE_PUBLIC_KEY: ${{ vars.ZACK_UPDATE_PUBLIC_KEY }}
+      ZACK_UPDATE_PUBLIC_KEY: ${{ needs.version.outputs.update_key }}
       # The server a fresh app offers. Empty in a fork, which then asks for one.
       ZACK_DEFAULT_ORIGIN: ${{ vars.ZACK_DEFAULT_ORIGIN }}
     steps:
@@ -232,10 +242,13 @@ jobs:
       - name: Write the SHA-256 manifest
         working-directory: dist
         run: |
-          files=(zack-* Zack*)
-          # Three bare CLIs and the seven packages.
-          printf '%s\n' "${files[@]}"
-          test "${#files[@]}" = 10
+          files=(
+            zack-{aarch64,x86_64}-apple-darwin zack-x86_64-unknown-linux-gnu
+            Zack.dmg Zack-macos.zip Zack-windows-x64-setup.exe Zack-windows-x64.zip
+            Zack-linux-x64.{tar.gz,tar.zst,AppImage}
+          )
+          # Exactly these, nothing missing and nothing else.
+          diff <(printf '%s\n' "${files[@]}" | sort) <(ls | sort)
           sha256sum "${files[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@v7
@@ -264,33 +277,17 @@ jobs:
           path: dist
       # What installed apps read. The key is not the release key: this one signs updates only.
       - name: Sign the update feed
+        if: needs.version.outputs.update_key != ''
         env:
-          ZACK_UPDATE_KEY: ${{ secrets.ZACK_UPDATE_PRIVATE_KEY }}
-          PUBLIC: ${{ vars.ZACK_UPDATE_PUBLIC_KEY }}
+          ZACK_UPDATE_KEY: ${{ secrets.ZACK_V2_UPDATE_PRIVATE_KEY }}
         run: |
-          if [ -z "$ZACK_UPDATE_KEY" ] || [ -z "$PUBLIC" ]; then
-            echo "::warning::ZACK_UPDATE_PRIVATE_KEY or ZACK_UPDATE_PUBLIC_KEY is not set. This release has no latest.json, so apps do not update themselves."
-            exit 0
-          fi
-          # An app only trusts the public key it was built with, for good. The two have to be a pair.
-          test "$(python3 -I scripts/desktop/update-key.py)" = "$PUBLIC" || {
-            echo "::error::ZACK_UPDATE_PUBLIC_KEY does not belong to ZACK_UPDATE_PRIVATE_KEY."
-            exit 1
-          }
           cargo install $RUNE rune-update --bin rune-update-sign --features manifest-sign
-          at=https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME
-          target() { printf -- '--target\n%s=dist/%s@%s/%s\n' "$1" "$2" "$at" "$2"; }
-          mapfile -t targets < <(
-            target darwin-aarch64 Zack-macos.zip
-            target darwin-x86_64 Zack-macos.zip
-            target windows-x86_64 Zack-windows-x64.zip
-            target linux-x86_64-zst Zack-linux-x64.tar.zst
-            target linux-x86_64-appimage Zack-linux-x64.AppImage
-          )
+          mapfile -t targets < <(python3 -I scripts/desktop/publish-feed.py --targets dist "$GITHUB_REF_NAME")
           # Rising, so an old signed file can never pass for a new one.
           rune-update-sign manifest --app zack --artifact desktop --channel stable \
             --version "$VERSION" --sequence "$GITHUB_RUN_NUMBER" "${targets[@]}" \
             --key-env ZACK_UPDATE_KEY -o dist/latest.json
+          python3 -I scripts/desktop/publish-feed.py --verify dist "$GITHUB_REF_NAME"
           (cd dist && sha256sum latest.json >> SHA256SUMS)
       # An Ed25519 key of its own, never the v1 update key.
       - name: Sign the manifest
@@ -314,8 +311,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          UPDATE_KEY: ${{ needs.version.outputs.update_key }}
         run: |
+          notes="Check downloads against SHA256SUMS."
+          # publish-feed.py knows this sentence. Without it a release without a feed is an error.
+          [ -n "$UPDATE_KEY" ] || notes="This version does not update itself. $notes"
           gh release create "$GITHUB_REF_NAME" dist/* \
             --verify-tag --draft --prerelease --latest=false \
-            --title "Zack v2 desktop $VERSION" \
-            --notes "Check downloads against SHA256SUMS."
+            --title "Zack v2 desktop $VERSION" --notes "$notes"

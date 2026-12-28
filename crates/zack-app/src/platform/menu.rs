@@ -36,7 +36,7 @@ static COMMANDS: &[Command] = &[
         if rune_notify::open_settings().is_err() {
             let text = "Open the notification settings of your system";
             s.say(text, crate::state::ToastAct::None);
-            act(s, tx, Act::CloseOverlay);
+            s.arm(tx);
         }
     }),
     item("File", "New Issue", "n", |s, tx| {

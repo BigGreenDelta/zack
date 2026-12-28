@@ -315,6 +315,9 @@ pub struct State {
 
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
+    /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
+    comment_on: String,
+    comments: HashMap<String, TextEdit>,
     pub query: TextEdit,
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
@@ -336,6 +339,8 @@ pub struct State {
     /// Server typed into the connect sheet.
     pub server: TextEdit,
 
+    /// The server answered since the workspace opened, so what is not here does not exist.
+    pub(crate) current: bool,
     /// Sample data because nothing is connected yet, which the sidebar says.
     pub demo: bool,
     /// Why the workspace was closed: the credentials are somebody else's.
@@ -377,6 +382,10 @@ fn draft() -> Draft {
         lead: String::new(),
         target: String::new(),
     }
+}
+
+fn typed(t: &TextEdit) -> bool {
+    !t.text.trim().is_empty()
 }
 
 impl State {
@@ -425,6 +434,8 @@ impl State {
             drop_on: None,
             reply: HashMap::new(),
             comment: TextEdit::default(),
+            comment_on: String::new(),
+            comments: HashMap::new(),
             query: TextEdit::default(),
             inspector_base: None,
             title_edit: TextEdit::default(),
@@ -443,6 +454,7 @@ impl State {
             key_name: TextEdit::default(),
             key_value: SecretInput::default(),
             server: TextEdit::default(),
+            current: false,
             demo: false,
             locked: None,
             legacy: vec![],
@@ -975,6 +987,58 @@ impl State {
         self.desc_edit = TextEdit::new(d);
     }
 
+    /// Hands every open editor over to the queue.
+    pub(crate) fn commit(&mut self) {
+        self.commit_inspector();
+        self.commit_block();
+    }
+    /// The dialog on screen, also while one of its menus is open.
+    fn dialog(&self) -> Option<&Overlay> {
+        match &self.ov {
+            Some(Overlay::Menu(m)) => m.back.as_deref(),
+            o => o.as_ref(),
+        }
+    }
+    /// The open dialog holds something typed or undecided, so nothing may take its place.
+    pub(crate) fn holding(&self) -> bool {
+        match self.dialog() {
+            Some(Overlay::NewIssue | Overlay::NewProject) => {
+                typed(&self.draft.title) || typed(&self.draft.desc)
+            }
+            Some(Overlay::Question { .. }) => typed(&self.question),
+            Some(Overlay::AddKey { .. }) => typed(&self.key_name) || !self.key_value.is_empty(),
+            Some(Overlay::Connect) => typed(&self.server),
+            Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
+            _ => false,
+        }
+    }
+    /// Typed text that only the memory of this window has, in a word or two.
+    pub(crate) fn unsent(&self) -> Option<&'static str> {
+        let dialog = self.dialog().filter(|_| self.holding());
+        match dialog {
+            Some(Overlay::NewIssue) => return Some("new issue"),
+            Some(Overlay::NewProject) => return Some("new project"),
+            Some(Overlay::AddKey { .. }) => return Some("key"),
+            Some(Overlay::Question { .. }) => return Some("question"),
+            Some(Overlay::Evidence) => return Some("change"),
+            // A conflict is in the store and offered again.
+            _ => {}
+        }
+        if !self.refused_drafts.is_empty() {
+            Some("new issue")
+        } else if typed(&self.comment) || self.comments.values().any(typed) {
+            Some("comment")
+        } else if self.reply.values().any(typed) {
+            Some("answer")
+        } else {
+            None
+        }
+    }
+    /// What an issue is called for good. Its number changes once the server has it.
+    fn thread(&self, id: &str) -> String {
+        self.remote(id).map_or_else(|| id.to_string(), |r| r.id)
+    }
+
     fn commit_block(&mut self) {
         let Some(n) = self.editing.take() else { return };
         let text = self.block_edit.text.clone();
@@ -1258,6 +1322,7 @@ impl State {
             tx.scroll_key_to(k, 20.0);
         }
         self.arm(tx);
+        crate::platform::links::poll(self, tx);
     }
     /// The text field the open dialog starts in.
     fn field(&self) -> Option<&'static str> {
@@ -1310,7 +1375,8 @@ impl State {
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => self.lock(text),
                 sync::News::Link { offline, queued } => {
-                    (self.offline, self.queued) = (offline, queued)
+                    (self.offline, self.queued) = (offline, queued);
+                    self.current |= !offline;
                 }
                 sync::News::Rejected { write, text, stale } => {
                     self.undo.retain_mut(|step| {
@@ -1514,6 +1580,34 @@ impl State {
     }
 
     pub fn apply(&mut self, act: Act) {
+        // One rule for menus, keys, links and clicks: unsent text survives. What a dialog does itself
+        // and what leaves it open is named here, so a new action cannot break the rule.
+        let stays = matches!(
+            act,
+            Act::CloseOverlay
+                | Act::MenuRun(_)
+                | Act::DraftMenu(_)
+                | Act::DraftSet(..)
+                | Act::Create
+                | Act::CreateProject
+                | Act::SubmitEvidence
+                | Act::Ask(_)
+                | Act::KeyCollection(_)
+                | Act::SaveKey
+                | Act::Retry(_)
+                | Act::Undo { .. }
+                | Act::CopyCommand
+                | Act::CopyConnect
+                | Act::CopyPrompt
+                | Act::CopyLink(_)
+                | Act::OpenUrl(_)
+                | Act::Theme(_)
+                | Act::Accent(_)
+                | Act::Mini
+        );
+        if !stays && self.holding() {
+            return self.say("Finish or close this dialog first", ToastAct::None);
+        }
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
             && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
@@ -1703,13 +1797,18 @@ impl State {
                     return;
                 }
                 self.commit_inspector();
-                if self.open.as_ref() != Some(&id) {
+                let thread = self.thread(&id);
+                if self.comment_on != thread {
+                    let text = std::mem::take(&mut self.comment);
+                    let of = std::mem::replace(&mut self.comment_on, thread);
                     if let Some(key) = self.editing_comment.take()
                         && let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key)
                     {
-                        p.input["body"] = json!(self.comment.text);
+                        p.input["body"] = json!(text.text);
+                    } else if typed(&text) {
+                        self.comments.insert(of, text);
                     }
-                    self.comment.clear();
+                    self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
                 self.cur = id.clone();
                 self.open = Some(id);
@@ -2540,6 +2639,12 @@ impl State {
         });
         if self.open.as_deref() == Some(id) {
             self.open = Some(new.clone());
+        }
+        if self.comment_on == id {
+            self.comment_on = new.clone();
+        }
+        if let Some(text) = self.comments.remove(id) {
+            self.comments.insert(new.clone(), text);
         }
         if self.cur == id {
             self.cur = new.clone();

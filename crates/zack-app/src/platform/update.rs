@@ -20,10 +20,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The Ed25519 key that signs releases, base64. Its other half is a secret of the release workflow.
+/// The Ed25519 key that signs releases, base64. The release workflow takes it from
+/// `scripts/desktop/update-key.pub`, and only if it holds the other half too.
 const KEY: Option<&str> = option_env!("ZACK_UPDATE_PUBLIC_KEY");
 /// One release of its own that is no version. Its only file is replaced by every published one, see
-/// `scripts/desktop/publish-feed.sh`. An installed app keeps this address for good, so it must not
+/// `scripts/desktop/publish-feed.py`. An installed app keeps this address for good, so it must not
 /// depend on which release GitHub calls "Latest": other things in this repository are released too.
 const FEED: &str = "https://github.com/duozokker/zack/releases/download/app-updates/latest.json";
 /// Where this build looks. Only `scripts/desktop/prove-update.py` builds with another address.
@@ -246,6 +247,10 @@ pub fn check(s: &mut State, tx: &mut Tx) {
 }
 /// Restart into the version that waits.
 pub fn restart(s: &mut State, tx: &mut Tx) {
+    if s.shell.update.service.is_some() && !s.shell.leave.alone() {
+        let text = "Another Zack window is open. Close it, then restart to update";
+        return say(s, tx, text);
+    }
     if let Some(u) = &mut s.shell.update.service {
         s.shell.update.install = Some(u.install());
         poll(s, tx);
@@ -291,7 +296,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if let Err(e) = done {
             tracing::warn!("update not installed: {e}");
             tx.cancel_quit();
-            words = Some("The update could not be installed. Zack keeps running".into());
+            s.shell.leave.share();
+            // Unsent text is the reason, and the window just said so.
+            if !s.shell.leave.warned() {
+                words = Some("The update could not be installed. Zack keeps running".into());
+            }
         }
     }
     let fresh = proof() && up.install.is_none() && matches!(u.snapshot().state, View::Ready(_));

@@ -61,8 +61,8 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
-fn close(s: &mut State) {
-    s.apply(Act::CloseOverlay);
+fn close(s: &mut State, tx: &mut rune::Tx) {
+    s.run(Act::CloseOverlay, tx);
 }
 /// Popovers opened by pointer grow in 120 ms. Keyboard opens are instant.
 fn grow(s: &State, e: El) -> El {
@@ -89,7 +89,7 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
         .child(body.max_h((size.1 * 0.72).round()).clip_rounded(12.0))
         .role("dialog")
         .label(name.to_string())
-        .modal(true, close);
+        .modal_tx(true, close);
     let scrim = col()
         .absolute(0.0, 0.0)
         .size(size.0, size.1)
@@ -339,7 +339,7 @@ fn menu(s: &State, m: &Menu) -> El {
     });
     grow(
         s,
-        e.modal(true, close)
+        e.modal_tx(true, close)
             .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0),
     )
 }
@@ -486,7 +486,7 @@ fn theme(s: &State) -> El {
         )
         .child(hair(t.line).my(7.0))
         .child(glass(s));
-    let e = sheen(t, overlay(t, e)).raise().modal(true, close);
+    let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
     grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
 }
 

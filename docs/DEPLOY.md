@@ -229,8 +229,7 @@ Settings › Secrets and variables › Actions. Each one is optional. What is mi
 | Name | Kind | What it is |
 |---|---|---|
 | `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` |
-| `ZACK_UPDATE_PRIVATE_KEY` | secret | Ed25519 seed, base64. Signs `latest.json` |
-| `ZACK_UPDATE_PUBLIC_KEY` | **variable** | Its public half, base64. Built into the app. Without it the app never looks for updates |
+| `ZACK_V2_UPDATE_PRIVATE_KEY` | secret | Ed25519 seed, base64. Signs `latest.json`. Its public half is [update-key.pub](../scripts/desktop/update-key.pub) in the repository |
 | `ZACK_DEFAULT_ORIGIN` | **variable** | Address of the server a fresh app offers |
 | `APPLE_CERTIFICATE_P12` | secret | "Developer ID Application" certificate with its private key, exported as `.p12`, then base64 |
 | `APPLE_CERTIFICATE_PASSWORD` | secret | The password of that `.p12` |
@@ -241,13 +240,15 @@ Settings › Secrets and variables › Actions. Each one is optional. What is mi
 
 ```sh
 cargo install --locked --git https://github.com/anomalyco/rune --rev <rev in Cargo.toml> rune-update --bin rune-update-sign --features manifest-sign
-rune-update-sign keygen --out update.seed      # prints the public key
+rune-update-sign keygen --out update.seed      # prints the public key, for update-key.pub
 base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 ```
 
-- **Keep the update key.** An installed app trusts only the key it was built with. Lose it, and every person has to install Zack again by hand.
-- **Publishing is the whole release.** [desktop-publish.yml](../.github/workflows/desktop-publish.yml) then copies `latest.json` to the release `app-updates`, reads it back from the address the app is built with, and fails if that does not name Zack and the new version. It makes no difference whether the release is marked as a prerelease or as the latest one. Installed apps look every four hours. If the workflow is red, they have not heard of the version: run it again with the tag.
+- **Keep the update key.** An installed app trusts only the key it was built with. Lose it, and every person has to install Zack again by hand. So the public half is a line in `scripts/desktop/update-key.pub`, and that line never changes once an app with it is out. Before anything is built the workflow compares the secret with it and stops if they do not belong together. If one of the two is missing, updates are off in that build, the app says so when asked, and the release notes say it too.
+- **To turn updates on, once:** run `rune-update-sign keygen --out update.seed`, commit the printed key as the line in `update-key.pub`, store the content of `update.seed` as `ZACK_V2_UPDATE_PRIVATE_KEY`, and keep a copy where you keep the vault key.
+- **Publishing is the whole release.** [desktop-publish.yml](../.github/workflows/desktop-publish.yml) then checks `latest.json`: all five targets, their signatures against `update-key.pub`, and every download byte for byte. It refuses a version or a sequence that is not higher than the one before, and changes nothing if it cannot read that one. Then it switches the file in the release `app-updates`, reads it back from the address the app is built with, and fails if that does not name Zack and the new version. It makes no difference whether the release is marked as a prerelease or as the latest one. Installed apps look every four hours. If the workflow is red, they have not heard of the version: run it again with the tag.
 - **Never delete, rename or publish anything else in the release `app-updates`.** Installed apps look there and cannot be told another address. The first publication creates it. If you turn on [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases), do it after that: only releases published later are frozen, and a frozen channel can never carry an update. The workflow says so if it happens.
+- **A draft that broke off** while its files were uploaded is never continued. Delete the draft, keep the tag, and run the failed job again.
 - Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
 - **Windows has no CLI yet**, because `zack-cli` refuses to compile outside Unix. `/download` offers exactly what the workflow builds: the app for four targets, and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.

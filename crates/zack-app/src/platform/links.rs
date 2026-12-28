@@ -58,9 +58,9 @@ pub fn opened(s: &mut State, url: &str, tx: &mut Tx) {
     }
 }
 
-/// Brings the window forward, also from the Dock, and goes there once the workspace is known.
-/// `token` is the permission a Linux desktop gives to take the focus.
-pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
+/// Brings the window forward, also from the Dock. `token` is the permission a Linux desktop gives to
+/// take the focus.
+pub(super) fn front(s: &State, token: Option<&str>) {
     if let Some(w) = &s.shell.window {
         w.open();
         match token {
@@ -68,13 +68,31 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
             None => w.focus(),
         }
     }
+}
+/// Goes there once the workspace is known and no dialog holds unsent text. Says so if that is later.
+pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
+    front(s, token);
+    if link == Link::Front {
+        return;
+    }
     s.shell.link = Some(link);
     poll(s, tx);
+    let later = match &s.shell.link {
+        None => return,
+        Some(_) if s.holding() => "The link opens once you finish or close this dialog",
+        Some(_) if s.offline => "The link opens once Zack is connected",
+        Some(_) => return,
+    };
+    s.say(later, ToastAct::None);
+    s.arm(tx);
 }
 
-/// Follows a link that waited for the workspace. True if the screen changed.
-pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+/// Follows a link that waited. True if the screen changed.
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.live.is_some() && s.db.who.is_empty() {
+        return false;
+    }
+    if s.holding() {
         return false;
     }
     let Some(link) = s.shell.link.take() else {
@@ -83,35 +101,46 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.locked.is_some() {
         return false;
     }
-    let missing = |s: &mut State, what: &str| {
-        s.say(
-            format!("This {what} is not in your workspace"),
-            ToastAct::None,
-        );
-        vec![]
+    let (missing, here) = match &link {
+        Link::Front => return false,
+        Link::Go(_) => ("", true),
+        Link::Issue(id) => (
+            "This issue is not in your workspace",
+            s.db.issue(id).is_some(),
+        ),
+        Link::Ask(id) => (
+            "This question is no longer open",
+            s.db.inbox.iter().any(|a| a.id == *id),
+        ),
+        Link::Project(id) => (
+            "This project is not in your workspace",
+            s.db.projects.iter().any(|p| p.id == *id),
+        ),
+        Link::Page(id) => (
+            "This page is not in your workspace",
+            s.db.page(id).is_some(),
+        ),
     };
+    if !here {
+        // What this device remembers may be older than the link. Only the server's answer counts.
+        if s.live.is_some() && !s.current {
+            s.shell.link = Some(link);
+            return false;
+        }
+        s.say(missing, ToastAct::None);
+        s.arm(tx);
+        return true;
+    }
     let acts = match link {
         Link::Front => vec![],
         Link::Go(to) => vec![Act::Go(to)],
-        Link::Issue(id) if s.db.issue(&id).is_some() => vec![Act::Open(id)],
-        Link::Issue(_) => missing(s, "issue"),
-        Link::Ask(id) if s.db.inbox.iter().any(|a| a.id == id) => {
-            vec![Act::Go(Screen::Inbox), Act::Item(id)]
-        }
-        Link::Ask(_) => {
-            s.say("This question is already answered", ToastAct::None);
-            vec![Act::Go(Screen::Inbox)]
-        }
-        Link::Project(id) if s.db.projects.iter().any(|p| p.id == id) => {
-            vec![Act::OpenProject(id)]
-        }
-        Link::Project(_) => missing(s, "project"),
-        Link::Page(id) if s.db.page(&id).is_some() => vec![Act::OpenPage(id)],
-        Link::Page(_) => missing(s, "page"),
+        Link::Issue(id) => vec![Act::Open(id)],
+        Link::Ask(id) => vec![Act::Go(Screen::Inbox), Act::Item(id)],
+        Link::Project(id) => vec![Act::OpenProject(id)],
+        Link::Page(id) => vec![Act::OpenPage(id)],
     };
     s.pointer = false;
     tx.instant();
-    // Also arms the timer of what was said above.
     s.run(Act::CloseOverlay, tx);
     for act in acts {
         s.run(act, tx);
@@ -167,7 +196,7 @@ mod tests {
                 .contains("not in your workspace")
         );
         opened(&mut s, "zack://ask/gone", &mut tx);
-        assert!(s.toast.as_ref().unwrap().text.contains("already answered"));
+        assert!(s.toast.as_ref().unwrap().text.contains("no longer open"));
     }
     #[test]
     fn a_link_waits_for_the_workspace() {
@@ -188,5 +217,90 @@ mod tests {
         assert!(poll(&mut s, &mut tx));
         assert_eq!(s.open.as_deref(), Some("Z-42"));
         assert!(!poll(&mut s, &mut tx));
+        // What this device remembers does not say what exists. The first answer does.
+        for link in ["issue/Z-999", "ask/new", "project/new", "page/new"] {
+            (s.current, s.toast) = (false, None);
+            opened(&mut s, &format!("zack://{link}"), &mut tx);
+            assert!(s.toast.is_none() && s.shell.link.is_some(), "{link}");
+            s.current = true;
+            assert!(poll(&mut s, &mut tx) && s.toast.is_some(), "{link}");
+        }
+    }
+    /// Every dialog, every way to navigate: what was typed is still there, and the link follows later.
+    #[test]
+    fn unsent_text_survives_every_way_to_navigate() {
+        use crate::state::Overlay;
+        use rune::{SecretInput, TextEdit};
+        type Fill = fn(&mut State);
+        let dialogs: [(Act, Fill, &str); 5] = [
+            (
+                Act::New(String::new()),
+                |s| s.draft.title = TextEdit::new("Mine"),
+                "new issue",
+            ),
+            (
+                Act::NewProject,
+                |s| s.draft.desc = TextEdit::new("Mine"),
+                "new project",
+            ),
+            (
+                Act::Status(vec!["Z-42".into()], crate::model::St::Needs),
+                |s| s.question = TextEdit::new("Mine"),
+                "question",
+            ),
+            (
+                Act::AddKey,
+                |s| s.key_value = SecretInput::new("canary-1".to_string()),
+                "key",
+            ),
+            (Act::Connect, |s| s.server = TextEdit::new("mine"), ""),
+        ];
+        let ways: [(&str, fn(&mut State, &mut Tx)); 8] = [
+            ("link", |s, tx| opened(s, "zack://issue/Z-45", tx)),
+            ("missing", |s, tx| opened(s, "zack://ask/gone", tx)),
+            ("front", |s, tx| opened(s, "zack://", tx)),
+            ("menu", |s, tx| s.run(Act::Go(Screen::Wiki), tx)),
+            ("new", |s, tx| s.run(Act::New(String::new()), tx)),
+            ("project", |s, tx| s.run(Act::NewProject, tx)),
+            ("search", |s, tx| s.run(Act::Palette, tx)),
+            ("connect", |s, tx| s.run(Act::Connect, tx)),
+        ];
+        for (open, fill, what) in dialogs {
+            for (way, go) in ways {
+                let (mut s, mut tx) = (State::mock(), Tx::default());
+                s.run(open.clone(), &mut tx);
+                fill(&mut s);
+                let before = format!("{:?}", s.ov);
+                go(&mut s, &mut tx);
+                assert_eq!(format!("{:?}", s.ov), before, "{open:?} {way}");
+                assert!(s.holding(), "{open:?} {way}");
+                assert_eq!(s.unsent().unwrap_or_default(), what, "{way}");
+                assert_eq!(s.screen, Screen::Inbox, "{open:?} {way}");
+                // The person closes the dialog. Only now the link may go on.
+                s.run(Act::CloseOverlay, &mut tx);
+                assert!(s.shell.link.is_none());
+                assert_eq!(s.open.is_some(), way == "link", "{open:?} {way}");
+            }
+        }
+        // A menu of the dialog is part of it.
+        let (mut s, mut tx) = (State::mock(), Tx::default());
+        s.run(Act::New("Mine".into()), &mut tx);
+        s.run(Act::DraftMenu(crate::state::Prop::Who), &mut tx);
+        opened(&mut s, "zack://inbox", &mut tx);
+        assert!(matches!(s.ov, Some(Overlay::Menu(_))) && s.draft.title.text == "Mine");
+    }
+    #[test]
+    fn a_comment_waits_at_its_issue() {
+        use rune::TextEdit;
+        let (mut s, mut tx) = (State::mock(), Tx::default());
+        s.run(Act::Open("Z-42".into()), &mut tx);
+        s.comment = TextEdit::new("Half a thought");
+        opened(&mut s, "zack://issue/Z-45", &mut tx);
+        assert!(s.comment.text.is_empty() && s.unsent() == Some("comment"));
+        opened(&mut s, "zack://wiki", &mut tx);
+        opened(&mut s, "zack://issue/Z-42", &mut tx);
+        assert_eq!(s.comment.text, "Half a thought");
+        s.run(Act::Comment, &mut tx);
+        assert!(s.comment.text.is_empty() && s.unsent().is_none());
     }
 }

@@ -33,4 +33,4 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: scripts/desktop/publish-feed.sh "$TAG"
+      - run: python3 -I scripts/desktop/publish-feed.py "$TAG"

@@ -5,6 +5,7 @@
 pub mod context;
 pub mod frame;
 pub mod glass;
+pub mod leave;
 pub mod links;
 pub mod menu;
 pub mod notify;
@@ -37,6 +38,7 @@ pub struct Shell {
     pub focused: bool,
     /// A link that arrived before the workspace did.
     pub(crate) link: Option<links::Link>,
+    pub(crate) leave: leave::Leave,
     /// Light or dark, as the system last heard it.
     scheme: Option<rune::ColorScheme>,
     pub glass: glass::Glass,
@@ -86,21 +88,24 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     if still() {
         return app;
     }
-    let place = window::Place::load(dir);
+    let place = window::Place::load(dir.clone());
     if let Some(p) = place.placement() {
         app = app.window_placement(p);
     }
     if cfg!(target_os = "macos") {
         // The red button hides the window. The Dock icon brings it back.
-        app = app.keep_running();
+        app = app.keep_running().on_close_request(leave::hide);
     }
     let handle = app.handle();
     notify::on_click(handle.clone());
+    leave::on_signal(handle.clone());
+    let here = leave::Leave::new(dir.as_deref());
     let shell = handle.clone();
     app.on_window(move |w| {
         let w = w.clone();
-        let (place, updates) = (place.clone(), shell.clone());
+        let (place, updates, here) = (place.clone(), shell.clone(), here.clone());
         shell.update(move |s: &mut State, _: &mut Tx| {
+            s.shell.leave = here;
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
@@ -110,7 +115,10 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     .on_ready(|_| rune::handoff::signal_ready())
     .on_focus(|s, focused, _| focus(s, focused))
     .on_placement(window::moved)
+    .on_quit_request_with_reason(leave::quit)
     .on_quit(|s, _| {
+        // Whoever did not ask first, such as a relaunch.
+        let _ = leave::save(s);
         window::save(s);
         s.shell.update.quitting();
     })
