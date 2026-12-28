@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::fmt::Write;
 use std::rc::Rc;
 
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
     let my = s.screen == Screen::My;
     let tabs = if my {
@@ -92,7 +92,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     e = e.child(if s.board {
-        board(s, cx.window_size().0)
+        board(s, room.width)
     } else {
         scroll("issues")
             .role("listbox")
@@ -352,16 +352,11 @@ fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
     }
 }
 
-/// The left edge of a row, up to its status and as high as the row, picks it and never opens it.
-/// The box in it shows only when it is `shown`. The edge is always there and keeps its key, so a
-/// press that arrives together with the pointer ends on what it began on.
-fn pick_edge(s: &State, i: &Issue, shown: bool) -> El {
+/// What picks an issue: the small box, and more room around it for the press. It keeps its key.
+fn pick(s: &State, i: &Issue, shown: bool) -> El {
     let (t, sel) = (&s.t, s.sel.contains(&i.id));
     let e = row()
         .key(format!("pick-{}", i.id))
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .w(32.0)
-        .pl(8.0)
         .radius(6.0)
         .items_center()
         .children(shown.then(|| checkbox(t, sel).key(format!("box-{}", i.id))))
@@ -374,6 +369,23 @@ fn pick_edge(s: &State, i: &Issue, shown: bool) -> El {
     } else {
         e.focusable(false)
     }
+}
+/// The left edge of a row, up to its status and as high as the row, picks it and never opens it.
+/// The box in it shows only when it is `shown`. The edge is always there and keeps its key, so a
+/// press that arrives together with the pointer ends on what it began on.
+fn pick_edge(s: &State, i: &Issue, shown: bool) -> El {
+    pick(s, i, shown)
+        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+        .w(32.0)
+        .pl(8.0)
+}
+/// The box on a card, left of the badge. What takes the press is 28 px wide and high, so a press
+/// beside the small box picks too and never opens the card.
+fn pick_corner(s: &State, i: &Issue) -> El {
+    pick(s, i, true)
+        .pin(None, Some(6.0), Some(32.0), None)
+        .size(28.0, 28.0)
+        .justify_center()
 }
 pub fn issue_row(s: &State, i: &Issue) -> El {
     let t = &s.t;
@@ -473,10 +485,9 @@ fn approve(s: &State, i: &Issue) -> El {
 
 /// The room for a title on a card: the same shares as the layout below, so it can be cut between
 /// words before it is drawn.
-pub(super) fn title_width(s: &State, width: f32, columns: usize, rail: bool) -> f32 {
+pub(super) fn title_width(width: f32, columns: usize, rail: bool) -> f32 {
     let n = columns as f32;
-    let side = if s.mini { 52.0 } else { 220.0 };
-    let inner = width - side - 8.0 - 2.0 - 24.0 - 8.0 * (n - 1.0);
+    let inner = width - 24.0 - 8.0 * (n - 1.0);
     let share = if rail {
         (inner - 44.0) / (n - 1.0)
     } else {
@@ -497,7 +508,7 @@ pub(super) fn columns(key: &str) -> El {
 
 fn board(s: &State, width: f32) -> El {
     let t = &s.t;
-    let line = title_width(s, width, St::ORDER.len(), s.fold.contains(&St::Done));
+    let line = title_width(width, St::ORDER.len(), s.fold.contains(&St::Done));
     columns("board").children(St::ORDER.into_iter().zip(s.by_state()).map(|(st, list)| {
         let over = s.drop_on == Some(st);
         let head = state_head(t, st, list.len());
@@ -621,6 +632,14 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .mb(8.0),
         )
         .child(foot);
+    let sel = s.sel.contains(&i.id);
+    if sel {
+        e = e.fill(t.accent.tint);
+    }
+    if !s.sel.is_empty() {
+        // Last and with a key, so the rest of the card keeps its place and its identity.
+        e = e.child(pick_corner(s, i));
+    }
     let edge = if s.cur == i.id { t.accent.mark } else { t.line };
     e = if i.draft {
         e.border(1.0, t.draft).border_dash(2.0, 3.0)
@@ -633,12 +652,13 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     e.key(format!("row-{}", i.id))
         .role("option")
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
+        .checked(sel)
         .on_hover_change(hover_cursor(i.id.clone()))
         .on_press(open(i.id.clone()))
 }
 
 /// Floating bar for the selection.
-fn capsule(s: &State) -> El {
+pub fn capsule(s: &State) -> El {
     let t = &s.t;
     let b = |l: &str, p: Prop| {
         button(t, Kind::Quiet, None, l, "", Act::BulkMenu(p)).key(format!("bulk-{p:?}"))
