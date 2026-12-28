@@ -8,6 +8,7 @@ use crate::{
     asks::{self, Answered, Ask, Asks, Left, Read, Receipt, Role, What},
     bridge::{Open, Posted, Prompt},
     client::{Client, backoff},
+    course::{Seen, Watch},
     dir::Dir,
     door::own,
     error::{Error, Result},
@@ -24,7 +25,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc, watch};
-use zack_proto::{Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, Time, WaitPage};
+use zack_proto::{
+    Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, Time, WaitPage,
+    now::{Did, Doing, Heard, SESSIONS, Told},
+};
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
 /// for the answer itself the time to take it.
@@ -32,6 +36,13 @@ const TOGETHER: Duration = Duration::from_millis(1200);
 /// How often a wake-up under way is looked at.
 const CHECK: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_secs(30);
+/// How often the records of open sessions are looked at, together with `CHECK`.
+const GLANCE: Duration = Duration::from_secs(4);
+/// While nothing changes, a session is told anew after this long, with its age.
+const STEP: Duration = Duration::from_secs(15);
+/// A server without a place for what sessions do is asked again after this long. It can be updated.
+const DEAF: Duration = Duration::from_secs(600);
+const NOW: &str = "/api/v1/now";
 /// After a start the open sessions need a moment to find this listener.
 const GATHER: Duration = Duration::from_secs(20);
 /// A request that the server does not know after this long never got there.
@@ -233,6 +244,49 @@ pub struct Waker {
     /// Who is open changed.
     moved: Notify,
 }
+/// What everybody may see of a session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Here {
+    state: Presence,
+    listener: bool,
+    on: Option<Id>,
+}
+impl Here {
+    const GONE: Self = Self {
+        state: Presence::Idle,
+        listener: false,
+        on: None,
+    };
+}
+/// What the server was told about the sessions here, and what their records said last.
+#[derive(Default)]
+struct Course {
+    watches: HashMap<Id, Watch>,
+    seen: HashMap<Id, (Seat, Seen)>,
+    told: BTreeMap<Id, (Here, Instant)>,
+    did: HashMap<Id, (Option<Doing>, Instant)>,
+    deaf: Option<Instant>,
+}
+impl Course {
+    fn deaf(&self) -> bool {
+        self.deaf.is_some_and(|at| at.elapsed() < DEAF)
+    }
+    /// Reads what is new in the records of these sessions.
+    async fn look(&mut self, open: HashMap<Id, Seat>) {
+        let mut watches = std::mem::take(&mut self.watches);
+        (self.watches, self.seen) = blocking(move || {
+            watches.retain(|id, _| open.contains_key(id));
+            let look = |(id, seat): (Id, Seat)| {
+                let watch = watches.entry(id);
+                let seen = watch.or_insert_with(|| Watch::new(seat.clone())).look();
+                (id, (seat, seen))
+            };
+            let seen = open.into_iter().map(look).collect();
+            (watches, seen)
+        })
+        .await;
+    }
+}
 struct Watched {
     /// Since when this process knows it, and how old it was then.
     since: Instant,
@@ -301,6 +355,11 @@ impl Waker {
             error = self.deliver() => error,
             error = self.presence() => error,
         }
+    }
+
+    /// See `Asks::is_on`.
+    pub fn is_on(&self, issue: Id, seat: Option<&Seat>) {
+        self.asks.is_on(issue, seat.map(Seat::id));
     }
 
     // ---- Who is open ----
@@ -529,7 +588,7 @@ impl Waker {
             }
             let input = json!({"session_id":known,"state":Presence::Idle,
                 "listener":false,"receipts":[receipt]});
-            let reply = self.client.call_op("session.beat", &input, None).await?;
+            let reply = asks::beat(&self.client, input, self.asks.on(known)).await?;
             // Not decided for the server yet. Its next signal about it brings us back here.
             let owed = reply.data()["undecided"].as_array();
             if !owed.is_some_and(|ids| ids.contains(&json!(id))) {
@@ -545,7 +604,10 @@ impl Waker {
         let mut news: Vec<Receipt> = ids.iter().map(new).collect();
         let open = matches!(self.place(seat), Place::Here(_));
         let state = if open { "working" } else { "idle" };
-        asks::report(&self.client, seat.id(), state, open, &mut news).await?;
+        {
+            let (id, news) = (seat.id(), &mut news);
+            asks::report(&self.client, id, self.asks.on(id), state, open, news).await?;
+        }
         let owed = |id: &Id| news.iter().any(|r| r.request == *id);
         held(&self.warned).extend(ids.into_iter().filter(|id| !owed(id)));
         Ok(())
@@ -1270,7 +1332,8 @@ impl Waker {
         let recent = chrono::Duration::days(RECENT_DAYS);
         desk.receipts.retain(|r| crate::now() - r.at < recent);
         let news = &mut desk.receipts;
-        let told = asks::report(&self.client, desk.seat.id(), state, open, news).await;
+        let id = desk.seat.id();
+        let told = asks::report(&self.client, id, self.asks.on(id), state, open, news).await;
         self.save(desk)?;
         match told {
             Err(e) if e.is_final() => Err(e),
@@ -1329,45 +1392,62 @@ impl Waker {
         Ok(())
     }
 
-    /// Tells the server which sessions are open, which wait, and what stands in their windows.
+    /// Tells the server which sessions are open, which wait, what each one does and what stands in
+    /// their windows.
     async fn presence(&self) -> Error {
-        let mut told: BTreeMap<Id, (Presence, bool, Instant)> = BTreeMap::new();
+        let mut course = Course::default();
         let mut prompts: HashMap<Id, Instant> = HashMap::new();
         loop {
             let result = async {
-                self.beats(&mut told).await?;
+                self.beats(&mut course).await?;
                 self.windows(&mut prompts).await
             };
-            match result.await {
+            let wait = match result.await {
                 Err(e) if e.is_final() => return e,
-                Err(e) => eprintln!("Presence: {e}"),
-                Ok(()) => {}
-            }
-            let _ = tokio::time::timeout(BEAT, self.moved.notified()).await;
+                Err(e) => {
+                    eprintln!("Presence: {e}");
+                    BEAT
+                }
+                Ok(()) if course.watches.is_empty() || course.deaf() => BEAT,
+                Ok(()) => GLANCE,
+            };
+            let _ = tokio::time::timeout(wait, self.moved.notified()).await;
             // Several changes at once are one look.
             tokio::time::sleep(CHECK).await;
         }
     }
-    fn sessions(&self) -> Result<BTreeMap<Id, (Presence, bool)>> {
-        let mut waits: HashMap<Id, (bool, &'static str)> = HashMap::new();
+    /// `works` is what the record of a session says about it, for a client that writes that down.
+    fn sessions(&self, works: impl Fn(Id) -> Option<bool>) -> Result<BTreeMap<Id, Here>> {
+        let mut waits: HashMap<Id, bool> = HashMap::new();
         let mut now = BTreeMap::new();
         let recent = chrono::Duration::days(RECENT_DAYS);
+        let here = |id, state, listener| Here {
+            state,
+            listener,
+            on: self.asks.on(id),
+        };
         for ask in self.asks.list()? {
             let asked = matches!(ask.role, Role::Asked | Role::Claimed) && ask.answered.is_none();
             if asked && crate::now() - ask.at < recent {
-                let entry = waits.entry(ask.seat.id()).or_insert((false, ""));
-                entry.0 |= ask.person;
-                now.insert(ask.seat.id(), (Presence::Idle, !ask.seat.hosted));
+                let id = ask.seat.id();
+                *waits.entry(id).or_default() |= ask.person;
+                now.insert(id, here(id, Presence::Idle, !ask.seat.hosted));
             }
         }
         for open in held(&self.peers).values().flat_map(|p| &p.open) {
-            now.insert(open.seat.id(), (open.state, true));
+            let id = open.seat.id();
+            let state = match (open.state, works(id)) {
+                (Presence::Working | Presence::Idle, Some(true)) => Presence::Working,
+                (Presence::Working | Presence::Idle, Some(false)) => Presence::Idle,
+                (state, _) => state,
+            };
+            now.insert(id, here(id, state, true));
         }
-        for (id, (state, _)) in &mut now {
-            if *state == Presence::Idle
-                && let Some((person, _)) = waits.get(id)
+        for (id, here) in &mut now {
+            if here.state == Presence::Idle
+                && let Some(person) = waits.get(id)
             {
-                *state = match person {
+                here.state = match person {
                     true => Presence::WaitingForHuman,
                     false => Presence::HandingOff,
                 };
@@ -1375,30 +1455,92 @@ impl Waker {
         }
         Ok(now)
     }
-    async fn beats(&self, told: &mut BTreeMap<Id, (Presence, bool, Instant)>) -> Result<()> {
-        let now = self.sessions()?;
-        let gone: Vec<Id> = told
-            .keys()
-            .filter(|id| !now.contains_key(id))
-            .copied()
-            .collect();
-        for id in gone {
-            self.beat(id, Presence::Idle, false).await?;
-            told.remove(&id);
+    fn open(&self) -> HashMap<Id, Seat> {
+        let peers = held(&self.peers);
+        let open = peers.values().flat_map(|p| &p.open);
+        open.map(|o| (o.seat.id(), o.seat.clone())).collect()
+    }
+    async fn beats(&self, course: &mut Course) -> Result<()> {
+        course.look(self.open()).await;
+        // Claude Code says itself whether it is at work, and better than its record.
+        let works = |id| {
+            let (seat, seen) = course.seen.get(&id)?;
+            seen.works.filter(|_| seat.host == Host::Codex)
+        };
+        let now = self.sessions(works)?;
+        let gone = course.told.keys().filter(|id| !now.contains_key(id));
+        for id in gone.copied().collect::<Vec<_>>() {
+            self.beat(id, Here::GONE).await?;
+            course.told.remove(&id);
         }
-        for (id, (state, listener)) in now {
-            let known = told
-                .get(&id)
-                .is_some_and(|(s, l, at)| (*s, *l) == (state, listener) && at.elapsed() < BEAT);
-            if !known {
-                self.beat(id, state, listener).await?;
-                told.insert(id, (state, listener, Instant::now()));
+        for (id, here) in &now {
+            let told = course.told.get(id);
+            if !told.is_some_and(|(old, at)| old == here && at.elapsed() < BEAT) {
+                self.beat(*id, *here).await?;
+                course.told.insert(*id, (*here, Instant::now()));
+            }
+        }
+        self.tell(course, &now).await
+    }
+    /// What each session does, and by that also that it is still there. The whole beat above is only
+    /// for a change that everybody sees: it is a write like any other, with a receipt.
+    async fn tell(&self, course: &mut Course, now: &BTreeMap<Id, Here>) -> Result<()> {
+        if course.deaf() {
+            return Ok(());
+        }
+        let here = now.iter().filter(|(_, here)| here.listener);
+        let all: Vec<(Id, Seen)> = here
+            .map(|(id, _)| {
+                let seen = course.seen.get(id).map(|(_, seen)| seen.clone());
+                (*id, seen.unwrap_or_default())
+            })
+            .collect();
+        course.did.retain(|id, _| now.contains_key(id));
+        let due = |(id, seen): &(Id, Seen)| {
+            let did = course.did.get(id);
+            did.is_none_or(|(old, at)| *old != seen.doing || at.elapsed() >= STEP)
+        };
+        if !all.iter().any(due) {
+            return Ok(());
+        }
+        for part in all.chunks(SESSIONS) {
+            let did = part.iter().map(|(session, seen)| Did {
+                session: *session,
+                doing: seen.doing.clone(),
+                ago: seen.sign.map(|sign| {
+                    let ago = (crate::now() - sign).num_seconds();
+                    ago.clamp(0, i64::from(u32::MAX)) as u32
+                }),
+            });
+            let sessions = did.collect();
+            let heard = match self.client.tell(NOW, &Told { sessions }).await {
+                Ok(heard) => serde_json::from_value(heard).unwrap_or_default(),
+                // A server from before this line, or from before one of its verbs. The beats go on.
+                Err(e)
+                    if matches!(
+                        e.api_code(),
+                        Some(ErrorCode::NotFound | ErrorCode::InvalidInput)
+                    ) =>
+                {
+                    course.deaf = Some(Instant::now());
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let Heard { known } = heard;
+            for (id, seen) in part {
+                course.did.insert(*id, (seen.doing.clone(), Instant::now()));
+                match course.told.get_mut(id) {
+                    Some((_, at)) if known.contains(id) => *at = Instant::now(),
+                    // It has lost sight of this one, so the next look sends everything.
+                    _ => drop(course.told.remove(id)),
+                }
             }
         }
         Ok(())
     }
-    async fn beat(&self, id: Id, state: Presence, listener: bool) -> Result<()> {
-        let input = json!({"session_id":id,"state":state,"listener":listener});
+    async fn beat(&self, id: Id, here: Here) -> Result<()> {
+        let input = json!({"session_id":id,"state":here.state,"listener":here.listener});
         // The program of an open session is what its agent's logo shows.
         let host = held(&self.peers)
             .values()
@@ -1408,21 +1550,18 @@ impl Waker {
         if let Some(host) = host {
             let mut named = input.clone();
             named["client"] = json!(host);
-            match self.client.call_op("session.beat", &named, None).await {
+            match asks::beat(&self.client, named, here.on).await {
                 // A server from before this field refuses the whole beat.
                 Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
                 told => return told.map(drop),
             }
         }
-        self.client
-            .call_op("session.beat", &input, None)
-            .await
-            .map(drop)
+        asks::beat(&self.client, input, here.on).await.map(drop)
     }
     /// The last word before this listener ends.
     pub async fn goodbye(&self) {
-        for (id, _) in self.sessions().unwrap_or_default() {
-            let _ = self.beat(id, Presence::Idle, false).await;
+        for (id, _) in self.sessions(|_| None).unwrap_or_default() {
+            let _ = self.beat(id, Here::GONE).await;
         }
     }
     /// A client that asks in its own window stops there, and nobody in the app would know.

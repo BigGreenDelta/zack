@@ -234,6 +234,7 @@ impl Runner {
     /// First the worktree and then, after another look at the issue, the client.
     async fn start(&self, mut run: Run) -> Result<Duration> {
         let begun = if run.prepared {
+            self.waker.is_on(run.issue, Some(&run.seat));
             let allowed = Allowed::first(&run.seat);
             let session = run.seat.session.clone();
             let prompt = prompt(&run);
@@ -265,6 +266,7 @@ impl Runner {
     }
     /// Ends the client and all it started, politely first. It is over when this returns.
     async fn end(&self, run: &Run) -> Result<()> {
+        self.waker.is_on(run.issue, None);
         let begun = Instant::now();
         for n in 0..40 {
             // By the clock: with many turns the search itself takes time.

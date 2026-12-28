@@ -5,7 +5,7 @@ use crate::{
     proof::{ProofKey, random_hex},
 };
 use reqwest::{Method, Response, Url, header};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
@@ -775,10 +775,18 @@ impl Client {
     }
     /// A route that is no operation.
     pub async fn route(&self, method: Method, target: &str) -> Result<Value> {
+        self.exchange_at(method, target, b"").await
+    }
+    /// The same with something to tell. It is sent once: what is true now is old the next time.
+    pub async fn tell(&self, target: &str, body: &impl Serialize) -> Result<Value> {
+        let body = serde_json::to_vec(body).map_err(|_| Error::invalid("invalid input"))?;
+        self.exchange_at(Method::POST, target, &body).await
+    }
+    async fn exchange_at(&self, method: Method, target: &str, body: &[u8]) -> Result<Value> {
         let request = Request {
             method,
             target,
-            body: b"",
+            body,
             headers: vec![],
             timeout: Some(TIMEOUT),
         };
