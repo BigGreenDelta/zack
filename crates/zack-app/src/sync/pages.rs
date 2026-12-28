@@ -216,10 +216,10 @@ impl Work {
         };
         k.key = uuid::Uuid::new_v4().to_string();
     }
-    /// What was written behind a kept edit belongs to it, whenever that was. Not what was `sent` and
-    /// may have arrived. False when there is nothing like that.
-    pub(super) fn fold(&mut self, sent: impl Fn(&str) -> bool) -> bool {
-        let more = |q: &Queued| writes(&q.write.input) && !sent(&q.write.key);
+    /// What was written behind a kept edit belongs to it, whenever that was. Not what may have
+    /// arrived. False when there is nothing like that.
+    pub(crate) fn fold(&mut self) -> bool {
+        let more = |q: &Queued| writes(&q.write.input) && !q.sent;
         if self.kept.is_empty() || !self.queue.iter().any(more) {
             return false;
         }
@@ -253,7 +253,7 @@ impl Work {
                 self.kept[0].remote = why.clone();
             }
         }
-        self.fold(|_| false);
+        self.fold();
         true
     }
     fn shown(&self) -> Option<Kept> {
@@ -379,6 +379,9 @@ pub(super) struct Attempt {
     pub restores: Option<String>,
     /// No earlier request can have arrived.
     pub first: bool,
+    /// This request set the mark on the disk that it may have arrived. Another window can have set one
+    /// for the same request, and that one is not ours to take away.
+    pub marked: bool,
 }
 
 impl Worker {
@@ -392,7 +395,8 @@ impl Worker {
         seen: &Seen,
     ) -> rusqlite::Result<()> {
         let unsent = &self.unsent;
-        let free = |q: &Queued| unsent.contains(&q.write.key);
+        // Another window may have sent it meanwhile.
+        let free = |q: &Queued| unsent.contains(&q.write.key) && !q.sent;
         let new = self.store.work(p.subject(), |w| {
             let mut p = p.clone();
             w.other.retain(|k| replaces != Some(&*k.key));
@@ -421,6 +425,7 @@ impl Worker {
             w.queue.push(Queued {
                 attempt: p.key.clone(),
                 write: p,
+                sent: false,
                 restores: seen.restores.clone(),
                 seen: seen.row.as_deref().cloned(),
             });
@@ -437,7 +442,7 @@ impl Worker {
     /// `p` did not leave after all. What was typed while it was tried is part of it again.
     pub(super) fn join_next(&mut self, p: &Pending) {
         let unsent = &self.unsent;
-        let free = |q: &Queued| unsent.contains(&q.write.key) && plain(&q.write.input);
+        let free = |q: &Queued| unsent.contains(&q.write.key) && !q.sent && plain(&q.write.input);
         let done = self.store.work(p.subject(), |w| {
             let at = w.queue.iter().position(|q| q.write.key == p.key);
             if let Some([first, next, ..]) = at.and_then(|n| w.queue.get_mut(n..))
@@ -458,12 +463,16 @@ impl Worker {
     pub(super) async fn save_page(
         &mut self,
         p: &mut Pending,
-        mut attempt: Attempt,
+        attempt: &mut Attempt,
         known: &mut HashMap<String, Value>,
     ) -> Res<Value> {
         let id = p.input["id"].as_str().unwrap_or_default().to_string();
         let stale = || Fail::No(json!({"code": "stale_revision"}));
-        let mut now = known.get(&id).cloned();
+        // A save from an old queue does not say what it started from. It goes out as it is.
+        let mut now = known
+            .get(&id)
+            .filter(|_| p.input["base"].is_object())
+            .cloned();
         // The same words again when we do not know whether they arrived.
         if now.is_none() && attempt.first && p.input["base"].is_object() {
             now = match self.away.get(&id) {
@@ -482,16 +491,14 @@ impl Worker {
                 if !rebase(&mut new, &now) {
                     return Err(stale());
                 }
-                self.changed(p, new, &mut attempt)?;
+                self.changed(p, new, attempt)?;
             }
             // A command taken during the last request can have locked the window.
             if !self.proven {
                 return Err(Fail::Later("locked".into()));
             }
             let mut sent = p.clone();
-            for k in ["base", "own", "from"] {
-                sent.input.as_object_mut().and_then(|o| o.remove(k));
-            }
+            sent.input = p.request();
             match self
                 .call(&sent, &attempt.key, attempt.restores.as_deref())
                 .await
@@ -515,7 +522,7 @@ impl Worker {
                             let mut new = p.clone();
                             new.base_rev = e["current_rev"].as_str().unwrap_or("0").into();
                             new.input["expected"] = json!(new.base_rev);
-                            self.changed(p, new, &mut attempt)?;
+                            self.changed(p, new, attempt)?;
                         }
                         found => now = Some(found?["data"].take()),
                     }
@@ -558,7 +565,7 @@ impl Worker {
                     let slug = p.input["slug"].as_str().unwrap_or_default();
                     let mut new = p.clone();
                     new.input["slug"] = json!(format!("{slug}-{tag}"));
-                    self.changed(p, new, &mut attempt)?;
+                    self.changed(p, new, attempt)?;
                 }
                 reply => {
                     if let Some(page) = reply.as_ref().ok().and_then(page_of) {
@@ -586,6 +593,11 @@ impl Worker {
         let key = key.map_err(sql)?;
         attempt.key = key.ok_or_else(|| Fail::No(json!({"code": "stale_revision"})))?;
         *p = new;
+        // Other bytes under another key, so nothing of it can have arrived.
+        attempt.marked = false;
+        let first = self.mark(p, &attempt.key)?;
+        attempt.first = first.ok_or_else(|| Fail::Later("the queue changed".into()))?;
+        attempt.marked = true;
         Ok(())
     }
     async fn read(&mut self, op: &str, body: String) -> Res<Value> {
@@ -607,10 +619,20 @@ impl Worker {
         // Only this window hears the revision of the archive. Who takes it back needs it, also after a
         // restart. Nothing behind this save has left yet.
         let put_away = page.filter(|_| p.input["archived"] == true);
+        let rev = super::own_revision(p, reply);
         let follow = |w: &mut Work| {
             for q in &mut w.queue {
                 if let Some(page) = put_away.filter(|_| q.write.input["archived"] == false) {
                     rebase(&mut q.write, page);
+                }
+                // From an old queue, and written on top of this one. It follows its revision like
+                // every other write. A save that says what it started from is merged instead.
+                let old = !p.is_merged() && !q.write.is_merged() && !q.sent;
+                if let Some(rev) = rev.as_ref().filter(|_| old && q.write.key != p.key)
+                    && q.write.base_rev == p.base_rev
+                {
+                    q.write.base_rev.clone_from(rev);
+                    q.write.input["expected"] = json!(rev);
                 }
             }
         };
@@ -689,8 +711,7 @@ impl Worker {
     }
     /// Whether a page has a kept edit that took in what was written after it, whenever that was.
     pub(super) fn fold(&mut self, page: &str) -> Res<bool> {
-        let sent = &self.uncertain;
-        let more = self.store.work(page, |w| w.fold(|key| sent.contains(key)));
+        let more = self.store.work(page, Work::fold);
         let more = more.map_err(sql)?;
         if more {
             self.tell_work(page).map_err(sql)?;

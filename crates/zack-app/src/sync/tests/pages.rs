@@ -520,7 +520,7 @@ fn work_on_a_page_becomes_one_edit_with_every_word() {
         for p in &others {
             s.push(p).unwrap();
         }
-        s.work(&id, |w| w.fold(|_| false)).unwrap();
+        s.work(&id, |w| w.fold()).unwrap();
         let all = s.conflicts().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].1["input"]["markdown"], md(mine));
@@ -530,7 +530,7 @@ fn work_on_a_page_becomes_one_edit_with_every_word() {
         assert_eq!(left, ["p", "m", "x"]);
         // Typed back to the beginning: nothing waits any more.
         s.push(&edit("back", &md(mine), &md(kept[0].0))).unwrap();
-        assert!(s.work(&id, |w| w.fold(|_| false)).unwrap());
+        assert!(s.work(&id, |w| w.fold()).unwrap());
         assert!(s.conflicts().unwrap().is_empty());
     }
 }
@@ -626,4 +626,89 @@ fn two_edits_with_two_proofs_stay_two() {
         .collect();
     let [one, two] = ["one", "two"].map(|n| json!(n));
     assert_eq!(said, [(&one, &one), (&two, &two)]);
+}
+
+/// An old queue does not say what a page looked like before. The second save was written on top of the
+/// first, so it follows its revision and nobody is asked.
+#[test]
+fn saves_from_an_old_queue_follow_each_other() {
+    let (fake, device, ui) = open_window();
+    drop(ui);
+    let id = uuid::Uuid::from_u128(78);
+    let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    for text in ["one", "one two"] {
+        let input = json!({"id": id, "expected": "0", "slug": "old", "title": "Old",
+            "markdown": text, "purpose": "knowledge", "scope": "workspace"});
+        s.push(&Pending {
+            key: text.into(),
+            op: "page.save".into(),
+            input,
+            base_rev: "0".into(),
+        })
+        .unwrap();
+    }
+    drop(s);
+    let mut ui = window(&device);
+    wait(&mut ui, "both saves", |s| {
+        let f = fake.lock().unwrap();
+        let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+        sent.count() == 2 && s.queued == 0 && kept(&device) == (0, 0)
+    });
+    let f = fake.lock().unwrap();
+    let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+    let sent: Vec<_> = sent
+        .map(|s| [&s.body["expected"], &s.body["markdown"]])
+        .collect();
+    assert_eq!(sent, [["0", "one"], ["1", "one two"]]);
+}
+
+/// A page is brought up to date on this disk and goes out under a new name. If that request certainly
+/// did not arrive, an undo needs no server. What another window sent may still arrive, and stays.
+#[tokio::test]
+async fn a_page_that_never_left_is_taken_back_here() {
+    for elsewhere in [false, true] {
+        let (device, fake, mut worker, other) = recovery_worker().await;
+        worker.undo(vec![other.key]);
+        // The other change is far enough away to be merged without a question.
+        let base = "first\n\nmiddle\n\nlast";
+        let mine = "first one\n\nmiddle\n\nlast";
+        let mut p = edit("a", base, mine);
+        p.input["purpose"] = json!("knowledge");
+        p.input["scope"] = json!("workspace");
+        let mut row = row_of(&p, "2", "first\n\nmiddle\n\nlast theirs");
+        row.data["id"] = p.input["id"].clone();
+        row.data["rev"] = json!("2");
+        let news = edit("news", base, base);
+        let was = news.input["base"].clone();
+        let store = &mut worker.store;
+        store
+            .settle_page(&news, None, &was, Some(&row), |_| {})
+            .unwrap();
+        store.push(&p).unwrap();
+        let connection = worker.login.identity().connection_id;
+        let second = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+        if elsewhere {
+            assert_eq!(second.sending(&p, "a", &connection).unwrap(), Some(true));
+        }
+        deny(&fake, "page.save", 429, "rate_limited");
+        let done = worker.round().await;
+        let refused = worker.store.conflicts().unwrap();
+        assert!(!done && refused.is_empty(), "{refused:?}");
+        let sent = |fake: &Mutex<Fake>| {
+            let f = fake.lock().unwrap();
+            let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+            sent.map(|s| s.body["markdown"].clone()).collect::<Vec<_>>()
+        };
+        let both = "first one\n\nmiddle\n\nlast theirs";
+        let text = if elsewhere { mine } else { both };
+        assert_eq!(sent(&fake), [text]);
+        let marked = |w: &mut Worker| w.store.work(p.subject(), |w| w.queue[0].sent).unwrap();
+        assert_eq!(marked(&mut worker), elsewhere);
+        worker.undo(vec!["a".into()]);
+        let left = second.pending().unwrap().len();
+        assert_eq!(left, usize::from(elsewhere), "only what may have arrived");
+        fake.lock().unwrap().denied.clear();
+        assert!(worker.round().await);
+        assert_eq!(sent(&fake).len(), 1 + usize::from(elsewhere));
+    }
 }

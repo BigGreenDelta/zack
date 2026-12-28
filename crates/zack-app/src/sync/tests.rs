@@ -2806,6 +2806,34 @@ fn another_window_shows_what_the_first_one_pulled() {
     });
 }
 
+/// Work of an earlier connection arrives in a file that is in use, and the server no longer knows
+/// where that file stands. Both are repaired in one round, and not tried again for ever.
+#[test]
+fn work_of_an_earlier_connection_survives_an_old_place_in_the_history() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    drop(ui);
+    let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    s.push(&Pending {
+        key: "late".into(),
+        op: "issue.update".into(),
+        input: edit("Mine"),
+        base_rev: "4".into(),
+    })
+    .unwrap();
+    drop(s);
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute("UPDATE pending SET sent_on='earlier'", [])
+        .unwrap();
+    deny(&fake, "since=4", 410, "cursor_expired");
+    let mut ui = window(&device);
+    wait(&mut ui, "the late work", |s| {
+        fake.lock().unwrap().title == "Mine" && s.queued == 0 && !s.offline
+    });
+}
+
 #[test]
 fn a_closed_worker_never_reports_a_write_as_saved() {
     let (tx, cmds) = chan::unbounded_channel();
@@ -3519,30 +3547,13 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         f.more = vec![lena("9", "Vogt & Sons")];
     }
     act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
-    wait(
-        &mut ui,
-        "compare stages",
-        |s| matches!(&s.ov,Some(crate::state::Overlay::Conflict(p)) if p.op=="contact.save"),
-    );
-    wait(&mut ui, "theirs", |s| {
-        s.db.contact(C1)
-            .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
-    });
-    let labels = words(&mut ui);
-    assert!(
-        labels
-            .iter()
-            .any(|label| label == "Stage: now Lead, yours Offer")
-    );
-    assert!(labels.iter().any(|label| label == "Retry"));
-    let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
-        unreachable!()
-    };
-    let key = p.key.clone();
-    ui.update(|s, tx| s.run(Act::Retry(key), tx));
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
+    assert!(!matches!(
+        ui.state.ov,
+        Some(crate::state::Overlay::Conflict(_))
+    ));
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
     let last = saved.last().unwrap();
     assert_eq!(last.company, None, "theirs stays theirs");
@@ -3907,6 +3918,13 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
             .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:")),
         "{phone:#?}"
     );
+    for (field, value, expected) in [
+        ("scope", json!("private"), "Make private"),
+        ("archived", json!(true), "Remove from project"),
+    ] {
+        let action = show("contact.save", json!({"id":C1,field:value}));
+        assert!(action.iter().any(|label| label == expected), "{action:?}");
+    }
     let lead = show(
         "project.save",
         json!({"id":P1,"lead_id":I9,"target_date":"2027-01-31"}),
@@ -3929,4 +3947,68 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
             .iter()
             .any(|s| s == "Current page" || s == "Your draft")
     );
+}
+
+/// A single round at a time, so automatic retries cannot hide a stuck queue.
+async fn recovery_worker() -> (Device, Arc<Mutex<Fake>>, Worker, Pending) {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let login = device.login();
+    let mut store = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    assert!(store.bind(&login.identity()).unwrap());
+    let mut worker = Worker::new(
+        login,
+        http_client(&origin).unwrap(),
+        store,
+        mpsc::channel().0,
+        Box::new(|| {}),
+        chan::unbounded_channel().1,
+        Arc::new(Notify::new()),
+    );
+    assert!(worker.round().await);
+    let write = Pending {
+        key: "offline-change".into(),
+        op: "issue.update".into(),
+        input: edit("Mine"),
+        base_rev: "4".into(),
+    };
+    worker.store.push(&write).unwrap();
+    (device, fake, worker, write)
+}
+
+#[tokio::test]
+async fn recovery_refreshes_an_expired_cursor_before_replaying() {
+    let (device, fake, mut worker, _) = recovery_worker().await;
+    // A previous connection's queue was found after this installation
+    // had already opened its replica. The server retired that cursor.
+    rusqlite::Connection::open(device.0.join("replica.sqlite3"))
+        .unwrap()
+        .execute("UPDATE pending SET sent_on='previous'", [])
+        .unwrap();
+    fake.lock().unwrap().seen.clear();
+    deny(&fake, "since=4", 410, "cursor_expired");
+    assert!(worker.round().await);
+    let calls = asked(&fake, "old-token");
+    assert!(
+        calls[0].contains("since=4") && calls[1].contains("since=0"),
+        "{calls:?}"
+    );
+    assert_eq!(fake.lock().unwrap().title, "Mine");
+    assert!(worker.store.pending().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
+    let (_device, fake, mut worker, write) = recovery_worker().await;
+    deny(&fake, UPDATE, 429, "rate_limited");
+    assert!(!worker.round().await);
+    assert_eq!(
+        worker.store.pending().unwrap().as_slice(),
+        std::slice::from_ref(&write)
+    );
+    worker.undo(vec![write.key]);
+    assert!(worker.store.pending().unwrap().is_empty());
+    fake.lock().unwrap().denied.clear();
+    assert!(worker.round().await);
+    assert_eq!(fake.lock().unwrap().title, "Verify webhooks");
 }

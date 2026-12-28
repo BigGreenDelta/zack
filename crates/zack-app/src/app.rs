@@ -178,9 +178,9 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
     };
     Some(base.join("zack-app"))
 }
-/// One replica per server, workspace, actor and connection, wherever the profile file is.
+/// One replica per server, workspace, and actor, wherever the profile file is.
 fn replica(login: &Login) -> Option<PathBuf> {
-    Some(data_dir()?.join(login.identity().file_name()))
+    Some(data_dir()?.join(login.identity().work_file()))
 }
 
 static WAKER: OnceLock<Waker> = OnceLock::new();
@@ -225,18 +225,7 @@ pub fn spec() -> AppSpec<State> {
 /// and those a server refused, with what it said.
 fn export(file: &Path) -> Result<String, String> {
     let broken = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-    let queued = store::unsent(file).map_err(|e| broken(&e))?;
-    let mut edits: Vec<_> = queued
-        .into_iter()
-        .map(|p| {
-            serde_json::json!({"key": p.key, "op": p.op, "input": p.input, "base_rev": p.base_rev})
-        })
-        .collect();
-    let refused = store::refused(file).map_err(|e| broken(&e))?;
-    edits.extend(refused.into_iter().map(|(key, local, remote)| {
-        serde_json::json!({"key": key, "op": local["op"], "input": local["input"],
-            "refused": remote})
-    }));
+    let edits = store::export(file).map_err(|e| broken(&e))?;
     serde_json::to_string_pretty(&edits).map_err(|e| broken(&e))
 }
 
@@ -250,7 +239,7 @@ fn window_name(start: &Start, own: Option<&Path>) -> Option<String> {
         Start::Live(login) => {
             let file = login.profile.as_ref().map(|p| p.path.as_path());
             let file = file.filter(|f| Some(*f) == own);
-            Some(file.map_or_else(|| login.identity().file_name(), of))
+            Some(file.map_or_else(|| login.identity().work_file(), of))
         }
     }
 }
@@ -429,11 +418,11 @@ mod tests {
         let mine = open(origin, [1, 2, 3]);
         // Another spelling of the same server in another home is still the same login.
         assert_eq!(mine, open("https://Z.example:443/", [1, 2, 3]));
+        assert_eq!(mine, open(origin, [1, 2, 9]));
         let mut files = vec![
             mine,
             open(origin, [9, 2, 3]),
             open(origin, [1, 9, 3]),
-            open(origin, [1, 2, 9]),
             // One lossy name before: every character but letters and digits became a dash.
             open("https://z-example", [1, 2, 3]),
         ];
@@ -443,7 +432,7 @@ mod tests {
         }
         files.sort();
         files.dedup();
-        assert_eq!(files.len(), 7);
+        assert_eq!(files.len(), 6);
 
         let home = Home::new();
         home.write(
