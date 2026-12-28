@@ -30,6 +30,8 @@ use zack_vault::VaultRoot;
 
 #[path = "flows/key_doors.rs"]
 mod key_doors;
+#[path = "flows/phone.rs"]
+mod phone;
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -3553,8 +3555,15 @@ async fn home_shows_only_what_this_person_may_see() {
     let key = p.batch["id"].as_str().unwrap();
 
     let link = |kind: &str, id: &dyn std::fmt::Display| format!("href=\"/{kind}/{id}\"");
-    let page = lab.get("/", &p.cookie).await.is(200);
-    check_page("home, signed in", &page);
+    let front = async |cookie: &str| {
+        let mut all = lab.get("/", cookie).await.is(200);
+        check_page("home, signed in", &all);
+        for path in ["/find", "/find?show=wiki"] {
+            all.body += &lab.get(path, cookie).await.is(200).body;
+        }
+        all
+    };
+    let page = front(&p.cookie).await;
     for text in [
         link("approve", &key),
         link("approve", &open),
@@ -3600,7 +3609,7 @@ async fn home_shows_only_what_this_person_may_see() {
         let card = lab.get(&format!("/approve/{id}"), &p.cookie).await.is(200);
         assert!(card.body.contains("name=\"action\""), "{id}");
     }
-    let page = lab.get("/", &theirs).await.is(200);
+    let page = front(&theirs).await;
     assert!(page.body.contains("NOORSECRET for noor") && page.body.contains("NOORSECRET issue"));
     assert!(!page.body.contains("MARASECRET") && !page.body.contains(key));
 
@@ -3669,7 +3678,7 @@ async fn home_shows_only_what_this_person_may_see() {
         .unwrap();
     lab.put_page(noor, "mine", "Shared by noor", "workspace", "x")
         .await;
-    let page = lab.get("/", &p.cookie).await.is(200);
+    let page = lab.get("/find?show=wiki", &p.cookie).await.is(200);
     assert!(page.body.contains(&link("wiki", &mine)));
     let page = lab.get(&format!("/wiki/{mine}"), &p.cookie).await.is(200);
     assert!(page.body.contains("MARASECRET text"));
@@ -3718,13 +3727,22 @@ async fn read_only_pages_stay_small_whatever_they_hold() {
     }
     let home = lab.get("/", &cookie).await.is(200);
     check_page("home, hostile", &home);
-    assert_eq!(home.body.matches(" more in the Zack app.").count(), 3);
+    assert!(home.body.contains(" more in the Zack app."));
+    for path in ["/find", "/find?show=wiki", "/find?q=body"] {
+        check_page("find, hostile", &lab.get(path, &cookie).await.is(200));
+    }
     let open = lab.get(&format!("/issues/{issue}"), &cookie).await.is(200);
     check_page("issue, hostile", &open);
-    assert!(open.body.contains("older in the Zack app."));
+    assert!(open.body.contains(" older</a>"));
     let wiki = lab.get("/wiki/p25", &cookie).await.is(200);
     check_page("wiki page, hostile", &wiki);
     assert!(wiki.body.contains("This is not all of it."));
+    // Whoever asks for all of it gets a longer page.
+    for path in ["/wiki/p25".to_owned(), format!("/issues/{issue}")] {
+        let short = lab.get(&path, &cookie).await.is(200).body.len();
+        let all = lab.get(&format!("{path}?all=1"), &cookie).await.is(200);
+        assert!(all.body.len() > 3 * short && all.body.contains("</html>"));
+    }
 }
 
 #[tokio::test]
