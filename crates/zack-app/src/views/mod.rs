@@ -236,11 +236,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::platform::glass::below(s, size, root)
 }
 
+const NOTICE_ICON: f32 = 16.0;
+
 /// How high a notice gets in a column this wide, with the space below it. `action` is as wide as the
 /// button beside the text.
 fn notice_height(text: &str, more: &str, action: f32, width: f32) -> f32 {
     // The padding and the gap.
-    let line = Some((width - 14.0 - 8.0 - 10.0 - action).max(1.0));
+    let around = 14.0 + NOTICE_ICON + 10.0 + 10.0 + 8.0;
+    let line = Some((width - around - action).max(1.0));
     let high = |text: &str, style| rune::text::measure(text, &[], style, line).1;
     high(text, MEDIUM) + 2.0 + high(more, META) + 16.0 + 8.0
 }
@@ -265,9 +268,10 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
         .items_center()
         .radius(10.0)
         .fill(t.panel)
-        .border(1.0, t.line)
+        .border(1.0, t.needs.glyph)
         .role("status")
         .label(text)
+        .child(ic(&icons::WARN, NOTICE_ICON, t.needs.glyph))
         .child(
             col()
                 .grow(1.0)

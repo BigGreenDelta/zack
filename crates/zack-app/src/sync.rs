@@ -12,7 +12,8 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
@@ -24,6 +25,15 @@ mod suggestion;
 const CHANGED_DECISION: &str =
     "This changed before your decision arrived. Check it and decide again if needed.";
 const CHANGED_PROPOSAL: &str = "This proposal changed. Read it again before you decide.";
+
+/// A record the server found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub kind: String,
+    pub id: String,
+    /// It does not contain the words and may not answer the question.
+    pub related: bool,
+}
 
 /// Worker to UI.
 pub enum News {
@@ -63,6 +73,10 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
+    /// What the server found for exactly this text, best first.
+    Found(String, Vec<Hit>),
+    /// Something did not happen. It is said as a warning.
+    Warn(String),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
@@ -163,6 +177,8 @@ pub struct Handle {
     /// What the last sign-in left open about the agents on this computer.
     pub agents: Option<String>,
     tx: chan::UnboundedSender<Cmd>,
+    /// The text of the open search. Only the latest matters, and it never causes a pull.
+    query: watch::Sender<String>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -182,6 +198,7 @@ impl Handle {
             legacy: vec![],
             agents: None,
             tx,
+            query: watch::channel(String::new()).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -331,6 +348,9 @@ impl Handle {
     }
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
+    }
+    pub fn find(&self, query: &str) {
+        self.query.send_replace(query.into());
     }
     pub fn drain(&mut self) -> Vec<News> {
         if self.tx.is_closed() {
@@ -549,7 +569,7 @@ impl Login {
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
         }
-        response(r.body(body), Some(op)).await
+        response(r.body(body), Some(op), &mut None).await
     }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
@@ -615,6 +635,8 @@ pub fn start(
     let agents = profile.and_then(|p| crate::signin::still_open(&p.path));
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
+    let (query, queries) = watch::channel(String::new());
+    let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
     let hurried = hurry.clone();
@@ -625,8 +647,18 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
+            let (found, woken) = (out.clone(), wake.clone());
+            let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
-            rt.block_on(w.run());
+            let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
+                if found.send((0, n, Frame::default())).is_ok() {
+                    (woken.lock().unwrap_or_else(|e| e.into_inner()))();
+                }
+            });
+            rt.block_on(async {
+                tokio::spawn(find);
+                w.run().await;
+            });
             w.store.close();
         })
         .map_err(|e| e.to_string())?;
@@ -635,6 +667,7 @@ pub fn start(
         legacy: legacy.unwrap_or_default(),
         agents,
         tx,
+        query,
         hurry,
         rx,
         sent: 0,
@@ -673,6 +706,8 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
+    /// See [`Db::clock`].
+    clock: Option<(DateTime<Utc>, Instant)>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -768,6 +803,7 @@ impl Worker {
             told: Default::default(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
+            clock: None,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -798,7 +834,7 @@ impl Worker {
             return;
         }
         let Ok(pending) = self.store.pending() else {
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
             ));
         };
@@ -905,7 +941,7 @@ impl Worker {
             return;
         }
         let Ok(rows) = self.store.conflicts() else {
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read unsaved edits. Check disk space and restart Zack.".into(),
             ));
         };
@@ -1016,7 +1052,7 @@ impl Worker {
         }) = self.store.view()
         else {
             self.stale = true;
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read local changes. Check disk space and restart Zack.".into(),
             ));
         };
@@ -1027,7 +1063,8 @@ impl Worker {
             }
         }
         let rows = overlay(rows, &pending);
-        let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        let mut db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        db.clock = self.clock;
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         let mut editable: HashMap<_, _> = rows
@@ -1272,7 +1309,7 @@ impl Worker {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
                 let text = format!("Sync refused: {why}");
-                self.tell(News::Say(text.clone()));
+                self.tell(News::Warn(text.clone()));
                 text
             }
             Fail::Lost(why) => {
@@ -1282,7 +1319,7 @@ impl Worker {
             }
             Fail::Later(e) => {
                 if e.starts_with("local replica:") {
-                    self.tell(News::Say(
+                    self.tell(News::Warn(
                         "Cannot sync local changes. Check disk space and retry.".into(),
                     ));
                 }
@@ -1352,7 +1389,7 @@ impl Worker {
         if !returns {
             self.unstored.push(one);
             if !self.store_rest() {
-                self.tell(News::Say(UNSAVED.into()));
+                self.tell(News::Warn(UNSAVED.into()));
             }
         } else if !self.enqueue(&mut one) {
             self.unsaved = Some(UNSAVED.into());
@@ -1423,7 +1460,7 @@ impl Worker {
                 if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
                     self.publish();
                     self.restore_conflicts();
-                    self.tell(News::Say(
+                    self.tell(News::Warn(
                         "This changed again. Check the latest version.".into(),
                     ));
                 } else {
@@ -1442,7 +1479,7 @@ impl Worker {
     fn noted(&mut self, done: rusqlite::Result<bool>) {
         match done {
             Err(_) => self.refused(UNSAVED),
-            Ok(false) => self.tell(News::Say(
+            Ok(false) => self.tell(News::Warn(
                 "That edit is no longer waiting for retry.".into(),
             )),
             Ok(true) => {}
@@ -1467,7 +1504,10 @@ impl Worker {
         let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
             Ok(true) => "Undo queued",
             Ok(false) => "Unsent changes cancelled",
-            Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                let why = "This action has no further undo.";
+                return self.tell(News::Warn(why.into()));
+            }
             Err(_) => return self.refused("Undo failed. Check disk space and try again."),
         };
         self.tell(News::Say(msg.into()));
@@ -1588,7 +1628,7 @@ impl Worker {
                         own.1 = to;
                     }
                     if inverse && event.is_none() {
-                        self.tell(News::Say(
+                        self.tell(News::Warn(
                             "No undo available. Check the original change.".into(),
                         ));
                     }
@@ -1609,7 +1649,7 @@ impl Worker {
                     {
                         // Not settled: it may be the login that was refused, not this write.
                         if matches!(lost, Fail::Later(_)) {
-                            self.tell(News::Say(format!("Not sent yet. {UNCONFIRMED}")));
+                            self.tell(News::Warn(format!("Not sent yet. {UNCONFIRMED}")));
                         }
                         return Err(lost);
                     }
@@ -1864,7 +1904,17 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let v = match self.receiving(reply(r)).await {
+            let mut clock = None;
+            let v = self.receiving(response(r, None, &mut clock)).await;
+            // The header has whole seconds, so only more than that is news.
+            let news = clock.filter(|(at, now)| {
+                let old = self.clock.map(|(at, then)| at + (*now - then));
+                old.is_none_or(|old| (*at - old).num_seconds().abs() > 1)
+            });
+            if news.is_some() {
+                (self.clock, self.stale) = (news, true);
+            }
+            let v = match v {
                 Err(Fail::No(e))
                     if e["code"] == "cursor_expired"
                         && (since != Seq::ZERO || cursor.is_some()) =>
@@ -2044,9 +2094,13 @@ impl SyncPage {
 
 /// The status decides first. A proxy may refuse us with an empty body or a page of its own.
 async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
-    response(r, None).await
+    response(r, None, &mut None).await
 }
-async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
+async fn response(
+    r: reqwest::RequestBuilder,
+    op: Option<&str>,
+    clock: &mut Option<(DateTime<Utc>, Instant)>,
+) -> Res<Value> {
     let res = r.send().await.map_err(|e| {
         if op.is_some() && !e.is_connect() {
             Fail::Uncertain
@@ -2054,6 +2108,9 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
             Fail::Later(e.without_url().to_string())
         }
     })?;
+    let date = res.headers().get("date").and_then(|d| d.to_str().ok());
+    let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
+    *clock = date.map(|d| (d.to_utc(), Instant::now()));
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -2141,6 +2198,58 @@ fn refused(status: reqwest::StatusCode, body: Option<Value>) -> Value {
         _ => {}
     }
     e
+}
+
+/// Ask the server what the open search means, once typing pauses. Only a confirmed login asks, and
+/// a failure is silent: the window has found what it knows itself already.
+async fn find(
+    logins: watch::Receiver<Option<Login>>,
+    http: reqwest::Client,
+    mut queries: watch::Receiver<String>,
+    tell: impl Fn(News),
+) {
+    while queries.changed().await.is_ok() {
+        // Every further key starts the pause again.
+        while let Ok(more) =
+            tokio::time::timeout(std::time::Duration::from_millis(120), queries.changed()).await
+        {
+            if more.is_err() {
+                return;
+            }
+        }
+        let query = queries.borrow_and_update().clone();
+        let login = logins.borrow().clone();
+        let Some(login) = login.filter(|_| query.chars().count() > 2) else {
+            continue;
+        };
+        let body = json!({"query": query, "kinds": ["issue", "page"], "limit": 8});
+        let asked = login.post(&http, "search", None, None, body.to_string().into_bytes());
+        let answer = tokio::select! {
+            answer = asked => answer,
+            // The text has changed. An answer to the old one is of no use.
+            _ = queries.changed() => {
+                queries.mark_changed();
+                continue;
+            }
+        };
+        // The login may have been refused while the answer was on its way.
+        let same = |l: &Option<Login>| l.as_ref().is_some_and(|l| l.same_credentials(&login));
+        if let Ok(answer) = answer
+            && same(&logins.borrow())
+        {
+            let items = answer["data"]["items"].as_array();
+            let hit = |h: &Value| {
+                let (kind, id) = h["source"]["ref"].as_str()?.split_once(':')?;
+                Some(Hit {
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    related: h["found_by"] == "similarity",
+                })
+            };
+            let hits = items.into_iter().flatten().filter_map(hit).collect();
+            tell(News::Found(query, hits));
+        }
+    }
 }
 
 /// Keep the hint stream open, with a confirmed login only. Any hint only means "pull", so bursts
@@ -2373,7 +2482,9 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "page.save" if p.input["archived"] == true => rows.retain(|r| r.id != id),
+            "page.save" | "contact.save" if p.input["archived"] == true => {
+                rows.retain(|r| r.id != id)
+            }
             "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
@@ -2388,7 +2499,8 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
             }
             "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
-                    !["id", "expected", "base", "own", "archived"].contains(&x.0.as_str())
+                    !["id", "expected", "base", "own"].contains(&x.0.as_str())
+                        && (x.0 != "archived" || p.op == "project.save")
                 }) {
                     set(&mut rows, k, v.clone());
                 }
@@ -2718,10 +2830,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     };
 
     let mut projects: HashMap<String, String> = HashMap::new();
-    for (n, r) in all("project")
-        .filter(|r| r.data["archived"] != true)
-        .enumerate()
-    {
+    for (n, r) in all("project").enumerate() {
         let d = &r.data;
         // A new one has no short name before the server gave it one.
         let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
@@ -2790,6 +2899,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales
         } else {
@@ -2811,7 +2921,12 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             goal: s(&t["goal"]),
         });
     };
+    let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
+    let shut: HashSet<&str> = archived("project").map(|r| r.id.as_str()).collect();
     let cycle = all("cycle").find(|c| {
+        if c.data["project"].as_str().is_some_and(|p| shut.contains(p)) {
+            return false;
+        }
         let at = |k: &str| c.data[k].as_str().and_then(date);
         at("start").is_some_and(|d| d <= today) && at("end").is_some_and(|d| d >= today)
     });
@@ -2991,6 +3106,9 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .flatten()
             .map(&s)
             .collect();
+        let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
+        let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
+        let words = words.filter_map(|c| when(&c.data["at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
@@ -3007,6 +3125,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
+            heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3034,6 +3153,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+            heard: None,
         });
     }
 
@@ -3073,6 +3193,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             Some("handoff" | "takeover") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
             _ if b["notice"] == true => AskKind::Notice,
+            _ if b["several"] == true => AskKind::Multi,
             _ => AskKind::Single,
         };
         let from = person(&d["from"]);
@@ -3100,6 +3221,18 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .flatten()
                 .filter_map(|v| v["ref"].as_str())
         };
+        // An older server says nothing about each key, and hands every key out.
+        let asked = || -> Vec<KeyAsk> {
+            let all = refs().enumerate().map(|(n, name)| KeyAsk {
+                name: name.into(),
+                right: match access["says"][n].as_str() {
+                    Some(says) => says.into(),
+                    None => zack_proto::release_says(None),
+                },
+                on: true,
+            });
+            all.collect()
+        };
         // The page in the browser cuts long texts and sends here for the rest of them.
         let work = || {
             let done = b["success"]
@@ -3126,26 +3259,17 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                     opt("Release without key".into(), "Work only, no access"),
                     opt(format!("Keep it with {from}"), ""),
                 ],
-                vec![],
+                asked(),
             ),
-            AskKind::Keys => {
-                let keys = refs()
-                    .map(|k| KeyAsk {
-                        name: k.rsplit('/').next().unwrap_or(k).into(),
-                        right: k.into(),
-                        on: true,
-                    })
-                    .collect();
-                (
-                    s(&card["summary"]),
-                    format!("{to} {}.", zack_proto::receives(refs().count())),
-                    vec![
-                        opt("Approve".into(), ""),
-                        opt("Decline".into(), "The issue stays blocked"),
-                    ],
-                    keys,
-                )
-            }
+            AskKind::Keys => (
+                s(&card["summary"]),
+                format!("{to} {}.", zack_proto::may_use(refs().count())),
+                vec![
+                    opt("Approve".into(), ""),
+                    opt("Decline".into(), "The issue stays blocked"),
+                ],
+                asked(),
+            ),
             _ => {
                 let mut o: Vec<Opt> = b["options"]
                     .as_array()
@@ -3203,6 +3327,41 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             asks.push((s(&r.data["expires_at"]), ask, false));
         }
     }
+    for r in all("issue").filter(|r| r.data["status"] == "backlog") {
+        let d = &r.data;
+        let due = d["expires_at"].as_str();
+        let due = due.and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+        let left = due.map(|t| t.to_utc() - Utc::now());
+        let soon = left.is_some_and(|t| t > Duration::zero() && t <= Duration::days(2));
+        let from = person([&d["assignee"], &d["creator"]][usize::from(d["assignee"].is_null())]);
+        let boss = db.person(&from).map(|w| &w.boss);
+        if !soon || d["renew_backlog"] == true || from != db.me && boss != Some(&db.me) {
+            continue;
+        }
+        let at = clock(&d["expires_at"]).unwrap_or_default();
+        let ask = Ask {
+            id: format!("backlog-{}", r.id),
+            issue: number(&json!(r.id)),
+            kind: AskKind::Backlog,
+            from,
+            to: db.me.clone(),
+            asked: db.me.clone(),
+            at: String::new(),
+            q: format!("Keep “{}”?", s(&d["title"])),
+            cx: format!("Without an answer it is canceled at {at}."),
+            key: String::new(),
+            collection: String::new(),
+            opts: ["Keep", "Let it go"]
+                .map(|x| Opt::new(x, Does::Answer))
+                .into(),
+            suggested: None,
+            keys: vec![],
+            minutes: None,
+            remote: remote(r),
+            target: None,
+        };
+        asks.push((s(&d["expires_at"]), ask, false));
+    }
     // Nearest deadline first, open-ended questions last.
     asks.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
     for (_, a, snoozed) in asks {
@@ -3218,6 +3377,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     for (from, to, id) in all("request").filter_map(waiting_agent) {
         let (from, to) = (person(from), person(to));
         let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
+        let cards = cards.filter(|c| c.kind != AskKind::Backlog);
         for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
             let also = format!("{from} waits for {to}.");
             if !card.cx.contains(&also) {
@@ -3363,6 +3523,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .filter(|p| slugs.values().any(|x| x == p)),
             id: slug,
             name: s(&d["title"]),
+            private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),
@@ -3397,6 +3558,11 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             filter,
             caption: String::new(),
         });
+    }
+    let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
+    db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));
+    for id in shut.iter().filter_map(|id| projects.get(*id)) {
+        db.archive_project(id);
     }
     db.derive();
     db

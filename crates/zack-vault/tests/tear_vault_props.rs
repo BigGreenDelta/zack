@@ -51,6 +51,7 @@ fn envelope_roundtrip_and_authentication() {
                 object,
                 name: &name,
                 version,
+                r#use: None,
             };
             // Secret is UTF-8 without NUL. Exercise exact byte lengths including both endpoints.
             let text: String = bytes
@@ -132,6 +133,7 @@ fn arbitrary_binary_payloads() {
                     object,
                     name: "BINARY",
                     version: i as i64 + 1,
+                    r#use: None,
                 };
                 let secret = Secret::new(STANDARD.encode(chunk)).unwrap();
                 let env = crypto::seal(&root, &b, &secret).unwrap();
@@ -300,6 +302,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
             r#ref: "service/TOKEN".parse().unwrap(),
             expected: Rev::ZERO,
             value: Secret::new(CANARY.into()).unwrap(),
+            r#use: None,
         },
     )
     .await
@@ -314,6 +317,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
         minutes: Minutes::Fifteen,
         reason: "test".into(),
         issue: None,
+        show: false,
     };
     let batch = leases::request(&mut tx, &root(), agent, IDEM, request.clone())
         .await

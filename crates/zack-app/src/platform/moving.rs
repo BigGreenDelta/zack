@@ -56,7 +56,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 /// The button. The window stands still for the seconds that it takes, so nobody types meanwhile.
 pub(crate) fn go(s: &mut State, tx: &mut Tx) {
     if s.signing_in() {
-        return s.say("Finish or cancel the sign-in first", ToastAct::Move);
+        return s.warn("Finish or cancel the sign-in first", ToastAct::Move);
     }
     // What the end of Zack asks. Its answer keeps the button.
     if leave::quit(s, QuitReason::Update, tx) == QuitResponse::Defer {
@@ -65,7 +65,7 @@ pub(crate) fn go(s: &mut State, tx: &mut Tx) {
     if !is_there()
         && let Err(why) = place(&here().unwrap_or_default())
     {
-        return s.say(why, ToastAct::Move);
+        return s.warn(why, ToastAct::Move);
     }
     s.shell.moved = s.shell.away.take();
     tx.quit();
@@ -126,6 +126,7 @@ mod tests {
     use crate::state::Act;
     use rune::TextEdit;
 
+    #[cfg(unix)]
     fn folder() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("zack-image-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();

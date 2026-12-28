@@ -103,7 +103,7 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
             None => Some("This link has no server address that Zack can use".into()),
         };
         if let Some(line) = line {
-            s.say(line, ToastAct::None);
+            s.warn(line, ToastAct::None);
             s.arm(tx);
         }
         return;
@@ -172,7 +172,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
         ),
     };
     if !here {
-        s.say(missing, ToastAct::None);
+        s.warn(missing, ToastAct::None);
         s.arm(tx);
         return true;
     }

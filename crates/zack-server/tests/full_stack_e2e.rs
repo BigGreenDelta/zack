@@ -130,6 +130,8 @@ impl Res {
 struct Stack {
     server: Child,
     log: Log,
+    /// The proxy in the environment of the server. Nothing may go through it.
+    proxy: std::net::TcpListener,
     origin: String,
     ws: Id,
     /// Privileged. Prepares the workspace and looks behind the server.
@@ -157,8 +159,14 @@ impl Stack {
         before(&pool, ws).await;
         let mark = if admin.contains('?') { '&' } else { '?' };
         let runtime = format!("{admin}{mark}options[role]=zack_runtime");
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
         let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
             .env_clear()
+            .env(
+                "HTTPS_PROXY",
+                format!("http://{}", proxy.local_addr().unwrap()),
+            )
             .env("DATABASE_URL", &runtime)
             .env("MIGRATION_DATABASE_URL", &admin)
             .env("MIGRATIONS_DIR", &migrations)
@@ -183,6 +191,7 @@ impl Stack {
         let mut stack = Self {
             server,
             log,
+            proxy,
             origin: format!("http://{address}"),
             ws,
             pool,
@@ -693,6 +702,77 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     assert!(!stack.stored("Send the release mail").await.is_empty());
 }
 
+/// The real binaries on both ends. The service itself is out of reach here on purpose:
+/// `tests/key_calls` has one, this shows the way there and the refusals.
+#[tokio::test]
+async fn a_key_with_a_host_stays_on_the_server() {
+    let stack = Stack::new().await;
+    let agent = stack.cli("Codex").await;
+    let me = agent.field("actor_id");
+    let owner: Id =
+        sqlx::query_scalar("SELECT id FROM actors WHERE workspace_id=$1 AND kind='human'")
+            .bind(stack.ws)
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    let collection = json!({ "id": Id::new_v4(), "expected": "0", "slug": "pay", "purpose": "Payments",
+        "visible_to": [me], "writers": [me], "approvers": [owner] });
+    stack.op("key.collection", collection).await;
+    let set = ["keys", "set", "pay/STRIPE_KEY", "--host", "api.pay.invalid"];
+    let stored = agent.run(&set, CANARY).await;
+    assert!(stored.status.success(), "{}", show(&stored.stderr));
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    let batch = agent.data(&ask, "").await;
+    let path = format!("/approve/{}", text(&batch["id"]));
+    let page = stack.get(&path).await.is(200);
+    let says = "It may call api.pay.invalid. It never sees this key.";
+    assert!(page.body.contains(says), "{}", page.body);
+    let press = [
+        ("csrf", page.hidden("csrf")),
+        ("rev", page.hidden("rev")),
+        ("action", "approve".into()),
+        ("minutes", "30".into()),
+    ];
+    let press = press.each_ref().map(|(k, v)| (*k, v.as_str()));
+    stack.submit(&path, &press).await.is(303);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "env"];
+    let run = agent.run(&run, "").await;
+    assert!(!run.status.success());
+    let hint = "zack keys call pay/STRIPE_KEY";
+    assert!(show(&run.stderr).contains(hint), "{}", show(&run.stderr));
+    let call = [
+        "keys",
+        "call",
+        "pay/STRIPE_KEY",
+        "GET",
+        "/v1/balance",
+        "--idempotency-key",
+        "e2e-key-call-0001",
+    ];
+    let failed = agent.run(&call, "").await;
+    assert!(!failed.status.success());
+    let why = "could not connect to api.pay.invalid. Nothing was sent.";
+    assert!(
+        show(&failed.stderr).contains(why),
+        "{}",
+        show(&failed.stderr)
+    );
+    // A proxy would connect to addresses that nobody checked.
+    let asked = stack.proxy.accept().map(|_| ()).unwrap_err();
+    assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);
+    let again = agent.run(&call, "").await;
+    assert!(
+        show(&again.stderr).contains("already made once"),
+        "{}",
+        show(&again.stderr)
+    );
+    let log = stack.log.lock().unwrap().clone();
+    assert!(!log.contains(CANARY) && !log.contains("/v1/balance"));
+    assert_eq!(stack.stored(CANARY).await, Vec::<String>::new());
+    assert_eq!(stack.stored("/v1/balance").await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn an_apply_batch_commits_or_rolls_back_as_one() {
     let stack = Stack::new().await;
@@ -753,7 +833,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
     let stack = Stack::new().await;
     let cli = stack.cli("Codex").await;
     for (path, catalog, bytes) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_904),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_900),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830),
     ] {
         let reply = cli.rpc(&stack, path, "tools/list", json!({})).await;
@@ -781,7 +861,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
         assert_eq!(value["data"]["items"][0]["name"], op.name, "offloaded");
         mcp.push((result.to_string().len(), op.name));
     }
-    assert_eq!((rest.len(), mcp.len()), (57, 54));
+    assert_eq!((rest.len(), mcp.len()), (56, 53));
     rest.sort();
     mcp.sort();
     println!("BYTES largest ops over REST: {:?}", &rest[rest.len() - 5..]);
@@ -1023,6 +1103,96 @@ async fn a_browser_on_this_computer_comes_back_to_the_command() {
     let far = [screen, ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")];
     let (_, typed) = stack.cli_at("Codex", &far).await;
     assert!(typed, "the page did not ask for the code");
+}
+
+/// An AppImage is mounted while its window is open. What it gives the agents has to work afterwards.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_command_of_an_appimage_stays_when_the_app_is_closed() {
+    // Another environment for the whole test runner would redirect the other tests too.
+    let Some(home) = std::env::var_os("ZACK_TEST_APPIMAGE").map(PathBuf::from) else {
+        let home = Temp::new();
+        let real = zack_binary().await;
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .env("ZACK_TEST_BINARY", real)
+            .arg("the_command_of_an_appimage_stays_when_the_app_is_closed")
+            .env("ZACK_TEST_APPIMAGE", &home.0)
+            .env("ZACK_TEST_HOME", &home.0)
+            .env("ZACK_HOME", home.0.join("zack"))
+            .env("HOME", &home.0)
+            .env("APPDIR", home.0.join("mount"))
+            .status();
+        assert!(status.await.unwrap().success());
+        return;
+    };
+    let (mount, root) = (home.join("mount"), home.join("zack"));
+    let command = home.join(".local/bin/zack");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    let real = PathBuf::from(std::env::var_os("ZACK_TEST_BINARY").unwrap());
+    let stack = Stack::new().await;
+    let open_and_close = async || {
+        fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        let inside = mount.join("usr/bin/zack");
+        fs::copy(&real, &inside).unwrap();
+        let done = app_sign_in_with(&stack, root.clone(), Some(inside)).await;
+        fs::remove_dir_all(&mount).unwrap();
+        (done.1, done.2)
+    };
+    let run = async |args: &[&str]| {
+        let done = Command::new(&command).args(args).output().await.unwrap();
+        let text = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(done.status.success(), "{args:?}: {text}{done:?}");
+        text
+    };
+    let same = || fs::read(&command).unwrap() == fs::read(&real).unwrap();
+
+    let (agents, note) = open_and_close().await;
+    assert!(note.is_none() && agents.iter().all(|a| a.ok), "{note:?}");
+    let entry: Value =
+        serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+    let entry = &entry["mcpServers"]["zack"];
+    assert_eq!(entry["command"], json!(command));
+    assert!(same());
+    run(&["doctor"]).await;
+
+    // A later AppImage brings its command along, over an earlier one that Zack put there.
+    let stand_in = |version: &str| {
+        let text = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] || exec '{}' \"$@\"\necho zack {version}\n",
+            real.display()
+        );
+        script::program(&home.join("other"), &text);
+        text
+    };
+    let install = ["--bin", ".local/bin", "--apps", "x", "--shell", ".profile"];
+    let install = install.map(|part| match part.starts_with("--") {
+        true => part.to_owned(),
+        false => home.join(part).display().to_string(),
+    });
+    let place = async || {
+        let mut line = Command::new(&real);
+        line.args(["setup", "install"]).arg(home.join("other"));
+        assert!(line.args(&install).status().await.unwrap().success());
+    };
+    stand_in("0.9.0");
+    place().await;
+    assert!(!same());
+    assert_eq!(open_and_close().await.1, None);
+    assert!(same());
+    // A newer one stays.
+    let newer = stand_in("99.0.0");
+    place().await;
+    assert_eq!(open_and_close().await.1, None);
+    assert_eq!(fs::read_to_string(&command).unwrap(), newer);
+    // One of somebody else stays too, and the app says why the agents are not connected.
+    script::program(&command, "#!/bin/sh\necho mine\n");
+    let note = open_and_close().await.1.unwrap();
+    assert!(note.contains("is not from this installer"), "{note}");
+    assert_eq!(
+        fs::read_to_string(&command).unwrap(),
+        "#!/bin/sh\necho mine\n"
+    );
 }
 
 /// The app and the agents on one computer never act for two people without a word.

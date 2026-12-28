@@ -16,8 +16,8 @@ const PROVE: &str = "An agent has to say what supports it";
 /// Everything a person can do to a page besides typing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    /// A page below another one, or at the top.
-    New(Option<String>),
+    /// A page below another one, or at the top. Private or not, that it stays.
+    New(Option<String>, bool),
     Menu(String),
     Rename(String),
     Move(String, Option<String>),
@@ -415,7 +415,9 @@ impl State {
         if mine == self.wiki.base && old.is_none() {
             return;
         }
+        let page = self.db.page_by(&self.wiki.page);
         let k = Kept {
+            private: old.map_or(page.is_some_and(|p| p.private), |k| k.private),
             key: old.map_or_else(|| uuid::Uuid::new_v4().to_string(), |k| k.key.clone()),
             page: self.wiki.page.clone(),
             base: self.wiki.base.clone(),
@@ -552,6 +554,7 @@ impl State {
             page: p.key().to_string(),
             base: self.wiki.base.clone(),
             mine: text.clone(),
+            private: p.private,
             why,
             proof: proof.clone(),
             saving: false,
@@ -604,17 +607,18 @@ impl State {
             title: p.name.clone(),
             md: p.md.clone(),
         });
+        // Until the server has the page, nothing else says who may see it.
+        let scope = p.private.then_some("private");
         let remote = p.remote.clone();
         (p.name, p.md) = (text.title.clone(), text.md.clone());
         p.editor = "you, now".into();
         let to = slug.unwrap_or(page).to_string();
         let mut input = json!({"title": text.title, "markdown": text.md, "slug": address(&to),
-            "base": {"title": base.title, "markdown": base.md, "slug": address(page)}});
+            "scope": scope, "base": {"title": base.title, "markdown": base.md, "slug": address(page)}});
         if let Some(i) = self.db.page(page).and_then(|p| p.remote.as_ref())
             && i.rev == "0"
         {
             input["purpose"] = json!("knowledge");
-            input["scope"] = json!("workspace");
         }
         if let Some(k) = self.wiki.from.take() {
             input["from"] = json!({"page": k.page, "key": k.key});
@@ -717,7 +721,7 @@ impl State {
             .retain(|step| !matches!(&*step.3, [Did::Archived(p, _)] if p.key() == page));
         let text = format!("{} is not archived. Somebody changed it", seen.title);
         self.wiki.changed.insert(page.clone(), seen);
-        self.say(text, ToastAct::Lost(page));
+        self.warn(text, ToastAct::Lost(page));
     }
     /// What the person saw when they wanted to archive the open page, which is another one now.
     pub fn changed_page(&self) -> Option<&Text> {
@@ -781,7 +785,7 @@ impl State {
         };
         if !(open && slug.is_some() && self.screen == Screen::Wiki) {
             let act = slug.map_or(ToastAct::Lost(page.into()), ToastAct::Page);
-            self.say(text, act);
+            self.warn(text, act);
         }
     }
 
@@ -798,13 +802,13 @@ impl State {
         self.guard = None;
         self.say(text, ToastAct::Undo);
     }
-    /// Take back what was done to whole pages. Says what came of it.
-    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> String {
+    /// Take back what was done to whole pages, or say why something of it stays.
+    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> Result<(), String> {
         self.wiki_save();
-        let mut said = "Undone".to_string();
+        let mut said = Ok(());
         for did in list.into_iter().rev() {
             if let Err(why) = self.undo_page(did) {
-                said = why;
+                said = Err(why);
             }
         }
         self.repair();
@@ -897,6 +901,7 @@ impl State {
         let base = json!({"title": p.name, "markdown": p.md, "slug": address(&old)});
         let mut input = base.clone();
         (input["slug"], input["base"]) = (json!(address(&id)), base);
+        input["scope"] = json!(p.private.then_some("private"));
         input["archived"] = json!(false);
         let remote = p.remote.clone();
         self.db.pages.push(p);
@@ -929,7 +934,7 @@ impl State {
         }
         let slug = address(&p.id);
         let input = json!({"title": p.name, "markdown": p.md, "slug": slug, "archived": true,
-            "base": {"title": p.name, "markdown": p.md, "slug": slug}});
+            "scope": p.private.then_some("private"), "base": {"title": p.name, "markdown": p.md, "slug": slug}});
         self.send("page.save", p.remote, input);
         if self.page == page {
             self.page = p
@@ -990,7 +995,7 @@ impl State {
         }
         self.sort_pages();
     }
-    fn new_page(&mut self, parent: Option<&str>, title: &str, md: String) -> String {
+    fn new_page(&mut self, parent: Option<&str>, title: &str, md: String, private: bool) -> String {
         let slug = self.free_slug(parent, if title.is_empty() { "untitled" } else { title });
         let title = if title.is_empty() { "Untitled" } else { title };
         let remote = self.live.is_some().then(|| Remote {
@@ -1000,6 +1005,7 @@ impl State {
         self.db.pages.push(Page {
             id: slug.clone(),
             name: title.into(),
+            private,
             parent: parent.map(Into::into),
             editor: "you, now".into(),
             md: md.clone(),
@@ -1021,11 +1027,14 @@ impl State {
 
     pub(super) fn wiki_do(&mut self, act: Do) {
         match act {
-            Do::New(parent) => {
+            Do::New(parent, private) => {
                 self.wiki_save();
-                let slug = self.new_page(parent.as_deref(), "", String::new());
+                let slug = self.new_page(parent.as_deref(), "", String::new(), private);
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
+                if self.awaiting_proof.is_empty() {
+                    self.say(self.created("Page"), ToastAct::Undo);
+                }
                 // Not a whole action of its own: the page may just have asked for evidence.
                 self.act(Act::OpenPage(slug));
                 self.wiki_sync();
@@ -1034,21 +1043,7 @@ impl State {
             }
             Do::Menu(page) => {
                 let Some(p) = self.db.page(&page) else { return };
-                let item = |icon, text: &str, act| MenuItem {
-                    glyph: Glyph::Icon(icon),
-                    text: text.into(),
-                    on: false,
-                    act: Act::Wiki(act),
-                };
-                let mut items = vec![
-                    item(&icons::PLUS, "New page inside", Do::New(Some(page.clone()))),
-                    item(&icons::PAGE, "Rename", Do::Rename(page.clone())),
-                ];
-                if p.parent.is_some() {
-                    let act = Do::Move(page.clone(), None);
-                    items.push(item(&icons::PAGE, "Move to the top", act));
-                }
-                items.push(item(&icons::PAGE, "Archive", Do::Archive(page.clone())));
+                let items = self.action_items(&actions::On::Page(page.clone()), 1);
                 let title = p.name.clone();
                 self.menu(About::Nothing, &title, &format!("page-{page}"), items);
             }
@@ -1118,6 +1113,9 @@ impl State {
                 let Some(p) = self.db.page(&self.page).cloned() else {
                     return;
                 };
+                if (&p.name, &p.md) == (&v.title, &v.md) {
+                    return;
+                }
                 let text = Text {
                     title: v.title,
                     md: v.md,
@@ -1163,7 +1161,7 @@ impl State {
                 k.saving = self.live.is_some();
                 let k = k.clone();
                 self.wiki.from = Some(k.clone());
-                let slug = self.new_page(None, &k.mine.title, k.mine.md);
+                let slug = self.new_page(None, &k.mine.title, k.mine.md, k.private);
                 self.wiki.lost = None;
                 if !k.saving {
                     self.wiki.kept.remove(&key);
@@ -1205,6 +1203,7 @@ impl State {
                     let rev = page.and_then(|p| p.remote.clone());
                     let mut input = text(&k.mine);
                     input["base"] = text(&k.base);
+                    input["scope"] = json!(k.private.then_some("private"));
                     return self.send("page.save", rev, input);
                 }
                 k.why = None;
@@ -1863,10 +1862,13 @@ impl State {
             return;
         };
         let spot = p.spot;
+        let private = self.db.page(&self.page).is_some_and(|p| p.private);
         let put = match &choice {
             Choice::Page(id) => format!("[[{}]]", address(id)),
             Choice::Issue(id) => format!("[[{id}]]"),
-            Choice::Create(name) => format!("[[{}]]", self.new_page(None, name, String::new())),
+            Choice::Create(name) => {
+                format!("[[{}]]", self.new_page(None, name, String::new(), private))
+            }
             Choice::Image => "![](https://)".into(),
             Choice::LinkPage => "[[".into(),
             Choice::Block(_) => String::new(),
@@ -1913,7 +1915,7 @@ impl State {
         let used = if title {
             self.title_key(e)
         } else if let Some(spot) = spot {
-            self.popup_key(e) || self.edit_key(spot, e, tx)
+            self.popup_key(e, tx) || self.edit_key(spot, e, tx)
         } else if !typing && tx.focused().is_none() {
             self.pick_key(e, tx)
         } else {
@@ -1965,7 +1967,7 @@ impl State {
         self.wiki.ed.place(c);
         self.wiki.want = Some(field_key(c.spot));
     }
-    fn popup_key(&mut self, e: &KeyEvent) -> bool {
+    fn popup_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let n = self.wiki_choices().len();
         let Some(p) = self.wiki.popup.as_mut().filter(|_| n > 0) else {
             return false;
@@ -1979,6 +1981,9 @@ impl State {
             }
             Key::Escape => self.wiki.popup = None,
             _ => return false,
+        }
+        if let Some(p) = &self.wiki.popup {
+            tx.scroll_into_view(format!("choice-{}", p.sel));
         }
         true
     }
@@ -2367,6 +2372,7 @@ mod tests {
                 title: title.into(),
                 md: md.into(),
             },
+            private: false,
             why: Some("Z-999 was not found".into()),
             proof: None,
             saving: false,

@@ -47,6 +47,12 @@ fn migrations() -> PathBuf {
     }
 }
 
+#[cfg(not(unix))]
+async fn stop() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("shutting down");
+}
+#[cfg(unix)]
 async fn stop() {
     use tokio::signal::{
         ctrl_c,
@@ -129,7 +135,7 @@ async fn serve() -> Result<(), String> {
     if !address.ip().is_loopback() {
         if dev {
             tracing::warn!("development mode is reachable from other machines without TLS");
-        } else if !config.trust_proxy {
+        } else if !config.trust_proxy && !(config.local_only && is_loopback(&core.public_origin)) {
             tracing::warn!(
                 "requests from other machines get 403 until ZACK_TRUST_PROXY=1 confirms a TLS ingress"
             );
@@ -152,6 +158,12 @@ async fn serve() -> Result<(), String> {
         sweep::HOURLY,
         stopped.clone(),
     );
+    let reader = tokio::spawn(zack_server::meaning::run(
+        core.clone(),
+        config.workspace,
+        setting("ZACK_SEARCH_MODEL_DIR"),
+        stopped.clone(),
+    ));
     let app = build_router_with(core, config);
     tracing::info!(%address, "listening");
     let sweeper = tokio::spawn(sweeper);
@@ -174,6 +186,7 @@ async fn serve() -> Result<(), String> {
     }
     // It ends with the same signal, before its connection would hold up the pool.
     let _ = sweeper.await;
+    let _ = reader.await;
     pool.close().await;
     Ok(())
 }

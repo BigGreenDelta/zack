@@ -32,6 +32,8 @@ pub struct Kept {
     /// The page the edit started from.
     pub base: Text,
     pub mine: Text,
+    /// It was a private page. If it becomes one of its own, that is private too.
+    pub private: bool,
     /// Why the server said no. `None` when somebody else changed the same place.
     pub why: Option<String>,
     /// The note and the source somebody typed as evidence for it. They stay with the edit whatever
@@ -366,6 +368,7 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
         page: input["id"].as_str()?.into(),
         base,
         mine,
+        private: input["scope"] == "private",
         why,
         proof: Some(&input["evidence"])
             .filter(|e| e.is_object())
@@ -829,6 +832,9 @@ impl Worker {
         let news = self.store.work(&k.page, |w| {
             let mut input = text(&k.mine);
             (input["id"], input["base"]) = (json!(k.page), text(&k.base));
+            if k.private {
+                input["scope"] = json!("private");
+            }
             let proof = k.proof.as_ref();
             let proof = proof.map(|[note, source]| json!({"note": note, "source_ref": source}));
             if let Some(e) = &proof {
@@ -894,7 +900,7 @@ impl Worker {
                 self.unkept.retain(|old| old.key != k.key);
                 self.unkept.push(k);
                 if !self.store_rest() {
-                    self.tell(News::Say(super::UNSAVED.into()));
+                    self.tell(News::Warn(super::UNSAVED.into()));
                 }
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),

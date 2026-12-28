@@ -160,8 +160,7 @@ shot link-wiki; quit
 port=47813 origin=http://127.0.0.1:47813
 link="zack://connect?url=http%3A%2F%2F127.0.0.1%3A$port"
 : > "$work/server.log"
-python3 "$here/sign-in-server.py" "$port" "$work/server.log" 2> "$work/server.err" & server=$!
-asked() { grep -q "$1" "$work/server.log"; }
+python3 "$here/signin-server.py" "$port" "$work/server.log" /connect/AB-CD 2> "$work/server.err" & server=$!
 terminals() { { pgrep -xi 'terminal|iterm2?|ghostty|warp|kitty|alacritty|wezterm-gui'; desk terminals; } | sort; }
 below() { # below <pid>: the names of all programs that it started, and that those started
   ps -axo pid=,ppid=,pgid=,comm= | awk -v top="$1" '
@@ -198,11 +197,11 @@ home dark steel 160 110 1200 760
 open -n -a "$app" --env HOME="$home" --stdout "$work/app.out" --stderr "$work/app.err" "$link"
 check "the same link starts Zack" soon 40 says "Sign in only if $origin is"
 sleep 2; shot link-connect-start
-check "and nobody signs in before the button is pressed" test ! -s "$work/server.log"
+check "and nobody signs in before the button is pressed" says "Sign in only if $origin is"
+check "and no browser opened" test ! -s "$work/server.log"
 check "Sign in can be pressed" desk press "$(pid)" "Sign in"
-check "the sign-in reaches the server" soon 40 asked "asked zack-app"
-check "Zack shows the code" soon 20 says "K7Q4-M2XD"
-check "and the browser opens the page" soon 80 asked page
+check "Zack shows the code" soon 40 says "AB-CD"
+check "and the browser opens the page" soon 80 grep -qx /connect/AB-CD "$work/server.log"
 sleep 3; desktop sign-in; calm "a sign-in up to the browser"
 # Without this line a watch that sees nothing would pass.
 check "the watch sees what Zack starts" grep -qx zack "$work/started"

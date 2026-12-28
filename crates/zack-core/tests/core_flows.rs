@@ -419,7 +419,7 @@ async fn issues_are_created_changed_and_moved() {
     let left = s(&backlog["expires_at"]).parse::<Time>().unwrap() - chrono::Utc::now();
     assert!((167..=168).contains(&left.num_hours()));
     w.sql(
-        "UPDATE issues SET expires_at=now()+interval '2 hours' WHERE workspace_id=$1 AND number=2",
+        "UPDATE issues SET expires_at=now()+interval '47 hours' WHERE workspace_id=$1 AND number=2",
     )
     .await;
     assert_eq!(w.inbox(w.bob).await[0]["kind"], "decay");
@@ -1176,7 +1176,15 @@ async fn questions_reach_a_person_and_come_back() {
         .await,
         Forbidden
     );
-    let asked = w.ok(w.ada_agent, "request.ask", ask(json!({}))).await;
+    // Several answers need something to pick from.
+    let several = json!({"several":true,"options":["yes"],"fallback":"yes"});
+    assert_eq!(
+        w.err(w.ada_agent, "request.ask", ask(several)).await,
+        InvalidInput
+    );
+    let asked = w
+        .ok(w.ada_agent, "request.ask", ask(json!({"several":true})))
+        .await;
     let since = w.head().await;
     let card = w.inbox(w.ada).await.remove(0);
     assert_eq!(
@@ -2929,7 +2937,7 @@ async fn a_wait_from_before_the_kept_frames_starts_over() {
 #[tokio::test]
 async fn every_operation_describes_itself_in_one_message() {
     let w = World::new().await;
-    assert_eq!(OPERATIONS.len(), 57);
+    assert_eq!(OPERATIONS.len(), 56);
     for op in OPERATIONS {
         let page = w.ok(w.ada, "ops", json!({"name":op.name})).await;
         assert_eq!(page["items"][0]["name"], op.name);
@@ -3063,26 +3071,29 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
         let found = rows
             .into_iter()
             .find(|((kind, _), _)| kind == "agent_session");
-        json!(found.unwrap().1)["data"]["receipts"].clone()
+        json!(found.unwrap().1)["data"].clone()
     };
+    let receipts = async |who| row(who).await["receipts"].clone();
     w.ok(w.ada_agent, "session.beat", beat(json!([]))).await;
     let old = snapshot(&w, w.ada, 100).await;
     // A request that nobody knows is no reason to lose the others.
     let news = json!([receipt(&id(), "delivered"), receipt(&request, "resumed")]);
     let reply = w.ok(w.ada_agent, "session.beat", beat(news.clone())).await;
     assert!(
-        reply.get("receipts").is_none(),
+        reply.get("receipts").or(reply.get("since")).is_none(),
         "released listeners refuse fields they do not know"
     );
     let head = w.head().await;
+    let since = row(w.ada).await["since"].clone();
     w.ok(w.ada_agent, "session.beat", beat(news)).await;
+    assert!(since.is_string() && row(w.ada).await["since"] == since);
     assert_eq!(w.head().await, head, "said twice is said once");
-    let shown = row(w.ada).await;
+    let shown = receipts(w.ada).await;
     assert_eq!(shown.as_array().unwrap().len(), 1);
     assert_eq!(shown[0]["state"], "resumed");
     assert!(shown[0].get("working_at").is_none());
     assert_eq!(
-        row(w.bob).await,
+        receipts(w.bob).await,
         Value::Null,
         "Bob does not know the request"
     );
@@ -3094,7 +3105,7 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
 
     let news = json!([receipt(&request, "working")]);
     w.ok(w.ada_agent, "session.beat", beat(news)).await;
-    let shown = row(w.ada).await;
+    let shown = receipts(w.ada).await;
     assert_eq!(shown[0]["state"], "resumed");
     assert!(shown[0]["working_at"].is_string());
     assert!(!waiting().await.contains("ANSWERED"));

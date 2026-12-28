@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 19] = [
+const TABLES: [&str; 20] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -43,6 +43,7 @@ const TABLES: [&str; 19] = [
     "search_postings",
     "contacts",
     "contact_notes",
+    "key_calls",
     "invites",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
@@ -82,6 +83,7 @@ async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
             "commit": app.config.commit.as_deref().unwrap_or("unknown"),
             "slack":slack,
             "pgvector": app.core.pgvector_enabled,
+            "search_model": app.core.model.get().map(|m| m.name().to_owned()),
         }
     });
     json(if ready { 200 } else { 503 }, body.to_string())

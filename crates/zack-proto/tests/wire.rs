@@ -86,8 +86,8 @@ fn patches_distinguish_omission_and_clear() {
 #[test]
 fn registry_is_closed_and_complete() {
     let ops = list_ops(None, None, false);
-    assert_eq!(ops.len(), 57);
-    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 32), (Kind::Destructive, 4)] {
+    assert_eq!(ops.len(), 56);
+    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 31), (Kind::Destructive, 4)] {
         assert_eq!(ops.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in &ops {
@@ -106,7 +106,7 @@ fn registry_is_closed_and_complete() {
         );
     }
     let public = list_ops(None, None, true);
-    assert_eq!(public.len(), 54);
+    assert_eq!(public.len(), 53);
     let delivery = public.iter().find(|o| o.name == "request.deliver").unwrap();
     assert!(
         !to_string(&delivery.input_schema)
@@ -150,15 +150,6 @@ fn reject_wrong_variants_and_bad_fields() {
         operation("search")
             .unwrap()
             .parse(br#"{"query":"foo","limit":0}"#, false)
-            .is_err()
-    );
-    assert!(
-        operation("search")
-            .unwrap()
-            .parse(
-                br#"{"query":"foo","vector":{"model":"a","values":[0,0]}}"#,
-                false
-            )
             .is_err()
     );
     assert_eq!(to_value(Minutes::Fifteen).unwrap(), 15);
@@ -286,6 +277,25 @@ fn project_and_workspace_cycle_fields() {
         to_value(from_value::<Filter>(filter.clone()).unwrap()).unwrap(),
         filter
     );
+}
+
+#[test]
+fn issue_numbers_as_people_type_them() {
+    for text in ["Z-42", "z42", "Z 42", " zck-42 "] {
+        assert_eq!(Ref::typed_issue(text), Some(42), "{text}");
+    }
+    for text in [
+        "42",
+        "z",
+        "Z-",
+        "Z-0",
+        "Z-+4",
+        "Z-4x",
+        "zoo 42",
+        "Z-4294967296",
+    ] {
+        assert_eq!(Ref::typed_issue(text), None, "{text}");
+    }
 }
 
 /// Released listeners refuse a field they do not know. So the new fields travel only when there

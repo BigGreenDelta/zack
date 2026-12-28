@@ -14,12 +14,20 @@ pub fn is_loopback(url: &Url) -> bool {
 /// Scheme, host and port only: HTTPS, or plain HTTP on this machine.
 pub fn canonical(url: &str) -> Result<String, String> {
     let url = url.trim();
-    let parsed = if url.contains("://") {
-        Url::parse(url)
+    let begins = |s: &str| url.to_ascii_lowercase().starts_with(s);
+    let parsed = if url.contains("://") || begins("https:") || begins("http:") {
+        Url::parse(url).ok()
     } else {
-        Url::parse(url).or_else(|_| Url::parse(&format!("https://{url}")))
-    }
-    .ok();
+        // Typed without a scheme. `localhost:8080` alone would be read as one, called "localhost".
+        let with = |scheme: &str| Url::parse(&format!("{scheme}://{url}")).ok();
+        with("https").and_then(|u| {
+            if is_loopback(&u) {
+                with("http")
+            } else {
+                Some(u)
+            }
+        })
+    };
     // Only scheme and host are repeated. Anything else in the input may be a password.
     let shown = parsed
         .as_ref()

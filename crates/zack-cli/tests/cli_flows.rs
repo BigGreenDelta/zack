@@ -1,25 +1,30 @@
 //! End-to-end flows against a local HTTP server that checks every installation proof.
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
+#[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
+// `way_out` needs some more of it.
+#[allow(dead_code)]
+#[cfg_attr(unix, path = "common/unix.rs")]
+#[cfg_attr(windows, path = "common/windows.rs")]
+mod system;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
-use script::program;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Output, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use system::{CLOSE_FILE, CLOSE_FOLDER, EXE, chmod, mode, symlink, unlink_folder};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream, UnixStream},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf},
+    net::{TcpListener, TcpStream},
     sync::Notify,
 };
 use zack_cli::{
@@ -27,11 +32,12 @@ use zack_cli::{
     asks::{self, Asks, Left, Noted, Role, What},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
-    dir::{Access, Accounts, Dir},
+    dir::Dir,
     door,
     error::Error,
     export,
-    keys::{Scrubber, dangerous_env},
+    keys::dangerous_env,
+    os,
     profile::{Profile, Store},
     proof::ProofKey,
     receipt::{Gone, Receipt},
@@ -39,7 +45,7 @@ use zack_cli::{
     terms::Terms,
     wake,
 };
-use zack_proto::{Id, Secret, SecretMap, Seq};
+use zack_proto::{Id, Secret, SecretMap, Seq, scrub::Scrubber};
 
 const BIN: &str = env!("CARGO_BIN_EXE_zack");
 const PROFILE: &str = "test-0a1b2c3d";
@@ -50,7 +56,7 @@ impl Temp {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("zk{:08x}", rand::random::<u32>()));
         // Whatever the umask is. Stores refuse to live below a group-writable directory.
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        system::private_folder(&path);
         Self(path)
     }
     fn write(&self, name: &str, text: &str) -> PathBuf {
@@ -64,9 +70,6 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-fn mode(path: &Path) -> u32 {
-    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +99,8 @@ enum Answer {
     Json(u16, Value),
     /// Reads the request, then drops the connection.
     Hangup,
+    /// The answer of another service, as Zack passes it on.
+    Passed(u16, Value, &'static str),
     /// Sends the text and keeps the connection open.
     Stream(String),
     /// Keeps the connection open, and says each time that there is something new.
@@ -186,6 +191,14 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
                 }
             }
             Answer::Hangup => return,
+            Answer::Passed(status, headers, body) => {
+                let headers = URL_SAFE_NO_PAD.encode(headers.to_string());
+                let head = format!(
+                    "HTTP/1.1 200 X\r\nx-zack-status: {status}\r\nx-zack-headers: {headers}\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.get_mut().write_all(head.as_bytes()).await;
+            }
             Answer::Stream(text) => {
                 let head =
                     format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n{text}");
@@ -324,10 +337,7 @@ impl Bench {
     }
     /// The clients of a test, and those of nobody else.
     fn path(&self) -> String {
-        format!(
-            "{}:/usr/bin:/bin:/usr/sbin:/sbin",
-            self.home.0.join("bin").display()
-        )
+        system::path_with(&self.home.0.join("bin"))
     }
     fn command(&self, args: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(BIN);
@@ -337,6 +347,7 @@ impl Bench {
             .env("ZACK_TEST_HOME", &self.home.0)
             // Whoever runs the tests can have clients of their own, and can be one of their sessions.
             .env("HOME", &self.home.0)
+            .env(system::HOME, &self.home.0)
             .env("PATH", self.path())
             .env("CLAUDE_CONFIG_DIR", self.home.0.join("claude"))
             .env("CLAUDE_CODE_ENTRYPOINT", "cli")
@@ -355,17 +366,17 @@ impl Bench {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        system::prepare(&mut command);
         command
     }
     async fn zack(&self, args: &[&str], stdin: &str) -> Output {
         let mut child = self.command(args).stdin(Stdio::piped()).spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .await
-            .unwrap();
+        // One that has ended already takes nothing.
+        let mut input = child.stdin.take().unwrap();
+        if let Err(e) = input.write_all(stdin.as_bytes()).await {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        drop(input);
         child.wait_with_output().await.unwrap()
     }
 }
@@ -394,14 +405,14 @@ fn profile_files_are_private_and_never_links() {
         .collect();
     assert_eq!(names, ["profile.json"], "no temporary sibling remains");
 
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    chmod(&file, 0o644);
     assert!(
         bench
             .store
             .load(PROFILE)
-            .is_err_and(|e| e.to_string().contains("chmod 600"))
+            .is_err_and(|e| e.to_string().contains(CLOSE_FILE))
     );
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    chmod(&file, 0o600);
 
     let profile = bench.store.load(PROFILE).unwrap();
     let real = bench.home.0.join("real.json");
@@ -437,8 +448,8 @@ async fn locks_are_owner_only_files_and_exclude_by_path() {
     assert!(refused().await.contains("not a regular file"));
     fs::remove_dir(&path).unwrap();
     fs::write(&path, "").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(refused().await.contains("chmod 600"));
+    chmod(&path, 0o644);
+    assert!(refused().await.contains(CLOSE_FILE));
     fs::remove_file(&path).unwrap();
 
     // A waiter must not end up with a lock on a file that has left its path.
@@ -486,27 +497,31 @@ fn stores_need_directories_nobody_else_can_replace() {
     let home = Temp::new();
     let shared = home.0.join("shared");
     fs::create_dir(&shared).unwrap();
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    chmod(&shared, 0o777);
     let refused = |path: &Path| Store::open(path).err().unwrap().to_string();
-    assert!(refused(&shared.join("z")).contains("chmod go-w"));
+    assert!(refused(&shared.join("z")).contains(CLOSE_FOLDER));
     // The same directory reached through a link.
     let link = home.0.join("link");
     symlink(&shared, &link).unwrap();
-    assert!(refused(&link.join("z")).contains("chmod go-w"));
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(refused(&link.join("z")).contains(CLOSE_FOLDER));
+    chmod(&shared, 0o1777);
     assert!(Store::open(shared.join("z")).is_ok(), "sticky, like /tmp");
 
     // Wide modes on our own directories are repaired, links are not followed.
     let root = home.0.join("own");
     fs::create_dir(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    chmod(&root, 0o755);
     let target = home.0.join("target");
     fs::create_dir(&target).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    chmod(&target, 0o755);
     symlink(&target, root.join("profiles")).unwrap();
     assert!(refused(&root).contains("symbolic link"));
     assert_eq!((mode(&root), mode(&target)), (0o700, 0o755));
-
+}
+#[cfg(unix)]
+#[test]
+fn what_belongs_to_another_account_is_refused() {
+    use zack_cli::dir::Access;
     let system = Dir::open(Path::new("/etc")).unwrap();
     if zack_cli::dir::effective_uid() != 0 {
         let error = system.private_file("passwd", Access::Read).unwrap_err();
@@ -515,10 +530,20 @@ fn stores_need_directories_nobody_else_can_replace() {
         assert!(error.unwrap().to_string().contains("another account"));
     }
 }
-
-fn chmod(path: &Path, mode: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+#[cfg(windows)]
+#[test]
+fn what_belongs_to_another_account_is_refused() {
+    use zack_cli::dir::Access;
+    let system = std::env::var_os("SYSTEMROOT").unwrap();
+    let system = Dir::open(Path::new(&system)).unwrap();
+    // Everybody can read this one.
+    let error = system.private_file("win.ini", Access::Read).unwrap_err();
+    assert!(error.to_string().contains(CLOSE_FILE), "{error}");
 }
+
+/// The rights of a mode, one after the other. Windows has no groups of files, and what stands for
+/// this there is in `stores_need_directories_nobody_else_can_replace`.
+#[cfg(unix)]
 #[test]
 fn group_writable_ancestors_are_refused_before_anything_changes() {
     let home = Temp::new();
@@ -529,6 +554,7 @@ fn group_writable_ancestors_are_refused_before_anything_changes() {
     // Would be repaired to 0700 in a trusted place.
     chmod(&store, 0o755);
     // The directory belongs to this very user and group, and that is not enough.
+    use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(&shared).unwrap();
     assert_eq!(meta.uid(), zack_cli::dir::effective_uid());
     let refused = |path: &Path| match Store::open(path) {
@@ -571,17 +597,22 @@ fn group_writable_ancestors_are_refused_before_anything_changes() {
 }
 
 /// The accounts of a computer where the user of this test has a group of the same name.
-fn accounts(gid: u32, members: &str, others: &str) -> Accounts {
+#[cfg(unix)]
+fn accounts(gid: u32, members: &str, others: &str) -> zack_cli::dir::Accounts {
     let uid = zack_cli::dir::effective_uid();
-    Accounts {
+    zack_cli::dir::Accounts {
         passwd: format!(
             "root:x:0:0::/root:/bin/sh\nada:x:{uid}:{gid}::/home/ada:/bin/sh\n{others}"
         ),
         group: format!("root:x:0:\nada:x:{gid}:{members}\n"),
     }
 }
+/// Windows gives no group a right in somebody's home, so nothing has to be closed there.
+#[cfg(unix)]
 #[test]
 fn setup_closes_a_folder_that_only_the_users_own_group_could_write() {
+    use std::os::unix::fs::MetadataExt;
+    use zack_cli::dir::Accounts;
     let temp = Temp::new();
     let home = temp.0.join("home");
     let config = home.join(".config");
@@ -625,7 +656,7 @@ fn setup_closes_a_folder_that_only_the_users_own_group_could_write() {
 
     // Alone in the group. The folder closes once, and every other command works from then on.
     let store = setup(&home, &accounts(gid, "ada", "")).unwrap();
-    let real = fs::canonicalize(&config).unwrap();
+    let real = os::canonicalize(&config).unwrap();
     assert_eq!(store.closed(), [real]);
     assert_eq!((mode(&config), mode(&root)), (0o755, 0o700));
     let store = setup(&home, &alone).unwrap();
@@ -643,9 +674,12 @@ fn setup_closes_a_folder_that_only_the_users_own_group_could_write() {
     chmod(&home, 0o777);
     assert!(setup(&home, &alone).is_err(), "everybody can write");
 }
-/// The command itself, with the accounts of this computer.
+/// The command itself, with the accounts of this computer. Windows has no umask.
+#[cfg(unix)]
 #[tokio::test]
 async fn connect_gets_a_home_with_umask_002_through() {
+    use std::os::unix::fs::MetadataExt;
+    use zack_cli::dir::Accounts;
     let bench = Bench::new();
     let home = bench.home.0.join("person");
     let config = home.join(".config");
@@ -687,6 +721,15 @@ async fn connect_gets_a_home_with_umask_002_through() {
     assert!(run(&["prime"]).await.status.success());
 }
 
+/// Windows moves no folder as long as something below it is open, so nobody can put another one in
+/// the place of a folder that Zack works in. This says so, and the rest of such a test is for the
+/// systems where it is possible.
+fn stays_where_it_is(folder: &Path, to: &Path) -> bool {
+    if cfg!(windows) {
+        assert!(fs::rename(folder, to).is_err(), "{}", folder.display());
+    }
+    cfg!(windows)
+}
 #[tokio::test]
 async fn a_lock_reads_and_writes_in_the_directory_it_locked() {
     let bench = Bench::new();
@@ -699,9 +742,13 @@ async fn a_lock_reads_and_writes_in_the_directory_it_locked() {
     };
 
     let lock = bench.store.lock(PROFILE).await.unwrap();
-    let inode = fs::metadata(dir.join("profile.lock")).unwrap().ino();
+    let inode = |path: &Path| os::identity(&fs::File::open(path).unwrap()).unwrap();
+    let locked = inode(&dir.join("profile.lock"));
     let mut decoy = lock.load().unwrap();
     decoy.label = "decoy".into();
+    if stays_where_it_is(&dir, &moved) {
+        return;
+    }
     fs::rename(&dir, &moved).unwrap();
     // Another process sets up the same path. It gets a lock of its own there.
     bench.store.save(&decoy).unwrap();
@@ -716,10 +763,7 @@ async fn a_lock_reads_and_writes_in_the_directory_it_locked() {
         (label(&moved), label(&dir)),
         ("changed".into(), "decoy".into())
     );
-    assert_eq!(
-        fs::metadata(moved.join("profile.lock")).unwrap().ino(),
-        inode
-    );
+    assert_eq!(inode(&moved.join("profile.lock")), locked);
     // Also with a link in its place.
     drop(second);
     fs::remove_dir_all(&dir).unwrap();
@@ -736,7 +780,7 @@ async fn a_lock_reads_and_writes_in_the_directory_it_locked() {
     let mut other = profile.clone();
     other.profile_id = "other-0a1b2c3d".into();
     assert!(lock.save(&other).is_err(), "the lock covers one profile");
-    fs::remove_file(&dir).unwrap();
+    unlink_folder(&dir);
     fs::rename(&moved, &dir).unwrap();
     drop(lock);
 
@@ -764,7 +808,11 @@ async fn a_waiter_moves_on_to_the_directory_now_in_place() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let mut profile = first.load().unwrap();
     profile.label = "new".into();
-    fs::rename(&dir, bench.home.0.join("moved")).unwrap();
+    let moved = bench.home.0.join("moved");
+    if stays_where_it_is(&dir, &moved) {
+        return;
+    }
+    fs::rename(&dir, &moved).unwrap();
     bench.store.save(&profile).unwrap();
     drop(first);
     let lock = waiter.await.unwrap().unwrap();
@@ -1085,7 +1133,11 @@ fn copy_of(bench: &Bench, path: &Path) -> PathBuf {
     dir.join(path.file_name().unwrap())
 }
 fn launch(id: &str, code: bool) -> Launch {
-    Launch::new(Path::new("/opt/zack/bin/zack"), id, code).unwrap()
+    Launch::new(Path::new(EXE), id, code).unwrap()
+}
+/// The program the way JSON, TOML and YAML write it down.
+fn quoted_exe() -> String {
+    json!(EXE).to_string()
 }
 const CLAUDE: &str = "{\n  \"zeta\": 1,\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\", \"env\": {\"A\": \"b\"} }\n  },\n  \"alpha\": [1,2]\n}\n";
 const CODEX: &str = "# my settings\nmodel = \"gpt\" # keep\n\n[mcp_servers.other] # neighbour\ncommand = 'x'\n\n[profiles.fast]\nnotes = \"\"\"\n[mcp_servers.zack]\n\"\"\"\n";
@@ -1106,7 +1158,7 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
             OPENCODE,
         ),
     ];
-    fs::set_permissions(&files[0].0, fs::Permissions::from_mode(0o644)).unwrap();
+    chmod(&files[0].0, 0o644);
     let homes = Homes::at(&home.0);
     let first = launch(PROFILE, false);
     let reports = install_clients(&homes, &bench.store, &first);
@@ -1119,7 +1171,7 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
         reports.iter().all(|r| r.outcome == Outcome::Installed),
         "{reports:?}"
     );
-    let entry = json!({"command":"/opt/zack/bin/zack","args":["mcp","--profile",PROFILE]});
+    let entry = json!({"command":EXE,"args":["mcp","--profile",PROFILE]});
     let json_at = |path: &Path| {
         zack_cli::jsonc::parse(&fs::read_to_string(path).unwrap())
             .unwrap()
@@ -1130,7 +1182,7 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
     }
     assert_eq!(
         json_at(&files[4].0)["mcp"]["zack"],
-        json!({"type":"local","enabled":true,"command":["/opt/zack/bin/zack","mcp","--profile",PROFILE]})
+        json!({"type":"local","enabled":true,"command":[EXE,"mcp","--profile",PROFILE]})
     );
     // Without our entry every document means what it meant before.
     for (i, section) in [(0, "mcpServers"), (2, "mcpServers"), (4, "mcp")] {
@@ -1142,7 +1194,8 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
     assert_eq!(
         codex,
         format!(
-            "{CODEX}\n[mcp_servers.zack]\ncommand = \"/opt/zack/bin/zack\"\nargs = [\"mcp\", \"--profile\", \"{PROFILE}\"]\n"
+            "{CODEX}\n[mcp_servers.zack]\ncommand = {}\nargs = [\"mcp\", \"--profile\", \"{PROFILE}\"]\n",
+            quoted_exe()
         )
     );
     let opencode = fs::read_to_string(&files[4].0).unwrap();
@@ -1242,7 +1295,7 @@ fn a_link_to_a_missing_file_stops_only_its_own_client() {
     let skill = home.0.join(".codex/skills/zack/SKILL.md");
     for link in [&cursor, &opencode.join("opencode.jsonc"), &skill] {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&missing, link).unwrap();
+        symlink(&missing, link).unwrap();
     }
     let reports = install_clients(&homes, &bench.store, &launch(PROFILE, false));
     let text = "it is a link to a file that is missing";
@@ -1264,7 +1317,7 @@ fn a_read_only_file_stops_only_its_own_client() {
     let homes = Homes::at(&bench.home.0);
     let codex = bench.home.write(".codex/config.toml", CODEX);
     let cursor = bench.home.write(".cursor/mcp.json", CURSOR);
-    let set = |mode| fs::set_permissions(&codex, fs::Permissions::from_mode(mode)).unwrap();
+    let set = |mode| chmod(&codex, mode);
     let install = || install_clients(&homes, &bench.store, &launch(PROFILE, false));
     set(0o444);
     let reports = install();
@@ -1440,7 +1493,7 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
     let ours = fs::read_to_string(&files[2]).unwrap();
     fs::write(
         &files[2],
-        ours.replace("/opt/zack/bin/zack", "/home/me/bin/zack"),
+        ours.replace(&quoted_exe(), "\"/home/me/bin/zack\""),
     )
     .unwrap();
     assert!(matches!(cursor(false), Outcome::Collision(_)));
@@ -1494,7 +1547,7 @@ fn base_skill_is_installed_byte_for_byte() {
     assert!(
         reports
             .iter()
-            .any(|r| r.path == fs::canonicalize(&mine).unwrap() && !r.ok())
+            .any(|r| r.path == os::canonicalize(&mine).unwrap() && !r.ok())
     );
     assert_eq!(fs::read_to_string(&mine).unwrap(), "my own skill");
     let claude = home.0.join(".claude/skills/zack/SKILL.md");
@@ -1516,17 +1569,42 @@ fn base_skill_is_installed_byte_for_byte() {
     install_skills(&homes, &bench.store);
     assert_eq!(fs::read_to_string(&claude).unwrap(), "edited");
 }
+#[test]
+fn opencode_alone_has_the_skill_too() {
+    let (bench, other) = (Bench::new(), Bench::new());
+    let homes = Homes::at(&bench.home.0);
+    bench.home.write(".config/opencode/opencode.json", "{}");
+    let skill = bench.home.0.join(".config/opencode/skills/zack/SKILL.md");
+    for outcome in [Outcome::Installed, Outcome::Unchanged] {
+        let reports = install_skills(&homes, &bench.store);
+        assert_eq!((reports.len(), &reports[0].outcome), (1, &outcome));
+        assert_eq!(
+            fs::read(&skill).unwrap(),
+            zack_proto::BASE_SKILL_MD.as_bytes()
+        );
+    }
+    let receipt = Receipt::of(&bench.store).unwrap();
+    adapters::remove_clients(&receipt).unwrap();
+    receipt.close().unwrap();
+    assert!(!bench.home.0.join(".config/opencode/skills").exists());
+
+    let mine = other
+        .home
+        .write(".config/opencode/skills/zack/SKILL.md", "my own skill");
+    let reports = install_skills(&Homes::at(&other.home.0), &other.store);
+    assert!(!reports[0].ok());
+    adapters::remove_clients(&Receipt::of(&other.store).unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "my own skill");
+}
 
 // Keys
 
-fn secrets(values: &[&str]) -> SecretMap {
-    let pairs = values.iter().enumerate();
-    pairs
-        .map(|(i, v)| (format!("K{i}"), Secret::new(v.to_string()).unwrap()))
-        .collect()
+fn scrubber(values: &[&str]) -> Scrubber {
+    let bytes = values.iter().map(|v| v.as_bytes().to_vec());
+    Scrubber::new(bytes.map(zeroize::Zeroizing::new).collect())
 }
 fn scrub(values: &[&str], chunks: &[&[u8]]) -> String {
-    let mut scrubber = Scrubber::new(&secrets(values));
+    let mut scrubber = scrubber(values);
     let mut clean = vec![];
     for chunk in chunks {
         clean.extend(scrubber.push(chunk));
@@ -1578,7 +1656,7 @@ fn scrubber_catches_secrets_whole_and_at_every_split() {
         "<[REDACTED]>"
     );
     // Text that could still become a secret waits, everything else passes at once.
-    let mut scrubber = Scrubber::new(&secrets(&[CANARY]));
+    let mut scrubber = scrubber(&[CANARY]);
     assert_eq!(scrubber.push(b"prompt> s3c"), b"prompt> ");
 }
 
@@ -1614,19 +1692,12 @@ async fn keys_run_injects_scrubs_and_reports_the_exit_code() {
     let bench = Bench::new();
     let mock = bench.mock(vault()).await;
     bench.sign_in(&mock.origin, 900);
-    let script = r#"printf 'len=%s ' ${#API_KEY}; printf 's3cr3t-can'; sleep 0.1; printf 'ary-value.'; echo "$API_KEY" >&2; env | grep -c '^ZACK_'; echo "$1"; exit 7"#;
+    let child = system::careless();
+    let mut args = vec!["keys", "run", "mail/API_KEY", "--"];
+    args.extend(child.iter().map(String::as_str));
+    args.push("$HOME;*");
     let output = bench
-        .command(&[
-            "keys",
-            "run",
-            "mail/API_KEY",
-            "--",
-            "sh",
-            "-c",
-            script,
-            "sh",
-            "$HOME;*",
-        ])
+        .command(&args)
         .env("ZACK_TOKEN", "inherited")
         .output()
         .await
@@ -1636,7 +1707,7 @@ async fn keys_run_injects_scrubs_and_reports_the_exit_code() {
         out(&output),
         format!("len={} [REDACTED].0\n$HOME;*\n", CANARY.len())
     );
-    assert_eq!(err(&output), "[REDACTED]\n");
+    assert_eq!(err(&output), "This program sees API_KEY.\n[REDACTED]\n");
     let redeem = &mock.op("key.redeem")[0];
     assert_eq!(
         redeem.json(),
@@ -1778,6 +1849,202 @@ async fn keys_set_reads_stdin_and_prints_only_the_reference() {
     assert_eq!(mock.op("key.set").len(), 3);
 }
 
+/// Unix only has the pipe here, because a test there has no terminal.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_typed_or_piped_value_arrives_whole() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    let set = ["keys", "set", "mail/API_KEY"];
+    // The person corrects the last letter once.
+    let mut typed = system::typed(&bench.command(&set), "p\u{e4}\u{1f600}\u{20ac}sx\u{8}s\r");
+    let output = typed.output().await.unwrap();
+    let said = out(&output);
+    assert!(output.status.success(), "{said}{}", err(&output));
+    let value = |n: usize| mock.op("key.set")[n].json()["value"].clone();
+    assert_eq!(value(0), "p\u{e4}\u{1f600}\u{20ac}ss");
+    assert!(said.starts_with("exit code: 0, true, "), "{said}");
+    assert!(
+        said.contains(":") && said.contains("\"version\":\"1\""),
+        "{said}"
+    );
+    assert!(!said.contains("ss") && !said.contains('\u{20ac}'), "{said}");
+    // What PowerShell makes of a line for a program.
+    bench.zack(&set, "\u{feff}p\u{e4}ss\r\n").await;
+    assert_eq!(value(1), "p\u{e4}ss");
+    // Neither the mark nor the line break counts, and nothing is cut.
+    let mut stored = 2;
+    for size in [8191, 8192, 8193] {
+        for (mark, end) in [
+            ("", ""),
+            ("\u{feff}", ""),
+            ("", "\r\n"),
+            ("\u{feff}", "\r\n"),
+        ] {
+            let text = "x".repeat(size);
+            let output = bench.zack(&set, &format!("{mark}{text}{end}")).await;
+            assert_eq!(output.status.success(), size <= 8192, "{size}");
+            if size <= 8192 {
+                assert!(value(stored) == *text, "{size}");
+                stored += 1;
+            }
+            assert_eq!(mock.op("key.set").len(), stored, "{size}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn keys_call_sends_one_request_and_prints_the_answer() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match call.json()["url"].as_str() {
+            Some("/v1/refunds") => {
+                Answer::Passed(201, json!([["request-id", "req_1"]]), "{\"id\":\"re_1\"}")
+            }
+            Some("/down") => Answer::Hangup,
+            _ => Answer::Passed(402, json!([]), "no money"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let call = |rest: &[&'static str]| [&["keys", "call", "pay/STRIPE_KEY"][..], rest].concat();
+    let sent = || {
+        let calls = mock.to("/api/v1/key/call");
+        let last = calls.last().unwrap();
+        assert!((16..=128).contains(&last.headers["idempotency-key"].len()));
+        last.json()
+    };
+
+    let form = ["post", "/v1/refunds", "-d", "charge=ch_1", "-d", "n=2"];
+    let output = bench.zack(&call(&form), "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "{\"id\":\"re_1\"}");
+    assert_eq!(err(&output), "");
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"POST","url":"/v1/refunds",
+            "headers":{"content-type":"application/x-www-form-urlencoded"},"body":"charge=ch_1&n=2"})
+    );
+
+    let piped = [
+        "PUT",
+        "/v1/refunds",
+        "--json",
+        "@-",
+        "-H",
+        "Stripe-Version: 2026-01-01",
+        "-i",
+    ];
+    let output = bench.zack(&call(&piped), "{\"a\":1}").await;
+    assert_eq!(
+        out(&output),
+        "HTTP 201\nrequest-id: req_1\n\n{\"id\":\"re_1\"}"
+    );
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"PUT","url":"/v1/refunds",
+            "headers":{"content-type":"application/json","stripe-version":"2026-01-01"},"body":"{\"a\":1}"})
+    );
+
+    let output = bench.zack(&call(&["GET", "/v1/balance"]), "").await;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(out(&output), "no money");
+    assert_eq!(err(&output), "The service answered 402.\n");
+
+    // A lost answer is not sent again. The person learns how to find out.
+    let before = mock.to("/api/v1/key/call").len();
+    let output = bench.zack(&call(&["GET", "/down"]), "").await;
+    assert!(!output.status.success());
+    let calls = mock.to("/api/v1/key/call");
+    assert_eq!(calls.len(), before + 1);
+    let key = &calls[before].headers["idempotency-key"];
+    assert!(
+        err(&output).contains(&format!("--idempotency-key {key}")),
+        "{}",
+        err(&output)
+    );
+}
+
+#[tokio::test]
+async fn a_key_with_a_host_is_set_asked_for_and_not_given_to_programs() {
+    let bench = Bench::new();
+    let hosted = json!({"key_ref":{"ref":"pay/STRIPE_KEY","version":"1"},"updated_at":"2026-01-01T00:00:00Z",
+        "use":{"host":"api.stripe.com","place":"bearer"}});
+    let show = Arc::new(Mutex::new(false));
+    let shown = show.clone();
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/key.set" => ok(json!({"ref":"pay/STRIPE_KEY","version":"1"})),
+            "/api/v1/op/key.get" => ok(hosted.clone()),
+            "/api/v1/op/key.request" => ok(json!({})),
+            "/api/v1/op/key.redeem" => ok(json!({"STRIPE_KEY":CANARY})),
+            "/api/v1/op/key.list" => {
+                let mut lease = json!({"id":Id::from_u128(20),"rev":"1","batch_id":Id::from_u128(9),
+                    "root_id":Id::from_u128(20),"target":{"actor":Id::from_u128(2),"connection":Id::from_u128(3)},
+                    "refs":[hosted["key_ref"]],"state":"active","expires_at":"2099-01-01T00:00:00Z"});
+                if *shown.lock().unwrap() {
+                    lease["show"] = json!(true);
+                }
+                ok(json!({"items":[{"id":Id::from_u128(8),"rev":"1","slug":"pay","purpose":"p",
+                    "owner":Id::from_u128(2),"visible_to":[],"writers":[],"approvers":[],
+                    "keys":[hosted],"leases":[lease]}],"total_count":1}))
+            }
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let set = [
+        "keys",
+        "set",
+        "pay/STRIPE_KEY",
+        "--host",
+        "api.stripe.com",
+        "--as",
+        "basic_user",
+    ];
+    let output = bench.zack(&set, CANARY).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert_eq!(
+        mock.op("key.set")[0].json()["use"],
+        json!({"host":"api.stripe.com","place":"basic_user"})
+    );
+    // Nothing leaves for a host that is an address, a place without a host or a split value.
+    for (bad, value) in [
+        (["--host", "127.0.0.1"], ""),
+        (["--as", "bearer"], ""),
+        (["--host", "api.stripe.com"], "12345678\nabc\n"),
+    ] {
+        let output = bench
+            .zack(
+                &[&["keys", "set", "pay/STRIPE_KEY"][..], &bad[..]].concat(),
+                value,
+            )
+            .await;
+        assert!(!output.status.success(), "{bad:?}");
+        assert!(!err(&output).contains(CANARY));
+    }
+    assert_eq!(mock.op("key.set").len(), 1);
+
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    bench.zack(&ask, "").await;
+    bench.zack(&[&ask[..], &["--show"]].concat(), "").await;
+    let asked = mock.op("key.request");
+    assert_eq!(asked[0].json().get("show"), None);
+    assert_eq!(asked[1].json()["show"], true);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "true"];
+    let output = bench.zack(&run, "").await;
+    assert!(!output.status.success());
+    for way in ["zack keys call pay/STRIPE_KEY", "--show"] {
+        assert!(err(&output).contains(way), "{}", err(&output));
+    }
+    assert!(mock.op("key.redeem").is_empty());
+    *show.lock().unwrap() = true;
+    let output = bench.zack(&run, "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(err(&output), "This program sees STRIPE_KEY.\n");
+}
+
 #[tokio::test]
 async fn one_use_credentials_are_requested_once() {
     let bench = Bench::new();
@@ -1786,12 +2053,10 @@ async fn one_use_credentials_are_requested_once() {
     let id = Id::from_u128(5).to_string();
     let base = ["keys", "receive", &id, "--expected", "1"];
     assert_eq!(out(&bench.zack(&base, "").await), CANARY);
-    let output = bench
-        .zack(
-            &[&base[..], &["--env", "PW", "--", "sh", "-c", "echo $PW"]].concat(),
-            "",
-        )
-        .await;
+    let child = system::prints_pw();
+    let mut args = [&base[..], &["--env", "PW", "--"]].concat();
+    args.extend(child.iter().map(String::as_str));
+    let output = bench.zack(&args, "").await;
     assert_eq!(out(&output), "[REDACTED]\n");
     let lossy = bench.mock(|_| Answer::Hangup).await;
     bench.sign_in(&lossy.origin, 900);
@@ -1840,21 +2105,12 @@ async fn termination_reaches_the_child() {
     let mock = bench.mock(vault()).await;
     bench.sign_in(&mock.origin, 900);
     let ready = bench.home.0.join("ready");
-    let script = format!(
-        "trap 'echo bye; exit 3' TERM; : > '{}'; while :; do sleep 0.05; done",
-        ready.display()
-    );
-    let child = bench
-        .command(&["keys", "run", "mail/API_KEY", "--", "sh", "-c", &script])
-        .spawn()
-        .unwrap();
+    let script = system::says_bye(&ready);
+    let mut args = vec!["keys", "run", "mail/API_KEY", "--"];
+    args.extend(script.iter().map(String::as_str));
+    let child = bench.command(&args).spawn().unwrap();
     until("child", || ready.exists()).await;
-    let pid = child.id().unwrap().to_string();
-    tokio::process::Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .await
-        .unwrap();
+    system::terminate(child.id().unwrap()).await;
     let output = child.wait_with_output().await.unwrap();
     assert_eq!(
         (output.status.code(), out(&output)),
@@ -1901,7 +2157,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
     ];
     for (args, bytes, catalog) in [
-        (&["mcp"][..], 2904, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
+        (&["mcp"][..], 2900, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
         (
             &["mcp", "--code"],
             830,
@@ -1914,7 +2170,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(
             hello["result"]["serverInfo"],
-            json!({"name":"zack","version":"2.0.0"})
+            json!({"name":"zack","version":env!("CARGO_PKG_VERSION")})
         );
         let list = lines[1]
             .strip_prefix(r#"{"jsonrpc":"2.0","id":"a","result":"#)
@@ -2061,7 +2317,8 @@ fn rows(call: &Call) -> Answer {
 }
 fn age(path: &Path, minutes: u64) {
     let time = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
-    fs::File::open(path).unwrap().set_modified(time).unwrap();
+    let file = fs::File::options().append(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
 }
 
 #[tokio::test]
@@ -2096,9 +2353,9 @@ async fn offload_cleanup_never_leaves_its_own_directory() {
     );
 
     // In the real directory only our own regular files go.
-    fs::remove_file(&dir).unwrap();
+    unlink_folder(&dir);
     fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    chmod(&dir, 0o700);
     let note = dir.join("note.json");
     fs::write(&note, "mine").unwrap();
     symlink(&outside[0], dir.join("zack-result-link.json")).unwrap();
@@ -2147,7 +2404,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
     let mock = bench
         .mock(|call| match &*call.target {
             "/api/v1/op/ops" => {
-                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":57}))
+                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":56}))
             }
             "/api/v1/op/issue.get" => refused(404, "not_found"),
             _ => ok(json!({"a":1})),
@@ -2210,7 +2467,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
         0
     );
     let ops: Value = serde_json::from_str(&result(&lines, 8).0).unwrap();
-    assert_eq!(ops["count"], 54);
+    assert_eq!(ops["count"], 53);
     let full = fs::read_to_string(ops["file"].as_str().unwrap()).unwrap();
     let full: Value = serde_json::from_str(&full).unwrap();
     let specs = full["data"]["items"].as_array().unwrap();
@@ -2493,12 +2750,10 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
             .len(),
         847
     );
-    let unit = bench
-        .home
-        .0
-        .join(format!(".config/systemd/user/zack-{id}.service"));
+    let homes = Homes::at(&bench.home.0);
+    let unit = os::service::service_file(&bench.store, &id, Path::new(BIN), &homes);
     assert!(
-        fs::read_to_string(unit)
+        fs::read_to_string(unit.unwrap().0)
             .unwrap()
             .contains(&format!("--profile {id} daemon --foreground"))
     );
@@ -2579,6 +2834,19 @@ async fn connect_stops_on_denial_and_expiry_without_a_profile() {
         assert_eq!(
             zack_cli::client::normalize_origin(good).unwrap(),
             "https://example.org"
+        );
+    }
+    // What people type. The app reads the same.
+    for (typed, origin) in [
+        ("localhost:13710", "http://localhost:13710"),
+        ("127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        ("example.org:8443", "https://example.org:8443"),
+    ] {
+        assert_eq!(
+            zack_cli::client::normalize_origin(typed).unwrap(),
+            origin,
+            "{typed}"
         );
     }
 }
@@ -2709,13 +2977,10 @@ async fn briefing_cursor_moves_only_after_output_succeeded() {
     let bench = Bench::new();
     let mock = bench.mock(|_| ok(brief(12))).await;
     bench.sign_in(&mock.origin, 900);
-    let full = fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
     let mut command = bench.command(&["prime", "--since", "last"]);
-    // status() keeps the full device as stdout, output() would replace it with a pipe.
-    assert!(!command.stdout(full).status().await.unwrap().success());
+    system::full(&mut command);
+    // status() keeps this output, output() would replace it with a pipe.
+    assert!(!command.status().await.unwrap().success());
     assert_eq!(bench.store.load(PROFILE).unwrap().briefing_seq, Seq::ZERO);
     let output = bench.zack(&["prime", "--since", "last"], "").await;
     assert!(output.stdout.len() < 1500 && out(&output).contains("\"through\":\"12\""));
@@ -2860,7 +3125,7 @@ async fn ops_can_be_listed_by_name_kind_and_limit() {
             vec![op.name, kind, op.group.unwrap_or("-")]
         })
         .collect();
-    assert_eq!((rows.len(), &rows), (57, &expected));
+    assert_eq!((rows.len(), &rows), (56, &expected));
     assert!(text.len() < 3_000, "{} bytes", text.len());
 
     let output = run(&["--names", "--kind", "destructive", "--limit", "2"]).await;
@@ -2897,8 +3162,8 @@ async fn remote_op_names_follow_every_page() {
             } else {
                 30
             };
-            let (from, to) = if second { (30, 57) } else { (0, limit) };
-            let mut page = json!({"items":specs[from..to],"total_count":57});
+            let (from, to) = if second { (30, 56) } else { (0, limit) };
+            let mut page = json!({"items":specs[from..to],"total_count":56});
             if !second {
                 page["cursor"] = "next".into();
             }
@@ -2914,7 +3179,7 @@ async fn remote_op_names_follow_every_page() {
         .zack(&["ops", "--names", "--remote", "--limit", "1"], "")
         .await;
     assert_eq!(out(&one).lines().count(), 1);
-    assert_eq!(err(&one), "Showing 1 of 57 operations.\n");
+    assert_eq!(err(&one), "Showing 1 of 56 operations.\n");
     bench.zack(&["ops", "--remote", "--limit", "7"], "").await;
     assert_eq!(mock.to("/api/v1/ops?limit=7").len(), 1);
 }
@@ -3085,7 +3350,10 @@ fn export_writes_through_the_directory_it_opened() {
         export::write(&exported(&files), &out).unwrap();
         for (path, text) in files {
             assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
-            assert_eq!(mode(&out.join(path)), 0o644);
+            // A file has the rights of its folder on Windows.
+            if cfg!(unix) {
+                assert_eq!(mode(&out.join(path)), 0o644);
+            }
         }
         no_siblings(&out);
     }
@@ -3106,9 +3374,12 @@ fn export_writes_through_the_directory_it_opened() {
     assert_eq!(fs::read_dir(outside.join("b/c")).unwrap().count(), 0);
 
     // The handle stays with the directory it opened, whatever takes over the path.
-    let root = Dir::open(&fs::canonicalize(&out).unwrap()).unwrap();
+    let root = Dir::open(&os::canonicalize(&out).unwrap()).unwrap();
     let nested = root.child("a").unwrap();
     let moved = home.0.join("moved");
+    if stays_where_it_is(&out, &moved) {
+        return;
+    }
     fs::rename(&out, &moved).unwrap();
     symlink(&outside, &out).unwrap();
     door::export(&root, "late.md", b"late").unwrap();
@@ -3147,6 +3418,8 @@ fn export_roots_are_created_below_checked_directories_only() {
         "link",
         "link/new",
         "link/new/deep",
+        // Windows itself takes this for "new", before anybody looks for a link.
+        #[cfg(unix)]
         "link/../new",
         "dangling/new",
     ] {
@@ -3156,11 +3429,13 @@ fn export_roots_are_created_below_checked_directories_only() {
     }
     assert!(!home.0.join("nowhere").exists() && !home.0.join("new").exists());
 
-    // Whoever can write to an ancestor could swap what is below it.
+    // Whoever can write to an ancestor could swap what is below it. A folder on Windows has the
+    // rights of the one it is in, so there an export takes the folder that a person names.
     let shared = home.0.join("shared");
     let inner = shared.join("inner");
     fs::create_dir_all(&inner).unwrap();
     chmod(&inner, 0o700);
+    #[cfg(unix)]
     for wide in [0o770, 0o775, 0o720, 0o702, 0o777, 0o2770] {
         chmod(&shared, wide);
         for out in ["", "new", "new/deep", "inner", "inner/new/deep"] {
@@ -3173,9 +3448,12 @@ fn export_roots_are_created_below_checked_directories_only() {
         assert_eq!(fs::read_dir(&shared).unwrap().count(), 1, "{wide:o}");
     }
     // Leaving a directory that would have to be created first is refused as well.
-    let why = refused(&home.0.join("missing/../shared/new"));
-    assert!(why.contains("does not exist"), "{why}");
-    assert!(!home.0.join("missing").exists());
+    #[cfg(unix)]
+    {
+        let why = refused(&home.0.join("missing/../shared/new"));
+        assert!(why.contains("does not exist"), "{why}");
+        assert!(!home.0.join("missing").exists());
+    }
 
     // Nested missing roots appear below checked ancestors, and a second export accepts them.
     for narrow in [0o700, 0o755, 0o1777] {
@@ -3184,14 +3462,15 @@ fn export_roots_are_created_below_checked_directories_only() {
         let out = top.join("deep/skill");
         for _ in 0..2 {
             let shown = export::write(&exported(&files), &out).unwrap();
-            assert_eq!(shown["data"]["out"], out.to_str().unwrap());
+            assert_eq!(Path::new(shown["data"]["out"].as_str().unwrap()), out);
             for (path, text) in files {
                 assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
             }
             no_siblings(&out);
         }
         for dir in [&top, &top.join("deep"), &out] {
-            assert_eq!(mode(dir) & 0o022, 0, "{}", dir.display());
+            let others = if cfg!(unix) { 0o022 } else { 0 };
+            assert_eq!(mode(dir) & others, 0, "{}", dir.display());
         }
     }
     let back = inner.join("../inner/./back");
@@ -3219,7 +3498,7 @@ fn export_does_not_escape_while_its_directories_are_swapped() {
                 }
                 if symlink(&outside, &inside).is_ok() {
                     std::thread::yield_now();
-                    fs::remove_file(&inside).unwrap();
+                    unlink_folder(&inside);
                 }
                 if fs::rename(&aside, &inside).is_err() {
                     fs::remove_dir_all(&aside).unwrap();
@@ -3260,14 +3539,18 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     panic!("timed out: {what}");
 }
 async fn listener(bench: &Bench) -> (tokio::process::Child, PathBuf) {
-    let child = bench.command(&["daemon", "--foreground"]).spawn().unwrap();
+    let mut command = bench.command(&["daemon", "--foreground"]);
+    // What it says about a delivery is all that a failed run on another machine leaves.
+    let child = command.stderr(Stdio::inherit()).spawn().unwrap();
     let socket = bench.store.socket(PROFILE);
+    listening(&socket).await;
+    (child, socket)
+}
+async fn listening(socket: &Path) {
     for _ in 0..200 {
-        if daemon::ask(&socket, &json!({"type":"status"}))
-            .await
-            .is_ok()
-        {
-            return (child, socket);
+        let status = json!({"type":"status"});
+        if daemon::ask(socket, &status).await.is_ok() {
+            return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -3289,6 +3572,7 @@ async fn one_listener_answers_every_line_and_leaves_clean() {
     let mock = bench.mock(silent_stream).await;
     bench.sign_in(&mock.origin, 900);
     let (mut child, socket) = listener(&bench).await;
+    #[cfg(unix)]
     assert_eq!(mode(&socket), 0o600);
     let session = Id::from_u128(50);
     for unknown in [
@@ -3304,12 +3588,7 @@ async fn one_listener_answers_every_line_and_leaves_clean() {
     assert!(err(&second).contains("already running"));
     until("stream", || !mock.to("/api/v1/stream").is_empty()).await;
     assert_eq!(mock.to("/api/v1/stream")[0].headers["last-event-id"], "0");
-    let pid = child.id().unwrap().to_string();
-    tokio::process::Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .await
-        .unwrap();
+    system::terminate(child.id().unwrap()).await;
     assert!(child.wait().await.unwrap().success());
     assert!(!socket.exists());
 }
@@ -3331,9 +3610,14 @@ async fn daemon_stops_for_good_when_sign_in_has_ended() {
         .unwrap();
     assert_eq!(output.status.code(), Some(77));
     assert_eq!(err(&output).matches("zack connect --url").count(), 1);
-    let unit = daemon::unit_text(&bench.store, PROFILE, Path::new("/a b/50%/zack")).unwrap();
-    assert!(unit.contains("ExecStart=\"/a b/50%%/zack\" --profile"));
-    assert!(unit.contains("RestartPreventExitStatus=77"));
+    // The task on Windows has a test beside it, and `keep` reads the number there.
+    #[cfg(unix)]
+    {
+        let exe = Path::new("/a b/50%/zack");
+        let unit = os::service::unit_text(&bench.store, PROFILE, exe).unwrap();
+        assert!(unit.contains("ExecStart=\"/a b/50%%/zack\" --profile"));
+        assert!(unit.contains("RestartPreventExitStatus=77"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3364,12 +3648,13 @@ async fn readiness_needs_the_expected_listener() {
     let bench = Bench::new();
     bench.sign_in("http://127.0.0.1:1", 900);
     let socket = bench.home.0.join("shared.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let mut listener = os::bind(&socket).unwrap();
     tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
+        while let Ok(mut stream) = os::accept(&mut listener).await {
             let reply =
                 json!({"ok":true,"profile_id":"other-0a1b2c3d","connection_id":Id::from_u128(3)});
             let _ = stream.write_all(format!("{reply}\n").as_bytes()).await;
+            let _ = os::finish(stream).await;
         }
     });
     let start = daemon::start_detached(&bench.store, PROFILE, Path::new(BIN), Some(socket.clone()));
@@ -3444,7 +3729,7 @@ fn v1_home(home: &Path, root: &Path) {
     });
     let list = root.join("connect-install.json");
     fs::write(&list, json!({"schema":1,"entries":entries}).to_string()).unwrap();
-    fs::set_permissions(list, fs::Permissions::from_mode(0o600)).unwrap();
+    chmod(&list, 0o600);
 }
 
 #[test]
@@ -3487,7 +3772,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
     let root = bench.store.root();
     let names = Receipt::of(&bench.store).unwrap().list().copies.clone();
     assert!(names.len() > 7, "{names:?}");
-    let real = fs::canonicalize(home).unwrap();
+    let real = os::canonicalize(home).unwrap();
     for (place, name) in &names {
         let copy = root.join("config-backup").join(&name.name);
         let old = &before[place.strip_prefix(&real).unwrap()];
@@ -3528,17 +3813,15 @@ fn a_version_one_home_is_cleaned_and_connected() {
     let claude = zack_cli::jsonc::parse(&text(".claude.json"))
         .unwrap()
         .to_value();
-    assert_eq!(
-        claude["mcpServers"]["zack"]["command"],
-        "/opt/zack/bin/zack"
-    );
+    assert_eq!(claude["mcpServers"]["zack"]["command"], EXE);
     assert_eq!(
         claude["projects"]["/home/ada/work/shop"]["mcpServers"]["zack"]["command"], "make",
         "another project's own server"
     );
     assert!(text(".gemini/config/hooks.json").contains("npm run lint"));
     assert!(text(".codex/hooks.json").contains("notify-send Codex done"));
-    assert!(text(".hermes/config.yaml").contains("  zack:\n    command: \"/opt/zack/bin/zack\"\n"));
+    let entry = format!("  zack:\n    command: {}\n", quoted_exe());
+    assert!(text(".hermes/config.yaml").contains(&entry));
 
     // Again: nothing to do, no byte changes.
     let (reports, cleaned, skills) = run();
@@ -3559,13 +3842,10 @@ fn a_version_one_home_is_cleaned_and_connected() {
     let left = tree(home);
     for (path, bytes) in &left {
         let name = path.to_string_lossy();
-        assert!(
-            before.contains_key(path) || name.starts_with("z/"),
-            "{name}"
-        );
+        assert!(before.contains_key(path) || path.starts_with("z"), "{name}");
         assert!(!name.ends_with(".zack.bak"), "{name}");
         assert!(
-            !String::from_utf8_lossy(bytes).contains("/opt/zack"),
+            !String::from_utf8_lossy(bytes).contains(&quoted_exe()),
             "{name}"
         );
     }
@@ -3621,20 +3901,19 @@ async fn without_a_named_server_connect_asks_for_the_address() {
     // The installer leaves the address of the server it came from.
     let mock = Mock::start(None, |_| refused(400, "access_denied")).await;
     fs::write(bench.store.root().join("server"), &mock.origin).unwrap();
-    fs::set_permissions(
-        bench.store.root().join("server"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
+    chmod(&bench.store.root().join("server"), 0o600);
     bench.zack(&["connect"], "").await;
     assert_eq!(mock.to("/oauth/device/code").len(), 1);
     fs::write(bench.store.root().join("server"), "ftp://x").unwrap();
     assert_eq!(connect::home_server(&bench.store), None);
 }
 
+#[cfg(unix)]
 const V1_UNIT: &str = "[Unit]\nDescription=Zack background runner\n[Service]\nType=simple\nUMask=0077\nEnvironment=\"ZACK_PROFILE=default\"\nExecStart=:\"/n/node\" \"/n/zack\" \"runner\" \"start\"\n[Install]\nWantedBy=default.target\n";
 
-/// The whole command with a stand-in for systemctl, because a test home contacts none.
+/// The whole command with a stand-in for systemctl, because a test home contacts none. Version 1
+/// had no runner on Windows.
+#[cfg(unix)]
 #[tokio::test]
 async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
     let bench = Bench::new();
@@ -3656,7 +3935,7 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
     }
     let log = home.0.join("calls");
     let refuse = home.0.join("refuse");
-    program(
+    script::program(
         &home.0.join("bin/systemctl"),
         &format!(
             "#!/bin/sh\necho \"$@\" >>'{}'\n[ ! -e '{}' ] || {{ echo no bus >&2; exit 1; }}\n",
@@ -3738,7 +4017,7 @@ async fn disconnect_also_ends_a_sign_in_that_has_only_an_access_token() {
     profile.refresh_token.clear();
     bench.store.save(&profile).unwrap();
     let output = bench.zack(&["disconnect"], "").await;
-    assert!(output.status.success(), "{}", err(&output));
+    assert!(output.status.success(), "{}{}", out(&output), err(&output));
     let sent = mock.to("/oauth/revoke");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].form()["token"], profile.access_token);
@@ -3755,14 +4034,14 @@ async fn a_lock_that_cannot_be_opened_is_no_ended_listener() {
         .store
         .root()
         .join(format!("profiles/{PROFILE}/daemon.lock"));
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    chmod(&path, 0o400);
     let why = daemon::stop(&bench.store, PROFILE).await.unwrap_err();
     assert!(
         why.contains("may still run") && why.contains("daemon.lock"),
         "{why}"
     );
 
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    chmod(&path, 0o600);
     let why = daemon::stop(&bench.store, PROFILE).await.unwrap_err();
     assert!(why.ends_with("still runs"), "{why}");
     drop(lock);
@@ -3826,11 +4105,227 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
     }
     assert!(again.is_some(), "launchd did not start it again");
 
-    daemon::end_service(&id, &homes).unwrap();
+    os::service::end_service(&bench.store, &id, &homes).unwrap();
     fs::remove_file(&plist).unwrap();
     daemon::stop(&bench.store, &id).await.unwrap();
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(pid().await, None);
+}
+
+/// Uses the Run key of whoever runs this, with a name of its own, and cleans up.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows_has_the_listener_until_disconnect() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| refused(404, "not_found")).await;
+    bench.sign_in(&mock.origin, 900);
+    let id = format!("proof-{:08x}", std::process::id());
+    let mut profile = bench.store.load(PROFILE).unwrap();
+    profile.profile_id = id.clone();
+    bench.store.save(&profile).unwrap();
+    let mut homes = Homes::at(&bench.home.0);
+    homes.isolated = false;
+    let socket = bench.store.socket(&id);
+    let pid = async || {
+        let status = daemon::ask(&socket, &json!({"type":"status"})).await.ok()?;
+        u32::try_from(status["pid"].as_u64()?).ok()
+    };
+    // Another one than this, within half a minute.
+    let next = async |old: u32| {
+        for _ in 0..300 {
+            if let Some(now) = pid().await.filter(|now| *now != old) {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("nobody started it");
+    };
+    // One that somebody started before makes way.
+    daemon::start_detached(&bench.store, &id, Path::new(BIN), None)
+        .await
+        .unwrap();
+    let detached = pid().await.unwrap();
+    connect::install_listener(&bench.store, &id, Path::new(BIN), &homes)
+        .await
+        .unwrap();
+    let first = next(detached).await;
+    let line = system::at_login(&id).unwrap();
+    let quiet = match Path::new(BIN).with_file_name("zack-app.exe").is_file() {
+        true => r#"\zack-app.exe" --listener --profile"#.to_owned(),
+        false => format!(r#"conhost.exe" --headless "{BIN}" --profile"#),
+    };
+    assert!(line.contains(&quiet), "{line}");
+
+    // Killed, it comes back by itself.
+    os::end(first, true).await;
+    let second = next(first).await;
+    // A second start changes nothing, also when many begin at once.
+    let more = async || daemon::start_detached(&bench.store, &id, Path::new(BIN), None).await;
+    let (a, b, c) = tokio::join!(more(), more(), more());
+    for status in [a, b, c] {
+        assert_eq!(status.unwrap()["pid"], second);
+    }
+
+    // All of it is gone, and only an agent runs that ends everything it started.
+    let keeper = os::parent(second).unwrap();
+    os::end(keeper, true).await;
+    until("the end", || os::born(second).is_none()).await;
+    let mut agent = bench.command(&["--profile", &id, "daemon"]);
+    // Codex does not hand this on, and then PowerShell needs up to 25 seconds for a module.
+    agent.env_remove("PSModulePath");
+    let output = system::in_a_job(agent.as_std_mut());
+    assert!(output.status.success(), "{}", err(&output));
+    let third = next(second).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(pid().await, Some(third), "it ended with the agent");
+
+    // Windows refuses to start it, or starts something that brings no listener. Then the one that
+    // the agent starts itself ends with it, and that is said, also by whoever finds it.
+    let file = bench.store.root().join(format!("listener-{id}.txt"));
+    let known = fs::read_to_string(&file).unwrap();
+    let free = || bench.store.try_lock_daemon(&id).unwrap().is_some();
+    let ensure = || daemon::ensure_running(&bench.store, &id, Path::new(BIN), &homes, false);
+    for useless in [r#""C:\none\zack.exe""#, "cmd.exe /c exit 1"] {
+        os::end(os::parent(pid().await.unwrap()).unwrap(), true).await;
+        until("the end", free).await;
+        fs::write(&file, known.replace(&line, useless)).unwrap();
+        let mut agent = bench.command(&["--profile", &id, "daemon"]);
+        let output = system::in_a_job(agent.as_std_mut());
+        assert!(!output.status.success(), "{useless}");
+        assert!(out(&output).contains(r#""temporary":true"#), "{useless}");
+        assert!(err(&output).contains("until you close"), "{}", err(&output));
+        until("the end with the agent", free).await;
+        fs::write(&file, &known).unwrap();
+        let mut found = bench.command(&["--profile", &id, "daemon", "--foreground"]);
+        let mut found = found.env("ZACK_TEMPORARY", "1").spawn().unwrap();
+        listening(&socket).await;
+        assert!(ensure().await.unwrap_err().starts_with("Answers reach"));
+        found.kill().await.unwrap();
+        // As zack doctor in a terminal afterwards.
+        ensure().await.unwrap();
+    }
+
+    // Somebody made something else of the line, once also as another kind of value.
+    let install =
+        async || connect::install_listener(&bench.store, &id, Path::new(BIN), &homes).await;
+    let end = || os::service::end_service(&bench.store, &id, &homes);
+    let launcher = format!(r#"C:\my\launcher.exe {line}"#);
+    for (kind, theirs) in [("REG_SZ", &launcher), ("REG_EXPAND_SZ", &line)] {
+        system::set_at_login(&id, kind, theirs);
+        assert!(install().await.unwrap_err().to_string().contains("Run key"));
+        assert!(end().unwrap_err().contains("Run key"));
+        assert_eq!(system::at_login(&id).as_ref(), Some(theirs), "{kind}");
+    }
+    // The line of a command in another place is ours, also without the file that knows it.
+    let old = format!(
+        r#""{}\System32\conhost.exe" --headless "C:\old\zack.exe" --profile{}"#,
+        std::env::var("SYSTEMROOT").unwrap(),
+        line.split_once("--profile").unwrap().1
+    );
+    system::set_at_login(&id, "REG_SZ", &old);
+    install().await.unwrap();
+    assert_eq!(system::at_login(&id).as_ref(), Some(&line));
+    fs::remove_file(&file).unwrap();
+    end().unwrap();
+    assert_eq!(system::at_login(&id), None);
+    end().unwrap();
+    daemon::stop(&bench.store, &id).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(pid().await, None);
+}
+/// The setup program for Windows puts everything else in its place, see `setup.rs`.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_command_notes_its_server_and_forgets_it() {
+    let bench = Bench::new();
+    let root = bench.home.0.join("app data/zack");
+    let run = async |args: &[&str]| {
+        let mut command = bench.command(args);
+        command.env("ZACK_HOME", &root).output().await.unwrap()
+    };
+    let origin = "https://zack.example";
+    let folder = bench.home.0.join("Zack");
+    fs::create_dir(&folder).unwrap();
+    let app = bench.home.write("Zack/zack-app.exe", "the app");
+    let install = ["setup", "install", folder.to_str().unwrap()];
+    // From the release itself nobody knows a server.
+    let output = run(&install).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(root.join("receipt.json").exists() && !root.join("server").exists());
+    for _ in 0..2 {
+        let output = run(&[&install[..], &["--origin", origin]].concat()).await;
+        assert!(output.status.success(), "{}", err(&output));
+        let mut names: Vec<_> = fs::read_dir(&root).unwrap().collect();
+        names.retain(|name| !name.as_ref().unwrap().path().ends_with("clients.lock"));
+        // `profiles`, the receipt and the server.
+        assert_eq!(names.len(), 3, "{names:?}");
+        let server = fs::read_to_string(root.join("server")).unwrap();
+        assert_eq!(server, format!("{origin}\n"));
+        assert_eq!(mode(&root.join("server")), 0o600);
+    }
+    let data = bench.home.0.join("data");
+    let uninstall = ["setup", "uninstall", "--data", data.to_str().unwrap()];
+    let output = run(&uninstall).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(out(&output).ends_with("Zack is removed\n"), "{output:?}");
+    assert!(!root.exists() && app.exists());
+}
+/// `scripts/windows-cli/login.ps1` lets another user try to open it.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "waits ten minutes for another user"]
+async fn holds_a_pipe() {
+    let home = Temp::new();
+    let mut listener = os::bind(&home.0.join("pipe")).unwrap();
+    let came = tokio::time::timeout(Duration::from_secs(600), os::accept(&mut listener)).await;
+    assert!(came.is_err(), "somebody got in");
+}
+/// Signs the person in who runs this, for good. `scripts/windows-cli/login.ps1` looks at what the
+/// next sign-in at the computer starts.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "writes into the real folder of a person who exists only for this"]
+async fn a_person_who_exists_only_for_this_is_connected() {
+    let origin = std::env::var("ZACK_PROOF_ORIGIN").unwrap();
+    let mut bench = Bench::new();
+    let root = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("zack");
+    bench.store = Store::open(&root).unwrap();
+    bench.sign_in(&origin, 900_000);
+    bench.store.set_default(PROFILE).unwrap();
+    let homes = Homes::from_env().unwrap();
+    assert!(!homes.isolated);
+    let exe = PathBuf::from(std::env::var_os("ZACK_PROOF_EXE").unwrap());
+    connect::install_listener(&bench.store, PROFILE, &exe, &homes)
+        .await
+        .unwrap();
+    listening(&bench.store.socket(PROFILE)).await;
+}
+/// A name with a space, an umlaut and signs that mean something to a shell, below more letters than
+/// Windows once allowed for a whole path.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_and_odd_path_is_a_path() {
+    let mut bench = Bench::new();
+    let mut deep = bench.home.0.join("Jörg & Söhne (100%)");
+    while deep.as_os_str().len() < 300 {
+        deep.push("ein ziemlich langer Name für einen Ordner");
+    }
+    bench.store = Store::open(deep.join("zack")).unwrap();
+    let mock = bench.mock(|_| ok(brief(12))).await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench.zack(&["prime", "--since", "last"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let (mut child, socket) = listener(&bench).await;
+    let status = daemon::ask(&socket, &json!({"type":"status"})).await;
+    assert_eq!(status.unwrap()["pid"], child.id().unwrap());
+    daemon::stop(&bench.store, PROFILE).await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    bench
+        .store
+        .save(&bench.store.load(PROFILE).unwrap())
+        .unwrap();
+    let file = bench.store.dir(PROFILE).unwrap().join("profile.json");
+    assert_eq!(mode(&file), 0o600);
 }
 
 #[tokio::test]
@@ -3900,8 +4395,7 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     let id = bench.store.list().unwrap().remove(0);
     let args = ["--profile", &id, "daemon", "--foreground"];
     let mut child = bench.command(&args).spawn().unwrap();
-    let socket = bench.store.socket(&id);
-    until("listener", || socket.exists()).await;
+    listening(&bench.store.socket(&id)).await;
     let output = bench.zack(&["disconnect"], "").await;
     assert!(output.status.success(), "{}", err(&output));
     let ended = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -3911,6 +4405,46 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     assert!(bench.store.list().unwrap_or_default().is_empty());
     let output = bench.zack(&["doctor"], "").await;
     assert!(!output.status.success() && err(&output).contains("zack connect"));
+}
+
+/// The app holds the input of the command open. When the app is gone, however it ended, nobody waits
+/// for this sign-in any more.
+#[tokio::test]
+async fn a_sign_in_ends_with_the_app_that_asked_for_it() {
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => oauth(400, "authorization_pending"),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let args = ["connect", "--url", &mock.origin, "--json", "--no-daemon"];
+    let start = |bench: &Bench, held: bool| {
+        let mut command = bench.command(&args);
+        if held {
+            command.env("ZACK_HELD", "1");
+        }
+        command.stdin(Stdio::piped()).spawn().unwrap()
+    };
+    let bench = Bench::new();
+    let mut child = start(&bench, true);
+    until("a question", || !mock.to("/oauth/token").is_empty()).await;
+    assert!(child.try_wait().unwrap().is_none(), "it waits with the app");
+    drop(child.stdin.take());
+    let ended = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await;
+    let output = ended.expect("it ends with the app").unwrap();
+    assert!(!output.status.success());
+    assert!(out(&output).contains("has ended"), "{}", out(&output));
+
+    // Anybody else may start it without an input.
+    let bench = Bench::new();
+    let mut child = start(&bench, false);
+    drop(child.stdin.take());
+    let asked = mock.to("/oauth/token").len();
+    until("two more questions", || {
+        mock.to("/oauth/token").len() > asked + 1
+    })
+    .await;
+    assert!(child.try_wait().unwrap().is_none());
 }
 
 // ---- An answer goes back to the session that asked ----
@@ -4012,14 +4546,7 @@ impl Desk {
         bench.sign_in(&mock.origin, 900);
         // The text is the last argument. A client needs a moment before it writes anything down, and
         // it is on the list of open sessions as long as it runs.
-        program(
-            &bench.home.0.join("bin/claude"),
-            &format!(
-                "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
-                bench.home.0.display(),
-                record
-            ),
-        );
+        system::claude(&bench.home.0, record);
         // The registry of running sessions. None is running.
         fs::create_dir_all(bench.home.0.join("claude/sessions")).unwrap();
         Self {
@@ -4051,7 +4578,7 @@ impl Desk {
             session,
             dir: self.bench.home.0.clone(),
             config: Some(self.bench.home.0.join("claude")),
-            path: Some(format!("{}:/usr/bin:/bin", path.display())),
+            path: Some(system::path_with(&path)),
             hosted: false,
             machine: seat::machine().into(),
             server: None,
@@ -4062,7 +4589,7 @@ impl Desk {
     fn terms(&self, args: &str) -> Terms {
         let args: Vec<String> = args.split(' ').map(String::from).collect();
         let home = self.bench.home.0.to_str().unwrap().to_owned();
-        let env = [("HOME".to_owned(), home)];
+        let env = [(os::HOME.to_owned(), home)];
         Terms::new(seat::Host::Claude, &self.bench.home.0, &args, &env)
     }
     fn asks(&self) -> Asks {
@@ -4096,8 +4623,8 @@ impl Desk {
 struct Window {
     session: Id,
     list: PathBuf,
-    write: tokio::net::unix::OwnedWriteHalf,
-    read: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    write: WriteHalf<os::Line>,
+    read: tokio::io::Lines<BufReader<ReadHalf<os::Line>>>,
 }
 impl Window {
     async fn open(desk: &Desk, socket: &Path, session: u128) -> Self {
@@ -4105,7 +4632,7 @@ impl Window {
         let entry = json!({"pid":pid,"sessionId":id,"cwd":"/","status":"idle"});
         let list = format!("claude/sessions/{pid}.json");
         let list = desk.bench.home.write(&list, &entry.to_string());
-        let (read, write) = UnixStream::connect(socket).await.unwrap().into_split();
+        let (read, write) = tokio::io::split(os::connect(socket).await.unwrap());
         let mut window = Self {
             session: id,
             list,
@@ -4305,7 +4832,7 @@ async fn the_next_answer_waits_for_the_session_to_finish() {
     let second = desk.answered(112, true, desk.seat(1));
     let (mut child, socket) = listener(&desk.bench).await;
     // Zack in the session that was started tells its name too, and that is no person.
-    let mut line = UnixStream::connect(&socket).await.unwrap();
+    let mut line = os::connect(&socket).await.unwrap();
     let open = json!({"seat":desk.seat(1),"state":"working","new":true});
     let news = json!({"type":"attach","open":[open]});
     let sent = line.write_all(format!("{news}\n").as_bytes()).await;
@@ -4330,8 +4857,8 @@ async fn a_window_that_takes_nothing_is_asked_three_times() {
     desk.bench.home.write(&list, &entry.to_string());
     let request = desk.answered(114, true, desk.seat(1));
     let (mut child, socket) = listener(&desk.bench).await;
-    let line = UnixStream::connect(&socket).await.unwrap();
-    let (read, mut write) = line.into_split();
+    let line = os::connect(&socket).await.unwrap();
+    let (read, mut write) = tokio::io::split(line);
     let mut read = BufReader::new(read).lines();
     let news = json!({"type":"attach","open":[{"seat":desk.seat(1),"state":"idle"}]});
     let sent = write.write_all(format!("{news}\n").as_bytes()).await;
@@ -4384,13 +4911,13 @@ async fn an_ask_that_cannot_be_noted_says_so() {
     let desk = Desk::new(CLAUDE_LINE).await;
     let asks = desk.asks();
     let folder = desk.bench.store.dir(PROFILE).unwrap().join("asks");
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    chmod(&folder, 0o500);
     let (input, reply) = (json!({"id":Id::from_u128(117)}), json!({"state":"pending"}));
     let noted = asks.sending(Some(desk.seat(1)), &[("request.ask", &input)]);
     let replies = [("request.ask", &input, &reply)];
     let nobody = std::future::ready(None);
     let (read, lost) = asks.after(noted, false, &replies, nobody).await;
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    chmod(&folder, 0o700);
     assert!(read.is_none() && lost);
     // `request.wait` needs to know from where on.
     let mut said = json!({"data":reply,"seq":"41"});
@@ -4489,13 +5016,10 @@ async fn whatever_happened_before_there_is_one_start_or_a_card() {
     let home = &desk.bench.home;
     let strict = home.write("strict.json", "{}");
     // A number that no process has any more.
-    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let mut gone = system::ending();
     let ended = seat::born(gone.id()).unwrap_or(format!("{} 1", gone.id()));
     gone.wait().unwrap();
-    let mut other = tokio::process::Command::new("sleep")
-        .arg("300")
-        .spawn()
-        .unwrap();
+    let mut other = system::running();
     let running = seat::born(other.id().unwrap()).unwrap();
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4633,10 +5157,10 @@ async fn whatever_happened_before_there_is_one_start_or_a_card() {
     ];
     let mut expected = vec![];
     let wakes = desk.bench.store.dir(PROFILE).unwrap().join("wakes");
-    fs::DirBuilder::new().mode(0o700).create(&wakes).unwrap();
+    system::private_folder(&wakes);
     let private = |path: &Path, text: &str| {
         fs::write(path, text).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        chmod(path, 0o600);
     };
     for (n, (name, end, change, more)) in cases.iter().enumerate() {
         let n = n as u128 + 1;
@@ -4888,9 +5412,9 @@ async fn a_card_is_owed_before_the_note_that_it_was_shown() {
     let desk = Desk::new(CLAUDE_LINE).await;
     let profile = desk.bench.store.dir(PROFILE).unwrap();
     let wakes = profile.join("wakes");
-    fs::DirBuilder::new().mode(0o700).create(&wakes).unwrap();
+    system::private_folder(&wakes);
     let may = |folder: &Path, mode| {
-        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        chmod(folder, mode);
     };
     let ask = |id: &str| desk.asks().get(id.parse().unwrap()).unwrap().unwrap();
     // Opening a folder repairs its rights, so it is closed only while the listener runs, and nobody
@@ -4989,16 +5513,19 @@ async fn a_strange_question_is_said_until_the_server_takes_it() {
         said.count()
     };
     let (mut child, _) = listener(&desk.bench).await;
-    until("the first word", || words() == 1).await;
+    // One signal can be seen twice: by whoever looks at that moment, and by the hint about it.
+    until("the first word", || words() >= 1).await;
     desk.signal(&request);
-    until("a word that is not taken either", || words() == 2).await;
+    until("a word that is not taken either", || words() >= 2).await;
     desk.undecided.lock().unwrap().clear();
+    let before = words();
     desk.signal(&request);
-    until("the word that counts", || words() == 3).await;
+    until("the word that counts", || words() > before).await;
+    let all = words();
     desk.signal(&request);
     tokio::time::sleep(Duration::from_secs(3)).await;
     child.kill().await.unwrap();
-    assert_eq!(words(), 3);
+    assert_eq!(words(), all);
 }
 
 /// Several things were decided in the reply itself, and the process ends before it could note them
@@ -5125,7 +5652,7 @@ fn torn(desk: &Desk, request: &str, call: &str) -> PathBuf {
     let dir = desk.bench.store.profile_dir(PROFILE).unwrap();
     let path = dir.path().join("asks").join(name);
     fs::write(&path, note.to_string()).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    chmod(&path, 0o600);
     path
 }
 /// What Claude Code writes down about a call of its own.
@@ -5280,22 +5807,14 @@ async fn replies(output: &mut (impl AsyncRead + Unpin), last: u32) -> Vec<String
 /// too, and the program still hears what comes after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_reply_does_not_go_out() {
-    use tokio::net::unix::pipe;
-    for full in [false, true] {
+    for full in system::PIPES {
         let desk = Desk::new(CLAUDE_LINE).await;
         let request = desk.answered(622, true, desk.seat(1));
-        let (write, mut read) = pipe::pipe().unwrap();
-        let write = write.into_blocking_fd().unwrap();
-        let output = write.try_clone().unwrap().into();
+        let (output, mut read, end) = system::pipe();
         let (mut child, mut input, _) = client_into(&desk, output).await;
         replies(&mut read, 1).await;
         if full {
-            let write = pipe::Sender::from_owned_fd(write).unwrap();
-            write.writable().await.unwrap();
-            let filled = std::iter::from_fn(|| write.try_write(b"\n").ok()).count();
-            assert!(filled >= 4096, "{filled}");
-            // The program has the same open file.
-            write.into_blocking_fd().unwrap();
+            system::fill(end).await;
         } else {
             // Nobody reads these two, so the second one stands in the way.
             for id in [2, 3] {
@@ -5333,10 +5852,10 @@ async fn an_answer_that_cannot_be_noted_is_not_shown() {
     let (mut child, mut input, _) = client(&desk).await;
     // It has the folder open by then.
     replies(child.stdout.as_mut().unwrap(), 1).await;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    chmod(&dir, 0o500);
     say(&mut input, &list(2, &request)).await;
     let (text, failed) = result(&replies(child.stdout.as_mut().unwrap(), 2).await, 2);
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    chmod(&dir, 0o700);
     assert!(
         failed && text.contains("unavailable") && !text.contains("Yes"),
         "{text}"
@@ -5410,7 +5929,7 @@ async fn nothing_starts_while_the_list_of_open_sessions_is_half_written() {
 async fn an_open_session_that_nobody_can_read_gets_a_card() {
     let desk = Desk::new(CLAUDE_LINE).await;
     // The first process of all runs for longer than that.
-    unreadable(&desk, 1, 101);
+    unreadable(&desk, system::FIRST, 101);
     let request = desk.answered(628, true, desk.seat(1));
     let (mut child, _) = listener(&desk.bench).await;
     until("the card", || desk.told(&request, "open_session")).await;
@@ -5456,12 +5975,19 @@ async fn a_test_reaches_no_client_of_the_person_who_runs_it() {
     let command = bench.command(&[]);
     let ours = command.as_std().get_envs();
     let ours: BTreeMap<_, _> = ours.map(|(k, v)| (k.to_str().unwrap(), v)).collect();
-    assert_eq!(ours["HOME"], Some(bench.home.0.as_os_str()));
-    let path = ours["PATH"].unwrap().to_str().unwrap();
-    let home = bench.home.0.to_str().unwrap();
-    assert!(path.split(':').all(|dir| {
-        dir.starts_with(home) || ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].contains(&dir)
-    }));
+    for name in ["HOME", os::HOME] {
+        assert_eq!(ours[name], Some(bench.home.0.as_os_str()));
+    }
+    let system = match cfg!(windows) {
+        true => vec![PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap()).join("System32")],
+        false => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            .map(PathBuf::from)
+            .to_vec(),
+    };
+    assert!(
+        std::env::split_paths(ours["PATH"].unwrap())
+            .all(|dir| dir.starts_with(&bench.home.0) || system.contains(&dir))
+    );
     for name in [
         "CLAUDECODE",
         "CLAUDE_CODE_SESSION_ID",

@@ -28,6 +28,7 @@ use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proo
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
 #[path = "flows/phone.rs"]
@@ -430,6 +431,7 @@ impl Device {
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
+            (zack_proto::KNOWS, &zack_proto::knows()),
         ];
         let token = self.text("access_token");
         lab.proven(
@@ -504,7 +506,7 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    // The page for keys has one script of ours, and its policy lets no other one run.
+    // The pages for keys and for the download have one script of ours, and their policy lets no other one run.
     let ours = page.body.split_once("<script>").map(|(_, rest)| {
         let script = rest.split("</script>").next().unwrap();
         let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
@@ -514,7 +516,7 @@ fn check_page(name: &str, page: &Res) {
     });
     assert_eq!(
         ours.is_some(),
-        page.body.contains("<h1>Add key</h1>"),
+        page.body.contains("<h1>Add key</h1>") || page.body.contains("<h1>Get Zack"),
         "{name}"
     );
     let low = page
@@ -555,7 +557,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -604,8 +606,8 @@ async fn health_tells_the_truth() {
     let empty = PgPoolOptions::new().connect_lazy_with(empty);
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
+        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -728,7 +730,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "fact.record",
     "graph.get",
     "graph.link",
-    "memory.embed",
     "skill.export",
     "request.list",
     "request.ask",
@@ -1055,6 +1056,55 @@ async fn cleartext_from_elsewhere_is_refused() {
     }
 }
 
+/// In a container the peer is the network of Docker, never loopback.
+#[tokio::test]
+async fn a_port_for_this_machine_only_opens_the_first_page() {
+    let lab = Lab::new().await;
+    let serve = |origin: &str, local_only: bool| {
+        let mut core = Core::new(lab.core.pool.clone(), Some(root()));
+        core.public_origin = origin.into();
+        let config = ServerConfig {
+            local_only,
+            ..ServerConfig::default()
+        };
+        lab.restarted(core, config)
+    };
+    let open = serve("http://localhost:3100", true);
+    let silent = serve("http://localhost:3100", false);
+    let public = serve("https://zack.example.test", true);
+    let bridge = "172.18.0.1:4000";
+    for (server, host, proto, status) in [
+        (&open, Some("localhost:3100"), None, 200),
+        (&open, Some("127.0.0.1:3100"), None, 200),
+        (&open, Some("[::1]:3100"), None, 200),
+        // Without the setting nothing changes.
+        (&silent, Some("localhost:3100"), None, 403),
+        // A server with a public address has a proxy for that.
+        (&public, Some("localhost:3100"), None, 403),
+        (&public, Some("zack.example.test"), Some("https"), 403),
+        // Another container, a web page with a name of its own, or nobody knows.
+        (&open, Some("zack:3000"), None, 403),
+        (&open, Some("rebind.example.test:3100"), None, 403),
+        (&open, Some("localhost.example.test"), None, 403),
+        (&open, None, None, 403),
+        // A proxy that took the request in the clear.
+        (&open, Some("localhost:3100"), Some("http"), 403),
+    ] {
+        for path in ["/", "/setup.md", "/download"] {
+            let mut request =
+                Request::get(path).extension(ConnectInfo(bridge.parse::<SocketAddr>().unwrap()));
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            if let Some(proto) = proto {
+                request = request.header("x-forwarded-proto", proto);
+            }
+            let reply = server.send(request.body(Body::empty()).unwrap()).await;
+            assert_eq!(reply.status, status, "{path} {host:?} {proto:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_new_server_key_keeps_everybody_signed_in() {
     let lab = Lab::new().await;
@@ -1196,6 +1246,7 @@ async fn an_old_root_retires_only_after_the_rewrap() {
         object: id,
         name: &recipient.to_string(),
         version: 1,
+        r#use: None,
     };
     let sealed = seal(
         &root(),
@@ -1334,7 +1385,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2904, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2900, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
@@ -1374,7 +1425,7 @@ async fn mcp_sessions_are_bound_to_their_caller() {
     ] {
         let reply = device.mcp(&lab, "/mcp", hello(asked)).await.is(200);
         assert_eq!(reply.json()["result"]["protocolVersion"], answered);
-        let server = json!({ "name": "zack", "version": "2.0.0" });
+        let server = json!({ "name": "zack", "version": env!("CARGO_PKG_VERSION") });
         assert_eq!(reply.json()["result"]["serverInfo"], server);
     }
     let opened = device.mcp(&lab, "/mcp", hello("2025-03-26")).await;
@@ -3319,7 +3370,9 @@ async fn every_page_is_small_and_scriptless() {
         "approve, unknown",
         &lab.get(&missing, &cookie).await.is(404),
     );
-    check_page("download", &lab.get("/download", "").await.is(200));
+    let page = lab.get("/download", "").await.is(200);
+    assert!(!page.body.contains("<pre>"), "every command looks the same");
+    check_page("download", &page);
     let setup = lab.get("/setup.md", "").await.is(200);
     assert!(setup.header("content-type").starts_with("text/markdown"));
     assert!(setup.body.contains("zack connect --url"));
@@ -3328,6 +3381,11 @@ async fn every_page_is_small_and_scriptless() {
     assert!(script.body.starts_with("#!/bin/sh\n"));
     assert!(!script.body.contains('@') || !script.body.contains("@BASE@"));
     check_page("install.sh", &script);
+    let script = lab.get("/install.ps1", "").await.is(200);
+    assert!(script.header("content-type").starts_with("text/plain"));
+    // Windows PowerShell 5.1 guesses the encoding of anything else.
+    assert!(script.body.is_ascii() && !script.body.contains("@BASE@"));
+    check_page("install.ps1", &script);
 }
 
 // The front page
@@ -3664,7 +3722,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("issues", &own),
         link("wiki", &"ops/guide"),
         link("wiki", &"mine"),
-        "Give Codex 1 key?".into(),
+        "Let Codex use 1 key?".into(),
         "Ship it?".into(),
         "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
@@ -3976,8 +4034,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "<b>Codex</b> (@codex), your agent on Codex, receives this value.",
-        "STRIPE_RESTRICTED_KEY",
+        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
@@ -3995,6 +4053,8 @@ async fn a_key_is_released_from_the_approval_page() {
         );
     }
     assert!(page.body.contains("value=\"60\" checked"));
+    let time = "It asked for 60 minutes. For more time it has to ask again.";
+    assert!(page.body.contains(time));
     assert!(!page.body.contains(CANARY));
 
     // Somebody else sees the same as for a request that does not exist.
@@ -4658,7 +4718,7 @@ async fn download_links_name_released_files() {
         .map(|rest| rest.split('"').next().unwrap())
         .collect();
     println!("downloads: {files:?}");
-    assert_eq!(files.len(), 9);
+    assert_eq!(files.len(), 13);
     let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
     // The list of the job that signs them.
     let list = workflow.split_once("files=(").unwrap().1;
@@ -4681,7 +4741,7 @@ async fn download_links_name_released_files() {
 }
 
 #[tokio::test]
-async fn the_download_page_offers_one_way_per_computer() {
+async fn the_download_page_offers_the_line_then_the_file() {
     let lab = Lab::new().await;
     let base = "https://github.com/o/zack/releases/download/v2-desktop-0.3.0";
     let released = with_release(&lab, base, false);
@@ -4691,44 +4751,90 @@ async fn the_download_page_offers_one_way_per_computer() {
         check_page(agent, &page);
         page.body
     };
-    // Until the first fold ends, a page has either the line to paste or one link.
-    let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
+    let line = format!("<pre class=\"line\">curl -fsSL {ORIGIN}/install.sh | sh</pre>");
+    let shell = format!("<pre class=\"line\">irm {ORIGIN}/install.ps1 | iex</pre>");
     let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
-    let first = |body: &str| body.split("<details").next().unwrap().to_owned();
-    // One press selects all of it, without a script.
-    let body = page(&released, "(X11; Linux x86_64)").await;
-    assert!(body.contains(&format!("<pre class=\"line\">{line}")));
-    assert!(body.contains(".line{-webkit-user-select:all;user-select:all;"));
+    let encoded = ORIGIN.replace(':', "%3A").replace('/', "%2F");
+    let connect = format!("<a class=\"b\" href=\"zack://connect?url={encoded}\">");
+    let dmg = "Zack.dmg\">Download for Mac</a>";
+    let setup = "Zack-windows-x64-setup.exe\">Download for Windows</a>";
+    let image = "Zack-linux-x64.AppImage\">Download for Linux</a>";
     let (mac, windows) = ("(Macintosh; Intel Mac OS X)", "(Windows NT 10.0)");
-    let phone = "(iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile";
-    for (agent, title, command, button) in [
-        (mac, "Get Zack for Mac", true, ""),
-        ("(X11; Linux x86_64)", "Get Zack for Linux", true, ""),
-        (windows, "Get Zack for Windows", false, "/"),
-        (phone, "Zack runs on your computer", false, "/"),
+    let linux = "(X11; Linux x86_64)";
+    // Agent, title, lines, files, what is folded under the file.
+    for (agent, title, lines, files, asks) in [
+        (
+            mac,
+            "Get Zack for Mac",
+            &[&line][..],
+            &[dmg][..],
+            "Open Anyway",
+        ),
+        (
+            windows,
+            "Get Zack for Windows",
+            &[&shell],
+            &[setup],
+            "Run anyway",
+        ),
+        (linux, "Get Zack for Linux", &[&line], &[image], "chmod +x"),
+        (
+            "curl/8.5.0",
+            "Get Zack",
+            &[&line, &shell],
+            &[dmg, setup, image],
+            "",
+        ),
     ] {
         let body = page(&released, agent).await;
         assert!(body.contains(&format!("<h1>{title}</h1>")), "{agent}");
-        let fold = first(&body);
-        assert_eq!(fold.contains(&line), command, "{agent}");
+        // Both ways are in sight, the line first. Only what a system asks is folded.
+        let (ways, rest) = body.split_once("<p class=\"more\">").unwrap();
+        let mut seen = String::new();
+        for (i, part) in ways.split("<details>").enumerate() {
+            let open = part.split_once("</details>").map_or(part, |(_, open)| open);
+            seen.push_str(if i == 0 { part } else { open });
+        }
+        let (first, second) = seen.split_once("<h2>Or download the app</h2>").unwrap();
+        for one in [&line, &shell] {
+            assert_eq!(first.contains(one), lines.contains(&one), "{agent}");
+        }
+        assert!(
+            first.contains("checks the signature of the app") && !first.contains("class=\"p\"")
+        );
         assert_eq!(
-            fold.matches("class=\"p\"").count(),
-            usize::from(agent == phone),
+            second.matches("class=\"p\"").count(),
+            files.len(),
             "{agent}"
         );
-        assert!(command || fold.contains(&format!("{button}\">")), "{agent}");
-        // Release 1 has nothing for Windows.
-        let soon = body.contains("Windows comes with the next version");
-        assert_eq!(soon, agent == windows, "{agent}");
-        assert!(!body.contains("Zack-windows"), "{agent}");
+        assert!(files.iter().all(|file| second.contains(file)), "{agent}");
+        assert!(ways.contains(asks), "{agent}");
+        assert!(asks.is_empty() || !seen.contains(asks), "{agent}");
+        // A file knows no server. The link brings it, the address is for a browser that refuses the link.
+        assert!(
+            second.contains(&connect) && second.contains(&address),
+            "{agent}"
+        );
         assert!(body.contains("og:title") && !body.contains("Get zack"));
+        // Whoever takes a command by mistake gets a terminal and no app.
+        let (_, commands) = rest
+            .split_once("for the terminal, without the app")
+            .unwrap();
+        assert_eq!(body.matches(">Command, ").count(), 5, "{agent}");
+        assert_eq!(commands.matches(">Command, ").count(), 5, "{agent}");
     }
-    // A disk image from a browser is a dead end until Apple knows it.
-    assert!(!first(&page(&released, mac).await).contains("Zack.dmg"));
-    let notarized = first(&page(&with_release(&lab, base, true), mac).await);
-    assert!(notarized.contains("Zack.dmg\">Download for Mac</a>") && !notarized.contains("curl"));
-    // The app from a file knows no server, so the page shows what to enter.
-    assert!(notarized.contains(&address));
+    // An agent inside WSL needs a Zack of its own there.
+    let body = page(&released, windows).await;
+    let (_, wsl) = body.split_once("inside WSL</summary>").unwrap();
+    assert!(wsl.split("</details>").next().unwrap().contains(&line));
+    let phone = "(iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile";
+    let body = page(&released, phone).await;
+    assert!(body.contains("<h1>Zack runs on your computer</h1>") && !body.contains(&connect));
+    // One press selects all of a line, without a script.
+    assert!(body.contains(".line{-webkit-user-select:all;user-select:all;"));
+    // Once Apple knows the app, a Mac asks nothing.
+    let body = page(&with_release(&lab, base, true), mac).await;
+    assert!(body.contains(&line) && body.contains(dmg) && !body.contains("Open Anyway"));
 }
 
 // Webhooks

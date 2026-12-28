@@ -6,24 +6,25 @@ use zack_core::Tx;
 use zack_proto::{ErrorCode, Id};
 use zack_vault::{
     VaultRoot,
-    crypto::{Binding, Envelope, unseal},
+    crypto::{Binding, Envelope, read_use, unseal},
 };
 
 /// Every envelope that can still be opened. Expired one-use values cannot, and the
 /// sweep erases them. The bindings are those the vault seals with.
 const LIVE: &str = "
     SELECT v.created_at,s.collection_id,v.secret_id AS object,s.name,v.version,
-           v.key_epoch,v.salt,v.wrapping_nonce,v.wrapped_dek,v.data_nonce,v.ciphertext
+           v.key_epoch,v.salt,v.wrapping_nonce,v.wrapped_dek,v.data_nonce,v.ciphertext,
+           v.use_host,v.use_place
     FROM secret_versions v JOIN secrets s ON s.workspace_id=v.workspace_id AND s.id=v.secret_id
     WHERE v.workspace_id=$1
     UNION ALL
     SELECT created_at,request_id,id,recipient_connection_id::text,1::bigint,
-           key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext
+           key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext,NULL,NULL
     FROM one_use_secrets
     WHERE workspace_id=$1 AND wrapped_dek IS NOT NULL AND expires_at>clock_timestamp()
     UNION ALL
     SELECT created_at,id,id,external_account_id,1::bigint,slack_epoch,slack_envelope[1],slack_envelope[2],
-           slack_envelope[3],slack_envelope[4],slack_envelope[5]
+           slack_envelope[3],slack_envelope[4],slack_envelope[5],NULL,NULL
     FROM connectors WHERE workspace_id=$1 AND slack_epoch IS NOT NULL";
 
 fn lost(error: sqlx::Error) -> String {
@@ -97,12 +98,17 @@ async fn covered(tx: &mut Tx<'_>, root: &VaultRoot, workspace: Id) -> Result<(),
         .await
         .map_err(lost)?;
         let opens = rows.iter().any(|row| {
+            // A damaged pair counts as a row that does not open.
+            let Ok(used) = read_use(row) else {
+                return false;
+            };
             let binding = Binding {
                 workspace,
                 collection: row.get("collection_id"),
                 object: row.get("object"),
                 name: row.get("name"),
                 version: row.get("version"),
+                r#use: used.as_ref(),
             };
             let envelope = Envelope {
                 epoch,

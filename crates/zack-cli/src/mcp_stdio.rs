@@ -3,40 +3,35 @@ use crate::{
     asks::{self, Read, Sending},
     bridge::Bridge,
     client::{Client, MAX_RESULT, Reply},
-    dir::{Dir, effective_uid},
+    dir::Dir,
     door::own,
     error::{Error, Result},
     jsonc,
+    os::{self, Out},
     profile::Store,
     seat::{self, Host},
 };
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
-    os::{
-        fd::{AsFd, BorrowedFd},
-        unix::fs::MetadataExt,
-    },
     path::Path,
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 use tokio::{
-    io::{
-        AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest,
-        unix::AsyncFd,
-    },
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     task::{AbortHandle, JoinSet},
     time::Instant,
 };
 use zack_proto::{
-    ErrorCode, Kind, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, OpChannel, Operation,
+    ErrorCode, KEY_CALL, KeyCallOutput, Kind, MCP_CODE_TOOLS_LIST_JSON,
+    MCP_GROUPED_TOOLS_LIST_JSON, OpChannel, Operation,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
 pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// The release in `serverInfo`, the same as `VERSION` in zack-server.
-pub const SERVER_VERSION: &str = "2.0.0";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const OFFLOAD_ABOVE: usize = 8_000;
 const KEEP: Duration = Duration::from_secs(15 * 60);
 /// How often a quiet process looks for expired results.
@@ -127,7 +122,7 @@ impl Server {
     pub async fn serve(
         self: Arc<Self>,
         input: impl AsyncBufRead + Unpin,
-        output: impl AsyncWrite + AsFd + Unpin + Send + 'static,
+        output: impl Out,
     ) -> std::io::Result<()> {
         let timer = async {
             loop {
@@ -143,7 +138,7 @@ impl Server {
     async fn answer_all(
         self: Arc<Self>,
         mut input: impl AsyncBufRead + Unpin,
-        output: impl AsyncWrite + AsFd + Unpin + Send + 'static,
+        output: impl Out,
     ) -> std::io::Result<()> {
         let output = Arc::new(tokio::sync::Mutex::new(output));
         let running: Arc<Mutex<HashMap<String, AbortHandle>>> = Default::default();
@@ -232,7 +227,7 @@ impl Server {
                     // Until its turn has come, its first byte can go out and its note is made, a call
                     // can be cancelled. From the first byte on a line goes out whole.
                     let mut output = output.lock().await;
-                    room(output.as_fd()).await;
+                    os::room(&mut *output).await;
                     let sent = match &bridge {
                         Some(bridge) => bridge.sending(&message["params"], reads),
                         None => Ok(vec![]),
@@ -342,6 +337,10 @@ impl Server {
 
     async fn grouped(&self, group: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
+        if group == "zack_key" && arguments.get("op") == Some(&json!(KEY_CALL)) {
+            let data = self.key_call(arguments, optional_key(arguments)?).await?;
+            return Ok(json!({"data":data}));
+        }
         let (op, input) = item(arguments)?;
         if op.group != Some(group) {
             return Err(Error::invalid(match op.group {
@@ -401,6 +400,36 @@ impl Server {
         Ok(shown(op, input, reply))
     }
 
+    /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
+    async fn key_call(
+        &self,
+        item: &Map<String, Value>,
+        key: Option<&str>,
+    ) -> Result<KeyCallOutput> {
+        let key = key.ok_or_else(|| {
+            Error::invalid(format!(
+                "{KEY_CALL} needs an idempotency_key of 16 to 128 characters."
+            ))
+        })?;
+        let input = item.get("input").cloned().unwrap_or_default();
+        let input = serde_json::from_value(input).map_err(|_| {
+            Error::invalid(format!(
+                "Read ops with name {KEY_CALL} for the fields of its input."
+            ))
+        })?;
+        let mut answer = self.client()?.key_call(&input, Some(key)).await?;
+        let (status, headers) = (answer.status, std::mem::take(&mut answer.headers));
+        let mut body = vec![];
+        while let Some(piece) = answer.next().await? {
+            body.extend(piece);
+            if body.len() > KeyCallOutput::LARGEST {
+                return Err(Error::invalid(format!(
+                    "The service answered {status}, but with more than 1 MiB. The request was sent. Use zack keys call for large answers."
+                )));
+            }
+        }
+        Ok(KeyCallOutput::new(status, headers, body))
+    }
     async fn execute(&self, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["reads"])?;
         let reads = items(arguments, "reads", Kind::Read)?;
@@ -422,6 +451,19 @@ impl Server {
     }
     async fn apply(&self, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let outer = closed(arguments, &["writes", "idempotency_key"])?;
+        let list = outer.get("writes").and_then(Value::as_array);
+        let list = list.map_or(&[][..], Vec::as_slice);
+        if list.iter().any(|w| w["op"] == KEY_CALL) {
+            // What another service did cannot be rolled back.
+            let [write] = list else {
+                return Err(Error::invalid(format!(
+                    "{KEY_CALL} needs its own call. Nothing was applied."
+                )));
+            };
+            let write = closed(write, &["op", "input"])?;
+            let data = self.key_call(write, optional_key(outer)?).await?;
+            return Ok(json!({"results":[{"data":data}]}));
+        }
         let writes = items(outer, "writes", Kind::Write)?;
         let key = optional_key(outer)?.ok_or_else(|| {
             Error::invalid("apply needs an idempotency_key of 16 to 128 characters.")
@@ -557,14 +599,6 @@ async fn write_line(
     line: &str,
 ) -> std::io::Result<()> {
     put_line(&mut *output.lock().await, line).await
-}
-/// Waits until something can be written. Whatever is never full, for example a file, has room.
-async fn room(output: BorrowedFd<'_>) {
-    // SAFETY: it is borrowed, so it stays open and the same for as long as this looks at it.
-    let output = unsafe { AsyncFd::register_with_interest(output, Interest::WRITABLE) };
-    if let Ok(output) = output {
-        let _ = output.writable().await;
-    }
 }
 async fn put_line(output: &mut (impl AsyncWrite + Unpin), line: &str) -> std::io::Result<()> {
     output.write_all(format!("{line}\n").as_bytes()).await?;
@@ -752,7 +786,7 @@ pub fn purge_offloads(profile: &Dir, max_age: Duration) {
         }
         // Describes a link itself, not its target.
         let Ok(meta) = dir.entry(&name) else { continue };
-        if !meta.is_file() || meta.uid() != effective_uid() {
+        if !meta.is_file() || !os::is_mine(&meta) {
             continue;
         }
         // An unreadable or future timestamp counts as new.

@@ -2,6 +2,7 @@
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime, WindowBackdrop};
 use zack_app::model::*;
 use zack_app::signin::Step;
+use zack_app::state::lists::Group;
 use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
@@ -452,7 +453,7 @@ fn space_peeks_and_v_toggles_the_board() {
     );
     assert_eq!(cols[5][2], 44.0);
     ui.click("col-Done");
-    assert!(!ui.s().fold.contains(&St::Done));
+    assert!(!ui.s().fold.contains(&Group::Status(St::Done)));
     ui.keys("v");
     assert!(!ui.has("board"));
 }
@@ -465,7 +466,7 @@ fn typing_never_triggers_shortcuts() {
     assert_eq!(ui.s().reply["i1"].text, "czV1[?");
     assert!(ui.s().ov.is_none() && !ui.s().mini);
     assert_eq!(ui.s().db.inbox.len(), 4);
-    ui.key(Key::Enter);
+    ui.press(Key::Enter, cmd(true));
     assert_eq!(ui.s().db.inbox.len(), 3);
 }
 
@@ -914,23 +915,14 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Question { issue },
     ];
     let enter = || (Key::Enter, Mods::default());
-    let send = || {
-        let cmd = true;
-        let mods = Mods {
-            cmd,
-            ..Mods::default()
-        };
-        (Key::Enter, mods)
-    };
+    let send = || (Key::Enter, cmd(true));
     // A new dialog needs its keys here, and a place in the list above.
     let keys = |ov: &Overlay| match ov {
         Overlay::NewIssue | Overlay::NewProject => vec![enter(), send()],
-        Overlay::Palette { .. }
-        | Overlay::Peek { .. }
-        | Overlay::Menu(_)
-        | Overlay::Evidence
-        | Overlay::Connect
-        | Overlay::Question { .. } => vec![enter()],
+        Overlay::Palette { .. } | Overlay::Peek { .. } | Overlay::Menu(_) | Overlay::Connect => {
+            vec![enter()]
+        }
+        Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
     };
     let open = |ov: &Overlay| {
@@ -988,7 +980,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         for (key, mods) in keys(ov) {
             let mut ui = open(ov);
             if matches!(ov, Overlay::Evidence) {
-                // The source comes first, and Enter sends from the note.
+                // The source comes first, and the note sends as well.
                 ui.click("proof-note");
             }
             ui.press(key, mods);
@@ -1045,7 +1037,11 @@ fn a_message_is_never_cut() {
         ] {
             let mut ui = Ui::sized(w, h);
             ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
-            ui.0.update(|s, _| s.say(text, act.clone()));
+            // The mark of a warning takes room that the words do not lose.
+            ui.0.update(|s, _| match one_line {
+                true => s.say(text, act.clone()),
+                false => s.warn(text, act.clone()),
+            });
             ui.rest();
             let all = ui.0.elements();
             let toast = all.iter().find(|e| e.key.as_deref() == Some("toast"));
@@ -1130,7 +1126,8 @@ fn nothing_goes_through_what_floats() {
         }),
         ("menu", Screen::Issues, "menu", |s, tx| {
             s.sel = s.order().into_iter().take(2).collect();
-            s.run(Act::BulkMenu(Prop::Priority), tx);
+            let ids = s.sel.iter().cloned().collect();
+            s.run(Act::PropMenu(Prop::Priority, ids), tx);
         }),
         ("proof", Screen::Issues, "dialog", |s, _| {
             s.ov = Some(Overlay::Evidence)
@@ -1335,7 +1332,7 @@ impl Ui {
     fn type_into(&mut self, key: &str, text: &str) {
         self.click(key);
         self.keys(text);
-        self.key(Key::Enter);
+        self.press(Key::Enter, cmd(key == "contact-note"));
         self.0.frame(1.0 / 60.0);
     }
 }
@@ -1388,7 +1385,7 @@ fn a_project_shows_contacts_once_it_has_one() {
     });
     ui.0.frame(0.0);
     assert_eq!(tabs(&ui), 1, "from now on the tab is there");
-    assert!(!ui.has("project-menu"));
+    assert!(ui.has("project-menu"), "it can still be archived");
 }
 
 #[test]
@@ -1626,7 +1623,7 @@ fn c_creates_an_issue_and_n_a_contact() {
     ui.0.frame(1.0 / 60.0);
     let all = ui.0.elements();
     let said = |x: &str| all.iter().any(|e| e.text.as_deref() == Some(x));
-    assert!(said("Add a contact, on Contacts") && said("New issue"));
+    assert!(said("Add contact") && said("New issue"));
 }
 
 #[test]
@@ -1848,4 +1845,335 @@ fn an_answer_cannot_land_on_the_next_question() {
     ui.rest();
     ui.words("Could not create it. Copy your draft to try again.");
     assert!(!ui.has("retry-third"));
+}
+
+// ── What the first day stumbled over ───────────────────────────────────────
+
+impl Ui {
+    fn run(&mut self, act: Act) {
+        self.0.update(|s, tx| s.run(act, tx));
+        self.0.frame(0.0);
+    }
+    fn said(&self) -> &str {
+        self.s().toast.as_ref().map_or("", |t| &t.text)
+    }
+}
+
+#[test]
+fn the_value_a_thing_already_has_is_no_change() {
+    use zack_app::state::contacts::ContactAct;
+    let mut ui = Ui::new();
+    let i = ui.s().db.issue("Z-40").unwrap().clone();
+    let (st, id) = (i.stored.plain(), vec![i.id.clone()]);
+    let p = ui.s().db.project("checkout").unwrap().clone();
+    let c = ui.s().db.contacts[0].clone();
+    let page = ui.s().db.pages[0].clone();
+    ui.run(Act::OpenProject(p.id.clone()));
+    ui.run(Act::Block("Z-40".into(), "Z-38".into()));
+    let prio = |ui: &Ui| ui.s().db.issue("Z-38").unwrap().prio;
+    let was = prio(&ui);
+    ui.run(Act::Priority(vec!["Z-38".into()], 0));
+    for act in [
+        Act::Priority(id.clone(), i.prio),
+        Act::Status(id.clone(), st),
+        Act::Assign(id.clone(), i.who),
+        Act::Move(id.clone(), i.project),
+        Act::Block("Z-40".into(), "Z-38".into()),
+        Act::Health(p.health),
+        Act::Contact(ContactAct::ToStage(c.id.clone(), c.stage)),
+        Act::Contact(ContactAct::ToOwner(c.id.clone(), c.owner)),
+        Act::Contact(ContactAct::Private(c.id, c.private)),
+        Act::Wiki(zack_app::state::wiki::Do::Move(page.id, page.parent)),
+    ] {
+        ui.0.update(|s, _| s.toast = None);
+        let what = format!("{act:?}");
+        ui.run(act);
+        // One that is blocked says so. It offers no undo either.
+        let toast = ui.s().toast.as_ref();
+        assert!(toast.is_none_or(|t| t.act == ToastAct::None), "{what}");
+        ui.run(Act::Undo { sure: false });
+        assert!(was != 0 && prio(&ui) == was, "{what}");
+        ui.run(Act::Priority(vec!["Z-38".into()], 0));
+    }
+    // Of several, only those that change are counted.
+    let other = ui.s().db.issues.iter().find(|x| x.prio != 4 && !x.draft);
+    let other = other.unwrap().id.clone();
+    ui.run(Act::Priority(id.clone(), 4));
+    ui.run(Act::Priority(vec![id[0].clone(), other.clone()], 4));
+    assert_eq!(ui.said(), format!("{other} set to Urgent"));
+}
+
+#[test]
+fn the_button_shows_the_key_that_works_where_you_type() {
+    // The button is the only place in a dialog that names a key. macOS draws it as an icon.
+    let ctrl = |ui: &Ui| {
+        let all = ui.0.elements();
+        let dialog = all.iter().find(|e| e.role == "dialog").unwrap();
+        all.iter()
+            .any(|e| e.text.as_deref() == Some("Ctrl") && e.path.starts_with(&dialog.path))
+    };
+    let mac = cfg!(target_os = "macos");
+    for (open, title) in [
+        (Act::New(String::new()), "new-title"),
+        (Act::NewProject, "newp-title"),
+    ] {
+        let mut ui = Ui::new();
+        ui.run(open);
+        ui.click(title);
+        ui.keys("Ship it");
+        assert!(!ctrl(&ui), "{title}");
+        ui.click("new-details");
+        ui.0.frame(0.0);
+        assert!(ctrl(&ui) || mac, "{title}");
+        // And it is the truth: Enter alone goes on writing.
+        ui.key(Key::Enter);
+        assert!(ui.s().ov.is_some());
+        ui.press(Key::Enter, cmd(true));
+        assert!(ui.s().ov.is_none(), "{title}");
+    }
+}
+
+#[test]
+fn search_finds_contacts_by_name() {
+    let mut ui = Ui::new();
+    ui.run(Act::Palette);
+    ui.keys("sofia");
+    assert!(ui.first_result().starts_with("Sofia Marin"));
+    ui.key(Key::Enter);
+    assert!(ui.has("contact"));
+}
+
+/// The way on when no browser opened: the address, to read and to copy.
+#[test]
+fn a_sign_in_page_that_did_not_open_gives_its_address() {
+    let link = "https://zack.example/connect/BCDF-1234";
+    let mut s = State::welcome(Some("https://zack.example".into()), None);
+    s.welcome.as_mut().unwrap().step = Step::Approve {
+        link: link.into(),
+        code: "BCDF-1234".into(),
+    };
+    let mut ui = Ui::of(s, 960.0, 600.0);
+    let clip = rune::clipboard::memory();
+    ui.0.use_clipboard(&clip);
+    // The system does not always notice, so the way is there from the start.
+    let [x, y, w, h] = ui.words("Copy the address");
+    ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
+    ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
+    ui.0.frame(0.0);
+    assert_eq!(clip.text().as_deref().map(String::as_str), Some(link));
+    assert_eq!(ui.said(), "Address copied");
+
+    ui.0.update(|s, _| s.not_opened(link));
+    ui.0.frame(0.0);
+    ui.words("Open this page yourself");
+    ui.words(link);
+    ui.words("BCDF-1234");
+    ui.words("Copy the address");
+    // Any other page has a message.
+    ui.0.update(|s, _| s.not_opened("https://zack.example/keys"));
+    assert!(ui.said().ends_with("Go to https://zack.example/keys"));
+}
+
+/// What did not happen never looks like what did.
+#[test]
+fn a_refusal_is_a_warning_and_a_confirmation_is_none() {
+    let warned = |ui: &Ui| ui.s().toast.as_ref().map(|t| t.warning);
+    let mut ui = Ui::new();
+    ui.run(Act::Dismiss("i1".into()));
+    assert_eq!(warned(&ui), Some(false), "{}", ui.said());
+    // The next question has only just appeared.
+    ui.key(Key::Enter);
+    assert!(ui.said().starts_with("Not counted."), "{}", ui.said());
+    assert_eq!(warned(&ui), Some(true));
+
+    ui.run(Act::Go(Screen::Issues));
+    let issue = ui.s().db.issues[0].id.clone();
+    ui.run(Act::CopyLink(issue));
+    assert_eq!(warned(&ui), Some(false), "{}", ui.said());
+    // One message after another: the warning does not stay with the next one.
+    ui.0.update(|s, _| {
+        s.warn("Not saved", ToastAct::None);
+        s.say("Saved", ToastAct::None);
+    });
+    assert_eq!(warned(&ui), Some(false));
+}
+
+/// A dialog says where the next letter goes, however it was opened.
+#[test]
+fn a_new_dialog_has_the_cursor_and_tab_moves_it() {
+    let focus = |ui: &Ui| {
+        let all = ui.0.elements();
+        all.iter().find(|e| e.focused).and_then(|e| e.key.clone())
+    };
+    for (act, words, first) in [
+        (Act::New(String::new()), "new issue", "new-title"),
+        (Act::NewProject, "new project", "newp-title"),
+    ] {
+        for palette in [false, true] {
+            let mut ui = Ui::new();
+            ui.run(Act::Go(Screen::Issues));
+            if palette {
+                ui.run(Act::Palette);
+                ui.keys(words);
+                ui.key(Key::Enter);
+            } else {
+                ui.run(act.clone());
+            }
+            assert_eq!(focus(&ui).as_deref(), Some(first), "{words} {palette}");
+            assert!(ui.s().draft.title.focused, "{words} {palette}");
+            ui.key(Key::Tab);
+            assert_eq!(focus(&ui).as_deref(), Some("new-details"));
+        }
+    }
+}
+
+/// What opens from the sidebar stands beside it, so no line of it is cut and search stays free.
+#[test]
+fn popovers_of_the_sidebar_leave_the_sidebar_alone() {
+    for (w, h) in [(960.0, 600.0), (960.0, 500.0), (1440.0, 900.0)] {
+        for mini in [false, true] {
+            for (act, key) in [(Act::ThemePicker, "theme-popover"), (Act::Team, "team")] {
+                let mut ui = Ui::sized(w, h);
+                ui.0.update(|s, _| s.mini = mini);
+                ui.rest();
+                ui.run(act);
+                ui.rest();
+                let all = ui.0.elements();
+                let rect = |k: &str| {
+                    let e = all.iter().find(|e| e.key.as_deref() == Some(k));
+                    e.unwrap_or_else(|| panic!("no {k}")).rect
+                };
+                let (side, pop) = (rect("sidebar"), rect(key));
+                let what = format!("{key} at {w}x{h}, mini {mini}: {pop:?}, {side:?}");
+                assert!(pop[0] >= side[0] + side[2], "{what}");
+                assert!(pop[1] >= 0.0 && pop[1] + pop[3] <= h, "{what}");
+                assert!(pop[0] + pop[2] <= w, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn filter_opens_below_filter() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Issues));
+    ui.click("filter");
+    ui.rest();
+    let all = ui.0.elements();
+    let rect = |k: &str| {
+        all.iter()
+            .find(|e| e.key.as_deref() == Some(k))
+            .unwrap()
+            .rect
+    };
+    let (button, menu) = (rect("filter"), rect("menu"));
+    assert!((menu[0] + menu[2] - button[0] - button[2]).abs() < 1.0);
+    assert!(menu[1] >= button[1] + button[3]);
+}
+
+/// The line at the foot of the sidebar counts what the Inbox can answer.
+#[test]
+fn nobody_waits_for_a_person_with_an_empty_inbox() {
+    let mut ui = Ui::new();
+    assert!(ui.label("presence").contains("3 waiting for you"));
+    for id in ["i1", "i2", "i3", "i4"] {
+        ui.run(Act::Item(id.into()));
+        ui.rest();
+        ui.rest();
+        ui.run(Act::Dismiss(id.into()));
+        let left = ui.s().db.inbox.iter().any(|a| a.id == id);
+        assert!(!left, "{id}: {}", ui.said());
+    }
+    assert!(ui.label("presence").contains(" 0 waiting for you"));
+    ui.words("2 active");
+}
+
+fn cmd(cmd: bool) -> Mods {
+    Mods {
+        cmd,
+        ..Mods::default()
+    }
+}
+
+/// One rule for every text of several lines.
+#[test]
+fn enter_is_a_new_line_and_ctrl_enter_sends() {
+    type Text = fn(&State) -> &str;
+    let issue = Ui::new().s().db.issues[0].id.clone();
+    let all: [(&str, Vec<Act>, Text); 4] = [
+        ("reply", vec![], |s| {
+            s.reply.get("i1").map_or("", |e| &e.text)
+        }),
+        ("comment", vec![Act::Open(issue.clone())], |s| {
+            &s.comment.text
+        }),
+        (
+            "question-input",
+            vec![Act::Status(vec![issue], St::Needs)],
+            |s| &s.question.text,
+        ),
+        ("new-details", vec![Act::New("Ship it".into())], |s| {
+            &s.draft.desc.text
+        }),
+    ];
+    for (field, open, text) in all {
+        let mut ui = Ui::new();
+        for act in open {
+            ui.run(act);
+        }
+        ui.0.frame(1.0);
+        ui.click(field);
+        ui.keys("one");
+        ui.key(Key::Enter);
+        ui.keys("two");
+        assert_eq!(text(ui.s()), "one\ntwo", "{field}");
+        let inbox = ui.s().db.inbox.len();
+        ui.press(Key::Enter, cmd(true));
+        ui.0.frame(1.0);
+        let gone = text(ui.s()).is_empty() || ui.s().ov.is_none() && field != "reply";
+        assert!(gone || ui.s().db.inbox.len() < inbox, "{field}");
+    }
+}
+
+#[test]
+fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
+    let mut ui = Ui::new();
+    ui.run(Act::New("Ask the bank".into()));
+    let other = ui.s().db.who.iter().find(|w| !ui.s().db.is_mine(&w.id));
+    let other = other.unwrap().id.clone();
+    ui.run(Act::DraftSet(Prop::Who, other));
+    ui.click("private");
+    assert!(ui.s().draft.private && ui.s().draft.who == ui.s().db.me);
+    // An agent may not be allowed to read it, and only the server knows.
+    let only_me = |ui: &Ui| {
+        let Some(Overlay::Menu(m)) = &ui.s().ov else {
+            panic!("no menu")
+        };
+        m.items.len() == 1 && m.items[0].text == ui.s().db.name(&ui.s().db.me)
+    };
+    ui.run(Act::DraftMenu(Prop::Who));
+    assert!(only_me(&ui));
+    ui.run(Act::CloseOverlay);
+    ui.run(Act::Create);
+    let issue = ui.s().db.issues.iter().find(|i| i.private);
+    let id = issue.unwrap().id.clone();
+    ui.run(Act::Open(id));
+    ui.keys("a");
+    assert!(only_me(&ui));
+    ui.run(Act::CloseOverlay);
+    assert!(
+        ui.0.elements()
+            .iter()
+            .any(|e| { e.role == "image" && e.accessible_name.as_deref() == Some("Private") })
+    );
+
+    ui.run(Act::Close);
+    ui.run(Act::NewProject);
+    ui.keys("Shop for Lena");
+    ui.words("Company");
+    ui.click("new-Kind");
+    ui.keys("2");
+    ui.words("Product");
+    ui.run(Act::CreateProject);
+    assert!(ui.s().db.projects.last().unwrap().product);
 }

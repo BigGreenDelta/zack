@@ -1,6 +1,6 @@
 # Deploy Zack v2 and cut over from v1
 
-One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process.
+One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process, and an older replica beside a newer one would drop the host of a key that is saved.
 
 Zack v2 is live. The production import has run. The [v1 cutover](#cutover) below records the original procedure for installations still on v1. What the first released importer left behind follows with [`zack migrate-v1-rest`](#complete-an-earlier-import).
 
@@ -48,17 +48,25 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_WORKSPACE_ID` | only with several workspaces | When it starts, the server takes the workspace that has people, or makes one. With several in use it does not start until this names one. `--rewrap-root` and `--sign-in-link` follow the same rule. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
+| `ZACK_LOCAL_ONLY` | in a container with a `localhost` origin | `1` confirms that the port is published on `127.0.0.1` only, as in `deploy/compose.yml`. Then requests for `localhost` that come through Docker count as local. Without it they get 403. It does nothing for an `https://` origin. Never set it when the port is open to the network |
 | `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
-| `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
-| `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` makes the Mac download the main button. Until then `/download` leads with the command, which opens without a warning |
+| `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` and `/install.ps1` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
+| `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
+| `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` takes the sentence about System Settings › Privacy & Security › Open Anyway off `/download`, because macOS then opens the disk image without it |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
 Notifications on phones need no setting. The server creates its own key on first use and seals it with `ZACK_REQUEST_SECRET_KEY`. It calls `*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com` over HTTPS, so an outbound filter has to allow them. Browsers accept notifications only from an HTTPS address.
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
+
+### The published image
+
+Publishing a release `v2-desktop-<version>` also publishes `ghcr.io/duozokker/zack:<version>` through [server-image.yml](../.github/workflows/server-image.yml). `latest` moves only to the latest release on GitHub, so not to a prerelease. A version that is there is never replaced. The image brings `ZACK_RELEASE_BASE_URL` and `ZACK_RELEASE_PUBLIC_KEY` of its release along. The first push creates the package as private: make it public once, the workflow names the page.
+
+[`deploy/up.sh`](../deploy/up.sh) starts it with a Postgres on this computer, or with a domain and a certificate. `backup.sh` beside it saves the database, `.env` and the exact image, and `restore.sh` brings them back.
 
 ### People
 
@@ -68,6 +76,15 @@ The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on 
 - **Inviting them again** makes a new person, also with the same address. That person sees nothing the old one kept private.
 - **Locked out**, because no code by mail arrives? On the machine of the server, `zack-server --sign-in-link ADDRESS` prints a link that signs in whoever has this address. With Docker: `docker compose exec zack zack-server --sign-in-link ADDRESS`. It works once, for one hour, and shows up in the history.
 - Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
+
+### Search by meaning
+
+The image contains a small embedding model (hs-embed-1, MIT, 187 MB). With it search finds a page when the question uses other words, or the other language. It runs inside the server: no text leaves it, and nothing is downloaded at the start. Its origin and licences are in `licenses/hs-embed-1`, in the image under `/app/licenses`.
+
+- It needs the Postgres extension `vector` and 320 MB of free memory at the start. If one is missing, the server logs why and searches by words.
+- `/api/health` names the model in `meta.search_model`, or `null` without one.
+- After the first start the server reads all existing text once, with at most half of one core. Until a page has been read it is found by its words. New and changed text follows within seconds.
+- `scripts/search-model.sh` downloads the two files and checks their digests. The image build needs access to huggingface.co for it.
 
 ### Vault keys
 
@@ -355,22 +372,25 @@ Keep v1 stopped, with its database and volume, for at least 30 days. Then take a
 
 ## Desktop and CLI releases
 
-A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-release.yml](../.github/workflows/desktop-release.yml) and opens a **draft** prerelease on GitHub. A person publishes it. The workflow has no access to the v1 R2 bucket, and v1 apps read another feed with another key.
+A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-release.yml](../.github/workflows/desktop-release.yml) and opens a **draft** release on GitHub. A person publishes it, and that makes it the latest one. A release that is not signed is a prerelease and never becomes the latest. The workflow has no access to the v1 R2 bucket, and v1 apps read another feed with another key.
 
 | File | Content |
 |---|---|
 | `Zack.dmg` | macOS 13 or newer, Apple silicon and Intel. `Zack.app` and a link to Applications |
 | `Zack-macos.zip` | The same `Zack.app`, for `/install.sh` and for updates |
 | `Zack-linux-x64.tar.gz` | `Zack/bin`, `Zack/share`. `Zack/bin/zack-app --install-linux` installs it for one person in `~/.local/lib/zack-app/app`, `--uninstall-linux` removes it. `/install.sh` uses this archive |
-| `Zack-linux-x64.AppImage` | The app in one file |
+| `Zack-linux-x64.AppImage` | The app in one file. When it connects the agents it puts its command into `~/.local/bin/zack`, as `/install.sh` does, unless one is there that is as new |
+| `Zack-windows-x64-setup.exe` | Windows 10 and 11, 64 bit. Installs the app and the command for one person, without administrator. `/install.ps1` uses it |
+| `Zack-windows-x64.zip` | The same files, for updates |
 | `Zack-linux-x64.tar.zst`, `latest.json` | For the updater only |
-| `zack-<target>` | The bare command, which `/install.sh` uses on a Linux machine without a screen |
+| `zack-<target>` | The bare command, which `/install.sh` uses on a Linux machine without a screen. For Windows it ends in `.exe` |
+| `install.sh`, `install.ps1` | The scripts that a server gives out, without the address of one. The app asks for it on its first screen. Only in a release that is signed |
 | `SHA256SUMS` | Checksums of all of them |
-| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, for OpenSSL 3 and for `ssh-keygen`, because a stock Mac has no OpenSSL that knows Ed25519 |
+| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, for OpenSSL 3 and for `ssh-keygen`, because a stock Mac and Windows have no OpenSSL that knows Ed25519 |
 
 Publish a release with these files before you deploy a server whose pages name them.
 
-The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both. Windows is not part of the release yet: its package is built and tested there and published with a later version.
+The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both.
 
 ### Secrets of the release workflow
 
@@ -378,7 +398,7 @@ Settings › Secrets and variables › Actions. Each one is optional. What is mi
 
 | Name | Kind | What it is |
 |---|---|---|
-| `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` |
+| `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` and `/install.ps1` |
 | `ZACK_V2_UPDATE_PRIVATE_KEY` | secret | Ed25519 seed, base64. Signs `latest.json`. Its public half is [update-key.pub](../scripts/desktop/update-key.pub) in the repository |
 | `ZACK_DEFAULT_ORIGIN` | **variable** | Address of the server a fresh app offers |
 | `APPLE_CERTIFICATE_P12` | secret | "Developer ID Application" certificate with its private key, exported as `.p12`, then base64 |
@@ -396,13 +416,14 @@ base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 
 - **Keep the update key.** An installed app trusts only the key it was built with. Lose it, and every person has to install Zack again by hand. So the public half is a line in `scripts/desktop/update-key.pub`, and that line never changes once an app with it is out. Before anything is built the workflow compares the secret with it and stops if they do not belong together. If one of the two is missing, updates are off in that build, the app says so when asked, and the release notes say it too.
 - **To turn updates on, once:** run `rune-update-sign keygen --out update.seed`, commit the printed key as the line in `update-key.pub`, store the content of `update.seed` as `ZACK_V2_UPDATE_PRIVATE_KEY`, and keep a copy where you keep the vault key.
-- **Publishing is the whole release.** [desktop-publish.yml](../.github/workflows/desktop-publish.yml) then checks `latest.json`: all four targets, their signatures against `update-key.pub`, and every download byte for byte. It refuses a version or a sequence that is not higher than the one before, and changes nothing if it cannot read that one. Then it switches the file in the release `app-updates`, reads it back from the address the app is built with, and fails if that does not name Zack and the new version. It makes no difference whether the release is marked as a prerelease or as the latest one. Installed apps look every four hours. If the workflow is red, they have not heard of the version: run it again with the tag.
+- **Publishing is the whole release.** [desktop-publish.yml](../.github/workflows/desktop-publish.yml) then checks `latest.json`: all five targets, their signatures against `update-key.pub`, and every download byte for byte. It refuses a version or a sequence that is not higher than the one before, and changes nothing if it cannot read that one. Then it switches the file in the release `app-updates`, reads it back from the address the app is built with, and fails if that does not name Zack and the new version. It makes no difference whether the release is marked as a prerelease or as the latest one. Installed apps look every four hours. If the workflow is red, they have not heard of the version: run it again with the tag.
 - **Never delete, rename or publish anything else in the release `app-updates`.** Installed apps look there and cannot be told another address. The first publication creates it. If you turn on [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases), do it after that: only releases published later are frozen, and a frozen channel can never carry an update. The workflow says so if it happens.
 - **Zack updates, replaces and removes only what it brought.** On Linux an installation keeps a list of its files with their digests, `zack-files.json`. On macOS that list is the signature of `Zack.app`. A copy with a file that is not on the list, or with one that somebody changed, does not update itself: it says "Download update" and names the first such file. An uninstall takes the files on the list and nothing else.
 - **A copy that cannot replace itself**, such as the AppImage, a portable folder or a place without write access, says "Download update" and opens the release instead.
 - **A draft that broke off** while its files were uploaded is never continued. Delete the draft, keep the tag, and run the failed job again.
 - Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
-- `/download` offers exactly what the workflow builds: the app for Mac and Linux, and the command for Linux x86-64 and both kinds of Mac. It says that Windows comes with the next version. There is no Linux ARM64 build. A test compares the page with the workflow. `zack-cli` refuses to compile outside Unix, so Windows gets the app first.
-- For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
+- `/download` shows two ways, the line for the terminal first and the file of the app below it. The line leads to no question of the system. What a system asks about the file is folded under its button. A file knows no server, so the page has the link `zack://connect?url=…`, which fills the address into the app, and the address to copy. It offers exactly what the workflow builds: the app for Mac, Linux and Windows, and the command for Linux and Mac on both kinds of processor and for Windows x86-64. There is no app for Linux on ARM. A test compares the page with the workflow.
+- **Windows programs have no certificate.** A setup that a browser downloaded leads to "Windows protected your PC", and the person presses More info, then Run anyway. The line for PowerShell does not lead there, because only a browser marks its downloads. Smart App Control of Windows 11, where it is on, refuses unsigned programs that Microsoft does not know, whichever way they came, and [has no exception for one program](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003). The page says both, folded under the button. Only a certificate changes that.
+- For `/install.sh` and `/install.ps1`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
 - On Linux the app needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and, on X11, `libxkbcommon-x11`.

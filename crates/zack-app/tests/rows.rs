@@ -247,7 +247,7 @@ fn a_menu_opened_by_key_brings_its_row_back_into_sight() {
             let todo: Vec<_> = s
                 .ordered()
                 .into_iter()
-                .filter(|i| i.st == St::Todo)
+                .filter(|i| i.st == St::Todo && !i.draft)
                 .collect();
             todo[todo.len() / 2].id.clone()
         };

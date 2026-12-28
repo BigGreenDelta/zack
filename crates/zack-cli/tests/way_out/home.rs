@@ -36,7 +36,7 @@ fn program(path: &Path, text: &str) {
 }
 pub fn plist(id: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>Zack</string>\n<key>CFBundleIdentifier</key>\n<string>{id}</string>\n</dict></plist>\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>Zack</string>\n<key>CFBundleIdentifier</key>\n<string>{id}</string>\n<key>CFBundleExecutable</key><string>zack-app</string>\n</dict></plist>\n"
     )
 }
 const SEAL: &str = "find . -type f ! -path '*/_CodeSignature/*' | sort | xargs sha256sum";
@@ -96,6 +96,10 @@ fn server() -> String {
     });
     origin
 }
+/// The new app, as it is on its disk image.
+pub fn bundle() -> PathBuf {
+    release().dir.join("release/mac/Zack.app")
+}
 fn release() -> &'static Release {
     static ONE: OnceLock<Release> = OnceLock::new();
     ONE.get_or_init(|| {
@@ -148,8 +152,24 @@ esac"#;
         );
         let system = "case $1 in -s) echo $SYSTEM;; *) echo x86_64;; esac";
         program(&bin.join("uname"), system);
-        let ditto = "[ \"$1\" != -x ] || { mkdir -p \"$4\"; exec tar -xf \"$3\" -C \"$4\"; }\n[ ! -e \"$HOME/full\" ] || { echo 'ditto: No space left' >&2; exit 1; }\nexec cp -R \"$1\" \"$2\"";
+        let ditto = "[ \"$1\" != -x ] || { mkdir -p \"$4\"; exec tar -xf \"$3\" -C \"$4\"; }\n[ ! -e \"$HOME/full\" ] || { echo 'ditto: No space left' >&2; exit 1; }\n[ \"$1\" != --noqtn ] || shift\nexec cp -R \"$1\" \"$2\"";
         program(&bin.join("ditto"), ditto);
+        // The parts of macOS that `tidy/mac.js` asks. The script itself needs a Mac.
+        let script = r#"shift 4; verb=$1; shift
+case $verb in
+known) echo '[]';;
+allowed) if [ -e "$HOME/ask" ]; then echo '[false,false,false,false]'; else echo '[true,true,true,false]'; fi;;
+trash)
+  if [ -e "$HOME/locked" ]; then echo '{"why":"You have no permission."}'; exit; fi
+  mkdir -p "$HOME/.Trash"; to=$HOME/.Trash/${1##*/}; while [ -e "$to" ]; do to=$to.2; done
+  mv "$1" "$to" && echo "{\"to\":\"$to\"}";;
+esac"#;
+        program(&bin.join("osascript"), script);
+        let found = r#"[ ! -d "$HOME/Downloads" ] || find "$HOME/Downloads" -name Zack.app"#;
+        program(&bin.join("mdfind"), found);
+        // A sign-in shell has no path there.
+        let ps = "[ ! -e \"$HOME/silent\" ] || exit 1; echo /sbin/launchd; echo -zsh; [ ! -e \"$HOME/open\" ] || cat \"$HOME/open\"";
+        program(&bin.join("ps"), ps);
         for (name, text) in [("open", ""), ("nohup", ""), ("sysctl", "exit 1"), ("pgrep", "exit 1")] {
             program(&bin.join(name), text);
         }
@@ -159,6 +179,7 @@ esac"#;
             .replace("@BASE@", "https://release.example")
             .replace("@KEY@", key.trim_end())
             .replace("@SSH_KEY@", "")
+            .replace("@FROM@", &origin)
             .replace("@ORIGIN@", &origin);
         fs::write(dir.join("install.sh"), text).unwrap();
         Release { dir, origin }

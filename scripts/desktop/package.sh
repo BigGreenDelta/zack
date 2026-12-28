@@ -2,7 +2,7 @@
 # Turns built binaries into what people download. Runs on the system it packages for.
 #
 #   scripts/desktop/package.sh macos   <zack-app> <zack>       Zack.dmg, Zack-macos.zip
-#   scripts/desktop/package.sh windows <zack-app.exe>          Zack-windows-x64-setup.exe, Zack-windows-x64.zip
+#   scripts/desktop/package.sh windows <zack-app.exe> <zack.exe>  Zack-windows-x64-setup.exe, .zip
 #   scripts/desktop/package.sh linux   <zack-app> <zack>       Zack-linux-x64.tar.gz, .tar.zst, .AppImage
 #
 # Files land in dist/. Needs `rune` (rune-cli of the pinned revision) on PATH, on macOS also
@@ -53,9 +53,15 @@ macos)
   fi
   ;;
 windows)
-  bundle --format win-zip,win-setup --icon "$assets/icon/zack.ico" \
+  # The command lies beside the app. The folder is on the search path of whoever installs it.
+  # Below the repository, or the shell turns `/tmp/a:b` into a list of two paths.
+  cli=${3:?path of zack.exe, from the root of the repository}
+  bundle --format win-zip,win-setup --icon "$assets/icon/zack.ico" --resource "$cli:zack.exe" \
     --resource "$assets/icon/notification-icon.png:notification-icon.png"
-  cp "$work"/out/*setup*.exe "$dist/Zack-windows-x64-setup.exe"
+  # The setup is the app with the package behind it. This word tells it so, also when the end is missing.
+  setup=$dist/Zack-windows-x64-setup.exe
+  LC_ALL=C sed -b 's/zack-app is: app/zack-app is: set/' "$work"/out/*setup*.exe > "$setup"
+  LC_ALL=C grep -qa 'zack-app is: set' "$setup"
   cp "$work"/out/*.zip "$dist/Zack-windows-x64.zip"
   ;;
 linux)
