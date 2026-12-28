@@ -373,7 +373,8 @@ impl Lab {
         .unwrap()
     }
     async fn enable(&mut self) {
-        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery = Some("all".into());
+        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery =
+            Some(format!("{},{}", self.a.actor, self.b.actor));
         start(&self.app).await.unwrap();
     }
 }

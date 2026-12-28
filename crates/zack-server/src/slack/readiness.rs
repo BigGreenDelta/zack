@@ -238,3 +238,40 @@ async fn app_answer_before_first_delivery_suppresses_the_dm() {
     l.ask().await;
     assert!(!l.last().await.to_string().contains("Waiting"));
 }
+
+#[tokio::test]
+async fn explicit_list_and_settings_agree() {
+    let mut l = setup().await;
+    for value in [None, Some("all"), Some(""), Some("not-a-person")] {
+        Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = value.map(String::from);
+        assert!(start(&l.app).await.unwrap().is_none());
+        assert!(
+            l.page("/slack")
+                .await
+                .contains("No one receives Slack messages today.")
+        );
+    }
+    l.ask().await;
+    Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = Some(l.a.actor.to_string());
+    start(&l.app).await.unwrap();
+    l.app
+        .slack
+        .heartbeat
+        .store(Utc::now().timestamp(), Ordering::Release);
+    assert!(
+        l.page("/slack")
+            .await
+            .contains("Receiving Slack messages today · A</p>")
+    );
+    l.issue(l.b.actor).await;
+    l.ask().await;
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+    l.sql("UPDATE actors SET slack_muted=true WHERE workspace_id=$1")
+        .await;
+    assert!(
+        l.page("/slack")
+            .await
+            .contains("No one receives Slack messages today.")
+    );
+}

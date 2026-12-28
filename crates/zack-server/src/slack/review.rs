@@ -581,7 +581,7 @@ async fn failed_start_retries_and_reports_recovery() {
     let mut l = Lab::new(&std::env::var("DATABASE_URL").unwrap()).await;
     let config = &mut Arc::get_mut(&mut l.app).unwrap().config;
     config.slack_bot_token = Some(CANARY.into());
-    config.slack_delivery = Some("all".into());
+    config.slack_delivery = Some(l.a.actor.to_string());
     l.fake.lock().unwrap().fail_start = true;
     let (stop, rx) = watch::channel(false);
     let worker = tokio::spawn(run(l.app.clone(), rx));

@@ -3,14 +3,20 @@ use std::sync::{Arc, atomic::Ordering};
 use tokio::sync::watch;
 
 fn audience(app: &App) -> Option<Vec<Id>> {
-    match app.config.slack_delivery.as_deref()? {
-        "all" => Some(vec![]),
-        list => list.split(',').map(|s| s.trim().parse().ok()).collect(),
-    }
+    let mut ids = app
+        .config
+        .slack_delivery
+        .as_deref()?
+        .split(',')
+        .map(|s| s.trim().parse::<Id>().ok().filter(|id| !id.is_nil()))
+        .collect::<Option<Vec<_>>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Some(ids)
 }
 
 pub(crate) fn enabled_for(app: &App, person: Id) -> bool {
-    audience(app).is_some_and(|ids| ids.is_empty() || ids.contains(&person))
+    audience(app).is_some_and(|ids| ids.contains(&person))
 }
 
 // Serialize activation with domain commits and other server starts. During
@@ -28,8 +34,7 @@ async fn activate(app: &App, ws: Id, on: bool) -> Result<(), ErrorCode> {
         sqlx::query(
             "UPDATE notification_outbox SET status='skipped',reason=$2,lease=NULL,claim_until=NULL
             WHERE workspace_id=$1 AND status IN ('pending','claimed','failed')
-             AND ($3 OR NOT (cardinality($4::uuid[])=0 OR recipient=ANY($4))
-                     OR NOT (cardinality($5::uuid[])=0 OR recipient=ANY($5)))",
+             AND ($3 OR NOT recipient=ANY($4) OR NOT recipient=ANY($5))",
         )
         .bind(ws)
         .bind(if previous != on {
@@ -337,6 +342,7 @@ async fn reserve(
         post_outcome=NULL,post_started_at=clock_timestamp()
         FROM connectors c,workspaces w WHERE o.workspace_id=$1 AND o.id=$2 AND o.lease=$3 AND o.status='claimed'
         AND o.claim_until>now()+interval '10 seconds' AND w.id=$1 AND w.slack_active
+        AND (o.template_args ? 'redact' OR o.recipient=ANY(w.slack_people))
         AND c.workspace_id=w.id AND c.id=o.connector_id AND c.enabled AND c.rev=$6 AND c.archived_at IS NULL AND (c.slack_retry_at IS NULL OR c.slack_retry_at<=now())")
       .bind(j.ws).bind(j.id).bind(j.lease).bind(channel).bind(post).bind(rev)
       .execute(&mut **tx).await?.rows_affected();

@@ -38,8 +38,32 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
     } else {
         "No Slack account matches your verified email."
     };
+    let audience = if caller.admin {
+        let names: Vec<String> = if health["running"] == true {
+            sqlx::query_scalar("SELECT a.name FROM actors a JOIN workspaces w ON w.id=a.workspace_id
+             WHERE w.id=$1 AND a.id=ANY(w.slack_people) AND a.kind='human' AND a.enabled
+               AND a.archived_at IS NULL AND a.slack_user_id IS NOT NULL AND NOT a.slack_muted
+               AND a.verified_email IS NOT NULL
+               AND NOT EXISTS(SELECT FROM removed_logins r WHERE r.workspace_id=w.id AND lower(r.email)=lower(a.verified_email))
+               AND NOT EXISTS(SELECT FROM actors b WHERE b.workspace_id=w.id AND b.id<>a.id AND b.kind='human'
+                  AND b.enabled AND b.archived_at IS NULL AND lower(b.verified_email)=lower(a.verified_email))
+             ORDER BY a.name").bind(p.workspace).fetch_all(&mut *tx).await.map_err(db)?
+        } else {
+            vec![]
+        };
+        if names.is_empty() {
+            "<p>No one receives Slack messages today.</p>".to_owned()
+        } else {
+            format!(
+                "<p>Receiving Slack messages today · {}</p>",
+                html::esc(&names.join(", "))
+            )
+        }
+    } else {
+        String::new()
+    };
     let mut body = format!(
-        r#"<h1>Slack</h1><p>{status} Oldest due message: {age}.</p>
+        r#"<h1>Slack</h1>{audience}<p>{status} Oldest due message: {age}.</p>
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
         <label class="c"><input name="muted" type="checkbox" {checked}> Mute all Slack notifications</label>
         <h2>Quiet hours</h2><p>Messages wait until quiet hours end. Set equal times to turn this off.</p>
