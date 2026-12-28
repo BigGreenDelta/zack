@@ -311,6 +311,26 @@ fn receipts_and_lines_are_optional() {
         to_value(from_value::<SessionBeatInput>(beat.clone()).unwrap()).unwrap(),
         beat
     );
+    // A released program names none, a newer one does.
+    let mut told = beat;
+    told["client"] = json!("codex");
+    assert_eq!(
+        to_value(from_value::<SessionBeatInput>(told.clone()).unwrap()).unwrap(),
+        told
+    );
+    // The agent's own record carries one short word, and nothing at all where none is known.
+    let agent = json!({"id":Id::nil(),"rev":"1","name":"build-01","handle":"build-01",
+        "kind":"agent","capabilities":[],"enabled":true,"targets":[],"sessions":[],"keys":[]});
+    assert_eq!(
+        to_value(from_value::<ActorDetail>(agent.clone()).unwrap()).unwrap(),
+        agent
+    );
+    let mut used = agent;
+    used["client"] = json!("claude");
+    assert_eq!(
+        to_value(from_value::<ActorDetail>(used.clone()).unwrap()).unwrap(),
+        used
+    );
     let brief =
         json!({"actor":Id::nil(),"through":"0","open":[],"unread":[],"changes":[],"more":false});
     assert_eq!(

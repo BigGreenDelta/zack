@@ -262,6 +262,20 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.on_contacts() && s.open.is_none() {
         return contacts(s, &k, tx);
     }
+    if s.on_roadmap() && s.open.is_none() {
+        let to = match k {
+            K::Char("+" | "=") => s.span.zoom(1.5, 0.5),
+            K::Char("-") => s.span.zoom(1.0 / 1.5, 0.5),
+            K::Left | K::Right => {
+                let by = s.span.days / if matches!(k, K::Left) { -4.0 } else { 4.0 };
+                s.span.pan(by)
+            }
+            _ => return false,
+        };
+        s.show_span(to);
+        tx.instant();
+        return true;
+    }
     if s.is_list() {
         return list(s, &k, e.mods.shift, tx);
     }
@@ -379,6 +393,10 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             match k {
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
+                K::Up | K::Down if s.shell.glass.can() => {
+                    let by = if matches!(k, K::Up) { 10 } else { -10 };
+                    go(s, Act::Glass(s.t.glass.saturating_add_signed(by)))
+                }
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
                 K::Char("s") => go(s, Act::Sounds),
                 _ => true,

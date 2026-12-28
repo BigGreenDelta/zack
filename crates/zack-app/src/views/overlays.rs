@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
+use rune_headless::Slider;
 use zack_proto::card::spelled;
 
 const INBOX: (&str, &[(&str, &str)]) = (
@@ -468,6 +469,7 @@ fn theme(s: &State) -> El {
                 .label("Accent")
                 .children(Accent::ALL.map(swatch)),
         )
+        .children(s.shell.glass.can().then(|| glass(t, t.glass)))
         .child(hair(t.line).my(7.0))
         .child(focusable(
             row()
@@ -500,6 +502,39 @@ fn theme(s: &State) -> El {
         .raise()
         .modal_tx(true, close)
         .pin(Some(8.0), None, None, Some(90.0))
+}
+
+/// How much of the desktop shines through.
+fn glass(t: &Tokens, now: u8) -> El {
+    const KNOB: f32 = 14.0;
+    let share = f32::from(now) / 100.0;
+    let bar = |c, w| el().h(3.0).radius(1.5).fill(c).w(0.0).grow(w);
+    let knob = el()
+        .size(KNOB, KNOB)
+        .radius(KNOB / 2.0)
+        .fill(t.accent.solid)
+        .border(3.0, t.on);
+    let track = row()
+        .h(20.0)
+        .items_center()
+        .child(bar(t.accent.solid, share))
+        .child(knob)
+        .child(bar(t.line2, 1.0 - share));
+    let slider = Slider::new("glass", f32::from(now))
+        .range(0.0..=100.0)
+        .step(5.0)
+        .knob_size(KNOB)
+        .label("Glass")
+        .on_change_tx(|s: &mut State, v, _, tx| {
+            s.pointer = true;
+            s.run(Act::Glass(v as u8), tx);
+        })
+        .content(track)
+        .build();
+    col()
+        .child(hair(t.line).my(7.0))
+        .child(txt("Glass", META, t.ink3).px(6.0))
+        .child(focusable(slider.mx(6.0), t))
 }
 
 fn prop(s: &State, p: Prop, g: El, l: &str) -> El {

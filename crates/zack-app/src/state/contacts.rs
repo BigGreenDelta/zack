@@ -1242,7 +1242,7 @@ impl State {
         };
         // Nobody looks after a contact that is hidden from them.
         let who = self.db.who.iter();
-        who.filter(|w| w.human && (!c.private || self.db.is_mine(&w.id)))
+        who.filter(|w| !w.gone && w.human && (!c.private || self.db.is_mine(&w.id)))
             .map(|w| MenuItem {
                 glyph: Glyph::Badge(w.id.clone()),
                 text: w.name.clone(),

@@ -170,9 +170,6 @@ impl State {
             day: self.db.timeline.today + (d - self.today()).num_days() as i32,
         }
     }
-    pub(super) fn due_date(&self, d: &Due) -> NaiveDate {
-        self.today() + chrono::Duration::days((d.day - self.db.timeline.today).into())
-    }
     pub(super) fn due_items(&self, ids: &[String], now: Option<NaiveDate>) -> Vec<MenuItem> {
         let today = self.today();
         let monday = 7 - u64::from(today.weekday().num_days_from_monday());

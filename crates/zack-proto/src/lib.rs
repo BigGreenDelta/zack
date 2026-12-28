@@ -4,6 +4,7 @@ pub mod fixtures;
 pub mod fork;
 pub mod fsm;
 pub mod loopback;
+pub mod mark;
 pub mod origin;
 pub mod place;
 pub mod proof;

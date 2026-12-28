@@ -447,7 +447,8 @@ fn asks_among(more: Vec<Row>) -> Vec<Ask> {
     rows.retain(|r| r.kind != "request");
     rows.push(row("label", G1, "2", json!({"id": G1, "name": "money"})));
     rows.extend(more);
-    project(rows, today(), Some(U1.parse().unwrap())).inbox
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    db.inbox.to_vec()
 }
 fn asks(more: Row) -> Vec<Ask> {
     asks_among(vec![more])
