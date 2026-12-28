@@ -556,7 +556,7 @@ async fn health_tells_the_truth() {
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
     // A queued write can occupy every request slot. Readiness still checks the database.
@@ -605,7 +605,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 

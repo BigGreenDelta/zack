@@ -30,9 +30,16 @@ async fn compose(l: &Lab, msg: &Value, text: &str) -> Value {
     assert_eq!(view["blocks"].as_array().unwrap().len(), 1);
     let block = &view["blocks"][0];
     assert_eq!(block["element"]["type"], "plain_text_input");
-    json!({"type":"view_submission","team":{"id":"T1"},"user":{"id":"UA"},
-        "view":{"id":"V1","callback_id":view["callback_id"],"private_metadata":view["private_metadata"],
+    json!({"type":"view_submission","trigger_id":"T1.123","team":{"id":"T1"},"user":{"id":"UA"},
+        "view":{"id":"V1","hash":"123.1","callback_id":view["callback_id"],"private_metadata":view["private_metadata"],
           "state":{"values":{(block["block_id"].as_str().unwrap()):{(block["element"]["action_id"].as_str().unwrap()):{"value":text}}}}}})
+}
+
+fn resubmit(payload: &Value) -> Value {
+    let mut retry = payload.clone();
+    retry["trigger_id"] = json!("T2.456");
+    retry["view"]["hash"] = json!("456.2");
+    retry
 }
 
 #[tokio::test]
@@ -48,8 +55,8 @@ async fn written_answer_survives_an_outage_only_once_and_wakes_the_agent() {
     let text = "Freitag statt heute.\nBitte nach 15 Uhr.";
     let submission = compose(&l, &msg, text).await;
     l.fake.lock().unwrap().fail_member = true;
-    for _ in 0..2 {
-        let (status, reply) = interact(&l, &submission).await;
+    for payload in [&submission, &resubmit(&submission)] {
+        let (status, reply) = interact(&l, payload).await;
         assert_eq!(status, 200);
         assert_eq!(reply["response_action"], "clear");
     }
@@ -84,9 +91,15 @@ async fn written_answer_checks_the_target_card_and_live_revision() {
     let l = setup().await;
     l.ask().await;
     let msg = l.last().await;
-    let mut button = open(&msg);
-    button["user"]["id"] = json!("UB");
-    assert_eq!(interact(&l, &button).await.0, 403);
+    for (field, bad) in [
+        ("/user/id", "UB"),
+        ("/channel/id", "DB"),
+        ("/container/message_ts", "999.999"),
+    ] {
+        let mut button = open(&msg);
+        *button.pointer_mut(field).unwrap() = json!(bad);
+        assert_eq!(interact(&l, &button).await.0, 403);
+    }
     assert!(l.fake.lock().unwrap().views.is_empty());
     let submission = compose(&l, &msg, "A different answer").await;
     for (field, bad) in [
@@ -98,14 +111,18 @@ async fn written_answer_checks_the_target_card_and_live_revision() {
         *other.pointer_mut(field).unwrap() = json!(bad);
         assert_eq!(interact(&l, &other).await.0, 403);
     }
-    let mut blank = submission.clone();
-    blank["view"]["state"]["values"]["answer"]["text"]["value"] = json!("  ");
-    assert_eq!(interact(&l, &blank).await.1["response_action"], "errors");
+    for text in ["  ", "a\0b", &"ü".repeat(3001)] {
+        let mut bad = submission.clone();
+        bad["view"]["state"]["values"]["answer"]["text"]["value"] = json!(text);
+        assert_eq!(interact(&l, &bad).await.1["response_action"], "errors");
+    }
     assert_eq!(l.press(&msg, "UA", "5").await.1["status"], "answered");
-    assert_eq!(
-        interact(&l, &submission).await.1["response_action"],
-        "errors"
-    );
+    for payload in [&submission, &submission, &resubmit(&submission)] {
+        let (code, reply) = interact(&l, payload).await;
+        assert_eq!(code, 200);
+        assert_eq!(reply["response_action"], "errors");
+        assert!(reply["errors"]["answer"].is_string());
+    }
     let answer: String =
         sqlx::query_scalar("SELECT outcome->>'text' FROM requests WHERE workspace_id=$1")
             .bind(l.ws)
@@ -131,6 +148,10 @@ async fn privacy_change_while_typing_denies_the_answer_and_future_windows() {
     )
     .await;
     assert_eq!(interact(&l, &submission).await.0, 403);
+    assert_eq!(
+        interact(&l, &resubmit(&submission)).await.1["response_action"],
+        "errors"
+    );
     assert_eq!(interact(&l, &open(&msg)).await.0, 403);
     assert_eq!(l.fake.lock().unwrap().views.len(), 1);
     l.drain().await;
@@ -158,6 +179,10 @@ async fn question_without_choices_takes_a_written_answer() {
     let (code, reply) = interact(&l, &payload).await;
     assert_eq!(code, 200);
     assert_eq!(reply["response_action"], "clear");
+    let mut retry = resubmit(&payload);
+    assert_eq!(interact(&l, &retry).await, (code, reply));
+    retry["view"]["state"]["values"]["answer"]["text"]["value"] = json!("Changed");
+    assert_eq!(interact(&l, &retry).await.0, 409);
     let stored:(String,bool)=sqlx::query_as(
         "SELECT r.outcome->>'text',d.safe_payload->'tap' ? 'sealed' FROM requests r
            JOIN connector_deliveries d ON d.workspace_id=r.workspace_id AND d.safe_payload->>'type'='answer'

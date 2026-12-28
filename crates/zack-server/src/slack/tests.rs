@@ -109,6 +109,7 @@ async fn fake(
         }
         "chat.postMessage" => {
             match std::mem::take(&mut f.error) {
+                403 => return Json(json!({"ok":false,"error":"missing_scope"})).into_response(),
                 429 => {
                     return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "73")], "")
                         .into_response();
@@ -335,7 +336,13 @@ impl Lab {
             .await
     }
     async fn signed(&self, path: &str, data: Value) -> (StatusCode, Value) {
-        let body = data.to_string();
+        let (parts, body) = if data["payload"].is_string() {
+            axum::Form(data).into_response()
+        } else {
+            Json(data).into_response()
+        }
+        .into_parts();
+        let body = String::from_utf8(to_bytes(body, 65536).await.unwrap().to_vec()).unwrap();
         let now = Utc::now().timestamp();
         use ring::hmac;
         let tag = hmac::sign(
@@ -346,7 +353,7 @@ impl Lab {
             .router()
             .oneshot(
                 Request::post(path)
-                    .header("content-type", "application/json")
+                    .header("content-type", &parts.headers["content-type"])
                     .header("x-slack-request-timestamp", now)
                     .header(
                         "x-slack-signature",

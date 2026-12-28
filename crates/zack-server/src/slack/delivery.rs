@@ -15,6 +15,14 @@ pub(crate) fn audience(app: &App) -> Option<Vec<Id>> {
     Some(ids)
 }
 
+fn invalid_audience(app: &App) -> bool {
+    app.config
+        .slack_delivery
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && audience(app).is_none()
+}
+
 pub(crate) fn enabled_for(app: &App, person: Id) -> bool {
     audience(app).is_some_and(|ids| ids.contains(&person))
 }
@@ -79,6 +87,11 @@ impl From<ErrorCode> for WorkerError {
 
 async fn start(app: &App) -> Result<Option<Id>, WorkerError> {
     let on = audience(app).is_some();
+    if invalid_audience(app) {
+        tracing::warn!(
+            "Invalid ZACK_SLACK_DELIVERY. Expected comma-separated actor UUIDs. Slack delivery is disabled."
+        );
+    }
     let Some(ws) = app.home().await? else {
         return if on {
             Err(WorkerError::Installation)
@@ -133,14 +146,17 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
 }
 
 pub(crate) async fn health(app: &App, tx: &mut Tx<'_>, ws: Id) -> Result<Value, ErrorCode> {
-    let (active,age):(bool,Option<i64>)=sqlx::query_as(
+    let people = audience(app).unwrap_or_default();
+    let (active,age,mismatch):(bool,Option<i64>,bool)=sqlx::query_as(
         "SELECT slack_active AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND enabled AND slack_bot IS NOT NULL AND archived_at IS NULL),
          (SELECT floor(extract(epoch FROM now()-min(CASE WHEN status='pending' THEN available_at ELSE claim_until END)))::bigint
           FROM notification_outbox WHERE workspace_id=$1 AND item IS NOT NULL AND
-          ((status='pending' AND available_at<=now()) OR (status='claimed' AND claim_until<=now())))
-          FROM workspaces WHERE id=$1").bind(ws).fetch_one(&mut **tx).await.map_err(db)?;
+          ((status='pending' AND available_at<=now()) OR (status='claimed' AND claim_until<=now()))),
+          slack_active<>(cardinality($2::uuid[])>0) OR slack_people<>$2
+          FROM workspaces WHERE id=$1").bind(ws).bind(people).fetch_one(&mut **tx).await.map_err(db)?;
     let live = app.slack.heartbeat.load(Ordering::Acquire) > chrono::Utc::now().timestamp() - 60;
-    Ok(json!({"running":active&&live,"oldest_due_seconds":age}))
+    Ok(json!({"running":active&&live,"oldest_due_seconds":age,
+        "invalid_audience":invalid_audience(app),"audience_mismatch":mismatch}))
 }
 
 pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
@@ -190,7 +206,6 @@ async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), Wo
     }
 }
 
-#[derive(Clone)]
 struct Job {
     ws: Id,
     id: Id,

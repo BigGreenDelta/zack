@@ -62,7 +62,7 @@ fn status(text: &str) -> Response {
 #[derive(PartialEq, Debug)]
 enum Intake {
     New(Id),
-    Duplicate,
+    Duplicate(String),
 }
 /// Stores a delivery once per connector. The same ID with another body is an error.
 async fn intake(
@@ -89,8 +89,8 @@ async fn intake(
     if let Some(id) = id {
         return Ok(Intake::New(id));
     }
-    let stored: Vec<u8> = sqlx::query_scalar(
-        "SELECT body_digest FROM connector_deliveries
+    let (stored, state): (Vec<u8>, String) = sqlx::query_as(
+        "SELECT body_digest,state FROM connector_deliveries
          WHERE workspace_id=$1 AND connector_id=$2 AND delivery_id=$3",
     )
     .bind(workspace)
@@ -106,7 +106,7 @@ async fn intake(
             "This delivery ID was already used for another body.",
         ));
     }
-    Ok(Intake::Duplicate)
+    Ok(Intake::Duplicate(state))
 }
 async fn settle(
     tx: &mut Tx<'_>,
@@ -967,9 +967,19 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
             .as_str()
             .unwrap_or_default();
         if answer.trim().is_empty() || answer.chars().count() > 3000 || answer.contains('\0') {
-            return Ok(json(200,object!({"response_action":"errors","errors":{"answer":"Enter an answer of up to 3,000 characters."}}).to_string()));
+            return Ok(answer_error("Enter an answer of up to 3,000 characters."));
         }
-        return answer_button(&app, team, nonce, &body, &payload).await;
+        // Slack changes trigger_id and view.hash when someone resubmits the same view.
+        // The raw request was signed. Only the identity of the answer needs to be stable.
+        let submission = object!([
+            team,
+            payload["user"]["id"],
+            nonce,
+            view["private_metadata"],
+            answer
+        ])
+        .to_string();
+        return answer_button(&app, team, nonce, submission.as_bytes(), &payload).await;
     }
     let nonce = action["action_ts"]
         .as_str()
@@ -1144,6 +1154,15 @@ struct Tap {
     ts: String,
 }
 
+const STALE_ANSWER: &str = "This question changed. Open the latest card.";
+
+fn answer_error(message: &str) -> Response {
+    json(
+        200,
+        object!({"response_action":"errors","errors":{"answer":message}}).to_string(),
+    )
+}
+
 async fn answer_button(
     app: &Arc<App>,
     team: &str,
@@ -1168,8 +1187,16 @@ async fn answer_button(
             status(state)
         }
     };
-    let Intake::New(delivery) = intake else {
-        return Ok(acknowledge("duplicate"));
+    let delivery = match intake {
+        Intake::New(id) => id,
+        Intake::Duplicate(state) if payload["type"] == "view_submission" => {
+            return Ok(match state.as_str() {
+                "pending" | "processed" => acknowledge("duplicate"),
+                "ignored" => answer_error(STALE_ANSWER),
+                _ => answer_error("Your answer was not saved. Check the latest card."),
+            });
+        }
+        Intake::Duplicate(_) => return Ok(acknowledge("duplicate")),
     };
     let app = app.clone();
     let task = tokio::spawn(async move { process_answer(&app, ws, delivery).await });
@@ -1409,7 +1436,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         .await?;
         tx.commit().await.map_err(db)?;
         if index == crate::slack::WRITE {
-            return Ok(json(200,object!({"response_action":"errors","errors":{"answer":"This question changed. Open the latest card."}}).to_string()));
+            return Ok(answer_error(STALE_ANSWER));
         }
         return Ok(status("stale"));
     }

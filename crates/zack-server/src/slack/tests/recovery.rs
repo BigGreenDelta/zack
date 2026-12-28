@@ -166,9 +166,22 @@ async fn app_answer_before_first_delivery_suppresses_the_dm() {
 #[tokio::test]
 async fn only_explicit_people_can_receive_messages() {
     let mut l = setup().await;
-    for value in [None, Some("all"), Some(""), Some("not-a-person")] {
+    let trailing = format!("{},", l.a.actor);
+    for value in [
+        None,
+        Some("all"),
+        Some(""),
+        Some("not-a-person"),
+        Some(&trailing),
+    ] {
         Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = value.map(String::from);
         assert!(start(&l.app).await.unwrap().is_none());
+        let invalid = value.is_some_and(|s| !s.is_empty());
+        let health: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+        assert_eq!(health["meta"]["slack"]["invalid_audience"], invalid);
+        let page = l.page("/slack").await;
+        assert_eq!(page.contains("recipient list is invalid"), invalid);
+        assert_eq!(page.contains("Delivery is off for you"), !invalid);
     }
 }
 
@@ -300,6 +313,69 @@ async fn visibility_read_and_unredaction_share_the_workspace_lock() {
     };
     let (result, ()) = tokio::join!(deliver(&l.app, &job), check);
     result.unwrap();
+}
+
+#[tokio::test]
+async fn narrower_start_is_visible_on_the_still_running_wider_replica() {
+    let mut l = setup().await;
+    let wide = Arc::get_mut(&mut l.app)
+        .unwrap()
+        .config
+        .slack_delivery
+        .replace(l.b.actor.to_string());
+    assert_eq!(start(&l.app).await.unwrap(), Some(l.ws));
+    l.ask().await;
+    assert_eq!(
+        l.count("status='skipped' AND reason='not_enabled'").await,
+        1
+    );
+    let status: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+    assert_eq!(status["meta"]["slack"]["audience_mismatch"], false);
+
+    // Return to the wider replica without restarting its worker.
+    Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = wide;
+    l.app
+        .slack
+        .heartbeat
+        .store(Utc::now().timestamp(), Ordering::Release);
+    let status: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+    assert_eq!(status["meta"]["slack"]["running"], true);
+    assert_eq!(status["meta"]["slack"]["audience_mismatch"], true);
+    let page = l.page("/slack").await;
+    assert!(page.contains("different Slack recipient lists"));
+    assert!(!page.contains("Direct messages are enabled"));
+}
+
+#[tokio::test]
+async fn members_see_only_their_own_recent_delivery_failures() {
+    let l = setup().await;
+    l.app
+        .slack
+        .heartbeat
+        .store(Utc::now().timestamp(), Ordering::Release);
+    l.sql("UPDATE actors SET role='member' WHERE workspace_id=$1")
+        .await;
+    l.issue(l.b.actor).await;
+    l.fake.lock().unwrap().error = 403;
+    l.drain().await;
+    assert_eq!(
+        l.count("status='parked' AND reason='missing_scope'").await,
+        1
+    );
+    let page = l.page("/slack").await;
+    assert!(page.contains("Direct messages are enabled") && !page.contains("missing_scope"));
+    l.ask().await;
+    l.fake.lock().unwrap().error = 403;
+    l.drain().await;
+    let page = l.page("/slack").await;
+    assert!(page.contains("missing_scope") && !page.contains("Undelivered"));
+    assert!(!page.contains("Direct messages are enabled"));
+    l.sql("UPDATE notification_outbox SET available_at=now()-interval '25 hours' WHERE workspace_id=$1").await;
+    assert!(
+        l.page("/slack")
+            .await
+            .contains("Direct messages are enabled")
+    );
 }
 
 #[tokio::test]
@@ -514,8 +590,6 @@ async fn linked_questions_keep_individual_receipts_for_privacy_changes() {
     for _ in 0..3 {
         l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"issue":issue,"to":l.a.actor,"question":"Sensitive?","options":["Yes"],"deadline":soon()})).await;
     }
-    l.sql("UPDATE notification_outbox SET attempts=2 WHERE workspace_id=$1")
-        .await;
     l.drain().await;
     assert_eq!(l.count("status='sent'").await, 3);
     l.sql("UPDATE connections SET scopes=ARRAY['private'] WHERE workspace_id=$1")
