@@ -284,7 +284,14 @@ fn every_kind_of_suggestion_is_a_card_with_what_changes() {
             (AskKind::Proposal, q, "codex-hetzner")
         );
         let shown = lines(a);
-        assert_eq!(shown[0], "Reason: Seen in the audit");
+        let reason = shown.iter().position(|l| l == "Reason: Seen in the audit");
+        // What exists already is named first.
+        assert_eq!(
+            reason,
+            Some(usize::from(
+                input["expected"].as_str().is_some_and(|e| e != "0")
+            ))
+        );
         assert!(shown.iter().any(|l| l == line), "{op}: {shown:?}");
         assert_eq!(offered(a), [Does::Approve, Does::Reject]);
         assert_eq!(a.remote.as_ref().unwrap().rev, "7");
@@ -329,9 +336,63 @@ fn every_kind_of_suggestion_is_a_card_with_what_changes() {
     assert_eq!(
         lines(&asks(sly).remove(0)),
         [
+            "Issue: Z-42",
             "Reason: Typo↵\nStatus: todo → done",
             "Title: Verify webhooks → Pay\\u{202e}out"
         ]
+    );
+}
+
+/// Two records can look the same in every word. The card says which of them it is about.
+#[test]
+fn two_records_of_one_name_make_two_cards() {
+    let area = |id: &str, slug: &str| {
+        let data = json!({"id": id, "rev": "1", "archived": false, "slug": slug, "name": "Fees",
+            "health": "unknown", "tier": "firma"});
+        row("project", id, "1", data)
+    };
+    let text = |id: &str, slug: &str, scope: &str| {
+        let data = json!({"id": id, "rev": "1", "purpose": "knowledge", "scope": scope, "updated_at": AT, "links": [],
+            "backlinks": [], "slug": slug, "title": "Fees", "author": A1, "markdown": "One."});
+        row("page", id, "1", data)
+    };
+    let first = |op: &str, input: Value, twins: [Row; 2]| {
+        let mut more = twins.to_vec();
+        more.push(suggested(op, input));
+        lines(&asks_among(more)[0])[0].clone()
+    };
+    let project = |id: &str, slug: &str| {
+        let input = json!({"id": id, "expected": "1", "slug": slug, "name": "Fees", "tier": "firma",
+            "health": "at_risk", "archived": false});
+        first(
+            "project.save",
+            input,
+            [area(S1, "fees"), area(Q1, "fees-old")],
+        )
+    };
+    assert_eq!(project(S1, "fees"), "Project: fees");
+    assert_eq!(project(Q1, "fees-old"), "Project: fees-old");
+    let page = |id: &str, slug: &str, scope: &str, other: &str| {
+        let input = json!({"id": id, "expected": "1", "slug": slug, "title": "Fees", "markdown": "Two.",
+            "purpose": "knowledge", "scope": scope});
+        first(
+            "page.save",
+            input,
+            [text(S1, "fees", "workspace"), text(Q1, other, "private")],
+        )
+    };
+    assert_eq!(
+        page(S1, "fees", "workspace", "fees-old"),
+        "Page: /wiki/fees"
+    );
+    assert_eq!(
+        page(Q1, "fees-old", "private", "fees-old"),
+        "Page: /wiki/fees-old (private)"
+    );
+    // Even one address can stand for two pages.
+    assert_eq!(
+        page(Q1, "fees", "private", "fees"),
+        "Page: /wiki/fees (private)"
     );
 }
 
@@ -360,7 +421,7 @@ fn a_card_shows_every_change_that_approving_it_makes() {
     };
     let a = change("", json!({"title": "New", "project": Q1}));
     assert_eq!(
-        lines(&a)[1..],
+        lines(&a)[2..],
         [
             "Title: Old → New",
             "Project: Widgets (widgets) → Widgets (widgets-archive)"
@@ -373,7 +434,7 @@ fn a_card_shows_every_change_that_approving_it_makes() {
         json!({"body": "if paid:\n    ship()\nnotify()"}),
     );
     assert_eq!(
-        lines(&a)[1..],
+        lines(&a)[2..],
         ["Description: if paid:↵\n␣␣␣␣ship()↵\n␣␣␣␣notify() → if paid:↵\n␣␣␣␣ship()↵\nnotify()"]
     );
 }
