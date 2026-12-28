@@ -334,7 +334,14 @@ async fn expired_answer() {
         .await;
     let (code, body) = l.press(&msg, "UA", "1").await;
     assert!(code.is_client_error() || body["status"] == "stale");
-    assert_eq!(l.count("template_args->>'event'='edit'").await, 0);
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert!(
+        f.edits[0]
+            .to_string()
+            .contains("Your answer did not arrive")
+    );
+    assert!(!f.edits[0].to_string().contains("zack.answer"));
 }
 #[tokio::test]
 async fn saving_quiet_hours_releases_queue() {

@@ -482,10 +482,12 @@ async fn recipient(
         .await?
         .ok_or(Permanent("user_unavailable"))?;
     drop(tx);
-    if row.get::<bool, _>("slack_muted") {
+    if j.event != "edit" && row.get::<bool, _>("slack_muted") {
         return Err(Skip("muted"));
     }
-    if let Some(delay) = quiet_delay(&row) {
+    if j.event != "edit"
+        && let Some(delay) = quiet_delay(&row)
+    {
         return Err(Quiet(delay));
     }
     let email = row
@@ -834,12 +836,12 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             "SELECT r.*,coalesce(r.deadline>clock_timestamp(),true) AS timely,
             i.number,i.title,author.name AS requester,
             floor(extract(epoch from clock_timestamp()-r.created_at)/60)::bigint AS minutes,
-            answer.name AS answered_by,answer.created_at AS answered_at,
+            answer.name AS answered_by,answer.created_at AS answered_at,answer.choice,
             coalesce(claimant.owner_id,claimant.id) AS releaser,(r.issue_id IS NULL OR
             (i.scope='workspace' AND i.archived_at IS NULL AND i.id IS NOT NULL)) AS public
             FROM requests r JOIN actors author ON author.workspace_id=r.workspace_id AND author.id=r.requester_id
             LEFT JOIN LATERAL (
-                SELECT a.name,m.created_at FROM request_messages m
+                SELECT a.name,m.created_at,m.reply->>'text' AS choice FROM request_messages m
                 JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.author_id
                 WHERE m.workspace_id=r.workspace_id AND m.request_id=r.id AND m.reply->>'type'='answer'
                 ORDER BY m.sync_seq DESC LIMIT 1
@@ -912,8 +914,9 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("answered_at"),
             ) {
                 context = Some(format!(
-                    "Answered by {name} at {}",
-                    at.format("%Y-%m-%d %H:%M UTC")
+                    "Answered by {name} at {} · {}",
+                    at.format("%Y-%m-%d %H:%M UTC"),
+                    r.get::<&str, _>("choice")
                 ));
             }
             body["question"]
@@ -937,6 +940,10 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 ("Your question was answered.", "question")
             };
             match body[field].as_str().filter(|_| r.get::<bool, _>("public")) {
+                Some(context) if state == "answered" => format!(
+                    "{summary} {context} · {}",
+                    r.get::<Option<&str>, _>("choice").unwrap_or_default()
+                ),
                 Some(context) => format!("{summary} {context}"),
                 None => summary.to_owned(),
             }

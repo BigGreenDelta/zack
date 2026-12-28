@@ -1301,6 +1301,13 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         || digest != sha256(card.to_string().as_bytes())
     {
         settle(&mut tx, ws, delivery, "ignored").await?;
+        refresh_tap(
+            &mut tx,
+            ws,
+            delivery,
+            row.get::<&str, _>("state") != "answered",
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         return Ok(status("stale"));
     }

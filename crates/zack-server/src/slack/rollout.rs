@@ -36,3 +36,31 @@ async fn stored_press_survives_an_outage_or_explains_why_it_closed() {
         }));
     }
 }
+
+#[tokio::test]
+async fn silent_receipts_ignore_mute_and_quiet_and_include_the_choice() {
+    for mode in ["muted", "quiet", "normal"] {
+        let l = setup().await;
+        l.op(l.b,"request.ask",json!({"id":Id::new_v4(),"to":l.a.actor,"question":"When?","options":["Monday","Tuesday"],"deadline":soon()})).await;
+        let msg = l.last().await;
+        match mode {
+            "muted" => {
+                l.sql("UPDATE actors SET slack_muted=true WHERE workspace_id=$1")
+                    .await
+            }
+            "quiet" => l.quiet().await,
+            _ => (),
+        }
+        assert_eq!(l.press(&msg, "UA", "1").await.1["status"], "answered");
+        l.drain().await;
+        let f = l.fake.lock().unwrap();
+        assert_eq!(f.edits.len(), 1);
+        assert!(f.edits[0].to_string().contains("Monday"));
+        assert!(!f.edits[0].to_string().contains("zack.answer"));
+        if mode == "normal" {
+            assert!(f.posts[1].1.to_string().contains("Monday"));
+        } else {
+            assert_eq!(f.posts.len(), 1);
+        }
+    }
+}
