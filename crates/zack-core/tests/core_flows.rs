@@ -4814,7 +4814,7 @@ async fn a_private_contact_stays_with_its_owner() {
         InvalidInput
     );
     let mut open = open;
-    open.as_object_mut().unwrap().remove("next");
+    open["next"] = Value::Null;
     let open = w.ok(w.ada, "contact.save", open).await;
     all.follow("published").await;
     assert_eq!(
@@ -4838,6 +4838,89 @@ async fn a_private_contact_stays_with_its_owner() {
     )
     .await;
     all.follow("edited by a colleague").await;
+}
+
+#[tokio::test]
+async fn a_save_changes_only_what_it_names() {
+    let w = World::new().await;
+    let (project, _) = customer(&w, w.ada).await;
+    let mut all = Followers::new(&w, &[w.ada, w.ada_agent, w.bob, w.bob_agent]).await;
+    // A new contact needs a place and a name. The rest has a plain start.
+    for lacks in [
+        json!({"id":id(),"expected":"0","name":"Anna"}),
+        json!({"id":id(),"expected":"0","project":project}),
+    ] {
+        assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
+    }
+    let anna = json!({"id":id(),"expected":"0","project":project,"name":"Anna",
+        "company":null,"email":"anna@example.com","phone":"+49 30 123456","owner":w.ada.actor});
+    let anna = w.ok(w.ada, "contact.save", anna).await;
+    assert_eq!(
+        (&anna["stage"], &anna["scope"], &anna["archived"]),
+        (&json!("lead"), &json!("workspace"), &json!(false))
+    );
+    assert!(anna.get("company").is_none());
+
+    // The agent knows a stage and nothing else.
+    let stage = json!({"id":anna["id"],"expected":"1","stage":"offer"});
+    let after = w.ok(w.ada_agent, "contact.save", stage).await;
+    let mut want = anna.clone();
+    (want["stage"], want["rev"]) = (json!("offer"), json!("2"));
+    assert_eq!(after, want);
+    all.follow("only a stage").await;
+
+    let cleared = json!({"id":anna["id"],"expected":"2","phone":null,"owner":null});
+    let after = w.ok(w.ada, "contact.save", cleared).await;
+    assert!(after.get("phone").is_none() && after.get("owner").is_none());
+    assert_eq!(after["email"], "anna@example.com");
+    // What every contact has cannot be cleared.
+    for field in ["name", "project", "stage", "scope", "archived"] {
+        let input = json!({"id":anna["id"],"expected":"3",(field):null});
+        assert_eq!(w.err(w.ada, "contact.save", input).await, InvalidInput);
+    }
+
+    // Undo brings back what was cleared, and clears what was filled in.
+    let undo = async |n: i64| {
+        let event = w.last_event(w.ada, "contact.save").await;
+        w.undo(w.ada, &event).await.unwrap();
+        let now = w.ok(w.ada, "contact.list", json!({"id":anna["id"]})).await;
+        let now = now["items"][0]["contact"].clone();
+        assert_eq!(now["rev"], json!(n.to_string()));
+        now
+    };
+    let back = undo(4).await;
+    assert_eq!(
+        (&back["phone"], &back["owner"]),
+        (&anna["phone"], &anna["owner"])
+    );
+    let filled = json!({"id":anna["id"],"expected":"4","company":"Example GmbH"});
+    w.ok(w.ada, "contact.save", filled).await;
+    let back = undo(6).await;
+    assert!(back.get("company").is_none());
+    assert_eq!(back["phone"], anna["phone"]);
+
+    // Notes follow the same rule.
+    for lacks in [
+        json!({"id":id(),"expected":"0","text":"Hello"}),
+        json!({"id":id(),"expected":"0","contact":anna["id"]}),
+    ] {
+        assert_eq!(w.err(w.ada, "note.save", lacks).await, InvalidInput);
+    }
+    let note = json!({"id":id(),"expected":"0","contact":anna["id"],"text":"Two shops",
+        "kind":"meeting","attendees":["Anna"]});
+    let note = w.ok(w.ada, "note.save", note).await;
+    let words = json!({"id":note["id"],"expected":"1","text":"Three shops"});
+    let after = w.ok(w.ada_agent, "note.save", words).await;
+    let mut want = note.clone();
+    (want["text"], want["rev"]) = (json!("Three shops"), json!("2"));
+    assert_eq!(after, want);
+    let nobody = json!({"id":note["id"],"expected":"2","attendees":null});
+    let after = w.ok(w.ada, "note.save", nobody).await;
+    assert_eq!(
+        (&after["attendees"], &after["text"]),
+        (&json!([]), &json!("Three shops"))
+    );
+    all.follow("notes").await;
 }
 
 /// The save that turns one state of a note into another.
@@ -5066,9 +5149,8 @@ async fn a_next_step_that_became_private_stays_unnamed() {
         assert_eq!(next(who).await, step["id"]);
     }
 
-    // Others keep working on the contact. They read no step, and sending none does not clear it.
-    let mut edit = changed(&anna, json!({"stage":"talking"}));
-    edit.as_object_mut().unwrap().remove("next");
+    // Others keep working on the contact. They read no step, and even null does not clear it.
+    let edit = changed(&anna, json!({"stage":"talking","next":null}));
     let edited = w.ok(w.bob, "contact.save", edit).await;
     assert_eq!(edited["next"], Value::Null);
     all.follow("edited by somebody who cannot see the step")
@@ -5088,8 +5170,7 @@ async fn a_next_step_that_became_private_stays_unnamed() {
         .await;
     all.follow("another step").await;
     assert_eq!(next(w.ada).await, call["id"]);
-    let mut none = changed(&edited, json!({}));
-    none.as_object_mut().unwrap().remove("next");
+    let none = changed(&edited, json!({ "next": null }));
     w.ok(w.ada, "contact.save", none).await;
     assert_eq!(next(w.ada).await, Value::Null);
 }

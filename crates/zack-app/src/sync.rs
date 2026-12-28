@@ -797,11 +797,11 @@ impl Worker {
         // Revisions move while the queue drains, so later writes to the same object follow along.
         let mut revs: HashMap<String, String> = HashMap::new();
         let queue = self.store.pending().map_err(sql)?;
-        for (n, p) in queue.iter().enumerate() {
+        for p in &queue {
             let mut input = p.input.clone();
             if matches!(p.op.as_str(), "contact.save" | "note.save") {
                 let rows = self.store.rows().map_err(sql)?;
-                merge(&mut input, &overlay(rows, &queue[..n]));
+                follow(&mut input, &rows);
             }
             let id = input["id"].as_str().unwrap_or_default().to_string();
             if let Some(r) = revs.get(&id)
@@ -1269,37 +1269,15 @@ fn complete(p: &mut Pending, rows: &[Row]) {
     }
 }
 
-/// `contact.save` and `note.save` replace the whole object, but the queue only holds the fields that
-/// somebody touched. The rest is what is known when the write leaves, so a second try after a conflict keeps
-/// what a colleague changed meanwhile. An emptied field is null here and absent on the wire.
-fn merge(input: &mut Value, rows: &[Row]) {
+/// `contact.save` and `note.save` carry only the fields that somebody touched. A change that was
+/// written while the first save was still on its way follows that save.
+fn follow(input: &mut Value, rows: &[Row]) {
     let row = rows.iter().find(|r| {
         matches!(r.kind.as_str(), "contact" | "contact_note") && input["id"] == r.id.as_str()
     });
-    let Some(fields) = input.as_object_mut() else {
-        return;
-    };
-    if let Some(row) = row {
-        // A note without a time keeps the one it has.
-        let all: &[&str] = if row.kind == "contact_note" {
-            &["contact", "kind", "text", "attendees", "archived"]
-        } else {
-            &[
-                "project", "name", "company", "email", "phone", "stage", "owner", "next", "scope",
-                "archived",
-            ]
-        };
-        for &f in all {
-            if !fields.contains_key(f) {
-                fields.insert(f.into(), row.data[f].clone());
-            }
-        }
-        // Written while the first save was still on its way.
-        if fields.get("expected") == Some(&json!("0")) {
-            fields.insert("expected".into(), json!(row.rev));
-        }
+    if let Some(row) = row.filter(|_| input["expected"] == "0") {
+        input["expected"] = json!(row.rev);
     }
-    fields.retain(|_, v| !v.is_null());
 }
 
 pub fn snooze_time(z: Snooze) -> String {

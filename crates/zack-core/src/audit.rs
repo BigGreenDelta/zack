@@ -578,6 +578,14 @@ async fn undo_save(
     for field in made_by {
         fields.remove(*field);
     }
+    // These two keep what a save leaves out, so a value that was not there before is cleared.
+    if matches!(kind, "contact" | "contact_note") {
+        for (field, _) in current.as_object().into_iter().flatten() {
+            if field != "rev" && !made_by.contains(&field.as_str()) {
+                fields.entry(field).or_insert(serde_json::Value::Null);
+            }
+        }
+    }
     fields.insert("expected".into(), rev);
     match kind {
         "project" => drop(projects::project_save(tx, call, unjson(value)?).await?),

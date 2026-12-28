@@ -307,7 +307,7 @@ pub(crate) async fn failure(
         )),
         ("contact.save", ErrorCode::InvalidInput) => Some((
             "The name, the owner, the next step or the project does not fit this contact.",
-            "Give it a name, a member as owner, an issue of the same project that everybody who sees the contact can read as next, and for a new contact a project that is not archived.",
+            "Give a new contact a name and a project that is not archived. The owner is a member, and next is an issue of the same project that everybody who sees the contact can read.",
         )),
         ("note.save", ErrorCode::Forbidden) => Some((
             "Only the author changes a note. The person who owns the contact can remove it.",

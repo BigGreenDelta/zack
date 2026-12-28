@@ -717,7 +717,7 @@ fn several_pasted_lines_are_several_contacts_and_one_undo() {
     ui.click("contact-add");
     ui.0.update(|s, _| {
         s.contacts.add.text =
-            "Anna, anna@example.com, met at a fair\nBen\nLena, lena@example.com".into();
+            "Anna, anna@example.com, met at a fair\nBen\nLena, Lena@Example.com".into();
     });
     ui.key(Key::Enter);
     assert_eq!(ui.s().db.contacts.len(), had + 2);

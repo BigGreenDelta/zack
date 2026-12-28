@@ -2598,17 +2598,33 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
     let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");
     let issues: Vec<zack_proto::dto::IssueCreateInput> = sent(&fake, "issue.create");
-    let last = saved.last().unwrap();
-    assert_eq!(last.name, "Anna Berg");
-    assert_eq!(last.email.as_deref(), Some("anna@example.com"));
-    assert!(last.next.is_some(), "the step is linked");
+    let (first, last) = (&saved[0], saved.last().unwrap());
+    assert_eq!(first.name.as_deref(), Some("Anna Berg"));
+    assert_eq!(first.email, Some(Some("anna@example.com".into())));
+    assert!(last.next.flatten().is_some(), "the step is linked");
+    assert_eq!((&last.name, &last.email), (&None, &None), "and no more");
     assert_ne!(
         last.expected.to_string(),
         "0",
         "it follows its own first save"
     );
-    assert_eq!(notes[0].contact, last.id);
+    assert_eq!(notes[0].contact, Some(last.id));
     assert!(!issues.is_empty());
+}
+
+#[test]
+fn an_emptied_field_is_cleared_and_no_other_is_sent() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    ui.update(|s, _| {
+        s.contacts.company.clear();
+        s.commit_inspector();
+    });
+    wait(&mut ui, "sent", |s| {
+        s.queued == 0 && posts(&fake).len() == 1
+    });
+    let all: Vec<Value> = sent(&fake, "contact.save");
+    assert_eq!(all[0], json!({"id": C1, "expected": "3", "company": null}));
 }
 
 #[test]
@@ -2636,7 +2652,7 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
     });
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
     let last = saved.last().unwrap();
-    assert_eq!(last.company.as_deref(), Some("Vogt & Sons"));
+    assert_eq!(last.company, None, "theirs stays theirs");
     assert_eq!(last.expected.to_string(), "9");
     assert_eq!(serde_json::to_value(last.stage).unwrap(), "offer");
 }
@@ -2703,7 +2719,8 @@ fn a_new_contact_belongs_to_whoever_is_signed_in() {
         s.queued == 0 && posts(&fake).len() == 1
     });
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
-    assert_eq!(saved[0].owner.unwrap().to_string(), mara.to_string());
+    let owner = saved[0].owner.flatten().unwrap();
+    assert_eq!(owner.to_string(), mara.to_string());
 }
 
 #[test]
@@ -2734,10 +2751,10 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
     let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");
     let last = notes.last().unwrap();
     assert_eq!(
-        (last.id.to_string(), &*last.text),
+        (last.id.to_string(), last.text.as_deref().unwrap()),
         (id, "Wants a call in May")
     );
-    assert_eq!(last.contact.to_string(), C1);
-    assert!(last.at.is_none(), "it keeps its time");
+    assert_eq!(notes[0].contact.unwrap().to_string(), C1);
+    assert_eq!((last.contact, last.at), (None, None), "only the words");
     assert_ne!(last.expected.to_string(), "0");
 }

@@ -236,13 +236,12 @@ impl Input {
             ProjectSave(v) => v.side.is_none() || v.tier == Tier::Produkt,
             CycleSave(v) => v.start < v.end,
             NoteSave(v) => {
-                !v.text.trim().is_empty()
-                    && v.attendees.as_ref().is_none_or(|all| {
-                        all.len() <= 50
-                            && all
-                                .iter()
-                                .all(|a| !a.trim().is_empty() && a.chars().count() <= 180)
-                    })
+                let one = |a: &String| !a.trim().is_empty() && a.chars().count() <= 180;
+                v.text.as_ref().is_none_or(|t| !t.trim().is_empty())
+                    && v.attendees
+                        .iter()
+                        .flatten()
+                        .all(|all| all.len() <= 50 && all.iter().all(one))
             }
             RequestAsk(v) => {
                 v.options

@@ -294,12 +294,27 @@ pub async fn contact_save(
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
     let before = stored(tx, workspace, &[input.id]).await?.pop();
+    let old = before.as_ref();
     // Somebody else's private contact looks missing, whatever revision was expected.
     if before.is_some() && !visible(tx, &viewer, "contact", input.id).await? {
         return Err(NotFound);
     }
-    guard(input.expected, before.as_ref().map(|c| c.rev))?;
-    if let Some(old) = &before {
+    guard(input.expected, old.map(|c| c.rev))?;
+    // What the save leaves out stays as it is.
+    let project = input.project.or(old.map(|c| c.project));
+    let project = project.ok_or(InvalidInput)?;
+    let name = input.name.or(old.map(|c| c.name.clone()));
+    let name = name.ok_or(InvalidInput)?;
+    let stage = input.stage.or(old.map(|c| c.stage)).unwrap_or(Stage::Lead);
+    let scope = input.scope.or(old.map(|c| c.scope));
+    let scope = scope.unwrap_or(Scope::Workspace);
+    let archived = input.archived.or(old.map(|c| c.archived));
+    let owner = input.owner.unwrap_or(old.and_then(|c| c.owner));
+    let kept = |field: fn(&Contact) -> &Option<String>| old.and_then(|c| field(c).clone());
+    let company = input.company.unwrap_or_else(|| kept(|c| &c.company));
+    let email = input.email.unwrap_or_else(|| kept(|c| &c.email));
+    let phone = input.phone.unwrap_or_else(|| kept(|c| &c.phone));
+    if let Some(old) = old {
         // An agent works on the contacts of its own human and on those nobody looks after. On all
         // others it can leave a note.
         if let (false, Some(owner)) = (viewer.human, old.owner)
@@ -308,30 +323,30 @@ pub async fn contact_save(
             return Err(Forbidden);
         }
         // Any person may edit a shared contact. Only whose it is takes it private or publishes it.
-        if old.scope != input.scope {
+        if old.scope != scope {
             let owner = accountable(tx, workspace, old.creator).await?;
             if old.creator != viewer.actor && !viewer.reads_private_of(owner) {
                 return Err(Forbidden);
             }
         }
     }
-    let moved = before.as_ref().is_none_or(|c| c.project != input.project);
-    let turned = before.as_ref().is_none_or(|c| c.scope != input.scope);
-    let project = projects(tx, workspace, &[input.project]).await?.pop();
+    let moved = old.is_none_or(|c| c.project != project);
+    let turned = old.is_none_or(|c| c.scope != scope);
+    let place = projects(tx, workspace, &[project]).await?.pop();
     // What is there stays editable. Nothing new comes into an archived project.
-    if project.ok_or(NotFound)?.archived && moved {
+    if place.ok_or(NotFound)?.archived && moved {
         return Err(InvalidInput);
     }
-    if let Some(owner) = input.owner {
-        let given = before.as_ref().and_then(|c| c.owner) != Some(owner);
+    if let Some(owner) = owner {
+        let given = old.and_then(|c| c.owner) != Some(owner);
         if given {
             person(tx, workspace, owner)
                 .await
                 .map_err(|_| InvalidInput)?;
         }
         // Nobody looks after a contact that is hidden from them.
-        if input.scope == Scope::Private && (given || turned) {
-            let creator = before.as_ref().map_or(viewer.actor, |c| c.creator);
+        if scope == Scope::Private && (given || turned) {
+            let creator = old.map_or(viewer.actor, |c| c.creator);
             if accountable(tx, workspace, owner).await?
                 != accountable(tx, workspace, creator).await?
             {
@@ -339,14 +354,14 @@ pub async fn contact_save(
             }
         }
     }
-    let held = before.as_ref().and_then(|c| c.next);
+    let held = old.and_then(|c| c.next);
     let hidden = match held {
         Some(next) => concealed(tx, &viewer, &object("issue", next)).await?,
         None => false,
     };
-    // Whoever may not know the next step reads none, so sending none does not clear it.
-    let next = input.next.or(held.filter(|_| hidden));
-    if let Some(next) = input.next {
+    // Whoever may not know the next step reads none, so their null does not clear it.
+    let next = input.next.unwrap_or(held).or(held.filter(|_| hidden));
+    if let Some(next) = next {
         let new = held != Some(next);
         if new && !visible(tx, &viewer, "issue", next).await? {
             return Err(InvalidInput);
@@ -362,8 +377,8 @@ pub async fn contact_save(
         .ok_or(InvalidInput)?;
         // A step that was deleted since stands in nobody's way. Any other belongs to the project,
         // and what everybody sees cannot point at what only some may know.
-        let elsewhere = (new || moved) && place != Some(input.project);
-        let secret = (new || turned) && private && input.scope == Scope::Workspace;
+        let elsewhere = (new || moved) && place != Some(project);
+        let secret = (new || turned) && private && scope == Scope::Workspace;
         if live && (elsewhere || secret) {
             return Err(InvalidInput);
         }
@@ -378,17 +393,17 @@ pub async fn contact_save(
     )
     .bind(workspace)
     .bind(input.id)
-    .bind(input.project)
+    .bind(project)
     .bind(viewer.actor)
-    .bind(input.name.trim())
-    .bind(filled(input.company))
-    .bind(filled(input.email))
-    .bind(filled(input.phone))
-    .bind(wire(&input.stage))
-    .bind(input.owner)
+    .bind(name.trim())
+    .bind(filled(company))
+    .bind(filled(email))
+    .bind(filled(phone))
+    .bind(wire(&stage))
+    .bind(owner)
     .bind(next)
-    .bind(wire(&input.scope))
-    .bind(input.archived)
+    .bind(wire(&scope))
+    .bind(archived.unwrap_or(false))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -443,29 +458,36 @@ pub async fn note_save(
 ) -> Result<NoteSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
-    let on = contacts(tx, &viewer, &[input.contact])
-        .await?
-        .pop()
-        .ok_or(NotFound)?;
     let held = !stored_notes(tx, workspace, &[input.id]).await?.is_empty();
     let before = notes(tx, &viewer, &[input.id]).await?.pop();
     if held && before.is_none() {
         return Err(NotFound);
     }
-    guard(input.expected, before.as_ref().map(|n| n.rev))?;
-    let attendees: Vec<String> = input
-        .attendees
-        .unwrap_or_default()
-        .iter()
-        .map(|a| a.trim().to_owned())
-        .collect();
-    if let Some(old) = &before {
+    let old = before.as_ref();
+    // What the save leaves out stays as it is.
+    let on = input.contact.or(old.map(|n| n.contact));
+    let on = on.ok_or(InvalidInput)?;
+    let on = contacts(tx, &viewer, &[on]).await?.pop().ok_or(NotFound)?;
+    guard(input.expected, old.map(|n| n.rev))?;
+    let text = input.text.or(old.map(|n| n.text.clone()));
+    let text = text.ok_or(InvalidInput)?;
+    let kind = input.kind.or(old.map(|n| n.kind));
+    let kind = kind.unwrap_or(NoteKind::Note);
+    let archived = input.archived.or(old.map(|n| n.archived));
+    let attendees: Vec<String> = match input.attendees {
+        None => old.map(|n| n.attendees.clone()).unwrap_or_default(),
+        Some(all) => {
+            let all = all.unwrap_or_default();
+            all.iter().map(|a| a.trim().to_owned()).collect()
+        }
+    };
+    if let Some(old) = old {
         // A note stays where it was written.
-        if old.contact != input.contact {
+        if old.contact != on.id {
             return Err(InvalidInput);
         }
-        let same = old.kind == input.kind
-            && old.text == input.text
+        let same = old.kind == kind
+            && old.text == text
             && old.attendees == attendees
             && input.at.is_none_or(|at| at == old.at);
         // The name of the author stays on it, so nobody else changes what it says.
@@ -491,13 +513,13 @@ pub async fn note_save(
     )
     .bind(workspace)
     .bind(input.id)
-    .bind(input.contact)
+    .bind(on.id)
     .bind(viewer.actor)
-    .bind(wire(&input.kind))
+    .bind(wire(&kind))
     .bind(input.at)
-    .bind(&input.text)
+    .bind(&text)
     .bind(&attendees)
-    .bind(input.archived)
+    .bind(archived.unwrap_or(false))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

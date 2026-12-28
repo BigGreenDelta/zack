@@ -2478,63 +2478,109 @@ pub struct ContactListInput {
     pub cursor: Option<String>,
 }
 pub type ContactListOutput = List<ContactDetail>;
+/// A field that is left out stays as it is. Null clears it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContactSaveInput {
     pub id: Id,
     pub expected: Rev,
-    pub project: Id,
-    #[schemars(length(min = 1, max = 180))]
-    #[serde(deserialize_with = "text::<_, 180>")]
-    pub name: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional_text::<_, 160>"
-    )]
-    #[schemars(with = "String", length(max = 160))]
-    pub company: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional_text::<_, 254>"
-    )]
-    #[schemars(with = "String", length(max = 254))]
-    pub email: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional_text::<_, 60>"
-    )]
-    #[schemars(with = "String", length(max = 60))]
-    pub phone: Option<String>,
-    pub stage: Stage,
+    /// A new contact needs a project and a name.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
     #[schemars(with = "Id")]
-    pub owner: Option<Id>,
+    pub project: Option<Id>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_text::<_, 180>"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 180))]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "clearable_text::<_, 160>"
+    )]
+    #[schemars(with = "Option<String>", length(max = 160))]
+    pub company: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "clearable_text::<_, 254>"
+    )]
+    #[schemars(with = "Option<String>", length(max = 254))]
+    pub email: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "clearable_text::<_, 60>"
+    )]
+    #[schemars(with = "Option<String>", length(max = 60))]
+    pub phone: Option<Option<String>>,
+    /// A new contact is a lead that everybody sees.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[schemars(with = "Id")]
-    pub next: Option<Id>,
-    pub scope: Scope,
-    pub archived: bool,
+    #[schemars(with = "Stage")]
+    pub stage: Option<Stage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<Id>")]
+    pub owner: Option<Option<Id>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<Id>")]
+    pub next: Option<Option<Id>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Scope")]
+    pub scope: Option<Scope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
 }
 pub type ContactSaveOutput = Contact;
+/// A field that is left out stays as it is. Null clears it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NoteSaveInput {
     pub id: Id,
     pub expected: Rev,
-    pub contact: Id,
-    pub kind: NoteKind,
-    /// When it happened. A new note without it happened now, an existing one keeps its time.
+    /// A new note needs a contact and a text.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub contact: Option<Id>,
+    /// A new note is a plain one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "NoteKind")]
+    pub kind: Option<NoteKind>,
+    /// When it happened. A new note without it happened now.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -2542,17 +2588,27 @@ pub struct NoteSaveInput {
     )]
     #[schemars(with = "Time")]
     pub at: Option<Time>,
-    #[serde(deserialize_with = "text::<_, 20000>")]
-    #[schemars(length(min = 1, max = 20000))]
-    pub text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_text::<_, 20000>"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 20000))]
+    pub text: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[schemars(with = "Vec<String>", length(max = 50))]
-    pub attendees: Option<Vec<String>>,
-    pub archived: bool,
+    #[schemars(with = "Option<Vec<String>>", length(max = 50))]
+    pub attendees: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
 }
 pub type NoteSaveOutput = ContactNote;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
