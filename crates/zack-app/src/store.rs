@@ -82,6 +82,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
     {
         tx.execute_batch("ALTER TABLE pending ADD COLUMN attempt TEXT")?;
     }
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='before_json'")?
+        .exists([])?
+    {
+        tx.execute_batch("ALTER TABLE pending ADD COLUMN before_json TEXT")?;
+    }
     tx.commit()
 }
 
@@ -402,10 +408,51 @@ impl Store {
         tx.commit()
     }
     fn insert(db: &Connection, p: &Pending) -> Result<()> {
+        // Each edit needs its own base. A pull can replace the replica before
+        // this write gets its turn, including between two delivery attempts.
+        let before = if matches!(p.op.as_str(), "issue.update" | "issue.transition") {
+            db.query_row(
+                "SELECT json FROM replica WHERE kind='issue' AND id=?1 AND rev=?2",
+                params![p.input["id"].as_str(), p.base_rev],
+                |r| {
+                    let row = json(r.get(0)?);
+                    let mut fields = serde_json::Map::new();
+                    if p.op == "issue.transition" {
+                        fields.insert("status".into(), row["status"].clone());
+                    } else if let Some(patch) = p.input["patch"].as_object() {
+                        for k in patch.keys() {
+                            fields.insert(k.clone(), row[k].clone());
+                        }
+                    }
+                    // A second offline edit to the same field starts from the
+                    // first local value, even if neither has been sent yet.
+                    let mut earlier = db.prepare_cached(
+                        "SELECT input FROM pending WHERE op IN ('issue.update','issue.transition')
+                         AND json_extract(input,'$.id')=?1 AND json_type(input,'$.evidence') IS NULL
+                         ORDER BY order_no",
+                    )?;
+                    let edits =
+                        earlier.query_map([p.input["id"].as_str()], |r| Ok(json(r.get(0)?)))?;
+                    for edit in edits {
+                        let edit = edit?;
+                        let patch = edit.get("patch").unwrap_or(&edit);
+                        for (k, value) in &mut fields {
+                            if let Some(previous) = patch.get(k) {
+                                *value = previous.clone();
+                            }
+                        }
+                    }
+                    Ok(Value::Object(fields).to_string())
+                },
+            )
+            .optional()?
+        } else {
+            None
+        };
         db.execute(
-            "INSERT INTO pending(key,op,input,base_rev,order_no)
-             VALUES(?1,?2,?3,?4,(SELECT coalesce(max(order_no),0)+1 FROM pending))",
-            params![p.key, p.op, p.input.to_string(), p.base_rev],
+            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no)
+             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending))",
+            params![p.key, p.op, p.input.to_string(), p.base_rev, before],
         )?;
         Ok(())
     }
@@ -419,14 +466,23 @@ impl Store {
             )
             .optional()
     }
-    pub fn issue_at(&self, id: &str, rev: &str) -> Result<Option<Value>> {
+    /// Older queues have no saved fields. Never guess in that case.
+    pub fn unchanged(&self, p: &Pending, rev: &str) -> Result<bool> {
         self.db
             .query_row(
-                "SELECT json FROM replica WHERE kind='issue' AND id=?1 AND rev=?2",
-                params![id, rev],
-                |r| Ok(json(r.get(0)?)),
+                "SELECT before_json,json FROM pending JOIN replica
+             ON kind='issue' AND id=?2 AND rev=?3 WHERE key=?1 AND before_json IS NOT NULL",
+                params![p.key, p.input["id"].as_str(), rev],
+                |r| {
+                    let before = json(r.get(0)?);
+                    let current = json(r.get(1)?);
+                    Ok(before.as_object().is_some_and(|fields| {
+                        !fields.is_empty() && fields.iter().all(|(k, v)| current[k] == *v)
+                    }))
+                },
             )
             .optional()
+            .map(|same| same.unwrap_or(false))
     }
 
     /// The original attempt was definitively refused. Keep the local undo key
@@ -583,8 +639,11 @@ impl Store {
 fn json(s: String) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
 }
+pub(crate) fn known_kind(kind: &str) -> bool {
+    REPLICA_KINDS.split_ascii_whitespace().any(|k| k == kind)
+}
 fn put(tx: &Connection, r: &Row) -> Result<()> {
-    if !REPLICA_KINDS.split_ascii_whitespace().any(|k| k == r.kind) {
+    if !known_kind(&r.kind) {
         return Ok(());
     }
     tx.prepare_cached("INSERT OR REPLACE INTO replica(kind,id,rev,json) VALUES(?1,?2,?3,?4)")?

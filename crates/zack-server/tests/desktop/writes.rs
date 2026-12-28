@@ -180,15 +180,25 @@ async fn desktop_writes() {
     ui.state.apply(Act::Comment);
     until(&mut ui, "offline replay", |s| s.offline && s.queued == 1).await;
     let pending = store::unsent(&file).unwrap().pop().unwrap();
+    ui.state.title_edit.text = "First offline title".into();
+    ui.state.commit_inspector();
     ui.state.title_edit.text = "Offline title".into();
     ui.state.commit_inspector();
     ui.state.desc_edit.text = "Offline description".into();
     ui.state.apply(Act::Close);
     until(&mut ui, "separate offline edits", |s| {
-        s.offline && s.queued == 3
+        s.offline && s.queued == 4
     })
     .await;
+    let base = ui.state.db.issue(&id).unwrap().remote.clone().unwrap();
     drop(ui);
+    // All three queued edits must survive a change to an unrelated field.
+    stack
+        .op(
+            "issue.update",
+            json!({"id":base.id,"expected":base.rev,"patch":{"priority":"high"}}),
+        )
+        .await;
     let (_, proxy) = relay(&stack.origin, port).await;
     ui = window(&login, &file);
     until(&mut ui, "restart", |s| {
@@ -201,6 +211,7 @@ async fn desktop_writes() {
     assert_eq!(ui.state.db.issue(&id).unwrap().title, "Offline title");
     assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Offline description");
     let comments = stack.op("issue.get", json!({"ref":id})).await;
+    assert_eq!(comments["priority"], "high");
     let bodies: Vec<_> = comments["comments"]["items"]
         .as_array()
         .unwrap()

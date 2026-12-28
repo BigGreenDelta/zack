@@ -20,7 +20,11 @@ const LIVE: &str = "
     SELECT created_at,request_id,id,recipient_connection_id::text,1::bigint,
            key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext
     FROM one_use_secrets
-    WHERE workspace_id=$1 AND wrapped_dek IS NOT NULL AND expires_at>clock_timestamp()";
+    WHERE workspace_id=$1 AND wrapped_dek IS NOT NULL AND expires_at>clock_timestamp()
+    UNION ALL
+    SELECT created_at,id,id,external_account_id,1::bigint,slack_epoch,slack_envelope[1],slack_envelope[2],
+           slack_envelope[3],slack_envelope[4],slack_envelope[5]
+    FROM connectors WHERE workspace_id=$1 AND slack_epoch IS NOT NULL";
 
 fn lost(error: sqlx::Error) -> String {
     tracing::error!(%error, "database");
@@ -159,6 +163,10 @@ pub async fn rewrap(pool: &PgPool, root: &VaultRoot, workspace: Option<Id>) -> R
     let count = zack_vault::rewrap_root(&mut tx, &old, &new, id)
         .await
         .map_err(|_| "a stored value could not be sealed again, so nothing was changed")?;
+    let count = count
+        + crate::slack::rewrap(&mut tx, id, &old, &new)
+            .await
+            .map_err(failed)?;
     covered(&mut tx, &new, id).await?;
     tx.commit().await.map_err(lost)?;
     Ok(count)

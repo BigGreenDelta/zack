@@ -361,6 +361,31 @@ impl Frame {
             .await
             .map_err(db)?;
         }
+        // Include silent revisions (snooze) and cascading closures of children
+        // and key batches. Only an addressed signal can create a new DM.
+        if let Some(first) = ids.first() {
+            for touch in self
+                .touches
+                .iter()
+                .filter(|t| t.kind == "request" && !t.follows)
+            {
+                let signal = self.signals.iter().find(|s| {
+                    matches!(&s.subject,Ref::Object { kind,id } if kind=="request" && *id==touch.id)
+                        && matches!(
+                            s.kind,
+                            SignalKind::Approval | SignalKind::Outcome | SignalKind::Answer
+                        )
+                });
+                crate::index::announce_request(
+                    tx,
+                    origin.workspace,
+                    signal.map_or(*first, |s| s.event_id),
+                    touch.id,
+                    signal.map(|s| (s.kind, s.to.as_slice())),
+                )
+                .await?;
+            }
+        }
         sqlx::query(
             "INSERT INTO sync_log(workspace_id,sync_seq,event_ids,mutations,signals,audiences) VALUES($1,$2,$3,$4,$5,$6)
              ON CONFLICT(workspace_id,sync_seq) DO UPDATE SET event_ids=sync_log.event_ids||excluded.event_ids,

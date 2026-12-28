@@ -958,22 +958,16 @@ impl Worker {
                         return Err(lost);
                     }
                     self.stale = true;
-                    // A change can land after the last pull. Retry only when both
-                    // revisions are known and every field being edited is unchanged.
                     if e["code"] == "stale_revision"
-                        && p.op == "issue.update"
+                        && matches!(p.op.as_str(), "issue.update" | "issue.transition")
                         && let Some(rev) = e["current_rev"].as_str().filter(|r| *r != p.base_rev)
-                        && let Some(fields) = p.input["patch"].as_object()
-                        && fields
-                            .keys()
-                            .all(|k| matches!(k.as_str(), "title" | "body"))
-                        && let Some(before) = self.store.issue_at(id, &p.base_rev).map_err(sql)?
-                        && self.pull().await?
-                        && let Some(after) = self.store.issue_at(id, rev).map_err(sql)?
-                        && fields.keys().all(|k| before[k] == after[k])
                     {
-                        self.store.rebase(&p.key, rev).map_err(sql)?;
-                        continue;
+                        // The current revision may already have arrived on a previous pull.
+                        self.pull().await?;
+                        if self.store.unchanged(&p, rev).map_err(sql)? {
+                            self.store.rebase(&p.key, rev).map_err(sql)?;
+                            continue;
+                        }
                     }
                     let why = match e["code"].as_str() {
                         _ if p.op == "event.undo" => {
@@ -1226,11 +1220,23 @@ impl SyncPage {
         let list = |v: &Value, k: &str| v.get(k)?.as_array().cloned();
         let given = |k: &str| v.get(k).filter(|x| !x.is_null());
         let (through, high_water) = (seq(v, "through")?, seq(v, "high_water")?);
+        // Future kinds need not use our ID or revision format. A missing or
+        // empty discriminator is still a broken page, never a future kind.
+        let unknown = |row: &Value| {
+            row["kind"]
+                .as_str()
+                .is_some_and(|k| !k.is_empty() && !store::known_kind(k))
+        };
         let body = match v.get("mode")?.as_str()? {
             // A page with the content of both modes would lose one of them.
             "snapshot" if given("frames").is_none() => {
                 let rows = list(v, "objects")?;
-                Body::Snapshot(rows.iter().map(Row::parse).collect::<Option<_>>()?)
+                Body::Snapshot(
+                    rows.iter()
+                        .filter(|row| !unknown(row))
+                        .map(Row::parse)
+                        .collect::<Option<_>>()?,
+                )
             }
             "delta" if given("objects").is_none() => {
                 let mut deltas = vec![];
@@ -1243,7 +1249,15 @@ impl SyncPage {
                     }
                     last = at;
                     for change in list(&frame, "changes")? {
-                        deltas.push(Delta::parse(&change)?);
+                        let row = match change["type"].as_str()? {
+                            "upsert" => change.get("row")?,
+                            "remove" => &change,
+                            "" => return None,
+                            _ => continue,
+                        };
+                        if !unknown(row) {
+                            deltas.push(Delta::parse(&change)?);
+                        }
                     }
                 }
                 Body::Delta(deltas)
@@ -1292,10 +1306,25 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
         // The gateway can fail after the server committed the request.
         return Err(Fail::Uncertain);
     }
-    if status.is_server_error() || status.as_u16() == 429 {
+    if status.is_server_error() {
         return Err(Fail::Later(format!("server: {status}")));
     }
     let body = res.json::<Value>().await;
+    // A gateway page on a retry says nothing about a previous commit. Check
+    // Zack's code before refused() can synthesize one from the HTTP status.
+    if status.is_client_error()
+        && op.is_some()
+        && body
+            .as_ref()
+            .ok()
+            .and_then(|v| v["error"]["code"].as_str())
+            .is_none_or(|code| code.trim().is_empty())
+    {
+        return Err(Fail::Uncertain);
+    }
+    if status.as_u16() == 429 {
+        return Err(Fail::Later(format!("server: {status}")));
+    }
     if !status.is_client_error() {
         let v = body.map_err(|e| {
             if op.is_some() {
