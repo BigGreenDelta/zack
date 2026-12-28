@@ -212,6 +212,10 @@ fn slug(name: &str, wiki: bool, max: usize) -> String {
     }
     out.truncate(max);
     let out = out.trim_end_matches(['-', '/']);
+    // What version 1 held is nobody's house rules, whatever it was called.
+    if wiki && zack_proto::House::reserved(out) {
+        return out.replacen('_', "-", 1);
+    }
     if out.is_empty() { "import" } else { out }.to_owned()
 }
 fn unique(taken: &mut HashSet<String>, wanted: String, max: usize) -> String {
