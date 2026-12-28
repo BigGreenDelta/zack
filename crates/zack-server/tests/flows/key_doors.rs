@@ -1510,3 +1510,82 @@ async fn a_second_tap_never_denies_what_the_first_one_decided() {
         }
     }
 }
+
+/// Every form that works once is remembered by the text of its token. The same bytes in another
+/// spelling are no second form.
+#[tokio::test]
+async fn a_form_token_counts_in_one_spelling_only() {
+    fn respelled(token: &str) -> Vec<String> {
+        let other = token.replace('-', "+").replace('_', "/");
+        let all = [format!("{token}="), format!("{token}=="), other];
+        all.into_iter().filter(|text| text != token).collect()
+    }
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let press = async |path: &str, cookie: &str, page: &Res, fields: &[(&str, &str)], good: u16| {
+        let csrf = page.hidden("csrf");
+        let send = async |token: &str| {
+            let mut all = vec![("csrf", token)];
+            all.extend_from_slice(fields);
+            lab.submit(path, cookie, &all).await
+        };
+        send(&csrf).await.is(good);
+        for token in respelled(&csrf) {
+            send(&token).await.is(403);
+        }
+    };
+
+    // A decision.
+    let agent = lab.connect(&mara.cookie, "Codex", "zack-cli").await;
+    let id = Id::new_v4();
+    let ask = json!({ "id": id, "to": mara.id, "question": "Ship it?", "options": ["Yes", "Wait"],
+        "recommended": "Wait", "fallback": "I wait", "deadline": Utc::now() + TimeDelta::hours(1) });
+    agent
+        .op(&lab, "request.ask", ask, "one-spelling-0001")
+        .await
+        .is(200);
+    let path = format!("/approve/{id}");
+    let page = lab.get(&path, &mara.cookie).await.is(200);
+    let rev = page.hidden("rev");
+    let yes = [("rev", &rev[..]), ("action", "option:0")];
+    press(&path, &mara.cookie, &page, &yes, 303).await;
+    let spent = "SELECT count(*) FROM auth_challenges WHERE workspace_id=$1 AND kind='csrf'";
+    assert_eq!(lab.count(spent).await, 1);
+
+    // A collection.
+    let page = lab.get("/keys/collections", &mara.cookie).await.is(200);
+    let (new, shown) = (page.hidden("id"), page.hidden("shown"));
+    let approver = format!("ok:{}", mara.id);
+    let fields = [
+        ("id", &new[..]),
+        ("rev", "0"),
+        ("shown", &shown),
+        ("name", "Deploy"),
+        ("purpose", ""),
+        (&approver, "1"),
+    ];
+    press("/keys/collections", &mara.cookie, &page, &fields, 303).await;
+    let made = "SELECT count(*) FROM key_collections WHERE workspace_id=$1";
+    assert_eq!(lab.count(made).await, 1);
+
+    // A key.
+    let page = lab.get("/keys", &mara.cookie).await.is(200);
+    let fields = [
+        ("collection", "deploy"),
+        ("name", "TOKEN"),
+        ("value", CANARY),
+        ("action", "save"),
+    ];
+    press("/keys", &mara.cookie, &page, &fields, 303).await;
+    let versions = "SELECT count(*) FROM secret_versions WHERE workspace_id=$1";
+    assert_eq!(lab.count(versions).await, 1);
+
+    // A sign-in mail.
+    let (_, email) = lab.human("noor", "member").await;
+    let page = lab.get("/", "").await.is(200);
+    let codes = "SELECT count(*) FROM auth_challenges WHERE workspace_id=$1 AND kind='otp'";
+    let before = lab.count(codes).await;
+    let fields = [("action", "email"), ("email", &email[..])];
+    press("/", &page.cookie(), &page, &fields, 200).await;
+    assert_eq!(lab.count(codes).await, before + 1);
+}

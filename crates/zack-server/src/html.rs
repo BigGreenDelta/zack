@@ -304,7 +304,10 @@ pub(crate) fn csrf(app: &App, holder: &str, resource: &str) -> String {
     b64(&[head.as_slice(), &tag].concat())
 }
 pub(crate) fn csrf_valid(app: &App, holder: &str, resource: &str, token: &str) -> bool {
-    let Some(bytes) = crate::keys::unb64(token).filter(|b| b.len() == 56) else {
+    // Only as this server wrote it. A form is remembered by its text, so another spelling of the
+    // same bytes would be a second, unused form.
+    let ours = |b: &Vec<u8>| b.len() == 56 && b64(b) == token;
+    let Some(bytes) = crate::keys::unb64(token).filter(ours) else {
         return false;
     };
     let (head, tag) = bytes.split_at(24);
