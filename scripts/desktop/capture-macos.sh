@@ -288,9 +288,11 @@ if [ -n "${CI:-}" ]; then
     home dark steel 160 110 1200 760
     open -n -a "$1" --env HOME="$home"
     check "$2: Zack offers to move to Applications" soon 40 eval 'desk tree "$(copy)" | grep -q "AXButton.*Move to Applications"'
-    desktop "move-$2"
+    check "$2: and no sign-in" test -z "$(desk tree "$(copy)" | grep -E 'AXButton.*(Sign in|Try again)')"
+    open -a "$1" "$link"; sleep 2; desktop "move-$2"
     check "$2: the button can be pressed" desk press "$(copy)" "Move to Applications"
     check "$2: Zack opens from Applications" soon 80 eval '[ -n "$(pid)" ]'
+    check "$2: and goes on with the address" soon 40 says "Sign in only if $origin is"
     check "$2: its disk image is ejected" soon 80 eval '[ ! -d "$image" ]'
     check "$2: and no other one" test -d /Volumes/Zack/Zack.app
     check "$2: only the new copy runs" test "$(copies | wc -l | tr -d ' ')" = 1

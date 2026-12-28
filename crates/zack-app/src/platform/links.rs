@@ -60,8 +60,7 @@ fn address(link: &str) -> Option<String> {
     let host = text.split_once("://").map_or(&*text, |(_, host)| host);
     let host = host.strip_suffix('/').unwrap_or(host);
     let more = ['/', '\\', '?', '#', '@'];
-    let blank = |c: char| c.is_whitespace() || c.is_control();
-    let plain = !host.contains(more) && !text.contains(blank);
+    let plain = !host.contains(more) && !text.contains(char::is_whitespace);
     if second.is_some() || link.fragment().is_some() || !plain {
         return None;
     }
@@ -98,10 +97,8 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
     front(s, token);
     if let Link::Connect(origin) = link {
         // A link that waits for the workspace goes on waiting.
-        let line = match origin {
-            Some(origin) => s.fill_server(origin),
-            None => Some("This link has no server address that Zack can use".into()),
-        };
+        let none = || Some("This link has no server address that Zack can use".into());
+        let line = origin.map_or_else(none, |origin| s.fill_server(origin));
         if let Some(line) = line {
             s.warn(line, ToastAct::None);
             s.arm(tx);
@@ -550,6 +547,31 @@ mod tests {
         s.run(Act::CloseOverlay, &mut tx);
         opened(&mut s, &connect("https://zack.example"), &mut tx);
         assert!(s.welcome.is_none(), "closed, but still not sent");
+    }
+    /// Nor a change of an issue or a contact that is not saved yet.
+    #[test]
+    fn a_connect_link_leaves_a_changed_field_in_the_sample() {
+        use crate::state::contacts::ContactAct;
+        type Change = fn(&mut State, &mut Tx);
+        let changes: [Change; 2] = [
+            |s, tx| {
+                s.run(Act::Open("Z-58".into()), tx);
+                s.desc_edit = rune::TextEdit::new("Mine");
+            },
+            |s, tx| {
+                let first = s.db.contacts[0].id.clone();
+                s.run(Act::Contact(ContactAct::Open(first)), tx);
+                s.contacts.name = rune::TextEdit::new("Mine");
+            },
+        ];
+        for change in changes {
+            let (mut s, mut tx) = (State::demo(), Tx::default());
+            change(&mut s, &mut tx);
+            opened(&mut s, &connect("https://zack.example"), &mut tx);
+            assert!(s.welcome.is_none());
+            let why = "Your change is not sent, so the link changed nothing";
+            assert_eq!(line(&s), Some(why));
+        }
     }
     #[test]
     fn a_connect_link_does_not_disturb_a_sign_in() {

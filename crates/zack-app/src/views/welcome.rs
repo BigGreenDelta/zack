@@ -50,12 +50,17 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     // The field shows one line of an address, and anybody can write a link. So the whole host stands
     // here, for as long as it is the one in the field.
     let linked = w.linked.as_ref().filter(|o| s.server.text.trim() == **o);
-    let linked = linked.map(|o| {
+    let linked = linked.map_or_else(String::new, |o| {
         let host = o.trim_start_matches("https://");
         format!("A link filled in this address. Sign in only if {host} is your team's server.")
     });
-    let linked = linked.unwrap_or_default();
+    let choices = matches!(w.step, Step::Ready | Step::Failed(_));
+    let away = choices && s.shell.away.is_some();
     let (text, action) = match &w.step {
+        _ if away => (
+            words(t, "Welcome to Zack", crate::platform::moving::AWAY),
+            super::overlays::move_button(t, Kind::Primary),
+        ),
         Step::Ready if !linked.is_empty() => again("Welcome to Zack", &linked),
         Step::Ready => match &w.problem {
             Some(why) => again("Sign in again", why),
@@ -146,7 +151,6 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             main_button(t, "Try again", Act::SignIn),
         ),
     };
-    let choices = matches!(w.step, Step::Ready | Step::Failed(_));
     let mut links = row().h(28.0).gap(4.0).items_center();
     if choices {
         if !w.returning {
@@ -155,7 +159,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         if s.live.is_some() {
             links = links.child(quiet(t, "Back to the workspace", Act::SignInCancel));
         }
-        if !w.ask {
+        if !w.ask && !away {
             links = links.child(quiet(t, "Use another server", Act::Connect));
         }
     }

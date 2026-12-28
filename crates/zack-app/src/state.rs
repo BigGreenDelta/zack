@@ -2743,7 +2743,7 @@ impl State {
         let field = matches!(self.ov, Some(Overlay::Connect))
             || self.welcome.as_ref().is_some_and(|w| w.ask);
         let typed = (field && !typed.is_empty()).then(|| typed.to_owned());
-        if typed.is_none() && self.linked().is_some() {
+        if typed.is_none() && self.welcome.as_ref().is_some_and(|w| w.linked.is_some()) {
             // Somebody emptied the field, so what a link had put there counts no longer.
             return String::new();
         }
@@ -2753,21 +2753,15 @@ impl State {
             .or_else(|| signin::server(&signin::root(|k| std::env::var_os(k))?))
             .unwrap_or_default()
     }
-    fn linked(&self) -> Option<&str> {
-        self.welcome.as_ref()?.linked.as_deref()
-    }
-    pub(crate) fn signing_in(&self) -> bool {
-        let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
-        self.welcome.as_ref().is_some_and(|w| !choosing(w))
-    }
     /// A link names a server. It fills the field of the sign-in screen and leaves the rest to the
     /// person. Returns what there is to say if it changed nothing.
     pub(crate) fn fill_server(&mut self, origin: String) -> Option<String> {
         if let Some(live) = &self.live {
             return Some(format!("This Zack belongs to {}", live.origin));
         }
+        let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
         let why = match self.unsent() {
-            _ if self.signing_in() => "Zack is already signing in".into(),
+            _ if !self.welcome.as_ref().is_none_or(choosing) => "Zack is already signing in".into(),
             _ if !self.server.text.trim().is_empty() => "There is an address already".into(),
             Some(text) => format!("Your {} not sent", text.words()),
             None => String::new(),
@@ -2790,7 +2784,7 @@ impl State {
     }
     fn sign_in(&mut self) {
         let origin = self.origin();
-        let linked = self.linked().map(str::to_owned);
+        let linked = self.welcome.as_ref().and_then(|w| w.linked.clone());
         let ask = origin.is_empty() || self.welcome.as_ref().is_some_and(|w| w.ask);
         let returning = self.live.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
         if origin.is_empty() {
@@ -2815,6 +2809,9 @@ impl State {
         let running = signin::root(|k| std::env::var_os(k))
             .ok_or_else(|| "This device has no home folder for Zack.".to_string())
             .and_then(|root| {
+                if self.shell.away.is_some() {
+                    return Err(crate::platform::moving::AWAY.into());
+                }
                 let options = signin::Options {
                     origin: origin.clone(),
                     root,

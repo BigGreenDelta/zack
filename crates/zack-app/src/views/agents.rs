@@ -64,6 +64,7 @@ fn agents(s: &State) -> El {
     let t = &s.t;
     let live = s.live.is_some();
     let note = match s.conn {
+        _ if s.shell.away.is_some() => crate::platform::moving::AWAY,
         0 => "Paste one prompt into Claude Code, Codex, OpenCode or Hermes. It connects itself.",
         1 if live => {
             "Copied. Your agent runs zack connect and asks you once in the browser to approve."
@@ -81,7 +82,9 @@ fn agents(s: &State) -> El {
         .min_h(44.0)
         .py(6.0)
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
-        .child(if s.conn == 1 {
+        .child(if s.shell.away.is_some() {
+            super::overlays::move_button(t, Kind::Primary)
+        } else if s.conn == 1 {
             copy(Kind::Secondary, "Copy again")
         } else {
             copy(Kind::Primary, "Copy connect prompt")

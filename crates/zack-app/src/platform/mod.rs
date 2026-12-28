@@ -38,10 +38,9 @@ pub struct Shell {
     pub notes: notify::Notes,
     pub rehearsal: notify::Rehearsal,
     pub update: update::Update,
-    /// This copy does not run from where it stays, but from this disk image if it has a name.
-    away: Option<PathBuf>,
-    /// The same, once it took itself there.
-    moved: Option<PathBuf>,
+    /// This copy does not run from where it can stay, but from this disk image if it has a name.
+    pub(crate) away: Option<PathBuf>,
+    moved: bool,
     /// The context menu Rune asks us to draw where the system has none.
     pub menu: Option<context::Open>,
     pub(crate) window: Option<WindowHandle>,
@@ -166,7 +165,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
-            moving::offer(s);
+            moving::look(s);
             s.shell.update.start(updates);
         });
     })
@@ -180,7 +179,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         window::save(s);
         s.shell.update.quitting();
         alone::done();
-        s.shell.moved.iter().for_each(|image| moving::open(image));
+        moving::open(s);
     })
 }
 
