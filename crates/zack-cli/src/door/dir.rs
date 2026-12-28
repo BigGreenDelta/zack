@@ -81,22 +81,11 @@ mod sys {
     pub const O_RDONLY: c_int = 0;
     pub const O_WRONLY: c_int = 1;
     pub const O_RDWR: c_int = 2;
-    /// `RENAME_EXCHANGE` on Linux, `RENAME_SWAP` on macOS.
-    pub const EXCHANGE: std::ffi::c_uint = 2;
 
     unsafe extern "C" {
         pub fn openat(dir: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
         pub fn mkdirat(dir: c_int, path: *const c_char, mode: Mode) -> c_int;
         pub fn renameat(from: c_int, old: *const c_char, to: c_int, new: *const c_char) -> c_int;
-        #[cfg_attr(target_vendor = "apple", link_name = "renameatx_np")]
-        #[cfg_attr(not(target_vendor = "apple"), link_name = "renameat2")]
-        pub fn exchange(
-            from: c_int,
-            old: *const c_char,
-            to: c_int,
-            new: *const c_char,
-            flags: std::ffi::c_uint,
-        ) -> c_int;
         pub fn unlinkat(dir: c_int, path: *const c_char, flags: c_int) -> c_int;
         pub fn readlinkat(dir: c_int, path: *const c_char, to: *mut u8, size: usize) -> isize;
         pub safe fn geteuid() -> u32;
@@ -545,13 +534,6 @@ impl Dir {
         let fd = self.handle.as_raw_fd();
         // SAFETY: both names end with NUL and the handle is open.
         done(unsafe { sys::renameat(fd, from.as_ptr(), fd, to.as_ptr()) })
-    }
-    /// Swaps two entries in one step, so each name holds something at every moment.
-    pub(super) fn exchange(&self, a: &OsStr, b: &OsStr) -> io::Result<()> {
-        let (a, b) = (entry_name(a)?, entry_name(b)?);
-        let fd = self.handle.as_raw_fd();
-        // SAFETY: both names end with NUL and the handle is open.
-        done(unsafe { sys::exchange(fd, a.as_ptr(), fd, b.as_ptr(), sys::EXCHANGE) })
     }
     fn unlink(&self, name: &OsStr, flags: c_int) -> io::Result<()> {
         let name = entry_name(name)?;

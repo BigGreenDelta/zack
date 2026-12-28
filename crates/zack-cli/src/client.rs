@@ -753,7 +753,7 @@ impl Client {
             Err(api_error(status, &bytes))
         }
     }
-    /// One signed GET, such as a page of `/api/v1/sync`, repeated like any other read.
+    /// One signed GET, such as a page of `/api/v1/sync`.
     pub async fn get(&self, target: &str) -> Result<Zeroizing<Vec<u8>>> {
         let request = Request {
             method: Method::GET,
@@ -763,23 +763,7 @@ impl Client {
             // A first page of the replica collects the whole workspace.
             timeout: Some(TIMEOUT * 2),
         };
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let error = match self.fetch(&request).await {
-                Ok((_, bytes)) => return Ok(bytes),
-                Err(error) => error,
-            };
-            let passing = matches!(error, Error::Network(_))
-                || matches!(
-                    error.api_code(),
-                    Some(ErrorCode::RateLimited | ErrorCode::Unavailable)
-                );
-            if !passing || attempt == ATTEMPTS {
-                return Err(error);
-            }
-            tokio::time::sleep(backoff(attempt)).await;
-        }
+        Ok(self.fetch(&request).await?.1)
     }
     pub async fn get_ops(
         &self,

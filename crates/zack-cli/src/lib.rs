@@ -714,7 +714,7 @@ mod tests {
             "connect --url https://example.org --code --no-daemon --label laptop",
             "daemon --foreground --socket /tmp/z.sock",
             "daemon --install-service",
-            "export ./backup --force",
+            "export ./backup",
             "prime --since last",
             "wait --cursor 0",
             "mcp --code --profile p",
