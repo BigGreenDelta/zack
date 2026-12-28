@@ -151,7 +151,7 @@ impl zack_memory::meaning::Model for Embedder {
         };
         // The mean over all tokens. Its length does not matter to a cosine.
         let mut mean = vec![0f32; WIDTH];
-        for token in hidden.chunks_exact(WIDTH) {
+        for token in hidden.as_chunks::<WIDTH>().0 {
             mean.iter_mut().zip(token).for_each(|(m, t)| *m += t);
         }
         Some(mean)
