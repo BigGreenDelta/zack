@@ -569,7 +569,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Palette { sel: 0 },
         Overlay::Peek { id: issue.clone() },
         Overlay::Theme,
-        Overlay::Conflict(Box::new(page)),
+        Overlay::Conflict(Box::new(page.into())),
         Overlay::Evidence,
         Overlay::NewIssue,
         Overlay::NewProject,
