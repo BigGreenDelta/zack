@@ -1470,6 +1470,32 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
     for name in ["key.set", "key.redeem", "key.receive"] {
         assert!(!all.contains(name), "{name}");
     }
+    // A prompt or a list from before still names the old tools.
+    let old = json!({ "name": "zack_workspace", "arguments": { "op": "prime" } });
+    let old = device.rpc(&lab, "/mcp", "tools/call", old).await;
+    assert_eq!(old["error"]["message"], zack_proto::OLD_TOOL);
+    // What an answer looks like comes when it is asked for.
+    let target = "/api/v1/ops?name=issue.get&output=true&limit=100";
+    let told = device.read(&lab, target).await.is(200).json();
+    assert!(told["data"]["items"][0]["output_schema"]["properties"].is_object());
+    // The proof of a page: `ops` and both refusals say the same.
+    let args = json!({ "op": "ops", "input": { "name": "page.save" } });
+    let (told, _) = device.tool(&lab, "/mcp", "zack_read", args).await;
+    let proof = zack_proto::PAGE_PROOF;
+    assert!(told.to_string().contains(proof), "{told}");
+    let mut page = json!({ "id": Id::new_v4(), "expected": "0", "slug": "plan", "title": "Plan",
+        "markdown": "Text", "purpose": "knowledge", "scope": "workspace" });
+    let request = json!({ "note": "Answered", "source_ref": format!("request:{}", Id::new_v4()) });
+    for (evidence, code) in [(None, "invalid_input"), (Some(request), "not_found")] {
+        if let Some(evidence) = evidence {
+            page["evidence"] = evidence;
+        }
+        let key = format!("page-without-{code}");
+        let args = json!({ "op": "page.save", "input": page, "idempotency_key": key });
+        let (refused, _) = device.tool(&lab, "/mcp", "zack_write", args).await;
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+        assert_eq!(refused["error"]["next_step"], proof);
+    }
 }
 
 /// Every session of every agent pays for these texts. All of their limits stand here, in bytes.

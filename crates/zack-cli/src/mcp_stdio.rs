@@ -286,7 +286,10 @@ impl Server {
         let empty = json!({});
         let arguments = params.get("arguments").unwrap_or(&empty);
         if !matches!(name, "zack_read" | "zack_write") {
-            return Err(format!("Unknown tool: {name}"));
+            return Err(match zack_proto::is_old_tool(name) {
+                true => zack_proto::OLD_TOOL.into(),
+                false => format!("Unknown tool: {name}"),
+            });
         }
         let turn = &Turn {
             meta: &params["_meta"],

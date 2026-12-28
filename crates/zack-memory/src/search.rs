@@ -356,13 +356,10 @@ fn split_query(query: &str) -> (String, String) {
 /// and underflow for every finite nonzero input.
 fn unit_vector(vector: &Vector) -> Result<Vec<f32>, ErrorCode> {
     nonblank(&vector.model)?;
-    let largest = vector.values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    if !(1..=4096).contains(&vector.values.len())
-        || vector.values.iter().any(|v| !v.is_finite())
-        || largest == 0.0
-    {
+    if !vector.valid() {
         return Err(ErrorCode::InvalidInput);
     }
+    let largest = vector.values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     let scaled = vector.values.iter().map(|v| v / largest);
     let norm = scaled.clone().map(|v| v * v).sum::<f64>().sqrt();
     Ok(scaled.map(|v| (v / norm) as f32).collect())

@@ -521,7 +521,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let kind = kind.map(Kind::from);
             let name = name.as_deref();
             match remote {
-                true => commands::print_reply(&open()?.get_ops(name, kind).await?)?,
+                true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
                 false => commands::local_ops(name, kind, output)?,
             }
         }

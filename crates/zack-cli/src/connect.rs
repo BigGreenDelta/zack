@@ -363,6 +363,16 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 .collect();
             let ok = parts.is_empty();
             let connected = mine().next().is_some() && ok;
+            let old: Vec<String> = mine()
+                .filter(|r| r.ok())
+                .filter_map(|r| {
+                    Some(format!(
+                        "{} in {} holds tool names that no longer exist. Zack has two tools now: zack_read, which only reads, and zack_write. Name there what you allow, then restart {name}",
+                        r.old_names?,
+                        r.path.display()
+                    ))
+                })
+                .collect();
             if connected {
                 parts.push(
                     if changed {
@@ -383,8 +393,10 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             let mut text = parts.join(", ");
             let skill = format!("{name} skill");
             let own = skills.iter().filter(|r| r.name == skill && !r.ok());
-            for note in cleaned()
-                .flat_map(|c| c.kept.iter().cloned())
+            let useful = connected && old.is_empty();
+            for note in old
+                .into_iter()
+                .chain(cleaned().flat_map(|c| c.kept.iter().cloned()))
                 .chain(own.map(|r| match &r.outcome {
                     Outcome::Failed(why) => format!("The skill was not written: {why}"),
                     _ => format!("{} is your own version, so it stayed", r.path.display()),
@@ -394,10 +406,10 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             }
             Line {
                 name,
-                ok,
+                ok: ok && (useful || !connected),
                 text,
-                new: connected && changed,
-                connected,
+                new: useful && changed,
+                connected: useful,
             }
         })
         .collect()

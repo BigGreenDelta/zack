@@ -2206,11 +2206,15 @@ async fn tools_forward_and_keep_private_values_out() {
         &[
             tool(1, "execute", json!({})),
             json!({"jsonrpc":"2.0","id":2,"method":"ping"}),
+            tool(3, "zack_workspace", json!({"op":"prime","input":{}})),
         ],
     )
     .await;
     // The ping may overtake the call.
-    assert!(unknown.iter().any(|l| l.contains("-32602")) && unknown.len() == 2);
+    let refused: Vec<_> = unknown.iter().filter(|l| l.contains("-32602")).collect();
+    assert_eq!((refused.len(), unknown.len()), (2, 3));
+    // A prompt or a list from before still names the old tools.
+    assert!(refused.iter().any(|l| l.contains(zack_proto::OLD_TOOL)));
 }
 
 // Connect
@@ -2682,6 +2686,10 @@ async fn ops_names_all_and_explains_one() {
     bench.sign_in(&mock.origin, 900);
     assert!(run(&["--remote"]).await.status.success());
     assert_eq!(mock.to("/api/v1/ops?limit=100").len(), 1);
+    let args = ["--remote", "--name", "issue.get", "--output"];
+    assert!(run(&args).await.status.success());
+    let asked = "/api/v1/ops?name=issue.get&output=true&limit=100";
+    assert_eq!(mock.to(asked).len(), 1);
 }
 
 #[tokio::test]
@@ -3572,6 +3580,26 @@ async fn connect_reports_as_json_and_takes_everything_back() {
         "{}",
         out(&output)
     );
+    // A list that the person made for the old tools hides the new ones. Only they change it.
+    let codex = bench.home.0.join(".codex/config.toml");
+    let before = fs::read_to_string(&codex).unwrap();
+    let list = "enabled_tools = [\"zack_workspace\", \"zack_issue\"]";
+    let table = "[mcp_servers.zack]\n";
+    let with = |list: &str| before.replacen(table, &format!("{table}{list}\n"), 1);
+    let url = mock.origin.as_str();
+    for args in [&["doctor"][..], &["connect", "--url", url, "--no-daemon"]] {
+        fs::write(&codex, with(list)).unwrap();
+        let said = out(&bench.zack(args, "").await);
+        let line = said.lines().find(|l| l.contains("Codex")).unwrap();
+        for part in ["enabled_tools", "zack_read", "zack_write", "restart Codex"] {
+            assert!(line.contains(part), "{said}");
+        }
+        assert_eq!(fs::read_to_string(&codex).unwrap(), with(list));
+    }
+    fs::write(&codex, with("enabled_tools = [\"zack_read\"]")).unwrap();
+    let said = out(&bench.zack(&["doctor"], "").await);
+    assert!(!said.contains("enabled_tools"), "{said}");
+    fs::write(&codex, &before).unwrap();
     // The end says what to do now, to a person and to an agent that reads only the last line.
     let args = ["connect", "--url", &mock.origin, "--no-daemon"];
     let ask = "ay to your agent: What is waiting for me in Zack?";

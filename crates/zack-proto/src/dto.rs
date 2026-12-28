@@ -3072,7 +3072,7 @@ pub struct PageSaveInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[schemars(with = "Proof")]
+    #[schemars(with = "Proof", description = crate::PAGE_PROOF)]
     pub evidence: Option<Proof>,
     /// True puts the page away. False brings it back as it was put away, whatever the other fields
     /// say. Only a person may do that.

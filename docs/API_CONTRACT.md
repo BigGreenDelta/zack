@@ -298,6 +298,8 @@ Zack holds this team's issues, decisions, approvals and knowledge. Start with za
 - What an agent does alone is listed under [Rights of an agent](#rights-of-an-agent). Otherwise present the recipient, exact before/after fields, scope, target, expiry, actor and decision on one card. The human decision runs via the authenticated app or HTML form. Approval rechecks the digest, current authority of requester and approver, all versions and expiry inside the commit. Reject stale or altered payloads. A pending domain proposal, handoff release or key batch uses its own review, with no wrapper approval. Human-only actions remain human-only on every adapter.
 - Above 8,000 UTF-8 bytes for the whole tool result, store full JSON privately and return `{file,count,fields,preview_rows}` under the limit. Use a scoped MCP resource URI on HTTP, an owner-only file on stdio. Resource access, limits and deletion are in [Connector Spec](CONNECTOR_SPEC.md). Apply the threshold before JSON-RPC framing.
 - `zack mcp --code` of an older entry starts the same tools. `zack connect` and `zack doctor` write the entry anew without it.
+- A tool of an earlier version answers with the names of the two. Where Codex or Gemini CLI has a list of tools with such a name, `zack connect` and `zack doctor` say so and leave the list to the person.
+- A page from an agent is a proposal and needs `evidence`. The source is an issue, comment, page, fact, project or contact that the agent can read, not a request.
 
 Example tool arguments for a restart and an idempotent comment.
 

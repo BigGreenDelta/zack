@@ -304,7 +304,7 @@ impl Input {
     }
 }
 impl Vector {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         (1..=4096).contains(&self.values.len())
             && self.values.iter().all(|x| x.is_finite())
             && self.values.iter().any(|x| *x != 0.)

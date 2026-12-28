@@ -21,6 +21,15 @@ pub fn instructions(woken: bool) -> String {
     )
 }
 
+/// What an agent has to send with a page, in `ops` and in the refusal.
+pub const PAGE_PROOF: &str = "An agent sends evidence: a note and as source_ref an issue, comment, page, fact, project or contact it can read. A request is no source. A quote is word for word from the source.";
+
+/// The answer to a tool of an earlier version.
+pub const OLD_TOOL: &str = "Zack has two tools now: zack_read and zack_write. Start a new session.";
+pub fn is_old_tool(name: &str) -> bool {
+    name.starts_with("zack_") && !matches!(name, "zack_read" | "zack_write")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -752,11 +752,17 @@ impl Client {
             Err(api_error(status, &bytes))
         }
     }
-    pub async fn get_ops(&self, name: Option<&str>, kind: Option<Kind>) -> Result<Reply> {
+    pub async fn get_ops(
+        &self,
+        name: Option<&str>,
+        kind: Option<Kind>,
+        output: bool,
+    ) -> Result<Reply> {
         let kind = kind.map(|k| json!(k).as_str().unwrap_or_default().to_owned());
         let pairs: Vec<_> = [
             ("name", name),
             ("kind", kind.as_deref()),
+            ("output", output.then_some("true")),
             ("limit", Some("100")),
         ]
         .into_iter()

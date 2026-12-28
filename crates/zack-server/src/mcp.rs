@@ -451,7 +451,11 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
         // Dropping the work rolls an open transaction back.
         _ = guard.stop.notified() => return Err(RpcError::new(-32800, "Request cancelled.")),
     };
-    let outcome = outcome.ok_or_else(|| RpcError::new(-32602, "This server has no such tool."))?;
+    let outcome = outcome.ok_or_else(|| {
+        let old = zack_proto::is_old_tool(&params.name);
+        let unknown = "This server has no such tool.";
+        RpcError::new(-32602, if old { zack_proto::OLD_TOOL } else { unknown })
+    })?;
     Ok(wrap(app, peer, outcome).await)
 }
 

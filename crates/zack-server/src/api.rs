@@ -386,6 +386,14 @@ pub(crate) async fn failure(
     let told = match (op.name, code) {
         // The switch decides before any rule about the record does.
         _ if matches!(why(), Some(Why::Switch | Why::Link)) => None,
+        ("page.save", ErrorCode::InvalidInput) if !caller.human => Some((
+            "The evidence is missing or does not fit, or another page has this slug.",
+            zack_proto::PAGE_PROOF,
+        )),
+        ("page.save", ErrorCode::NotFound) if !caller.human => Some((
+            "The page, its project or the source of its evidence is not visible to you.",
+            zack_proto::PAGE_PROOF,
+        )),
         ("contact.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
             "An agent changes only contacts of its own person and ones without an owner, and only whoever added a contact decides who sees it.",
             "Leave a note on the contact with note.save.",
