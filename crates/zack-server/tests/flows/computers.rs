@@ -11,7 +11,6 @@ const JOINED: &str = "ZACK_COMPUTER_LINE";
 /// An installation with its listener.
 struct Computer {
     cli: Cli,
-    name: &'static str,
     listener: Child,
     log: Log,
 }
@@ -67,7 +66,6 @@ impl Computer {
         let (listener, log) = listen(stack, &cli).await;
         let it = Self {
             cli,
-            name: "a",
             listener,
             log,
         };
@@ -123,7 +121,7 @@ impl Computer {
         }
     }
     /// Adds a new computer that was never signed in. `both`: it may come to the others too.
-    async fn add(&self, stack: &Stack, name: &'static str, both: bool) -> Self {
+    async fn add(&self, stack: &Stack, name: &str, both: bool) -> Self {
         let mut line = self.line(name).await;
         let (cli, mut joining, log) = join(stack, &line.both()).await;
         let number = line.number().await;
@@ -147,7 +145,6 @@ impl Computer {
         let profile = serde_json::from_slice(&fs::read(cli.profile_path()).unwrap()).unwrap();
         Self {
             cli: Cli { profile, ..cli },
-            name,
             listener,
             log,
         }
@@ -167,7 +164,7 @@ impl Computer {
             .arg(config)
             .args(["-o", "BatchMode=yes"])
             .args(options);
-        ssh.arg(format!("{}.zack", to.name)).arg(line);
+        ssh.arg(format!("{}.zack", to.name())).arg(line);
         ssh.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -203,6 +200,11 @@ impl Computer {
     fn own(&self) -> Value {
         let file = self.cli.profile_path().with_file_name("road.json");
         serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+    /// The first one gets it with its first line, from what the system is called.
+    fn name(&self) -> String {
+        let key = trust::public(&self.key()).to_string();
+        text(&self.own()["known"][key]["name"]).to_owned()
     }
     fn key(&self) -> SigningKey {
         let secret = zack_proto::road::unhex(text(&self.own()["secret"]));
@@ -344,7 +346,7 @@ async fn a_line_opens_a_computer_for_ssh() {
     );
     let diary = b.says(&["computer", "log"]).await;
     assert!(
-        diary.contains("a  came here") || diary.contains("came here"),
+        diary.contains(&format!("{}  came here", a.name())),
         "{diary}"
     );
     assert!(!diary.contains("sha256sum"), "nobody notes what was typed");
@@ -378,13 +380,13 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
 
     // Whoever has the code and not the key gets no further, and the code is gone with that.
     let wrong = format!("{} {}", line.code, "a".repeat(line.key.len()));
-    let (_, mut joining, log) = join(&stack, &wrong).await;
+    let (_home, mut joining, log) = join(&stack, &wrong).await;
     assert!(!joining.wait().await.unwrap().success());
     seen(&log, "the next step", |log| {
         log.contains("not one of yours yet").then_some(())
     })
     .await;
-    let (_, mut joining, log) = join(&stack, &line.both()).await;
+    let (_home, mut joining, log) = join(&stack, &line.both()).await;
     assert!(!joining.wait().await.unwrap().success());
     seen(&log, "a used line", |log| {
         log.contains("used already").then_some(())
@@ -404,7 +406,7 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
         .execute(&stack.pool)
         .await
         .unwrap();
-    let (_, mut joining, log) = join(&stack, &line.both()).await;
+    let (_home, mut joining, log) = join(&stack, &line.both()).await;
     assert!(!joining.wait().await.unwrap().success());
     seen(&log, "an old line", |log| {
         log.contains("too old").then_some(())
@@ -414,7 +416,7 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
 
     // A person who sees another number says no.
     let mut line = a.line("b").await;
-    let (_, mut joining, log) = join(&stack, &line.both()).await;
+    let (_home, mut joining, log) = join(&stack, &line.both()).await;
     line.number().await;
     line.press("n\n").await;
     assert!(!joining.wait().await.unwrap().success());
@@ -528,7 +530,10 @@ async fn a_removed_computer_is_out_at_once() {
     let ended = tokio::time::timeout(Duration::from_secs(5), open.wait()).await;
     assert!(
         !ended
-            .expect("the shell still runs after 5 s")
+            .unwrap_or_else(|_| {
+                let logs = [&a, &b, &c].map(|it| it.log.lock().unwrap().clone());
+                panic!("the shell still runs after 5 s: {logs:#?}")
+            })
             .unwrap()
             .success()
     );

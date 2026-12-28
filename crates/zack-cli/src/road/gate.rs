@@ -17,7 +17,7 @@ use crate::{
 };
 use iroh::{
     Endpoint,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{Connection, ConnectionError, RecvStream, SendStream},
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,9 @@ const PATIENCE: Duration = STALE;
 const WORDS: u64 = 1024;
 /// How many connections may be open at once.
 const MANY: usize = 256;
+
+/// Closes a connection whose visitor may not be here any more, so that it does not try to come back.
+const OUT: u32 = 1;
 
 /// The first line of whoever comes.
 #[derive(Serialize, Deserialize)]
@@ -424,14 +427,25 @@ impl Road {
             let settings = visit::settings().ok()?;
             Some(visit::serve(settings, self.host.clone(), local, end.notified()).await)
         };
+        let last = ways.last.clone();
         let carried = flow::carry(read, write, &mut ways);
         tokio::pin!(served, carried);
-        tokio::select! {
-            // `false`: the right to be here is gone, and the connection goes with it at once.
-            left = &mut served => if left == Some(true) {
-                carried.await;
+        let out = tokio::select! {
+            left = &mut served => match left {
+                Some(true) => {
+                    carried.await;
+                    false
+                }
+                // The right to be here is gone, and the connection goes with it at once.
+                _ => true,
             },
-            _ = &mut carried => drop(served.await),
+            _ = &mut carried => {
+                served.await;
+                false
+            }
+        };
+        if out && let Some(last) = held(&last).take() {
+            last.close(OUT.into(), b"");
         }
         log::note(&self.dir, &name, "left");
     }
@@ -468,6 +482,7 @@ impl Road {
                 relay: own.relay.clone(),
                 visit: random_hex::<32>(),
                 first: None,
+                last: None,
                 began: false,
                 failed: None,
             };
@@ -815,12 +830,14 @@ fn way(got: u64, to: SendStream, from: BufReader<RecvStream>, connection: Connec
 struct Arrivals {
     more: mpsc::Receiver<Arrival>,
     next: Option<Arrival>,
+    last: Arc<Mutex<Option<Connection>>>,
 }
 impl Arrivals {
     fn new(first: Arrival) -> (mpsc::Sender<Arrival>, Self) {
         let (again, more) = mpsc::channel(1);
         let next = Some(first);
-        (again, Self { more, next })
+        let last = Arc::default();
+        (again, Self { more, next, last })
     }
 }
 impl Ways for Arrivals {
@@ -832,6 +849,7 @@ impl Ways for Arrivals {
             };
             let (theirs, mut to, from, connection) = arrival;
             if say(&mut to, &Answer::Got(got)).await.is_ok() {
+                *held(&self.last) = Some(connection.clone());
                 return Some(way(theirs, to, from, connection));
             }
         }
@@ -851,6 +869,7 @@ struct Dial<'a> {
     relay: String,
     visit: String,
     first: Option<Way>,
+    last: Option<Connection>,
     began: bool,
     failed: Option<No>,
 }
@@ -875,7 +894,10 @@ impl Dial<'_> {
         say(&mut to, &hello).await.map_err(|_| away())?;
         let mut from = BufReader::new(from);
         match line(&mut from).await.ok_or_else(away)? {
-            Answer::Got(got) => Ok(way(got, to, from, connection)),
+            Answer::Got(got) => {
+                self.last = Some(connection.clone());
+                Ok(way(got, to, from, connection))
+            }
             Answer::No(no) => {
                 self.failed = Some(no);
                 let own = self.road.own();
@@ -909,9 +931,14 @@ impl Ways for Dial<'_> {
         if let Some(first) = self.first.take() {
             return Some(first);
         }
+        let out = |reason| matches!(reason, ConnectionError::ApplicationClosed(why) if why.error_code == OUT.into());
+        if self.last.take().and_then(|last| last.close_reason()).is_some_and(out) {
+            return None;
+        }
         let until = Instant::now() + PATIENCE;
         let mut tries = 0;
-        while Instant::now() < until {
+        // One that was removed itself has nothing to come back to.
+        while Instant::now() < until && self.road.list().is_none_or(|list| list.me.is_some()) {
             self.failed = None;
             if let Ok(way) = self.once(got).await {
                 return Some(way);
