@@ -325,3 +325,31 @@ async fn queue_and_privacy_lookups_have_matching_indexes() {
     .unwrap();
     assert!(plan.join(" ").contains("requests_by_issue"), "{plan:?}");
 }
+
+#[tokio::test]
+async fn stale_queue_statistics_cannot_trigger_a_pairwise_scan() {
+    let l = setup().await;
+    l.ask().await;
+    let mut tx = l.app.scoped(l.ws, l.a.actor).await.unwrap();
+    sqlx::query("INSERT INTO notification_outbox(workspace_id,event_id,connector_id,destination,template_args,
+        recipient,item,commit_seq)
+        SELECT workspace_id,event_id,connector_id,'synthetic:'||n,template_args,recipient,
+         'request:'||gen_random_uuid()::text,n
+        FROM notification_outbox CROSS JOIN generate_series(1,1000) n WHERE workspace_id=$1")
+        .bind(l.ws).execute(&mut *tx).await.unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(concat!(
+        "EXPLAIN (ANALYZE,COSTS OFF,TIMING OFF) ",
+        include_str!("claim.sql")
+    ))
+    .bind(l.ws)
+    .bind(vec![l.a.actor])
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    let plan = plan.join("\n");
+    assert!(
+        plan.contains("WindowAgg") && !plan.contains("rows=1001 loops=1001"),
+        "{plan}"
+    );
+}

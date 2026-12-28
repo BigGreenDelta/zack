@@ -195,38 +195,14 @@ struct Job {
 }
 async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
     let mut tx = app.scoped(ws, Id::nil()).await?;
-    let row=sqlx::query(
-        "WITH candidate AS (
-           SELECT o.id FROM notification_outbox o JOIN workspaces w ON w.id=o.workspace_id
-           WHERE o.workspace_id=$1 AND w.slack_active AND o.item IS NOT NULL AND
-           (o.recipient=ANY($2) OR o.template_args ? 'redact' OR o.uncertain) AND
-           (o.slack_batch IS NULL OR o.slack_batch=o.id) AND
-           NOT EXISTS(SELECT FROM connectors c WHERE c.workspace_id=$1 AND c.id=o.connector_id AND c.slack_retry_at>now()) AND
-           ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
-           AND (o.template_args->>'event'<>'issue.assigned' OR o.attempts>0 OR o.created_at<=now()-interval '30 seconds'
-             OR NOT EXISTS(SELECT FROM notification_outbox burst WHERE burst.workspace_id=o.workspace_id
-                 AND burst.connector_id=o.connector_id AND burst.recipient=o.recipient AND burst.status='pending'
-                 AND burst.template_args->>'event'='issue.assigned' AND burst.attempts=0 AND burst.available_at>now()
-                 AND burst.reason IS NULL))
-           AND NOT EXISTS (SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
-             AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
-             AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id)
-             AND NOT (o.template_args ? 'redact' AND p.status='pending' AND NOT p.uncertain))
-           AND (o.template_args->>'event'<>'edit' OR o.template_args ? 'redact' OR NOT EXISTS(
-             SELECT FROM notification_outbox editing WHERE editing.workspace_id=$1
-               AND editing.recipient=o.recipient AND editing.status='claimed' AND editing.claim_until>now()
-               AND editing.template_args->>'event'='edit'))
-           ORDER BY (o.template_args ? 'redact') DESC,o.uncertain DESC,o.available_at,o.id
-           LIMIT 1 FOR UPDATE OF w,o SKIP LOCKED)
-         UPDATE notification_outbox o SET status='claimed',lease=gen_random_uuid(),
-         claim_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c
-         WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*,
-            (o.attempts>1 OR o.created_at<=now()-interval '5 minutes') AND o.reason IS DISTINCT FROM 'quiet_hours' AS delayed, (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
-            o.created_at<=now()-interval '24 hours' AND o.template_args->>'event' IS DISTINCT FROM 'edit'
-            AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid
-              AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state IN ('pending','pending_release')
-                 AND (r.deadline IS NULL OR r.deadline>now())))) AS expired")
-        .bind(ws).bind(audience(app).unwrap_or_default()).fetch_optional(&mut *tx).await.map_err(db)?;
+    // Rank the live queue once. An anti-join can scan every pending row
+    // for each candidate while the planner still expects an empty queue.
+    let row = sqlx::query(include_str!("claim.sql"))
+        .bind(ws)
+        .bind(audience(app).unwrap_or_default())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
     let Some(r) = row else { return Ok(None) };
     let mut job = Job {
         ws,

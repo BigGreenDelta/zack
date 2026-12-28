@@ -10,15 +10,15 @@ pub(super) async fn group(tx: &mut Tx<'_>, j: &Job) -> Result<bool, ErrorCode> {
         return Ok(true);
     }
     let ids:Vec<Id>=sqlx::query_scalar(
-        "SELECT o.id FROM notification_outbox o WHERE o.workspace_id=$1 AND o.connector_id=$2 AND o.recipient=$3
-          AND o.status='pending' AND o.available_at<=now() AND o.slack_batch IS NULL AND NOT o.uncertain
-          AND o.template_args->>'event'<>'edit' AND o.reason IS DISTINCT FROM 'quiet_hours'
-          AND (o.attempts>0 OR o.created_at<=now()-interval '5 minutes'
-               OR ($4 AND o.template_args->>'event'='issue.assigned'))
-          AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
-             AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
-             AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id))
-          ORDER BY o.id FOR UPDATE OF o SKIP LOCKED")
+        "WITH first_per_item AS (
+            SELECT DISTINCT ON (item) id,status,available_at,slack_batch,uncertain,template_args,reason,attempts,created_at
+            FROM notification_outbox WHERE workspace_id=$1 AND connector_id=$2 AND recipient=$3
+              AND status IN ('pending','claimed') ORDER BY item,commit_seq,id)
+         SELECT id FROM first_per_item WHERE status='pending' AND available_at<=now()
+          AND slack_batch IS NULL AND NOT uncertain
+          AND template_args->>'event'<>'edit' AND reason IS DISTINCT FROM 'quiet_hours'
+          AND (attempts>0 OR created_at<=now()-interval '5 minutes'
+               OR ($4 AND template_args->>'event'='issue.assigned'))",
         .bind(j.ws).bind(j.connector).bind(j.person).bind(j.event=="issue.assigned").fetch_all(&mut **tx).await.map_err(db)?;
     if ids.len() < 2 {
         return Ok(false);
