@@ -257,10 +257,18 @@ impl<'a> Tidy<'a> {
             // Without a limit, or it would go after somebody said that it stays.
             let args = [at.to_str().unwrap_or_default(), &inode.to_string()];
             let done = ask("trash", &args).recv().map_err(|e| e.to_string())?;
-            let done = done.map_err(|why| format!("macOS did not answer. {why}"))?;
-            let done: Value = serde_json::from_str(&done).unwrap_or_default();
-            let why = done["why"].as_str().unwrap_or("macOS refused");
-            done["to"].as_str().ok_or(why)?.into()
+            match done {
+                Ok(done) => {
+                    let done: Value = serde_json::from_str(&done).unwrap_or_default();
+                    let why = done["why"].as_str().unwrap_or("macOS refused");
+                    done["to"].as_str().ok_or(why)?.into()
+                }
+                // What it does not say anymore can have happened.
+                Err(_) if trash::inode(at).ok() != Some(inode) => {
+                    self.home.join(".Trash").join(name(at))
+                }
+                Err(why) => return Err(format!("macOS did not answer. {why}")),
+            }
         } else {
             let now = hear(begin(Command::new("date").arg("+%Y-%m-%dT%H:%M:%S")), 2);
             let now = now.unwrap_or_default();
