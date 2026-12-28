@@ -275,6 +275,7 @@ shows() { desk tree "$(pgrep -x "$1" | head -1)" | grep -qE "$2"; }
 who() { note "windows belong to: $(osascript -e 'tell application "System Events" to get name of every process whose (count of windows) > 0' 2>&1)"; }
 copy_runs() { [ -n "$(copy)" ]; }
 if [ -n "${CI:-}" ]; then
+  ditto "$app" "$work/Zack.app" # whoever uses this machine next gets it back
   gate=CoreServicesUIAgent settings="System Settings" got=$HOME/Downloads/Zack.dmg
   note "Gatekeeper: $(spctl --status 2>&1 | head -1)"
   if ! spctl --status 2>&1 | grep -q "assessments enabled"; then
@@ -370,6 +371,7 @@ if [ -n "${CI:-}" ]; then
   calm "the first start of a download"
   osascript -e "quit app \"$settings\"" -e 'tell application "Finder" to close every window' > /dev/null 2>&1
   hdiutil detach /Volumes/Zack -force > /dev/null 2>&1
+  rm -rf "$app"; ditto "$work/Zack.app" "$app"
 fi
 
 [ ! -s "$work/osa.err" ] || { note "osascript said:"; sort -u "$work/osa.err" | head -20 | tee -a "$report"; }
