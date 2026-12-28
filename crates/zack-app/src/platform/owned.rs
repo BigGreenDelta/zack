@@ -7,13 +7,13 @@
 //! download offered. An installer works file by file and leaves the rest alone.
 use crate::store::hex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The receipt, at the top of the installed folder.
-pub const RECORD: &str = "zack-files.json";
+pub use zack_proto::place::APP_LIST as RECORD;
 /// Rune's own note next to it. It is on the receipt like every other file.
 pub const NOTE: &str = "install.json";
 
@@ -34,6 +34,9 @@ pub struct Record {
     /// Files elsewhere: the desktop entry, the icons.
     #[serde(default)]
     pub outside: BTreeMap<PathBuf, String>,
+    /// The folders that were not there before those files.
+    #[serde(default)]
+    folders: BTreeSet<PathBuf>,
     /// The version that wrote them.
     #[serde(default)]
     shown: String,
@@ -408,6 +411,25 @@ pub fn hand_over(root: &Path, staged: &Path, version: &str) -> Result<(), String
     r.write(staged).map_err(|e| e.to_string())
 }
 
+/// What the desktop writes into a folder about the files in it.
+const CACHES: [&str; 2] = ["mimeinfo.cache", "icon-theme.cache"];
+
+/// Removes a folder of ours that holds nothing any more, or only what the desktop knew about our
+/// files.
+fn take_folder(dir: &Path) {
+    let all = fs::read_dir(dir).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    let Ok(all) = all else { return };
+    let cache = |e: &fs::DirEntry| {
+        let name = e.file_name();
+        CACHES.iter().any(|c| name == *c) && e.file_type().is_ok_and(|t| t.is_file())
+    };
+    if is_dir(dir) && all.iter().all(cache) {
+        for e in all {
+            let _ = fs::remove_file(e.path());
+        }
+        let _ = fs::remove_dir(dir);
+    }
+}
 /// Removes the installation and nothing else. Returns what stays in the folder.
 pub fn remove(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut r = Record::of(root).ok_or_else(|| {
@@ -420,6 +442,10 @@ pub fn remove(root: &Path) -> Result<Vec<PathBuf>, String> {
         if is(&path, &sum) {
             let _ = fs::remove_file(path);
         }
+    }
+    // The longer path is the deeper one.
+    for dir in std::mem::take(&mut r.folders).iter().rev() {
+        take_folder(dir);
     }
     for lock in std::mem::take(&mut r.locks) {
         if is(&lock, &hex("")) {
@@ -471,6 +497,10 @@ pub fn show(root: &Path, want: Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
     // The receipt first here too.
     r.outside = new;
     r.shown.clone_from(&r.version);
+    for dir in want.iter().filter_map(|(path, _)| path.parent()) {
+        let new = dir.ancestors().take_while(|dir| !there(dir));
+        r.folders.extend(new.map(Path::to_path_buf));
+    }
     r.write(root)?;
     for (path, bytes) in want {
         if let Some(dir) = path.parent() {
@@ -880,5 +910,42 @@ mod tests {
         assert_eq!(lab.get("share/icon.png").unwrap(), "my own icon");
         assert_eq!(lab.get("share/theirs.desktop").unwrap(), "theirs");
         assert_eq!(lab.get("share/zack.zack-part").unwrap(), "theirs too");
+    }
+    #[test]
+    fn folders_elsewhere_go_with_our_files_and_not_with_theirs() {
+        let lab = Lab::new();
+        lab.install("1").unwrap();
+        fs::create_dir(lab.0.join("share")).unwrap();
+        let files = [
+            "apps/zack.desktop",
+            "icons/16/zack.png",
+            "icons/32/zack.png",
+        ];
+        let want = |text: &str| {
+            files
+                .map(|n| (lab.0.join("share").join(n), text.as_bytes().to_vec()))
+                .to_vec()
+        };
+        show(&lab.root(), want("1")).unwrap();
+        // The desktop writes these, and an update keeps in mind who made the folders.
+        lab.put("share/apps/mimeinfo.cache", "[MIME Cache]");
+        lab.put("share/icons/icon-theme.cache", "x");
+        lab.put("share/icons/32/theirs.png", "theirs");
+        lab.update("2").unwrap();
+        show(&lab.root(), want("2")).unwrap();
+        remove(&lab.root()).unwrap();
+        assert!(!there(&lab.0.join("share/apps")) && !there(&lab.0.join("share/icons/16")));
+        assert_eq!(lab.get("share/icons/32/theirs.png").unwrap(), "theirs");
+        assert!(there(&lab.0.join("share/icons/icon-theme.cache")));
+
+        // A folder that was there stays, also with nothing in it.
+        let lab = Lab::new();
+        lab.install("1").unwrap();
+        fs::create_dir_all(lab.0.join("share/apps")).unwrap();
+        let at = lab.0.join("share/apps/zack.desktop");
+        show(&lab.root(), vec![(at, b"1".to_vec())]).unwrap();
+        remove(&lab.root()).unwrap();
+        assert!(lab.0.join("share/apps").is_dir());
+        assert_eq!(fs::read_dir(lab.0.join("share/apps")).unwrap().count(), 0);
     }
 }

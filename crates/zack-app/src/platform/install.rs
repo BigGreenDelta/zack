@@ -330,6 +330,13 @@ mod os {
     mod tests {
         use super::*;
 
+        #[test]
+        fn the_app_goes_where_the_command_line_looks_for_it() {
+            let at = place(None).unwrap();
+            assert!(at.ends_with(zack_proto::place::LINUX_APP), "{at:?}");
+            assert!(at.starts_with(std::env::var_os("HOME").unwrap()), "{at:?}");
+        }
+
         /// The whole way with the real program of this test, below a folder of its own.
         #[test]
         fn installed_twice_and_removed_it_leaves_only_what_it_did_not_bring() {

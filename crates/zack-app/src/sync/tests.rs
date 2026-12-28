@@ -3154,15 +3154,26 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         f.more = vec![lena("9", "Vogt & Sons")];
     }
     act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
-    wait(&mut ui, "taken back", |s| toasted(s, "taken back"));
+    wait(
+        &mut ui,
+        "compare stages",
+        |s| matches!(&s.ov,Some(crate::state::Overlay::Conflict(p)) if p.op=="contact.save"),
+    );
     wait(&mut ui, "theirs", |s| {
         s.db.contact(C1)
             .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
     });
-    let toast = ui.state.toast.clone().unwrap();
-    let crate::state::ToastAct::Retry(key) = toast.act else {
-        panic!("no way to try again")
+    let labels = words(&mut ui);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label == "Stage: now Lead, yours Offer")
+    );
+    assert!(labels.iter().any(|label| label == "Retry"));
+    let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
     };
+    let key = p.key.clone();
     ui.update(|s, tx| s.run(Act::Retry(key), tx));
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2
@@ -3492,4 +3503,65 @@ fn a_half_typed_note_waits_on_the_disk_for_its_contact() {
     // Saved is saved. Nobody offers it again.
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     assert_eq!(kept(&device).1, 0);
+}
+
+#[test]
+fn comparisons_name_references_and_show_only_what_the_answer_changes() {
+    use crate::state::Overlay;
+    let (_fake, _device, mut ui) = with_lena();
+    let mut show = |op: &str, input: Value| {
+        ui.update(|s, _| {
+            s.ov = Some(Overlay::Conflict(Box::new(
+                Pending {
+                    key: "mine".into(),
+                    op: op.into(),
+                    input,
+                    base_rev: "1".into(),
+                }
+                .into(),
+            )))
+        });
+        ui.frame(0.0);
+        // The question before it may still be fading out.
+        let here = ui.elements().into_iter().filter(|e| !e.exiting);
+        here.filter_map(|e| e.text).collect::<Vec<_>>()
+    };
+    let contact = show("contact.save", json!({"id":C1,"owner":A1,"next":I1}));
+    for label in [
+        "Lena Vogt · Edit not saved",
+        "Owner: now Leo, yours codex-hetzner",
+        "Next step: now empty, yours Verify webhooks",
+    ] {
+        assert!(contact.iter().any(|s| s == label), "{label}: {contact:?}");
+    }
+    let phone = show("contact.save", json!({"id":C1,"phone":"123","owner":U1}));
+    assert!(phone.iter().any(|s| s == "Phone: now empty, yours 123"));
+    assert!(
+        !phone
+            .iter()
+            .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:")),
+        "{phone:#?}"
+    );
+    let lead = show(
+        "project.save",
+        json!({"id":P1,"lead_id":I9,"target_date":"2027-01-31"}),
+    );
+    assert!(
+        lead.iter()
+            .any(|s| s == "Lead: now Leo, yours somebody you cannot see")
+    );
+    assert!(
+        lead.iter()
+            .any(|s| s == "Target date: now Jan 30 2027, yours Jan 31 2027")
+    );
+    let page = show(
+        "page.save",
+        json!({"id":G1,"title":"Mine","markdown":rows().iter().find(|r|r.id==G1).unwrap().data["markdown"]}),
+    );
+    assert!(page.iter().any(|s| s == "Title: now Payments, yours Mine"));
+    assert!(
+        !page
+            .iter()
+            .any(|s| s == "Current page" || s == "Your draft")
+    );
 }

@@ -28,6 +28,7 @@ pub enum News {
     Retired(String),
     Rejected {
         write: Pending,
+        before: Option<Value>,
         stale: bool,
         restored: bool,
         text: String,
@@ -43,7 +44,7 @@ pub enum News {
 enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>, Seen),
-    Retry(String, String),
+    Retry(String, String, Option<Value>),
     Keep(String, bool),
     Undo(Vec<String>),
     /// Typed text no queue has. Takes the place of what was there.
@@ -67,6 +68,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 /// exact row they opened, even after its pending overlay is acknowledged.
 #[derive(Default)]
 struct Frame {
+    confirmed: bool,
     rows: HashMap<String, Arc<Row>>,
     restores: Option<String>,
 }
@@ -119,12 +121,22 @@ pub struct Handle {
     reported_stop: bool,
 }
 impl Handle {
+    pub(crate) fn current(&self, p: &Pending) -> Option<&Value> {
+        let row = self.frame.rows.get(p.subject())?;
+        (store::replacement(&p.op) == Some(row.kind.as_str())).then_some(&row.data)
+    }
+
+    pub(crate) fn confirmed(&self) -> bool {
+        self.frame.confirmed
+    }
+
     fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
             Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..)
         );
         if self.tx.send(cmd).is_ok() {
+            self.frame.confirmed = false;
             self.sent += 1;
             if urgent {
                 self.hurry.notify_one();
@@ -209,8 +221,11 @@ impl Handle {
         key
     }
     pub fn retry(&mut self, key: String) -> String {
+        self.retry_reviewed(key, None)
+    }
+    pub(crate) fn retry_reviewed(&mut self, key: String, reviewed: Option<Value>) -> String {
         let new_key = uuid::Uuid::new_v4().to_string();
-        self.submit(Cmd::Retry(key, new_key.clone()));
+        self.submit(Cmd::Retry(key, new_key.clone(), reviewed));
         new_key
     }
     pub fn keep(&mut self, key: String, kept: bool) {
@@ -807,9 +822,10 @@ impl Worker {
                 base_rev: input["expected"].as_str().unwrap_or("0").into(),
             };
             let restored = error["code"] == "cursor_expired";
-            if restored || write.draft_text().is_some() {
+            if restored || write.reviewable() {
                 self.tell(News::Rejected {
                     write,
+                    before: local.get("before").filter(|b| b.is_object()).cloned(),
                     stale,
                     restored,
                     text: if restored {
@@ -896,6 +912,7 @@ impl Worker {
         self.tell_at(
             News::Db(Box::new(db)),
             Frame {
+                confirmed: pending.is_empty(),
                 rows: editable,
                 restores,
             },
@@ -1118,6 +1135,7 @@ impl Worker {
             self.unsaved = Some(UNSAVED.into());
             self.tell(News::Rejected {
                 write: p,
+                before: None,
                 text: UNSAVED.into(),
                 stale: false,
                 restored: false,
@@ -1164,8 +1182,8 @@ impl Worker {
             Cmd::Vault(open) => self.vault_open = open,
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Undo(keys) => self.undo(keys),
-            Cmd::Retry(key, new_key) => {
-                let done = self.store.retry(&key, &new_key);
+            Cmd::Retry(key, new_key, reviewed) => {
+                let done = self.store.retry_reviewed(&key, &new_key, reviewed.as_ref());
                 self.noted(done);
             }
             // Text the disk refused was never there. Then there is nothing to take away either.
@@ -1319,8 +1337,8 @@ impl Worker {
                         self.pull().await?;
                     }
                     match self.store.resolve(&p, rev).map_err(sql)? {
-                        store::Resolution::Done => {
-                            self.store.retire(&p).map_err(sql)?;
+                        store::Resolution::Done(successor) => {
+                            self.store.retire(&p, successor).map_err(sql)?;
                             self.uncertain.remove(&p.key);
                             self.tell(News::Retired(p.key));
                             continue;
@@ -1346,11 +1364,12 @@ impl Worker {
                             e["message"].as_str().unwrap_or("the server refused it")
                         ),
                     };
-                    self.store.conflict(&p, &e).map_err(sql)?;
+                    let before = self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
                     if self.shown {
                         self.rejected.push(News::Rejected {
                             write: p,
+                            before,
                             stale: e["code"] == "stale_revision",
                             restored: e["code"] == "cursor_expired",
                             text: why,
@@ -1865,22 +1884,10 @@ fn slug(s: &str) -> String {
 
 /// `project.save` and `page.save` replace the whole object. Fill what the UI did not touch from the replica.
 fn complete(p: &mut Pending, rows: &[Row]) {
-    let fields: &[&str] = match p.op.as_str() {
-        "project.save" => &[
-            "name",
-            "slug",
-            "tier",
-            "side",
-            "goal",
-            "lead_id",
-            "start_date",
-            "target_date",
-            "health",
-            "archived",
-        ],
-        "page.save" => &["slug", "title", "markdown", "project", "purpose", "scope"],
-        _ => return,
-    };
+    let fields = store::full_fields(&p.op);
+    if fields.is_empty() {
+        return;
+    }
     let old = rows
         .iter()
         .find(|r| p.input["id"] == r.id.as_str())
