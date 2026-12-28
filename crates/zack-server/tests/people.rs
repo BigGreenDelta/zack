@@ -1320,6 +1320,10 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
             .unwrap();
     }
 
+    lab.exec("UPDATE actors SET slack_user_id='U1' WHERE name='Noor'")
+        .await;
+    let epoch = "SELECT access_epoch FROM workspaces";
+    let before = lab.count(epoch).await;
     let own = format!("/people/{noor}");
     let ask = lab
         .act(&own, &owner, &[("action", "remove")])
@@ -1394,6 +1398,7 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     };
     assert_eq!(owner_of("team").await, (mara, false));
     assert_eq!(owner_of("own").await.0, noor);
+    assert!(lab.count(epoch).await > before, "every replica loads again");
 
     // Invited again, she is the same person as before, as a plain member and only by the new link.
     let path = lab
@@ -1401,6 +1406,9 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
         .await
         .is(200)
         .link();
+    // Not back yet, so an old Slack button does not answer for her.
+    let ready = "SELECT count(*) FROM actors WHERE name='Noor' AND (slack_user_id IS NOT NULL OR verified_email IS NOT NULL)";
+    assert_eq!(lab.count(ready).await, 0);
     lab.get("/api/v1/ops", &session).await.is(401);
     lab.op(&agent, "directory", json!({})).await.is(401);
     let again = lab

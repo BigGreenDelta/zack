@@ -846,6 +846,10 @@ pub(crate) async fn remove(app: &App, caller: &Caller, id: Id) -> Result<(), No>
         oauth::end_connection(&mut tx, workspace, family, *connection).await?;
     }
     let mut touched = hand_over_keys(&mut tx, workspace, id, &all, caller.principal.actor).await?;
+    if !touched.is_empty() {
+        // Others see a different set of keys now, as after any change of who may see a collection.
+        zack_core::sync::bump_epoch(&mut tx, workspace).await?;
+    }
     touched.extend(withdraw(&mut tx, workspace, &all).await?);
     let subject = format!("actor:{id}");
     let changes =
