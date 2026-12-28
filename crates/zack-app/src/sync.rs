@@ -2924,6 +2924,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.planned = due(&d["planned_on"]);
         i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales

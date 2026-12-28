@@ -136,6 +136,7 @@ impl State {
                         Prop::Status => (i.st as u8, i.stored).hash(&mut h),
                         Prop::Priority => i.prio.hash(&mut h),
                         Prop::Who => self.db.lasting_person(&i.who).hash(&mut h),
+                        Prop::Plan => i.planned.as_ref().map(|d| d.day).hash(&mut h),
                         Prop::Due => i.due.as_ref().map(|d| d.day).hash(&mut h),
                         _ => self.db.lasting_project(&i.project).hash(&mut h),
                     }

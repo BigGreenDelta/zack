@@ -35,6 +35,9 @@ pub enum Group {
     Who(String),
     Project(String),
     Due(When),
+    Deadline,
+    Planned,
+    Carried,
 }
 impl Group {
     /// In the key of an element.
@@ -70,7 +73,26 @@ impl State {
             By::Status
         }
     }
+    pub(super) fn today_group(&self, i: &Issue) -> Option<Group> {
+        if self.db.me.is_empty() || i.who != self.db.me || i.draft || i.st == St::Done {
+            return None;
+        }
+        let today = self.db.timeline.today;
+        if i.due.as_ref().is_some_and(|d| d.day <= today) {
+            return Some(Group::Deadline);
+        }
+        match i.planned.as_ref()?.day.cmp(&today) {
+            std::cmp::Ordering::Less => Some(Group::Carried),
+            std::cmp::Ordering::Equal => Some(Group::Planned),
+            std::cmp::Ordering::Greater => None,
+        }
+    }
     pub fn group_of(&self, i: &Issue) -> Group {
+        if self.screen == Screen::Today
+            && let Some(group) = self.today_group(i)
+        {
+            return group;
+        }
         match self.group_by() {
             By::Status => Group::Status(i.st),
             By::Priority => Group::Priority(i.prio),
@@ -88,6 +110,9 @@ impl State {
     }
     pub fn group_name(&self, g: &Group) -> String {
         match g {
+            Group::Deadline => "Due or overdue",
+            Group::Planned => "Planned for today",
+            Group::Carried => "Carried over",
             Group::Status(st) => st.name(),
             Group::Priority(p) => PRIORITY[*p as usize],
             Group::Who(w) if w.is_empty() => "Nobody",
@@ -120,6 +145,9 @@ impl State {
         let some = matches!(self.group_by(), By::Who | By::Project);
         let nobody = std::iter::once(String::new());
         let all: Vec<Group> = match self.group_by() {
+            _ if self.screen == Screen::Today => {
+                vec![Group::Deadline, Group::Planned, Group::Carried]
+            }
             By::Status => St::ORDER.map(Group::Status).into(),
             By::Priority => (0..5).rev().map(Group::Priority).collect(),
             By::Who => {
@@ -170,7 +198,12 @@ impl State {
             day: self.db.timeline.today + (d - self.today()).num_days() as i32,
         }
     }
-    pub(super) fn due_items(&self, ids: &[String], now: Option<NaiveDate>) -> Vec<MenuItem> {
+    pub(super) fn day_items(&self, ids: &[String], p: Prop, now: Option<i32>) -> Vec<MenuItem> {
+        let (clear, act) = if p == Prop::Plan {
+            ("Clear plan", Act::Plan as fn(_, _) -> Act)
+        } else {
+            ("No due date", Act::Due as fn(_, _) -> Act)
+        };
         let today = self.today();
         let monday = 7 - u64::from(today.weekday().num_days_from_monday());
         let item = |text: &str, on, act| MenuItem {
@@ -188,12 +221,35 @@ impl State {
         .into_iter()
         .map(|(text, n)| {
             let d = today + Days::new(n);
-            item(text, now == Some(d), Act::Due(ids.to_vec(), Some(d)))
+            let on = now == Some(self.db.timeline.today + n as i32);
+            item(text, on, act(ids.to_vec(), Some(d)))
         })
         .collect();
-        all.push(item("Other date…", false, Act::OtherDay(ids.to_vec())));
-        all.push(item("No due date", false, Act::Due(ids.to_vec(), None)));
+        all.push(item("Other date…", false, Act::OtherDay(p, ids.to_vec())));
+        all.push(item(clear, false, act(ids.to_vec(), None)));
         all
+    }
+    pub(super) fn set_plan(&mut self, ids: Vec<String>, to: Option<NaiveDate>) {
+        let plan = to.map(|d| self.due_on(d));
+        let verb = plan.as_ref().map_or_else(
+            || "has no planned day".into(),
+            |d| format!("is planned for {}", d.label),
+        );
+        let note = plan.as_ref().map_or_else(
+            || "cleared the planned day".into(),
+            |d| format!("planned this for {}", d.label),
+        );
+        let done = self.set(
+            &ids,
+            verb,
+            |i| i.planned == plan,
+            |_, _| note.clone(),
+            |i| i.planned.clone_from(&plan),
+        );
+        for id in done {
+            let r = self.remote(&id);
+            self.send("issue.update", r, json!({"patch": {"planned_on": to}}));
+        }
     }
     pub(super) fn set_due(&mut self, ids: Vec<String>, to: Option<NaiveDate>) {
         let due = to.map(|d| self.due_on(d));

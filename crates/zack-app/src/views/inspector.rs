@@ -294,6 +294,11 @@ fn props(s: &State, i: &Issue) -> El {
             PRIORITY[i.prio as usize],
         ))
         .child(chip(Prop::Who, badge(s, &i.who), s.db.name(&i.who)));
+    let planned = i
+        .planned
+        .as_ref()
+        .map_or_else(|| "Plan for".into(), |d| format!("Planned {}", d.label));
+    e = e.child(chip(Prop::Plan, ic(&icons::CAL2, 14.0, t.ink3), &planned));
     let late = i.due.as_ref().is_some_and(|d| d.day < s.db.timeline.today) && i.st != St::Done;
     let ink = if late { t.needs.ink } else { t.ink3 };
     let day = i.due.as_ref().map_or("Due date", |d| &d.label);

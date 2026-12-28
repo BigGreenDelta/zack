@@ -109,6 +109,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             prop(Glyph::Ring(St::Working), "Status", "S", Prop::Status),
             prop(Glyph::Prio(3), "Priority", "P", Prop::Priority),
             prop(Glyph::Icon(&icons::USER), "Assign to", "A", Prop::Who),
+            prop(Glyph::Icon(&icons::CAL2), "Plan for", "T", Prop::Plan),
             prop(Glyph::Icon(&icons::CALENDAR), "Due date", "D", Prop::Due),
             prop(Glyph::Icon(&icons::PROJECT), "Project", "", Prop::Project),
         ]);
@@ -189,6 +190,7 @@ fn app(s: &State) -> Vec<Row> {
     let mut v = vec![
         c(&icons::PLUS, "New issue", "C", Act::New(String::new())),
         go(&icons::INBOX, "Inbox", "G I", Inbox),
+        go(&icons::CAL2, "Today", "G T", Today),
         go(&icons::USER, "My Issues", "G M", My),
         go(&icons::ISSUES, "All Issues", "G A", Issues),
         go(&icons::PROJECT, "Projects", "G P", Projects),
