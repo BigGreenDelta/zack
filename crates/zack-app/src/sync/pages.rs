@@ -379,6 +379,9 @@ pub(super) struct Attempt {
     pub restores: Option<String>,
     /// No earlier request can have arrived.
     pub first: bool,
+    /// This request set the mark on the disk that it may have arrived. Another window can have set one
+    /// for the same request, and that one is not ours to take away.
+    pub marked: bool,
 }
 
 impl Worker {
@@ -591,8 +594,10 @@ impl Worker {
         attempt.key = key.ok_or_else(|| Fail::No(json!({"code": "stale_revision"})))?;
         *p = new;
         // Other bytes under another key, so nothing of it can have arrived.
+        attempt.marked = false;
         let first = self.mark(p, &attempt.key)?;
         attempt.first = first.ok_or_else(|| Fail::Later("the queue changed".into()))?;
+        attempt.marked = true;
         Ok(())
     }
     async fn read(&mut self, op: &str, body: String) -> Res<Value> {

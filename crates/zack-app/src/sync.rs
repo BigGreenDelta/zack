@@ -1465,15 +1465,17 @@ impl Worker {
             if page && self.fold(id)? {
                 continue;
             }
+            let connection = self.login.identity().connection_id;
             let Some(first) = self.mark(&p, &attempt)? else {
                 continue;
             };
             let new = self.unsent.remove(&p.key);
-            let fresh = self.uncertain.insert(p.key.clone());
+            self.uncertain.insert(p.key.clone());
             let mut sent = pages::Attempt {
                 key: attempt,
                 restores: restores.clone(),
                 first,
+                marked: true,
             };
             let response = if page {
                 self.save_page(&mut p, &mut sent, &mut saved).await
@@ -1483,14 +1485,19 @@ impl Worker {
             if !self.owned() {
                 return Err(Fail::Lost(MISMATCH));
             }
-            if sent.first && matches!(response, Err(Fail::Later(_))) {
-                let connection = self.login.identity().connection_id;
-                self.store
-                    .not_sent(&p.key, &sent.key, &connection)
-                    .map_err(sql)?;
-            }
-            if fresh && !matches!(response, Err(Fail::Uncertain)) {
+            if matches!(response, Err(Fail::Later(_) | Fail::No(_))) {
                 self.uncertain.remove(&p.key);
+                // Only the mark this request set itself.
+                if sent.marked
+                    && self
+                        .store
+                        .not_sent(&p.key, &sent.key, &connection)
+                        .map_err(sql)?
+                    && matches!(response, Err(Fail::Later(_)))
+                {
+                    self.publish();
+                    self.tell(News::Say("Unsent changes cancelled".into()));
+                }
             }
             match response {
                 Ok(v) => {
@@ -1576,7 +1583,7 @@ impl Worker {
                             && store::replacement(&p.op).is_some()
                     });
                     if rev.is_some() {
-                        self.pull().await?;
+                        self.pull_all().await?;
                     }
                     match self.store.resolve(&p, rev).map_err(sql)? {
                         store::Resolution::Done(successor) => {
@@ -1733,9 +1740,8 @@ impl Worker {
         proven.map_err(sql)
     }
 
-    /// `pull`, and from zero where the server cannot go on from where we are. The old rows stay on screen
-    /// until the new ones are complete. Rows this login was never confirmed for are not on screen, and
-    /// stay as they are until then.
+    /// Recovery needs the same fallback as an ordinary sync. Keep the old
+    /// rows until the entire replacement snapshot has arrived.
     async fn pull_all(&mut self) -> Res<bool> {
         match self.pull().await {
             Err(Fail::Reset) => {
@@ -1748,6 +1754,7 @@ impl Worker {
             done => done,
         }
     }
+
     /// True when rows changed. For a store this login is not confirmed for, `Ok` always means that a
     /// complete snapshot has replaced it: `show` relies on that.
     async fn pull(&mut self) -> Res<bool> {

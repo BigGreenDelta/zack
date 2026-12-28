@@ -35,6 +35,15 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         db.execute_batch("ALTER TABLE pending ADD COLUMN sent_on TEXT NOT NULL DEFAULT '';
             UPDATE pending SET sent_on=coalesce((SELECT connection_id FROM checkpoint WHERE workspace='main'),'?')")?;
     }
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='possible_sends'")?
+        .exists([])?
+    {
+        // A pre-existing mark represents at least one unresolved send.
+        db.execute_batch(
+            "ALTER TABLE pending ADD COLUMN possible_sends INTEGER NOT NULL DEFAULT 1",
+        )?;
+    }
     Ok(())
 }
 
@@ -175,37 +184,43 @@ impl Store {
         Ok(true)
     }
 
-    /// A crash before this commit means nothing was sent. After it, only the indicated
-    /// connection can safely retry the same bytes with the same receipt key.
-    /// `None` when it may not go out from here, otherwise whether it goes out for the first time.
+    /// None means the row changed. Some(true) is the first possible send
+    /// of these bytes. A crash leaves a possible delivery, as must a lost reply.
     pub(crate) fn sending(
         &self,
         p: &Pending,
         attempt: &str,
         connection: &str,
     ) -> Result<Option<bool>> {
-        for (before, first) in [("", true), (connection, false)] {
-            let marked = self.db.execute(
-                "UPDATE pending SET sent_on=?1 WHERE key=?2 AND base_rev=?3
-                 AND coalesce(attempt,key)=?4 AND sent_on=?6
-                 AND EXISTS(SELECT 1 FROM checkpoint WHERE workspace=?5 AND connection_id=?1)",
-                params![connection, p.key, p.base_rev, attempt, MAIN, before],
-            )?;
-            if marked == 1 {
-                return Ok(Some(first));
-            }
-        }
-        Ok(None)
+        self.db.query_row(
+            "UPDATE pending SET sent_on=?1,
+                possible_sends=CASE WHEN sent_on='' THEN 1 ELSE possible_sends+1 END
+             WHERE key=?2 AND base_rev=?3 AND coalesce(attempt,key)=?4
+                AND sent_on IN ('',?1) AND EXISTS(SELECT 1 FROM checkpoint WHERE workspace=?5 AND connection_id=?1)
+             RETURNING possible_sends=1",
+            params![connection,p.key,p.base_rev,attempt,MAIN], |r| r.get(0)).optional()
     }
-    /// It went out for the first time and certainly did not arrive. An undo may just drop it again.
-    pub(crate) fn not_sent(&self, key: &str, attempt: &str, connection: &str) -> Result<()> {
-        self.db
-            .execute(
-                "UPDATE pending SET sent_on='' WHERE key=?1 AND coalesce(attempt,key)=?2
-                 AND sent_on=?3",
-                [key, attempt, connection],
+
+    /// Withdraw only this window's attempt. Another window may still receive
+    /// a receipt. If Undo arrived during the last attempt, finish it locally.
+    pub(crate) fn not_sent(&mut self, key: &str, attempt: &str, connection: &str) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let cancelled = tx
+            .query_row(
+                "UPDATE pending SET possible_sends=possible_sends-1,
+                sent_on=CASE WHEN possible_sends=1 THEN '' ELSE sent_on END
+             WHERE key=?1 AND coalesce(attempt,key)=?2 AND sent_on=?3
+             RETURNING undo_after AND sent_on=''",
+                params![key, attempt, connection],
+                |r| r.get::<_, bool>(0),
             )
-            .map(drop)
+            .optional()?
+            .unwrap_or(false);
+        if cancelled {
+            tx.execute("DELETE FROM pending WHERE key=?1", [key])?;
+        }
+        tx.commit()?;
+        Ok(cancelled)
     }
 
     pub(crate) fn needs_recovery(&self, connection: &str) -> Result<bool> {
@@ -919,6 +934,50 @@ mod tests {
     }
 
     #[test]
+    fn recovery_undo_waits_for_every_window_and_preserves_a_lost_reply() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("queue.sqlite3");
+        let mut a = Store::open(Some(&path))?;
+        let mut b = Store::open(Some(&path))?;
+        assert!(a.bind(&person("me"))?);
+        let write = pending("edit", "issue.update", json!({"expected":"1","id":"i"}));
+        a.push(&write)?;
+        assert_eq!(a.sending(&write, "edit", "me")?, Some(true));
+        assert_eq!(b.sending(&write, "edit", "me")?, Some(false));
+        assert!(a.undo(
+            std::slice::from_ref(&write.key),
+            &Default::default(),
+            &Default::default()
+        )?);
+        assert!(!a.not_sent("edit", "edit", "me")?);
+        assert_eq!(b.pending()?.len(), 1);
+        assert!(b.not_sent("edit", "edit", "me")?);
+        assert!(a.pending()?.is_empty());
+
+        // Losing a reply (including a crash) leaves a mark after a later
+        // connection failure. An old response cannot unmark a new payload.
+        a.push(&write)?;
+        assert_eq!(a.sending(&write, "edit", "me")?, Some(true));
+        drop(a);
+        let mut a = Store::open(Some(&path))?;
+        assert_eq!(a.sending(&write, "edit", "me")?, Some(false));
+        assert!(!a.not_sent("edit", "edit", "me")?);
+        assert!(a.needs_recovery("next")?);
+        a.db.execute(
+            "UPDATE pending SET attempt='new',sent_on='' WHERE key='edit'",
+            [],
+        )?;
+        assert_eq!(b.sending(&write, "new", "me")?, Some(true));
+        assert!(!a.not_sent("edit", "edit", "me")?);
+        assert!(a.needs_recovery("next")?);
+        assert!(!b.not_sent("edit", "new", "me")?);
+        assert!(!a.needs_recovery("next")?);
+        drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn only_a_matching_server_object_confirms_a_lost_delivery() -> Result<()> {
         let mut s = Store::open(None)?;
         let who = person("old");
@@ -1141,6 +1200,9 @@ mod tests {
         assert!(!s.work("page", |w| w.queue[0].sent)?);
         assert_eq!(s.sending(&p, "a", "me")?, None);
         assert_eq!(s.sending(&p, "b", "me")?, Some(true));
+        // The answer to the request before says nothing about this one.
+        assert!(!s.not_sent("a", "a", "me")?);
+        assert!(s.work("page", |w| w.queue[0].sent)?);
         // What may have arrived does not become part of a question.
         s.work("page", |w| {
             w.kept.push(Held {
@@ -1151,7 +1213,7 @@ mod tests {
         })?;
         assert!(!s.work("page", Work::fold)?);
         let none = Default::default();
-        s.not_sent("a", "b", "me")?;
+        assert!(!s.not_sent("a", "b", "me")?);
         assert!(!s.undo(&["a".into()], &Default::default(), &none)?);
         assert!(s.pending()?.is_empty());
         Ok(())

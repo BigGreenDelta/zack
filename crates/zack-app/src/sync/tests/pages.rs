@@ -661,3 +661,54 @@ fn saves_from_an_old_queue_follow_each_other() {
         .collect();
     assert_eq!(sent, [["0", "one"], ["1", "one two"]]);
 }
+
+/// A page is brought up to date on this disk and goes out under a new name. If that request certainly
+/// did not arrive, an undo needs no server. What another window sent may still arrive, and stays.
+#[tokio::test]
+async fn a_page_that_never_left_is_taken_back_here() {
+    for elsewhere in [false, true] {
+        let (device, fake, mut worker, other) = recovery_worker().await;
+        worker.undo(vec![other.key]);
+        // The other change is far enough away to be merged without a question.
+        let base = "first\n\nmiddle\n\nlast";
+        let mine = "first one\n\nmiddle\n\nlast";
+        let mut p = edit("a", base, mine);
+        p.input["purpose"] = json!("knowledge");
+        p.input["scope"] = json!("workspace");
+        let mut row = row_of(&p, "2", "first\n\nmiddle\n\nlast theirs");
+        row.data["id"] = p.input["id"].clone();
+        row.data["rev"] = json!("2");
+        let news = edit("news", base, base);
+        let was = news.input["base"].clone();
+        let store = &mut worker.store;
+        store
+            .settle_page(&news, None, &was, Some(&row), |_| {})
+            .unwrap();
+        store.push(&p).unwrap();
+        let connection = worker.login.identity().connection_id;
+        let second = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+        if elsewhere {
+            assert_eq!(second.sending(&p, "a", &connection).unwrap(), Some(true));
+        }
+        deny(&fake, "page.save", 429, "rate_limited");
+        let done = worker.round().await;
+        let refused = worker.store.conflicts().unwrap();
+        assert!(!done && refused.is_empty(), "{refused:?}");
+        let sent = |fake: &Mutex<Fake>| {
+            let f = fake.lock().unwrap();
+            let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+            sent.map(|s| s.body["markdown"].clone()).collect::<Vec<_>>()
+        };
+        let both = "first one\n\nmiddle\n\nlast theirs";
+        let text = if elsewhere { mine } else { both };
+        assert_eq!(sent(&fake), [text]);
+        let marked = |w: &mut Worker| w.store.work(p.subject(), |w| w.queue[0].sent).unwrap();
+        assert_eq!(marked(&mut worker), elsewhere);
+        worker.undo(vec!["a".into()]);
+        let left = second.pending().unwrap().len();
+        assert_eq!(left, usize::from(elsewhere), "only what may have arrived");
+        fake.lock().unwrap().denied.clear();
+        assert!(worker.round().await);
+        assert_eq!(sent(&fake).len(), 1 + usize::from(elsewhere));
+    }
+}
