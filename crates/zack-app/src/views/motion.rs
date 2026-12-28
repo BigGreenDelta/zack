@@ -1,7 +1,7 @@
 //! Everything that moves. An action lands whole in its own frame (`tx.instant()` in every handler), so
 //! nothing fades or slides unless it is wrapped here, and only when the pointer asked for it. This is
 //! the only file that names a curve or a duration, see DESIGN_SYSTEM §5.
-use rune::{Anim, Curve, Easing, El, Spring, Transition, Vec2};
+use rune::{Anim, Color, Curve, Easing, El, Spring, Transition, Vec2};
 use std::f32::consts::FRAC_PI_2;
 
 const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
@@ -72,6 +72,16 @@ pub fn fade(new: bool, e: El) -> El {
 /// Gives way under the pointer and comes back without a bounce.
 pub fn press(e: El) -> El {
     e.press_scale(0.98).press_motion(out(SHORT), out(SHORT))
+}
+/// What lists, options and tabs show while the pointer holds them: a fill, there and gone at once.
+pub trait Held {
+    fn held(self, c: Color) -> Self;
+}
+impl Held for El {
+    fn held(self, c: Color) -> Self {
+        self.press_fill(c)
+            .press_motion(Anim::INSTANT, Anim::INSTANT)
+    }
 }
 /// Everything in here lands at once, whatever asked for it: focus, for one, moves without a handler.
 pub fn still(e: El) -> El {

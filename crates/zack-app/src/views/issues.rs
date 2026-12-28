@@ -376,7 +376,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
     }
     e.key(format!("row-{}", i.id))
         .role("option")
-        .press_fill(t.pressed)
+        .held(t.pressed)
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
         .checked(sel)
         .on_hover_change(hover_cursor(i.id.clone()))

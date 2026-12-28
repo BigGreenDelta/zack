@@ -57,6 +57,7 @@ pub fn view(s: &State, width: f32) -> El {
     let key = s.item.clone().unwrap_or_default();
     let body = motion::step(s.stepping.is_some() && s.stepping == s.item, body);
     let list = col()
+        .key("inbox-side")
         .w(341.0)
         .min_h(0.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
@@ -84,7 +85,7 @@ fn handled(s: &State) -> El {
         .gap(10.0)
         .items_center()
         .hover_fill(t.hover)
-        .press_fill(t.pressed)
+        .held(t.pressed)
         .child(txt("Handled", MEDIUM, t.ink2))
         .child(txt(n.to_string(), num(BODY), t.ink3))
         .child(gap())
@@ -133,7 +134,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
         format!("{issue}, {}", s.db.name(from))
     };
     let e = e
-        .press_fill(t.pressed)
+        .held(t.pressed)
         .child(badge(s, from))
         .child(
             col()
@@ -470,12 +471,12 @@ fn option(
         e.pr(10.0)
             .fill(t.accent.solid)
             .hover_fill(t.accent.hover)
-            .press_fill(t.accent.solid)
+            .held(t.accent.solid)
     } else {
         e.fill(t.control)
             .border(1.0, t.line2)
             .hover_fill(t.hover)
-            .press_fill(t.pressed)
+            .held(t.pressed)
     };
     e = e
         .child(cap(t, Cap::T(&(n + 1).to_string()), filled))
@@ -560,7 +561,7 @@ fn keys(s: &State, a: &Ask) -> El {
                 .gap(10.0)
                 .items_center()
                 .hover_fill(t.hover)
-                .press_fill(t.pressed);
+                .held(t.pressed);
             if n > 0 {
                 e = e.border_sides([1.0, 0.0, 0.0, 0.0], t.line);
             }
@@ -592,7 +593,7 @@ fn ticks(s: &State, a: &Ask, tight: bool) -> El {
                 .gap(10.0)
                 .items_center()
                 .radius(8.0)
-                .press_fill(t.pressed);
+                .held(t.pressed);
             e = if o.on {
                 e.fill(t.accent.tint).border(1.0, t.accent.mark)
             } else {

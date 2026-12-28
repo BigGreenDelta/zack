@@ -312,7 +312,7 @@ fn menu(s: &State, m: &Menu) -> El {
         r = if n == m.sel {
             r.fill(t.selected)
         } else {
-            r.hover_fill(t.hover).press_fill(t.pressed)
+            r.hover_fill(t.hover).held(t.pressed)
         };
         r = r
             .children(glyph(s, &i.glyph))
@@ -492,7 +492,7 @@ fn theme(s: &State) -> El {
                 .items_center()
                 .radius(6.0)
                 .hover_fill(t.hover)
-                .press_fill(t.pressed)
+                .held(t.pressed)
                 .child(checkbox(t, s.sounds))
                 .child(txt("Sounds", META_M, t.ink2))
                 .child(gap())

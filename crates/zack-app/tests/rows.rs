@@ -173,7 +173,8 @@ fn a_thousand_issues_cost_what_fifty_do() {
         table += &format!("{name}\n  50: {few:?}\n  1000: {many:?}\n");
         if many.elements > few.elements * 2
             || many.allocations > few.allocations * 2
-            || many.frames > 2
+            // The first frame shows everything. A new list may take two more for what is out of sight.
+            || many.frames > 3
         {
             slow.push(name);
         }

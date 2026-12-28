@@ -166,7 +166,7 @@ fn an_action_lands_in_its_own_frame() {
                 ui.keys("ga");
                 ui.send(Key::Enter);
             },
-            |ui| ui.click("Close"),
+            |ui| ui.click("Close, Esc"),
         ),
         (
             "focus a field",
@@ -200,7 +200,8 @@ fn an_action_lands_in_its_own_frame() {
     assert!(bad.is_empty(), "\n{bad}");
 }
 
-/// The pointer opens these over a few frames. Everything else stands still meanwhile.
+/// The pointer opens these over a few frames, and a button it held swings back. Everything else
+/// stands still meanwhile.
 #[test]
 fn only_what_the_pointer_opened_comes_in() {
     type Step = fn(&mut Ui);
@@ -215,7 +216,7 @@ fn only_what_the_pointer_opened_comes_in() {
             "a menu",
             |ui| ui.keys("ga"),
             |ui| ui.click("filter"),
-            &["menu"],
+            &["menu", "filter"],
         ),
         (
             "the theme popover",
@@ -301,6 +302,7 @@ fn the_next_question_steps_in_after_a_pointer_answer_only() {
     let mut ui = Ui::new();
     let second = ui.0.state.db.inbox[1].id.clone();
     ui.click(&format!("item-{second}"));
+    ui.0.frame(DT);
     assert_eq!(ui.0.state.stepping, None);
     for _ in 0..30 {
         ui.0.frame(DT);
@@ -312,6 +314,7 @@ fn the_next_question_steps_in_after_a_pointer_answer_only() {
         ui.0.frame(DT);
     }
     ui.click("option-1");
+    ui.0.frame(DT);
     assert_eq!(ui.0.state.stepping, ui.0.state.item);
     assert!(ui.0.state.item.is_some());
     ui.click("nav-Projects");
