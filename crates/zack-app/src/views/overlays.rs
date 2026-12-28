@@ -5,9 +5,7 @@ use crate::icons;
 use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
-use rune::{
-    Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, secret_input, text_input,
-};
+use rune::{Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, text_input};
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
@@ -61,8 +59,8 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
-fn close(s: &mut State) {
-    s.apply(Act::CloseOverlay);
+fn close(s: &mut State, tx: &mut rune::Tx) {
+    s.run(Act::CloseOverlay, tx);
 }
 /// Popovers opened by pointer grow in 120 ms. Keyboard opens are instant.
 fn grow(s: &State, e: El) -> El {
@@ -89,7 +87,7 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
         .child(body.max_h((size.1 * 0.72).round()).clip_rounded(12.0))
         .role("dialog")
         .label(name.to_string())
-        .modal(true, close);
+        .modal_tx(true, close);
     let scrim = col()
         .absolute(0.0, 0.0)
         .size(size.0, size.1)
@@ -108,7 +106,6 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         Overlay::Theme => theme(s),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
-        Overlay::AddKey { col } => add_key(s, size, col),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
         Overlay::Conflict(p) => conflict(s, size, p),
@@ -339,7 +336,7 @@ fn menu(s: &State, m: &Menu) -> El {
     });
     grow(
         s,
-        e.modal(true, close)
+        e.modal_tx(true, close)
             .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0),
     )
 }
@@ -484,7 +481,7 @@ fn theme(s: &State) -> El {
                 .label("Accent")
                 .children(Accent::ALL.map(swatch)),
         );
-    let e = sheen(t, overlay(t, e)).raise().modal(true, close);
+    let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
     grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
 }
 
@@ -638,49 +635,211 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
-fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
+fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
+    let matches = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == id);
+    match field {
+        "owner" | "lead_id" | "assignee" => Some(
+            db.who
+                .iter()
+                .find(|p| matches(&p.remote))
+                .map_or("somebody you cannot see", |p| p.name.as_str()),
+        ),
+        "project" => Some(
+            db.projects
+                .iter()
+                .find(|p| matches(&p.remote))
+                .map_or("a project you cannot see", |p| p.name.as_str()),
+        ),
+        "contact" => Some(
+            db.contact(id)
+                .map_or("a contact you cannot see", |c| c.name.as_str()),
+        ),
+        "next" => Some(
+            db.issues
+                .iter()
+                .find(|i| matches(&i.remote))
+                .map_or("a step you cannot see", |i| i.title.as_str()),
+        ),
+        _ => None,
+    }
+}
+
+fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::Value) -> String {
+    let label = match field {
+        "health" => "Status",
+        "goal" => "Goal",
+        "title" => "Title",
+        "purpose" => "Purpose",
+        "name" => "Name",
+        "slug" => "Slug",
+        "tier" => "Tier",
+        "side" => "Side",
+        "lead_id" => "Lead",
+        "start_date" => "Start date",
+        "target_date" => "Target date",
+        "archived" => "Archived",
+        "stage" => "Stage",
+        "email" => "Email",
+        "phone" => "Phone",
+        "company" => "Company",
+        "text" => "Note",
+        "at" => "Date",
+        "attendees" => "Attendees",
+        "kind" => "Type",
+        "project" => "Project",
+        "contact" => "Contact",
+        "scope" => "Visibility",
+        "owner" => "Owner",
+        "next" => "Next step",
+        _ => field,
+    };
+    let show = |v: &serde_json::Value| -> String {
+        match v {
+            serde_json::Value::Null => "empty".into(),
+            serde_json::Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
+            serde_json::Value::Array(a) => a
+                .iter()
+                .filter_map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            serde_json::Value::String(s) if field == "health" => Health::SET
+                .into_iter()
+                .find(|h| h.wire() == s)
+                .unwrap_or(Health::Unknown)
+                .name()
+                .into(),
+            serde_json::Value::String(s) if field == "stage" => Stage::ALL
+                .into_iter()
+                .find(|t| t.wire() == s)
+                .map_or(s.as_str(), |t| t.name())
+                .into(),
+            serde_json::Value::String(s) if matches!(field, "start_date" | "target_date") => s
+                .parse::<chrono::NaiveDate>()
+                .map_or_else(|_| s.clone(), |d| d.format("%b %-d %Y").to_string()),
+            serde_json::Value::String(s) if field == "at" => {
+                chrono::DateTime::parse_from_rfc3339(s).map_or_else(
+                    |_| s.clone(),
+                    |d| {
+                        d.with_timezone(&chrono::Local)
+                            .format("%b %-d %Y, %H:%M")
+                            .to_string()
+                    },
+                )
+            }
+            serde_json::Value::String(s) => reference(db, field, s).unwrap_or(s).to_owned(),
+            _ => v.to_string(),
+        }
+    };
+    format!("{label}: now {}, yours {}", show(now), show(mine))
+}
+
+fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let t = &s.t;
     let patch = &p.input["patch"];
     let current =
         s.db.issues
             .iter()
             .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id));
-    let heading = if current
-        .and_then(|i| i.remote.as_ref())
-        .is_some_and(|r| r.rev != p.base_rev)
-    {
-        "This issue changed"
-    } else {
-        "Edit not saved"
+    let row = s.live.as_ref().and_then(|live| live.current(p));
+    let name = |field: &str| {
+        row.and_then(|r| r[field].as_str())
+            .or_else(|| p.input[field].as_str())
     };
+    let subject = match p.op.as_str() {
+        "project.save" | "contact.save" => name("name").map(String::from),
+        "page.save" => name("title").map(String::from),
+        "note.save" => name("contact")
+            .and_then(|id| reference(&s.db, "contact", id))
+            .map(|name| format!("Note for {name}")),
+        _ => current.map(|i| format!("{}  {}", i.id, i.title)),
+    };
+    let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
+    let heading = subject.map_or_else(
+        || "Edit not saved".to_owned(),
+        |name| format!("{name} · Edit not saved"),
+    );
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
         .pt(18.)
         .pb(14.)
         .gap(8.)
-        .child(para(heading, SECTION, t.ink));
-    let mut bar = foot(s).child(button(
-        t,
+        .child(para(heading.as_str(), SECTION, t.ink));
+    // A sync between pointer down and pointer up can retire a question.
+    // Bind both the control and the answer to the version that was drawn.
+    let choice = |id: &str, kind: Kind, label: &str, act: Act| {
+        let key = p.key.clone();
+        let reviewed = p.reviewed(s);
+        let run = on(act);
+        button_press(t, kind, None, label, "", move |s, tx| {
+            if let Some(Overlay::Conflict(now)) = &s.ov
+                && now.key == key
+                && now.reviewed(s) == reviewed
+            {
+                run(s, tx);
+            }
+        })
+        .key(format!("{id}-{}", p.key))
+    };
+    let mut bar = foot(s).child(choice(
+        "keep",
         Kind::Quiet,
-        None,
-        "Keep current",
-        "",
+        if missing { "Close" } else { "Keep current" },
         Act::CloseOverlay,
     ));
-    let draft = p.draft_text();
+    if p.has_command() {
+        body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
+    }
+    let draft = p.copy_text(s);
     if draft.is_some() {
-        bar = bar.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Copy draft",
-            "",
-            Act::CopyDraft,
-        ));
+        bar = bar.child(choice("copy", Kind::Quiet, "Copy draft", Act::CopyDraft));
+    }
+    if missing {
+        let why = if p.input["expected"] == "0" {
+            if draft.is_some() {
+                "Could not create it. Copy your draft to try again."
+            } else {
+                "Could not create it."
+            }
+        } else {
+            "It is not there any more."
+        };
+        body = body.child(para(why, BODY, t.ink3));
+        if let Some(text) = draft {
+            body = body.child(para(text, SECTION, t.ink));
+        }
+        return dialog(s, size, &heading, 560., col().child(body).child(bar));
     }
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
-        if let Some(text) = draft {
+        let changes = p.remaining(s);
+        let can_retry = !p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty());
+        if let (Some(fields), Some(row)) = (changes, row) {
+            if fields.is_empty() {
+                body = body.child(para("Waiting for sync…", BODY, t.ink3));
+            }
+            if !fields.is_empty() && p.before.is_none() {
+                body = body.child(para(
+                    "The original version is unavailable. Use mine applies only the differences below.",
+                    BODY,
+                    t.ink3,
+                ));
+            }
+            for (key, mine) in fields {
+                if key == "markdown" {
+                    body = body
+                        .child(para("Current page", BODY, t.ink3))
+                        .child(para(row[&key].as_str().unwrap_or_default(), SECTION, t.ink))
+                        .child(para("Your draft", BODY, t.ink3))
+                        .child(para(mine.as_str().unwrap_or_default(), SECTION, t.ink));
+                } else {
+                    body = body.child(para(
+                        comparison(&s.db, &key, &row[&key], &mine),
+                        SECTION,
+                        t.ink,
+                    ));
+                }
+            }
+        } else if let Some(text) = draft {
             body = body
                 .child(para("Your draft", BODY, t.ink3))
                 .child(para(text, SECTION, t.ink));
@@ -700,6 +859,7 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
                     patch["priority"].as_str().unwrap_or_default()
                 ),
                 "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
+                "issue.update" if p.has_command() => String::new(),
                 "issue.update" => "Change project".into(),
                 "issue.relate" => "Link issues".into(),
                 "event.undo" => "Undo a change".into(),
@@ -711,48 +871,27 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
                 "key.revoke" => "Revoke access".into(),
                 _ => "Retry unsaved change".into(),
             };
-            body = body
-                .child(para("Workspace restored", BODY, t.ink3))
-                .child(para(action, SECTION, t.ink));
-            if let Some(i) =
-                s.db.issues
-                    .iter()
-                    .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id))
-            {
-                body = body.child(para(format!("{}  {}", i.id, i.title), BODY, t.ink));
+            if !p.has_command() {
+                body = body.child(para("Workspace restored", BODY, t.ink3));
+            }
+            if !action.is_empty() {
+                body = body.child(para(action, SECTION, t.ink));
             }
         }
-        if p.op == "page.save"
-            && let Some(page) =
-                s.db.pages
-                    .iter()
-                    .find(|page| page.remote.as_ref().is_some_and(|r| p.input["id"] == r.id))
-        {
-            body = body.child(para("Current page", BODY, t.ink3)).child(para(
-                markdown(page),
-                SECTION,
-                t.ink,
-            ));
-        }
-        bar = bar.child(button(
-            t,
-            Kind::Primary,
-            None,
-            if p.op == "page.save" {
+        if can_retry {
+            let label = if p.op == "page.save" || (p.is_save() && p.before.is_none()) {
                 "Use mine"
             } else {
                 "Retry"
-            },
-            "",
-            Act::Retry(p.key.clone()),
-        ));
-        return dialog(
-            s,
-            size,
-            "Edit not saved",
-            560.,
-            col().child(body).child(bar),
-        );
+            };
+            bar = bar.child(choice(
+                "retry",
+                Kind::Primary,
+                label,
+                Act::Retry(p.key.clone()),
+            ));
+        }
+        return dialog(s, size, &heading, 560., col().child(body).child(bar));
     }
     for (field, label) in [("title", "title"), ("body", "description")] {
         if let Some(mine) = patch[field].as_str() {
@@ -770,17 +909,13 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
                 .child(para(mine, SECTION, t.ink));
         }
     }
-    if current.is_some() {
-        bar = bar.child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Use mine",
-            "",
-            Act::Retry(p.key.clone()),
-        ));
-    }
-    dialog(s, size, heading, 560., col().child(body).child(bar))
+    bar = bar.child(choice(
+        "retry",
+        Kind::Primary,
+        "Use mine",
+        Act::Retry(p.key.clone()),
+    ));
+    dialog(s, size, &heading, 560., col().child(body).child(bar))
 }
 
 fn evidence(s: &State, size: (f32, f32)) -> El {
@@ -864,22 +999,7 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
     dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
 }
 
-/// One line for a terminal, with its Copy button.
-fn command(t: &Tokens, line: String, copy: Act) -> El {
-    row()
-        .h(36.0)
-        .pl(12.0)
-        .pr(4.0)
-        .gap(8.0)
-        .items_center()
-        .radius(8.0)
-        .fill(t.recess)
-        .border(1.0, t.line)
-        .child(cut(line, MONO, t.ink).grow(1.0))
-        .child(button(t, Kind::Quiet, Some(&icons::COPY), "Copy", "", copy))
-}
-
-/// From the sample data to a real workspace. The CLI signs in, the next start finds its profile.
+/// For people whose workspace is not on the usual server.
 fn connect(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let server = text_input(&s.server, BODY.lh(20.0))
@@ -889,129 +1009,38 @@ fn connect(s: &State, size: (f32, f32)) -> El {
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.server)
-        .on_submit(on(Act::CopyConnect));
+        .on_submit(on(Act::SignIn));
     let body = col()
         .px(20.0)
         .pt(18.0)
         .pb(16.0)
         .gap(8.0)
-        .child(txt("Connect a workspace", SECTION, t.ink).role("heading"))
-        .child(para(
-            "This is sample data. To see your own workspace, run this in a terminal and approve it in the browser.",
-            BODY,
-            t.ink2,
+        .child(txt("Use another server", SECTION, t.ink).role("heading"))
+        .child(para("Your team can tell you its address.", BODY, t.ink2))
+        .child(field(t, server, s.server.focused));
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
         ))
-        .child(field(t, server, s.server.focused))
-        .child(command(t, s.connect_command(), Act::CopyConnect).key("connect-command"))
-        .child(para(
-            "Then open Zack again. It finds your workspace by itself.",
-            META,
-            t.ink3,
-        ));
-    let bar = foot(s).child(button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay));
-    dialog(
-        s,
-        size,
-        "Connect a workspace",
-        520.0,
-        col().child(body).child(bar),
-    )
-}
-
-/// The value goes from the field to the vault. It is never shown, logged or kept.
-fn add_key(s: &State, size: (f32, f32), now: &str) -> El {
-    let t = &s.t;
-    let parts =
-        s.db.vault
-            .iter()
-            .map(|c| {
-                (
-                    None,
-                    c.name.clone(),
-                    c.name == now,
-                    Act::KeyCollection(c.name.clone()),
-                )
-            })
-            .collect();
-    let cols = row().py(4.0).child(segment(t, "Collection", parts));
-    let command = command(t, s.key_command(), Act::CopyCommand);
-    let state = if s.bound {
-        "Verified device"
-    } else {
-        "Device not verified"
-    };
-    let top = row()
-        .gap(5.0)
-        .mb(4.0)
-        .items_center()
-        .child(txt("Add key", SECTION, t.ink).role("heading"))
-        .child(gap())
-        .child(ic(
-            if s.bound { &icons::LOCK } else { &icons::OFF },
-            12.0,
-            t.ink3,
-        ))
-        .child(txt(state, META, t.ink3));
-    let mut body = col().px(20.0).pt(18.0).pb(16.0).gap(8.0).child(top);
-    if s.bound {
-        let name = text_input(&s.key_name, MONO.lh(20.0))
-            .key("key-name")
-            .label("Name")
-            .placeholder("Name, for example MAIL_API_KEY", t.ink3)
-            .color(t.ink)
-            .autofocus()
-            .on_edit(|s: &mut State| &mut s.key_name)
-            .on_submit(|_: &mut State, tx| tx.focus("key-value", false));
-        let value = secret_input(&s.key_value, BODY)
-            .key("key-value")
-            .label("Value")
-            .placeholder("Value", t.ink3)
-            .color(t.ink)
-            .on_secret_edit(|s: &mut State| &mut s.key_value)
-            .on_submit(on(Act::SaveKey));
-        body = body
-            .child(field(t, name, s.key_name.focused))
-            .child(field(t, value, false))
-            .child(cols)
-            .child(para(
-                "Goes straight to the vault, signed by this device. Nobody can read it back here, agents ask you first.",
-                META,
-                t.ink3,
-            ))
-            .child(txt("Or type the value in a terminal:", META, t.ink3).mt(8.0));
-    } else {
-        body = body
-            .child(para(
-                "This window may not send key values. Run this in a connected terminal, it asks for the value there.",
-                BODY,
-                t.ink2,
-            ))
-            .child(cols);
-    }
-    let mut bar = foot(s).child(button(
-        t,
-        Kind::Quiet,
-        None,
-        if s.bound { "Cancel" } else { "Close" },
-        "",
-        Act::CloseOverlay,
-    ));
-    if s.bound {
-        bar = bar.child(button(
+        .child(button(
             t,
             Kind::Primary,
             None,
-            "Save key",
+            "Sign in",
             "ret",
-            Act::SaveKey,
+            Act::SignIn,
         ));
-    }
     dialog(
         s,
         size,
-        "Add key",
-        440.0,
-        col().child(body.child(command)).child(bar),
+        "Use another server",
+        420.0,
+        col().child(body).child(bar),
     )
 }
 
@@ -1122,9 +1151,11 @@ pub fn team(s: &State) -> El {
                 .children(rows);
         }
     }
-    let e = overlay(t, e)
-        .raise()
-        .modal(true, |s: &mut State| s.team = false);
+    let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
+        if s.team {
+            s.run(Act::Team, tx);
+        }
+    });
     grow(s, e.pin(Some(8.0), None, None, Some(58.0)))
 }
 
@@ -1132,13 +1163,15 @@ pub fn toast(s: &State) -> Option<El> {
     let t = &s.t;
     let x = s.toast.as_ref()?;
     let mut e = row()
-        .h(44.0)
+        .min_h(44.0)
         .max_w(520.0)
+        .py(6.0)
         .pl(14.0)
         .pr(6.0)
         .gap(10.0)
         .items_center();
-    e = e.child(cut(&x.text, MEDIUM, t.ink));
+    // What it says is said once, so it wraps and is never cut.
+    e = e.child(para(&*x.text, MEDIUM, t.ink).min_w(0.0).shrink().py(6.0));
     e = match &x.act {
         ToastAct::None => e.pr(14.0),
         ToastAct::Undo => e.child(button(
