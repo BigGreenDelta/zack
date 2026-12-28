@@ -29,7 +29,7 @@ fn a_write_on_its_way_archives_and_brings_back() {
     let back = say("issue.update", I1, json!({"patch": {"archived": false}}));
     let one = std::slice::from_ref(&away);
     assert_eq!(shown(one), (issues - 1, projects, vec![I1.into()]));
-    assert_eq!(shown(&[away, back]), (issues, projects, vec![]));
+    assert_eq!(shown(&[away.clone(), back]), (issues, projects, vec![]));
     let away = say("project.save", P1, json!({"archived": true}));
     let both = [one[0].clone(), away.clone()];
     let mut s = State::new(

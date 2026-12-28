@@ -333,6 +333,11 @@ async fn contacts_of_an_archived_project_are_listed_with_the_archived_ones() {
     w.save(&project, json!({"archived":true})).await;
     assert_eq!(listed(json!({})).await, 0);
     assert_eq!(listed(json!({"archived":true})).await, 1);
+    assert_eq!(
+        listed(json!({"project":project})).await,
+        1,
+        "opened directly"
+    );
 }
 
 #[tokio::test]
