@@ -7,7 +7,7 @@ use super::*;
 /// them and waits for the store, so another place to type in is one more line.
 const KEEPERS: [fn(&mut State); 3] = [
     State::commit_inspector,
-    State::commit_block,
+    State::wiki_save,
     State::keep_drafts,
 ];
 
@@ -161,6 +161,9 @@ impl State {
                     all.add(kind, &[id, &words.to_string()]);
                 }
             }
+        }
+        for (page, t) in &self.wiki.stranded {
+            all.add("page", &[page, &t.title, &t.md]);
         }
         (!all.kinds.is_empty()).then_some(all)
     }
@@ -316,7 +319,9 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::edit::Spot;
     use crate::state::contacts::ContactAct;
+    use crate::state::wiki::Do;
 
     /// Every place to type in that is about the workspace: its name, how to get there, the word, and
     /// typing it. Left out: the search and the address of a server, which are nobody's work.
@@ -332,7 +337,7 @@ mod tests {
             [open].into_iter().chain(more.map(Act::Contact)).collect()
         };
         let issue = || vec![Act::Open("Z-58".into())];
-        let page = |n| vec![Act::OpenPage("payments".into()), Act::Edit(n)];
+        let page = || vec![Act::OpenPage("payments".into())];
         let new = || vec![Act::New(String::new())];
         const W: &str = "TypedWord";
         vec![
@@ -381,10 +386,15 @@ mod tests {
                 W,
                 |s, e| s.contacts.add = e,
             ),
-            ("title of a page", page(usize::MAX), W, |s, e| {
-                s.block_edit = e
+            ("title of a page", page(), W, |s, e| {
+                s.wiki.title = e;
+                s.wiki_titled(&mut Tx::default());
             }),
-            ("part of a page", page(0), W, |s, e| s.block_edit = e),
+            ("part of a page", page(), W, |s, e| {
+                let spot = Spot::from(s.wiki.ed.doc.blocks[0].id);
+                *s.wiki.ed.field(spot).unwrap() = e;
+                s.wiki_typed(spot, &mut Tx::default());
+            }),
             ("title of a new issue", new(), W, |s, e| s.draft.title = e),
             ("text of a new issue", new(), W, |s, e| s.draft.desc = e),
             ("name of a new project", vec![Act::NewProject], W, |s, e| {
@@ -412,8 +422,10 @@ mod tests {
             Act::OpenProject("import".into()),
             Act::OpenPage("payments".into()),
             Act::OpenPage("import".into()),
-            Act::Edit(1),
-            Act::EndEdit,
+            Act::Wiki(Do::New(None)),
+            Act::Wiki(Do::Archive("import".into())),
+            Act::Wiki(Do::History),
+            Act::Wiki(Do::More),
             Act::Item("a2".into()),
             Act::Open("Z-58".into()),
             Act::Open("Z-59".into()),
@@ -464,7 +476,7 @@ mod tests {
                     s.unsent().is_some()
                         || s.open.is_some()
                         || s.contacts.open.is_some()
-                        || s.editing.is_some(),
+                        || s.wiki_unsaved(),
                     "{name}: nothing is open"
                 );
                 s.run(way.clone(), &mut tx);
@@ -482,6 +494,21 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{}:\n{}", lost.len(), lost.join("\n"));
+    }
+    /// Nothing works on the disk any more. Then only the window has a page, and it says so wherever
+    /// somebody went since.
+    #[test]
+    fn a_page_without_a_disk_is_asked_about() {
+        let mut tx = Tx::default();
+        let mut s = State::mock();
+        s.live = Some(sync::Handle::ended());
+        s.run(Act::OpenPage("payments".into()), &mut tx);
+        assert_eq!(s.unsent(), None);
+        s.wiki.title = TextEdit::new("TypedWord");
+        s.wiki_titled(&mut tx);
+        s.run(Act::OpenPage("import".into()), &mut tx);
+        assert!(s.keep_text().is_err());
+        assert_eq!(s.unsent().unwrap().words(), "page is");
     }
     /// And it is where it was typed, once.
     #[test]
