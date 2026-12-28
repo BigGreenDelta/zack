@@ -105,7 +105,7 @@ static COMMANDS: &[Command] = &[
 ];
 
 /// Commands never animate. The next frame shows the result.
-fn act(s: &mut State, tx: &mut Tx, a: Act) {
+pub(super) fn act(s: &mut State, tx: &mut Tx, a: Act) {
     // The first screen has no workspace to do anything in.
     let anywhere = matches!(a, Act::Connect | Act::ThemePicker | Act::OpenUrl(_));
     if s.welcome.is_some() && !anywhere {
