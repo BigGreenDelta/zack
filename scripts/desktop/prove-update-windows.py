@@ -210,6 +210,12 @@ class Case:
             raise SystemExit(f"lost: {lost(self.mine)}")
 
 
+def journal(case):
+    """What the updater did when, to see what takes the time."""
+    for log in pathlib.Path(case.env["APPDATA"]).glob("zack-app/updates/**/apply.log"):
+        print(log.read_text(encoding="utf-8", errors="replace").strip())
+
+
 def logs(case):
     """What the updater wrote, for whoever reads a failure."""
     for log in pathlib.Path(case.env["APPDATA"]).glob("zack-app/updates/**/apply*"):
@@ -245,6 +251,7 @@ def updates(case, name):
         said = sh(case.root / "zack.exe").split()[1]
         if said != case.after or windows() != case.knew or lost(case.mine):
             raise SystemExit(f"{name}: zack {said}, {windows()}, lost {lost(case.mine)}")
+        journal(case)
         print(f"{name}: {case.before} -> {case.after}, asked for {case.asked}, left beside {leftovers(case.root)}")
         # The folder before stays while the command runs from it, and is not in the way of the next update.
         helper.kill()

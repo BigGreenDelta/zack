@@ -36,6 +36,12 @@ public static class Desk {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string name, int which, byte[] mode);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsW(byte[] mode, uint flags);
   // Positions in real pixels, whatever the scale is.
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+  public static void Keys(params int[] keys) {
+    foreach (var k in keys) keybd_event((byte)k, 0, 0, IntPtr.Zero);
+    Array.Reverse(keys);
+    foreach (var k in keys) keybd_event((byte)k, 0, 2, IntPtr.Zero);
+  }
   public static void Pixels() { SetThreadDpiAwarenessContext((IntPtr)(-4)); }
   public static int Size(int w, int h) {
     var mode = new byte[220]; BitConverter.GetBytes((ushort)220).CopyTo(mode, 68);
@@ -76,7 +82,19 @@ function Soon($what, $seconds = 15) {
   while ((Get-Date) -lt $until) { $is = & $what; if ($is) { return $is }; Start-Sleep -Milliseconds 300 }
 }
 function Zacks { @(Get-Process zack-app -ErrorAction SilentlyContinue) }
-function Window($process) { Soon { $process.Refresh(); if ($process.MainWindowHandle -ne 0) { $process.MainWindowHandle } } 20 }
+function Window($process) {
+  $h = Soon { $process.Refresh(); if ($process.MainWindowHandle -ne 0) { $process.MainWindowHandle } } 20
+  Start-Sleep 1 # It takes its place before it shows anything.
+  $h
+}
+function Whole($h) {
+  [Desk]::Pixels()
+  $r = New-Object Desk+Rect; [void][Desk]::GetWindowRect($h, [ref]$r)
+  $free = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  Note "      the window: $($r.L) $($r.T) $($r.R) $($r.B), free: $($free.Left) $($free.Top) $($free.Right) $($free.Bottom)"
+  # The frame Windows draws around a window is a few invisible pixels wide.
+  $r.L -ge -16 -and $r.T -ge -16 -and $r.R -le [Desk]::GetSystemMetrics(0) + 16 -and $r.B -le [Desk]::GetSystemMetrics(1)
+}
 function End { Zacks | Stop-Process -Force; [void](Soon { (Zacks).Count -eq 0 }) }
 function Front($h) { [Desk]::GetForegroundWindow() -eq $h }
 # What a screen reader finds below an element.
@@ -87,11 +105,31 @@ function Names($h) {
   catch { Note "      a screen reader gets: $_" }
 }
 function Says($h, $text) { [bool](Names $h | Where-Object { $_ -like "*$text*" }) }
-# The window of the system that shows a notification.
+# The bell has "Do not disturb" on this machine, so nothing comes up by itself.
+function Undisturbed {
+  [Desk]::Keys(0x5B, 0x4E) # Windows+N, the list of notifications
+  Start-Sleep 2; Shot 'bell'
+  $all = [Windows.Automation.AutomationElement]::RootElement.FindAll($scope::Children, $every)
+  foreach ($w in $all) {
+    try {
+      $w.FindAll($scope::Descendants, $every) | Where-Object { $_.Current.Name -match 'do not disturb' } | ForEach-Object {
+        Note "      $($_.Current.ClassName): $($_.Current.Name)"
+        $toggle = $null
+        if ($_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+          if ($toggle.Current.ToggleState -eq 'On') { $toggle.Toggle() }
+        }
+      }
+    } catch { }
+  }
+  Start-Sleep 1; Shot 'bell-after'
+  [Desk]::Keys(0x1B); Start-Sleep 1
+}
+# What the system shows of a notification, never the window of Zack itself.
 function Banner($text) {
+  $own = (Zacks).Id
   foreach ($w in [Windows.Automation.AutomationElement]::RootElement.FindAll($scope::Children, $every)) {
     try {
-      if ($w.Current.ClassName -ne 'Windows.UI.Core.CoreWindow') { continue }
+      if ($w.Current.ProcessId -in $own) { continue }
       $hit = $w.FindAll($scope::Descendants, $every) | Where-Object { $_.Current.Name -like "*$text*" } | Select-Object -First 1
       if ($hit) { return $hit }
     } catch { }
@@ -126,9 +164,10 @@ function Link($h) {
 
 if ($Person) {
   # A process of another person gets the environment of the one who started it.
-  $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-  $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-  $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $env:USERPROFILE = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+  $env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"
+  $env:APPDATA = "$env:USERPROFILE\AppData\Roaming"
   $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
   New-Item -ItemType Directory -Force $env:TEMP | Out-Null
   Note "      $env:LOCALAPPDATA"
@@ -191,10 +230,13 @@ $exe = "$root\zack-app.exe"
 $data = "$env:APPDATA\zack-app"
 New-Item -ItemType Directory -Force $data | Out-Null
 foreach ($theme in 'dark', 'light') {
+  Remove-Item "$data\window.json" -ErrorAction SilentlyContinue
   Set-Content "$data\theme" "$theme steel"
   $p = Start-Process $exe -ArgumentList '--mock' -PassThru
   $h = Window $p
   Check "at $([Desk]::GetDpiForWindow($h) / 96 * 100) % the $theme window is sharp" ([Desk]::GetDpiForWindow($h) -eq 144)
+  Check "and all of it is on the screen" (Whole $h)
+  Shot "scaled-$theme-new"
   [void][Desk]::MoveWindow($h, 40, 20, 1800, 980, $true); [void][Desk]::SetForegroundWindow($h)
   Start-Sleep 2; Shot "scaled-$theme" $h
   End
@@ -222,13 +264,20 @@ function Ask {
   $script:window = Window $sample
   $env:ZACK_DEMO_ASK = $null
   [void][Desk]::ShowWindow($window, 6)
+  [void](Soon { [Desk]::IsIconic($window) })
   $script:other = Start-Process notepad -PassThru
   $n = Window $other
   if ($n) { [void][Desk]::SetForegroundWindow($n) }
-  $hit = Soon { Banner 'Ship the importer today' } 20
+  $hit = Soon { Banner 'Ship the importer today' } 12
+  if (-not $hit) {
+    # It is at least in the list, and a click there does the same.
+    Note '      no banner, looking into the list'
+    [Desk]::Keys(0x5B, 0x4E); $hit = Soon { Banner 'Ship the importer today' } 8
+  }
   Shot "notification-$($args[0])"
   $hit
 }
+Undisturbed
 $hit = Ask 'link'
 Check 'a new question shows a notification' ([bool]$hit)
 if ($hit) {

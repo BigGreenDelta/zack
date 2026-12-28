@@ -6,7 +6,7 @@ on:
     branches: [dc/windows-app-probe]
 
 concurrency:
-  group: windows-app
+  group: windows-app-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
