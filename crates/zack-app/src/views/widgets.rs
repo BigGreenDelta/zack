@@ -622,6 +622,7 @@ pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>) -> [El; 2] {
 pub fn head(t: &Tokens) -> El {
     row()
         .h(44.0)
+        .window_drag()
         .pl(16.0)
         .pr(10.0)
         .gap(8.0)
