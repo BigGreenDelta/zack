@@ -394,3 +394,189 @@ fn what_cannot_be_written_is_named_and_stops_nothing_else() {
         "{left}"
     );
 }
+
+/// Whatever goes wrong while the line is taken out, the shell profile is never empty or cut.
+#[test]
+fn an_error_during_uninstall_leaves_the_shell_profile_whole() {
+    let mine = "export EDITOR=vi\n\nexport COLOR=blue";
+    // Each program stops the way a full disk stops it: some output, then an error.
+    let full = "head -c 9; echo 'write error: No space left on device' >&2; exit 2";
+    for (program_, text) in [
+        (
+            "grep",
+            "case $1 in -*v*) exit 2;; esac; exec /usr/bin/grep \"$@\"",
+        ),
+        ("grep", "exit 2"),
+        ("awk", full),
+        ("awk", "head -c 0; exit 0"),
+        ("cat", full),
+        ("cp", "exit 1"),
+        (
+            "mktemp",
+            "case $* in *.zack.*) exit 1;; esac; exec /usr/bin/mktemp \"$@\"",
+        ),
+        ("diff", "exit 2"),
+        ("mv", "exit 1"),
+    ] {
+        let lab = Lab::new("Linux");
+        let profile = lab.dir.join("home/.profile");
+        fs::write(&profile, mine).unwrap();
+        lab.ok(&[], &SCREEN);
+        let with = fs::read_to_string(&profile).unwrap();
+        assert!(with.starts_with(mine) && with.contains("# added by the Zack installer"));
+        program(&lab.dir.join("bin").join(program_), text);
+        let out = lab.run(&["--uninstall"], &SCREEN);
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let now = fs::read_to_string(&profile).unwrap_or_default();
+        if out.status.success() {
+            // This program was not needed.
+            assert_eq!(now, format!("{mine}\n"), "{program_} {text}: {said}");
+        } else {
+            assert_eq!(now, with, "{program_} {text}: {said}");
+            assert!(said.contains(&*profile.to_string_lossy()), "{said}");
+            assert!(!said.contains("Zack is removed"), "{said}");
+        }
+        assert_eq!(
+            lab.left(),
+            "home/.profile\n",
+            "{program_}: nothing beside it"
+        );
+        // Without the error the same command finishes.
+        fs::remove_file(lab.dir.join("bin").join(program_)).unwrap();
+        lab.ok(&["--uninstall"], &SCREEN);
+        assert_eq!(fs::read_to_string(&profile).unwrap(), format!("{mine}\n"));
+    }
+
+    // What the person wrote around our line stays, and so do the link and the mode of the file.
+    let lab = Lab::new("Linux");
+    let (profile, real) = (
+        lab.dir.join("home/.profile"),
+        lab.dir.join("home/dot/profile"),
+    );
+    fs::create_dir(lab.dir.join("home/dot")).unwrap();
+    fs::write(&real, "a\n\n").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink("dot/profile", &profile).unwrap();
+    lab.ok(&[], &SCREEN);
+    let more = "\nexport X=1 # added by the Zack installer, says my note\nlast";
+    let with = fs::read_to_string(&real).unwrap() + more;
+    fs::write(&real, with).unwrap();
+    lab.ok(&["--uninstall"], &SCREEN);
+    assert_eq!(fs::read_to_string(&real).unwrap(), format!("a\n\n{more}"));
+    assert_eq!(fs::read_link(&profile).unwrap(), Path::new("dot/profile"));
+    assert_eq!(
+        fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+/// A folder where the command should be is somebody else's.
+#[test]
+fn a_folder_with_the_name_of_the_command_stops_the_install() {
+    for (system, folder) in [
+        ("Linux", ".local/bin/zack"),
+        ("Linux", ".local/bin/zack-app"),
+        ("Darwin", ".local/bin/zack"),
+    ] {
+        for link in [false, true] {
+            let lab = Lab::new(system);
+            if system == "Darwin" {
+                program(&lab.dir.join("bin/openssl"), "exit 1");
+            }
+            let place = lab.dir.join("home").join(folder);
+            let real = if link {
+                lab.dir.join("home/mine")
+            } else {
+                place.clone()
+            };
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join("notes"), "keep").unwrap();
+            if link {
+                fs::create_dir_all(place.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&real, &place).unwrap();
+            }
+            let before = lab.left();
+            let out = lab.run(&[], &SCREEN);
+            let why = String::from_utf8(out.stderr).unwrap();
+            assert!(!out.status.success(), "{why}");
+            assert!(
+                why.contains(&format!(
+                    "{} is a folder, so nothing was installed",
+                    place.display()
+                )),
+                "{why}"
+            );
+            assert_eq!(lab.left(), before);
+            // Removing Zack does not remove the folder either.
+            let out = lab.run(&["--uninstall"], &SCREEN);
+            assert_eq!(fs::read_to_string(real.join("notes")).unwrap(), "keep");
+            assert_eq!(out.status.success(), link, "a folder that stays is named");
+        }
+    }
+}
+/// The command can finish later only if it is still there.
+#[test]
+fn uninstall_keeps_the_command_until_everything_is_disconnected() {
+    for system in ["Linux", "Darwin"] {
+        let lab = Lab::new(system);
+        if system == "Darwin" {
+            program(&lab.dir.join("bin/openssl"), "exit 1");
+        }
+        let busy = lab.dir.join("busy");
+        let zack = format!(
+            "if [ \"$1\" = disconnect ] && [ -e '{}' ]; then echo 'Cursor still has its Zack entry. /x/mcp.json'; exit 2; fi",
+            busy.display()
+        );
+        for path in ["Zack/bin/zack", "mac/Zack.app/Contents/Resources/bin/zack"] {
+            program(&lab.dir.join("release").join(path), &zack);
+        }
+        sh(
+            &lab.dir.join("release"),
+            "tar -czf Zack-linux-x64.tar.gz Zack; tar -cf Zack-macos.zip -C mac Zack.app",
+        );
+        lab.sign();
+        lab.ok(&[], &SCREEN);
+        let installed = lab.left();
+        fs::write(&busy, "").unwrap();
+        let out = lab.run(&["--uninstall"], &SCREEN);
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(!out.status.success(), "{said}");
+        assert!(
+            said.contains("/x/mcp.json") && said.contains("run this again"),
+            "{said}"
+        );
+        assert!(!said.contains("Zack is removed"), "{said}");
+        assert_eq!(lab.left(), installed);
+        fs::remove_file(&busy).unwrap();
+        assert!(
+            lab.ok(&["--uninstall"], &SCREEN)
+                .ends_with("Zack is removed\n")
+        );
+        assert_eq!(lab.left(), "");
+    }
+
+    // The command is gone already. Nobody else can take these back, so they are named.
+    for (system, file) in [
+        (
+            "Darwin",
+            "Library/LaunchAgents/io.github.duozokker.zack.listener.test-00000001.plist",
+        ),
+        ("Linux", ".config/systemd/user/zack-test-00000001.service"),
+        ("Linux", ".config/zack/installed-clients.json"),
+    ] {
+        let lab = Lab::new(system);
+        let path = lab.dir.join("home").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "x").unwrap();
+        let out = lab.run(&["--uninstall"], &[]);
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(
+            !out.status.success() && !said.contains("Zack is removed"),
+            "{said}"
+        );
+        assert!(
+            said.contains(file) && said.contains("Install Zack again"),
+            "{said}"
+        );
+        assert!(path.exists());
+    }
+}
