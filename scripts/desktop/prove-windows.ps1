@@ -124,19 +124,12 @@ function Says($h, $text) { [bool](Names $h | Where-Object { $_ -like "*$text*" }
 function Undisturbed {
   [Desk]::Keys(0x5B, 0x4E) # Windows+N, the list of notifications
   Start-Sleep 2; Shot 'bell'
-  $all = [Windows.Automation.AutomationElement]::RootElement.FindAll($scope::Children, $every)
-  foreach ($w in $all) {
-    try {
-      $w.FindAll($scope::Descendants, $every) | Where-Object { $_.Current.Name -match 'do not disturb' } | ForEach-Object {
-        Note "      $($_.Current.ClassName): $($_.Current.Name)"
-        $toggle = $null
-        if ($_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
-          if ($toggle.Current.ToggleState -eq 'On') { $toggle.Toggle() }
-        }
-      }
-    } catch { }
-  }
+  # The list opens with the focus on the button for it. The clock in the taskbar says how it stands.
+  $bell = [Windows.Automation.AutomationElement]::FocusedElement
+  Note "      focus on $($bell.Current.ClassName): $($bell.Current.Name)"
+  if (Banner 'Do not disturb on') { [Desk]::Keys(0x20) }
   Start-Sleep 1; Shot 'bell-after'
+  if (Banner 'Do not disturb on') { Note '      it stays on, so there will be no banner' }
   [Desk]::Keys(0x1B); Start-Sleep 1
 }
 # What the system shows of a notification, never the window of Zack itself.

@@ -126,6 +126,7 @@ fn patiently(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
 }
 
 const OLD: &str = "zack-old-";
+#[cfg(any(windows, test))]
 fn is_old(path: &Path) -> bool {
     let name = path.file_name().and_then(OsStr::to_str);
     let id = name.and_then(|n| n.strip_prefix(OLD)?.strip_suffix(".exe"));

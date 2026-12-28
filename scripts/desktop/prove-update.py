@@ -109,7 +109,8 @@ def running(binary):
 
 
 def attempt(at, old, new, signer, wait, foreign=None):
-    """Whether exactly the new version runs in the end, whether exactly the old one still does, what the feed was asked for, and what the app said."""
+    """Whether exactly the new version runs in the end, whether exactly the old one still does,
+    what the feed was asked for, and what the app said."""
     with tempfile.TemporaryDirectory(prefix="zack-update-") as home:
         home = pathlib.Path(home).resolve()
         env = {**os.environ, "HOME": str(home), "ZACK_UPDATE_PROOF": "1", "RUST_LOG": "info"}
@@ -166,8 +167,10 @@ def attempt(at, old, new, signer, wait, foreign=None):
             done = first.returncode is not None and bool(others) and version(program, env) == after
         if clock:
             clock.tell("update")
-            for log in sorted(updates(home).parent.rglob("apply.log")):
-                print(log.read_text().strip())
+            # The updater decides within five seconds whether the new version stays.
+            time.sleep(8)
+            for journal in sorted(updates(home).parent.rglob("apply.log")):
+                print(journal.read_text().strip())
         now = version(program, env)
         # Before anything is ended here, or the numbers say nothing.
         time.sleep(1)
