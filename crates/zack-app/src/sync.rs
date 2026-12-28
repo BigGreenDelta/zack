@@ -25,6 +25,7 @@ pub enum News {
         queued: usize,
         unconfirmed: bool,
     },
+    Retired(String),
     Rejected {
         write: Pending,
         stale: bool,
@@ -965,16 +966,26 @@ impl Worker {
                         return Err(lost);
                     }
                     self.stale = true;
-                    if e["code"] == "stale_revision"
-                        && matches!(p.op.as_str(), "issue.update" | "issue.transition")
-                        && let Some(rev) = e["current_rev"].as_str().filter(|r| *r != p.base_rev)
-                    {
-                        // The current revision may already have arrived on a previous pull.
+                    let rev = e["current_rev"].as_str().filter(|r| {
+                        e["code"] == "stale_revision"
+                            && *r != p.base_rev
+                            && matches!(p.op.as_str(), "issue.update" | "issue.transition")
+                    });
+                    if rev.is_some() {
                         self.pull().await?;
-                        if self.store.unchanged(&p, rev).map_err(sql)? {
-                            self.store.rebase(&p.key, rev).map_err(sql)?;
+                    }
+                    match self.store.resolve(&p, rev).map_err(sql)? {
+                        store::Resolution::Done => {
+                            self.store.retire(&p).map_err(sql)?;
+                            self.uncertain.remove(&p.key);
+                            self.tell(News::Retired(p.key));
                             continue;
                         }
+                        store::Resolution::Rebase => {
+                            self.store.rebase(&p, rev.unwrap()).map_err(sql)?;
+                            continue;
+                        }
+                        store::Resolution::Compare => {}
                     }
                     let why = match e["code"].as_str() {
                         _ if p.op == "event.undo" => {

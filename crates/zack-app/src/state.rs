@@ -1024,6 +1024,14 @@ impl State {
     pub(crate) fn can_restore_conflict(&self) -> bool {
         self.kept.is_some()
     }
+    fn forget_write(&mut self, key: &str) {
+        self.undo.retain_mut(|step| {
+            let count = step.2.len();
+            step.2.retain(|k| k != key);
+            count == 0 || !step.2.is_empty()
+        });
+    }
+
     fn offer_conflict(&mut self) {
         if self.ov.is_none()
             && let Some(p) = self.conflicts.pop_front()
@@ -1314,14 +1322,9 @@ impl State {
                     self.unconfirmed = unconfirmed;
                     (self.offline, self.queued) = (offline, queued)
                 }
+                sync::News::Retired(key) => self.forget_write(&key),
                 sync::News::Rejected { write, text, stale } => {
-                    self.undo.retain_mut(|step| {
-                        if !step.2.contains(&write.key) {
-                            return true;
-                        }
-                        step.2.retain(|k| k != &write.key);
-                        !step.2.is_empty()
-                    });
+                    self.forget_write(&write.key);
                     if stale
                         && write.op == "issue.update"
                         && (write.input["patch"].get("title").is_some()

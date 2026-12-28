@@ -160,7 +160,20 @@ pub struct Pending {
     pub base_rev: String,
 }
 
+pub(crate) enum Resolution {
+    Done,
+    Rebase,
+    Compare,
+}
+
 impl Pending {
+    fn issue_patch(&self) -> Option<Value> {
+        match self.op.as_str() {
+            "issue.update" => Some(self.input["patch"].clone()),
+            "issue.transition" => Some(serde_json::json!({"status":self.input["status"]})),
+            _ => None,
+        }
+    }
     /// Comments must wait for the issue they belong to. Keep operations
     /// without a known object in their own ordered lane.
     pub fn subject(&self) -> &str {
@@ -492,32 +505,84 @@ impl Store {
         }
         Ok(None)
     }
-    /// Older queues have no saved fields. Never guess in that case.
-    pub fn unchanged(&self, p: &Pending, rev: &str) -> Result<bool> {
-        self.db
+    /// Reconcile a definitive refusal with the intent still on disk.
+    /// The object may already have the desired value from another client.
+    pub(crate) fn resolve(&self, p: &Pending, rev: Option<&str>) -> Result<Resolution> {
+        let undo = self
+            .db
             .query_row(
-                "SELECT before_json,json FROM pending JOIN replica
-             ON kind='issue' AND id=?2 AND rev=?3 WHERE key=?1 AND before_json IS NOT NULL",
-                params![p.key, p.input["id"].as_str(), rev],
-                |r| {
-                    let before = json(r.get(0)?);
-                    let current = json(r.get(1)?);
-                    Ok(before.as_object().is_some_and(|fields| {
-                        !fields.is_empty() && fields.iter().all(|(k, v)| current[k] == *v)
-                    }))
-                },
+                "SELECT undo_after FROM pending WHERE key=?1 AND base_rev=?2",
+                params![p.key, p.base_rev],
+                |r| r.get::<_, bool>(0),
             )
-            .optional()
-            .map(|same| same.unwrap_or(false))
+            .optional()?;
+        if undo != Some(false) {
+            return Ok(Resolution::Done);
+        }
+        let Some(patch) = p.issue_patch() else {
+            return Ok(Resolution::Compare);
+        };
+        let Some(fields) = patch.as_object().filter(|m| !m.is_empty()) else {
+            return Ok(Resolution::Compare);
+        };
+        if p.input.get("evidence").is_some() {
+            return Ok(Resolution::Compare);
+        }
+        if let Some(rev) = rev {
+            let values = self
+                .db
+                .query_row(
+                    "SELECT before_json,json FROM pending JOIN replica
+             ON kind='issue' AND id=?2 AND rev=?3 WHERE key=?1",
+                    params![p.key, p.subject(), rev],
+                    |r| Ok((r.get::<_, Option<String>>(0)?.map(json), json(r.get(1)?))),
+                )
+                .optional()?;
+            let Some((before, current)) = values else {
+                return Ok(Resolution::Compare);
+            };
+            if fields.iter().all(|(k, v)| current[k] == *v) {
+                return Ok(Resolution::Done);
+            }
+            // Old queues have no saved base. Never guess what the user saw.
+            if before.is_some_and(|old| {
+                fields
+                    .iter()
+                    .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
+            }) {
+                return Ok(Resolution::Rebase);
+            }
+        }
+        let mut later = self.db.prepare_cached(
+            "SELECT key,op,input,base_rev FROM pending WHERE order_no >
+             (SELECT order_no FROM pending WHERE key=?1) AND json_extract(input,'$.id')=?2
+             AND json_type(input,'$.evidence') IS NULL AND undo_after=0",
+        )?;
+        for next in later.query_map(params![p.key, p.subject()], pending_row)? {
+            if let Some(newer) = next?.issue_patch()
+                && fields.keys().all(|k| newer.get(k).is_some())
+            {
+                return Ok(Resolution::Done);
+            }
+        }
+        Ok(Resolution::Compare)
+    }
+
+    pub(crate) fn retire(&self, p: &Pending) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM pending WHERE key=?1 AND base_rev=?2",
+            params![p.key, p.base_rev],
+        )?;
+        Ok(())
     }
 
     /// The original attempt was definitively refused. Keep the local undo key
     /// and queue position, but commit a new idempotency key with the new bytes.
-    pub fn rebase(&self, key: &str, rev: &str) -> Result<()> {
+    pub fn rebase(&self, p: &Pending, rev: &str) -> Result<()> {
         self.db.execute(
             "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3
-             WHERE key=?1",
-            params![key, rev, uuid::Uuid::new_v4().to_string()],
+             WHERE key=?1 AND base_rev=?4 AND undo_after=0",
+            params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev],
         )?;
         Ok(())
     }
@@ -580,11 +645,15 @@ impl Store {
                 params![id, from, to, key],
             )?;
         }
-        let inverse: bool = tx.query_row(
-            "DELETE FROM pending WHERE key=?1 RETURNING undo_after",
-            [key],
-            |r| r.get(0),
-        )?;
+        // Another window may have settled this same idempotent receipt.
+        let inverse: bool = tx
+            .query_row(
+                "DELETE FROM pending WHERE key=?1 RETURNING undo_after",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         if inverse && let Some(event) = event {
             Self::inverse(&tx, event)?;
         }
@@ -595,7 +664,13 @@ impl Store {
     /// A rejected write leaves the queue and is kept for Retry.
     pub fn conflict(&mut self, p: &Pending, remote: &Value) -> Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM pending WHERE key=?1", [&p.key])?;
+        if tx.execute(
+            "DELETE FROM pending WHERE key=?1 AND base_rev=?2",
+            params![p.key, p.base_rev],
+        )? == 0
+        {
+            return Ok(());
+        }
         let local = serde_json::json!({ "op": p.op, "input": p.input });
         tx.execute(
             "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,?3)",
@@ -755,11 +830,43 @@ mod tests {
         s.db.execute_batch("DROP TRIGGER full").unwrap();
         assert!(s.undo(&keys[1..], &done, &uncertain).unwrap());
         assert!(s.settle("second", Some("new"), None).unwrap());
+        assert!(!s.settle("second", Some("new"), None).unwrap());
         let queue = s.pending().unwrap();
         assert_eq!(queue.len(), 2);
         assert_eq!(queue[0], write("first"));
         assert_eq!(queue[1].op, "event.undo");
         assert_eq!(queue[1].input, json!({"event_id":"new"}));
+    }
+
+    #[test]
+    fn stale_edits_are_compared_to_the_last_intent() {
+        let mut s = Store::open(None).unwrap();
+        let write = |key: &str, title: &str| Pending {
+            key: key.into(),
+            op: "issue.update".into(),
+            base_rev: "1".into(),
+            input: json!({"id":A,"expected":"1","patch":{"title":title}}),
+        };
+        s.replace(MAIN, &[row(A, "1")], "1", "1").unwrap();
+        let first = write("first", "One");
+        let last = write("last", "Two");
+        s.push(&first).unwrap();
+        s.push(&last).unwrap();
+        let mut remote = row(A, "2");
+        s.replace(MAIN, &[remote.clone()], "2", "1").unwrap();
+        assert!(matches!(
+            s.resolve(&first, Some("2")).unwrap(),
+            Resolution::Rebase
+        ));
+        remote.data["title"] = json!("Two");
+        s.replace(MAIN, &[remote], "2", "1").unwrap();
+        for p in [&first, &last] {
+            assert!(matches!(s.resolve(p, Some("2")).unwrap(), Resolution::Done));
+        }
+        let keys = [last.key.clone()];
+        s.undo(&keys, &Default::default(), &keys.clone().into())
+            .unwrap();
+        assert!(matches!(s.resolve(&last, None).unwrap(), Resolution::Done));
     }
 
     #[test]
