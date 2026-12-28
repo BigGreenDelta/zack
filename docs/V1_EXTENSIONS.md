@@ -5,6 +5,11 @@ every source row. Keep that backup. Start with a dry run and check `blockers`
 before applying. The contacts and repair commands cannot migrate this extension.
 The ordinary v1 schema uses its original importer.
 
+Extended v1 creates its workspace identity on first vault use. For an empty
+`key_workspace` with no encrypted versions, the importer derives a stable ID
+from the first workspace owner. Use the same source backup for retries. A vault
+with encrypted versions still requires its original identity.
+
 V2 projects are workspace-wide. A project must be shared with Everyone at its
 nearest level with settings, and any agent with its own project list must also
 have access. An absent grant is closed. A restricted project stops the whole
@@ -15,6 +20,9 @@ The full report counts each extension table, including empty ones. The archive i
 `legacy_records`, readable in the database by human workspace owners or, where
 specified, one human. The normal archive redaction applies. It has no app screen.
 These records grant no access, start no jobs and send no messages.
+Look in `tables` for rows with destination `legacy_records` and in `excluded` for
+omissions. On a repeat, previously archived rows count as `unchanged`. The
+additional `task#key` and `task#number` counts measure spellings, not source rows.
 
 | V1 table | Destination and reason |
 | --- | --- |
@@ -55,3 +63,7 @@ and source instance. A target is an issue or, for an unaccepted draft, its propo
 Keep all prefix claims for each numbering project, including renamed prefixes
 and reservations from before a move. A deleted task has only its reservation.
 Always check the reader's current access to the target before showing a match.
+
+The sample in `crates/zack-core/tests/fixtures/v1_extensions.sql` runs after
+both v1 migration chains on an empty database. It exercises the original prefix
+triggers. Issue 1 keeps `P1-1`, `ALPHA-1`, `P2-58` and `Z-1` together.
