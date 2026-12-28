@@ -203,13 +203,11 @@ impl Handle {
     /// its frozen base if the issue or page has moved on.
     pub(crate) fn changed_target(&self, proposal: &Value) -> bool {
         let input = &proposal["input"];
-        let kind = proposal["op"].as_str().and_then(store::replacement);
+        let [op, id] = [&proposal["op"], &input["id"]].map(|v| v.as_str().unwrap_or_default());
+        let target = self.seen(op, id).row;
         self.frame.confirmed
             && input["expected"].is_string()
-            && kind
-                .zip(input["id"].as_str())
-                .and_then(|(kind, id)| self.frame.row(kind, id))
-                .is_some_and(|target| input["expected"] != target.rev)
+            && target.is_some_and(|target| input["expected"] != target.rev)
     }
 
     pub(crate) fn confirmed(&self) -> bool {
@@ -2325,30 +2323,20 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         .or(p.input["name"].as_str())
         .unwrap_or("untitled")
         .to_string();
+    let new = p.input.get("id").is_none() || p.input["expected"] == "0";
     let mut fresh = json!({"slug": slug(&name), "tier": "firma", "health": "unknown", "archived": false,
-        "purpose": "knowledge", "scope": "workspace"});
+        "purpose": "knowledge", "scope": if new { "workspace" } else { "private" }});
     // Without its row only the server knows who may read an existing one. It also puts back what it
     // has of a page from the archive.
-    if p.input.get("id").is_some() && p.input["expected"] != "0" {
+    if !new && p.input["archived"] != false {
         fresh = json!({});
-        if p.input["archived"] == false {
-            fresh = json!({"purpose": "knowledge", "scope": "private"});
-        }
     }
     for f in fields {
         if p.input.get(*f).is_none_or(Value::is_null) {
-            let v = old
-                .get(*f)
-                .or(fresh.get(*f))
-                .cloned()
-                .unwrap_or(Value::Null);
-            match v {
-                Value::Null => p.input.as_object_mut().and_then(|o| o.remove(*f)),
-                v => p
-                    .input
-                    .as_object_mut()
-                    .and_then(|o| o.insert((*f).into(), v)),
-            };
+            match old.get(*f).or(fresh.get(*f)).filter(|v| !v.is_null()) {
+                Some(v) => p.input[*f] = v.clone(),
+                None => _ = p.input.as_object_mut().and_then(|o| o.remove(*f)),
+            }
         }
     }
     if p.input.get("id").is_none() {

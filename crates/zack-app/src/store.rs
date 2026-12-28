@@ -458,13 +458,12 @@ impl Pending {
 
     /// What `id` names here. Rows of two kinds can have the same id.
     pub(crate) fn kind(&self) -> &str {
-        let kind = replacement(&self.op).or_else(|| self.decision_kind());
-        kind.unwrap_or(match self.op.as_str() {
+        match self.op.as_str() {
             "issue.create" => "issue",
             "issue.comment" => "comment",
             "key.grant" => "request",
-            op => op,
-        })
+            op => replacement(op).or(self.decision_kind()).unwrap_or(op),
+        }
     }
 
     pub fn subject(&self) -> &str {
