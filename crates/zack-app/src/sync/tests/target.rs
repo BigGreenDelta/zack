@@ -915,9 +915,8 @@ fn whoever_closes_the_dialog_has_the_keys_again() {
     }
 }
 #[test]
-fn a_step_in_the_list_ends_the_hold_once_the_typing_has_paused() {
-    let text = |c: &str| Key::Text(c.into());
-    for key in [Key::Down, text("j"), Key::Up, text("k")] {
+fn an_arrow_in_the_list_ends_the_hold_once_the_typing_has_paused() {
+    for key in [Key::Down, Key::Up] {
         let mut d = go_through(&[Gone]);
         d.keys("w");
         let before = d.ui.state.cur.clone();
@@ -931,6 +930,22 @@ fn a_step_in_the_list_ends_the_hold_once_the_typing_has_paused() {
         assert_ne!(d.ui.state.cur, before, "{key:?}");
         d.keys("p");
         assert!(d.title().starts_with("Priority"), "{key:?}");
+    }
+    // J and K are letters. A word may begin with them, also after a pause.
+    for word in ["jp3xc", "kp3xc"] {
+        for steps in [vec![Gone], vec![Comes, Gone, Settled]] {
+            let mut d = go_through(&steps);
+            let before = d.ui.state.cur.clone();
+            for _ in 0..2 {
+                d.wait(2.0);
+                d.keys(word);
+            }
+            assert_eq!(d.writes(), [], "{word}, {steps:?}");
+            assert_eq!(d.ui.state.cur, before, "{word}, {steps:?}");
+            assert_eq!(d.selected(), [""; 0], "{word}, {steps:?}");
+            assert!(d.ui.state.ov.is_none(), "{word}, {steps:?}");
+            assert!(d.toast().contains("Press Esc"), "{word}: {}", d.toast());
+        }
     }
     // The first arrow after a dialog closed by itself was meant for the dialog.
     let mut d = go_through(&[Comes, Gone, Settled]);
