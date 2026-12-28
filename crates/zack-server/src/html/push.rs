@@ -327,7 +327,7 @@ async fn hello(app: &App, caller: &Caller) -> Result<Option<&'static str>, Error
     };
     let who = identity(app, p.workspace).await?;
     let sent = send(app, &who, &device, &note).await;
-    settle(app, &device, sent, None).await?;
+    settle(app, &device, sent.map(|()| true), None).await?;
     Ok(match sent {
         Ok(()) => None,
         Err(Failure::Later(_)) => {
@@ -376,11 +376,11 @@ async fn send(app: &App, who: &Identity, device: &Device, note: &Note) -> Result
         )
         .await
 }
-/// Writes down how it went. `upto` is how far the log is read after a success.
+/// Writes down how it went, `Ok(false)` when there was nothing to send. `upto` is how far the log is read after a success.
 async fn settle(
     app: &App,
     device: &Device,
-    sent: Result<(), Failure>,
+    sent: Result<bool, Failure>,
     upto: Option<i64>,
 ) -> Result<(), ErrorCode> {
     let mut tx = app.scoped(device.who.workspace, device.who.actor).await?;
@@ -403,7 +403,7 @@ async fn settle(
                seen=CASE WHEN $4>0 THEN seen ELSE greatest(seen,coalesce($5,seen)) END,
                attempts=CASE WHEN $4>0 THEN attempts ELSE 0 END,
                reached_at=CASE WHEN $6 THEN now() ELSE reached_at END,
-               failed_at=CASE WHEN $6 THEN NULL WHEN $4>0 THEN failed_at ELSE now() END
+               failed_at=CASE WHEN $6 THEN NULL WHEN $7 THEN now() ELSE failed_at END
              WHERE workspace_id=$1 AND id=$2 AND endpoint=$3",
         )
         .bind(device.who.workspace)
@@ -411,7 +411,8 @@ async fn settle(
         .bind(&device.address.endpoint)
         .bind(wait as f64)
         .bind(upto)
-        .bind(sent.is_ok())
+        .bind(sent == Ok(true))
+        .bind(sent == Err(Failure::Refused))
         .execute(&mut *tx)
         .await
     };
@@ -505,11 +506,11 @@ async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
     let device = Device::of(&row);
     let upto: i64 = row.get("upto");
     let notes = notes(app, &device, row.get("seen"), upto).await?;
-    let mut sent = Ok(());
+    let mut sent = Ok(false);
     if !notes.is_empty() {
         let who = identity(app, workspace).await?;
         for note in &notes {
-            sent = send(app, &who, &device, note).await;
+            sent = send(app, &who, &device, note).await.map(|()| true);
             if sent.is_err() {
                 break;
             }
