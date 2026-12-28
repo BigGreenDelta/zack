@@ -1830,7 +1830,7 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let address = format!(
         "<p>Zack asks for the address of your server. Enter this one and press Sign in.</p><pre class=\"line\">{origin}</pre>"
     );
-    let windows = "<p>Zack for Windows comes with the next version. Until then use <a href=\"/\">Zack in the browser</a>.</p>";
+    let windows = "<p>Zack for Windows comes with the next version. Until then you can <a href=\"/\">read and decide in the browser</a>.</p>";
     let main = match (machine, &base) {
         (Machine::Windows, _) => format!("<h1>Get Zack for Windows</h1>{windows}"),
         (Machine::Phone, _) => format!(
