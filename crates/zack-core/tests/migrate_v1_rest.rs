@@ -221,18 +221,21 @@ async fn readers(w: World, repaired: bool) {
     ] {
         people.push((who, person, signed_in(&w.v2, who).await));
     }
-    for (who, person, reader) in &people {
-        assert_eq!(
-            facts(&w.v2, *reader, PLAN).await,
-            shared,
-            "{who} {repaired}"
-        );
-        let own: &[&str] = if *person == "bob" {
-            &["For Bob alone"]
-        } else {
-            &[]
-        };
-        assert_eq!(facts(&w.v2, *reader, QUIET).await, own, "{who} {repaired}");
+    // An agent reads what is private to its person only on a connection that person allowed it for.
+    for granted in [false, true] {
+        if granted {
+            run(&w.v2, "UPDATE connections SET scopes='{private}'").await;
+        }
+        for (who, person, reader) in &people {
+            let case = format!("{who} granted {granted} repaired {repaired}");
+            assert_eq!(facts(&w.v2, *reader, PLAN).await, shared, "{case}");
+            let own: &[&str] = if *who == "bob" || granted && *person == "bob" {
+                &["For Bob alone"]
+            } else {
+                &[]
+            };
+            assert_eq!(facts(&w.v2, *reader, QUIET).await, own, "{case}");
+        }
     }
     // Nobody finds what was never accepted, in the archive only the owner of the page.
     let waiting = "source_table='doc_entry' AND data->>'text' IN ('Not decided','Refused')";
@@ -476,9 +479,12 @@ async fn arrives(w: World, values: [&str; 5]) {
     .await
     .unwrap();
     for (table, column, kind, nullable) in &columns {
-        // An agent needs its person.
-        let fixed = (table.as_str(), column.as_str()) == ("actor", "owner_id");
-        if fixed || listed(HELD, table, column) || listed(LEFT, table, column) {
+        // An agent needs its person, and v1 allows three words and NULL here.
+        let fixed = [("actor", "owner_id"), ("project", "health")];
+        if fixed.contains(&(table.as_str(), column.as_str()))
+            || listed(HELD, table, column)
+            || listed(LEFT, table, column)
+        {
             continue;
         }
         let [number, yes, text, list, json] = values;
@@ -723,6 +729,10 @@ async fn gives_up(w: World) {
 async fn before_the_release(w: &World) {
     w.import().await;
     as_first_released(&w.v2).await;
+    // Written while everybody knew the page by its old name.
+    let ada = signed_in(&w.v2, "ada").await;
+    let comment = json!({"id":Id::new_v4(),"issue":"30000000-0000-4000-8000-000000000008","body":"See [[working-name]]"});
+    call(&w.v2, ada, "issue.comment", comment).await;
     run(
         &w.v2,
         "DROP TABLE legacy_records; DELETE FROM _sqlx_migrations WHERE version IN (9,25)",
