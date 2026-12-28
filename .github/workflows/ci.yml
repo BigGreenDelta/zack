@@ -93,6 +93,9 @@ jobs:
             }
           done
           cat "$RUNNER_TEMP/verify.txt"
+      - run: cargo test --locked -p zack-cli --features migration
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       # Whoever tries out a branch takes the programs this job tested instead of building them again.
       # That is a service, so its failure never decides about the pull request.
       - name: Collect the programs
