@@ -6,10 +6,12 @@ name: Desktop release (v2)
 # It uses no R2 credentials and never touches the v1 update channel.
 #
 # Per release, with names that never change (docs/DEPLOY.md lists them):
-# Zack.dmg, Zack-macos.zip, Zack-windows-x64-setup.exe, Zack-windows-x64.zip,
-# Zack-linux-x64.tar.gz, .tar.zst and .AppImage, zack-<target> (the bare CLI
-# /install.sh downloads), latest.json (what installed apps ask for updates),
-# SHA256SUMS, and its signatures SHA256SUMS.sig and SHA256SUMS.sshsig.
+# Zack.dmg, Zack-macos.zip, Zack-linux-x64.tar.gz, .tar.zst and .AppImage,
+# zack-<target> (the bare CLI /install.sh downloads), latest.json (what installed
+# apps ask for updates), SHA256SUMS, and its signatures SHA256SUMS.sig and
+# SHA256SUMS.sshsig.
+#
+# Windows comes next. Until then only desktop.yml builds and tests its package.
 #
 # Every secret is optional. Without it the step says what is missing and goes on.
 on:
@@ -70,13 +72,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, cli: true }
-          - { target: aarch64-apple-darwin, os: macos-latest, cli: true }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { target: aarch64-apple-darwin, os: macos-latest }
           # Built on Apple silicon: the SDK there covers both architectures.
-          - { target: x86_64-apple-darwin, os: macos-latest, cli: true }
-          # crates/zack-cli stops with compile_error! outside Unix. Set cli to
-          # true once it supports Windows.
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, cli: false }
+          - { target: x86_64-apple-darwin, os: macos-latest }
     defaults:
       run:
         shell: bash
@@ -99,14 +98,12 @@ jobs:
       - name: Build the app
         run: cargo build --locked --release --target "$TARGET" -p zack-app
       - name: Build the CLI
-        if: matrix.cli
         run: cargo build --locked --release --target "$TARGET" -p zack-cli
       - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.target }}
           path: |
             target/${{ matrix.target }}/release/zack-app
-            target/${{ matrix.target }}/release/zack-app.exe
             target/${{ matrix.target }}/release/zack
           if-no-files-found: error
 
@@ -121,7 +118,6 @@ jobs:
       matrix:
         include:
           - { system: macos, os: macos-latest }
-          - { system: windows, os: windows-2025 }
           - { system: linux, os: ubuntu-24.04 }
     defaults:
       run:
@@ -154,7 +150,6 @@ jobs:
             "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild==2.0.0
             echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
             ;;
-          windows) cp built/bin-x86_64-pc-windows-msvc/zack-app.exe in/ ;;
           linux)
             bare x86_64-unknown-linux-gnu
             cp built/bin-x86_64-unknown-linux-gnu/* in/
@@ -212,12 +207,7 @@ jobs:
             echo "APPLE_NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID"
           } >> "$GITHUB_ENV"
       - name: Package
-        run: |
-          if [ "$SYSTEM" = windows ]; then
-            scripts/desktop/package.sh windows in/zack-app.exe
-          else
-            scripts/desktop/package.sh "$SYSTEM" in/zack-app in/zack
-          fi
+        run: scripts/desktop/package.sh "$SYSTEM" in/zack-app in/zack
       - name: Forget the certificate
         if: always() && matrix.system == 'macos'
         run: |
@@ -244,7 +234,7 @@ jobs:
         run: |
           files=(
             zack-{aarch64,x86_64}-apple-darwin zack-x86_64-unknown-linux-gnu
-            Zack.dmg Zack-macos.zip Zack-windows-x64-setup.exe Zack-windows-x64.zip
+            Zack.dmg Zack-macos.zip
             Zack-linux-x64.{tar.gz,tar.zst,AppImage}
           )
           # Exactly these, nothing missing and nothing else.

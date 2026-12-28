@@ -14,6 +14,10 @@ const STRIP: f32 = 28.0;
 const CAPTION: f32 = 32.0;
 /// The close button starts on the same line as the wordmark and the icons below it.
 const LEFT: f32 = 16.0;
+/// Where the lights end, in points of the window.
+const LIGHTS: f32 = LEFT + 14.0;
+/// From the top of the sidebar header to its highest button.
+const HEAD: f32 = 10.0;
 /// Space around the panel where nothing else needs it.
 const MARGIN: f32 = 8.0;
 /// The collapsed sidebar.
@@ -58,11 +62,18 @@ pub struct Frame {
     pub top: f32,
 }
 impl Frame {
-    pub fn new(i: ChromeInsets) -> Self {
+    /// `zoom` is the size of one of our points in points of the window.
+    pub fn new(i: ChromeInsets, zoom: f32) -> Self {
         let (lead, trail) = (i.leading > 0.0, i.trailing > 0.0);
         Self {
             down: i.top,
-            strip: if lead { i.height } else { 0.0 },
+            // The buttons keep their size when we get smaller. The first button of the collapsed
+            // sidebar starts `HEAD` below the strip, and stays `MARGIN` away from the lights.
+            strip: if lead {
+                i.height.max((LIGHTS + MARGIN) / zoom - HEAD)
+            } else {
+                0.0
+            },
             // As much space right of the buttons as left of them.
             rail: if lead {
                 RAIL.max(i.leading + LEFT)
@@ -94,7 +105,7 @@ mod tests {
     use super::*;
 
     fn frame(name: &str) -> Frame {
-        Frame::new(pretend(name).unwrap())
+        Frame::new(pretend(name).unwrap(), 1.0)
     }
 
     #[test]
@@ -110,7 +121,7 @@ mod tests {
         let mut full = ChromeInsets::default();
         (full.height, full.top) = (STRIP, 38.0);
         assert_eq!(
-            Frame::new(full),
+            Frame::new(full, 1.0),
             Frame {
                 down: 38.0,
                 ..plain

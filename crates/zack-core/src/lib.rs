@@ -3,11 +3,13 @@ pub mod audit;
 pub mod auth;
 mod backlinks;
 pub mod connectors;
+pub mod contacts;
 mod index;
 pub mod issues;
 pub mod migrate_v1;
 pub mod projects;
 pub mod requests;
+pub mod rights;
 pub mod sweep;
 pub mod sync;
 use sqlx::{
@@ -48,6 +50,9 @@ pub struct Call<'a> {
     pub core: &'a Core,
     pub auth: Principal,
     pub idempotency_key: Option<&'a str>,
+    /// The owner of this agent wants to approve the write, so it becomes a suggestion. Only
+    /// [`rights::gate`] decides that.
+    pub waits: bool,
 }
 
 pub struct Envelope {
@@ -60,9 +65,57 @@ pub enum Output {
     SecretMap(SecretMap),
 }
 
-pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrateError> {
-    Migrator::new(path).await?.run(pool).await
+// With 2 s lock waits and pauses of 0.5, 1, 2 and then 4 s this is
+// 59.5 s of contention. Do not time out a successful long backfill.
+const MIGRATION_ATTEMPTS: usize = 12;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationFailure {
+    #[error(transparent)]
+    Sql(#[from] MigrateError),
+    #[error(
+        "migration lock contention persisted after {MIGRATION_ATTEMPTS} attempts. Retry after the competing transaction finishes. {0}"
+    )]
+    Busy(#[source] MigrateError),
 }
+
+pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrationFailure> {
+    let migrator = Migrator::new(path).await?;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        // A failed migration can leave SQLx's session advisory lock held.
+        // Never put this session, its timeout or its lock back in the pool.
+        let result = {
+            let mut conn = pool.acquire().await.map_err(MigrateError::from)?;
+            conn.close_on_drop();
+            sqlx::query("SET lock_timeout='2s'")
+                .execute(&mut *conn)
+                .await
+                .map_err(MigrateError::from)?;
+            migrator.run_direct(&mut *conn).await
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let busy = matches!(&error, MigrateError::Execute(e)|MigrateError::ExecuteMigration(e,_)
+                    if matches!(e.as_database_error().and_then(|d| d.code()).as_deref(),
+                        Some("55P03" | "40P01")));
+                if !busy {
+                    return Err(error.into());
+                }
+                if attempts == MIGRATION_ATTEMPTS {
+                    return Err(MigrationFailure::Busy(error));
+                }
+                // SQLx retries only unapplied files. A deadlock victim has
+                // already rolled back, so let old readers finish before retrying.
+                let pause = 500_u64 << (attempts - 1).min(3);
+                tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            }
+        }
+    }
+}
+
 impl Core {
     pub fn new(pool: PgPool, root: Option<VaultRoot>) -> Self {
         Self {
@@ -88,6 +141,19 @@ impl Core {
         envelope: Envelope,
         deadline: Deadline,
     ) -> Result<Output, ErrorCode> {
+        self.dispatch_at_restore(principal, envelope, deadline, None)
+            .await
+    }
+
+    /// An offline edit can name the restore generation in which it was queued.
+    /// After a restore, even the same revision can describe a different edit.
+    pub async fn dispatch_at_restore(
+        &self,
+        principal: Principal,
+        envelope: Envelope,
+        deadline: Deadline,
+        restores: Option<zack_proto::Seq>,
+    ) -> Result<Output, ErrorCode> {
         let work = async {
             // Waiting holds no transaction, so it cannot run inside the usual one.
             if let Input::RequestWait(input) = envelope.input {
@@ -95,13 +161,18 @@ impl Core {
                 let page = requests::wait(self, principal, *input, deadline).await?;
                 return Ok(Output::Public(access::json(&page)?));
             }
-            self.with_tx(principal, envelope).await
+            self.with_tx(principal, envelope, restores).await
         };
         tokio::time::timeout_at(deadline, work)
             .await
             .map_err(|_| ErrorCode::Unavailable)?
     }
-    async fn with_tx(&self, p: Principal, envelope: Envelope) -> Result<Output, ErrorCode> {
+    async fn with_tx(
+        &self,
+        p: Principal,
+        envelope: Envelope,
+        restores: Option<zack_proto::Seq>,
+    ) -> Result<Output, ErrorCode> {
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
             let _slot = read_slot().await;
@@ -112,6 +183,7 @@ impl Core {
                 core: self,
                 auth: p,
                 idempotency_key: envelope.idempotency_key.as_deref(),
+                waits: false,
             };
             let output = self.route(&mut tx, call, envelope.input).await?;
             tx.commit().await.map_err(access::db)?;
@@ -119,8 +191,11 @@ impl Core {
         }
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
         well_formed(&key)?;
-        let mut tx = self.write(p).await?;
-        let done = self.execute(&mut tx, p, envelope.input, key).await?;
+        let (mut tx, current) = self.write(p).await?;
+        let restored = restores.is_some_and(|value| value.get() != current);
+        let done = self
+            .execute(&mut tx, p, envelope.input, key, restored)
+            .await?;
         let hint = finish(&mut tx, p, std::slice::from_ref(&done)).await?;
         tx.commit().await.map_err(access::db)?;
         if let Some(hint) = hint {
@@ -180,19 +255,20 @@ impl Core {
             }
         }
         reach(0);
-        let mut tx = self.write(p).await?;
+        let (mut tx, _) = self.write(p).await?;
         if several || items[0].1 != outer_key {
             let call = Call {
                 core: self,
                 auth: p,
                 idempotency_key: Some(outer_key),
+                waits: false,
             };
             auth::prepare_batch(&mut tx, call, outer_key, &items).await?;
         }
         let mut done = Vec::with_capacity(items.len());
         for (n, (input, key)) in items.into_iter().enumerate() {
             reach(n);
-            let one = self.execute(&mut tx, p, input, key).await?;
+            let one = self.execute(&mut tx, p, input, key, false).await?;
             if several && one.receipt.is_some() && opened_review(&one) {
                 return Err(ErrorCode::InvalidInput);
             }
@@ -212,16 +288,16 @@ impl Core {
     }
 
     /// A transaction that holds the workspace lock to its end.
-    async fn write(&self, p: Principal) -> Result<Tx<'static>, ErrorCode> {
+    async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
         let mut tx = self.pool.begin().await.map_err(access::db)?;
         access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
-        sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        let restores = sqlx::query_scalar("SELECT restores FROM workspaces WHERE id=$1 FOR UPDATE")
             .bind(p.workspace)
             .fetch_optional(&mut *tx)
             .await
             .map_err(access::db)?
             .ok_or(ErrorCode::Forbidden)?;
-        Ok(tx)
+        Ok((tx, restores))
     }
 
     /// Run one write, or answer it from its receipt.
@@ -231,12 +307,15 @@ impl Core {
         p: Principal,
         input: Input,
         key: String,
+        restored: bool,
     ) -> Result<Done, ErrorCode> {
+        access::because(None);
         let op = input.name();
-        let call = Call {
+        let mut call = Call {
             core: self,
             auth: p,
             idempotency_key: Some(&key),
+            waits: false,
         };
         let digest = match auth::prepare_write(tx, call, &input, &key).await? {
             auth::Write::Replay(output) => {
@@ -247,11 +326,38 @@ impl Core {
                     receipt: None,
                 });
             }
+            // Only new work can overwrite a restored record. A committed
+            // retry must still return its receipt after a restore.
+            auth::Write::Fresh(_) if restored => return Err(ErrorCode::CursorExpired),
             auth::Write::Fresh(digest) => digest,
         };
+        // Before anything of the operation runs. A retry of what was already done got its answer above.
+        let viewer = access::Viewer::load(tx, p).await?;
+        call.waits = rights::gate(tx, &viewer, &input).await?;
+        // One open suggestion of a kind is enough. A second one would only be another card.
+        let wanted = rights::outline(&input);
+        let twin = match &wanted {
+            Some(wanted) => rights::twin(tx, p, wanted).await?,
+            None => None,
+        };
+        let creates = wanted.is_some_and(|w| w.creates());
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
-        let output = self.route(tx, call, input).await?;
+        let output = match self.route(tx, call, input).await {
+            // The first one reserved the id of this new record. That it exists is the answer.
+            Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
+                return Err(ErrorCode::InvalidTransition);
+            }
+            output => output?,
+        };
+        if twin.is_some() && waits(&output) {
+            return Err(ErrorCode::InvalidTransition);
+        }
+        // The operation had to make a card of it. If it did not, nothing happens at all.
+        if call.waits && !waits(&output) && !rights::own_step(&viewer, op, &output) {
+            access::because(access::Why::Switch);
+            return Err(ErrorCode::Forbidden);
+        }
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
@@ -316,6 +422,13 @@ impl Core {
             Input::CycleSave(v) => serde_json::to_value(projects::cycle_save(tx, call, *v).await?),
             Input::LabelSave(v) => serde_json::to_value(projects::label_save(tx, call, *v).await?),
             Input::ViewSave(v) => serde_json::to_value(projects::view_save(tx, call, *v).await?),
+            Input::ContactList(v) => {
+                serde_json::to_value(contacts::contact_list(tx, call, *v).await?)
+            }
+            Input::ContactSave(v) => {
+                serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
+            }
+            Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
@@ -529,10 +642,15 @@ fn opened_review(done: &Done) -> bool {
         return false;
     };
     match done.op {
-        "issue.create" | "issue.update" | "page.save" => value["type"] == "proposal",
+        "issue.create" | "issue.update" | "issue.transition" | "page.save" | "project.save"
+        | "label.save" => waits(&done.output),
         "request.claim" => value["state"] == "pending_release",
         _ => false,
     }
+}
+/// A proposal in place of the record that was to be written.
+fn waits(output: &Output) -> bool {
+    matches!(output, Output::Public(value) if value["type"] == "proposal")
 }
 
 #[derive(Debug, thiserror::Error)]

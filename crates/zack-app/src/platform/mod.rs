@@ -2,13 +2,17 @@
 //! `zack://` links, the remembered window, updates and context menus.
 //!
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
+mod alone;
+mod bench;
 pub mod context;
 pub mod frame;
 pub mod glass;
+mod install;
 pub mod leave;
 pub mod links;
 pub mod menu;
 pub mod notify;
+mod owned;
 pub mod update;
 pub mod window;
 
@@ -18,7 +22,7 @@ use std::path::PathBuf;
 
 /// Bundle id, taskbar identity and desktop entry. The id v1 shipped with, so the system treats an
 /// installed v2 as the same app.
-pub const APP_ID: &str = "io.github.duozokker.zack";
+pub use zack_proto::place::APP_ID;
 pub const NAME: &str = "Zack";
 pub const SCHEME: &str = "zack";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -54,7 +58,10 @@ impl Shell {
 
 /// Runs in every process first, before flags are read. An installer or updater step ends it here.
 pub fn boot() {
-    rune::handoff::Handoff::new().init();
+    leave::boot();
+    // Whatever this process starts must not take them for its own: a second Zack would end at once.
+    // SAFETY: the first thing `main` does, no other thread runs yet.
+    unsafe { rune::handoff::Handoff::new().init_scrubbing() };
     update::boot();
     rune::set_app_id(APP_ID);
     rune::url_schemes([SCHEME]);
@@ -67,17 +74,22 @@ pub fn still() -> bool {
             .any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--scene" | "--script"))
 }
 
-/// True if this process may open a window. A second plain launch hands its link to the first one.
-/// Launches with a server or profile flag ask for a window of their own.
-pub fn claim(own_window: bool) -> bool {
+/// True if this process may open a window. `what` names its workspace. A second launch for the same
+/// one hands its link to the first. The sample of `--mock` has none and always gets a window.
+/// An error says why not, and the person has seen it.
+pub fn claim(what: Option<&str>, dir: Option<&std::path::Path>) -> Result<bool, String> {
     if still() {
-        return true;
+        return Ok(true);
     }
-    if !own_window && !rune::single_instance(APP_ID) {
-        return false;
+    let first = leave::enter(dir).and_then(|()| what.map_or(Ok(true), |w| alone::claim(w, dir)));
+    let first = first.inspect_err(|e| {
+        rune_update::dialog::alert(rune_update::dialog::Kind::Error, NAME, e);
+    })?;
+    if !first {
+        return Ok(false);
     }
     notify::register();
-    true
+    Ok(true)
 }
 
 /// Adds the desktop to the app. `dir` is where the window is remembered.
@@ -96,10 +108,13 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         // The red button hides the window. The Dock icon brings it back.
         app = app.keep_running().on_close_request(leave::hide);
     }
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(install::refresh);
     let handle = app.handle();
     notify::on_click(handle.clone());
+    alone::listen(&handle);
     leave::on_signal(handle.clone());
-    let here = leave::Leave::new(dir.as_deref());
+    let here = leave::entered();
     let shell = handle.clone();
     app.on_window(move |w| {
         let w = w.clone();
@@ -121,6 +136,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         let _ = leave::save(s);
         window::save(s);
         s.shell.update.quitting();
+        alone::done();
     })
 }
 
@@ -144,21 +160,43 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let updated = update::poll(s, tx);
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
-    dressed | linked | updated | asked
+    let ended = leave::poll(s);
+    dressed | linked | updated | asked | ended
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The message boxes come from a library Windows only gives to a program that names it here.
+    /// Without this it does not start at all, the installer included.
+    #[test]
+    fn the_windows_manifest_names_what_the_message_boxes_need() {
+        let manifest = include_str!("../../assets/zack-app.manifest");
+        assert!(manifest.contains("Microsoft.Windows.Common-Controls\" version=\"6."));
+    }
+
     #[test]
     fn the_desktop_side_outlives_the_workspace_on_screen() {
         let mut s = State::mock();
         s.shell.focused = true;
-        s.shell.update.pretend_ready("9.9.9");
+        let offer = update::Offer::Restart("9.9.9".into());
+        s.shell.update.pretend(offer.clone());
         s.lock("Somebody else signed in".into());
-        assert!(s.shell.focused && s.shell.update.ready() == Some("9.9.9"));
-        s.apply(crate::state::Act::ResetDemo);
-        assert!(s.shell.focused && s.shell.update.ready() == Some("9.9.9"));
+        assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
+        // Nothing listens there, so the workspace never arrives.
+        let login = crate::sync::Login {
+            origin: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+            key: None,
+            profile: None,
+        };
+        s.signed_in(|| crate::sync::start(login, None, || {}), &[], None);
+        assert!(s.live.is_some());
+        assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
+        for act in [crate::state::Act::Sample, crate::state::Act::ResetDemo] {
+            s.apply(act);
+            assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
+        }
     }
 }

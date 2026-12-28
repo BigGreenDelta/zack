@@ -54,10 +54,29 @@ async fn activate(app: &App, ws: Id, on: bool) -> Result<(), ErrorCode> {
     tx.commit().await.map_err(db)
 }
 
-async fn start(app: &App) -> Result<Option<Id>, ErrorCode> {
+#[derive(Debug)]
+enum WorkerError {
+    Storage,
+    Installation,
+}
+
+impl From<ErrorCode> for WorkerError {
+    fn from(code: ErrorCode) -> Self {
+        match code {
+            Unavailable => Self::Storage,
+            _ => Self::Installation,
+        }
+    }
+}
+
+async fn start(app: &App) -> Result<Option<Id>, WorkerError> {
     let on = audience(app).is_some();
     let Some(ws) = app.home().await? else {
-        return if on { Err(NotFound) } else { Ok(None) };
+        return if on {
+            Err(WorkerError::Installation)
+        } else {
+            Ok(None)
+        };
     };
     activate(app, ws, on).await?;
     prune(app, ws).await?;
@@ -77,7 +96,10 @@ async fn start(app: &App) -> Result<Option<Id>, ErrorCode> {
         .map_err(db)?;
         drop(tx);
         if !known {
-            connect(app, ws, None, Secret::new(value.clone())?).await?;
+            // Provisioning can contact Slack. Preserve its longer cooldown.
+            connect(app, ws, None, Secret::new(value.clone())?)
+                .await
+                .map_err(|_| WorkerError::Installation)?;
         }
     }
     Ok(Some(ws))
@@ -117,15 +139,16 @@ pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
     while !*stop.borrow() {
         let result = tokio::spawn(worker(app.clone(), stop.clone())).await;
         app.slack.heartbeat.store(0, Ordering::Release);
-        if matches!(result, Ok(Ok(()))) {
-            return;
-        }
-        tracing::warn!("Slack worker unavailable, restarting");
-        let delay = if result.is_err() { 2 } else { 30 };
+        let delay = match result {
+            Ok(Ok(())) => return,
+            Ok(Err(WorkerError::Installation)) => 30,
+            Ok(Err(WorkerError::Storage)) | Err(_) => 2,
+        };
+        tracing::warn!(delay, "Slack worker unavailable, restarting");
         tokio::select! {_=stop.changed()=>return,_=tokio::time::sleep(Duration::from_secs(delay))=>{}}
     }
 }
-async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), ErrorCode> {
+async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), WorkerError> {
     let mut hints = app.core.subscribe_hints();
     let Some(ws) = start(&app).await? else {
         // Disabled installations still accumulate skipped rows.
@@ -685,7 +708,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             "key" => "Zack key request",
             _ => return Err(Skip("unsupported")),
         };
-        let text = if target
+        let mut text = if target
             && category == "ask"
             && (state == "fallback" || (state == "pending" && r.get::<bool, _>("timely")))
         {
@@ -694,13 +717,18 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                if options.len() <= 24
-                    && options
-                        .iter()
-                        .all(|o| o.as_str().is_some_and(|s| s.chars().count() <= 75))
+                // Drawn as on every card, and nobody agrees here to what cannot be seen either.
+                let labels: Option<Vec<_>> = options
+                    .iter()
+                    .map(|o| o.as_str().map(crate::spelled))
+                    .collect();
+                if let Some(labels) = labels
+                    && labels.len() <= 24
+                    && labels.iter().all(|s| s.chars().count() <= 75)
+                    && !crate::hides(&body)
                     && app.config.slack_signing_secret.is_some()
                 {
-                    for (i, label) in options.iter().enumerate() {
+                    for (i, label) in labels.iter().enumerate() {
                         buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
                           "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
                     }
@@ -737,6 +765,10 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         } else {
             return Err(Skip("superseded"));
         };
+        if target && category == "ask" && state == "fallback" {
+            // Without the words of the fallback, as for every other detail here.
+            text.push_str(" The deadline has passed. If the agent already went on, an answer now does not reach it by itself.");
+        }
         // The approval page belongs to the target, not the requester.
         let path = if target {
             format!("approve/{id}")
@@ -753,6 +785,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         "action_id":"zack.open","url":format!("{}/{path}",app.core.public_origin)}),
     );
     let mut blocks = vec![];
+    let text = crate::spelled(&text);
     let mut chars = text.chars();
     loop {
         let part: String = chars.by_ref().take(2900).collect();

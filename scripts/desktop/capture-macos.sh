@@ -23,6 +23,7 @@ check() { # check <what> <command…>
   local what=$1; shift
   if "$@" >/dev/null 2>&1; then note "ok    $what"; else note "FAIL  $what"; bad=1; fi
 }
+soon() { local n=$1; shift; for _ in $(seq "$n"); do ! "$@" > /dev/null 2>&1 || return 0; sleep 0.5; done; return 1; }
 near() { local d=$(($1 - $2)); [ "${d#-}" -le "${3:-3}" ]; }
 
 home() { # a fresh home: theme, accent, x, y, width, height
@@ -43,6 +44,7 @@ start() { # start [--env K=V]… [-- args]
 }
 win() { P=$(pid); W= X=0 Y=0 WW=0 H=0; [ -z "$P" ] || read -r W X Y WW H <<< "$(desk window "$P")"; }
 quit() { local p; p=$(pid); [ -z "$p" ] || { osascript -e "tell application id \"$id\" to quit" >/dev/null 2>&1; sleep 1; kill "$p" 2>/dev/null; sleep 0.3; }; }
+says() { desk tree "$(pid)" | grep -q "$1"; } # what a screen reader finds in our window
 gone() { [ -z "$(pid)" ]; }
 events() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $(pid)) to $1" 2>> "$work/osa.err"; }
 menu() { events "click menu item \"$2\" of menu \"$1\" of menu bar 1" > /dev/null; sleep "${3:-0.6}"; }
@@ -60,6 +62,10 @@ for picture in "/System/Library/Desktop Pictures"/*.heic "/System/Library/CoreSe
   [ ! -f "$picture" ] || { osascript -e "tell application \"System Events\" to set picture of every desktop to \"$picture\"" > /dev/null 2>&1; break; }
 done
 sleep 1
+
+said=$(desk icon "$app" "$out/icon.png" 2>&1)
+check "macOS shows the icon without a plate of its own" test $? = 0
+[ -z "$said" ] || note "$said"
 
 # Looks -----------------------------------------------------------------------------------------
 for look in "dark steel" "light steel" "black steel" "glass steel"; do
@@ -82,7 +88,16 @@ menu View "Collapse or Expand Sidebar"; desktop full-screen-collapsed
 menu View "Collapse or Expand Sidebar"
 events 'set value of attribute "AXFullScreen" of window 1 to false' > /dev/null; sleep 2.5
 shot after-full-screen
-for i in 1 2 3; do menu View "Zoom In" 0.3; done; shot zoom-largest
+largest() { # every answer of the open question can be pressed without scrolling, at the largest zoom
+  local answer
+  for i in 1 2 3 4; do menu View "Zoom In" 0.3; done
+  sleep 0.8; shot "$1"
+  for answer in "Release with key" "Release without key" "Keep it with"; do
+    note "$(desk inside "$(pid)" "$answer")"
+    check "$1: \"$answer\" is in the window" soon 10 desk inside "$(pid)" "$answer"
+  done
+}
+largest zoom-largest
 menu View "Actual Size" 0.3
 for i in 1 2; do menu View "Zoom Out" 0.3; done; shot zoom-smallest
 menu View "Actual Size"
@@ -112,6 +127,7 @@ for m in File View Go Help; do
   osascript -e 'tell application "System Events" to key code 53' > /dev/null 2>&1; wait $!; sleep 0.3
 done
 quit
+home dark steel 120 90 960 600; start -- --mock; largest zoom-largest-small; quit
 
 # Window and Dock ---------------------------------------------------------------------------------
 home dark steel 160 110 1200 760; start
@@ -123,13 +139,19 @@ open -a "$app"; sleep 1.5; win
 check "the Dock brings the window back" test -n "$W"
 open -a "$app"; sleep 1; open "zack://inbox"; sleep 1.5
 check "starting it again stays one app" test "$(pgrep -f "$app/Contents/MacOS/zack-app" | wc -l | tr -d ' ')" = 1
-open "zack://wiki"; sleep 1.5; shot link-wiki
-check "a zack:// link reaches the running app" test "$(pid)" = "$first"
+open "zack://wiki"
+check "a zack:// link reaches the app, and waits for the sign-in" soon 10 says "The link opens once you are signed in"
+shot link-waits
+check "it stays the same app" test "$(pid)" = "$first"
 desk drag $((X + 150)) $((Y + 12)) $((X + 190)) $((Y + 42)); sleep 1; win; place="$X $Y $WW $H"
 quit; check "quit ends it" gone
 start
 check "the window comes back where it was ($place, now $X $Y $WW $H)" test "$place" = "$X $Y $WW $H"
 quit
+home dark steel 160 110 1200 760; start -- --mock
+open "zack://wiki"
+check "with a workspace a link opens the page it names" soon 10 says "New page"
+shot link-wiki; quit
 
 # Needs you ---------------------------------------------------------------------------------------
 # A Mac in a data centre runs without Notification Center. A person's Mac always has it.
@@ -141,7 +163,6 @@ if ! pgrep -x NotificationCenter > /dev/null; then
   sleep 15
 fi
 nc=$(pgrep -x NotificationCenter | head -1)
-soon() { local n=$1; shift; for _ in $(seq "$n"); do ! "$@" > /dev/null 2>&1 || return 0; sleep 0.5; done; return 1; }
 badge() { osascript -e 'tell application "System Events" to tell process "Dock" to get value of attribute "AXStatusLabel" of (first UI element of list 1 whose name is "Zack")' 2>> "$work/osa.err"; }
 banner() { desk tree "$nc" | grep -q "Ship the importer today"; }
 front() { [ "$(osascript -e 'tell application "System Events" to get unix id of first process whose frontmost is true')" = "$(pid)" ]; }
@@ -163,6 +184,7 @@ check "a click on it is taken" desk press "$nc" "*Ship the importer today"
 sleep 2; win; desktop notification-clicked
 check "and brings the window back, in front" test -n "$W"
 check "Zack is the app in front" front
+check "the question it was about is open" soon 10 says "AXHeading.*Ship the importer today"
 sleep 4; note "app says: $(tr '\n' ' ' < "$work/app.out")"
 quit
 

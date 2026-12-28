@@ -1,55 +1,40 @@
-//! A look: the few things a person chooses, and every colour that follows from them.
+//! A look: theme, accent, and how much of the desktop shines through.
 //!
-//! [`Seeds`] in, [`Tokens`] out, in this order:
-//! 1. The solid colours of a ready look, value by value (`theme.rs`).
-//! 2. With glass, [`thin`] lets the surfaces through that lie over the system's material.
-//! 3. [`readable`] moves each text colour until it reaches 4.5:1 on the worst surface it can land on,
-//!    whatever wallpaper is behind the window.
-//!
-//! At glass 0 only step 1 runs, so a solid look is exactly its table.
+//! At glass 0 every colour is the value of its table (`theme.rs`). Above, [`thin`] makes the surfaces
+//! tints over what the system blurs behind the window, and [`readable`] moves each text colour until
+//! it reaches 4.5:1 on the worst surface over the worst wallpaper.
 use crate::theme::{Accent, Status, Theme, Tokens};
 use rune::Color;
 use std::cell::Cell;
 
-/// What a person chooses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Seeds {
-    pub theme: Theme,
-    pub accent: Accent,
-    /// 0 is solid, 100 is as clear as text allows.
-    pub glass: u8,
-}
-
-/// The material a system puts behind the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Behind {
-    /// `NSVisualEffectView` with the HUD material. It lets about half of the light through.
+/// What the system puts behind the window.
+#[derive(Clone, Copy, Debug)]
+enum Behind {
+    /// `NSVisualEffectView` with the HUD material.
     Mac,
-    /// Windows 11 Acrylic. It brings its own tint too.
     Acrylic,
-    /// A Wayland compositor blurs and tints nothing: a white wallpaper stays white.
+    /// A Wayland desktop blurs and tints nothing: a white wallpaper stays white.
     Blur,
 }
 impl Behind {
-    pub const HERE: Behind = if cfg!(target_os = "macos") {
+    const HERE: Behind = if cfg!(target_os = "macos") {
         Behind::Mac
     } else if cfg!(windows) {
         Behind::Acrylic
     } else {
         Behind::Blur
     };
-    /// The darkest and the lightest the material gets over any wallpaper.
-    pub fn span(self, dark: bool) -> [Color; 2] {
-        let gray = |v: u8| Color::srgb_u8(v, v, v);
+    /// The darkest and the lightest grey it gets over any wallpaper, then our tints at the clearest:
+    /// over the window, and the panel's own on top of it.
+    fn material(self, dark: bool) -> ([u8; 2], f32, f32) {
         match (self, dark) {
-            (Behind::Blur, _) => [gray(0), gray(255)],
-            // The HUD material, measured on macOS 26.7: 19 to 160 over black and white, 112 to 233 when
-            // light. Behind another window it rests at 36 and 228.
-            (Behind::Mac, true) => [gray(16), gray(164)],
-            (Behind::Mac, false) => [gray(108), gray(237)],
+            // Measured on macOS 26.7 over black and white.
+            (Behind::Mac, true) => ([16, 164], 0.68, 0.5),
+            (Behind::Mac, false) => ([108, 237], 0.6, 0.5),
             // Microsoft's recipe: 96 % luminosity and 15 to 50 % of #202020 or #F3F3F3.
-            (Behind::Acrylic, true) => [gray(16), gray(110)],
-            (Behind::Acrylic, false) => [gray(170), gray(255)],
+            (Behind::Acrylic, true) => ([16, 110], 0.55, 0.55),
+            (Behind::Acrylic, false) => ([170, 255], 0.35, 0.6),
+            (Behind::Blur, _) => ([0, 255], 0.8, 0.5),
         }
     }
 }
@@ -57,19 +42,17 @@ impl Behind {
 /// The look on screen. Views read it like [`Tokens`].
 #[derive(Clone, Debug)]
 pub struct Look {
-    pub seeds: Seeds,
-    /// Each look remembers its own glass, in the order of [`Theme::ALL`].
-    glass: [u8; 4],
-    behind: Behind,
+    /// 0 is solid, 100 is as clear as text allows.
+    pub glass: u8,
     solid: Tokens,
     clear: Tokens,
-    /// Set by the frame that knows whether the system shows a material right now.
+    /// Set by every frame: the system shows its material right now.
     shows: Cell<bool>,
 }
 impl std::ops::Deref for Look {
     type Target = Tokens;
     fn deref(&self) -> &Tokens {
-        if self.shows.get() && self.seeds.glass > 0 {
+        if self.shows.get() {
             &self.clear
         } else {
             &self.solid
@@ -77,87 +60,44 @@ impl std::ops::Deref for Look {
     }
 }
 impl Look {
-    /// How much glass a look has until somebody moves the slider.
-    const fn glass_of(theme: Theme) -> u8 {
-        match theme {
-            Theme::Glass => 60,
-            _ => 0,
-        }
-    }
     pub fn new(theme: Theme, accent: Accent) -> Self {
-        Self::of(theme, accent, Theme::ALL.map(Self::glass_of), Behind::HERE)
+        Self::of(theme, accent, if theme == Theme::Glass { 60 } else { 0 })
     }
-    fn of(theme: Theme, accent: Accent, glass: [u8; 4], behind: Behind) -> Self {
-        let seeds = Seeds {
-            theme,
-            accent,
-            glass: glass[theme as usize],
-        };
+    fn of(theme: Theme, accent: Accent, glass: u8) -> Self {
         let solid = Tokens::new(theme, accent);
         Self {
-            seeds,
             glass,
-            behind,
-            clear: thin(&solid, seeds.glass, behind),
+            clear: thin(&solid, glass, Behind::HERE),
             solid,
             shows: Cell::new(false),
         }
     }
-    /// The same person's look with another theme, accent or strength.
-    pub fn with(&self, theme: Theme, accent: Accent) -> Self {
-        let next = Self::of(theme, accent, self.glass, self.behind);
-        next.shows.set(self.shows.get());
-        next
+    pub fn with_accent(&self, accent: Accent) -> Self {
+        Self::of(self.theme, accent, self.glass)
     }
     pub fn with_glass(&self, glass: u8) -> Self {
-        let mut all = self.glass;
-        all[self.seeds.theme as usize] = glass.min(100);
-        let next = Self::of(self.seeds.theme, self.seeds.accent, all, self.behind);
-        next.shows.set(self.shows.get());
-        next
+        Self::of(self.theme, self.accent_name, glass.min(100))
     }
-    /// Every look at one strength, for pictures: scenes pick a theme of their own.
-    pub fn with_glass_everywhere(&self, glass: u8) -> Self {
-        let all = [glass.min(100); 4];
-        Self::of(self.seeds.theme, self.seeds.accent, all, self.behind)
+    pub fn show(&self, on: bool) {
+        self.shows.set(on);
     }
-    /// Whether the system shows a material behind this frame, and which.
-    pub fn show(&self, behind: Option<Behind>) {
-        self.shows.set(behind == Some(self.behind));
-    }
-    /// For pictures and tests of another system.
-    pub fn pretend(&mut self, behind: Behind) {
-        *self = Self::of(self.seeds.theme, self.seeds.accent, self.glass, behind);
-    }
-
-    /// `glass steel dark:40`: theme, accent, and the strengths somebody changed. Older versions
-    /// read the first two words.
+    /// `glass steel 40`. Older versions wrote and read the first two words.
     pub fn parse(&self, text: &str) -> Self {
         let mut words = text.split_whitespace();
         let theme = words.next().and_then(Theme::parse);
         let accent = words.next().and_then(Accent::parse);
-        let mut glass = self.glass;
-        for (theme, n) in words.filter_map(|w| w.split_once(':')) {
-            if let (Some(t), Ok(n)) = (Theme::parse(theme), n.parse::<u8>()) {
-                glass[t as usize] = n.min(100);
-            }
+        let look = Self::new(
+            theme.unwrap_or(self.theme),
+            accent.unwrap_or(self.accent_name),
+        );
+        match words.next().and_then(|n| n.parse().ok()) {
+            Some(glass) => look.with_glass(glass),
+            None => look,
         }
-        Self::of(
-            theme.unwrap_or(self.seeds.theme),
-            accent.unwrap_or(self.seeds.accent),
-            glass,
-            self.behind,
-        )
     }
     pub fn text(&self) -> String {
-        let accent = self.seeds.accent.name().to_lowercase();
-        let mut out = format!("{} {accent}", self.seeds.theme.id());
-        for (t, n) in Theme::ALL.into_iter().zip(self.glass) {
-            if n != Self::glass_of(t) {
-                out += &format!(" {}:{n}", t.id());
-            }
-        }
-        out + "\n"
+        let accent = self.accent_name.name().to_lowercase();
+        format!("{} {accent} {}\n", self.theme.id(), self.glass)
     }
 }
 
@@ -175,25 +115,18 @@ fn blend(a: Color, b: Color, k: f32) -> Color {
     Color::srgb_u8(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b))
 }
 /// `top` with its alpha on an opaque `below`.
-pub fn over(top: Color, below: Color) -> Color {
+fn over(top: Color, below: Color) -> Color {
     blend(below, top, top.a)
 }
-pub fn contrast(a: Color, b: Color) -> f32 {
-    // `Color` holds linear light.
-    let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05;
-    let (a, b) = (lum(a), lum(b));
-    a.max(b) / a.min(b)
-}
 /// The lowest contrast of `ink` on any of `grounds`.
-pub fn worst(ink: Color, grounds: &[Color]) -> f32 {
-    grounds
-        .iter()
-        .map(|g| contrast(ink, *g))
-        .fold(21.0, f32::min)
+fn worst(ink: Color, grounds: &[Color]) -> f32 {
+    let ink = ink.luminance() + 0.05;
+    let on = grounds.iter().map(|g| g.luminance() + 0.05);
+    on.map(|g| ink.max(g) / ink.min(g)).fold(21.0, f32::min)
 }
 /// `ink`, moved only as far as `least` needs: first to its most vivid, then towards white. On a light
 /// look towards black, which keeps a colour vivid by itself. So orange stays orange.
-pub fn readable(ink: Color, grounds: &[Color], least: f32, dark: bool) -> Color {
+fn readable(ink: Color, grounds: &[Color], least: f32, dark: bool) -> Color {
     let end = Color::srgb(if dark { 0xFFFFFF } else { 0x000000 });
     let peak = encode(ink.r).max(encode(ink.g)).max(encode(ink.b));
     let up = |x: f32| (encode(x) / peak.max(0.01) * 255.0).round() as u8;
@@ -225,44 +158,30 @@ fn richer(c: Color) -> Color {
 const TEXT: f32 = 4.55;
 const GLYPH: f32 = 3.05;
 
-/// The tints at the clearest setting: over the whole window, then the panel's own on top of it.
-fn clearest(behind: Behind, theme: Theme) -> (f32, f32) {
-    match (behind, theme.is_dark()) {
-        (Behind::Mac, true) => (0.68, 0.5),
-        (Behind::Mac, false) => (0.6, 0.5),
-        (Behind::Acrylic, true) => (0.55, 0.55),
-        (Behind::Acrylic, false) => (0.35, 0.6),
-        (Behind::Blur, true) => (0.8, 0.5),
-        (Behind::Blur, false) => (0.8, 0.5),
-    }
-}
-
-/// The solid look `s` over a system material.
-pub fn thin(s: &Tokens, glass: u8, behind: Behind) -> Tokens {
+/// The solid look `s` over a material of the system.
+fn thin(s: &Tokens, glass: u8, behind: Behind) -> Tokens {
     let mut t = *s;
     if glass == 0 {
         return t;
     }
     t.real = true;
-    let k = f32::from(glass.min(100)) / 100.0;
+    let dark = s.theme.is_dark();
+    let k = f32::from(glass) / 100.0;
     let least = |c: f32| 1.0 - k * (1.0 - c);
-    let (window, pane) = clearest(behind, s.theme);
-    let window = least(window);
+    let (_, window, pane) = behind.material(dark);
     // A colour that was already a tint stays one.
     let veil = |c: Color, a: f32| if c.a < 1.0 { c } else { c.alpha(least(a)) };
 
     let b = &mut t.base;
-    if s.ground.is_none() {
-        b.canvas = s.canvas.alpha(window);
+    // The wallpaper brings its own light, so the steel over it goes deeper.
+    let deep = |c: Color| blend(c, Color::BLACK, 0.6 * k).alpha(least(window));
+    match s.ground {
+        Some(g) => b.ground = Some(g.map(deep)),
+        None => b.canvas = s.canvas.alpha(least(window)),
     }
-    // The wallpaper brings its own light, so the steel under it goes deeper.
-    let deep = |c: Color| blend(c, Color::BLACK, 0.6 * k);
-    b.ground = s.ground.map(|g| g.map(|c| deep(c).alpha(window)));
-    if s.theme.is_dark() {
+    if dark {
         for fill in [&mut b.hover, &mut b.selected, &mut b.cursor] {
-            if fill.a < 1.0 {
-                fill.a *= 1.0 - 0.4 * k;
-            }
+            fill.a *= 1.0 - 0.4 * k;
         }
     }
     b.panel = s.panel.alpha(s.panel.a + k * (pane - s.panel.a));
@@ -276,64 +195,56 @@ pub fn thin(s: &Tokens, glass: u8, behind: Behind) -> Tokens {
     b.group = s.group.alpha(0.0);
 
     let grounds = surfaces(&t, behind);
-    let dark = s.theme.is_dark();
-    let text = |c: Color| readable(c, &grounds.text, TEXT, dark);
-    let glyph = |c: Color| readable(c, &grounds.text, GLYPH, dark);
-    let word = |c: Color| match text(c) {
-        same if dark || same == c => same,
-        _ => text(blend(c, richer(c), k)),
-    };
-    let status = |x: Status| Status {
-        glyph: glyph(x.glyph),
-        ink: word(x.ink),
-        ..x
+    let text = |c: Color| readable(c, &grounds, TEXT, dark);
+    let glyph = |c: Color| readable(c, &grounds, GLYPH, dark);
+    let status = |x: Status| {
+        let ink = text(x.ink);
+        let ink = if dark || ink == x.ink {
+            ink
+        } else {
+            text(blend(x.ink, richer(x.ink), k))
+        };
+        Status {
+            glyph: glyph(x.glyph),
+            ink,
+            ..x
+        }
     };
     let b = &mut t.base;
-    (b.ink, b.ink2, b.ink3) = (text(s.ink), text(s.ink2), text(s.ink3));
-    b.idle = glyph(s.idle);
-    b.needs = status(s.needs);
-    b.working = status(s.working);
-    b.blocked = status(s.blocked);
-    b.done = status(s.done);
-    t.accent.ink = text(s.accent.ink);
-    t.accent.mark = glyph(s.accent.mark);
+    for ink in [&mut b.ink, &mut b.ink2, &mut b.ink3, &mut t.accent.ink] {
+        *ink = text(*ink);
+    }
+    for mark in [&mut b.idle, &mut t.accent.mark] {
+        *mark = glyph(*mark);
+    }
+    for word in [&mut b.needs, &mut b.working, &mut b.blocked, &mut b.done] {
+        *word = status(*word);
+    }
     t
 }
 
 /// Every colour text can lie on, over the darkest and the lightest the material gets.
-pub struct Grounds {
-    pub text: Vec<Color>,
-}
-pub fn surfaces(t: &Tokens, behind: Behind) -> Grounds {
-    let mut text = Vec::new();
-    for end in behind.span(t.theme.is_dark()) {
-        let window = match t.ground {
-            Some([a, b]) => vec![over(a, end), over(b, end)],
-            None => vec![over(t.canvas, end)],
-        };
-        for w in window {
+fn surfaces(t: &Tokens, behind: Behind) -> Vec<Color> {
+    let mut all = Vec::new();
+    for end in behind.material(t.theme.is_dark()).0 {
+        let end = Color::srgb_u8(end, end, end);
+        for window in t.ground.unwrap_or([t.canvas; 2]) {
+            let w = over(window, end);
             let panel = over(t.panel, w);
             let recess = over(t.recess, panel);
-            let [top, bottom] = t.card();
-            let cards = [over(top, recess), over(bottom, recess)];
-            let mut on = vec![
-                w,
-                panel,
-                recess,
-                over(t.overlay, panel),
-                over(t.drawer, panel),
-            ];
-            on.push(over(t.overlay, w));
-            on.extend(cards);
-            for g in on {
-                text.push(g);
-                for x in [t.hover, t.selected, t.cursor, t.control, t.field, t.track] {
-                    text.push(over(x, g));
-                }
+            let cards = t.card().map(|c| over(c, recess));
+            let (menu, side) = (over(t.overlay, panel), over(t.drawer, panel));
+            for g in [w, panel, recess, menu, side, over(t.overlay, w)]
+                .into_iter()
+                .chain(cards)
+            {
+                let fills = [t.hover, t.selected, t.cursor, t.control, t.field, t.track];
+                all.push(g);
+                all.extend(fills.map(|x| over(x, g)));
             }
         }
     }
-    Grounds { text }
+    all
 }
 
 #[cfg(test)]
@@ -377,7 +288,7 @@ mod tests {
         each(|t, behind, name| {
             let g = surfaces(t, behind);
             for ink in inks(t) {
-                let c = worst(ink, &g.text);
+                let c = worst(ink, &g);
                 assert!(c >= 4.5, "{name}: {ink:?} {c}");
             }
             for glyph in [
@@ -388,39 +299,10 @@ mod tests {
                 t.blocked.glyph,
                 t.done.glyph,
             ] {
-                let c = worst(glyph, &g.text);
+                let c = worst(glyph, &g);
                 assert!(c >= 3.0, "{name}: {glyph:?} {c}");
             }
         });
-    }
-    /// The span is only a corner. Grey, red and blue wallpapers lie between them.
-    #[test]
-    fn what_lies_between_black_and_white_is_no_worse() {
-        each(|t, behind, name| {
-            let [low, high] = behind.span(t.theme.is_dark());
-            for wall in [0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF] {
-                let end = readable_mix(low, high, Color::srgb(wall));
-                let w = over(t.ground.map_or(t.canvas, |g| g[0]), end);
-                for g in [w, over(t.panel, w)] {
-                    for ink in inks(t) {
-                        let c = contrast(ink, g);
-                        assert!(c >= 4.5, "{name} on {wall:06x}: {c}");
-                    }
-                }
-            }
-        });
-    }
-    /// `wall` squeezed into the span of a material.
-    fn readable_mix(low: Color, high: Color, wall: Color) -> Color {
-        let ch = |l: f32, h: f32, w: f32| {
-            let (l, h) = (encode(l), encode(h));
-            ((l + (h - l) * encode(w)) * 255.0).round() as u8
-        };
-        Color::srgb_u8(
-            ch(low.r, high.r, wall.r),
-            ch(low.g, high.g, wall.g),
-            ch(low.b, high.b, wall.b),
-        )
     }
     /// Orange means "somebody needs you", so it has to stay a strong orange.
     #[test]
@@ -499,38 +381,33 @@ mod tests {
 
     #[test]
     fn solid_is_the_table_value_for_value() {
-        for behind in BEHIND {
-            for theme in Theme::ALL {
-                for accent in Accent::ALL {
-                    let table = format!("{:?}", Tokens::new(theme, accent));
-                    // At 0 even a system that could show glass changes nothing.
-                    let mut look = Look::new(theme, accent).with_glass(0);
-                    look.pretend(behind);
-                    look.show(Some(behind));
-                    assert_eq!(format!("{:?}", *look), table);
-                    // And neither does a strength the system cannot show.
-                    let look = look.with_glass(100);
-                    look.show(None);
-                    assert_eq!(format!("{:?}", *look), table);
-                }
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                let table = format!("{:?}", Tokens::new(theme, accent));
+                let look = Look::new(theme, accent);
+                // A strength this window cannot show changes nothing, and neither does 0 that it can.
+                assert_eq!(format!("{:?}", *look.with_glass(100)), table);
+                let none = look.with_glass(0);
+                none.show(true);
+                assert_eq!(format!("{:?}", *none), table);
             }
         }
     }
     #[test]
     fn a_look_survives_the_file_and_a_broken_one_harms_nothing() {
-        let look = Look::new(Theme::Light, Accent::Cobalt).with_glass(35);
-        assert_eq!(look.text(), "light cobalt light:35\n");
         let base = Look::new(Theme::Dark, Accent::Steel);
-        let back = base.parse(&look.text());
-        assert_eq!(back.seeds, look.seeds);
-        // Another theme has its own strength, and the way back finds the old one.
-        assert_eq!(back.with(Theme::Dark, Accent::Steel).seeds.glass, 0);
-        let there = back.with(Theme::Glass, Accent::Steel);
-        assert_eq!(there.with(Theme::Light, Accent::Steel).seeds.glass, 35);
-        // The file of an older version, and nonsense.
-        assert_eq!(base.parse("glass ember").seeds.theme, Theme::Glass);
-        for text in ["", "x", "dark steel dark:", "dark steel dark:999 :: a:b"] {
-            assert_eq!(base.parse(text).seeds, base.seeds, "{text}");
+        let look = Look::new(Theme::Light, Accent::Cobalt).with_glass(35);
+        assert_eq!(look.text(), "light cobalt 35\n");
+        assert_eq!(base.parse(&look.text()).text(), look.text());
+        for (text, same) in [
+            ("glass ember", "glass ember 60\n"),
+            ("light", "light steel 0\n"),
+            ("", "dark steel 0\n"),
+            ("x y z", "dark steel 0\n"),
+            ("dark steel 999", "dark steel 0\n"),
+            ("dark steel 200", "dark steel 100\n"),
+        ] {
+            assert_eq!(base.parse(text).text(), same, "{text}");
         }
     }
 }

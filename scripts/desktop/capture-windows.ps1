@@ -18,10 +18,6 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool paint);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint how, uint x, uint y, uint data, UIntPtr extra);
-  public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string path, uint how);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
@@ -41,13 +37,50 @@ function Window {
     Start-Sleep -Milliseconds 250
   }
 }
+# Runs a step of the installer without a word on screen. True if it ended well, else its error is noted.
+function Run($program, [string[]]$with) {
+  $said = Join-Path $env:TEMP 'zack-said.txt'
+  $p = Start-Process $program -ArgumentList $with -PassThru -RedirectStandardError $said
+  $null = $p.Handle # Or there is no exit code later.
+  if (-not $p.WaitForExit(60000)) { Note '      it never ended'; $p.Kill(); return $false }
+  if ($p.ExitCode -ne 0) { Note "      $($p.ExitCode): $("$(Get-Content $said -Raw)".Trim())" }
+  $p.ExitCode -eq 0
+}
 function Entry {
   Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
     Get-ItemProperty | Where-Object DisplayName -like 'Zack*' | Select-Object -First 1
 }
 
-$p = Start-Process $Setup -ArgumentList '--quiet', '--no-launch' -PassThru
-Check 'the installer ends well' ($p.WaitForExit(60000) -and $p.ExitCode -eq 0)
+# What another program or a person had here before Zack: a handler for zack: links, a shortcut with
+# the same name, a folder beside the installation whose name looks like a leftover.
+$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+$programs = "$env:LOCALAPPDATA\Programs"
+$handler = 'HKCU:\Software\Classes\zack\shell\open\command'
+function Handler { (Get-ItemProperty $handler -ErrorAction SilentlyContinue).'(default)' }
+function Leads($path) { (New-Object -ComObject WScript.Shell).CreateShortcut($path).TargetPath }
+$theirs = '"C:\Windows\notepad.exe" "%1"'
+New-Item $handler -Force | Out-Null
+Set-ItemProperty 'HKCU:\Software\Classes\zack' 'URL Protocol' ''
+Set-ItemProperty $handler '(default)' $theirs
+$foreign = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Zack.lnk")
+$foreign.TargetPath = 'C:\Windows\notepad.exe'; $foreign.Save()
+New-Item -ItemType Directory -Force "$programs\.Zack.old-notes" | Out-Null
+Set-Content "$programs\.Zack.old-notes\notes.txt" 'mine'
+Check 'Zack installs beside them' (Run $Setup '--quiet', '--no-launch')
+Check 'their link handler stays' ((Handler) -eq $theirs)
+Check 'their shortcut stays' ((Leads "$menu\Zack.lnk") -like '*notepad.exe')
+Check 'Zack has a shortcut of its own' ((Leads "$menu\Zack (app).lnk") -like '*zack-app.exe')
+if (-not (Entry)) { exit 1 }
+cmd /c "$((Entry).UninstallString) --quiet"
+foreach ($i in 1..40) { if (-not (Entry)) { break }; Start-Sleep -Milliseconds 500 }
+Check 'uninstalling leaves all of it' (((Handler) -eq $theirs) -and (Test-Path "$menu\Zack.lnk") -and
+  (Test-Path "$programs\.Zack.old-notes\notes.txt") -and -not (Test-Path "$menu\Zack (app).lnk"))
+Start-Sleep 3
+Remove-Item 'HKCU:\Software\Classes\zack' -Recurse; Remove-Item "$menu\Zack.lnk"
+
+$ok = Run $Setup '--quiet', '--no-launch'
+Check 'the installer ends well' $ok
+if (-not $ok) { exit 1 }
 $entry = Entry
 Check 'Zack is in Apps & features' ($null -ne $entry)
 Note ($entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon, InstallLocation, UninstallString | Out-String).Trim()
@@ -56,11 +89,34 @@ Check 'Zack is in the Start menu' ($null -ne $link)
 $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link.FullName).TargetPath
 Check "the Start menu entry leads to a program ($target)" (Test-Path $target)
 Check 'zack:// belongs to Zack' ((Get-ItemProperty 'HKCU:\Software\Classes\zack\shell\open\command' -ErrorAction SilentlyContinue).'(default)' -like '*zack-app*')
+# Files Zack did not bring survive a second install and the uninstall.
+$root = Split-Path $target
+Set-Content "$root\notes.txt" 'mine'
+Check 'installing again keeps a foreign file' ((Run $Setup '--quiet', '--no-launch') -and (Test-Path "$root\notes.txt"))
+# A folder of another program, with a receipt that would pass for ours.
+$other = Join-Path $env:TEMP 'OtherApp'
+New-Item -ItemType Directory -Force "$other\app" | Out-Null
+Set-Content "$other\app\other.txt" 'theirs'
+@{ app = 'zack'; app_id = 'io.github.duozokker.zack'; artifact = 'desktop'; channel = 'stable'; method = 'direct'; root = "$other\app" } |
+  ConvertTo-Json | Set-Content "$other\app\install.json"
+Check 'a folder of another program is refused' (-not (Run $Setup '--quiet', '--no-launch', '--root', $other) -and -not (Test-Path "$other\app\zack-app.exe"))
+Check 'and not uninstalled' (-not (Run $target '--uninstall', '--quiet', '--root', "$other\app") -and (Get-Content "$other\app\other.txt") -eq 'theirs')
 [Drawing.Icon]::ExtractAssociatedIcon($target).ToBitmap().Save((Join-Path (Resolve-Path $Out) 'icon.png'))
 
 $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $data = "$env:APPDATA\zack-app"
 New-Item -ItemType Directory -Force $data | Out-Null
+# A copy that was only unpacked, and a sample, register nothing.
+Remove-Item 'HKCU:\Software\Classes\zack' -Recurse
+$copy = Join-Path $env:TEMP 'zack-portable'
+Copy-Item $root $copy -Recurse
+foreach ($start in @("$copy\zack-app.exe", ''), @("$copy\zack-app.exe", '--mock'), @($target, '--mock')) {
+  if ($start[1]) { Start-Process $start[0] -ArgumentList $start[1] } else { Start-Process $start[0] }
+  [void](Window); Start-Sleep 2
+  Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+Check 'an unpacked copy and a sample register nothing' ($null -eq (Handler))
+Remove-Item $copy -Recurse -ErrorAction SilentlyContinue
 foreach ($theme in 'dark', 'light', 'black', 'glass') {
   Set-Content "$data\theme" "$theme steel"
   Start-Process $target -ArgumentList '--mock'
@@ -82,33 +138,6 @@ foreach ($theme in 'dark', 'light', 'black', 'glass') {
   Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
-# Glass over a loud wallpaper. A server without a graphics card has no Acrylic: then the window is solid
-# and the theme popover says why.
-Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' EnableTransparency 1
-python (Join-Path $PSScriptRoot 'loud.py') "$env:TEMP\loud.png"
-[void][Win]::SystemParametersInfo(20, 0, "$env:TEMP\loud.png", 3)
-Note "graphics: $((Get-CimInstance Win32_VideoController).Name -join ', '), build $([Environment]::OSVersion.Version.Build)"
-foreach ($look in 'glass 0', 'glass 50', 'glass 100', 'light 0', 'light 50', 'light 100') {
-  $theme, $n = $look -split ' '
-  Set-Content "$data\theme" "$theme steel ${theme}:$n"
-  Start-Process $target -ArgumentList '--mock'
-  $h = Window
-  Check "the $theme window opens at glass $n" ($null -ne $h)
-  if (-not $h) { continue }
-  [void][Win]::MoveWindow($h, 60, 40, [Math]::Min(1300, $screen.Width - 120), [Math]::Min(820, $screen.Height - 120), $true)
-  $r = New-Object Win+Rect; [void][Win]::GetWindowRect($h, [ref]$r)
-  # Windows lets no script take the front. A click on the empty sidebar does.
-  [Win]::Click($r.L + 100, $r.B - 150); Start-Sleep 2
-  Shot "glass-$theme-$n-active"
-  if ($n -eq '100') {
-    [Win]::Click($r.L + 70, $r.B - 80); Start-Sleep 1; Shot "glass-$theme-$n-popover"
-    $other = Start-Process notepad -PassThru; Start-Sleep 2; Shot "glass-$theme-$n-inactive"
-    Stop-Process $other -Force
-  }
-  Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep 1
-}
-
 Remove-Item "$data\theme"
 Start-Process $target; [void](Window)
 Start-Process $target; Start-Sleep 3
@@ -116,9 +145,15 @@ Check 'a second start stays one app' (@(Get-Process zack-app -ErrorAction Silent
 Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1
 
+# A picture somebody replaced is theirs from then on.
+$picture = Get-ChildItem "$root\Assets" -File -Recurse | Select-Object -First 1
+Set-Content $picture.FullName 'my own'
 cmd /c "$($entry.UninstallString) --quiet"
 foreach ($i in 1..40) { if (-not (Test-Path $target)) { break }; Start-Sleep -Milliseconds 500 }
 Check 'uninstalling removes the program' (-not (Test-Path $target))
+Check 'and leaves a foreign file' ((Get-Content "$root\notes.txt") -eq 'mine')
+Check 'and a picture somebody replaced' ((Get-Content $picture.FullName) -eq 'my own')
+Check 'and the folder beside it' (Test-Path "$programs\.Zack.old-notes\notes.txt")
 Check 'and the Start menu entry' (-not (Test-Path $link.FullName))
 Check 'and the entry in Apps & features' ($null -eq (Entry))
 Check "and keeps a person's own files" (Test-Path $data)

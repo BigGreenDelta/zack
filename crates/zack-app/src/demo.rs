@@ -13,6 +13,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         id: s(id),
         name: s(name),
         human,
+        boss: String::new(),
         short: s(short),
         remote: None,
     }
@@ -50,6 +51,7 @@ fn opt(label: &str, note: &str, on: bool) -> Opt {
         label: s(label),
         note: s(note),
         on,
+        does: Does::Answer,
     }
 }
 fn quiet(id: &str, issue: &str, from: &str, at: &str, q: &str, text: &str) -> Quiet {
@@ -60,7 +62,10 @@ fn quiet(id: &str, issue: &str, from: &str, at: &str, q: &str, text: &str) -> Qu
         at: s(at),
         q: s(q),
         text: s(text),
+        went: String::new(),
+        line: String::new(),
         receipt: Receipt::None,
+        made: None,
     }
 }
 fn fact(date: &str, text: &str, source: &str, superseded: Option<&str>) -> Fact {
@@ -237,6 +242,7 @@ pub fn db() -> Db {
             },
         ],
         pages: pages(),
+        contacts: contacts(),
         timeline: Timeline {
             months: [
                 ("Nov", 0),
@@ -269,8 +275,116 @@ pub fn db() -> Db {
         .filter(|i| !i.draft && !["Z-57", "Z-62", "Z-35", "Z-36"].contains(&i.id.as_str()))
         .map(|i| i.id.clone())
         .collect();
+    if let Some(i) = db.issue_mut("Z-58") {
+        i.due = Some(Due {
+            label: s("Dec 30"),
+            day: 59,
+        });
+    }
     db.derive();
     db
+}
+
+/// The shops of the pilot. Every address ends in a domain that belongs to nobody.
+fn contacts() -> Vec<Contact> {
+    let one = |id: &str, name: &str, company: &str, stage, owner: &str, next: &str| Contact {
+        id: s(id),
+        project: s("checkout"),
+        name: s(name),
+        company: s(company),
+        email: format!("{id}@example.com"),
+        phone: String::new(),
+        stage,
+        owner: s(owner),
+        creator: s("leo"),
+        next: s(next),
+        private: false,
+        notes: vec![],
+        up: String::new(),
+        remote: None,
+    };
+    let note = |who: &str, at: &str, meeting, with: &[&str], text: &str| Note {
+        id: format!("{who} {at}"),
+        rev: String::new(),
+        meeting,
+        at: s(at),
+        text: s(text),
+        with: list(with),
+        who: s(who),
+    };
+    vec![
+        Contact {
+            phone: s("+49 30 5550 142"),
+            up: s("5d"),
+            notes: vec![
+                note(
+                    "claude-mara",
+                    "Dec 22",
+                    true,
+                    &["Lena Vogt", "Mara"],
+                    "Takes cards at the counter only. Wants to start with gift boxes in January. Needs the receipt with VAT per line, see [[Z-45]].",
+                ),
+                note(
+                    "mara",
+                    "Dec 9",
+                    false,
+                    &[],
+                    "Found us through the trade fair. Two shops, one online store.",
+                ),
+            ],
+            ..one(
+                "lena",
+                "Lena Vogt",
+                "Vogt Flowers",
+                Stage::Talking,
+                "mara",
+                "Z-58",
+            )
+        },
+        Contact {
+            up: s("9d"),
+            notes: vec![note(
+                "jonas",
+                "Dec 18",
+                true,
+                &["Tom Keller", "Jonas"],
+                "Asked for yearly prices. The offer goes out once the price table is final.",
+            )],
+            ..one(
+                "tom",
+                "Tom Keller",
+                "Keller Coffee GmbH",
+                Stage::Offer,
+                "jonas",
+                "Z-59",
+            )
+        },
+        one(
+            "sofia",
+            "Sofia Marin",
+            "Marin Books",
+            Stage::Lead,
+            "leo",
+            "",
+        ),
+        one("studio", "Studio Falk", "", Stage::Lead, "", ""),
+        Contact {
+            up: s("20d"),
+            notes: vec![note("leo", "Dec 7", false, &[], "Signed for the pilot.")],
+            ..one("paul", "Paul Ott", "Ott Bikes", Stage::Won, "leo", "")
+        },
+        Contact {
+            up: s("31d"),
+            notes: vec![note(
+                "mara",
+                "Nov 26",
+                false,
+                &[],
+                "Stays with the old terminal.",
+            )],
+            ..one("nina", "Nina Roth", "Roth & Sons", Stage::Lost, "mara", "")
+        },
+    ]
 }
 
 fn people() -> Vec<Who> {
@@ -284,7 +398,10 @@ fn people() -> Vec<Who> {
         who("hermes-fra", "hermes-fra", false, "he"),
         who("codex-mini", "codex-mini", false, "mi"),
         who("opencode-studio", "opencode-studio", false, "oc"),
-        who("claude-mara", "claude-mara", false, "ma"),
+        Who {
+            boss: s("mara"),
+            ..who("claude-mara", "claude-mara", false, "ma")
+        },
     ]
 }
 
@@ -812,6 +929,7 @@ fn inbox() -> Vec<Ask> {
             ),
             key: s("STRIPE_RESTRICTED_KEY"),
             collection: s("Payments"),
+            suggested: None,
             opts: vec![
                 opt("Release with key", "codex-hetzner starts now", false),
                 opt(
@@ -841,6 +959,7 @@ fn inbox() -> Vec<Ask> {
             cx: s("1,284 of 9,610 rows in the sample file match a contact by email."),
             key: s(""),
             collection: s(""),
+            suggested: None,
             opts: vec![
                 opt(
                     "Merge and keep the newest value",
@@ -871,11 +990,10 @@ fn inbox() -> Vec<Ask> {
             to: s(""),
             at: s("41m"),
             q: s("Give hermes-fra the preview deploy keys?"),
-            cx: s(
-                "It uses them for the first preview deploy. Values stay in the vault, the agent only gets references.",
-            ),
+            cx: s("It uses them for the first preview deploy. hermes-fra receives these values."),
             key: s(""),
             collection: s(""),
+            suggested: None,
             opts: vec![opt("Approve", "", false), opt("Decline", "", false)],
             keys: vec![
                 KeyAsk {
@@ -911,6 +1029,7 @@ fn inbox() -> Vec<Ask> {
             ),
             key: s(""),
             collection: s(""),
+            suggested: None,
             opts: vec![
                 opt("Germany", "Ready", true),
                 opt("Austria", "Ready", true),
@@ -939,20 +1058,24 @@ fn pages() -> Vec<Page> {
             name: s("Payments"),
             parent: None,
             editor: s("claude-macbook, 3h ago"),
-            body: vec![
-                Block::P(s(
-                    "Shops take cards directly in Zack Checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.",
-                )),
-                Block::Mermaid(s(FLOW)),
-                Block::H(s("What is open")),
-                Block::Issues(list(&["Z-42", "Z-44", "Z-46"])),
-                Block::H(s("Rules")),
-                Block::Ul(list(&[
-                    "Verify the signature before reading the body, see [[webhooks]].",
-                    "Store the event first, handle it second.",
-                    "Refunds follow the [[refunds]].",
-                ])),
-            ],
+            md: [r#"Shops take cards directly in Zack Checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
+
+```mermaid
+"#, FLOW, r#"
+```
+
+## What is open
+
+{Z-42}
+{Z-44}
+{Z-46}
+
+## Rules
+
+- Verify the signature before reading the body, see [[webhooks]].
+- Store the event first, handle it second.
+- Refunds follow the [[refunds]].
+"#].concat(),
             facts: vec![
                 fact(
                     "Dec 27",
@@ -994,17 +1117,15 @@ fn pages() -> Vec<Page> {
             name: s("Stripe webhooks"),
             parent: Some(s("payments")),
             editor: s("claude-macbook, 4m ago"),
-            body: vec![
-                Block::P(s(
-                    "Stripe calls `POST /hooks/stripe`. We check the `Stripe-Signature` header against the raw body and answer within 2 seconds.",
-                )),
-                Block::H(s("Replaying an event")),
-                Block::Ul(list(&[
-                    "Open the event in the ledger.",
-                    "Press Replay. It runs once, even if you press twice.",
-                ])),
-                Block::P(s("The work happens in {Z-42}. Background: [[payments]].")),
-            ],
+            md: s(r#"Stripe calls `POST /hooks/stripe`. We check the `Stripe-Signature` header against the raw body and answer within 2 seconds.
+
+## Replaying an event
+
+- Open the event in the ledger.
+- Press Replay. It runs once, even if you press twice.
+
+The work happens in {Z-42}. Background: [[payments]].
+"#),
             facts: vec![
                 fact(
                     "Dec 27",
@@ -1027,12 +1148,10 @@ fn pages() -> Vec<Page> {
             name: s("Refund policy"),
             parent: Some(s("payments")),
             editor: s("Jonas, 6d ago"),
-            body: vec![
-                Block::P(s(
-                    "Full refunds within 14 days, no questions. After that the shop decides.",
-                )),
-                Block::P(s("See [[payments]] for how the money moves.")),
-            ],
+            md: s(r#"Full refunds within 14 days, no questions. After that the shop decides.
+
+See [[payments]] for how the money moves.
+"#),
             facts: vec![
                 fact("Dec 21", "14 days, full refund", "Jonas, edited here", None),
                 fact(
@@ -1050,17 +1169,17 @@ fn pages() -> Vec<Page> {
             name: s("Contact import"),
             parent: None,
             editor: s("codex-mini, 2d ago"),
-            body: vec![
-                Block::P(s(
-                    "Drop a CSV, check the columns, done. Files up to 50,000 rows import without freezing the window.",
-                )),
-                Block::H(s("Duplicates")),
-                Block::P(s(
-                    "A row is a duplicate when its email matches. The rule is being decided in {Z-38}.",
-                )),
-                Block::H(s("Next")),
-                Block::Issues(list(&["Z-39", "Z-40"])),
-            ],
+            md: s(r#"Drop a CSV, check the columns, done. Files up to 50,000 rows import without freezing the window.
+
+## Duplicates
+
+A row is a duplicate when its email matches. The rule is being decided in {Z-38}.
+
+## Next
+
+{Z-39}
+{Z-40}
+"#),
             facts: vec![
                 fact(
                     "Dec 25",
@@ -1083,12 +1202,10 @@ fn pages() -> Vec<Page> {
             name: s("Launch regions"),
             parent: None,
             editor: s("Mara, 2h ago"),
-            body: vec![
-                Block::P(s(
-                    "Germany and Austria share one tax setup. Every other region adds about two days.",
-                )),
-                Block::P(s("Decided in {Z-61}.")),
-            ],
+            md: s(r#"Germany and Austria share one tax setup. Every other region adds about two days.
+
+Decided in {Z-61}.
+"#),
             facts: vec![fact(
                 "Dec 18",
                 "Tax setup takes two days per region",
@@ -1103,15 +1220,11 @@ fn pages() -> Vec<Page> {
             name: s("Release runbook"),
             parent: None,
             editor: s("opencode-studio, 5d ago"),
-            body: vec![
-                Block::P(s(
-                    "Merge to main, wait for the preview, tag. The tag deploys.",
-                )),
-                Block::Ul(list(&[
-                    "Roll back with `zack deploy --to previous`.",
-                    "Write the notes before the tag.",
-                ])),
-            ],
+            md: s(r#"Merge to main, wait for the preview, tag. The tag deploys.
+
+- Roll back with `zack deploy --to previous`.
+- Write the notes before the tag.
+"#),
             facts: vec![fact(
                 "Dec 22",
                 "Tags deploy, merges do not",

@@ -1,12 +1,15 @@
 //! Listener: one stream per profile, exact local wake-up for registered agent sessions.
 use crate::{
     adapters::Homes,
+    bridge::{Open, Posted},
     client::{Client, SseParser, backoff},
-    dir::{Access, Dir, atomic_write, effective_uid},
+    dir::{Access, Dir, effective_uid},
+    door::{Ours, own, take},
     error::{Context, Error, Result},
-    keys::strip_credentials,
     mcp_stdio::purge_expired,
-    profile::Store,
+    profile::{Store, valid_profile_id},
+    terms,
+    wake::Waker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +21,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -31,13 +34,14 @@ use tokio::{
 };
 use zack_proto::{
     AgentSession, ErrorCode, Hint, Id, Presence, Ref, Seq, Signal, SignalKind as Kind, WaitPage,
+    fork,
 };
 
 const BEAT: Duration = Duration::from_secs(30);
 /// Three missed keepalives.
 const SILENCE: Duration = Duration::from_secs(60);
 const HOOK_LIMIT: Duration = Duration::from_secs(300);
-const MAX_IPC: u64 = 64 * 1024;
+pub(crate) const MAX_IPC: u64 = 64 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +81,17 @@ enum Command {
         session_id: Id,
         state: Presence,
     },
+    /// Every session that is open on this line now. Has no reply.
+    Attach {
+        open: Vec<Open>,
+    },
+    /// What became of a text that this listener sent down the line. Has no reply.
+    Posted {
+        wake: Id,
+        result: Posted,
+    },
     Status,
+    Stop,
 }
 /// Everything a hook receives. The adapter reads content through its own authorized calls.
 #[derive(Serialize)]
@@ -127,7 +141,7 @@ impl Journal {
             .iter()
             .map(|e| format!("{}\n", json!(e)))
             .collect();
-        journal.dir.write(JOURNAL, text.as_bytes(), 0o600)?;
+        own::write(&journal.dir, JOURNAL, text.as_bytes())?;
         Ok(journal)
     }
     fn record(&mut self, effect: Effect) -> Result<()> {
@@ -141,7 +155,9 @@ impl Journal {
 }
 
 struct Daemon {
-    client: Client,
+    client: Arc<Client>,
+    waker: Arc<Waker>,
+    peers: AtomicU64,
     id: String,
     dir: Dir,
     sessions: Mutex<BTreeMap<Id, Session>>,
@@ -152,6 +168,7 @@ struct Daemon {
     beat: watch::Sender<u64>,
     online: AtomicBool,
     fatal: mpsc::UnboundedSender<Error>,
+    stop: tokio::sync::Notify,
 }
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -169,7 +186,7 @@ fn load_sessions(dir: &Dir) -> Result<Option<Sessions>> {
 }
 fn save_sessions(dir: &Dir, sessions: &Sessions) -> Result<()> {
     let bytes = serde_json::to_vec(sessions).map_err(|_| Error::invalid("sessions"))?;
-    dir.write(SESSIONS, &bytes, 0o600)
+    own::write(dir, SESSIONS, &bytes)
 }
 /// Delivery state belongs to one connection, because the server counts acknowledgements per
 /// connection. After a new sign-in the registered hooks carry over and their cursors restart.
@@ -202,10 +219,10 @@ fn delivery_state(profile: &Dir, connection: Id) -> Result<(Dir, Sessions)> {
         }
     };
     for old in older {
-        all.remove_tree(old.path().file_name().unwrap_or_default())?;
+        own::remove_tree(&all, old.path().file_name().unwrap_or_default())?;
     }
     for name in [SESSIONS, JOURNAL] {
-        match profile.remove(name) {
+        match own::remove(profile, name) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e).at(name),
             _ => {}
         }
@@ -219,13 +236,15 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
     let role = store
         .try_lock_daemon(id)?
         .ok_or_else(|| Error::invalid(format!("A listener for {id} is already running.")))?;
-    let client = Client::open(store.clone(), id)?;
+    let client = Arc::new(Client::open(store.clone(), id)?);
     let (dir, sessions) = delivery_state(role.dir(), client.connection())?;
     let journal = Journal::open(dir.clone(), &sessions)?;
     let socket = socket.unwrap_or_else(|| store.socket(id));
     let listener = bind(&socket)?;
     let (fatal, mut failed) = mpsc::unbounded_channel();
     let daemon = Arc::new(Daemon {
+        waker: Waker::new(client.clone())?,
+        peers: AtomicU64::new(0),
         client,
         id: id.into(),
         dir,
@@ -236,6 +255,7 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
         beat: watch::channel(0).0,
         online: AtomicBool::new(false),
         fatal,
+        stop: Default::default(),
     });
     eprintln!("Listening for {id} on {}", socket.display());
     let mut tasks = JoinSet::new();
@@ -246,6 +266,14 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
     tasks.spawn(daemon.clone().serve(listener));
     tasks.spawn(daemon.clone().follow());
     tasks.spawn(daemon.clone().beats());
+    tasks.spawn({
+        let daemon = daemon.clone();
+        async move {
+            let hints = daemon.wake.subscribe();
+            let error = daemon.waker.clone().run(hints).await;
+            let _ = daemon.fatal.send(error);
+        }
+    });
     let mut int = signal(SignalKind::interrupt()).at("signal")?;
     let mut term = signal(SignalKind::terminate()).at("signal")?;
     let result = tokio::select! {
@@ -255,16 +283,18 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             .try_recv()
             .unwrap_or_else(|_| Error::invalid("The listener stopped unexpectedly."))),
         _ = int.recv() => Ok(()),
+        _ = daemon.stop.notified() => Ok(()),
         _ = term.recv() => Ok(()),
     };
     tasks.shutdown().await;
     for (_, worker) in std::mem::take(&mut *held(&daemon.workers)) {
         worker.abort();
     }
-    let _ = std::fs::remove_file(&socket);
+    let _ = take(&socket, Ours::Socket);
     if result.is_ok() {
         // Tells people the truth right away instead of after the 90 s staleness limit.
-        let _ = tokio::time::timeout(Duration::from_secs(3), daemon.beat_all(false)).await;
+        let last = async { tokio::join!(daemon.beat_all(false), daemon.waker.goodbye()) };
+        let _ = tokio::time::timeout(Duration::from_secs(3), last).await;
     }
     result
 }
@@ -281,7 +311,7 @@ fn bind(path: &Path) -> Result<UnixListener> {
         if std::os::unix::net::UnixStream::connect(path).is_ok() {
             return Err(Error::invalid(format!("{} is in use.", path.display())));
         }
-        std::fs::remove_file(path).at(path.display())?;
+        take(path, Ours::Socket).at(path.display())?;
     }
     let listener = UnixListener::bind(path).at(path.display())?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).at(path.display())?;
@@ -523,6 +553,32 @@ impl Daemon {
             return;
         }
         let (read, mut write) = stream.into_split();
+        // Replies and texts for the sessions behind this line share it.
+        let (to, mut lines) = mpsc::unbounded_channel::<Value>();
+        let writer = async move {
+            while let Some(line) = lines.recv().await {
+                if write
+                    .write_all(format!("{line}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        };
+        let id = self.peers.fetch_add(1, Ordering::Relaxed);
+        tokio::select! {
+            () = writer => {}
+            () = self.clone().hear(id, read, to) => {}
+        }
+        self.waker.detach(id);
+    }
+    async fn hear(
+        self: Arc<Self>,
+        id: u64,
+        read: impl tokio::io::AsyncRead + Unpin,
+        to: mpsc::UnboundedSender<Value>,
+    ) {
         let mut read = BufReader::new(read);
         loop {
             let mut line = String::new();
@@ -531,19 +587,21 @@ impl Daemon {
                 _ => return,
             }
             let reply = match serde_json::from_str(&line) {
+                Ok(Command::Attach { open }) => {
+                    self.waker.attach(id, &to, open);
+                    continue;
+                }
+                Ok(Command::Posted { wake, result }) => {
+                    self.waker.posted(wake, result);
+                    continue;
+                }
                 Ok(command) => self
                     .clone()
                     .handle(command)
                     .unwrap_or_else(|e| json!({"error":e.to_string()})),
                 Err(e) => json!({"error":e.to_string()}),
             };
-            if write
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .is_err()
-            {
-                return;
-            }
+            let _ = to.send(reply);
         }
     }
     fn handle(self: Arc<Self>, command: Command) -> Result<Value> {
@@ -610,6 +668,11 @@ impl Daemon {
                 }
                 Ok(json!({"ok":true}))
             }
+            Command::Attach { .. } | Command::Posted { .. } => Ok(Value::Null),
+            Command::Stop => {
+                self.stop.notify_one();
+                Ok(json!({"ok":true}))
+            }
         }
     }
 }
@@ -617,13 +680,14 @@ impl Daemon {
 /// Runs the locally registered command. Exit 0 means it durably took over the event.
 pub async fn run_hook(session: &Session, input: &str) -> Result<()> {
     let name = session.hook_cmd.display().to_string();
-    let mut command = tokio::process::Command::new(&session.hook_cmd);
+    let mut command = std::process::Command::new(&session.hook_cmd);
+    terms::clean(&mut command);
+    let mut command = tokio::process::Command::from(command);
     command
         .args(&session.hook_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .kill_on_drop(true);
-    strip_credentials(&mut command);
     let mut child = command.spawn().at(&name)?;
     let stdin = child.stdin.take();
     let exchange = async {
@@ -647,7 +711,7 @@ pub async fn run_hook(session: &Session, input: &str) -> Result<()> {
     written.at(format!("{name} did not read its notification"))
 }
 
-fn same_user(stream: &UnixStream) -> bool {
+pub(crate) fn same_user(stream: &UnixStream) -> bool {
     stream
         .peer_cred()
         .is_ok_and(|peer| peer.uid() == effective_uid())
@@ -742,13 +806,13 @@ pub async fn start_detached(
     if let Some(socket) = &socket {
         command.arg("--socket").arg(socket);
     }
-    command
+    terms::clean(&mut command)
         .env("ZACK_HOME", store.root())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    command.spawn().at(exe.display())?;
+    fork::patiently(|| command.spawn()).at(exe.display())?;
     wait_ready(store, id, &path).await.ok_or_else(|| {
         Error::invalid(format!(
             "The listener did not start. To see why, run zack daemon --foreground --profile {id}"
@@ -774,71 +838,352 @@ pub fn unit_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
         ));
     }
     Ok(format!(
-        "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={}\nExecStart={} --profile {id} daemon --foreground\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={}\nNoNewPrivileges=true\nUMask=0077\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={}\nExecStart={} --profile {id} daemon --foreground\nRestart=on-failure\nRestartSec=5\nKillMode=process\nRestartPreventExitStatus={}\nNoNewPrivileges=true\nUMask=0077\n\n[Install]\nWantedBy=default.target\n",
         unit_quote(&format!("ZACK_HOME={root}")),
         unit_quote(&exe.replace('$', "$$")),
         crate::error::EXIT_RECONNECT,
     ))
 }
-/// Writes the unit, then enables it unless this is a test home. Returns the unit path.
-pub fn install_service(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<PathBuf> {
-    service(store, id, exe, homes, false)
+/// Writes the service, then enables it unless this is a test home. Returns its path.
+pub async fn install_service(store: &Store, id: &str, homes: &Homes, changed: bool) -> Result<()> {
+    match cfg!(target_os = "macos") {
+        true => launch_agent(store, id, homes, changed, false, &call).await,
+        false => service(id, homes, changed),
+    }
 }
-fn service(store: &Store, id: &str, exe: &Path, homes: &Homes, restart: bool) -> Result<PathBuf> {
-    let text = unit_text(store, id, exe)?;
-    let dir = homes.config.join("systemd/user");
-    std::fs::create_dir_all(&dir).at(dir.display())?;
-    let name = format!("zack-{id}.service");
-    let path = dir.join(&name);
-    let changed = std::fs::read(&path).ok().as_deref() != Some(text.as_bytes());
-    if changed {
-        atomic_write(&path, text.as_bytes(), 0o644)?;
-    }
-    if homes.isolated {
-        return Ok(path);
-    }
-    let start = if changed || restart {
-        "restart"
-    } else {
-        "start"
+/// The file with which the service manager of this system finds the listener, and what is in it.
+/// Only the `door` writes and removes it.
+pub fn service_file(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    homes: &Homes,
+) -> Result<(PathBuf, String)> {
+    let [agent, unit] = service_files(id, homes);
+    Ok(match cfg!(target_os = "macos") {
+        true => (agent, agent_text(store, id, exe)?),
+        false => (unit, unit_text(store, id, exe)?),
+    })
+}
+/// Those of both systems.
+pub fn service_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
+    let unit = format!("systemd/user/zack-{id}.service");
+    [agent_path(id, homes), homes.config.join(unit)]
+}
+/// Whose listener such a file starts.
+pub fn service_id(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?;
+    let agent = || name.strip_prefix(AGENT)?.strip_suffix(".plist");
+    let unit = name.strip_prefix("zack-");
+    let id = unit
+        .and_then(|n| n.strip_suffix(".service"))
+        .or_else(agent)?;
+    valid_profile_id(id).then(|| id.to_owned())
+}
+
+const AGENT: &str = "io.github.duozokker.zack.listener.";
+fn agent_label(id: &str) -> String {
+    format!("{AGENT}{id}")
+}
+fn agent_path(id: &str, homes: &Homes) -> PathBuf {
+    let dir = homes.home.join("Library/LaunchAgents");
+    dir.join(format!("{}.plist", agent_label(id)))
+}
+/// `gui/<uid>` is the session of whoever sits at this Mac.
+fn agent_domain() -> String {
+    format!("gui/{}", crate::dir::effective_uid())
+}
+/// Starts at sign-in and after a crash. launchd knows only success and failure, so with
+/// `--launchd` a listener whose sign-in has ended leaves with success and stays away.
+fn agent_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
+    let paths = [exe.to_str(), store.root().to_str()];
+    let [Some(exe), Some(root)] = paths else {
+        return Err(Error::invalid("The service needs UTF-8 paths."));
     };
-    for args in [&["daemon-reload"][..], &["enable", &name], &[start, &name]] {
-        let output = std::process::Command::new("systemctl")
-            .arg("--user")
-            .args(args)
-            .output()
-            .at("systemctl")?;
-        if !output.status.success() {
-            return Err(Error::invalid(format!(
-                "systemctl --user {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
+    if [exe, root].iter().any(|p| p.contains(char::is_control)) {
+        return Err(Error::invalid(
+            "The service needs paths without line breaks.",
+        ));
     }
-    Ok(path)
+    let text = |s: &str| {
+        let s = s.replace('&', "&amp;").replace('<', "&lt;");
+        format!("<string>{}</string>", s.replace('>', "&gt;"))
+    };
+    let args = [exe, "--profile", id, "daemon", "--foreground", "--launchd"];
+    let args: String = args.into_iter().map(text).collect();
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key>{}
+<key>ProgramArguments</key><array>{args}</array>
+<key>EnvironmentVariables</key><dict><key>ZACK_HOME</key>{}</dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>ProcessType</key><string>Background</string>
+<key>Umask</key><integer>63</integer>
+</dict></plist>
+"#,
+        text(&agent_label(id)),
+        text(root)
+    ))
 }
-/// One line for the connect report.
-pub async fn ensure_running(store: &Store, id: &str, exe: &Path, homes: &Homes) -> String {
-    const LATER: &str = "New outcomes arrive with the next session.";
+/// A call of the service manager. An error is what it said.
+type Call<'a> = dyn Fn(&str, &[&str]) -> std::result::Result<(), String> + Sync + 'a;
+fn call(program: &str, args: &[&str]) -> std::result::Result<(), String> {
+    let output = std::process::Command::new(program).args(args).output();
+    let output = output.map_err(|e| format!("{program}: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "{program} {} failed: {}",
+        args.join(" "),
+        why.trim()
+    ))
+}
+async fn launch_agent(
+    store: &Store,
+    id: &str,
+    homes: &Homes,
+    changed: bool,
+    restart: bool,
+    call: &Call<'_>,
+) -> Result<()> {
     if homes.isolated {
-        return match install_service(store, id, exe, homes) {
-            Ok(path) => format!("Listener unit written, not started ({})", path.display()),
-            Err(e) => format!("Listener not installed. {e}"),
-        };
+        return Ok(());
+    }
+    let path = agent_path(id, homes);
+    let domain = agent_domain();
+    let target = format!("{domain}/{}", agent_label(id));
+    let file = path.to_string_lossy();
+    let launchctl = |args: &[&str]| call("launchctl", args);
+    launchctl(&["print", &domain]).map_err(|why| {
+        Error::invalid(format!(
+            "Nobody is signed in at the screen of this Mac. {why}"
+        ))
+    })?;
+    let loaded = launchctl(&["print", &target]).is_ok();
+    if loaded && !changed && !restart {
+        // Does nothing while it runs.
+        return launchctl(&["kickstart", &target]).map_err(Error::Invalid);
+    }
+    // When this fails, the new one cannot be loaded either, and that has a reason too.
+    let ended = match loaded {
+        true => launchctl(&["bootout", &target]),
+        false => Ok(()),
+    };
+    // One without launchd would keep the new one from starting.
+    let _ = stop(store, id).await;
+    let mut why = String::new();
+    for _ in 0..20 {
+        match launchctl(&["bootstrap", &domain, &file]) {
+            Ok(()) => return Ok(()),
+            Err(e) => why = e,
+        }
+        // After a bootout launchd needs a moment.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let ended = ended.err().map(|e| format!("{e}. ")).unwrap_or_default();
+    Err(Error::invalid(format!("{ended}{why}")))
+}
+fn service(id: &str, homes: &Homes, restart: bool) -> Result<()> {
+    if homes.isolated {
+        return Ok(());
+    }
+    let name = format!("zack-{id}.service");
+    let start = if restart { "restart" } else { "start" };
+    for args in [&["daemon-reload"][..], &["enable", &name], &[start, &name]] {
+        call("systemctl", &[&["--user"], args].concat()).map_err(Error::Invalid)?;
+    }
+    Ok(())
+}
+/// An error says what is missing, for the connect report. A listener that starts on its own is
+/// the normal case and needs no words.
+pub async fn ensure_running(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    homes: &Homes,
+    changed: bool,
+) -> std::result::Result<(), String> {
+    const LATER: &str = "New answers arrive when an agent starts its next session.";
+    if homes.isolated {
+        return Ok(());
     }
     let socket = store.socket(id);
     let outdated = matches!(status(store, id, &socket).await, Ok(Listener::Outdated));
-    let service = service(store, id, exe, homes, outdated);
+    let service = match cfg!(target_os = "macos") {
+        true => launch_agent(store, id, homes, changed, outdated, &call).await,
+        false => service(id, homes, changed || outdated),
+    };
     let ready = match &service {
-        Ok(_) => wait_ready(store, id, &socket).await,
-        // No user service manager here. A detached listener lasts until sign-out.
-        Err(_) => start_detached(store, id, exe, None).await.ok(),
+        Ok(_) => Ok(wait_ready(store, id, &socket).await),
+        // The service manager is out of reach, for example over SSH. A detached listener lasts
+        // until sign-out.
+        Err(_) => start_detached(store, id, exe, None).await.map(Some),
     };
     match (service, ready) {
-        (Ok(_), Some(_)) => "Listener running and starts with your session".into(),
-        (Err(e), Some(_)) => format!("Listener running until you sign out. {e}"),
-        (Ok(_), None) => format!("Listener installed but not answering. {LATER}"),
-        (Err(e), None) => format!("Listener not running. {LATER} {e}"),
+        (_, Ok(Some(_))) => Ok(()),
+        (Ok(_), _) => Err(format!("The listener does not answer. {LATER}")),
+        (Err(e), Ok(None)) => Err(format!("The listener does not run. {LATER} {e}")),
+        (Err(e), Err(why)) => Err(format!("The listener does not run. {LATER} {e} {why}")),
+    }
+}
+/// Ends a listener that no service manager looks after. None may be running. An error says that one
+/// still is, or why nobody can tell.
+pub async fn stop(store: &Store, id: &str) -> std::result::Result<(), String> {
+    // Its answer may be lost, because it ends. The lock tells for sure.
+    let _ = ask(&store.socket(id), &json!({"type":"stop"})).await;
+    for _ in 0..50 {
+        match store.try_lock_daemon(id) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(why) => {
+                return Err(format!(
+                    "The listener of {id} may still run, because nobody can tell. {why}"
+                ));
+            }
+        }
+    }
+    Err(format!("The listener of {id} still runs"))
+}
+/// Stops what the service manager runs, so that the file can go. An error says why it would still
+/// start the listener. Without a session there is no service manager, and then it does not.
+pub fn end_service(id: &str, homes: &Homes) -> std::result::Result<(), String> {
+    match homes.isolated {
+        true => Ok(()),
+        false => end_service_by(id, homes, &call),
+    }
+}
+fn end_service_by(id: &str, homes: &Homes, call: &Call) -> std::result::Result<(), String> {
+    let [agent, unit] = service_files(id, homes);
+    if agent.exists() {
+        let target = format!("{}/{}", agent_domain(), agent_label(id));
+        let ended = call("launchctl", &["bootout", &target]);
+        // One that was not loaded cannot be ended either, and one that is still ending needs a moment.
+        let loaded = || call("launchctl", &["print", &target]).is_ok();
+        let mut tries = 50;
+        while ended.is_err() && loaded() {
+            if tries == 0 {
+                return ended;
+            }
+            tries -= 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if unit.exists() {
+        let name = format!("zack-{id}.service");
+        let ended = call("systemctl", &["--user", "disable", "--now", &name]);
+        let wanted = homes.config.join("systemd/user/default.target.wants");
+        if ended.is_err() && wanted.join(&name).is_symlink() {
+            return ended;
+        }
+    }
+    Ok(())
+}
+/// Has the service manager forget files that are gone. It does that at the next sign-in anyway, so
+/// an error is none.
+pub fn forget_services(homes: &Homes) {
+    if !homes.isolated && !cfg!(target_os = "macos") {
+        let _ = call("systemctl", &["--user", "daemon-reload"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_launch_agent_is_loaded_once_and_again_after_a_change() {
+        let dir = std::env::temp_dir().join(format!("zack-agent-{}", Id::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&dir, private).unwrap();
+        let store = Store::open(dir.join("a&b")).unwrap();
+        let mut homes = Homes::at(&dir);
+        homes.isolated = false;
+        let calls = Mutex::new(vec![]);
+        let loaded = AtomicBool::new(false);
+        let screen = AtomicBool::new(false);
+        let launchctl = |_: &str, args: &[&str]| {
+            held(&calls).push(args[0].to_owned());
+            let done = match args[0] {
+                "print" if args[1].matches('/').count() == 1 => screen.load(Ordering::Relaxed),
+                "print" => loaded.load(Ordering::Relaxed),
+                "bootstrap" => !loaded.swap(true, Ordering::Relaxed),
+                "bootout" => loaded.swap(false, Ordering::Relaxed),
+                _ => true,
+            };
+            done.then_some(()).ok_or_else(|| "no such process".into())
+        };
+        let run = async |changed, restart| {
+            held(&calls).clear();
+            let done = launch_agent(&store, "p", &homes, changed, restart, &launchctl).await;
+            (done, held(&calls).join(" "))
+        };
+        // Over SSH nobody is at the screen. launchd reads the file at the next sign-in.
+        let (result, called) = run(true, false).await;
+        assert!(result.is_err());
+        assert_eq!(called, "print");
+        let text = agent_text(&store, "p", Path::new("/x/zack")).unwrap();
+        for part in [
+            "<string>io.github.duozokker.zack.listener.p</string>",
+            "<key>RunAtLoad</key><true/>",
+            "<string>/x/zack</string><string>--profile</string><string>p</string><string>daemon</string><string>--foreground</string><string>--launchd</string>",
+            "a&amp;b</string>",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        screen.store(true, Ordering::Relaxed);
+        for (changed, restart, want) in [
+            (true, false, "print print bootstrap"),
+            (false, false, "print print kickstart"),
+            (false, true, "print print bootout bootstrap"),
+            (true, false, "print print bootout bootstrap"),
+        ] {
+            let (result, called) = run(changed, restart).await;
+            result.unwrap();
+            assert_eq!(called, want);
+        }
+        // What launchd says about a file that it does not load is what the person reads.
+        let refuse = |_: &str, args: &[&str]| match args[0] {
+            "bootstrap" => Err("Bootstrap failed: 5".into()),
+            _ => Ok(()),
+        };
+        let done = launch_agent(&store, "p", &homes, true, false, &refuse).await;
+        let why = done.unwrap_err().to_string();
+        assert!(why.contains("Bootstrap failed: 5"), "{why}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A failed call counts only while the listener would still start.
+    #[test]
+    fn a_service_that_does_not_end_is_named() {
+        let dir = std::env::temp_dir().join(format!("zack-end-{}", Id::new_v4()));
+        let homes = Homes::at(&dir);
+        let [agent, unit] = service_files("p", &homes);
+        let wanted = unit.with_file_name("default.target.wants");
+        for file in [&agent, &unit, &wanted.join("x")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        let loaded = AtomicBool::new(true);
+        let call = |_: &str, args: &[&str]| match args[0] {
+            "print" if loaded.load(Ordering::Relaxed) => Ok(()),
+            _ => Err("no bus".into()),
+        };
+        let end = || end_service_by("p", &homes, &call);
+        assert_eq!(end(), Ok(()));
+        std::fs::File::create(&agent).unwrap();
+        assert_eq!(end(), Err("no bus".into()));
+        loaded.store(false, Ordering::Relaxed);
+        assert_eq!(end(), Ok(()));
+        std::fs::File::create(&unit).unwrap();
+        assert_eq!(end(), Ok(()));
+        let link = wanted.join(unit.file_name().unwrap());
+        std::os::unix::fs::symlink(&unit, link).unwrap();
+        assert_eq!(end(), Err("no bus".into()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
