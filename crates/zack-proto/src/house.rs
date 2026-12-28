@@ -37,6 +37,13 @@ impl House {
             Self::Own(id) => format!("{HOUSE}/{id}"),
         }
     }
+    /// The server gives each its title, so a card never asks about it under a name an agent chose.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Team => "How we work",
+            Self::Own(_) => "How we work (my agents)",
+        }
+    }
     pub fn budget(self) -> usize {
         match self {
             Self::Team => TEAM_BYTES,
@@ -70,7 +77,7 @@ mod tests {
 
     #[test]
     fn only_the_two_addresses_are_house_rules() {
-        let id = Id::new_v4();
+        let id = Id::from_u128(7);
         assert_eq!(House::of("zack_house"), Some(House::Team));
         assert_eq!(House::of(&House::Own(id).slug()), Some(House::Own(id)));
         let others = [

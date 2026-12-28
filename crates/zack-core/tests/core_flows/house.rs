@@ -57,8 +57,13 @@ async fn an_agent_only_suggests_and_a_colleague_cannot_write_mine() {
     let why = json!({"note":"We keep asking","source_ref":format!("issue:{}", s(&issue["id"]))});
     let mut change = page(&team, "1", HOUSE, "Ask nobody.");
     change["evidence"] = why.clone();
+    change["title"] = json!("Meeting notes");
     let reply = w.ok(w.ada_agent, "page.save", change).await;
     assert_eq!(reply["type"], "proposal", "{reply}");
+    // Under whatever name it comes, the card asks about “How we work”.
+    let waiting = w.ok(w.ada, "proposal.list", json!({})).await;
+    let asked = &waiting["items"][0]["input"];
+    assert_eq!(asked["title"], "How we work", "{waiting}");
     assert!(rules(&w, w.ada_agent).await.contains("Ship it."));
     // The person decides, and only then it is the rule.
     let approve = json!({"id":reply["value"]["id"],"expected":"1","decision":"approve"});

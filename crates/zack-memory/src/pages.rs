@@ -202,8 +202,15 @@ pub async fn save(
             None => ErrorCode::NotFound,
         });
     }
-    // Whoever brings a page back may never have seen what was in it when it was put away.
+    let input = match House::of(&input.slug) {
+        Some(house) => PageSaveInput {
+            title: house.title().into(),
+            ..input
+        },
+        None => input,
+    };
     house(&caller, viewer.actor, &input, stored.as_ref())?;
+    // Whoever brings a page back may never have seen what was in it when it was put away.
     let back = stored.as_ref().is_some_and(|s| s.archived);
     let input = if back {
         as_put_away(tx, viewer, input).await?

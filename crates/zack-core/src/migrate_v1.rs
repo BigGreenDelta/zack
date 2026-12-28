@@ -2127,3 +2127,13 @@ async fn insert(
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nothing_from_version_1_lands_in_the_house_rules() {
+        assert_eq!(super::slug("Zack_House", true, 180), "zack-house");
+        assert_eq!(super::slug("zack_house/a", true, 180), "zack-house/a");
+        assert_eq!(super::slug("zack_houses", true, 180), "zack_houses");
+    }
+}
