@@ -1,18 +1,19 @@
 //! `zack export <dir>`: everything this connection may read, as a folder that reads without Zack.
 //!
-//! The rows of `GET /api/v1/sync` go straight into `data/<kind>.json`, and the readable files are
+//! The rows of `GET /api/v1/sync` go straight into `data/<kind>.json`, and so do what the list
+//! leaves out, earlier versions of pages and the proof issues were closed on. The readable files are
 //! written from there, so memory holds names and places and no texts. All of it goes into
 //! `<dir>.unfinished`, which takes the name when it is complete.
 use crate::{
     client::{self, Client},
     commands,
     dir::{Access, Dir},
-    door::own,
+    door::{Ours, own, take},
     error::{Context, Error, Result},
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
     fs::{DirBuilder, File},
@@ -23,8 +24,8 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
-    Comment, Cycle, Edge, Fact, Id, Issue, Milestone, Page, Project, REPLICA_KINDS, Relation,
-    Scope, Status, Time,
+    Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, Milestone, Page, PageVersion,
+    Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope, Status, Time, Vouched,
 };
 
 #[derive(clap::Args)]
@@ -49,33 +50,24 @@ pub async fn run(client: &Client, args: Args) -> Result<()> {
     let unfinished = format!("{name}.unfinished");
     let at = parent.path().join(&unfinished);
     // Fails when it is there, so no two exports write into one folder.
-    DirBuilder::new().mode(0o700).create(&at).map_err(|e| {
-        let at = at.display();
-        Error::invalid(format!(
-            "{at}: {e}. Left by an export that was cut off? Delete it."
-        ))
-    })?;
-    let done = async {
-        let said = fill(client, parent.private_child(&unfinished)?).await?;
+    DirBuilder::new().mode(0o700).create(&at).at(format!(
+        "{} (left by an export that was cut off? Delete it)",
+        at.display()
+    ))?;
+    let done = fill(client, parent.private_child(&unfinished)?).await;
+    let done = done.and_then(|said| {
         own::rename(&parent, &unfinished, name).at(args.dir.display())?;
-        Ok::<_, Error>(said)
-    }
-    .await;
+        Ok(said)
+    });
     if done.is_err() {
-        let _ = own::remove_tree(&parent, &unfinished);
+        let _ = take(&at, Ours::Tree);
     }
     commands::print_line(&format!("{} in {}\n{MISSING}", done?, args.dir.display()))
 }
 
-const MISSING: &str = "Not in it: history, key values, linked files, archived items, other people's \
-                       private things, and your private ones if zack connect did not allow them.";
-
-#[derive(Deserialize)]
-struct Listing {
-    more: bool,
-    cursor: Option<String>,
-    objects: Vec<Value>,
-}
+const MISSING: &str = "Not in it: the log of changes, key values, linked files, archived issues and \
+                       pages, other people's private things, and your private ones if zack connect \
+                       did not allow them.";
 
 /// Writes the whole export. Returns what is in it.
 async fn fill(client: &Client, root: Dir) -> Result<String> {
@@ -85,20 +77,56 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
     };
     let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
     loop {
-        let page: Listing =
+        let page: Value =
             serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
-        for row in &page.objects {
+        for row in page["objects"].as_array().into_iter().flatten() {
             data.add(row)?;
         }
-        let Some(cursor) = page.cursor.filter(|_| page.more) else {
+        let Some(cursor) = page["cursor"].as_str().filter(|_| page["more"] == true) else {
             break;
         };
-        let cursor = client::form(&[("cursor", &cursor)]);
+        let cursor = client::form(&[("cursor", cursor)]);
         let cursor = String::from_utf8_lossy(&cursor);
         target = format!("/api/v1/sync?since=0&limit=200&{cursor}");
     }
+    let counts = Book::default().write(client, &mut data, &root).await?;
     data.close()?;
-    Book::default().write(&data, &root)
+    Ok(counts)
+}
+
+/// The answer of a read operation.
+async fn read(client: &Client, op: &str, input: &Value) -> Result<Value> {
+    Ok(client.call_op(op, input, None).await?.body["data"].take())
+}
+
+/// Every version of a page that may be read, newest first. They go into `data/` on the way.
+async fn versions(client: &Client, data: &mut Data, page: Id) -> Result<Vec<PageVersion>> {
+    let (mut all, mut input) = (vec![], json!({ "page": page }));
+    loop {
+        let mut list = read(client, "page.history", &input).await?;
+        for item in list["items"].as_array().into_iter().flatten() {
+            data.append("page_version", item)?;
+            all.push(PageVersion::deserialize(item).map_err(|_| unreadable())?);
+        }
+        if list["cursor"].is_null() {
+            return Ok(all);
+        }
+        input["cursor"] = list["cursor"].take();
+    }
+}
+
+/// What an issue was handed in, finished or canceled on. The list does not carry it.
+async fn proof(client: &Client, data: &mut Data, id: Id) -> Result<Option<Vouched>> {
+    let issue: Issue = data.get("issue", id)?;
+    if let Status::Triage | Status::Backlog | Status::Todo | Status::InProgress = issue.status {
+        return Ok(None);
+    }
+    let input = json!({ "ref": format!("Z-{}", issue.number), "limit": 1 });
+    let proof = read(client, "issue.get", &input).await?["proof"].take();
+    if !proof.is_null() {
+        data.append("proof", &json!({ "issue": id, "proof": proof }))?;
+    }
+    serde_json::from_value(proof).map_err(|_| unreadable())
 }
 
 fn unreadable() -> Error {
@@ -136,13 +164,19 @@ impl Data {
         let (Some(kind), Some(id)) = (row["kind"].as_str(), id) else {
             return Err(unreadable());
         };
+        let at = self.append(kind, row)?;
+        self.kind(kind)?.rows.insert(id, at);
+        Ok(())
+    }
+    /// One more row of a kind. Returns where it stands.
+    fn append(&mut self, kind: &str, row: &Value) -> Result<(u64, usize)> {
         let line = row.to_string();
         let kind = self.kind(kind)?;
         let before = if kind.end == 0 { "[\n" } else { ",\n" };
         write!(kind.file, "{before}{line}").at("data")?;
-        kind.rows.insert(id, (kind.end + 2, line.len()));
+        let at = (kind.end + 2, line.len());
         kind.end += 2 + line.len() as u64;
-        Ok(())
+        Ok(at)
     }
     fn close(&mut self) -> Result<()> {
         for kind in REPLICA_KINDS.split_whitespace() {
@@ -157,16 +191,12 @@ impl Data {
         Ok(())
     }
     fn get<T: DeserializeOwned>(&self, kind: &str, id: Id) -> Result<T> {
-        #[derive(Deserialize)]
-        struct Row<T> {
-            data: T,
-        }
         let kind = &self.kinds[kind];
         let (at, len) = kind.rows[&id];
         let mut line = vec![0; len];
         kind.file.read_exact_at(&mut line, at).at("data")?;
-        let row: Row<T> = serde_json::from_slice(&line).map_err(|_| unreadable())?;
-        Ok(row.data)
+        let row: Value = serde_json::from_slice(&line).map_err(|_| unreadable())?;
+        T::deserialize(&row["data"]).map_err(|_| unreadable())
     }
     fn each<'a, T: DeserializeOwned + 'a>(
         &'a self,
@@ -182,11 +212,9 @@ impl Data {
 // ---- The readable files ----
 
 const README: &str = "README.md";
-
-#[derive(Deserialize)]
-struct Named {
-    name: String,
-}
+/// The lists a file can have, in this order.
+const SECTIONS: &str =
+    "Projects Sub-issues Relations Milestones Cycles Issues Questions Contacts Pages";
 
 /// What the files say about each other. No issue text, comment or page is held here.
 #[derive(Default)]
@@ -200,14 +228,14 @@ struct Book {
     /// File names that are taken.
     used: HashSet<String>,
     comments: HashMap<Id, Vec<(Time, Id)>>,
-    newest: Option<Time>,
 }
 impl Book {
-    fn write(mut self, data: &Data, root: &Dir) -> Result<String> {
+    async fn write(mut self, client: &Client, data: &mut Data, root: &Dir) -> Result<String> {
         for kind in ["actor", "label", "milestone", "cycle"] {
-            for row in data.each::<Named>(kind) {
+            for row in data.each::<Value>(kind) {
                 let (id, row) = row?;
-                self.names.insert(id, plain(&row.name));
+                let name = row["name"].as_str().unwrap_or_default();
+                self.names.insert(id, plain(name));
             }
         }
         let projects = self.projects(data)?;
@@ -215,10 +243,12 @@ impl Book {
         let pages = self.pages(data)?;
         self.rest(data)?;
         for (id, place) in &issues {
-            write(root, place, &self.issue(data, *id, place)?)?;
+            let proof = proof(client, data, *id).await?;
+            write(root, place, &self.issue(data, *id, place, proof)?)?;
         }
         for (id, place) in &pages {
-            write(root, place, &self.page(data, *id, place)?)?;
+            let versions = versions(client, data, *id).await?;
+            write(root, place, &self.page(data, *id, place, &versions)?)?;
         }
         for (id, place) in &projects {
             write(root, place, &self.project(data, *id, place)?)?;
@@ -230,12 +260,8 @@ impl Book {
             count(pages.len(), "page"),
         ]
         .join(", ");
-        let newest = self
-            .newest
-            .map_or_else(String::new, |t| format!(" Newest change: {}.", minute(&t)));
-        let mut text = format!("# Zack export\n\n{counts}.{newest}\n");
-        let headings = &["Projects", "Issues", "Cycles", "Pages"];
-        self.sections(&mut text, Id::nil(), headings);
+        let mut text = format!("# Zack export\n\n{counts}.\n");
+        self.sections(&mut text, Id::nil());
         text.push_str(&format!(
             "\n[Facts](memory/facts.md) · `data/` holds the same and more, one file per kind, each \
              row as the server sends it.\n\n{MISSING}\n"
@@ -248,9 +274,9 @@ impl Book {
         let list = self.lists.entry((owner, heading)).or_default();
         list.push_str(&format!("- {line}\n"));
     }
-    fn sections(&self, text: &mut String, owner: Id, headings: &[&'static str]) {
-        for heading in headings {
-            if let Some(lines) = self.lists.get(&(owner, *heading)) {
+    fn sections(&self, text: &mut String, owner: Id) {
+        for heading in SECTIONS.split(' ') {
+            if let Some(lines) = self.lists.get(&(owner, heading)) {
                 text.push_str(&format!("\n## {heading}\n\n{lines}"));
             }
         }
@@ -270,20 +296,16 @@ impl Book {
     fn person(&self, id: Id) -> String {
         self.names.get(&id).map_or("Someone", |name| name).into()
     }
-    /// The project a thing is listed under, and the file that lists it.
-    fn owner(&self, project: Option<Id>) -> (Id, String) {
-        project
-            .and_then(|id| Some((id, self.refs.get(&format!("project:{id}"))?.1.clone())))
+    /// The project or issue a thing is listed under, and the file that lists it.
+    fn owner(&self, kind: &str, id: Option<Id>) -> (Id, String) {
+        id.and_then(|id| Some((id, self.refs.get(&format!("{kind}:{id}"))?.1.clone())))
             .unwrap_or((Id::nil(), README.into()))
     }
 
     fn projects(&mut self, data: &Data) -> Result<Vec<(Id, String)>> {
-        let mut rows = data
-            .each::<Project>("project")
-            .collect::<Result<Vec<_>>>()?;
-        rows.sort_by(|a, b| (&a.1.slug, a.0).cmp(&(&b.1.slug, b.0)));
         let mut places = vec![];
-        for (id, row) in rows {
+        for row in data.each::<Project>("project") {
+            let (id, row) = row?;
             let dir = unique(&mut self.used, "projects/", &row.slug, "");
             let place = format!("{dir}/{README}");
             let name = plain(&row.name);
@@ -299,14 +321,13 @@ impl Book {
         let mut found = vec![];
         for row in data.each::<Issue>("issue") {
             let (id, mut issue) = row?;
-            self.newest = self.newest.max(Some(issue.updated_at));
             (issue.body, issue.stand) = (None, None);
             found.push((id, issue));
         }
         found.sort_by_key(|(_, issue)| issue.number);
         let mut places = vec![];
         for (id, issue) in &found {
-            let (_, index) = self.owner(issue.project);
+            let (_, index) = self.owner("project", issue.project);
             let folder = index.strip_suffix(README).filter(|f| !f.is_empty());
             let folder = folder.unwrap_or("issues/");
             // Numbers are unique, so these names are too.
@@ -325,8 +346,8 @@ impl Book {
         // Only now is every parent known by its place.
         for (id, issue) in found {
             let key = format!("issue:{id}");
-            let (owner, index) = self.owner(issue.project);
-            let state = status(issue.status);
+            let (owner, index) = self.owner("project", issue.project);
+            let state = word(&issue.status).replace("In progress", "Working");
             if let Some(line) = self.to(&index, &key) {
                 self.list(owner, "Issues", format!("{line} · {state}"));
             }
@@ -344,7 +365,6 @@ impl Book {
         let mut found = vec![];
         for row in data.each::<Page>("page") {
             let (id, mut page) = row?;
-            self.newest = self.newest.max(Some(page.updated_at));
             page.markdown = String::new();
             found.push((id, page));
         }
@@ -358,7 +378,7 @@ impl Book {
             let folder: String = above.filter(|part| part.len() > 1).collect();
             let place = unique(&mut self.used, &format!("wiki/{folder}"), last, ".md");
             let name = plain(&page.title);
-            let (owner, index) = self.owner(page.project);
+            let (owner, index) = self.owner("project", page.project);
             let of = index
                 .strip_prefix("projects/")
                 .and_then(|path| path.split('/').next())
@@ -379,16 +399,13 @@ impl Book {
         Ok(places)
     }
 
-    /// Comments, relations, milestones and cycles.
+    /// Comments, relations, milestones, cycles, questions and contacts.
     fn rest(&mut self, data: &Data) -> Result<()> {
         for row in data.each::<Comment>("comment") {
             let (id, comment) = row?;
-            self.newest = self.newest.max(Some(comment.at));
-            if let Some((_, place)) = self.refs.get(&format!("issue:{}", comment.issue)) {
-                let label = format!("a comment by {}", self.person(comment.author));
-                let place = place.clone();
-                self.refer([format!("comment:{id}")], &label, &place);
-            }
+            let (_, place) = self.owner("issue", Some(comment.issue));
+            let label = format!("a comment by {}", self.person(comment.author));
+            self.refer([format!("comment:{id}")], &label, &place);
             let list = self.comments.entry(comment.issue).or_default();
             list.push((comment.at, id));
         }
@@ -418,7 +435,75 @@ impl Book {
         for row in data.each::<Cycle>("cycle") {
             let (_, c) = row?;
             let line = format!("{} · {} to {}", plain(&c.name), c.start, c.end);
-            self.list(self.owner(c.project).0, "Cycles", line);
+            self.list(self.owner("project", c.project).0, "Cycles", line);
+        }
+        self.requests(data)?;
+        self.contacts(data)
+    }
+
+    /// Questions and their answers, under their issue or in the first file.
+    fn requests(&mut self, data: &Data) -> Result<()> {
+        for row in data.each::<Request>("request") {
+            let (_, request) = row?;
+            let (owner, from) = self.owner("issue", request.issue);
+            let asked = match request.body {
+                RequestBody::Ask { question, .. } => question,
+                RequestBody::Handoff { need, .. } => need,
+                RequestBody::Takeover { instruction, .. } => instruction,
+                _ => request.card.map(|card| card.summary).unwrap_or_default(),
+            };
+            let to = request.to.map_or_else(String::new, |to| self.person(to));
+            let mut entry = format!(
+                "**{}**, {} · {} → {to}\n{}",
+                word(&request.kind),
+                word(&request.state),
+                self.person(request.from),
+                self.markdown(&from, &asked)
+            );
+            if let Some(outcome) = request.outcome {
+                let text = outcome.text.map(|t| self.markdown(&from, &t));
+                entry.extend(text.map(|text| format!("\nAnswer: {text}")));
+                entry.extend(outcome.evidence.map(|p| self.evidence(&from, &p)));
+            }
+            self.list(owner, "Questions", entry.trim_end().replace('\n', "\n  "));
+        }
+        Ok(())
+    }
+
+    /// Contacts with their notes, under their project.
+    fn contacts(&mut self, data: &Data) -> Result<()> {
+        let notes = data.each::<ContactNote>("contact_note");
+        let mut notes = notes.collect::<Result<Vec<_>>>()?;
+        notes.sort_by_key(|(id, note)| (note.at, *id));
+        for row in data.each::<Contact>("contact") {
+            let (id, contact) = row?;
+            let (owner, from) = self.owner("project", Some(contact.project));
+            let head = [
+                Some(contact.name),
+                contact.company,
+                contact.email,
+                contact.phone,
+                Some(word(&contact.stage)),
+                contact.owner.map(|owner| self.person(owner)),
+            ];
+            let head: Vec<String> = head.into_iter().flatten().map(|v| plain(&v)).collect();
+            let mut entry = format!("**{}**", head.join(" · "));
+            let next = contact.next.map(|next| format!("issue:{next}"));
+            if let Some(next) = next.and_then(|next| self.to(&from, &next)) {
+                entry.push_str(&format!(" · next: {next}"));
+            }
+            for (_, note) in notes.iter().filter(|(_, note)| note.contact == id) {
+                let with = plain(&note.attendees.join(", "));
+                let text = self.markdown(&from, &note.text);
+                entry.push_str(&format!(
+                    "\n- {} · {} · {} {with}\n  {}",
+                    minute(&note.at),
+                    word(&note.kind),
+                    self.person(note.author),
+                    text.replace('\n', "\n  ")
+                ));
+            }
+            self.list(owner, "Contacts", entry.replace('\n', "\n  "));
         }
         Ok(())
     }
@@ -437,13 +522,20 @@ impl Book {
         });
         text.trim_end().to_owned()
     }
-    fn source(&self, from: &str, reference: &impl ToString) -> String {
-        let reference = reference.to_string();
-        self.to(from, &reference)
-            .unwrap_or_else(|| plain(&reference))
+    fn source(&self, from: &str, of: &impl ToString) -> String {
+        let of = of.to_string();
+        self.to(from, &of).unwrap_or_else(|| plain(&of))
     }
 
-    fn issue(&self, data: &Data, id: Id, from: &str) -> Result<String> {
+    /// A proof as a quote: what it says, where that stands, and the words.
+    fn evidence(&self, from: &str, proof: &Proof) -> String {
+        let source = self.source(from, &proof.source_ref);
+        let quote = proof.quote.as_deref();
+        let quote = quote.map_or_else(String::new, |q| format!("> \"{}\"\n", plain(q)));
+        format!("\n> Evidence: {} ({source})\n{quote}", plain(&proof.note))
+    }
+
+    fn issue(&self, data: &Data, id: Id, from: &str, proof: Option<Vouched>) -> Result<String> {
         let issue: Issue = data.get("issue", id)?;
         let name = |id| self.names.get(&id).cloned();
         let linked = |kind, id| self.to(from, &format!("{kind}:{id}"));
@@ -454,7 +546,10 @@ impl Book {
         fields(
             &mut text,
             [
-                ("Status", Some(status(issue.status))),
+                (
+                    "Status",
+                    Some(word(&issue.status).replace("In progress", "Working")),
+                ),
                 (
                     "Priority",
                     issue.priority.map(|p| word(&p)).filter(|p| p != "None"),
@@ -475,21 +570,22 @@ impl Book {
         if let Some(body) = issue.body.filter(|b| !b.trim().is_empty()) {
             text.push_str(&format!("\n{}\n", self.markdown(from, &body)));
         }
-        if let Some(stand) = issue.stand {
+        if let Some(s) = issue.stand {
             text.push_str("\n## Where it stands\n");
-            let list = [
-                ("Goal", stand.goal),
-                ("Done", stand.done),
-                ("Next", stand.next),
-                ("Where", stand.r#where),
-                ("Open", stand.open),
-            ];
-            fields(
-                &mut text,
-                list.map(|(k, v)| (k, (!v.is_empty()).then(|| plain(&v)))),
-            );
+            let names = ["Goal", "Done", "Next", "Where", "Open"];
+            let said = [s.goal, s.done, s.next, s.r#where, s.open].map(|v| plain(&v));
+            let line = |n: usize| (names[n], Some(said[n].clone()).filter(|v| !v.is_empty()));
+            fields(&mut text, std::array::from_fn::<_, 5, _>(line));
         }
-        self.sections(&mut text, id, &["Sub-issues", "Relations"]);
+        if let Some(p) = proof {
+            let who = p.who.map_or_else(|| word(&p.by), |who| self.person(who));
+            let (note, source) = (plain(&p.note), self.source(from, &p.source_ref));
+            let quote = plain(&p.quote.or(p.cites).unwrap_or_default());
+            text.push_str(&format!(
+                "\n## Proof\n\n{who}: {note} ({source})\n> {quote}\n"
+            ));
+        }
+        self.sections(&mut text, id);
         for (n, (_, comment)) in self.comments.get(&id).into_iter().flatten().enumerate() {
             if n == 0 {
                 text.push_str("\n## Comments\n");
@@ -501,20 +597,13 @@ impl Book {
                 minute(&comment.at),
                 self.markdown(from, &comment.body)
             ));
-            if let Some(proof) = comment.evidence {
-                let source = self.source(from, &proof.source_ref);
-                let note = plain(&proof.note);
-                text.push_str(&format!("\n> Evidence: {note} ({source})\n"));
-                if let Some(quote) = proof.quote {
-                    text.push_str(&format!("> \"{}\"\n", plain(&quote)));
-                }
-            }
+            text.extend(comment.evidence.map(|p| self.evidence(from, &p)));
         }
         Ok(text)
     }
 
     /// The page as it was written, so that its front matter and headings stay what they are.
-    fn page(&self, data: &Data, id: Id, from: &str) -> Result<String> {
+    fn page(&self, data: &Data, id: Id, from: &str, versions: &[PageVersion]) -> Result<String> {
         let page: Page = data.get("page", id)?;
         let mut text = String::new();
         if !page.markdown.starts_with('#') && !page.markdown.starts_with("---") {
@@ -532,6 +621,19 @@ impl Book {
         let foot: Vec<String> = foot.into_iter().flatten().collect();
         let body = self.markdown(from, &page.markdown);
         text.push_str(&format!("{body}\n\n---\n{}\n", foot.join(" · ")));
+        // What the page said before, and what was decided with each text.
+        let earlier = |v: &&PageVersion| v.rev != page.rev || v.evidence.is_some();
+        for (n, version) in versions.iter().filter(earlier).enumerate() {
+            if n == 0 {
+                text.push_str("\n## Versions\n");
+            }
+            let (at, by) = (minute(&version.at), self.person(version.author));
+            text.push_str(&format!("\n### {at} · {by} · {}\n", plain(&version.title)));
+            text.extend(version.evidence.as_ref().map(|p| self.evidence(from, p)));
+            if version.rev != page.rev {
+                text.push_str(&format!("\n{}\n", self.markdown(from, &version.markdown)));
+            }
+        }
         Ok(text)
     }
 
@@ -550,7 +652,7 @@ impl Book {
                 ("Archived", project.archived.then(|| "yes".into())),
             ],
         );
-        self.sections(&mut text, id, &["Milestones", "Cycles", "Issues", "Pages"]);
+        self.sections(&mut text, id);
         Ok(text)
     }
 
@@ -612,13 +714,6 @@ fn word(value: &impl Serialize) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
-}
-/// The status words of the app.
-fn status(status: Status) -> String {
-    match status {
-        Status::InProgress => "Working".into(),
-        status => word(&status),
-    }
 }
 fn minute(time: &Time) -> String {
     time.format("%Y-%m-%d %H:%M").to_string()

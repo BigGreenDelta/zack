@@ -549,6 +549,66 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     )
     .await;
 
+    // What only an older version, a proof, an answer or a contact's note still says.
+    let policy = mara
+        .page(
+            "policy",
+            "Policy",
+            "Deploys happen on Fridays.",
+            json!({ "evidence": { "note": "Friday is quiet", "source_ref": "Z-2" } }),
+        )
+        .await;
+    mara.op(
+        "page.save",
+        json!({ "id": policy, "expected": "1", "slug": "policy", "title": "Policy",
+            "markdown": "Deploys happen on Tuesdays.", "purpose": "knowledge", "scope": "workspace" }),
+    )
+    .await;
+    let client = cli.client();
+    let now = client
+        .call_op("issue.get", &json!({ "ref": "Z-3" }), None)
+        .await;
+    let rev = &now.unwrap().body["data"]["rev"];
+    mara.op(
+        "issue.transition",
+        json!({ "id": paper, "expected": rev, "status": "done", "evidence":
+            { "note": "The paper is on the shelf", "source_ref": "Z-2" } }),
+    )
+    .await;
+    for (issue, question, answer) in [
+        (Some(&printer), "Which drum do we order?", "The black one."),
+        (None, "May I tidy the wiki?", "Yes, do."),
+    ] {
+        let id = Id::new_v4().to_string();
+        let deadline = chrono::Utc::now() + chrono::TimeDelta::days(1);
+        let mut ask = json!({ "id": id, "to": mara.actor, "question": question, "notice": false,
+            "deadline": deadline });
+        if let Some(issue) = issue {
+            ask["issue"] = json!(issue);
+        }
+        let asked = client.call_op("request.ask", &ask, None).await.unwrap();
+        mara.op(
+            "request.answer",
+            json!({ "id": id, "expected": asked.body["data"]["rev"],
+                "reply": { "type": "answer", "text": answer } }),
+        )
+        .await;
+    }
+    let contact = Id::new_v4().to_string();
+    mara.op(
+        "contact.save",
+        json!({ "id": contact, "expected": "0", "project": project, "name": "Nora Print",
+            "company": "Printshop", "stage": "talking" }),
+    )
+    .await;
+    mara.op(
+        "note.save",
+        json!({ "id": Id::new_v4(), "expected": "0", "contact": contact, "kind": "meeting",
+            "at": "2026-12-01T10:00:00Z", "text": "Wants toner monthly, see {Z-2}.",
+            "attendees": ["Nora"] }),
+    )
+    .await;
+
     // A key whose value the export must not know.
     let agent = cli.client().profile().actor_id.to_string();
     mara.op(
@@ -568,10 +628,13 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     let said = cli.export(&["zack-backup"]).await;
     let out = home.join("zack-backup");
     assert!(
-        said.starts_with("16 issues, 1 project, 3 pages in zack-backup\n"),
+        said.starts_with("16 issues, 1 project, 4 pages in zack-backup\n"),
         "{said}"
     );
-    assert!(said.contains("Not in it: history, key values"), "{said}");
+    assert!(
+        said.contains("Not in it: the log of changes, key values"),
+        "{said}"
+    );
 
     // An issue, its comments and the linked page, as a person finds them.
     let (name, issue) = read(&out, "projects/website/Z-2 ");
@@ -636,11 +699,48 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     }
     let (_, readme) = read(&out, "README.md");
     for line in [
-        "16 issues, 1 project, 3 pages. Newest change: ",
-        "Not in it: history, key values, linked files, archived items, other people's private",
+        "16 issues, 1 project, 4 pages.\n",
+        "Not in it: the log of changes, key values, linked files, archived issues and pages",
     ] {
         assert!(readme.contains(line), "{line}\n{readme}");
     }
+    let z2 = "[Z-2 Fix the printer](../../projects/website/Z-2%20fix-the-printer.md)";
+    let asked = "## Questions\n\n- **Ask**, ";
+    for line in [asked, "Which drum do we order?", "Answer: The black one."] {
+        assert!(issue.contains(line), "{line}\n{issue}");
+    }
+    for line in [asked, "May I tidy the wiki?", "Answer: Yes, do."] {
+        assert!(readme.contains(line), "{line}\n{readme}");
+    }
+    for line in [
+        "## Contacts\n\n- **Nora Print · Printshop · Talking",
+        " · Meeting · ",
+        "Wants toner monthly, see [Z-2 Fix the printer](Z-2%20fix-the-printer.md).",
+    ] {
+        assert!(project_readme.contains(line), "{line}\n{project_readme}");
+    }
+    let (_, done) = read(&out, "issues/Z-3 ");
+    for line in [
+        "## Proof\n",
+        &format!(
+            "The paper is on the shelf ({})",
+            z2.replace("../../", "../")
+        ),
+    ] {
+        assert!(done.contains(line), "{line}\n{done}");
+    }
+    let (_, policy) = read(&out, "wiki/policy.md");
+    assert!(policy.contains("Deploys happen on Tuesdays."), "{policy}");
+    let (_, earlier) = policy.split_once("## Versions\n").expect("versions");
+    for line in [
+        "> Evidence: Friday is quiet (",
+        "Deploys happen on Fridays.",
+    ] {
+        assert!(earlier.contains(line), "{line}\n{policy}");
+    }
+    let data = |name: &str| text(&files(&out)[name]);
+    assert!(data("data/page_version.json").contains("Deploys happen on Fridays."));
+    assert!(data("data/proof.json").contains("The paper is on the shelf"));
     assert!(links_lead_to_files(&out) > 25);
 
     // Names are safe on every system, and every issue kept its own file.
