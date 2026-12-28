@@ -356,9 +356,6 @@ type Act = (usize, usize, usize);
 fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool {
     let words = page.iter().map(|n| WORDS[*n].to_string());
     let base = Named(words.enumerate().collect());
-    // Two pieces of indented code in a row are one block, and here every name stands for its own.
-    let apart: Vec<_> = page.iter().map(|n| shape(WORDS[*n])).collect();
-    assume!(shape(&base.md()) == apart.join(" ¦ "));
     let run = |from: &Named, acts: &[Act], who: &str, first: bool| {
         let mut page = from.clone();
         let mut whole = true;
@@ -417,7 +414,17 @@ fn a_merge_is_one_after_the_other_or_a_question() {
     let side = move || gens::vec(act(), 1..=3);
     let page = gens::vec(n(WORDS.len() - 1), 1..=7);
     property(gens::tuple((page, side(), side())), |_, (page, a, b)| {
-        asks_or_is_one_after_the_other(&page, &a, &b);
+        // Two pieces of indented code in a row are one block, and here every name stands for its own.
+        let blocks = |md: &str| Doc::parse(md).blocks.len();
+        let mut apart: Vec<usize> = vec![];
+        for n in page {
+            apart.push(n);
+            let words: Vec<&str> = apart.iter().map(|n| WORDS[*n]).collect();
+            if blocks(&words.join("\n\n")) < words.iter().map(|w| blocks(w)).sum::<usize>() {
+                apart.pop();
+            }
+        }
+        asks_or_is_one_after_the_other(&apart, &a, &b);
     })
     .runs(runs(40_000))
     .check();
