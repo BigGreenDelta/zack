@@ -31,3 +31,5 @@ DO $$ BEGIN
 END $$;
 -- The key pair Zack identifies itself with to the push services, sealed with the deployment root.
 ALTER TABLE workspaces ADD COLUMN push_key bytea;
+-- When somebody last used this installation of the app. Phones stay quiet for a moment after it.
+ALTER TABLE connections ADD COLUMN used_at timestamptz;

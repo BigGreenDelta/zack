@@ -420,14 +420,36 @@ async fn settle(
     tx.commit().await.map_err(db)
 }
 
-/// Whether the log holds anything for device `d` of workspace `w`. News older than a day is
+/// How far the log may be read for a person `$who` of workspace `w` now. Somebody at a computer
+/// has two minutes to see the news there. Everybody else gets it after three seconds, which the
+/// app needs to say that somebody is at it.
+macro_rules! until {
+    ($who:literal) => {
+        concat!(
+            "coalesce((SELECT l.sync_seq FROM sync_log l WHERE l.workspace_id=w.id
+                 AND l.created_at<=now()-CASE WHEN ",
+            at_computer!($who),
+            " THEN interval '2 minutes' ELSE interval '3 seconds' END ORDER BY l.sync_seq DESC LIMIT 1),0)"
+        )
+    };
+}
+macro_rules! at_computer {
+    ($who:literal) => {
+        concat!(
+            "EXISTS(SELECT FROM connections k WHERE k.workspace_id=w.id AND k.actor_id=",
+            $who,
+            " AND k.revoked_at IS NULL AND k.used_at>now()-interval '2 minutes')"
+        )
+    };
+}
+/// Whether the log holds anything for device `d` up to `here.upto`. News older than a day is
 /// no news.
 macro_rules! news {
     () => {
-        "(EXISTS(SELECT FROM sync_log l WHERE l.workspace_id=d.workspace_id AND l.sync_seq>d.seen AND l.sync_seq<=w.sync_seq
+        "(EXISTS(SELECT FROM sync_log l WHERE l.workspace_id=d.workspace_id AND l.sync_seq>d.seen AND l.sync_seq<=here.upto
              AND l.created_at>now()-interval '1 day'
              AND l.signals @> jsonb_build_array(jsonb_build_object('to',jsonb_build_array(d.actor_id::text))))
-         OR EXISTS(SELECT FROM audit_events e WHERE e.workspace_id=d.workspace_id AND e.sync_seq>d.seen AND e.sync_seq<=w.sync_seq
+         OR EXISTS(SELECT FROM audit_events e WHERE e.workspace_id=d.workspace_id AND e.sync_seq>d.seen AND e.sync_seq<=here.upto
              AND e.created_at>now()-interval '1 day'
              AND e.safe_changes @> jsonb_build_array(jsonb_build_object('field','assignee','after',d.actor_id::text))))"
     };
@@ -463,18 +485,22 @@ async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
     // Two servers never take the same device, and a server that dies gives it back.
     let claimed = sqlx::query(concat!(
         "UPDATE push_devices t SET attempts=t.attempts+1,due_at=now()+interval '60 seconds' FROM (
-           SELECT d.id,w.sync_seq AS upto FROM push_devices d JOIN workspaces w ON w.id=d.workspace_id
+           SELECT d.id,here.upto,here.busy FROM push_devices d JOIN workspaces w ON w.id=d.workspace_id
            JOIN actors a ON a.workspace_id=d.workspace_id AND a.id=d.actor_id AND a.enabled AND a.archived_at IS NULL
            JOIN connections c ON c.workspace_id=d.workspace_id AND c.id=d.connection_id
              AND c.revoked_at IS NULL AND c.archived_at IS NULL
-           CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE a.slack_zone)::time AS clock) here
+           CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE a.slack_zone)::time AS clock,",
+        at_computer!("d.actor_id"),
+        " AS busy,",
+        until!("d.actor_id"),
+        " AS upto) here
            WHERE d.workspace_id=$1 AND d.due_at<=now()
              AND NOT CASE WHEN a.slack_start<=a.slack_end THEN clock>=a.slack_start AND clock<a.slack_end
                           ELSE clock>=a.slack_start OR clock<a.slack_end END
              AND ",
         news!(),
         " ORDER BY d.due_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED) next
-         WHERE t.workspace_id=$1 AND t.id=next.id RETURNING t.*,next.upto"
+         WHERE t.workspace_id=$1 AND t.id=next.id RETURNING t.*,next.upto,next.busy"
     ))
     .bind(workspace)
     .fetch_optional(&mut *tx)
@@ -483,9 +509,13 @@ async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
     let Some(row) = claimed else {
         // Keep the next look short, and forget browsers that were signed out.
         sqlx::query(concat!(
-            "UPDATE push_devices d SET seen=w.sync_seq FROM workspaces w
-             WHERE d.workspace_id=$1 AND w.id=$1 AND d.seen<w.sync_seq-100 AND NOT ",
-            news!()
+            "UPDATE push_devices d SET seen=next.upto FROM (
+               SELECT d.id,here.upto FROM push_devices d JOIN workspaces w ON w.id=d.workspace_id
+               CROSS JOIN LATERAL (SELECT ",
+            until!("d.actor_id"),
+            " AS upto) here WHERE d.workspace_id=$1 AND d.seen<here.upto-100 AND NOT ",
+            news!(),
+            ") next WHERE d.workspace_id=$1 AND d.id=next.id"
         ))
         .bind(workspace)
         .execute(&mut *tx)
@@ -505,7 +535,11 @@ async fn tick(app: &App, workspace: Id) -> Result<bool, ErrorCode> {
     tx.commit().await.map_err(db)?;
     let device = Device::of(&row);
     let upto: i64 = row.get("upto");
-    let notes = notes(app, &device, row.get("seen"), upto).await?;
+    let mut notes = notes(app, &device, row.get("seen"), upto).await?;
+    if row.get("busy") {
+        // They had their time to answer at the computer. What needs no answer was shown there.
+        notes.retain(|note| note.urgent);
+    }
     let mut sent = Ok(false);
     if !notes.is_empty() {
         let who = identity(app, workspace).await?;

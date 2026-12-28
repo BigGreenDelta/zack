@@ -223,8 +223,23 @@ impl Lab {
         .await
         .unwrap()
     }
-    /// Everything that is due goes out. Returns what the devices were told since the last time.
+    /// Lets this many seconds pass for everything that happened so far.
+    async fn pass(&self, seconds: u32) {
+        for change in [
+            "sync_log SET created_at=created_at",
+            "audit_events SET created_at=created_at",
+            "connections SET used_at=used_at",
+        ] {
+            self.sql(&format!(
+                "UPDATE {change}-interval '{seconds} seconds' WHERE workspace_id=$1"
+            ))
+            .await;
+        }
+    }
+    /// Everything that is due a few seconds later goes out. Returns what the devices were told
+    /// since the last time.
     async fn told(&self) -> Vec<Value> {
+        self.pass(4).await;
         while tick(&self.app, self.me.workspace).await.unwrap() {}
         let said = std::mem::take(&mut *self.app.push.said.lock().unwrap());
         said.into_iter()
@@ -459,6 +474,97 @@ impl Lab {
             .await
             .unwrap();
     }
+}
+
+/// The desktop app of this person asks for news and says how long nobody touched it.
+async fn app_says(lab: &Lab, idle: u32) {
+    let request = Request::get("/api/v1/sync?since=0")
+        .header("cookie", &lab.cookie)
+        .header("x-zack-idle", idle.to_string());
+    let reply = crate::sync::routes()
+        .with_state(lab.app.clone())
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+}
+async fn with_phone() -> Lab {
+    let lab = Lab::new().await;
+    lab.switch_on(&lab.cookie, &Browser::new(PHONE)).await;
+    lab.told().await;
+    lab
+}
+
+#[tokio::test]
+async fn the_phone_rings_at_once_for_somebody_who_is_away() {
+    let lab = with_phone().await;
+    // The app is open. Nobody has touched it for five minutes.
+    app_says(&lab, 300).await;
+    lab.ask("Anyone?", None).await;
+    assert!(
+        !tick(&lab.app, lab.me.workspace).await.unwrap(),
+        "the app gets a moment to say that somebody is there"
+    );
+    assert_eq!(lab.told().await.len(), 1);
+}
+#[tokio::test]
+async fn the_phone_stays_quiet_for_somebody_who_answers_at_the_computer() {
+    let lab = with_phone().await;
+    app_says(&lab, 5).await;
+    let id = lab.ask("Now?", None).await;
+    // Another person hands over an issue. The app shows that too.
+    let mine = json!({"assignee":lab.me.actor});
+    lab.issue(lab.other, "Look at this", mine).await;
+    assert!(lab.told().await.is_empty());
+    lab.pass(60).await;
+    assert!(lab.told().await.is_empty());
+    let input = json!({"id":id,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    lab.op(lab.me, "request.answer", input).await;
+    app_says(&lab, 0).await;
+    lab.pass(118).await;
+    app_says(&lab, 0).await;
+    assert!(lab.told().await.is_empty());
+}
+#[tokio::test]
+async fn the_phone_rings_after_two_minutes_without_an_answer() {
+    let lab = with_phone().await;
+    app_says(&lab, 5).await;
+    lab.ask("Did you see this?", None).await;
+    lab.pass(110).await;
+    // Still working in the app, only not on this.
+    app_says(&lab, 0).await;
+    assert!(lab.told().await.is_empty());
+    lab.pass(6).await;
+    app_says(&lab, 0).await;
+    let told = lab.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["title"], "Did you see this?");
+    assert!(lab.told().await.is_empty(), "once is enough");
+}
+#[tokio::test]
+async fn two_devices_ring_together_and_stay_quiet_together() {
+    let lab = with_phone().await;
+    let tablet = Principal {
+        connection: sqlx::query_scalar("INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'test','test','') RETURNING id")
+            .bind(lab.me.workspace).bind(lab.me.actor).fetch_one(&lab.db).await.unwrap(),
+        ..lab.me
+    };
+    let cookie = lab.session(tablet).await;
+    sqlx::query("UPDATE connections SET scopes=(SELECT scopes FROM connections WHERE workspace_id=$1 AND id=$3) WHERE workspace_id=$1 AND id=$2")
+        .bind(lab.me.workspace).bind(tablet.connection).bind(lab.me.connection).execute(&lab.db).await.unwrap();
+    lab.switch_on(&cookie, &Browser::new("https://fcm.googleapis.com/tablet"))
+        .await;
+    lab.told().await;
+    lab.ask("Both?", None).await;
+    assert_eq!(lab.told().await.len(), 2);
+    app_says(&lab, 1).await;
+    let id = lab.ask("Neither?", None).await;
+    assert!(lab.told().await.is_empty());
+    // An answer on one device also ends it for the other.
+    let input = json!({"id":id,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    lab.op(tablet, "request.answer", input).await;
+    lab.pass(120).await;
+    assert!(lab.told().await.is_empty());
 }
 
 #[test]

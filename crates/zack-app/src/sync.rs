@@ -12,7 +12,11 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+    mpsc,
+};
 use tokio::sync::{mpsc as chan, watch};
 use zack_proto::{Id, Seq};
 
@@ -53,8 +57,14 @@ pub struct Handle {
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
     reported_stop: bool,
+    used: Arc<AtomicI64>,
 }
 impl Handle {
+    /// Somebody is at this computer. The worker says so with its next request, and their phone
+    /// stays quiet meanwhile.
+    pub fn used(&self) {
+        self.used.store(Utc::now().timestamp(), Ordering::Relaxed);
+    }
     fn submit(&mut self, cmd: Cmd) {
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
@@ -408,6 +418,8 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
+    let used = Arc::<AtomicI64>::default();
+    let last = used.clone();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -415,7 +427,8 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let w = Worker::new(login, http, store, out, Box::new(wake));
+            let mut w = Worker::new(login, http, store, out, Box::new(wake));
+            w.used = last;
             rt.block_on(w.run(cmds));
         })
         .map_err(|e| e.to_string())?;
@@ -427,6 +440,7 @@ pub fn start(
         rx,
         sent: 0,
         reported_stop: false,
+        used,
     })
 }
 
@@ -462,6 +476,8 @@ struct Worker {
     stale: bool,
     /// The confirmed login, for the hint stream.
     logins: watch::Sender<Option<Login>>,
+    /// When somebody last pressed something in the window, in Unix seconds. Zero before that.
+    used: Arc<AtomicI64>,
 }
 
 /// Why a request did not work.
@@ -523,6 +539,7 @@ impl Worker {
             unanswered: false,
             stale: false,
             logins: watch::Sender::new(None),
+            used: Arc::default(),
         }
     }
     fn tell(&self, n: News) {
@@ -1088,10 +1105,14 @@ impl Worker {
                 target += &format!("&cursor={}", escape(c));
             }
             let r = self.http.get(self.login.url(&target).map_err(Fail::Later)?);
-            let r = self
+            let mut r = self
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
+            let used = self.used.load(Ordering::Relaxed);
+            if used > 0 {
+                r = r.header("X-Zack-Idle", (Utc::now().timestamp() - used).max(0));
+            }
             let v = match reply(r).await {
                 Err(Fail::No(e))
                     if e["code"] == "cursor_expired"

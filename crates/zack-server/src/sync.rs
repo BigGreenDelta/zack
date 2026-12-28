@@ -1,5 +1,5 @@
 //! Replica pages. Core owns the visibility rules and the page format.
-use crate::{App, AppRef, Problem, auth, db, json, read};
+use crate::{App, AppRef, Problem, auth, db, json, read, text};
 use axum::{
     Router,
     extract::{Query, Request, State},
@@ -35,6 +35,12 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
             "Use since, epoch, limit and cursor.",
         )
     })?;
+    if let Some(idle) = text(&parts.headers, "x-zack-idle").and_then(|v| v.parse().ok())
+        && caller.human
+    {
+        // Only the quiet of a phone depends on it, so a page never fails for it.
+        let _ = at_computer(&app, &caller, idle).await;
+    }
     let work = zack_core::sync::sync_page(
         &app.core.pool,
         caller.principal,
@@ -48,6 +54,26 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
         .map_err(|_| ErrorCode::Unavailable)??;
     let body = serde_json::to_vec(&page).map_err(|_| ErrorCode::Unavailable)?;
     Ok(json(200, body))
+}
+
+/// The app says how many seconds ago somebody last pressed something in it.
+async fn at_computer(app: &App, caller: &auth::Caller, idle: u32) -> Result<(), ErrorCode> {
+    if idle > 3600 {
+        return Ok(());
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    sqlx::query(
+        "UPDATE connections SET used_at=now()-make_interval(secs=>$3) WHERE workspace_id=$1 AND id=$2
+         AND (used_at IS NULL OR used_at<now()-make_interval(secs=>$3)-interval '5 seconds')",
+    )
+    .bind(p.workspace)
+    .bind(p.connection)
+    .bind(f64::from(idle))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)
 }
 
 /// Takes the next sequence number for a change that is not an operation, such
