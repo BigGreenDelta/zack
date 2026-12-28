@@ -92,7 +92,7 @@ impl Viewer {
     fn at(home: &Path) -> Self {
         Self {
             link: home.join(".local/bin/zack-app"),
-            program: home.join(".local/lib/zack-app/bin/zack-app"),
+            program: home.join(".local/lib/zack-app/app/bin/zack-app"),
         }
     }
     fn is_linked(&self) -> bool {
@@ -167,7 +167,7 @@ fn place_viewer(receipt: &Receipt, viewer: &Viewer, from: &Path) -> Result<()> {
         // `~/.local/lib/zack-app` is the app's own.
         let dir = path
             .ancestors()
-            .nth(if path == &viewer.link { 1 } else { 3 });
+            .nth(if path == &viewer.link { 1 } else { 4 });
         dir.map_or(Ok(()), |dir| receipt.folder(dir))?;
     }
     let new = fs::read(from).at(from.display())?;
@@ -471,7 +471,17 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     receipt.close()?;
     commands::print_line("Zack is removed")
 }
+/// The app for Linux replaces itself later on. Its own list says whether this is what it put there.
+fn updated(app: &Path) -> Option<String> {
+    let list = fs::read(app.ancestors().nth(2)?.join("zack-files.json")).ok()?;
+    let list: serde_json::Value = serde_json::from_slice(&list).ok()?;
+    let now = digest(&fs::read(app).ok()?);
+    (list["product"] == ID && list["files"]["bin/zack-app"] == now).then_some(now)
+}
 fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
+    if let Some(now) = updated(app) {
+        receipt.expect(What::App, app, &now)?;
+    }
     if app.extension().is_none() && receipt.state(app) == State::Ours {
         // It takes its icons and menu entries along.
         let _ = Command::new(app).arg("--uninstall-linux").output();
