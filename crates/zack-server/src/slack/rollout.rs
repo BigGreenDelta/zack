@@ -577,9 +577,9 @@ async fn health_and_settings_report_different_lists_without_overwriting_them() {
 }
 
 #[tokio::test]
-async fn ephemeral_response_distinguishes_unconfirmed_and_saved_presses() {
+async fn unconfirmed_press_returns_503_and_retry_counts_once() {
     let l = setup().await;
-    l.ask().await;
+    let id = l.ask().await;
     let msg = l.last().await;
     let mut tx = l.db.begin().await.unwrap();
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
@@ -587,11 +587,7 @@ async fn ephemeral_response_distinguishes_unconfirmed_and_saved_presses() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    let (status, retry) = l.press(&msg, "UA", "1").await;
-    assert_eq!(status, 200);
-    assert_eq!(retry["status"], "retry");
-    assert_eq!(retry["response_type"], "ephemeral");
-    assert!(retry["text"].as_str().unwrap().contains("press again"));
+    assert_eq!(l.press(&msg, "UA", "1").await.0, 503);
     tx.rollback().await.unwrap();
     let stored: i64 =
         sqlx::query_scalar("SELECT count(*) FROM connector_deliveries WHERE workspace_id=$1")
@@ -601,11 +597,25 @@ async fn ephemeral_response_distinguishes_unconfirmed_and_saved_presses() {
             .unwrap();
     assert_eq!(stored, 0);
     l.fake.lock().unwrap().fail_member = true;
-    let (status, saved) = l.press(&msg, "UA", "2").await;
+    let (status, saved) = l.press(&msg, "UA", "1").await;
     assert_eq!(status, 200);
-    assert_eq!(saved["status"], "accepted");
-    assert_eq!(saved["response_type"], "ephemeral");
-    assert!(saved["text"].as_str().unwrap().contains("saved your press"));
-    assert_eq!(saved["replace_original"], false);
-    assert!(!saved.to_string().contains("Proceed"));
+    assert_eq!(saved, json!({"status":"accepted"}));
+    let (status, repeated) = l.press(&msg, "UA", "1").await;
+    assert_eq!(status, 200);
+    assert_eq!(repeated, json!({"status":"duplicate"}));
+    l.sql("UPDATE connector_deliveries SET slack_next_attempt=now() WHERE workspace_id=$1")
+        .await;
+    webhooks::recover_answer(&l.app, l.ws).await.unwrap();
+    webhooks::recover_answer(&l.app, l.ws).await.unwrap();
+    l.drain().await;
+    let answers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM request_messages WHERE workspace_id=$1 AND request_id=$2 AND reply->>'type'='answer'",
+    )
+    .bind(l.ws)
+    .bind(id)
+    .fetch_one(&l.db)
+    .await
+    .unwrap();
+    assert_eq!(answers, 1);
+    assert_eq!(l.fake.lock().unwrap().edits.len(), 1);
 }

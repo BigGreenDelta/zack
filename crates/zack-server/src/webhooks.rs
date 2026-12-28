@@ -1116,13 +1116,6 @@ struct Tap {
     channel: String,
     ts: String,
 }
-fn tap_notice(status: &str, text: &str) -> Response {
-    json(
-        200,
-        object!({"status":status,"response_type":"ephemeral","replace_original":false,"text":text})
-            .to_string(),
-    )
-}
 
 async fn answer_button(
     app: &Arc<App>,
@@ -1134,20 +1127,12 @@ async fn answer_button(
     // A timeout before confirmation must never be reported as a stored
     // press. After commit, recovery owns it even if verification is slow.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
-    let intake =
-        tokio::time::timeout_at(deadline, store_button(app, team, nonce, body, payload)).await;
-    let (ws, delivery) = match intake {
-        Ok(Ok((ws, Intake::New(id)))) => (ws, id),
-        Ok(Ok((_, Intake::Duplicate))) => {
-            return Ok(tap_notice("duplicate", "Zack already received this press."));
-        }
-        Ok(Err(err)) if err.0.code != ErrorCode::Unavailable => return Err(err),
-        _ => {
-            return Ok(tap_notice(
-                "retry",
-                "Zack could not confirm your answer. Please press again.",
-            ));
-        }
+    let (ws, intake) =
+        tokio::time::timeout_at(deadline, store_button(app, team, nonce, body, payload))
+            .await
+            .map_err(|_| ErrorCode::Unavailable)??;
+    let Intake::New(delivery) = intake else {
+        return Ok(status("duplicate"));
     };
     let app = app.clone();
     let task = tokio::spawn(async move { process_answer(&app, ws, delivery).await });
@@ -1155,10 +1140,7 @@ async fn answer_button(
     match tokio::time::timeout_at(until, task).await {
         Ok(Ok(Ok(reply))) => Ok(reply),
         Ok(Ok(Err(err))) if err.0.code != ErrorCode::Unavailable => Err(err),
-        _ => Ok(tap_notice(
-            "accepted",
-            "Zack saved your press. Your answer is being checked.",
-        )),
+        _ => Ok(status("accepted")),
     }
 }
 
