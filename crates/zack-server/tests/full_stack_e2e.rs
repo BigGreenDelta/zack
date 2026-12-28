@@ -482,8 +482,13 @@ fn signed(
         keys::b64(&keys::random::<16>()),
     );
     let message = proof_message("POST", path, body.as_bytes(), token, &time, &nonce);
+    let kind = if path.starts_with("/oauth/") {
+        FORM
+    } else {
+        JSON
+    };
     http.post(format!("{origin}{path}"))
-        .header(CONTENT_TYPE, FORM)
+        .header(CONTENT_TYPE, kind)
         .header("x-zack-timestamp", time)
         .header("x-zack-nonce", nonce)
         .header(
@@ -1197,7 +1202,6 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
             token,
         );
         let request = request
-            .header(CONTENT_TYPE, JSON)
             .header("idempotency-key", format!("person-{}", Id::new_v4()))
             .bearer_auth(token);
         stack.send(request).await
