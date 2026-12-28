@@ -268,6 +268,28 @@ Check 'the start at login ends at once and leaves the command running' ($p.HasEx
 Check "and shows no window $seen" ($seen.Count -eq 0)
 $behind | Stop-Process -Force
 
+# A sign-in opens the browser. The app takes no link with a `?`, so `&` is for the other way below.
+$asked = "$Out\asked.txt"; Set-Content $asked $null
+$page = '/connect/AB%26CD%25%20J%C3%B6rg%25PATH%25'
+$server = Start-Process python -ArgumentList "$PSScriptRoot\signin-server.py", '47822', $asked, $page -PassThru
+$p = Start-Process $exe -PassThru
+$h = Window $p
+[void][Desk]::SetForegroundWindow($h)
+[void](Soon { Front $h })
+[Windows.Forms.SendKeys]::SendWait('http://127.0.0.1:47822{ENTER}')
+$came = Soon { @(Get-Content $asked) -ccontains $page } 60
+Shot 'sign-in'
+Check 'the sign-in page reaches the browser to the letter' ([bool]$came)
+# The same by the way the command `zack` takes.
+$more = '/connect?code=AB%26CD%25&next=%2Fa%20b&name=J%C3%B6rg&x=1'
+Start-Process explorer.exe -ArgumentList "http://127.0.0.1:47822$more"
+$came = Soon { @(Get-Content $asked) -ccontains $more } 60
+Check 'and so it does through explorer.exe' ([bool]$came)
+Note "      asked for: $(@(Get-Content $asked) -join ' ')"
+$server | Stop-Process -Force
+Get-Process msedge, firefox, chrome -ErrorAction SilentlyContinue | Stop-Process -Force
+End
+
 # Links and notifications. Zack without a workspace is one app, the sample another one.
 $plain = Start-Process $exe -PassThru
 $h = Window $plain
