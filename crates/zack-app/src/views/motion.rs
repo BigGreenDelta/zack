@@ -2,10 +2,12 @@
 //! nothing fades or slides unless it is wrapped here, and only when the pointer asked for it. This is
 //! the only file that names a curve or a duration, see DESIGN_SYSTEM §5.
 use rune::{Anim, Curve, Easing, El, Spring, Transition, Vec2};
+use std::f32::consts::FRAC_PI_2;
 
 const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
 /// Something held by the pointer, a popover.
 const SHORT: f32 = 0.12;
+const STEP: f32 = 0.16;
 const SLIDE: f32 = 0.18;
 const TOAST: f32 = 0.20;
 
@@ -51,6 +53,18 @@ pub fn rise(pointer: bool, e: El) -> El {
     let t = Transition::offset(0.0, 8.0).combined(Transition::opacity());
     enter(pointer, e, t, TOAST)
 }
+/// The next question takes the place of the one you answered.
+pub fn step(on: bool, e: El) -> El {
+    let t = Transition::offset(0.0, 6.0).combined(Transition::opacity());
+    enter(on, e, t, STEP)
+}
+/// A chevron that turns down when its group opens. It turns inside a [`still`] parent, so the rows
+/// it opens are simply there. A key turns it at once.
+pub fn turn(open: bool, e: El) -> El {
+    e.rotate(if open { FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(out(SHORT))
+        .animated_changes()
+}
 /// Something that came in by itself fades in where it stands. Nothing around it moves.
 pub fn fade(new: bool, e: El) -> El {
     enter(new, e, Transition::opacity(), TOAST)
@@ -59,7 +73,7 @@ pub fn fade(new: bool, e: El) -> El {
 pub fn press(e: El) -> El {
     e.press_scale(0.98).press_motion(out(SHORT), out(SHORT))
 }
-/// Focus moves without a handler, so what a focused field gains has to be told to land at once.
+/// Everything in here lands at once, whatever asked for it: focus, for one, moves without a handler.
 pub fn still(e: El) -> El {
     e.instant_changes().motion(Spring::NONE)
 }

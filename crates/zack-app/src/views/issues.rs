@@ -335,7 +335,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         )
         .child(cut(&i.title, style, ink));
     if i.draft {
-        e = e.child(txt(format!("by {}", s.db.name(&i.who)), META, t.ink3));
+        e = e.child(low(txt(format!("by {}", s.db.name(&i.who)), META, t.ink3)));
     }
     e = e.child(gap());
     if i.draft {
@@ -350,7 +350,9 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         let p = s.db.project(&i.project);
         let mut c = row().w(92.0).gap(7.0).items_center();
         if let Some(p) = p {
-            c = c.child(bead(t, p.bead)).child(cut(&p.name, META, t.ink3));
+            c = c
+                .child(bead(t, p.bead))
+                .child(low(cut(&p.name, META, t.ink3)));
         }
         e = e.child(c);
     }
@@ -358,7 +360,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         row()
             .w(34.0)
             .justify_end()
-            .child(txt(&i.up, num(META), t.ink3)),
+            .child(low(txt(&i.up, num(META), t.ink3))),
     );
     if i.draft {
         e = e.child(
@@ -452,7 +454,7 @@ fn board(s: &State, width: f32) -> El {
                     .child(ring(t, st))
                     .child(txt("Done", META_M, t.ink2))
                     .child(count)
-                    .child(ic(&icons::CHEV, 12.0, t.ink3))
+                    .child(ic(&icons::CHEV, 14.0, t.ink3))
                     .self_start()
                     .role("button")
                     .label(format!("Done, {}. Show column", list.len()))
@@ -469,7 +471,7 @@ fn board(s: &State, width: f32) -> El {
                 .child(txt(st.name(), MEDIUM, t.ink2))
                 .child(count);
             if st == St::Done {
-                head = head.child(gap()).child(ic(&icons::CHEV, 12.0, t.ink3));
+                head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
                 head = head
                     .role("button")
                     .label("Hide done")

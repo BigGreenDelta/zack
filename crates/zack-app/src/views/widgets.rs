@@ -1,11 +1,9 @@
 //! Building blocks shared by every screen. Sizes come from DESIGN_SYSTEM §2, §6 and §7.
+pub use super::motion;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Glyph, State};
 use crate::theme::{Bead, Status, Tokens};
-/// Declared here until the frame in `mod.rs` is free again.
-#[path = "motion.rs"]
-pub mod motion;
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
 
 const TNUM: &str = "'tnum' 1";
@@ -37,6 +35,37 @@ pub fn txt(s: impl Into<String>, style: TextStyle, c: Color) -> El {
 /// One line, cut with an ellipsis when it has to shrink.
 pub fn cut(s: impl Into<String>, style: TextStyle, c: Color) -> El {
     txt(s, style, c).min_w(0.0).shrink().truncate()
+}
+/// 12 pt text in a centered row beside 13 pt text: half a point lower, so both stand on one line.
+pub fn low(e: El) -> El {
+    e.pt(1.0)
+}
+/// The same where both have a line of 20.
+pub fn low20(e: El) -> El {
+    e.pt(0.5)
+}
+/// Every place in `text` where a word of `query` stands, as a style range. `query` is lower case.
+pub fn hits(text: &str, query: &str, c: Color) -> Vec<rune::Span> {
+    let lower = text.to_lowercase();
+    // Lower case may be longer than the original. Then the places no longer fit, and none is marked.
+    if lower.len() != text.len() {
+        return vec![];
+    }
+    let mut found: Vec<(usize, usize)> = vec![];
+    for word in query.split_whitespace() {
+        found.extend(lower.match_indices(word).map(|(at, w)| (at, at + w.len())));
+    }
+    found.retain(|(a, b)| text.is_char_boundary(*a) && text.is_char_boundary(*b));
+    found.sort_unstable();
+    let mut out: Vec<(usize, usize)> = vec![];
+    for (a, b) in found {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    let mark = |(a, b)| rune::Span::new(a, b).weight(600.0).color(c);
+    out.into_iter().map(mark).collect()
 }
 pub fn para(s: impl Into<String>, style: TextStyle, c: Color) -> El {
     txt(s, style, c).wrap()
@@ -274,7 +303,8 @@ pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
         draft_badge(t)
     } else {
-        txt(&i.id, num(style), c)
+        let e = txt(&i.id, num(style), c);
+        if style.size < BODY.size { low(e) } else { e }
     }
 }
 
@@ -287,7 +317,7 @@ pub fn cap(t: &Tokens, c: Cap, on_solid: bool) -> El {
     let (ink, line) = if on_solid {
         (t.on, t.on_line)
     } else {
-        (t.ink3, t.line2)
+        (t.ink3, t.line)
     };
     let e = row()
         .h(18.0)
@@ -311,7 +341,7 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
             .gap(1.0)
             .items_center()
             .radius(4.0)
-            .border(1.0, t.line2)
+            .border(1.0, t.line)
             .child(ic(i, 10.0, t.ink3))
             .child(txt(k, KEY, t.ink3))
     };
@@ -383,16 +413,14 @@ pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
         .child(txt(label, META_M, t.ink));
     focusable(e.role("button").label(name).on_press(on(act)), t)
 }
-/// Quiet action in a table row or header: a hairline edge, so it never reads as data.
+/// Quiet action in a table row or header. Its edge shows under the pointer only.
 pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
     let e = motion::press(row())
         .h(24.0)
         .px(8.0)
         .items_center()
         .radius(6.0)
-        .border(1.0, t.line)
         .hover_fill(t.hover)
-        .hover_border(t.line2)
         .child(txt(label, META_M, c));
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
@@ -405,7 +433,14 @@ pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
         .hover_fill(t.hover)
         .hover_group()
         .child(ic(i, 16.0, t.ink3).group_color(t.ink));
-    focusable(e.role("button").label(name).help(name).on_press(on(act)), t)
+    let e = e.role("button").label(name);
+    focusable(tip(e, name).on_press(on(act)), t)
+}
+/// The tooltip of "New issue, C": the words, then the keys as caps.
+pub fn tip(e: El, name: &str) -> El {
+    let (words, keys) = name.rsplit_once(", ").unwrap_or((name, ""));
+    e.help(words)
+        .help_keys(keys.split(' ').filter(|k| !k.is_empty()))
 }
 /// A text action in tables and headers.
 pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
@@ -415,7 +450,7 @@ pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
         .child(txt(label, MEDIUM, c).group_color(t.ink));
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
-/// 28 high segmented control. The active part is a raised thumb on a recessed track, never accent.
+/// 28 high segmented control: one edge around all parts, a fill behind the active one, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
     row()
         .h(28.0)
@@ -423,21 +458,20 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
         .gap(2.0)
         .items_center()
         .radius(6.0)
-        .fill(t.track)
         .border(1.0, t.line2)
         .role("radiogroup")
         .label(name)
         .children(parts.into_iter().map(|(g, label, active, act)| {
-            let mut e = row().h(22.0).px(9.0).gap(6.0).items_center().radius(4.0);
+            let mut e = row().h(22.0).px(9.0).gap(6.0).items_center().radius(3.0);
             e = if active {
-                e.fill(t.thumb).border(1.0, t.line2)
+                e.fill(t.selected)
             } else {
                 e.hover_fill(t.hover).press_fill(t.pressed)
             };
             if let Some(g) = g {
                 e = e.child(g);
             }
-            let c = if active { t.ink } else { t.ink2 };
+            let c = if active { t.ink } else { t.ink3 };
             focusable(
                 e.child(txt(&label, num(MEDIUM), c))
                     .role("radio")
@@ -463,12 +497,12 @@ pub fn checkbox(t: &Tokens, checked: bool) -> El {
 /// Issue label, gray and without a dot.
 pub fn tag(t: &Tokens, s: &str) -> El {
     row()
-        .h(20.0)
-        .px(6.0)
+        .h(18.0)
+        .px(5.0)
         .items_center()
         .radius(4.0)
-        .border(1.0, t.line)
-        .child(txt(s, META, t.ink3))
+        .fill(t.plate)
+        .child(low(txt(s, META, t.ink3)))
 }
 pub fn pr_chip(t: &Tokens, n: u32, st: PrState, words: bool) -> El {
     let i = if st == PrState::Merged {
@@ -484,9 +518,9 @@ pub fn pr_chip(t: &Tokens, n: u32, st: PrState, words: bool) -> El {
         .radius(6.0)
         .border(1.0, t.line2)
         .child(ic(i, 12.0, t.ink2))
-        .child(txt(format!("#{n}"), num(META), t.ink2));
+        .child(low(txt(format!("#{n}"), num(META), t.ink2)));
     if words {
-        e = e.child(txt(st.name(), META, t.ink2));
+        e = e.child(low(txt(st.name(), META, t.ink2)));
     }
     e
 }
@@ -560,7 +594,9 @@ pub fn overlay(t: &Tokens, e: El) -> El {
 }
 /// 44 high header: title, divider and tabs, tools on the right.
 pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Vec<El>) -> El {
-    let mut e = head(t).child(txt(title, BOLD, t.ink).role("heading"));
+    let mut e = head(t)
+        .pr(16.0)
+        .child(txt(title, BOLD, t.ink).role("heading"));
     if !tabs.is_empty() {
         e = e
             .child(el().size(1.0, 16.0).ml(6.0).mr(2.0).fill(t.line2))

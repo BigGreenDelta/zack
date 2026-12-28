@@ -290,7 +290,7 @@ pub fn stand(s: &State, x: &Stand, full: bool) -> El {
         .children(rows.into_iter().map(|(k, v, c)| {
             row()
                 .gap(8.0)
-                .child(txt(k, META.lh(20.0), t.ink3).w(52.0))
+                .child(low20(txt(k, META.lh(20.0), t.ink3)).w(52.0))
                 .child(
                     para(v, if k == "Needs" { MEDIUM } else { BODY }, c)
                         .grow(1.0)
@@ -354,6 +354,6 @@ fn activity(s: &State, i: &Issue) -> El {
                 t,
             ));
         }
-        e.child(txt(&a.at, num(META).lh(20.0), t.ink3))
+        e.child(low20(txt(&a.at, num(META).lh(20.0), t.ink3)))
     }))
 }

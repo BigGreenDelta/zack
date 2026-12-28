@@ -359,6 +359,8 @@ pub struct State {
     rang: Option<f64>,
     /// The agent that connected while you watched. Its row fades in, once.
     pub newcomer: Option<String>,
+    /// The question that follows the one you just answered with the pointer. It steps in, once.
+    pub stepping: Option<String>,
 }
 /// Agents may ask many times a minute. You hear it once in this many seconds, and not at all while
 /// the workspace is still catching up.
@@ -469,6 +471,7 @@ impl State {
             loaded: None,
             rang: None,
             newcomer: None,
+            stepping: None,
         };
         s.cur = s.first();
         s
@@ -752,6 +755,7 @@ impl State {
         if grant && ask.kind == AskKind::Handoff && self.live.is_none() {
             self.after(2.6, Timer::LiveEvents);
         }
+        self.stepping = next.clone().filter(|_| self.pointer);
         self.item = next;
         self.reply.remove(id);
     }
@@ -1266,6 +1270,7 @@ impl State {
             self.field(),
         );
         self.newcomer = None;
+        self.stepping = None;
         let edit = matches!(act, Act::Edit(_));
         let comment = matches!(act, Act::EditComment(_));
         let confirm = matches!(act, Act::Sure(Some(_))) && !self.pointer;

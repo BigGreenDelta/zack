@@ -3,6 +3,7 @@ pub mod agents;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
+pub mod motion;
 pub mod overlays;
 pub mod projects;
 pub mod widgets;
@@ -12,8 +13,8 @@ use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Screen, State};
 use crate::store::Legacy;
-use crate::theme::Tokens;
-use rune::{Cx, El, Icon, Shape, col, el, row};
+use crate::theme::{Theme, Tokens};
+use rune::{Cx, El, HelpLook, Icon, Shape, Side, col, el, row};
 use widgets::*;
 
 /// The mirrored dotted wordmark, read from the brand file so its geometry can never drift.
@@ -57,8 +58,22 @@ pub fn wordmark(t: &crate::theme::Tokens, height: f32, letter: bool) -> El {
         .label("Zack")
 }
 
+/// Our own tooltip: the surface of every other overlay, small text, keys as caps.
+fn help(t: &Tokens) -> HelpLook {
+    let mut look = HelpLook::system(t.theme != Theme::Light);
+    (look.fill, look.ink, look.font) = (t.elevated_solid, t.ink, META);
+    look.ring = Some((1.0, t.line2));
+    (look.radius, look.padding) = (6.0, [8.0, 4.0]);
+    look.key.fill = t.plate;
+    (look.key.ink, look.key.font) = (t.ink3, KEY);
+    look
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
+    // No paragraph ends on a lone short word.
+    rune::text::set_pretty_wrap(true);
+    cx.help_look(help(t));
     let size = cx.window_size();
     let mut root = row().size(size.0, size.1).font(BODY).color(t.ink);
     root = match t.ground {
@@ -171,7 +186,8 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
         .gap(9.0)
         .items_center()
         .radius(6.0)
-        .hover_fill(t.hover);
+        .hover_fill(t.hover)
+        .press_fill(t.pressed);
     if active {
         e = e.fill(t.selected).hover_fill(t.selected);
     }
@@ -180,18 +196,16 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
     }
     e = e.child(ic(i, 16.0, if active { t.ink } else { t.ink3 }));
     if !s.mini {
-        e = e.child(cut(name, MEDIUM, if active { t.ink } else { t.ink2 }).grow(1.0));
+        e = e.child(cut(name, BODY, if active { t.ink } else { t.ink2 }).grow(1.0));
     }
-    let help = if keys.is_empty() {
-        name.to_string()
-    } else {
-        format!("{name}, {keys}")
-    };
+    // An open sidebar says it all. A folded one says it beside the icon.
+    if s.mini {
+        e = tip(e, &format!("{name}, {keys}")).help_side(Side::Right);
+    }
     focusable(
         e.key(format!("nav-{name}"))
             .role("button")
             .label(name)
-            .help(help)
             .checked(active)
             .on_press(on(act)),
         t,
@@ -232,7 +246,9 @@ fn sidebar(s: &State) -> El {
                     .child(wordmark(t, 18.0, true))
                     .role("button")
                     .label("Expand sidebar")
-                    .help("Expand sidebar, [")
+                    .help("Expand sidebar")
+                    .help_keys(["["])
+                    .help_side(Side::Right)
                     .on_press(on(Act::Mini)),
                 t,
             ))
@@ -261,17 +277,18 @@ fn sidebar(s: &State) -> El {
     let mut find = row()
         .h(32.0)
         .mb(10.0)
-        .gap(8.0)
+        .gap(10.0)
         .items_center()
         .fill(t.field)
         .border(1.0, t.line2)
         .hover_fill(t.hover)
-        .child(ic(&icons::SEARCH, 14.0, t.ink3));
+        .press_fill(t.pressed)
+        .child(ic(&icons::SEARCH, 16.0, t.ink3));
     find = if s.mini {
         find.radius(8.0).justify_center()
     } else {
         find.radius(16.0)
-            .pl(12.0)
+            .pl(9.0)
             .pr(7.0)
             .child(txt("Search or run", BODY, t.ink3).grow(1.0))
             .children(caps(t, "cmd"))
@@ -326,12 +343,12 @@ fn sidebar(s: &State) -> El {
             let mut k = row()
                 .h(28.0)
                 .mb(1.0)
-                .pl(12.0)
-                .pr(8.0)
+                .px(8.0)
                 .gap(9.0)
                 .items_center()
                 .radius(6.0)
-                .hover_fill(t.hover);
+                .hover_fill(t.hover)
+                .press_fill(t.pressed);
             if active {
                 k = k.fill(t.selected).hover_fill(t.selected);
             }
@@ -340,7 +357,7 @@ fn sidebar(s: &State) -> El {
                 .child(cut(&p.name, BODY, if active { t.ink } else { t.ink2 }).grow(1.0));
             // Only a slipping project speaks up, and in words.
             if matches!(p.health, Health::Risk | Health::Off) {
-                k = k.child(txt(p.health.name(), META, health_ink(t, p.health)));
+                k = k.child(low(txt(p.health.name(), META, health_ink(t, p.health))));
             }
             let k = k
                 .key(format!("nav-project-{}", p.id))

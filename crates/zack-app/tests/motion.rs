@@ -204,24 +204,40 @@ fn an_action_lands_in_its_own_frame() {
 #[test]
 fn only_what_the_pointer_opened_comes_in() {
     type Step = fn(&mut Ui);
-    let steps: [(&str, Step, Step, &str); 3] = [
+    let steps: [(&str, Step, Step, &[&str]); 5] = [
         (
             "an issue",
             |ui| ui.keys("ga"),
             |ui| ui.click("row-Z-42"),
-            "inspector",
+            &["inspector"],
         ),
         (
             "a menu",
             |ui| ui.keys("ga"),
             |ui| ui.click("filter"),
-            "menu",
+            &["menu"],
         ),
         (
             "the theme popover",
             |_| {},
             |ui| ui.click("Theme"),
-            "theme-popover",
+            &["theme-popover"],
+        ),
+        (
+            "the question after an answer",
+            |ui| {
+                for _ in 0..30 {
+                    ui.0.frame(DT);
+                }
+            },
+            |ui| ui.click("option-1"),
+            &["card-", "toast"],
+        ),
+        (
+            "the chevron of a group",
+            |_| {},
+            |ui| ui.click("handled"),
+            &["handled"],
         ),
     ];
     let mut bad = String::new();
@@ -229,10 +245,11 @@ fn only_what_the_pointer_opened_comes_in() {
         let mut ui = Ui::new();
         before(&mut ui);
         let late = ui.late(act);
-        if !late.iter().any(|l| l.contains(inside)) {
+        let own = |l: &&String| inside.iter().any(|i| l.contains(i));
+        if !late.iter().any(|l| own(&l)) {
             bad += &format!("{name} does not come in\n");
         }
-        for l in late.iter().filter(|l| !l.contains(inside)).take(6) {
+        for l in late.iter().filter(|l| !own(l)).take(6) {
             bad += &format!("{name} moves {l}\n");
         }
     }
@@ -249,8 +266,7 @@ fn only_one_file_knows_how_things_move() {
                 walk(&path, bad);
                 continue;
             }
-            // The inbox moves over in the last commit of this change, see the pull request.
-            if path.ends_with("views/motion.rs") || path.ends_with("views/inbox.rs") {
+            if path.ends_with("views/motion.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -276,4 +292,29 @@ fn only_one_file_knows_how_things_move() {
     let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
     walk(std::path::Path::new(src), &mut bad);
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// An answer by key has the next question whole in the same frame, and a question comes in only
+/// after an answer, not when you leaf through the list.
+#[test]
+fn the_next_question_steps_in_after_a_pointer_answer_only() {
+    let mut ui = Ui::new();
+    let second = ui.0.state.db.inbox[1].id.clone();
+    ui.click(&format!("item-{second}"));
+    assert_eq!(ui.0.state.stepping, None);
+    for _ in 0..30 {
+        ui.0.frame(DT);
+    }
+    ui.send(Key::Enter);
+    ui.0.frame(DT);
+    assert_eq!(ui.0.state.stepping, None);
+    for _ in 0..30 {
+        ui.0.frame(DT);
+    }
+    ui.click("option-1");
+    assert_eq!(ui.0.state.stepping, ui.0.state.item);
+    assert!(ui.0.state.item.is_some());
+    ui.click("nav-Projects");
+    ui.keys("gi");
+    assert_eq!(ui.0.state.stepping, None, "it steps in once");
 }

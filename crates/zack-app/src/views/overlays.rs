@@ -133,6 +133,7 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
         .children(caps(t, "Esc"));
     let mut n = 0;
     let results = s.results();
+    let query = s.query.text.trim().to_lowercase();
     // The list ends after a whole row, never inside one.
     let room = (size.1 * 0.6).min(430.0);
     let mut height = LIST_PAD;
@@ -158,7 +159,10 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
             } else if !i.number.is_empty() {
                 e = e.child(txt(&i.number, num(BODY), t.ink3));
             }
-            e = e.child(cut(&i.text, BODY, t.ink).grow(1.0));
+            // What you typed stands out, the rest steps back a little.
+            let marks = hits(&i.text, &query, t.ink);
+            let ink = if marks.is_empty() { t.ink } else { t.ink2 };
+            e = e.child(cut(&i.text, BODY, ink).spans(marks).grow(1.0));
             if at == sel && i.keys.is_empty() {
                 let verb = if i.number.is_empty() && !i.draft {
                     "Run"
@@ -167,7 +171,7 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
                 };
                 e = e
                     .children(caps(t, "ret"))
-                    .child(txt(verb, META, t.ink2).ml(-4.0));
+                    .child(low(txt(verb, META, t.ink2)).ml(-4.0));
             }
             e.children(caps(t, i.keys))
                 .key(format!("pal-{at}"))
@@ -208,7 +212,7 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
 
 fn foot(s: &State) -> El {
     row()
-        .px(12.0)
+        .px(20.0)
         .py(10.0)
         .gap(4.0)
         .items_center()
@@ -258,10 +262,10 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
     let bar = foot(s)
         .py(8.0)
         .children(caps(t, "J"))
-        .child(txt("Next", META, t.ink3).ml(2.0))
+        .child(low(txt("Next", META, t.ink3)).ml(2.0))
         .child(el().w(8.0))
         .children(caps(t, "K"))
-        .child(txt("Previous", META, t.ink3).ml(2.0))
+        .child(low(txt("Previous", META, t.ink3)).ml(2.0))
         .child(gap())
         .child(button(
             t,
