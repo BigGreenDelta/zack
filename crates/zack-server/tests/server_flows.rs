@@ -859,8 +859,12 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
     assert_eq!(claimed["state"], "pending_release");
     let release = json!({ "id": id, "expected": claimed["rev"],
         "reply": { "type": "release_with_key", "minutes": 60 } });
-    let next = page(&id);
-    check("request.answer", release, released, next).await;
+    let says = "Keys are released and access is given in the browser, by a signed-in person.";
+    let next = format!(
+        "Decide it in the browser: {ORIGIN}/approve/{}",
+        id.as_str().unwrap()
+    );
+    check("request.answer", release, says, next).await;
     assert_eq!(lab.count(leases).await, 2);
 
     // A key is stored on a page, since no other operation takes a value from a browser.

@@ -12,7 +12,10 @@ use crate::{Output, Principal, Tx};
 use sqlx::Row;
 use zack_proto::{ErrorCode::*, *};
 
+mod asked;
 mod passes;
+pub(crate) use asked::{asked, opened};
+pub use asked::{says, sentences};
 pub use passes::*;
 
 /// Creating, and changing or withdrawing what the agent made itself.

@@ -3296,6 +3296,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                     let x = o.remove(n);
                     o.insert(0, x);
                 }
+                // Only a person in the browser opens something for an agent.
+                if b["open"].as_array().is_some_and(|open| !open.is_empty()) {
+                    o = vec![Opt::browser()];
+                }
                 let note = b["fallback"]
                     .as_str()
                     .map(|f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {

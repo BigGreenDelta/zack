@@ -1394,6 +1394,7 @@ pub async fn request_ask(
         fallback: input.fallback,
         notice: input.notice,
         several: input.several,
+        open: crate::rights::asked(tx, &viewer, to.id, &input.open).await?,
     };
     let new = New {
         id: input.id,
@@ -1667,7 +1668,7 @@ pub async fn request_claim(
 pub async fn request_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    input: RequestAnswerInput,
+    mut input: RequestAnswerInput,
 ) -> Result<RequestAnswerOutput, ErrorCode> {
     use machine::Event;
     let viewer = Viewer::load(tx, call.auth).await?;
@@ -1678,14 +1679,13 @@ pub async fn request_answer(
         return snooze(tx, call, &viewer, r, input.expected, time, until).await;
     }
     let before = r.state;
-    let reply = json(&input.reply)?;
     let ctx = r.context(&viewer, time, input.expected);
     let event = match &input.reply {
         Reply::Progress { text } | Reply::Answer { text } if text.trim().is_empty() => {
             return Err(InvalidInput);
         }
         Reply::Progress { .. } => Event::Progress,
-        Reply::Answer { .. } => Event::Answer,
+        Reply::Answer { .. } | Reply::Open {} => Event::Answer,
         Reply::Approve {} => Event::Approve,
         Reply::Reject {} => Event::Reject,
         Reply::ReleaseWithKey { .. } | Reply::ReleaseWithoutKey => {
@@ -1701,6 +1701,15 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
+    if input.reply == (Reply::Open {}) {
+        let RequestBody::Ask { open, .. } = r.body()? else {
+            return Err(InvalidTransition);
+        };
+        // Everybody else reads an answer like any other.
+        let text = crate::rights::opened(tx, &viewer, r.requester, r.issue, &open).await?;
+        input.reply = Reply::Answer { text };
+    }
+    let reply = json(&input.reply)?;
     r.state = next.state;
     r.snoozed_until = None;
     let released = before != RequestState::Released && r.state == RequestState::Released;

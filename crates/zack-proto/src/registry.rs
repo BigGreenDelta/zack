@@ -282,9 +282,11 @@ impl Input {
                         .all(|all| all.len() <= 50 && all.iter().all(one))
             }
             RequestAsk(v) => {
-                v.options
-                    .as_ref()
-                    .is_none_or(|opts| opts.iter().all(|s| s.chars().count() <= 4000))
+                let plain = v.options.is_none() && !v.notice && !v.several;
+                (v.open.is_empty() || plain && v.open.len() <= 8)
+                    && v.options
+                        .as_ref()
+                        .is_none_or(|opts| opts.iter().all(|s| s.chars().count() <= 4000))
                     && v.recommended
                         .as_ref()
                         .is_none_or(|r| v.options.as_ref().is_some_and(|opts| opts.contains(r)))

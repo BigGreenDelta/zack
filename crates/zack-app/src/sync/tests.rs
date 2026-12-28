@@ -4841,6 +4841,17 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     assert_eq!(db.inbox[0].kind, AskKind::Multi);
 }
 
+#[test]
+fn what_opens_something_is_answered_in_the_browser() {
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    let id = json!("00000000-0000-4000-8000-000000000001");
+    ask.data["body"]["open"] =
+        json!([{ "kind": "service", "id": id, "name": "Railway", "level": "look" }]);
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.inbox[0].opts, [Opt::browser()]);
+}
+
 /// An agent at work whose computer sends signs all the time, but which said nothing since then.
 fn silent(since: DateTime<Utc>) -> Vec<Row> {
     let mut all = rows();

@@ -50,7 +50,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
 | 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
 | 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
-| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
+| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,open?:Want[],deadline:Time` | `Request` | zack_write |
 | 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
 | 35 | `request.claim` | write | `V` | `Request` | zack_write |
 | 36 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_write |
@@ -159,12 +159,12 @@ RequestState = pending | open | pending_release | released | fallback | answered
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
   key_batch_id?:Id,snoozed_until?:Time}
-RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool)
+RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool,open?:Opens[])
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)
   | restricted(capability?:str)
 Reply = progress(text:str) | answer(text:str) | approve | reject | snooze(until:Time)
-  | release_with_key(minutes?:Minutes) | release_without_key
+  | release_with_key(minutes?:Minutes) | release_without_key | open
 HandoffKeyBatch = {refs:KeyRef[],minutes:Minutes}
 Delivery = text(text:str,key_ref?:KeyRef) | credential(value:Secret)
 Outcome = {id:Id,state:RequestState,text?:str,key_ref?:KeyRef,evidence?:Proof,
@@ -174,7 +174,7 @@ Signal = {seq:Seq,ordinal:uint,event_id:Id,kind:handoff|progress|answer|approval
 WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome}
 ```
 
-Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it.
+Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. `open` on request.ask names up to eight things that open for the requester with one yes, `Want={kind:"service",name:str,level:"look"}`, only what the requester may ask for, and only to a person who can give it. The yes is the reply `open`, from a browser session, and the requester reads an answer in words. With an issue the access ends when the issue closes. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it.
 
 ```text
 KeyName = collection/ENV_NAME

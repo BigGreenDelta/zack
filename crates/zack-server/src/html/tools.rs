@@ -8,7 +8,7 @@ use crate::hub::{
     setup::{self, Change, Shown, Somebody},
 };
 use axum::extract::Query;
-use zack_core::rights::{Given, end_pass, passes};
+use zack_core::rights::{Given, end_pass, passes, says};
 use zack_proto::{Level, PassKind, PassTo, Role};
 
 const PATH: &str = "/tools";
@@ -118,13 +118,6 @@ async fn list_post(State(app): AppRef, request: Request) -> Response {
 
 // One service
 
-/// What a person reads before they press. It is kept with what they gave.
-fn says(name: &str, who: &str, level: Level) -> String {
-    match level {
-        Level::Ask => format!("{who} may ask for {name}."),
-        _ => format!("{who} may look at everything in {name}, and change nothing."),
-    }
-}
 fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
     let named = |id: &Id| team.iter().find(|one| one.id == *id);
     match to {
@@ -488,7 +481,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                     Level::Look
                 };
                 let who = receiver(&found.team, me, &to);
-                let decision = says(known.name, &who, level);
+                let decision = says(&who, known.name, level, None);
                 change.give(&app, server, to, level, &decision).await?;
             }
             (_, "on" | "off") => {

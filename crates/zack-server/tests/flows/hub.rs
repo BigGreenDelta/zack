@@ -961,3 +961,142 @@ async fn a_service_without_an_account_is_one_press() {
         .is(303);
     assert!(hub.call(&hub.agent, "context7/get-logs").await.1);
 }
+
+/// An agent asks for all it needs on one card, and one yes in the browser opens it until the issue closes.
+#[tokio::test]
+async fn one_yes_opens_all_that_was_asked_for() {
+    let hub = Hub::new().await;
+    let lab = &hub.lab;
+    hub.sign_in().await.is(303);
+    hub.press("context7", &[("action", "connect")])
+        .await
+        .is(303);
+    let project = json!({ "id": Id::new_v4(), "expected": "0", "name": "Infra", "slug": "infra",
+        "tier": "firma", "health": "unknown", "archived": false });
+    let project =
+        data(lab.browser_op(&hub.cookie, "project.save", &project).await)["value"].clone();
+    let issue = json!({ "id": Id::new_v4(), "mode": "commit",
+        "fields": { "title": "Look at the logs", "project": project["id"], "scope": "workspace" } });
+    let issue = data(lab.browser_op(&hub.cookie, "issue.create", &issue).await)["value"].clone();
+    let want = |name: &str| json!({ "kind": "service", "name": name, "level": "look" });
+    let ask = |to: Id, open: Value| {
+        json!({ "id": Id::new_v4(), "to": to, "issue": issue["id"], "open": open,
+            "question": "May I read the logs?", "deadline": Utc::now() + TimeDelta::hours(1) })
+    };
+    let other = &hub.other;
+    let sends = async |input: &Value| {
+        let key = format!("asks-{}", Id::new_v4());
+        other.op(lab, "request.ask", input.clone(), &key).await
+    };
+    let both = json!([want("railway"), want("context7"), want("railway")]);
+
+    // Without the right to ask, the real one and the invented one are the same nothing.
+    for name in ["railway", "nowhere"] {
+        let refused = sends(&ask(hub.owner, json!([want(name)]))).await.is(404);
+        assert_eq!(refused.json()["error"]["code"], "not_found");
+    }
+    for slug in ["railway", "context7"] {
+        let press = [("action", "ask"), ("role", "everyone")];
+        hub.press(slug, &press).await.is(303);
+    }
+    let told = hub.find(other, json!({ "query": "logs" })).await;
+    let step = told["next_step"].as_str().unwrap();
+    assert!(step.contains("request.ask"), "{step}");
+    // Only what is there, and only to look.
+    let mut odd = ask(hub.owner, both.clone());
+    odd["options"] = json!(["Yes", "No"]);
+    sends(&odd).await.is(400);
+    for (field, value) in [("level", "work"), ("level", "ask"), ("kind", "machine")] {
+        let mut one = want("railway");
+        one[field] = json!(value);
+        sends(&ask(hub.owner, json!([one]))).await.is(400);
+    }
+    // Somebody who cannot open it is no help.
+    let ben: Id = sqlx::query_scalar("SELECT id FROM actors WHERE workspace_id=$1 AND name='ben'")
+        .bind(lab.ws)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let refused = sends(&ask(ben, both.clone())).await.is(403);
+    let error = refused.json()["error"].clone();
+    let says = "Only an owner or admin can open this, and the person in to is neither.";
+    assert_eq!(error["message"], says);
+
+    // Nobody answers it for the person: no agent, and not the sign-in of the app.
+    let asked = ask(hub.owner, both.clone());
+    let sent = data(sends(&asked).await);
+    let names: Vec<_> = sent["body"]["open"].as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|one| one["name"].clone()).collect();
+    assert_eq!(names, ["Railway", "Context7"]);
+    let yes = json!({ "id": asked["id"], "expected": sent["rev"], "reply": { "type": "open" } });
+    let app = lab.connect(&hub.cookie, "Zack", "zack-app").await;
+    for (who, key) in [
+        (other, "opens-itself-0001"),
+        (&hub.agent, "opens-other-00001"),
+        (&app, "opens-in-app-0001"),
+    ] {
+        let status = who.op(lab, "request.answer", yes.clone(), key).await.status;
+        assert!(status == 403 || status == 404, "{status}");
+    }
+    let given =
+        "SELECT count(*) FROM passes WHERE workspace_id=$1 AND ended_at IS NULL AND level='look'";
+    assert_eq!(lab.count(given).await, 0);
+
+    // The card says in words of Zack what opens.
+    let path = format!("/approve/{}", asked["id"].as_str().unwrap());
+    let press = async |path: &str, action: &str| {
+        let card = lab.get(path, &hub.cookie).await.is(200);
+        let (csrf, rev) = (card.hidden("csrf"), card.hidden("rev"));
+        let form = [("csrf", &*csrf), ("rev", &*rev), ("action", action)];
+        lab.submit(path, &hub.cookie, &form).await.is(303);
+        card
+    };
+    let card = press(&path, "open").await;
+    check_page("a card that opens services", &card);
+    let number = issue["number"].as_i64().unwrap();
+    for name in ["Railway", "Context7"] {
+        let line = format!(
+            "may look at everything in {name}, and change nothing, until Z-{number} is closed."
+        );
+        assert!(card.body.contains(&line), "{line} {}", card.body);
+    }
+    assert_eq!(lab.count(given).await, 2);
+    let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%, until Z-% is closed.'
+        AND issue_id IS NOT NULL AND to_kind='agent'";
+    assert_eq!(lab.count(kept).await, 2);
+    let read = json!({ "id": asked["id"] });
+    let read = data(
+        other
+            .op(lab, "request.list", read, "reads-answer-0001")
+            .await,
+    );
+    let read = &read["items"][0];
+    assert_eq!(read["state"], "answered", "{read}");
+    assert_eq!(
+        read["outcome"]["text"],
+        "Yes, open to you now: Railway, Context7."
+    );
+    for name in ["railway/get-logs", "context7/get-logs"] {
+        assert!(!hub.call(other, name).await.1);
+    }
+    // A question that opens nothing cannot be answered with this.
+    let mut plain = ask(hub.owner, json!([]));
+    plain["question"] = json!("Is it fine?");
+    let sent = data(sends(&plain).await);
+    let odd = json!({ "id": plain["id"], "expected": sent["rev"], "reply": { "type": "open" } });
+    lab.browser_op(&hub.cookie, "request.answer", &odd)
+        .await
+        .is(409);
+    // No is an answer as well.
+    let again = ask(hub.owner, both);
+    data(sends(&again).await);
+    let path = format!("/approve/{}", again["id"].as_str().unwrap());
+    press(&path, "no").await;
+    assert_eq!(lab.count(given).await, 2);
+
+    let end = json!({ "id": issue["id"], "expected": issue["rev"], "status": "canceled" });
+    data(lab.browser_op(&hub.cookie, "issue.transition", &end).await);
+    let (refused, _) = hub.call(other, "railway/get-logs").await;
+    assert_eq!(refused["error"]["code"], "forbidden");
+    assert_eq!(lab.count(given).await, 0);
+}

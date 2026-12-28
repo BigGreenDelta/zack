@@ -46,6 +46,18 @@ async fn open(tx: &mut Tx<'_>, workspace: Id, actor: Id) -> Result<Vec<Open>, Er
         .collect())
 }
 
+/// The service with this short name, if this actor may at least ask for it.
+pub(crate) async fn named(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    actor: Id,
+    slug: &str,
+) -> Result<Option<(Id, String)>, ErrorCode> {
+    let mut open = open(tx, workspace, actor).await?.into_iter();
+    let found = open.find(|open| open.slug == slug);
+    Ok(found.map(|open| (open.pass.object, open.name)))
+}
+
 /// A tool that this actor may use now.
 #[derive(Debug, Clone)]
 pub struct Usable {
@@ -83,7 +95,7 @@ impl No {
         match self {
             Self::Nothing => nothing(origin),
             Self::Ask(name) => format!(
-                "{name} is there, and you may ask for it: send a person {origin}/tools/{service} with request.ask."
+                "{name} is there, and you may ask for it: request.ask to an owner or admin, with open [{{\"kind\":\"service\",\"name\":\"{service}\",\"level\":\"look\"}}]."
             ),
             Self::Off => format!(
                 "A person switched {tool} off. They can switch it on at {origin}/tools/{service}."

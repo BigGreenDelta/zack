@@ -185,7 +185,7 @@ The app keeps a person's sign-in and its proof key in a file. Every agent of the
 
 | Path | With the sign-in of the app |
 |---|---|
-| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` | refused. The answer names `/approve/{id}`, and the app opens that page |
+| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` or `open` | refused. The answer names `/approve/{id}`, and the app opens that page |
 | `key.ssh` with `verified` | refused, needs a browser session |
 | `key.collection`, new or changed, since it names who approves, writes and sees | refused, needs a browser session. The same for a v1 token of a person |
 | `key.set`, a new key or a new value | refused. The answer names `/keys`, the page where a person stores a key, and the app opens it |
@@ -206,7 +206,7 @@ Zack is a client of other MCP servers, so an agent needs no account of its own t
 - **A person connects it once, on `/tools`.** Only owners and admins. A service with an account opens its own sign-in page (OAuth 2.1 with PKCE, `iss` and a state that works once, in the browser that began it). Nobody has access until the one question is answered: only me and my agents, or everyone here. Giving needs the browser, since the app keeps its sign-in in a file. Ending is possible for whoever has it.
 - **The sign-in never leaves the server.** It is sealed like a key and goes to that service only. Everything the service says, names and descriptions of its tools as well, is searched for the token first. The log gets no word of a service. The root key can change without a new sign-in.
 - **A renewal happens once.** Renewing spends the old token, so one task does it, under a lock in the process and on the row, and saves the new one even when the caller has left.
-- **An agent sees what a pass opens.** `prime` has one line with the names, `tool.find` finds tools, `tool.call` calls one. Without a pass every answer is the one for a tool that does not exist. With `ask` the agent learns that it may ask.
+- **An agent sees what a pass opens.** `prime` has one line with the names, `tool.find` finds tools, `tool.call` calls one. Without a pass every answer is the one for a tool that does not exist. With `ask` the agent learns that it may ask: `request.ask` with `open` puts all it needs on one card, and one yes in the browser opens it, until the issue closes if there is one.
 - **Look means look.** Only a tool that its service marks as reading can be called. Names that speak of secrets start switched off. A tool that turns harmless later waits for a person, by a fingerprint of all that the service says about it.
 - **Noted first, then sent.** A call uses up its idempotency key before it leaves. The same key never reaches the service twice, also when no answer came.
 - **Only the open internet.** Every address, also those the service names for its sign-in, has to be a public name on port 443, checked at the moment of connecting (`outside.rs`, shared with `key.call`). No redirects.

@@ -1046,6 +1046,9 @@ pub enum RequestBody {
         /// More than one of the options can be the answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         several: bool,
+        /// What opens for whoever asks, once the person says yes in the browser.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<Opens>,
     },
     Handoff {
         #[serde(
@@ -1118,6 +1121,8 @@ pub enum Reply {
     },
     Approve {},
     Reject {},
+    /// Yes to everything that a question asks to open.
+    Open {},
 }
 // Internally tagged unit variants otherwise silently discard extra fields.
 fn empty_reply<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
@@ -2021,7 +2026,32 @@ record! {
         /// The person may pick more than one option. The answer names them all, with commas between.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub several: bool,
+        /// Asks to open these for you, all with one yes. With an issue they close when it does. Takes no options.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 8))]
+        pub open: Vec<Want>,
         pub deadline: Time,
+    }
+}
+record! {
+    /// Something that is there and not open to you yet.
+    pub struct Want {
+        /// Today only "service".
+        pub kind: PassKind,
+        /// Its short name, like railway.
+        #[serde(deserialize_with = "text::<_, 180>")]
+        #[schemars(length(max = 180))]
+        pub name: String,
+        pub level: Level,
+    }
+}
+record! {
+    /// The same with what it was when it was asked for.
+    pub struct Opens {
+        pub kind: PassKind,
+        pub id: Id,
+        pub name: String,
+        pub level: Level,
     }
 }
 pub type RequestAskOutput = Request;

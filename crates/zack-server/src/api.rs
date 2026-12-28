@@ -282,7 +282,11 @@ pub(crate) async fn failure(
         let origin = &app.core.public_origin;
         let (message, next) = match (needs, op.name, id) {
             // The card of a request or a batch has its id.
-            (Needs::Browser, "key.grant" | "request.answer", Some(id)) => (
+            (Needs::Browser, "request.answer", Some(id)) => (
+                "Keys are released and access is given in the browser, by a signed-in person.",
+                format!("Decide it in the browser: {origin}/approve/{id}"),
+            ),
+            (Needs::Browser, "key.grant", Some(id)) => (
                 "Keys are released in the browser, by a signed-in person.",
                 format!("Release keys in the browser: {origin}/approve/{id}"),
             ),
@@ -310,7 +314,8 @@ pub(crate) async fn failure(
         (error.message, error.next_step) = (message.into(), next);
     }
     if let (true, false, Some(message)) = (
-        code == ErrorCode::Forbidden && !matches!(why(), Some(Why::Switch | Why::Link)),
+        code == ErrorCode::Forbidden
+            && !matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)),
         caller.human,
         match op.name {
             "key.collection" => Some(
@@ -336,7 +341,7 @@ pub(crate) async fn failure(
     }
     let told = match (op.name, code) {
         // The switch decides before any rule about the record does.
-        _ if matches!(why(), Some(Why::Switch | Why::Link)) => None,
+        _ if matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)) => None,
         ("page.save", ErrorCode::InvalidInput) if !caller.human => Some((
             "The evidence is missing or does not fit, or another page has this slug.",
             zack_proto::PAGE_PROOF,
@@ -491,6 +496,12 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
             "Ask them to do it, or to change the switch at {}/agents.",
             app.core.public_origin
         );
+        return;
+    }
+    if why() == Some(Why::Giver) {
+        error.message =
+            "Only an owner or admin can open this, and the person in to is neither.".into();
+        error.next_step = "Ask one of them instead.".into();
         return;
     }
     if why() == Some(Why::Link) {

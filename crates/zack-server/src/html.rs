@@ -1060,6 +1060,8 @@ struct Decision {
     notice: bool,
     /// More than one of the options can be the answer.
     several: bool,
+    /// What a yes opens, one sentence each.
+    opens: Vec<String>,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1170,6 +1172,7 @@ impl Decision {
             .into_iter()
             .chain(&self.context)
             .chain(&self.options)
+            .chain(&self.opens)
             .chain(self.keys.iter().map(|(key, _)| key))
             .map(String::as_str)
             .chain(self.stand().map(|(_, text)| text));
@@ -1180,7 +1183,8 @@ impl Decision {
         // Around each text, at most: a button with its value.
         const TAGS: usize = 80;
         let texts = [&self.question].into_iter().chain(&self.context);
-        let texts = texts.chain(&self.options).map(String::as_str);
+        let texts = texts.chain(&self.options).chain(&self.opens);
+        let texts = texts.map(String::as_str);
         let texts = texts.chain(self.stand().map(|(_, text)| text));
         texts.map(|text| esc(text).len() + TAGS).sum::<usize>()
             + self.named(usize::MAX).len()
@@ -1430,6 +1434,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         recommended: field("recommended"),
         notice: body["notice"] == true,
         several: body["several"] == true,
+        opens: vec![],
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1561,6 +1566,12 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(issue) = row.get("issue_id") {
         found.issue = visible_issue(&mut tx, &viewer, issue).await?;
+    }
+    if body["open"].is_array() {
+        let open: Vec<Opens> =
+            serde_json::from_value(body["open"].clone()).map_err(|_| ErrorCode::Unavailable)?;
+        let (from, issue) = (row.get("requester_id"), row.get("issue_id"));
+        found.opens = zack_core::rights::sentences(&mut tx, workspace, from, issue, &open).await?;
     }
     Ok(Some(found))
 }
@@ -1820,6 +1831,7 @@ async fn proposal(
         recommended: None,
         notice: false,
         several: false,
+        opens: vec![],
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -1923,6 +1935,9 @@ fn card(
     }
     for (label, text) in d.stand() {
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
+    }
+    for text in &d.opens {
+        let _ = write!(rows, "<dt>Access</dt><dd>{}</dd>", fit(text, part(PART)).0);
     }
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
@@ -2044,6 +2059,10 @@ fn card(
             out.push_str(&button("", "reject", "Reject"));
         }
         Kind::Ask if agreed => {
+            if !d.opens.is_empty() {
+                out.push_str(&button("p", "open", "Give access"));
+                out.push_str(&button("", "no", "No"));
+            }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
                     let _ = write!(
@@ -2150,6 +2169,10 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
                 return Err(ErrorCode::InvalidInput);
             }
             Some(answer(Reply::Answer { text: text.into() }))
+        }
+        (Kind::Ask, "open") if !d.opens.is_empty() => Some(answer(Reply::Open {})),
+        (Kind::Ask, "no") if !d.opens.is_empty() => {
+            Some(answer(Reply::Answer { text: "No".into() }))
         }
         (Kind::Ask, "several") if d.several => {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
@@ -2302,6 +2325,9 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     }
                     ErrorCode::TargetMismatch => {
                         "The device that asked is no longer connected. Nothing was released."
+                    }
+                    ErrorCode::Forbidden | ErrorCode::NotFound if !latest.opens.is_empty() => {
+                        "This is not there any more, or only an owner or admin can open it. Nothing was changed."
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         "You may not decide this. Nothing was changed."
@@ -2639,6 +2665,7 @@ mod tests {
             recommended: None,
             notice: false,
             several: false,
+            opens: vec![],
             record: None,
             card: Card::new(Base::Same),
             said: None,
