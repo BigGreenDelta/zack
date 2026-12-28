@@ -688,6 +688,42 @@ pub fn whole(s: &State, text: &str) -> String {
             t.replace(&w.name, &w.name.replace('-', "\u{2011}"))
         })
 }
+/// Agents write Markdown. On a card its words count, so the signs around bold words and before a
+/// heading go.
+pub fn spoken(text: &str) -> String {
+    let line = |line: &str| {
+        let marks = line.len() - line.trim_start_matches('#').len();
+        let heading = line[marks..].strip_prefix(' ');
+        let line = heading.filter(|_| (1..=6).contains(&marks)).unwrap_or(line);
+        let (mut out, mut rest) = (String::new(), line);
+        while let Some(at) = rest.find("**") {
+            let before = rest[..at].chars().next_back();
+            let before = before.or_else(|| out.chars().next_back());
+            let after = &rest[at + 2..];
+            // "2**10**2" is no bold word.
+            let end = after.find("**").filter(|end| {
+                let (word, next) = (&after[..*end], after[end + 2..].chars().next());
+                !word.is_empty()
+                    && word.trim() == word
+                    && !before.is_some_and(char::is_alphanumeric)
+                    && !next.is_some_and(char::is_alphanumeric)
+            });
+            out.push_str(&rest[..at]);
+            match end {
+                Some(end) => {
+                    out.push_str(&after[..end]);
+                    rest = &after[end + 2..];
+                }
+                None => {
+                    out.push_str("**");
+                    rest = after;
+                }
+            }
+        }
+        out + rest
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
 /// Table screens: flush with the header's title, 8 beside the rows, which pad 8 themselves.
 pub fn tables(key: &str) -> (El, El) {
     (

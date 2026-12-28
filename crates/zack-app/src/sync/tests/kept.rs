@@ -372,7 +372,7 @@ fn evidence_waits_with_its_change() {
         d.contains(WORDS) && d.contains("Retitled")
     });
     let mut ui = died(&device, ui);
-    assert!(ui.state.ov.is_none());
+    assert!(ui.state.ov.is_none(), "{:?}", ui.state.ov);
     run(&mut ui, Act::Palette);
     assert!(on_screen(
         &mut ui,
@@ -548,6 +548,180 @@ fn refused_evidence_for_a_page_is_still_typed() {
     assert!(sent["markdown"].as_str().unwrap().contains("FirstWords"));
     rewrite(&mut ui, Some(0), "SecondWords");
     assert_eq!(ui.state.evidence.text, "");
+}
+
+/// Refuses this operation for the agent from now on.
+fn refuse(fake: &Mutex<Fake>, op: &'static str) {
+    let denied = ("bot".into(), op, 400, "invalid_input");
+    fake.lock().unwrap().denied.push(denied);
+}
+/// Both fields of the form that is open.
+fn given(ui: &Window) -> [&str; 2] {
+    let s = &ui.state;
+    assert!(matches!(s.ov, Some(Overlay::Evidence)), "no form");
+    [&s.evidence.text, &s.source_ref.text]
+}
+/// Another title, saved by itself as after a pause.
+fn retitle(ui: &mut Window, title: &str) {
+    ui.update(|s, tx| {
+        s.wiki.title = TextEdit::new(title);
+        s.wiki_titled(tx);
+        s.keep_text().unwrap();
+    });
+}
+
+/// The source had a typo. The evidence waits with the text of its page, whatever is written there and
+/// however often the app starts, until it is sent or thrown away. Nothing sends it by itself.
+#[test]
+fn refused_evidence_stays_while_its_page_is_written_on() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    refuse(&fake, "page.save");
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    ui.update(|s, _| s.source_ref = TextEdit::new("Z-98765"));
+    run(&mut ui, Act::SubmitEvidence);
+    wait(&mut ui, "the refusal", |s| s.kept().is_some());
+    let why = ui.state.kept().unwrap().why.clone().unwrap();
+    fake.lock().unwrap().denied.clear();
+    let both = [WORDS, "Z-98765"];
+    // Nobody opens the form before the third start, so nothing else keeps what was typed in it.
+    for title in ["One", "Another", ""] {
+        ui = died(&device, ui);
+        wait(&mut ui, "why", |s| toasted(s, &why));
+        a_page(&mut ui);
+        let k = ui.state.kept().unwrap();
+        assert_eq!(k.why.as_ref(), Some(&why));
+        assert_eq!(k.proof, Some(both.map(String::from)), "before {title}");
+        if !title.is_empty() {
+            retitle(&mut ui, title);
+        }
+    }
+    assert_eq!(arrived(&mut ui, &fake, "page.save", 1).len(), 1);
+
+    // Thrown away, and that taken back.
+    for back in [true, false] {
+        run(&mut ui, Act::Wiki(Do::Again));
+        assert_eq!(given(&ui), both);
+        run(&mut ui, Act::DropDraft);
+        if back {
+            run(&mut ui, Act::Undo { sure: true });
+            assert_eq!(given(&ui), both);
+            run(&mut ui, Act::CloseOverlay);
+        }
+        ui.update(|s, _| s.keep_text().unwrap());
+        ui = died(&device, ui);
+        a_page(&mut ui);
+    }
+    assert_eq!(ui.state.kept().unwrap().mine.title, "Another");
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(given(&ui), ["", ""]);
+    give(&mut ui, "Other reasons");
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "page.save", 2).remove(1);
+    assert_eq!(sent["title"], "Another");
+    assert!(sent["markdown"].as_str().unwrap().contains("FirstWords"));
+    assert_eq!(sent["evidence"]["note"], "Other reasons");
+}
+
+/// Sent without a connection, and the page is written on before anybody hears that it was refused.
+#[test]
+fn evidence_refused_after_a_start_without_a_connection_is_still_there() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    fake.lock().unwrap().down = true;
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    let mut ui = died_offline(&device, ui);
+    a_page(&mut ui);
+    retitle(&mut ui, "Later");
+    assert_eq!(
+        ui.state.kept().unwrap().proof,
+        None,
+        "that one is on its way"
+    );
+    let mut ui = died_offline(&device, ui);
+    refuse(&fake, "page.save");
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the refusal", |s| {
+        let mut all = s.wiki.kept.values();
+        all.any(|k| k.proof.is_some())
+    });
+    a_page(&mut ui);
+    let k = ui.state.kept().unwrap();
+    assert!(k.mine.title == "Later" && k.mine.md.contains("FirstWords"));
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(given(&ui), [WORDS, "Z-1"]);
+}
+
+/// The same for an issue and a project: after a start the form is there again, and says why.
+#[test]
+fn refused_evidence_for_an_issue_or_a_project_says_why_after_a_start() {
+    for op in ["issue.update", "project.save"] {
+        let (fake, device) = with_an_agent();
+        let mut ui = desk(&device);
+        refuse(&fake, op);
+        if op == "issue.update" {
+            run(&mut ui, Act::Open("Z-42".into()));
+            ui.update(|s, _| s.title_edit = TextEdit::new("Retitled"));
+            run(&mut ui, Act::Close);
+        } else {
+            let project = ui.state.db.projects[0].id.clone();
+            run(&mut ui, Act::OpenProject(project));
+            run(&mut ui, Act::Health(crate::model::Health::Risk));
+        }
+        give(&mut ui, WORDS);
+        submit(&mut ui);
+        wait(&mut ui, "the refusal", |s| s.ov.is_some());
+        let mut ui = died(&device, ui);
+        wait(&mut ui, "the form", |s| s.ov.is_some());
+        assert_eq!(given(&ui), [WORDS, "Z-1"], "{op}");
+        let why = "Not saved: This credential is refused.";
+        assert!(toasted(&ui.state, why), "{op}");
+    }
+}
+
+/// Two versions of a page were settled. An agent still has to say what supports the result, and what it
+/// had typed for that is there. When nothing of its own text is left, that is said, with a way back.
+#[test]
+fn evidence_outlives_the_choice_between_two_versions() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    refuse(&fake, "page.save");
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    wait(&mut ui, "the refusal", |s| s.kept().is_some());
+    fake.lock().unwrap().denied.clear();
+    let both = Some([WORDS, "Z-1"].map(String::from));
+    let page = ui.state.kept().unwrap().page.clone();
+    let settled = |ui: &mut Window| {
+        ui.state.wiki.kept.get_mut(&page).unwrap().why = None;
+    };
+    settled(&mut ui);
+    retitle(&mut ui, "Mine");
+    let k = ui.state.kept().unwrap();
+    assert!(k.why.is_some() && k.proof == both);
+    assert!(ui.state.ov.is_none(), "nobody asked for a form");
+
+    settled(&mut ui);
+    let base = ui.state.kept().unwrap().base.clone();
+    ui.update(|s, tx| {
+        let id = s.wiki.ed.doc.blocks[0].id;
+        s.wiki.ed.doc = crate::document::Doc::parse(&base.md);
+        s.wiki.title = TextEdit::new(&base.title);
+        s.wiki_typed(Spot::from(id), tx);
+        s.keep_text().unwrap();
+    });
+    assert!(ui.state.kept().is_none());
+    assert!(toasted(&ui.state, "Your evidence for"));
+    run(&mut ui, Act::Undo { sure: true });
+    assert_eq!(ui.state.kept().unwrap().proof, both);
 }
 
 /// The evidence for a new project waits with its form, also when the server refused both.
