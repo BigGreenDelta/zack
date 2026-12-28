@@ -119,11 +119,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => root.fill(t.canvas),
     };
     if s.welcome.is_some() {
-        let size = (size.0, size.1 - f.down);
-        return root
-            .child(welcome::view(s, size))
-            .children(overlays::view(s, size))
+        let room = (size.0, size.1 - f.down);
+        root = root
+            .child(welcome::view(s, room))
+            .children(overlays::view(s, room))
             .children(overlays::toast(s));
+        return crate::platform::glass::below(s, size, root);
     }
     let room = Room::new(s, size, f);
     let content = match s.screen {
