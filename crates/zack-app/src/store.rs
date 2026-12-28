@@ -1527,3 +1527,6 @@ mod tests {
         assert_eq!(s.rows().unwrap(), vec![row(A, "1")]);
     }
 }
+
+#[cfg(test)]
+mod retry_tests;

@@ -973,3 +973,58 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
     assert_eq!(rules.lock().unwrap().note_bases, ["0", "1"]);
     assert_eq!(stack.count("SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND kind='meeting' AND text='Call in May' AND rev=2").await, 1);
 }
+
+#[tokio::test]
+async fn retry_project_status_keeps_the_new_goal_after_restart() {
+    let stack = Stack::new().await;
+    let project = Id::new_v4();
+    let save = |expected: &str, health: &str, goal: &str| {
+        json!({"id":project,"expected":expected,"name":"Shop","slug":"shop",
+        "tier":"firma","health":health,"archived":false,"goal":goal})
+    };
+    stack
+        .op("project.save", save("0", "unknown", "Original"))
+        .await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.project("shop").is_some()).await;
+    rules.lock().unwrap().block = Some("/sync");
+    stack
+        .op("project.save", save("1", "on_track", "Their goal"))
+        .await;
+    ui.state.apply(Act::OpenProject("shop".into()));
+    ui.state.apply(Act::Health(Health::Off));
+    until(&mut ui, "waiting", |s| s.offline && s.queued == 1).await;
+    rules.lock().unwrap().block = None;
+    wake(&mut ui);
+    until(&mut ui, "conflict", |s| {
+        matches!(&s.ov, Some(Overlay::Conflict(_)))
+    })
+    .await;
+    drop(ui);
+
+    let mut ui = window(&login, &file);
+    until(&mut ui, "saved conflict", |s| {
+        matches!(&s.ov, Some(Overlay::Conflict(_)))
+            && s.db.project("shop").is_some_and(|p| p.health == Health::On)
+    })
+    .await;
+    ui.frame(0.);
+    let compared = ui
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("Status: now On track, yours Off track"));
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    ui.state.apply(Act::Retry(p.key.clone()));
+    until(&mut ui, "retry", |s| {
+        s.queued == 0 && s.db.project("shop").unwrap().remote.as_ref().unwrap().rev == "3"
+    })
+    .await;
+    assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND health='off_track' AND goal='Their goal'").await,1);
+    assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
+    assert!(compared);
+}
