@@ -498,7 +498,27 @@ impl Dir {
             Err(e) => Err(e).at(path.display()),
         }
     }
-    /// `check` runs after the sibling is durable, right before the rename.
+    /// `check` runs after the sibling `temp` is durable, right before the rename.
+    pub fn replace_through(
+        &self,
+        temp: &OsStr,
+        name: &OsStr,
+        bytes: &[u8],
+        mode: u32,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let result = self
+            .create_new(temp, bytes, mode)
+            .and_then(|()| check())
+            .and_then(|()| self.rename(temp, name).at(self.path.join(name).display()));
+        if result.is_err() {
+            let _ = self.remove(temp);
+            return result;
+        }
+        self.handle.sync_all().at(self.path.display())
+    }
+    /// Only below a folder that is Zack's own, and for an export, whose folder the person names.
+    /// Everything else on this computer goes through `door::put`.
     pub fn replace(
         &self,
         name: impl AsRef<OsStr>,
@@ -506,18 +526,9 @@ impl Dir {
         mode: u32,
         check: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let name = name.as_ref();
-        let unique = uuid::Uuid::new_v4().simple();
+        let (name, unique) = (name.as_ref(), uuid::Uuid::new_v4().simple());
         let temp = OsString::from(format!(".{}.{unique}.tmp", name.display()));
-        let result = self
-            .create_new(&temp, bytes, mode)
-            .and_then(|()| check())
-            .and_then(|()| self.rename(&temp, name).at(self.path.join(name).display()));
-        if result.is_err() {
-            let _ = self.remove(&temp);
-            return result;
-        }
-        self.handle.sync_all().at(self.path.display())
+        self.replace_through(&temp, name, bytes, mode, check)
     }
     pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8], mode: u32) -> Result<()> {
         self.replace(name, bytes, mode, || Ok(()))
@@ -559,24 +570,6 @@ impl Dir {
             .and_then(|entries| entries.map(|e| Ok(e?.file_name())).collect())
             .at(self.path.display())
     }
-}
-
-/// Replaces a file outside the store, such as a client's configuration. The directory may be
-/// reached through links. From then on its handle counts.
-pub fn atomic_replace(
-    path: &Path,
-    bytes: &[u8],
-    mode: u32,
-    check: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(Error::invalid(format!("{} is no file.", path.display())));
-    };
-    let dir = fs::canonicalize(dir).at(dir.display())?;
-    Dir::open(&dir)?.replace(name, bytes, mode, check)
-}
-pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    atomic_replace(path, bytes, mode, || Ok(()))
 }
 
 fn check_type(path: &Path, meta: &Metadata, dir: bool) -> Result<()> {

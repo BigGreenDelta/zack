@@ -226,7 +226,7 @@ async fn note_receipts(
     session: Id,
     news: Vec<AnswerReceipt>,
 ) -> Result<bool, ErrorCode> {
-    const KEPT: usize = 20;
+    const KEPT: usize = 50;
     if news.is_empty() {
         return Ok(false);
     }

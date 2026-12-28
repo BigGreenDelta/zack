@@ -3100,6 +3100,41 @@ async fn only_who_asked_says_what_became_of_an_answer() {
     assert!(!brief["lines"].to_string().contains("ANSWERED"), "{brief}");
 }
 
+/// It says what stands in a window somewhere else. An answer here would look like a permission.
+#[tokio::test]
+async fn a_notice_takes_no_answer() {
+    let w = World::new().await;
+    let notice = |more: Value| {
+        let mut input = json!({"id":id(),"to":w.ada.actor,"question":"Look at the terminal.",
+            "notice":true,"deadline":soon(60)});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        input
+    };
+    let ask = w
+        .err(
+            w.ada_agent,
+            "request.ask",
+            notice(json!({"options":["Yes"]})),
+        )
+        .await;
+    assert_eq!(ask, InvalidInput);
+    let card = w.ok(w.ada_agent, "request.ask", notice(json!({}))).await;
+    assert_eq!(card["body"]["notice"], true);
+    let answer = json!({"id":card["id"],"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    assert_eq!(
+        w.err(w.ada, "request.answer", answer).await,
+        InvalidTransition
+    );
+    // Whoever has seen it puts it away.
+    let stop = json!({"id":card["id"],"expected":"1","reason":"Seen"});
+    w.ok(w.ada, "request.stop", stop).await;
+    let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+    assert!(!brief["lines"].to_string().contains("ANSWERED"), "{brief}");
+}
+
 #[tokio::test]
 async fn a_started_listing_stays_at_its_commit() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};

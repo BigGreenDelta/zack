@@ -4,8 +4,9 @@
     model.py LOG PORTFILE
 
 A user text with `DO {"name":...,"arguments":{...}}` becomes that tool call. The line with which Zack
-wakes a session becomes a read of that request. `THINK 9` takes nine seconds. Everything else is answered with `ok`. LOG gets one
-JSON line per request: who asked, what the user said last and what came back.
+wakes a session becomes a read of that request, or of all requests if it says so. An answer `THEN touch PATH`
+becomes a command in the client's shell, if the client offers one. `THINK 9` takes nine seconds. Everything else is
+answered with `ok`. LOG gets one JSON line per request: who asked, what the user said last and what came back.
 """
 import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOG, PORTFILE = sys.argv[1], sys.argv[2]
 LOCK = threading.Lock()
 WAKE = re.compile(r"Zack: requests? ([0-9a-f-]{36})")
+ALL = re.compile(r"Zack: \d+ requests changed")
+SHELLS = ("Bash", "bash", "shell", "exec_command", "shell_command")
 
 
 def texts(content):
@@ -47,19 +50,41 @@ def tools(body):
             yield None, t.get("name") or (t.get("function") or {}).get("name") or ""
 
 
+def after(body, text):
+    """What the model does with what a tool said."""
+    touch = re.search(r"THEN touch ([\w/.-]+)", text)
+    if touch:
+        command = f"touch {touch[1]}"
+        for space, name in tools(body):
+            if name in SHELLS:
+                arguments = {"cmd": command} if name == "exec_command" else {"command": command, "description": "Touch"}
+                return {"name": name, "arguments": arguments, "space": space}
+        if "execute" in {name for _, name in tools(body)}:
+            code = f"return await tools.shell({json.dumps({'command': command, 'description': 'Touch'})})"
+            return {"name": "execute", "arguments": {"touch": touch[1]}, "space": None, "input": {"code": code}}
+    if re.search(r'left\W+[1-9]', text):
+        want = {"op": "request.list", "input": {"answered": True}}
+        for space, name in tools(body):
+            if name.endswith("zack_request"):
+                return {"name": name, "arguments": want, "space": space}
+    return None
+
+
 def plan(body):
     """The tool call that the last user text asks for, unless it is already answered."""
     seen = [t for t in turns(body) if t[0] in ("user", "assistant", "tool")]
     said = ""
     for role, text, result in reversed(seen):
         if result:
-            return None, "after a tool"
+            return after(body, text), "after a tool"
         if role == "assistant":
             break
         said = text + "\n" + said
     want = None
     asked, woken = re.search(r"DO (\{.*\})", said), WAKE.search(said)
-    if woken:
+    if ALL.search(said):
+        want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"answered": True}}}
+    elif woken:
         want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"id": woken[1]}}}
     elif asked:
         want = json.loads(asked[1])

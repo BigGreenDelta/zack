@@ -367,7 +367,7 @@ fn digest(path: &Path) -> Option<Id> {
 
 /// The arguments and the environment with which a process of this user was started. It may have
 /// changed neither, because no system tells that.
-pub fn process(pid: u32) -> Option<(Vec<String>, Vec<(String, String)>)> {
+pub fn process(pid: u32) -> Option<(Vec<String>, Env)> {
     let (args, env) = raw(pid)?;
     let text = |part: &[u8]| String::from_utf8_lossy(part).into_owned();
     let pair = |part: &[u8]| {
@@ -380,6 +380,8 @@ pub fn process(pid: u32) -> Option<(Vec<String>, Vec<(String, String)>)> {
         env.iter().filter_map(|e| pair(e)).collect(),
     ))
 }
+/// Names and values.
+type Env = Vec<(String, String)>;
 type Parts = Vec<Vec<u8>>;
 #[cfg(not(target_os = "macos"))]
 fn raw(pid: u32) -> Option<(Parts, Parts)> {
