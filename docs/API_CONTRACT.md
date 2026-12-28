@@ -14,7 +14,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+54 operations. 20 reads, 30 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -70,6 +70,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 50 | `key.receive` | destructive | `V` | `Secret` | none |
 | 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 53 | `tool.find` | read | `query?:string,server?:string,name?:string` | `{tools:string[],more?:u32,tool?:{name,about,arguments,untrusted:true},next_step}` | zack_read |
+| 54 | `tool.call` | write | `name:string,arguments:object` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 
 ## Shared records
 

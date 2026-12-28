@@ -171,6 +171,8 @@ registry! {
 "key.receive",KeyReceive,KeyReceiveInput,KeyReceiveOutput,Destructive,Private,false;
 "connector.list",ConnectorList,ConnectorListInput,ConnectorListOutput,Read,Public,true;
 "connector.save",ConnectorSave,ConnectorSaveInput,ConnectorSaveOutput,Write,Public,false;
+"tool.find",ToolFind,ToolFindInput,ToolFindOutput,Read,Public,true;
+"tool.call",ToolCall,ToolCallInput,ToolCallOutput,Write,Public,true;
 }
 
 pub fn operation(name: &str) -> Option<&'static Operation> {

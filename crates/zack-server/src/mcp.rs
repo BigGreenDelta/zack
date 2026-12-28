@@ -3,7 +3,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, is_json, json, not_json,
+    calls, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -479,7 +479,7 @@ impl Named {
         let mut named = Self::default();
         let row = match answer.op {
             // The words of another service name no records of this one.
-            KEY_CALL => return named,
+            KEY_CALL | "tool.find" | "tool.call" => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -903,6 +903,14 @@ async fn run(
     let (op, input) = typed(&args.op, raw, tool)?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
+    }
+    if let Input::ToolCall(input) = input {
+        let key = args.idempotency_key.unwrap_or_default();
+        let answer = hub::call(app, caller, *input, &key).await?;
+        return Ok(Answer {
+            value: json!({ "data": answer }),
+            op: op.name,
+        });
     }
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());

@@ -1679,7 +1679,7 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
+        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
         let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);

@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **53 application tables** including 46 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **58 application tables** including 51 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -79,8 +79,13 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 51 | push_devices | connection_id, actor_id, endpoint unique, public_key, secret, told, due_at. Ends with its connection |
 | 52 | passes | Who may reach what: object_kind (machine, visit, service, shelf, screen), object_id and scope_ref (only this part), to_kind (everyone, role, person with their agents, agent), level (ask, look, work), until, issue_id (ends with the issue), parent_id (given on, never wider), decision (what the person read), given_by, ended_at. Giving needs the browser, ending a person. `zack_core::rights::pass` alone answers. Without a pass it answers as for something that does not exist, and with `ask` that one may ask |
 | 53 | pass_uses | pass_id, actor_id, what (one word), started_at, ended_at. Never content |
-| 54 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 55 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 54 | hub_servers | A connected service: slug, name, url, account (none, shared, each), connected_by, connected_at, listed_at (when its tools were read, empty while disconnected) |
+| 55 | hub_accounts | The sign-in of Zack at a service, sealed as one: tokens and client. signed_in_by, refused (a person has to sign in again) |
+| 56 | hub_sign_ins | A sign-in on its way through a browser: digest of the state, actor, browser session, sealed verifier. Ten minutes, once |
+| 57 | hub_tools | name, about, input, read_only, destructive, fingerprint, state (on, off, waits), gone, words for `tool.find` |
+| 58 | hub_calls | Every tool call, noted before it leaves: actor, connection, use_id, tool, idempotency key, outcome (answered, failed, empty when unknown). Never what was sent or answered |
+| 59 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 60 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 

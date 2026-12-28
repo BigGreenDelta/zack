@@ -25,7 +25,11 @@ const LIVE: &str = "
     UNION ALL
     SELECT created_at,id,id,external_account_id,1::bigint,slack_epoch,slack_envelope[1],slack_envelope[2],
            slack_envelope[3],slack_envelope[4],slack_envelope[5],NULL,NULL
-    FROM connectors WHERE workspace_id=$1 AND slack_epoch IS NOT NULL";
+    FROM connectors WHERE workspace_id=$1 AND slack_epoch IS NOT NULL
+    UNION ALL
+    SELECT created_at,server_id,id,'hub account',1::bigint,epoch,envelope[1],envelope[2],envelope[3],
+           envelope[4],envelope[5],NULL,NULL
+    FROM hub_accounts WHERE workspace_id=$1";
 
 fn lost(error: sqlx::Error) -> String {
     tracing::error!(%error, "database");
@@ -50,7 +54,8 @@ async fn workspaces(pool: &PgPool, named: Option<Id>) -> Result<Vec<Id>, String>
             .map_err(lost)?;
     if found.is_empty() {
         let stored: bool = sqlx::query_scalar(
-            "SELECT pg_relation_size('secret_versions')+pg_relation_size('one_use_secrets')>0",
+            "SELECT pg_relation_size('secret_versions')+pg_relation_size('one_use_secrets')
+             +pg_relation_size('hub_accounts')>0",
         )
         .fetch_one(&mut *tx)
         .await
@@ -171,6 +176,9 @@ pub async fn rewrap(pool: &PgPool, root: &VaultRoot, workspace: Option<Id>) -> R
         .map_err(|_| "a stored value could not be sealed again, so nothing was changed")?;
     let count = count
         + crate::slack::rewrap(&mut tx, id, &old, &new)
+            .await
+            .map_err(failed)?
+        + crate::hub::account::rewrap(&mut tx, id, &old, &new)
             .await
             .map_err(failed)?;
     covered(&mut tx, &new, id).await?;

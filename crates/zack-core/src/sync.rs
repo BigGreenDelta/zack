@@ -2628,6 +2628,7 @@ pub async fn prime(
 }
 
 /// What waits, in at most eight lines: answers first, then the caller's own work, then free work.
+/// One more names the services that are open.
 async fn lines(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -2684,10 +2685,15 @@ async fn lines(
             (false, _) => format!("READY {name} {text}"),
         });
     }
+    let services = crate::services::line(tx, viewer).await?;
     if lines.len() == 1 {
-        return Ok(vec!["Nothing waits for you.".into()]);
+        lines[0] = "Nothing waits for you.".into();
+        lines.extend(services);
+        return Ok(lines);
     }
     lines.truncate(1 + MOST);
+    // Before what waits, so that a long list does not push it out.
+    lines.splice(1..1, services);
     let mut bytes = 0;
     lines.retain(|line| {
         bytes += json(line).map_or(BYTES, |line| line.to_string().len()) + 1;

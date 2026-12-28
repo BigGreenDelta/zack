@@ -24,6 +24,7 @@ base64.workspace = true
 hex.workspace = true
 zeroize.workspace = true
 reqwest.workspace = true
+rmcp.workspace = true
 # Turns the answer of `key.call` into a body.
 futures-util = { version = "0.3", default-features = false }
 tracing.workspace = true
@@ -33,6 +34,8 @@ tower-http = { version = "0.6", default-features = false, features = ["compressi
 
 # `tests/full_stack_e2e.rs` drives the real server with the real clients.
 [dev-dependencies]
+# The other half of it is the service that `tests/hub` calls.
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 tear-pbt.workspace = true
 ed25519-dalek.workspace = true
 # The TLS service that `tests/key_calls` sends requests to.

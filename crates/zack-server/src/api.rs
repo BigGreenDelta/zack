@@ -603,6 +603,17 @@ async fn op(
             _ => return Err(ErrorCode::InvalidInput.into()),
         }
     };
+    if let Input::ToolCall(input) = input {
+        let key = key.unwrap_or_default();
+        let answer = crate::hub::call(&app, &caller, *input, &key).await;
+        let reply = ApiReply::Success {
+            data: answer.map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let deadline = Deadline::now() + DEADLINE;
     let wanted = rights::outline(&input);
     let needs = auth::needs(&input);

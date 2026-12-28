@@ -7,6 +7,7 @@ pub(crate) mod mark;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod tools;
 
 use crate::{
     App, AppRef, Problem,
@@ -92,6 +93,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
         .merge(people::routes())
+        .merge(tools::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),

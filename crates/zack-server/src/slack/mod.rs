@@ -122,29 +122,9 @@ fn binding(workspace: Id, id: Id, team: &str) -> Binding<'_> {
         r#use: None,
     }
 }
-fn parts(env: Envelope) -> Vec<Vec<u8>> {
-    vec![
-        env.salt,
-        env.wrapping_nonce,
-        env.wrapped_dek,
-        env.data_nonce,
-        env.ciphertext,
-    ]
-}
 fn token(root: &VaultRoot, row: &PgRow) -> Result<Secret, ErrorCode> {
-    let [salt, wrapping_nonce, wrapped_dek, data_nonce, ciphertext]: [Vec<u8>; 5] = row
-        .try_get::<Vec<Vec<u8>>, _>("slack_envelope")
-        .map_err(|_| Unavailable)?
-        .try_into()
-        .map_err(|_| Unavailable)?;
-    let env = Envelope {
-        epoch: row.get("slack_epoch"),
-        salt,
-        wrapping_nonce,
-        wrapped_dek,
-        data_nonce,
-        ciphertext,
-    };
+    let parts = row.try_get("slack_envelope").map_err(|_| Unavailable)?;
+    let env = Envelope::from_parts(row.get("slack_epoch"), parts)?;
     crypto::unseal(
         root,
         &binding(
@@ -178,7 +158,7 @@ pub(crate) async fn rewrap(
             &value,
         )?;
         sqlx::query("UPDATE connectors SET slack_epoch=$3,slack_envelope=$4 WHERE workspace_id=$1 AND id=$2")
-          .bind(workspace).bind(id).bind(env.epoch).bind(parts(env)).execute(&mut **tx).await.map_err(db)?;
+          .bind(workspace).bind(id).bind(env.epoch).bind(env.parts()).execute(&mut **tx).await.map_err(db)?;
     }
     Ok(rows.len() as u64)
 }
@@ -319,7 +299,7 @@ async fn connect(
         slack_env_digest=excluded.slack_env_digest,rev=connectors.rev+1,updated_at=now() RETURNING rev")
       .bind(ws).bind(id).bind(team).bind(json!({"type":"slack","team_id":team,"channel_id":"direct","project":Id::nil(),
         "events":["issue.assigned","issue.done","request.opened","request.answered"]}))
-      .bind(bot_id).bind(sealed.epoch).bind(parts(sealed)).bind(digest).fetch_one(&mut *tx).await.map_err(db)?;
+      .bind(bot_id).bind(sealed.epoch).bind(sealed.parts()).bind(digest).fetch_one(&mut *tx).await.map_err(db)?;
     clear_members(&mut tx, ws).await?;
     sqlx::query("WITH members AS (SELECT email,min(uid) uid FROM unnest($2::text[],$3::text[]) m(email,uid)
          GROUP BY email HAVING count(*)=1), people AS (SELECT lower(verified_email) email FROM actors

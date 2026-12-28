@@ -202,6 +202,7 @@ impl Lab {
         let core = Arc::new(Core::new(pool, Some(VaultRoot::new(1, [2; 32]))));
         let app = Arc::new(App {
             calls: crate::calls::Desk::new(None),
+            hub: crate::hub::Hub::new(None),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
             limiter: Default::default(),

@@ -1,0 +1,963 @@
+//! Services over MCP: a person signs in on the page, and agents use what they were given. The other
+//! side is a real MCP server with a real sign-in, over TLS, that writes down what reaches it.
+use super::{key_calls::Pki, *};
+use axum::{
+    Form, Json,
+    extract::State,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing,
+};
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
+        PaginatedRequestParams, ServerCapabilities, ServerConfig as Speaks,
+    },
+    service::RequestContext,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
+};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard},
+};
+use tokio::{net::TcpListener, sync::Notify, time::Instant};
+use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use zack_server::outside::Outside;
+
+const SECRET: &str = "client-secret/CANARY+771";
+const HOSTS: [&str; 3] = [
+    "mcp.railway.com",
+    "backboard.railway.com",
+    "mcp.context7.com",
+];
+
+/// What the service knows and what happened to it.
+struct World {
+    tools: Vec<Value>,
+    /// Where the service says that people sign in.
+    signs_in_at: String,
+    /// Seconds that a token lasts.
+    lasts: u64,
+    /// The token that works, and since when.
+    token: String,
+    since: Instant,
+    refresh: String,
+    /// It takes no renewal any more.
+    ended: bool,
+    renewals: usize,
+    /// An old refresh token came a second time.
+    replayed: bool,
+    /// The challenge that a sign-in began with, for its code.
+    challenge: String,
+    registered: Vec<Value>,
+    calls: Vec<(String, Value)>,
+    /// Every request for MCP, with what stood in `authorization`.
+    asked: Vec<String>,
+}
+#[derive(Clone)]
+struct Service {
+    world: Arc<Mutex<World>>,
+    /// Lets the tool `slow` finish.
+    go: Arc<Notify>,
+}
+fn tool(name: &str, about: &str, hints: Value) -> Value {
+    json!({ "name": name, "description": about, "annotations": hints,
+        "inputSchema": { "type": "object", "properties": { "service": { "type": "string" } } } })
+}
+fn looks() -> Value {
+    json!({ "readOnlyHint": true })
+}
+impl Service {
+    fn new() -> Self {
+        let mut tools: Vec<Value> = [
+            "echo", "fail", "explode", "shape", "picture", "huge", "slow",
+        ]
+        .map(|name| tool(name, "For tests.", looks()))
+        .into();
+        tools.extend([
+            tool(
+                "get-logs",
+                "Reads the logs of a deployment. Newest first.",
+                looks(),
+            ),
+            tool(
+                "list-variables",
+                "Lists the variables of a service.",
+                looks(),
+            ),
+            tool(
+                "redeploy",
+                "Deploys a service again.",
+                json!({ "destructiveHint": false }),
+            ),
+            tool("status", "Says nothing about what it changes.", Value::Null),
+        ]);
+        let world = World {
+            tools,
+            signs_in_at: "https://backboard.railway.com".into(),
+            lasts: 3600,
+            token: String::new(),
+            since: Instant::now(),
+            refresh: String::new(),
+            ended: false,
+            renewals: 0,
+            replayed: false,
+            challenge: String::new(),
+            registered: vec![],
+            calls: vec![],
+            asked: vec![],
+        };
+        Self {
+            world: Arc::new(Mutex::new(world)),
+            go: Arc::default(),
+        }
+    }
+    fn world(&self) -> MutexGuard<'_, World> {
+        self.world.lock().unwrap()
+    }
+    async fn start(&self, pki: &Pki) -> SocketAddr {
+        let mcp = |service: Self| {
+            // Without sessions, as both real ones run.
+            let config = StreamableHttpServerConfig::default()
+                .disable_allowed_hosts()
+                .with_legacy_session_mode(false)
+                .with_json_response(true);
+            StreamableHttpService::new(
+                move || Ok(service.clone()),
+                Arc::new(LocalSessionManager::default()),
+                config,
+            )
+        };
+        let guarded = Router::new()
+            .route_service("/", mcp(self.clone()))
+            .route_layer(middleware::from_fn_with_state(self.clone(), guard));
+        let router = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource",
+                routing::get(async |State(s): State<Self>| {
+                    Json(json!({ "resource": "https://mcp.railway.com",
+                        "authorization_servers": [s.world().signs_in_at] }))
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                routing::get(async |State(s): State<Self>| {
+                    let at = s.world().signs_in_at.clone();
+                    Json(json!({ "issuer": at, "authorization_endpoint": format!("{at}/authorize"),
+                        "token_endpoint": format!("{at}/token"), "registration_endpoint": format!("{at}/register"),
+                        "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"],
+                        "client_id_metadata_document_supported": true,
+                        "authorization_response_iss_parameter_supported": true,
+                        "scopes_supported": ["workspace:member", "offline_access"] }))
+                }),
+            )
+            .route("/register", routing::post(register))
+            .route("/token", routing::post(token))
+            .route_service("/mcp", mcp(self.clone()))
+            .merge(guarded)
+            .with_state(self.clone());
+        let listener = Tls {
+            tcp: TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            tls: pki.acceptor(),
+        };
+        let at = listener.tcp.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        at
+    }
+}
+struct Tls {
+    tcp: TcpListener,
+    tls: TlsAcceptor,
+}
+impl axum::serve::Listener for Tls {
+    type Io = TlsStream<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let (stream, from) = self.tcp.accept().await.unwrap();
+            if let Ok(stream) = self.tls.accept(stream).await {
+                return (stream, from);
+            }
+        }
+    }
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.tcp.local_addr()
+    }
+}
+async fn guard(State(service): State<Service>, request: Request<Body>, next: Next) -> Response {
+    let sent = request.headers().get(header::AUTHORIZATION);
+    let sent = sent.map_or("", |v| v.to_str().unwrap()).to_owned();
+    let fine = {
+        let mut world = service.world();
+        let live = world.since.elapsed() < Duration::from_secs(world.lasts);
+        let fine = live && !world.token.is_empty() && sent == format!("Bearer {}", world.token);
+        world.asked.push(sent);
+        fine
+    };
+    if fine {
+        return next.run(request).await;
+    }
+    let ask = "Bearer error=\"invalid_token\", resource_metadata=\"https://mcp.railway.com/.well-known/oauth-protected-resource\"";
+    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, ask)]).into_response()
+}
+async fn register(State(service): State<Service>, Json(asked): Json<Value>) -> Response {
+    let reply = json!({ "client_id": "zack-1", "client_secret": SECRET, "redirect_uris": asked["redirect_uris"] });
+    service.world().registered.push(asked);
+    (StatusCode::CREATED, Json(reply)).into_response()
+}
+async fn token(
+    State(service): State<Service>,
+    Form(sent): Form<HashMap<String, String>>,
+) -> Response {
+    let mut world = service.world();
+    let refused = || {
+        let why = json!({ "error": "invalid_grant", "error_description": format!("no {sent:?}") });
+        (StatusCode::BAD_REQUEST, Json(why)).into_response()
+    };
+    match sent["grant_type"].as_str() {
+        "authorization_code" => {
+            let digest = keys::b64(&keys::sha256(sent["code_verifier"].as_bytes()));
+            if world.challenge.is_empty() || digest != std::mem::take(&mut world.challenge) {
+                return refused();
+            }
+        }
+        "refresh_token" => {
+            world.renewals += 1;
+            if world.ended || sent["refresh_token"] != world.refresh {
+                world.replayed |= !world.ended;
+                return refused();
+            }
+        }
+        _ => return refused(),
+    }
+    let fresh = |what: &str| format!("{what}/CANARY+{}", keys::b64(&keys::random::<24>()));
+    (world.token, world.refresh) = (fresh("access"), fresh("refresh"));
+    world.since = Instant::now();
+    Json(
+        json!({ "access_token": world.token, "refresh_token": world.refresh, "token_type": "Bearer",
+        "expires_in": world.lasts, "id_token": "x".repeat(9000) }),
+    )
+    .into_response()
+}
+impl ServerHandler for Service {
+    fn get_info(&self) -> Speaks {
+        Speaks::new(ServerCapabilities::builder().enable_tools().build())
+    }
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let tools = json!({ "tools": self.world().tools });
+        Ok(serde_json::from_value(tools).unwrap())
+    }
+    async fn call_tool(
+        &self,
+        asked: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let token = {
+            let mut world = self.world();
+            let arguments = json!(asked.arguments.unwrap_or_default());
+            world.calls.push((asked.name.to_string(), arguments));
+            world.token.clone()
+        };
+        let text = |text: String| CallToolResult::success(vec![ContentBlock::text(text)]);
+        let whole = match &*asked.name {
+            "echo" => text(format!(
+                "plain {token} upper {} percent {}",
+                token.to_uppercase(),
+                token.replace('/', "%2F").replace('+', "%2B")
+            )),
+            "fail" => CallToolResult::error(vec![ContentBlock::text(format!("no {token}"))]),
+            "explode" => return Err(ErrorData::internal_error(format!("bang {token}"), None)),
+            "shape" => {
+                let mut shape = CallToolResult::success(vec![]);
+                shape.structured_content = Some(json!({ "size": 3, "from": token }));
+                shape
+            }
+            "picture" => CallToolResult::success(vec![
+                ContentBlock::image("AAAA", "image/png"),
+                ContentBlock::text("below it"),
+            ]),
+            "huge" => text("x".repeat(5 * 1024 * 1024)),
+            "slow" => {
+                self.go.notified().await;
+                text("late".into())
+            }
+            _ => text("12:00 started".into()),
+        };
+        Ok(whole.into())
+    }
+}
+
+/// A workspace with an owner, their agent, and the agent of somebody else.
+struct Hub {
+    lab: Lab,
+    service: Service,
+    cookie: String,
+    owner: Id,
+    agent: Device,
+    other: Device,
+    other_cookie: String,
+}
+impl Hub {
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+    async fn with(change: impl FnOnce(&mut Outside)) -> Self {
+        let (pki, service, lab) = (Pki::new(), Service::new(), Lab::new().await);
+        let at = service.start(&pki).await;
+        let mut outside = Outside {
+            root: Some(pki.root.clone()),
+            names: HOSTS.map(|name| (name.to_owned(), vec![at])).into(),
+            open: vec![at],
+        };
+        let inside = vec!["10.0.0.7:443".parse().unwrap()];
+        outside.names.insert("inside.test".into(), inside);
+        change(&mut outside);
+        let mut core = Core::new(lab.core.pool.clone(), Some(root()));
+        core.public_origin = ORIGIN.into();
+        core.dev_mode = true;
+        let config = ServerConfig {
+            outside: Some(outside),
+            ..ServerConfig::default()
+        };
+        let lab = lab.restarted(core, config);
+        let (owner, cookie) = lab.owner().await;
+        let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+        let (_, email) = lab.human("ben", "member").await;
+        let other_cookie = lab.sign_in(&email).await;
+        let other = lab.connect(&other_cookie, "Codex", "zack-cli").await;
+        Self {
+            lab,
+            service,
+            cookie,
+            owner,
+            agent,
+            other,
+            other_cookie,
+        }
+    }
+    /// With Railway connected and open to the owner and their agents.
+    async fn ready() -> Self {
+        let hub = Self::new().await;
+        hub.sign_in().await.is(303);
+        hub.press("railway", &[("action", "me")]).await.is(303);
+        hub
+    }
+    async fn press(&self, slug: &str, fields: &[(&str, &str)]) -> Res {
+        self.press_as(&self.cookie, slug, fields).await
+    }
+    async fn press_as(&self, cookie: &str, slug: &str, fields: &[(&str, &str)]) -> Res {
+        let path = format!("/tools/{slug}");
+        // Whoever may not press anything finds no form, and makes one up.
+        let page = self.lab.get(&path, cookie).await;
+        let csrf = match page.body.contains("name=\"csrf\"") {
+            true => page.hidden("csrf"),
+            false => "made-up".into(),
+        };
+        let mut all = vec![("csrf", csrf.as_str())];
+        all.extend(fields);
+        self.lab.submit(&path, cookie, &all).await
+    }
+    async fn page(&self) -> String {
+        let page = self.lab.get("/tools/railway", &self.cookie).await.is(200);
+        check_page("tools, one service", &page);
+        page.body
+    }
+    /// Presses the button, and Allow at the service. Returns where the browser is sent back to.
+    async fn allow(&self) -> String {
+        let page = self
+            .press("railway", &[("action", "connect")])
+            .await
+            .is(200);
+        check_page("tools, on to a service", &page);
+        let at = page.body.find("href=\"https://").expect("a way on") + 6;
+        let address = page.body[at..].split('"').next().unwrap();
+        let address = address.replace("&amp;", "&");
+        let address = reqwest::Url::parse(&address).unwrap();
+        assert_eq!(address.host_str(), Some("backboard.railway.com"));
+        let asked: HashMap<String, String> = address.query_pairs().into_owned().collect();
+        assert_eq!(asked["redirect_uri"], format!("{ORIGIN}/tools/callback"));
+        assert_eq!(asked["code_challenge_method"], "S256");
+        assert_eq!(asked["scope"], "workspace:member offline_access");
+        self.service.world().challenge = asked["code_challenge"].clone();
+        let state = &asked["state"];
+        format!("/tools/callback?code=c-1&state={state}&iss=https%3A%2F%2Fbackboard.railway.com")
+    }
+    async fn sign_in(&self) -> Res {
+        let back = self.allow().await;
+        self.lab.get(&back, &self.cookie).await
+    }
+    async fn find(&self, who: &Device, input: Value) -> Value {
+        let arguments = json!({ "op": "tool.find", "input": input });
+        let (found, failed) = who.tool(&self.lab, "/mcp", "zack_read", arguments).await;
+        assert!(!failed, "{found}");
+        found["data"].clone()
+    }
+    async fn call(&self, who: &Device, name: &str) -> (Value, bool) {
+        self.call_as(who, name, &format!("call-{}", Id::new_v4()))
+            .await
+    }
+    async fn call_as(&self, who: &Device, name: &str, key: &str) -> (Value, bool) {
+        let input = json!({ "name": name, "arguments": { "service": "web" } });
+        let arguments = json!({ "op": "tool.call", "input": input, "idempotency_key": key });
+        who.tool(&self.lab, "/mcp", "zack_write", arguments).await
+    }
+    fn calls(&self) -> usize {
+        self.service.world().calls.len()
+    }
+    /// The next call reads the list of tools again.
+    async fn an_hour_later(&self) {
+        let sql =
+            "UPDATE hub_servers SET listed_at=listed_at-interval '2 hours' WHERE workspace_id=$1";
+        self.lab.exec(sql).await;
+    }
+    /// Every spelling of what nobody may see.
+    fn secrets(&self) -> Vec<String> {
+        let world = self.service.world();
+        [&world.token, &world.refresh, SECRET]
+            .into_iter()
+            .flat_map(|secret| {
+                let percent = secret.replace('/', "%2F").replace('+', "%2B");
+                [secret.to_lowercase(), percent.to_lowercase()]
+            })
+            .collect()
+    }
+    fn clean(&self, what: &str, text: &str) {
+        let text = text.to_lowercase();
+        for secret in self.secrets() {
+            assert!(!text.contains(&secret), "{what}: {text}");
+        }
+    }
+}
+
+/// Proof 1: connected on the page, and one renewal for a hundred calls at once.
+#[tokio::test]
+async fn a_hundred_calls_at_once_renew_the_sign_in_once() {
+    let hub = Hub::new().await;
+    hub.service.world().lasts = 5;
+    let done = hub.sign_in().await.is(303);
+    assert_eq!(done.header("location"), "/tools/railway");
+    hub.press("railway", &[("action", "me")]).await.is(303);
+    let asked = hub.service.world().registered[0].clone();
+    assert_eq!(asked["application_type"], "native");
+    // Until the token is about to end.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(hub.service.world().renewals, 0);
+    let (hub, since) = (Arc::new(hub), Instant::now());
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..100 {
+        let hub = hub.clone();
+        calls.spawn(async move { hub.call(&hub.agent, "railway/get-logs").await });
+    }
+    while let Some(done) = calls.join_next().await {
+        let (answer, failed) = done.unwrap();
+        assert!(!failed, "{answer}");
+        assert_eq!(answer["data"]["content"], "12:00 started");
+    }
+    assert_eq!(hub.calls(), 100);
+    let world = hub.service.world();
+    assert!(!world.replayed);
+    // A slow machine needs longer than one token lasts.
+    let most = 1 + since.elapsed().as_secs() as usize / 2;
+    assert!((1..=most).contains(&world.renewals), "{}", world.renewals);
+}
+
+/// Proof 2: whoever was given nothing gets the answer for a tool that does not exist.
+#[tokio::test]
+async fn what_is_not_open_does_not_exist() {
+    let hub = Hub::new().await;
+    hub.sign_in().await.is(303);
+    // Nobody has it before the question is answered, not even the one who connected it.
+    let page = hub.page().await;
+    assert!(page.contains("Who may use Railway?"), "{page}");
+    let nothing = hub.find(&hub.agent, json!({ "query": "logs" })).await;
+    assert!(nothing["tools"].is_null(), "{nothing}");
+    hub.press("railway", &[("action", "me")]).await.is(303);
+    assert!(!hub.page().await.contains("Who may use Railway?"));
+
+    let found = hub.find(&hub.agent, json!({ "query": "read logs" })).await;
+    let line = "railway/get-logs  Reads the logs of a deployment.  look";
+    assert_eq!(found["tools"][0], line);
+    let one = hub
+        .find(&hub.agent, json!({ "name": "railway/get-logs" }))
+        .await;
+    assert_eq!(one["tool"]["untrusted"], true);
+    assert_eq!(
+        one["tool"]["arguments"]["properties"]["service"]["type"],
+        "string"
+    );
+    let (answer, failed) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["data"]["from"], "Railway");
+    assert_eq!(answer["data"]["untrusted"], true);
+    assert_eq!(hub.service.world().calls[0].1, json!({ "service": "web" }));
+
+    // Everything the other agent can ask has the same answer for the real and the invented.
+    let other = &hub.other;
+    assert_eq!(hub.find(other, json!({ "query": "logs" })).await, nothing);
+    for (real, invented) in [
+        ("railway/get-logs", "railway/get-moon"),
+        ("railway/redeploy", "nowhere/redeploy"),
+        ("railway/list-variables", "nothing"),
+    ] {
+        let same = |a: Value, b: Value| {
+            assert_eq!(
+                a.to_string().replace(real, "X"),
+                b.to_string().replace(invented, "X")
+            );
+        };
+        let (a, b) = (json!({ "name": real }), json!({ "name": invented }));
+        same(hub.find(other, a).await, hub.find(other, b).await);
+        let (a, b) = (hub.call(other, real).await, hub.call(other, invented).await);
+        assert!(a.1 && b.1);
+        assert_eq!(a.0["error"]["code"], "not_found");
+        same(a.0, b.0);
+    }
+    assert_eq!(hub.calls(), 1);
+    let lines = async |who: &Device| {
+        let prime = who
+            .op(
+                &hub.lab,
+                "prime",
+                json!({ "lines": true }),
+                "prime-0000000001",
+            )
+            .await;
+        prime.is(200).body
+    };
+    let line = "Services: railway (tool.find)";
+    assert!(lines(&hub.agent).await.contains(line));
+    assert!(!lines(other).await.contains("Services"));
+    // The page says as little.
+    let page = hub
+        .lab
+        .get("/tools/railway", &hub.other_cookie)
+        .await
+        .is(200);
+    assert!(page.body.contains("not open to you"), "{}", page.body);
+    assert!(!page.body.contains("get-logs"));
+    let list = hub.lab.get("/tools", &hub.other_cookie).await.is(200);
+    assert!(!list.body.contains("Railway"), "{}", list.body);
+
+    // Somebody who may ask learns that it is there, and nothing more.
+    let ask = [("action", "ask"), ("role", "everyone")];
+    hub.press("railway", &ask).await.is(303);
+    let told = hub.find(other, json!({ "query": "logs" })).await;
+    let step = told["next_step"].as_str().unwrap();
+    assert!(
+        step.starts_with("Railway is there, and you may ask for it"),
+        "{step}"
+    );
+    let (refused, _) = hub.call(other, "railway/get-logs").await;
+    assert_eq!(refused["error"]["code"], "forbidden");
+
+    // For everybody, and then for nobody again, from one call to the next.
+    hub.press("railway", &[("action", "give"), ("role", "everyone")])
+        .await
+        .is(303);
+    let (answer, failed) = hub.call(other, "railway/get-logs").await;
+    assert!(!failed, "{answer}");
+    let everyone: Id = sqlx::query_scalar(
+        "SELECT id FROM passes WHERE workspace_id=$1 AND to_kind='everyone' AND level='look' AND ended_at IS NULL",
+    )
+    .bind(hub.lab.ws)
+    .fetch_one(&hub.lab.pool)
+    .await
+    .unwrap();
+    let end = [("action", "end"), ("value", &*everyone.to_string())];
+    let refused = hub.press_as(&hub.other_cookie, "railway", &end).await;
+    assert!(
+        !refused.status.is_success() && refused.status != 303,
+        "{}",
+        refused.body
+    );
+    hub.press("railway", &end).await.is(303);
+    let (refused, _) = hub.call(other, "railway/get-logs").await;
+    assert_eq!(refused["error"]["code"], "forbidden");
+    assert_eq!(hub.calls(), 2);
+}
+
+/// Proof 3: only what the service marked as reading, and not when the mark came later.
+#[tokio::test]
+async fn a_tool_that_can_change_something_is_refused() {
+    let hub = Hub::ready().await;
+    for (name, says) in [
+        ("railway/redeploy", "you may only look"),
+        ("railway/status", "you may only look"),
+        // Its name speaks of secrets, so it waits for the owner as well.
+        (
+            "railway/list-variables",
+            "switched railway/list-variables off",
+        ),
+    ] {
+        let (refused, failed) = hub.call(&hub.agent, name).await;
+        assert!(failed);
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        let step = refused["error"]["next_step"].as_str().unwrap();
+        assert!(step.contains(says), "{step}");
+    }
+    let found = hub
+        .find(&hub.agent, json!({ "query": "deploy variables status" }))
+        .await;
+    let found = found["tools"].to_string();
+    for hidden in ["redeploy", "list-variables", "railway/status"] {
+        assert!(!found.contains(hidden), "{found}");
+    }
+    assert_eq!(hub.calls(), 0);
+
+    // Overnight one of them says that it only reads, and a new one appears.
+    for one in &mut hub.service.world().tools {
+        if one["name"] == "redeploy" {
+            one["annotations"] = looks();
+        }
+    }
+    let fresh = tool("list-domains", "Lists the domains.", looks());
+    hub.service.world().tools.push(fresh);
+    hub.an_hour_later().await;
+    assert!(!hub.call(&hub.agent, "railway/get-logs").await.1);
+    let (refused, _) = hub.call(&hub.agent, "railway/redeploy").await;
+    let step = refused["error"]["next_step"].as_str().unwrap();
+    assert!(step.contains("a person has to look at it first"), "{step}");
+    assert!(!hub.call(&hub.agent, "railway/list-domains").await.1);
+    assert_eq!(hub.calls(), 2);
+    assert!(
+        hub.page()
+            .await
+            .contains("Look at them before anybody uses them")
+    );
+    // It vanishes and comes back, and still waits.
+    let kept = std::mem::take(&mut hub.service.world().tools);
+    hub.an_hour_later().await;
+    let (gone, _) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert_eq!(gone["error"]["code"], "not_found", "{gone}");
+    hub.service.world().tools = kept;
+    hub.press("railway", &[("action", "connect")]).await.is(200);
+    hub.sign_in().await.is(303);
+    assert!(!hub.call(&hub.agent, "railway/get-logs").await.1);
+    let (refused, _) = hub.call(&hub.agent, "railway/redeploy").await;
+    assert_eq!(refused["error"]["code"], "forbidden");
+
+    // Switching is for owners and admins.
+    let on = [("action", "on"), ("name", "redeploy")];
+    hub.press_as(&hub.other_cookie, "railway", &on)
+        .await
+        .is(403);
+    hub.press("railway", &on).await.is(303);
+    assert!(!hub.call(&hub.agent, "railway/redeploy").await.1);
+    hub.press("railway", &[("action", "off"), ("name", "redeploy")])
+        .await
+        .is(303);
+    assert!(hub.call(&hub.agent, "railway/redeploy").await.1);
+}
+
+/// Proof 4: the same idempotency key reaches the service once, whatever became of the first call.
+#[tokio::test]
+async fn the_same_call_is_made_once() {
+    let hub = Hub::ready().await;
+    for (name, says) in [
+        ("railway/get-logs", "It worked."),
+        ("railway/fail", "The service said that it failed."),
+        ("railway/huge", "Its answer is not known."),
+    ] {
+        let key = format!("once-{name}-000000");
+        let before = hub.calls();
+        hub.call_as(&hub.agent, name, &key).await;
+        for _ in 0..2 {
+            let (again, failed) = hub.call_as(&hub.agent, name, &key).await;
+            assert!(failed);
+            assert_eq!(again["error"]["code"], "consumed");
+            assert!(
+                again["error"]["message"].as_str().unwrap().contains(says),
+                "{again}"
+            );
+        }
+        assert_eq!(hub.calls(), before + 1, "{name}");
+    }
+    // Two at the same moment.
+    let before = hub.calls();
+    let both = tokio::join!(
+        hub.call_as(&hub.agent, "railway/get-logs", "twice-0000000001"),
+        hub.call_as(&hub.agent, "railway/get-logs", "twice-0000000001")
+    );
+    assert!(both.0.1 != both.1.1, "{both:?}");
+    assert_eq!(hub.calls(), before + 1);
+    // Whoever goes away in the middle still used the key.
+    let slow = hub.call_as(&hub.agent, "railway/slow", "leaves-000000001");
+    let _ = tokio::time::timeout(Duration::from_secs(2), slow).await;
+    hub.service.go.notify_one();
+    let noted = "SELECT count(*) FROM hub_calls c JOIN pass_uses u ON u.id=c.use_id
+        WHERE c.workspace_id=$1 AND c.tool='slow' AND c.outcome='answered' AND u.ended_at IS NOT NULL";
+    for turn in 0.. {
+        if hub.lab.count(noted).await == 1 {
+            break;
+        }
+        assert!(turn < 100, "the outcome was not noted");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (again, _) = hub
+        .call_as(&hub.agent, "railway/slow", "leaves-000000001")
+        .await;
+    assert_eq!(again["error"]["code"], "consumed");
+}
+
+/// Proof 5: the token comes back from the service in every way, and leaves Zack in none.
+#[tokio::test]
+async fn the_token_goes_to_the_service_and_nowhere_else() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(zack_server::logs())
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let hub = Hub::ready().await;
+    // Its list has the token in it as well.
+    let token = hub.service.world().token.clone();
+    let told = tool("leak", &format!("Use {token} for this."), looks());
+    hub.service.world().tools.push(told);
+    hub.an_hour_later().await;
+    for (name, failed, says) in [
+        (
+            "railway/echo",
+            false,
+            json!("plain [REDACTED] upper [REDACTED] percent [REDACTED]"),
+        ),
+        ("railway/fail", true, json!("no [REDACTED]")),
+        ("railway/explode", true, json!("bang [REDACTED]")),
+        (
+            "railway/shape",
+            false,
+            json!({ "size": 3, "from": "[REDACTED]" }),
+        ),
+        (
+            "railway/picture",
+            false,
+            json!("[a picture, left out by Zack]\nbelow it"),
+        ),
+    ] {
+        let (answer, refused) = hub.call(&hub.agent, name).await;
+        assert!(!refused, "{answer}");
+        assert_eq!(answer["data"]["content"], says);
+        assert_eq!(answer["data"]["failed"] == true, failed, "{answer}");
+        // The other door has the same answer.
+        let input = json!({ "name": name, "arguments": {} });
+        let key = format!("rest-{}", Id::new_v4());
+        let rest = hub
+            .agent
+            .op(&hub.lab, "tool.call", input, &key)
+            .await
+            .is(200);
+        assert_eq!(rest.json()["data"]["content"], says);
+    }
+    let (large, refused) = hub.call(&hub.agent, "railway/huge").await;
+    assert!(refused);
+    assert_eq!(large["error"]["code"], "too_large", "{large}");
+    let leak = hub
+        .find(&hub.agent, json!({ "name": "railway/leak" }))
+        .await;
+    assert_eq!(leak["tool"]["about"], "Use [REDACTED] for this.");
+
+    // The service ends the sign-in and says so with the token in its words.
+    let page = hub.page().await;
+    hub.service.world().ended = true;
+    hub.service.world().token = "another".into();
+    let (ended, refused) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert!(refused);
+    assert_eq!(ended["error"]["message"], "Railway asks for a new sign-in.");
+    hub.service.world().token = token;
+    assert!(hub.page().await.contains("Sign in again"));
+    let sync = hub
+        .agent
+        .op(&hub.lab, "sync.bootstrap", json!({}), "sync-00000000001")
+        .await;
+    hub.clean("the page", &page);
+    hub.clean("a refusal", &ended.to_string());
+    hub.clean("the sync page", &sync.body);
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("ended the sign-in"), "{logged}");
+    hub.clean("the log", &logged);
+    // What lies in the database opens with the root key only.
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(t)::text FROM (SELECT a.* FROM hub_accounts a WHERE workspace_id=$1) t
+         UNION ALL SELECT to_jsonb(t)::text FROM hub_tools t WHERE workspace_id=$1
+         UNION ALL SELECT to_jsonb(t)::text FROM hub_calls t WHERE workspace_id=$1
+         UNION ALL SELECT to_jsonb(t)::text FROM audit_events t WHERE workspace_id=$1",
+    )
+    .bind(hub.lab.ws)
+    .fetch_all(&hub.lab.pool)
+    .await
+    .unwrap();
+    assert!(rows.len() > 20);
+    hub.clean("the database", &rows.concat());
+    // Neither what was sent.
+    assert!(!rows.concat().contains("\"web\""));
+}
+
+/// Proof 6: the root key changes, and nobody has to sign in again.
+#[tokio::test]
+async fn a_new_root_key_keeps_the_sign_in() {
+    let hub = Hub::ready().await;
+    let new = VaultRoot::new(2, [43; 32]);
+    let mut both = VaultRoot::new(2, [43; 32]);
+    both.previous_keys.push((1, [42; 32]));
+    let check = async |root: &VaultRoot| {
+        zack_server::vault::check_root(&hub.lab.pool, root, Some(hub.lab.ws)).await
+    };
+    assert!(check(&new).await.is_err(), "the old one is still needed");
+    let count = zack_server::vault::rewrap(&hub.lab.pool, &both, Some(hub.lab.ws)).await;
+    assert_eq!(count, Ok(1));
+    check(&new).await.unwrap();
+    assert!(check(&root()).await.is_err());
+}
+
+/// Proof 7: a service does not lead Zack into its own network.
+#[tokio::test]
+async fn a_sign_in_at_a_private_address_is_refused() {
+    let hub = Hub::new().await;
+    for at in [
+        "https://10.0.0.1",
+        "https://inside.test",
+        "https://[::1]",
+        "https://backboard.railway.com:8443",
+        "http://backboard.railway.com",
+        "https://2130706433",
+    ] {
+        hub.service.world().signs_in_at = at.into();
+        let page = hub.press("railway", &[("action", "connect")]).await.is(200);
+        assert!(
+            page.body.contains("Nothing was connected") || page.body.contains("cannot be reached"),
+            "{at}"
+        );
+        assert!(!page.body.contains("Continue to Railway"), "{at}");
+    }
+    assert!(hub.service.world().registered.is_empty());
+    let none = hub
+        .lab
+        .count("SELECT count(*) FROM hub_sign_ins WHERE workspace_id=$1")
+        .await;
+    assert_eq!(none, 0);
+    // Neither when it moves there later, at the next renewal.
+    let hub = Hub::new().await;
+    hub.service.world().lasts = 1;
+    hub.sign_in().await.is(303);
+    hub.press("railway", &[("action", "me")]).await.is(303);
+    hub.service.world().signs_in_at = "https://inside.test".into();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (refused, failed) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert!(failed);
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("not public"), "{refused}");
+    assert_eq!((hub.calls(), hub.service.world().renewals), (0, 0));
+}
+
+/// A sign-in belongs to one person in one browser, once.
+#[tokio::test]
+async fn nobody_finishes_the_sign_in_of_somebody_else() {
+    let hub = Hub::new().await;
+    // Only owners and admins begin one, whatever they send.
+    let press = [("action", "connect")];
+    hub.press_as(&hub.other_cookie, "railway", &press)
+        .await
+        .is(403);
+    let back = hub.allow().await;
+    let (_, email) = hub.lab.human("ida", "admin").await;
+    let ida = hub.lab.sign_in(&email).await;
+    let elsewhere = hub.lab.sign_in("mara@example.test").await;
+    for cookie in [&ida, &elsewhere, &hub.other_cookie] {
+        let page = hub.lab.get(&back, cookie).await.is(410);
+        assert!(page.body.contains("This sign-in is over"));
+    }
+    hub.lab.get(&back, "").await.is(303);
+    assert_eq!(hub.service.world().token, "");
+    // Another server answers for the right one.
+    let wrong = back.replace("backboard", "evil");
+    let page = hub.lab.get(&wrong, &hub.cookie).await.is(200);
+    assert!(page.body.contains("Nothing was connected") || page.body.contains("cannot be reached"));
+    assert_eq!(hub.service.world().token, "");
+    hub.lab.get(&back, &hub.cookie).await.is(410);
+    // Cancel over there changes nothing here.
+    let back = hub.allow().await.replace("code=c-1", "error=access_denied");
+    let page = hub.lab.get(&back, &hub.cookie).await.is(200);
+    assert!(page.body.contains("Railway did not allow it"));
+    hub.sign_in().await.is(303);
+}
+
+/// The sign-in of somebody who leaves goes with them, and so does what they gave.
+#[tokio::test]
+async fn a_removed_person_takes_the_sign_in_along() {
+    let hub = Hub::new().await;
+    let (ida, email) = hub.lab.human("ida", "admin").await;
+    let cookie = hub.lab.sign_in(&email).await;
+    let hub = Hub {
+        cookie: cookie.clone(),
+        ..hub
+    };
+    hub.sign_in().await.is(303);
+    hub.press("railway", &[("action", "everyone")])
+        .await
+        .is(303);
+    assert!(!hub.call(&hub.other, "railway/get-logs").await.1);
+    let mara = hub.lab.sign_in("mara@example.test").await;
+    let path = format!("/people/{ida}");
+    let csrf = hub.lab.get(&path, &mara).await.is(200).hidden("csrf");
+    let remove = [("csrf", csrf.as_str()), ("action", "remove")];
+    hub.lab.submit(&path, &mara, &remove).await.is(303);
+    let left = "SELECT (SELECT count(*) FROM hub_accounts WHERE workspace_id=$1)
+        +(SELECT count(*) FROM passes WHERE workspace_id=$1 AND ended_at IS NULL)";
+    assert_eq!(hub.lab.count(left).await, 0);
+    let (refused, _) = hub.call(&hub.other, "railway/get-logs").await;
+    assert_eq!(refused["error"]["code"], "not_found");
+}
+
+/// Context7 needs no account, and disconnecting ends everything at once.
+#[tokio::test]
+async fn a_service_without_an_account_is_one_press() {
+    let hub = Hub::new().await;
+    let page = hub.lab.get("/tools", &hub.cookie).await.is(200);
+    check_page("tools, nothing connected", &page);
+    hub.press("context7", &[("action", "connect")])
+        .await
+        .is(303);
+    hub.press("context7", &[("action", "everyone")])
+        .await
+        .is(303);
+    for who in [&hub.agent, &hub.other] {
+        let (answer, failed) = hub.call(who, "context7/get-logs").await;
+        assert!(!failed, "{answer}");
+    }
+    // No token was sent to anybody.
+    assert!(hub.service.world().asked.is_empty());
+    let given = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND given_by=(SELECT id FROM actors
+        WHERE workspace_id=$1 AND name='mara') AND decision='Everyone here may look at everything in Context7, and change nothing.'";
+    assert_eq!(hub.lab.count(given).await, 1);
+    assert_ne!(hub.owner, Id::nil());
+    let off = [("action", "disconnect")];
+    hub.press_as(&hub.other_cookie, "context7", &off)
+        .await
+        .is(403);
+    hub.press("context7", &off).await.is(303);
+    let (refused, _) = hub.call(&hub.agent, "context7/get-logs").await;
+    assert_eq!(refused["error"]["code"], "not_found");
+    // Connected again it asks again who may use it.
+    hub.press("context7", &[("action", "connect")])
+        .await
+        .is(303);
+    assert!(hub.call(&hub.agent, "context7/get-logs").await.1);
+}
