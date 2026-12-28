@@ -556,10 +556,7 @@ impl State {
         self.stage_rows().map(of)
     }
     /// Contact IDs in the order they are drawn, folded groups left out.
-    pub fn contact_order(&self) -> Vec<String> {
-        self.contact_rows().into_iter().map(str::to_owned).collect()
-    }
-    pub(super) fn contact_rows(&self) -> Vec<&str> {
+    pub(crate) fn contact_rows(&self) -> Vec<&str> {
         let c = &self.contacts;
         let lists = self.stage_lists();
         Stage::ALL
@@ -734,7 +731,8 @@ impl State {
             _ => self.contacts.shut(),
         }
         if self.on_contacts() && self.db.contact(&self.contacts.cur).is_none() {
-            self.contacts.cur = self.contact_order().into_iter().next().unwrap_or_default();
+            let first = self.contact_rows().into_iter().next();
+            self.contacts.cur = first.unwrap_or_default().into();
         }
     }
 

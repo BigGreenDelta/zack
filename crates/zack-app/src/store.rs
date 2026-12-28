@@ -1348,6 +1348,9 @@ impl Store {
             .prepare_cached("SELECT json_extract(local,'$.input') FROM conflicts WHERE key=?1")?;
         q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
     }
+    pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
+        Self::write_drafts(&self.db, drafts, Value::Null)
+    }
     fn write_drafts(db: &Connection, drafts: Option<&Value>, joins: Value) -> Result<()> {
         match drafts {
             Some(d) => db.execute(

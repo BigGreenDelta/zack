@@ -2412,14 +2412,12 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
             }
         };
         let add = |rows: &mut Vec<Arc<Row>>, kind: &str, data| {
-            let (kind, id, rev) = (kind.into(), id.into(), "0".into());
-            let row = Row {
-                kind,
-                id,
-                rev,
+            rows.push(Arc::new(Row {
+                kind: kind.into(),
+                id: id.into(),
+                rev: "0".into(),
                 data,
-            };
-            rows.push(row.into());
+            }));
         };
         match p.op.as_str() {
             "issue.update" => {
