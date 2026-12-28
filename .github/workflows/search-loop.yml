@@ -48,3 +48,9 @@ jobs:
       - name: Quality
         if: always()
         run: set -o pipefail; cargo test --locked -p zack-server --test search_quality --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
+      - name: Speed
+        if: always()
+        run: set -o pipefail; cargo test --locked -p zack-server --test search_speed --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"
+      - name: Background
+        if: always()
+        run: set -o pipefail; cargo test --locked -p zack-server --test search_background --no-fail-fast -- --nocapture 2>&1 | grep -vE "^ +(Compiling|Downloaded)"

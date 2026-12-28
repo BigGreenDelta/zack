@@ -5,9 +5,9 @@ pub mod auth;
 pub mod health;
 pub mod html;
 pub mod keys;
+pub mod mcp;
 #[cfg(feature = "search-model")]
 pub mod meaning;
-pub mod mcp;
 pub mod oauth;
 pub mod private;
 mod slack;
