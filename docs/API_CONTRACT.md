@@ -77,6 +77,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 `issue.today` lists the caller's open assignments due or overdue, planned for today, then carried over from earlier days. Each appears once, in issue number order within its group.
 
+Both reads use the person's time zone from quiet hours (UTC by default). An agent follows its owner's day and sees only its own assignments. Pass a time zone name such as `Europe/Berlin` in `zone` to override it for one read. A Today cursor expires when the local day changes.
+
 ## Shared records
 
 The notation `+ X` flattens X into the record. JSON denotes a JSON value, JSONSchema denotes an object describing a registry type, and number denotes a finite JSON number. A tagged union `a(fields) | b` encodes `{"type":"a",...}` or `{"type":"b"}`. State enums and guards are exhaustive in [Architecture](ARCHITECTURE.md). Bound plain text to 4,000 Unicode scalars unless specified. Titles, names and short codes are nonblank and at most 180. All schema objects below are closed except JSON Schema documents and the documented variable-key maps.

@@ -65,7 +65,9 @@ pub(super) async fn show(
                 }
             },
         );
-        let main = format!(r#"<section class="card"><h1>Today</h1><p>{day}</p>{rows}</section>"#);
+        let main = format!(
+            r#"<section class="card"><h1>Today</h1><p>{day} · <a href="/slack">Time zone</a></p>{rows}</section>"#
+        );
         Ok(shell(200, "Today", TODAY, 0, &main))
     };
     run.await.unwrap_or_else(failed)

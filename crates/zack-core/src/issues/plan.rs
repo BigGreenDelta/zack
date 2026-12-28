@@ -1,11 +1,28 @@
 //! A person's day. A plan stays on its original day until somebody changes it.
 use super::*;
 
-async fn local_day(tx: &mut Tx<'_>, zone: Option<&str>) -> Result<Date, ErrorCode> {
+// Use the person's existing quiet-hours zone, including for their agents. An explicit
+// zone applies to this read only. Postgres applies the offset in effect at this instant.
+async fn local_day(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    zone: Option<&str>,
+) -> Result<Date, ErrorCode> {
+    if let Some(zone) = zone {
+        return sqlx::query_scalar(
+            "SELECT (clock_timestamp() AT TIME ZONE name)::date FROM pg_timezone_names WHERE name=$1",
+        )
+        .bind(zone)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .ok_or(InvalidInput);
+    }
     sqlx::query_scalar(
-        "SELECT (now() AT TIME ZONE name)::date FROM pg_timezone_names WHERE name=$1",
+        "SELECT (clock_timestamp() AT TIME ZONE slack_zone)::date FROM actors WHERE workspace_id=$1 AND id=$2",
     )
-    .bind(zone.unwrap_or("UTC"))
+    .bind(viewer.workspace)
+    .bind(viewer.owner)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?
@@ -18,7 +35,7 @@ pub(crate) async fn today(
     input: IssueTodayInput,
 ) -> Result<IssueTodayOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    let day = local_day(tx, input.zone.as_deref()).await?;
+    let day = local_day(tx, &viewer, input.zone.as_deref()).await?;
     let limit = page_size(input.limit)?;
     let cursors = Cursor::new(call.auth, &("issue.today", day))?;
     let after: Option<(i32, i64)> = cursors.read(input.cursor.as_deref())?;
@@ -73,7 +90,7 @@ pub(crate) async fn next(
     input: IssueNextInput,
 ) -> Result<IssueNextOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    let day = local_day(tx, input.zone.as_deref()).await?;
+    let day = local_day(tx, &viewer, input.zone.as_deref()).await?;
     let row = sqlx::query(concat!(
         "SELECT ",
         issue_columns!(),

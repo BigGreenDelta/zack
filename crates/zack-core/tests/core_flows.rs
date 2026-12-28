@@ -5395,6 +5395,7 @@ async fn today_counts_my_open_assignments_once_and_next_skips_a_blocked_one() {
 async fn today_and_next_only_use_the_callers_own_grant() {
     let w = World::new().await;
     let agent = w.ada_agent;
+    w.trust(agent, true).await;
     let secret = w
         .issue_with(
             w.ada,
@@ -5402,6 +5403,7 @@ async fn today_and_next_only_use_the_callers_own_grant() {
         "assignee":agent.actor,"due_on":"2000-01-01"}),
         )
         .await;
+    w.trust(agent, false).await;
     let patch = json!({"id":secret["id"],"expected":"1","patch":{"planned_on":"2000-01-02"}});
     for caller in [w.bob, w.bob_agent, agent] {
         let today = w.ok(caller, "issue.today", json!({})).await;
@@ -5430,4 +5432,54 @@ async fn today_and_next_only_use_the_callers_own_grant() {
             .get("issue")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn today_and_next_follow_the_person_across_the_date_line() {
+    let w = World::new().await;
+    w.sql(
+        "UPDATE actors SET slack_zone='Pacific/Kiritimati' WHERE workspace_id=$1 AND kind='human'",
+    )
+    .await;
+    let who = w.ada_agent;
+    let west = json!({"zone":"Pacific/Honolulu"});
+    let page = w.ok(who, "issue.today", json!({})).await;
+    let day: Date = serde_json::from_value(page["day"].clone()).unwrap();
+    assert_eq!(
+        w.ok(w.ada, "issue.today", json!({})).await["day"],
+        page["day"]
+    );
+    let before = w.ok(who, "issue.today", west.clone()).await;
+    assert_eq!(before["day"], json!(day.pred_opt().unwrap()));
+    for title in ["Ink", "Paper"] {
+        w.issue_with(
+            w.ada,
+            json!({"title":title,"assignee":who.actor,"planned_on":day}),
+        )
+        .await;
+    }
+    let first = w.ok(who, "issue.today", json!({"limit":1})).await;
+    assert_eq!(first["total_count"], 2);
+    assert_eq!(
+        w.ok(who, "issue.today", west.clone()).await["total_count"],
+        0
+    );
+    assert_eq!(
+        w.ok(who, "issue.next", json!({})).await["reason"],
+        "Planned for today"
+    );
+    assert!(
+        w.ok(who, "issue.next", west).await["reason"]
+            .as_str()
+            .unwrap()
+            .contains("later")
+    );
+    let stale = json!({"zone":"Pacific/Honolulu","cursor":first["cursor"]});
+    assert_eq!(w.err(who, "issue.today", stale).await, CursorExpired);
+    for op in ["issue.today", "issue.next"] {
+        assert_eq!(
+            w.err(who, op, json!({"zone":"Not/AZone"})).await,
+            InvalidInput
+        );
+    }
 }
