@@ -15,6 +15,7 @@ use tokio::{
 mod channel;
 pub(crate) mod files;
 mod process;
+mod registry;
 pub(crate) mod security;
 pub mod service;
 mod terminal;

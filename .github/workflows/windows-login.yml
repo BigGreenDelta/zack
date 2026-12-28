@@ -1,0 +1,30 @@
+name: Windows login
+
+# What a real login without an administrator starts. Goes away before the merge.
+on:
+  push:
+    branches: [dc/windows-cli-probe]
+    paths: [scripts/windows-cli/**]
+
+concurrency:
+  group: windows-login
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  login:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/windows-cli/login.ps1 scripts/windows-cli/inside.ps1 2
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-login
+          path: C:\probe\out
