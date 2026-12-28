@@ -97,6 +97,7 @@ fn section(s: &State, own: bool, filled: bool) -> El {
         input.on_edit(|s: &mut State| &mut s.house.team.text)
     };
     let box_ = field(t, lines(input, 240.0), rules.text.focused)
+        .items_start()
         .min_h(84.0)
         .py(8.0);
     let mut e = col()
