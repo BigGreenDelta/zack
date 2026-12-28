@@ -23,7 +23,7 @@ pub struct Seeds {
 /// The material a system puts behind the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Behind {
-    /// `NSVisualEffectView`. It brings its own light or dark tint.
+    /// `NSVisualEffectView` with the HUD material. It lets about half of the light through.
     Mac,
     /// Windows 11 Acrylic. It brings its own tint too.
     Acrylic,
@@ -43,9 +43,10 @@ impl Behind {
         let gray = |v: u8| Color::srgb_u8(v, v, v);
         match (self, dark) {
             (Behind::Blur, _) => [gray(0), gray(255)],
-            // An estimate with room to spare, until the desktop job has measured it.
-            (Behind::Mac, true) => [gray(0), gray(140)],
-            (Behind::Mac, false) => [gray(120), gray(255)],
+            // The HUD material, measured on macOS 26.7: 19 to 160 over black and white, 112 to 233 when
+            // light. Behind another window it rests at 36 and 228.
+            (Behind::Mac, true) => [gray(16), gray(164)],
+            (Behind::Mac, false) => [gray(108), gray(237)],
             // Microsoft's recipe: 96 % luminosity and 15 to 50 % of #202020 or #F3F3F3.
             (Behind::Acrylic, true) => [gray(16), gray(110)],
             (Behind::Acrylic, false) => [gray(170), gray(255)],
@@ -217,8 +218,8 @@ const GLYPH: f32 = 3.05;
 /// The tints at the clearest setting: over the whole window, then the panel's own on top of it.
 fn clearest(behind: Behind, theme: Theme) -> (f32, f32) {
     match (behind, theme.is_dark()) {
-        (Behind::Mac, true) => (0.64, 0.55),
-        (Behind::Mac, false) => (0.5, 0.55),
+        (Behind::Mac, true) => (0.68, 0.5),
+        (Behind::Mac, false) => (0.6, 0.5),
         (Behind::Acrylic, true) => (0.55, 0.55),
         (Behind::Acrylic, false) => (0.35, 0.6),
         (Behind::Blur, true) => (0.8, 0.5),
@@ -421,6 +422,29 @@ mod tests {
             for (c, least) in [(t.needs.glyph, 0.5), (t.needs.ink, 0.33)] {
                 let vivid = 1.0 - encode(c.b) / encode(c.r);
                 assert!(vivid > least, "{name}: {c:?} is pale ({vivid})");
+            }
+        });
+    }
+    /// "At risk" and "Off track" are read by their colour too, at every strength.
+    #[test]
+    fn status_colours_stay_colours_on_glass() {
+        let strong = |c: Color| {
+            let all = [encode(c.r), encode(c.g), encode(c.b)];
+            1.0 - all.iter().fold(1.0, |a: f32, b| a.min(*b))
+                / all.iter().fold(0.0, |a, b| b.max(a))
+        };
+        each(|t, _, name| {
+            let s = Tokens::new(t.theme, Accent::Steel);
+            for (now, solid) in [
+                (t.needs, s.needs),
+                (t.working, s.working),
+                (t.blocked, s.blocked),
+                (t.done, s.done),
+            ] {
+                for (now, solid) in [(now.ink, solid.ink), (now.glyph, solid.glyph)] {
+                    let kept = strong(now) / strong(solid);
+                    assert!(kept > 0.6, "{name}: {solid:?} became {now:?}, {kept}");
+                }
             }
         });
     }

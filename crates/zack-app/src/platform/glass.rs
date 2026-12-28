@@ -5,7 +5,9 @@
 //! transparency, the window is solid. Nothing here chooses a colour, see `look.rs`.
 use crate::look::Behind;
 use crate::state::State;
-use rune::{App, Cx, El, SystemMaterial, Tx, WindowBackdrop, el};
+use rune::{
+    App, Cx, El, MacVisualEffectMaterial, MaterialParams, SystemMaterial, Tx, WindowBackdrop, el,
+};
 use std::cell::Cell;
 
 #[derive(Default)]
@@ -137,9 +139,12 @@ pub fn below(s: &State, size: (f32, f32), root: El) -> El {
     if !cfg!(target_os = "macos") || !s.t.real || super::still() {
         return root;
     }
-    el().key("glass")
+    // As a sidebar it goes flat behind other windows, like every Mac app. The HUD kind lets three times
+    // as much of the desktop through as the sidebar's own, so our tint decides how much it is.
+    let material = MaterialParams::new().macos_material(MacVisualEffectMaterial::HudWindow);
+    el().key("glass-pane")
         .size(size.0, size.1)
-        .system_material(SystemMaterial::Sidebar)
+        .system_material_with(SystemMaterial::Sidebar, material)
         .child(root)
 }
 
