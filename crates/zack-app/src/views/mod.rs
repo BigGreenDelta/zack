@@ -168,7 +168,8 @@ fn closed(s: &State) -> El {
                 Act::Connect,
             )
             .key("reconnect")
-        }));
+        }))
+        .children(inbox::interrupted_alone(s));
     let why = s.locked.as_deref().unwrap_or_default();
     empty(t, "Workspace closed", why, Some(more)).role("status")
 }

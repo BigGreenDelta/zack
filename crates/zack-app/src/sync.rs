@@ -1098,14 +1098,15 @@ impl Worker {
                 if keys.is_empty() {
                     return;
                 }
-                return self.tell(match self.store.undo(&keys, &self.done, &self.uncertain) {
+                let news = match self.store.undo(&keys, &self.done, &self.uncertain) {
                     Ok(true) => News::Done("Undo queued".into()),
                     Ok(false) => News::Done("Unsent changes cancelled".into()),
                     Err(rusqlite::Error::QueryReturnedNoRows) => {
                         News::Done("This action has no further undo".into())
                     }
                     Err(_) => News::Say("Undo failed. Check disk space and try again.".into()),
-                });
+                };
+                return self.tell(news);
             }
             Cmd::Retry(key, new_key) => self.store.retry(&key, &new_key),
             Cmd::Keep(key, kept) => self.store.keep(&key, kept),

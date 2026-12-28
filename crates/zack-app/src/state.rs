@@ -1548,7 +1548,6 @@ impl State {
             self.arrived(&before, now);
         }
         changed |= self.expire(now) | self.window(tx.window_visible());
-        let replying = self.replying();
         let news = self.live.as_mut().map(sync::Handle::drain);
         let news = news.unwrap_or_default();
         changed |= !news.is_empty();
@@ -1556,7 +1555,6 @@ impl State {
         if self.newcomer != newcomer {
             crate::views::motion::unasked(tx);
         }
-        self.broken_off(replying, now);
         self.offer_conflict();
         self.close_stale_menu(tx);
         self.arm(tx);
@@ -1567,7 +1565,8 @@ impl State {
         if news.is_empty() {
             return;
         }
-        let before = self.known();
+        let (before, typed) = (self.known(), self.before_news());
+        let mut closed = false;
         for n in news {
             match n {
                 sync::News::Db(db) => {
@@ -1575,7 +1574,10 @@ impl State {
                     self.replace_db(*db);
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => self.lock(text),
+                sync::News::Locked(text) => {
+                    closed = true;
+                    self.lock(text);
+                }
                 sync::News::Link {
                     offline,
                     queued,
@@ -1694,6 +1696,7 @@ impl State {
                 }
             }
         }
+        self.after_news(typed, closed);
         self.arrived(&before, now);
     }
     /// The questions and the agents there are.

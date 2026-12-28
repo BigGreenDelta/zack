@@ -6,7 +6,9 @@ use crate::icons;
 use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
-use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, secret_input, text_input};
+use rune::{
+    Align, El, ScrollSpec, Side as Edge, TextStyle, col, el, row, secret_input, text_input,
+};
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
