@@ -9,6 +9,7 @@ set -eu
 umask 077
 stop() { printf '%s\n' "$@" >&2; exit 1; }
 cd "$(dirname "$0")"
+unset ZACK_DOMAIN COMPOSE_PROFILES DB_PASSWORD # .env counts, not what is exported here
 docker compose version >/dev/null 2>&1 || stop "Zack needs Docker with Compose: https://docs.docker.com/get-docker"
 domain=$(printf %s "${1:-}" | tr '[:upper:]' '[:lower:]')
 case $domain in *[!a-z0-9.-]*) stop "Give only the domain, like zack.example.com" ;; esac
@@ -16,10 +17,12 @@ case $domain in *[!a-z0-9.-]*) stop "Give only the domain, like zack.example.com
 if [ ! -f .env ]; then
   name=${ZACK_NAME:-zack}
   # A database keeps its first password. New secrets for an old one would lock it.
-  ! docker volume inspect "${name}_db" >/dev/null 2>&1 ||
+  volumes=$(docker volume ls --quiet)
+  ! printf '%s\n' "$volumes" | grep -qxF "${name}_db" ||
     stop "There already is a Zack named $name on this computer. Use the folder it was started in, or put the .env from its backup here." \
       "For a second one: ZACK_NAME=zack2 ZACK_PORT=3100 $0"
-  cat > .env.new <<EOF
+  new=$(mktemp .env.XXXXXX)
+  cat > "$new" <<EOF
 ZACK_NAME=$name
 # Empty: only on this computer, at http://localhost:<port>
 ZACK_DOMAIN=$domain
@@ -34,7 +37,9 @@ ZACK_REQUEST_SECRET_KEY=$(head -c 32 /dev/urandom | base64)
 RESEND_API_KEY=
 RESEND_FROM=
 EOF
-  mv .env.new .env
+  # Unlike mv, this never replaces a file.
+  ln "$new" .env || { rm "$new"; exit 1; }
+  rm "$new"
 fi
 for wanted in "ZACK_DOMAIN=$domain" "ZACK_PORT=${ZACK_PORT:-}" "ZACK_NAME=${ZACK_NAME:-}" "ZACK_IMAGE=${ZACK_IMAGE:-}"; do
   case $wanted in *=) ;; *) grep -qxF "$wanted" .env || stop "This Zack has another ${wanted%%=*}. Change it in $(pwd)/.env and run up.sh again." ;; esac
@@ -44,9 +49,11 @@ domain=$(value ZACK_DOMAIN) pinned=$(value ZACK_IMAGE)
 origin=http://localhost:$(value ZACK_PORT)
 [ -z "$domain" ] || origin=https://$domain
 
-docker compose pull --quiet || echo "Could not look for a newer version. Starting the one that is here."
+[ -n "$pinned" ] || docker compose pull --quiet || echo "Could not look for a newer version. Starting the one that is here."
 start() {
-  docker compose up -d --wait && return
+  # After a port was taken, Docker keeps a container without a network.
+  broken=$(docker compose ps --all --quiet --status created --status exited)
+  docker compose up -d --wait ${broken:+--force-recreate} && return
   docker compose logs --tail 20 zack >&2
   stop "Zack did not start. If its port is taken, change ZACK_PORT in $(pwd)/.env and run up.sh again."
 }

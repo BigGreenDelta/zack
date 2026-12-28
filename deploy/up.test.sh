@@ -16,8 +16,11 @@ trap 'exit 130' HUP INT TERM
 status() { curl -s -o "$dir/page" -w '%{http_code}' -b "$dir/cookies" -c "$dir/cookies" "$@"; }
 people() { [ "$(status "$url/people")" = 200 ] && grep -q "$1" "$dir/page"; }
 
-./up.sh > "$dir/first" || fail "the first run"
-cat "$dir/first"
+if DOCKER_HOST=unix:///nowhere ./up.sh; then fail "a start without Docker"; fi
+[ ! -e .env ] || fail "keys, although Docker did not answer"
+# .env counts, whatever the shell has.
+ZACK_REQUEST_SECRET_KEY=another DB_PASSWORD=another ./up.sh > "$dir/first" || fail "the first run"
+grep -qxF "ZACK_REQUEST_SECRET_KEY=$(docker compose exec -T zack printenv ZACK_REQUEST_SECRET_KEY)" .env || fail "the server has another key than .env"
 [ "$(stat -c %a .env)" = 600 ] || fail ".env can be read by others"
 # From this computer, not from inside the container.
 for path in / /setup.md /download /api/health; do
@@ -42,14 +45,27 @@ backup=$(./backup.sh "$dir") || fail "the backup"
 docker compose exec -T db psql -qU zack -c "UPDATE actors SET name='Cleo' WHERE name='Mara'"
 if ./restore.sh "$backup"; then fail "a restore over a Zack that is there"; fi
 people Cleo || fail "a refused restore changed something"
+mv backup.sh real.sh
+printf '#!/bin/sh\nexit 1\n' > backup.sh && chmod +x backup.sh
+if ./restore.sh --replace "$backup"; then fail "a restore, although what is here could not be saved"; fi
+docker compose up -d --wait zack
+people Cleo || fail "Zack does not run any more after that"
 unset ZACK_IMAGE # The backup names its own.
-./restore.sh --replace "$backup" > "$dir/restored" || fail "the restore"
+# Nobody may write any more while what is here gets saved.
+printf '#!/bin/sh\n! curl -s "%s/api/health" && exec ./real.sh "$@"\n' "$url" > backup.sh
+ZACK_NAME=another DB_PASSWORD=another ./restore.sh --replace "$backup" > "$dir/restored" || fail "the restore"
 cat "$dir/restored"
 if grep -q /start/ "$dir/restored"; then fail "a link, although there is an owner"; fi
 people Mara || fail "the backup did not come back"
 saved=$(sed -n 's/^What was here is saved in //p' "$dir/restored")
-printf x >> "$backup/zack.dump"
-if ./restore.sh --replace "$backup"; then fail "a damaged backup"; fi
+cp -R "$backup" "$dir/damaged"
+echo >> "$dir/damaged/.env"
+if ./restore.sh --replace "$dir/damaged"; then fail "a damaged .env"; fi
 ./restore.sh --replace "$saved" || fail "the restore of what was there"
 people Cleo || fail "what was there did not come back"
+# Halfway it turns out that the backup is no good. Then what was here runs again.
+echo broken > "$backup/zack.dump"
+for file in zack.dump .env; do sha256sum < "$backup/$file"; done > "$backup/zack.dump.sha256"
+if ./restore.sh --replace "$backup"; then fail "a backup that is no good"; fi
+people Cleo || fail "what was here does not run again"
 echo "up.sh, backup.sh and restore.sh work"

@@ -10,9 +10,16 @@ replace=
 [ "${1:-}" != --replace ] || { replace=1; shift; }
 from=$(cd "${1:?Give the folder that backup.sh printed}" && pwd)
 cd "$(dirname "$0")"
+unset ZACK_NAME ZACK_PORT ZACK_IMAGE ZACK_DOMAIN COMPOSE_PROFILES DB_PASSWORD # .env counts
 value() { sed -n "s/^$1=//p" "$from/.env" | tail -1; }
 name=$(value ZACK_NAME) image=$(value ZACK_IMAGE)
-if [ -n "$replace" ]; then
+server=none
+[ ! -e .env ] || server=$(docker compose ps --all --quiet zack)
+if [ -z "$server" ]; then
+  stop "Here is a database without a server: a restore that was broken off, or a Zack that was taken down." \
+    "If you need what is in it, start it with $(pwd)/up.sh. If not, delete it and start over:" \
+    "(cd '$(pwd)' && docker compose down --volumes && rm .env) && $0 $from"
+elif [ -n "$replace" ]; then
   grep -qxF "ZACK_NAME=$name" .env || stop "The Zack in $(pwd) is not $name."
 elif [ -e .env ] || docker volume inspect "${name}_db" >/dev/null 2>&1; then
   stop "There already is a Zack here. To put the backup in its place: $0 --replace $from"
@@ -21,17 +28,29 @@ fi
 # Everything that can be missing or damaged, before anything here changes.
 docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null ||
   stop "The version of the backup is not to be had: $image"
-sum=$(docker run --rm -i --network none --entrypoint sha256sum "$image" < "$from/zack.dump")
-[ "${sum%% *}" = "$(cut -d ' ' -f 1 "$from/zack.dump.sha256")" ] || stop "$from/zack.dump is damaged."
+for file in zack.dump .env; do
+  docker run --rm -i --network none --entrypoint sha256sum "$image" < "$from/$file"
+done | cmp -s - "$from/zack.dump.sha256" || stop "The backup is damaged, or somebody changed it: $from"
 saved=
 if [ -n "$replace" ]; then
-  saved=$(./backup.sh "$(dirname "$from")") || stop "Could not save the Zack that runs here."
+  # Whatever somebody writes after the backup would be lost, so nobody can until this is over.
+  trap 'docker compose start zack; stop "Could not save the Zack that runs here."' EXIT
+  trap 'exit 130' HUP INT TERM
+  docker compose stop zack
+  saved=$(./backup.sh "$(dirname "$from")")
   echo "What was here is saved in $saved"
 fi
 
 # The certificate stays, only the database goes.
 clear() { docker compose down; docker volume rm "${name}_db"; rm -f .env; }
-trap 'set +e; clear >/dev/null 2>&1; echo "Nothing was restored.${saved:+ Bring back what was here with: $0 $saved}" >&2' EXIT
+failed() {
+  set +e
+  clear >/dev/null 2>&1
+  echo "Nothing was restored.${saved:+ Bringing back what was here, from $saved}" >&2
+  [ -z "$saved" ] || ./restore.sh "$saved" >&2 || echo "That did not work. Try again with: $0 $saved" >&2
+  exit 1
+}
+trap failed EXIT
 trap 'exit 130' HUP INT TERM
 [ -z "$replace" ] || clear >/dev/null
 cp "$from/.env" .env

@@ -31,9 +31,9 @@ jobs:
         include:
           - { arch: amd64, os: ubuntu-24.04 }
           - { arch: arm64, os: ubuntu-24.04-arm }
+    # It runs the code of a pull request, so it can write nothing. Only publish below can.
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,25 +44,27 @@ jobs:
       - name: Build it, with the address of this release and the key it is signed with
         env:
           KEY: ${{ github.event_name != 'pull_request' && secrets.ZACK_V2_RELEASE_PRIVATE_KEY || '' }}
-          ARCH: ${{ matrix.arch }}
         run: |
           key=$([ -z "$KEY" ] || printf '%s\n' "$KEY" | openssl pkey -pubout)
-          docker build --tag "$IMAGE:$ARCH" --build-arg "ZACK_GIT_SHA=$(git rev-parse HEAD)" \
+          docker build --tag zack-built --build-arg "ZACK_GIT_SHA=$(git rev-parse HEAD)" \
             --build-arg "ZACK_RELEASE_BASE_URL=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
             --build-arg "ZACK_RELEASE_PUBLIC_KEY=$key" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.description=Zack server: one inbox for all your coding agents" \
             --label "org.opencontainers.image.licenses=MIT" \
             --label "org.opencontainers.image.version=${TAG#v2-desktop-}" .
-          docker run --rm "$IMAGE:$ARCH" test -s THIRD_PARTY_LICENSES.txt
-      - run: ZACK_IMAGE="$IMAGE:${{ matrix.arch }}" deploy/up.test.sh
+          docker run --rm zack-built test -s THIRD_PARTY_LICENSES.txt
+      - run: ZACK_IMAGE=zack-built deploy/up.test.sh
+      # Exactly what was tested goes to publish.
       - if: github.event_name != 'pull_request'
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker tag "$IMAGE:${{ matrix.arch }}" "$IMAGE:${TAG#v2-desktop-}-${{ matrix.arch }}"
-          docker push "$IMAGE:${TAG#v2-desktop-}-${{ matrix.arch }}"
+        run: docker save zack-built | gzip -1 > ${{ matrix.arch }}.tar.gz
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          retention-days: 1
 
   publish:
     if: github.event_name != 'pull_request'
@@ -75,15 +77,35 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
       - id: push
         env:
-          TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           tag=$IMAGE:${TAG#v2-desktop-}
-          docker buildx imagetools create --tag "$tag" "$tag-amd64" "$tag-arm64"
-          echo "digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')" | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+          # A version is published once. Again, only the steps after this run, for what is there and signed.
+          if there=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}' 2>&1); then
+            gh attestation verify "oci://$IMAGE@$there" --repo "$GITHUB_REPOSITORY" ||
+              { echo "::error::$tag is there, but not signed. Delete that version, then run this again."; exit 1; }
+            echo "digest=$there" | tee -a "$GITHUB_OUTPUT"
+            exit
+          fi
+          case $there in *"not found"* | *unknown* | *denied* | *Forbidden*) ;; *) echo "::error::$there"; exit 1 ;; esac
+          tested=
+          for arch in amd64 arm64; do
+            docker load --input "$arch.tar.gz"
+            docker tag zack-built "$tag-$arch"
+            digest=$(docker push "$tag-$arch" | tee /dev/stderr | sed -n 's/.* digest: \(sha256:[0-9a-f]*\) .*/\1/p')
+            tested="$tested $IMAGE@${digest:?}"
+          done
+          docker buildx imagetools create --tag "$tag" --metadata-file index.json $tested
+          jq -er '."containerimage.descriptor".digest | "new=1\ndigest=\(. // error)"' index.json | tee -a "$GITHUB_OUTPUT"
+      - if: steps.push.outputs.new
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
