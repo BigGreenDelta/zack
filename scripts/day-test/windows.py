@@ -199,6 +199,22 @@ def run(*command, seconds=60):
     return done
 
 
+def helpers():
+    """The helpers of this person that look after themselves: process and the name of what started it, if that still runs."""
+    look = ("$all = Get-CimInstance Win32_Process; $all | Where-Object { $_.Name -eq 'zack.exe' "
+            "-and $_.CommandLine -like '*--keep*' -and $_.CommandLine -notlike '*--apart*' "
+            f"-and $_.CommandLine -like '*{HOME.name}*' }} | ForEach-Object {{ $up = $_.ParentProcessId; "
+            "\"$($_.ProcessId) $(($all | Where-Object ProcessId -eq $up).Name)\" }")
+    lines = run("powershell", "-NoProfile", "-Command", look).stdout.splitlines()
+    return sorted((int(pid), name) for pid, _, name in (line.partition(" ") for line in lines if line.strip()))
+
+
+def end_helpers():
+    for pid, _ in helpers():
+        run("taskkill", "/T", "/F", "/PID", str(pid))
+    until("the end of the helper", lambda: not helpers())
+
+
 def log():
     path = OUT / f"model-{CLIENT}.jsonl"
     return [json.loads(l) for l in path.read_text().splitlines() if l.endswith("}")] if path.exists() else []
@@ -275,8 +291,9 @@ def start():
         text = file.read_text(encoding="utf8")
         if "[mcp_servers.zack]\n" not in text.replace("\r", ""):
             raise Wrong(f"zack connect did not write into Codex's file:\n{text}")
-        # A person would say so in the window.
-        file.write_text(re.sub(r"\[mcp_servers\.zack\]\r?\n", '[mcp_servers.zack]\ndefault_tools_approval_mode = "approve"\n', text), encoding="utf8")
+        # A person would say so in the window. And Codex does not tell its tools of a folder that was moved, as it is here.
+        more = '[mcp_servers.zack]\ndefault_tools_approval_mode = "approve"\nenv_vars = ["CODEX_HOME"]\n'
+        file.write_text(re.sub(r"\[mcp_servers\.zack\]\r?\n", lambda _: more, text), encoding="utf8")
     out = open(OUT / f"{CLIENT}-listener.log", "w")
     listener = subprocess.Popen([str(ZACK), "daemon", "--foreground"], env=ENV, cwd=HOME, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=out, creationflags=NO_WINDOW | OWN_GROUP)
@@ -490,6 +507,32 @@ def codex():
         server.answer(id)
         said = once(id, "delivered", session=state["session"])
         run(program, "app-server", "daemon", "stop", seconds=90)
+        return said
+
+    @case
+    def helper_from_inside():
+        """The helper is gone, and the next question starts it from inside Codex. Codex ends all that it started when its
+        window closes. The helper has to stay, or nobody brings the answer."""
+        listener.kill()
+        listener.wait()
+        done = run(str(ZACK), "daemon", "--install-service")
+        if done.returncode:
+            raise Wrong(f"the helper is not set up: {done.stderr}")
+        until("the helper that was set up", helpers)
+        end_helpers()
+        id, text = words()
+        window = Window("fourth", [program, "resume", state["session"], text])
+        asked(id, window)
+        before = until("the helper from inside Codex", helpers)
+        window.close()
+        run(program, "app-server", "daemon", "stop", seconds=90)
+        after = helpers()
+        print(f"      helper and who started it: {before}, after Codex: {after}", flush=True)
+        if [pid for pid, _ in before] != [pid for pid, _ in after]:
+            raise Wrong("the helper ended with Codex")
+        server.answer(id)
+        said = once(id, "resumed", session=state["session"])
+        end_helpers()
         return said
 
 
