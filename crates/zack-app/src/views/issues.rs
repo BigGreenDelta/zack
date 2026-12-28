@@ -378,7 +378,7 @@ impl Head {
     /// A column folded to its edge. `e` is the empty column with what it does on a drop.
     pub fn rail(self, t: &Tokens, e: El) -> El {
         let rail = e
-            .w(44.0)
+            .w(RAIL)
             .py(9.0)
             .gap(6.0)
             .items_center()
@@ -511,7 +511,8 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
         .child(issue_ring(t, i))
         .child(
             row()
-                .w(38.0)
+                .min_w(38.0)
+                .pr(if i.draft { 4.0 } else { 0.0 })
                 .items_center()
                 .child(number(t, i, META, t.ink3)),
         )
@@ -552,7 +553,7 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     if !tight {
         e = e.child(prio(t, i.prio)).child(badge(s, &i.who)).child(
             row()
-                .w(34.0)
+                .w(40.0)
                 .justify_end()
                 .child(low(txt(worded(&ago(&i.up)), num(META), t.ink3))),
         );
@@ -604,13 +605,15 @@ fn approve(s: &State, i: &Issue) -> El {
 
 // ── Board ──────────────────────────────────────────────────────────────────
 
+/// A folded column, wide enough for "Verloren".
+const RAIL: f32 = 58.0;
 /// The room for a title on a card: the same shares as the layout below, so it can be cut between
 /// words before it is drawn.
 pub(super) fn title_width(width: f32, columns: usize, rail: bool) -> f32 {
     let n = columns as f32;
     let inner = width - 24.0 - 8.0 * (n - 1.0);
     let share = if rail {
-        (inner - 44.0) / (n - 1.0)
+        (inner - RAIL) / (n - 1.0)
     } else {
         inner / n
     };

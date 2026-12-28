@@ -501,7 +501,7 @@ pub enum Looked {
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
 pub fn access_label(min: u16) -> String {
     if min < 60 {
-        format!("{min} m")
+        t!("state.access_minutes", min = min)
     } else {
         format!("{} h", min / 60)
     }

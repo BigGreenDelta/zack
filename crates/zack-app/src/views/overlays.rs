@@ -445,7 +445,6 @@ fn looks(s: &State) -> El {
         )
         .child(
             row()
-                .gap(5.0)
                 .child(button(t!("overlays.paste"), Act::PasteLook))
                 .child(button(t!("overlays.folder"), Act::LookFolder))
                 .children(
@@ -692,7 +691,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             s,
             Prop::Priority,
             prio(t, d.prio),
-            PRIORITY[d.prio as usize],
+            &worded(PRIORITY[d.prio as usize]),
         ))
         .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)))
         .child(private(t, d.private, Act::DraftMenu(Prop::Private)));
@@ -1198,7 +1197,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 ),
                 "issue.update" if patch["priority"].is_string() => t!(
                     "overlays.change_priority_to",
-                    patch = patch["priority"].as_str().unwrap_or_default()
+                    patch = priority(patch["priority"].as_str().unwrap_or_default())
                 ),
                 "issue.update" if patch.get("assignee").is_some() => {
                     t!("overlays.change_assignee").into()
@@ -1335,6 +1334,11 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
     )
 }
 
+/// The name of a priority as the server writes it.
+fn priority(wire: &str) -> String {
+    let name = PRIORITY.iter().find(|p| p.eq_ignore_ascii_case(wire));
+    zack_i18n::lower(&worded(name.copied().unwrap_or(wire)))
+}
 fn question(s: &State, size: (f32, f32), issue: &str) -> El {
     let t = &s.t;
     let id = issue.to_string();

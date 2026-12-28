@@ -2981,7 +2981,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let left = (at("end") - today).num_days();
         db.cycle = Some(Cycle {
             name: s(&c.data["name"]),
-            dates: t!("sync.to", at = short(at("start")), at2 = short(at("end"))),
+            dates: t!(
+                "sync.to",
+                at = worded(&short(at("start"))),
+                at2 = worded(&short(at("end")))
+            ),
             note: t!("sync.days_left", left = left),
         });
     }

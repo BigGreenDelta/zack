@@ -451,7 +451,7 @@ fn space_peeks_and_v_toggles_the_board() {
         cols.iter().all(|r| r[0] >= 220.0 && r[0] + r[2] <= 1432.0),
         "nothing is cut off: {cols:?}"
     );
-    assert_eq!(cols[5][2], 44.0);
+    assert_eq!(cols[5][2], 58.0);
     ui.click("col-Done");
     assert!(!ui.s().fold.contains(&Group::Status(St::Done)));
     ui.keys("v");

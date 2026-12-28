@@ -10,6 +10,13 @@ use zack_i18n::worded;
 
 const WIDTH: f32 = 360.0;
 
+/// What `zack connect` says about one program. It speaks English, and its first sentence is made of
+/// a few known parts.
+fn outcome(text: &str) -> String {
+    let (known, rest) = text.split_at(text.find(". ").unwrap_or(text.len()));
+    let parts: Vec<_> = known.split(", ").map(worded).collect();
+    parts.join(", ") + rest
+}
 fn words(t: &Tokens, title: &str, body: &str) -> El {
     col()
         .gap(6.0)
@@ -163,7 +170,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                     ))
                     .child(crate::marks::one(&[&a.name], 16.0, t.ink))
                     .child(txt(a.name.clone(), MEDIUM, t.ink))
-                    .child(cut(a.text.clone(), BODY, t.ink2))
+                    .child(cut(outcome(&a.text), BODY, t.ink2))
             })),
         ),
         Step::Failed(why) => (

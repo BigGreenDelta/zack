@@ -40,7 +40,7 @@ pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
         ],
     ),
     (
-        "Blocks",
+        "Block",
         &[
             ("Nest, unnest", "Tab"),
             ("Tick a to-do", cmd!("Enter")),
@@ -125,7 +125,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         let body = row().grow(1.0).min_h(0.0).child(tree(s, fit.tree));
         return col()
             .grow(1.0)
-            .child(header(t, "Wiki", vec![], vec![]))
+            .child(header(t, t!("wiki.wiki"), vec![], vec![]))
             .child(body.child(none.grow(1.0).w(0.0).min_w(0.0)));
     };
     let mut top = head(t);
@@ -739,7 +739,7 @@ fn fact(s: &State, f: &Fact) -> El {
     let mut middle = middle.grow(1.0).w(0.0).min_w(0.0);
     if let Some(d) = &f.superseded {
         let mark = if below { "" } else { "· " };
-        let note = t!("wiki.superseded", mark = mark, d = d);
+        let note = t!("wiki.superseded", mark = mark, d = worded(d));
         middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
     row()

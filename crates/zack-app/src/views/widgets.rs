@@ -271,7 +271,7 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
 pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
     let late = d.day < s.db.timeline.today;
     let ink = if late { s.t.needs.ink } else { s.t.ink3 };
-    txt(&d.label, num(style), ink)
+    txt(worded(&d.label), num(style), ink)
 }
 
 // ── Badges ─────────────────────────────────────────────────────────────────
@@ -392,7 +392,11 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
             cap(t, Cap::T(t!("widgets.ctrl")), false),
             cap(t, Cap::I(&icons::REPLY), false),
         ],
-        k => k.split(' ').map(|k| cap(t, Cap::T(k), false)).collect(),
+        k => {
+            let named = |k| if k == "Ctrl" { t!("widgets.ctrl") } else { k };
+            let caps = k.split(' ').map(named);
+            caps.map(|k| cap(t, Cap::T(k), false)).collect()
+        }
     }
 }
 #[derive(Clone, Copy, PartialEq)]

@@ -57,11 +57,12 @@ pub fn worded(en: &str) -> Cow<'_, str> {
         },
     }
 }
-/// The two sentences that come with their place filled: from the server and from a card.
+/// The sentences that come with their place filled: from the server, a card and `zack connect`.
 fn filled(en: &str) -> Option<String> {
-    const SENTENCES: [Key; 2] = [
+    const SENTENCES: [Key; 3] = [
         Key::named(KEYS, "card.it_may_call"),
         Key::named(KEYS, "card.this_card_cannot_show_all"),
+        Key::named(KEYS, "welcome.old_entries_removed"),
     ];
     SENTENCES.into_iter().find_map(|k| {
         let (before, after) = I18N.text_in(0, k).split_once("{{what}}")?;
@@ -249,7 +250,7 @@ mod tests {
             ("Done", "Fertig"),
             ("Open", "Offen"),
             ("now", "jetzt"),
-            ("4m", "4 Min."),
+            ("4m", "4 min"),
             ("2d", "2 T."),
             ("Dec 27", "27. Dez."),
             ("Feb 29", "29. Feb."),
@@ -259,6 +260,7 @@ mod tests {
             ("A title, Dec 27", "A title, Dec 27"),
             ("Möhre", "Möhre"),
             ("May", "Mai"),
+            ("13 old entries removed", "13 alte Einträge entfernt"),
             ("Wednesday", "Mittwoch"),
             ("Someday", "Someday"),
             ("Sunny day", "Sunny day"),

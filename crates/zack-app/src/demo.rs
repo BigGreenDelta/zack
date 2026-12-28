@@ -535,7 +535,7 @@ fn agents() -> Vec<Agent> {
             "Z-53",
             t!("demo.mac_studio"),
             t!("demo.instantly"),
-            "issues",
+            t!("demo.issues"),
         ),
         agent(
             "claude-mara",

@@ -25,7 +25,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     }
     let mut ptab = s.ptab;
     if !s.db.archived.is_empty() {
-        tabs.push((t!("actions.archive"), PTab::Archive));
+        tabs.push((t!("projects.archive"), PTab::Archive));
     } else if ptab == PTab::Archive {
         ptab = PTab::Overview;
     }
@@ -51,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if tight {
         tabs.retain(|x: &(String, bool, Act)| x.1);
     }
-    let head = header(t, "Projects", tabs, new.into_iter().collect());
+    let head = header(t, t!("actions.projects"), tabs, new.into_iter().collect());
     col()
         .grow(1.0)
         .min_h(0.0)
@@ -69,10 +69,10 @@ fn overview(s: &State) -> El {
     let t = &s.t;
     let today = s.db.timeline.today;
     let heads = [
-        (t!("actions.project"), 0.3),
-        (t!("projects.health"), 0.17),
-        (t!("projects.progress"), 0.16),
-        (t!("projects.next_milestone"), 0.37),
+        (t!("actions.project"), 0.23),
+        (t!("projects.health"), 0.16),
+        (t!("projects.progress"), 0.18),
+        (t!("projects.next_milestone"), 0.43),
         (t!("model.lead"), 130.0),
         (t!("projects.target_2"), 70.0),
     ];
@@ -96,26 +96,26 @@ fn overview(s: &State) -> El {
             .hover_fill(t.hover)
             .held(t.pressed)
             .child(cell(
-                0.3,
+                0.23,
                 row()
                     .child(bead(t, p.bead))
                     .child(cut(&p.name, MEDIUM, t.ink)),
             ))
             .child(cell(
-                0.17,
+                0.16,
                 row()
                     .child(health_dot(t, p.health))
                     .child(txt(p.health.name(), BODY, t.ink)),
             ))
             .child(cell(
-                0.16,
+                0.18,
                 row().child(progress_ring(t, d, n)).child(txt(
                     t!("inspector.of", done = d, subs = n),
                     num(BODY),
                     t.ink,
                 )),
             ))
-            .child(cell(0.37, next))
+            .child(cell(0.43, next))
             .child(cell(
                 130.0,
                 row()
@@ -825,6 +825,6 @@ pub fn saved_views(s: &State) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(t, "Views", vec![], vec![]))
+        .child(header(t, t!("actions.views"), vec![], vec![]))
         .child(outer.child(inner.child(head).children(rows).child(hint)))
 }
