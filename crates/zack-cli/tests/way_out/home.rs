@@ -4,7 +4,7 @@
 //! mode and the link, and whatever of Zack is still there was named.
 //!
 //! Only programs that belong to another system or to the network are replaced.
-use super::{CODEX, CURSOR, Dice, HERMES, Kind, OPENCODE, PROFILE, chmod, words};
+use super::{CODEX, CURSOR, Dice, HERMES, Kind, OPENCODE, chmod, sign_in};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -16,11 +16,8 @@ use std::{
     process::Command,
     sync::OnceLock,
 };
-use zack_cli::{
-    profile::{Profile, Store},
-    proof::ProofKey,
-};
-use zack_proto::{Id, Seq};
+use zack_cli::profile::Store;
+use zack_proto::Id;
 
 const NEWER: &str = ".config/opencode/opencode.jsonc";
 pub const COMMAND: &str = ".local/bin/zack";
@@ -43,6 +40,13 @@ pub fn plist(id: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>Zack</string>\n<key>CFBundleIdentifier</key>\n<string>{id}</string>\n</dict></plist>\n"
     )
+}
+const SEAL: &str = "find . -type f ! -path '*/_CodeSignature/*' | sort | xargs sha256sum";
+/// Signs an app the way that the stand-in for `codesign` checks it.
+pub fn seal(app: &Path) {
+    fs::create_dir_all(app.join("Contents/_CodeSignature")).unwrap();
+    let line = format!("{SEAL} >Contents/_CodeSignature/CodeResources");
+    sh(app, &line);
 }
 fn sh(dir: &Path, line: &str) -> String {
     let out = Command::new("sh")
@@ -111,7 +115,6 @@ case $1 in
 --uninstall-linux)
   if [ "$(readlink "$bin")" = "$lib/bin/zack-app" ]; then rm -f "$bin"; fi
   rm -rf "$lib"; rmdir "$HOME/.local/lib" 2>/dev/null || :;;
---unsent) cat "$2";;
 esac"#;
         program(&release.join("zack-x86_64-unknown-linux-gnu"), &zack);
         program(&release.join("Zack/bin/zack"), &zack);
@@ -120,6 +123,7 @@ esac"#;
         program(&bundle.join("MacOS/zack-app"), app);
         program(&bundle.join("Resources/bin/zack"), &zack);
         fs::write(bundle.join("Info.plist"), plist("io.github.duozokker.zack")).unwrap();
+        seal(&release.join("mac/Zack.app"));
         sh(
             &release,
             "tar -czf Zack-linux-x64.tar.gz Zack; tar -cf Zack-macos.zip -C mac Zack.app
@@ -134,6 +138,11 @@ esac"#;
                 "while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift;; https://*) url=$1;; esac; shift; done\ncp '{}'/\"${{url##*/}}\" \"$out\"",
                 release.display()
             ),
+        );
+        // Like the real one, it sees a changed file and one that nobody sealed.
+        program(
+            &bin.join("codesign"),
+            &format!("for app; do :; done; cd \"$app\" && [ \"$({SEAL})\" = \"$(cat Contents/_CodeSignature/CodeResources)\" ]"),
         );
         let system = "case $1 in -s) echo $SYSTEM;; *) echo x86_64;; esac";
         program(&bin.join("uname"), system);
@@ -154,36 +163,64 @@ esac"#;
     })
 }
 
-/// One thing of a home: a folder, a link or a file, with its mode.
+/// One thing of a home: a folder, a link or a file, with its mode and every byte.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Folder(u32),
     Link(PathBuf),
-    File(u32, String),
+    File(u32, Vec<u8>),
 }
 pub type Tree = BTreeMap<String, Item>;
+/// The folder itself is in it, as "". Whatever cannot be read is an error of the test.
 pub fn tree(root: &Path) -> Tree {
     let mut found = Tree::new();
     let mut open = vec![root.to_path_buf()];
-    while let Some(dir) = open.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            let meta = fs::symlink_metadata(&path).unwrap();
-            let mode = meta.permissions().mode() & 0o7777;
-            let item = if meta.is_symlink() {
-                Item::Link(fs::read_link(&path).unwrap())
-            } else if meta.is_dir() {
-                open.push(path.clone());
-                Item::Folder(mode)
-            } else {
-                let bytes = fs::read(&path).unwrap_or_default();
-                Item::File(mode, String::from_utf8_lossy(&bytes).into_owned())
-            };
-            let name = path.strip_prefix(root).unwrap().to_str().unwrap();
-            found.insert(name.into(), item);
-        }
+    while let Some(path) = open.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let mode = meta.permissions().mode() & 0o7777;
+        let item = if meta.is_symlink() {
+            Item::Link(fs::read_link(&path).unwrap())
+        } else if meta.is_dir() {
+            open.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            Item::Folder(mode)
+        } else {
+            Item::File(mode, fs::read(&path).unwrap())
+        };
+        let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+        found.insert(name.into(), item);
     }
     found
+}
+/// The letters and digits of a text, sorted. A piece that is cut out of a file may begin anywhere
+/// in itself: `"a":1,"b":2` without `"b":2` is also `"a":1` with `,"b":2` or `"b":2,` more.
+fn letters(bytes: &[u8]) -> Vec<u8> {
+    let mut all: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_alphanumeric)
+        .collect();
+    all.sort_unstable();
+    all
+}
+/// Whether two files are the same bytes but for one piece, and that piece is one of these.
+fn is_only(with: &[u8], without: &[u8], pieces: &[String]) -> bool {
+    let same = |a: &mut dyn Iterator<Item = (&u8, &u8)>| a.take_while(|(a, b)| a == b).count();
+    let head = same(&mut with.iter().zip(without));
+    let (with, without) = (&with[head..], &without[head..]);
+    let tail = same(&mut with.iter().rev().zip(without.iter().rev()));
+    let (more, less) = (&with[..with.len() - tail], &without[..without.len() - tail]);
+    // The braces of an empty file have the piece in place of their blanks. In front of a comment
+    // there was one comma more.
+    let more = match less.trim_ascii() {
+        b"" => Some(more),
+        _ => more
+            .strip_prefix(b",")
+            .and_then(|more| more.strip_prefix(less)),
+    };
+    let more = more.map(letters);
+    pieces
+        .iter()
+        .any(|piece| Some(letters(piece.as_bytes())) == more)
 }
 fn kind(path: &str) -> Option<Kind> {
     match path {
@@ -219,6 +256,10 @@ pub enum Step {
     Line,
     /// The person's own file, new or in place of the one that is there.
     Own(&'static str),
+    /// The person moves the file to their dotfiles and leaves a link, or turns a link to those.
+    Link(&'static str),
+    /// Moves a file to the dotfiles and leaves a link to it.
+    Move(&'static str),
     Rename(&'static str, &'static str),
 }
 /// A home while a person works in it, with Zack and, in `own`, as it would be without.
@@ -226,9 +267,11 @@ pub struct Life {
     pub system: &'static str,
     pub home: PathBuf,
     pub own: Tree,
-    /// Files whose words may stand in another order, see `any_file_with_any_edit…`.
-    pub moved: Vec<&'static str>,
-    pub edited: Vec<&'static str>,
+    /// Files that the person changed while an entry of Zack was in them. Their blanks around the
+    /// entry are nobody's, so `own` does not know them. `run` watches every other byte.
+    pub edited: Vec<String>,
+    /// What a command did to things that the receipt does not name.
+    pub wrong: Vec<String>,
     pub said: String,
     pub story: String,
 }
@@ -265,8 +308,8 @@ impl Life {
             system,
             home,
             own,
-            moved: vec![],
             edited: vec![],
+            wrong: vec![],
             said: String::new(),
             story: format!("{system}, before: {before:#?}\n"),
         }
@@ -280,9 +323,10 @@ impl Life {
     pub fn read(&self, path: &str) -> String {
         fs::read_to_string(self.home.join(path)).unwrap_or_default()
     }
-    fn run(&mut self, command: &mut Command) -> bool {
+    pub fn run(&mut self, command: &mut Command) -> bool {
         let release = release();
         let path = format!("{}:/usr/bin:/bin", release.dir.join("bin").display());
+        let (before, mut pieces) = (tree(&self.home), self.pieces());
         let out = command
             .current_dir(&self.home)
             .env_clear()
@@ -299,9 +343,72 @@ impl Life {
         let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
         self.story += &format!("{command:?}\n  {}\n{text}", out.status);
         self.said += &text;
+        for (path, more) in self.pieces() {
+            pieces.entry(path).or_default().extend(more);
+        }
+        let after = tree(&self.home);
+        for path in self.own.keys() {
+            let fine = match (before.get(path), after.get(path)) {
+                (a, b) if a == b => true,
+                (Some(Item::File(old, a)), Some(Item::File(new, b))) if old == new => {
+                    let none = vec![];
+                    let pieces = pieces.get(path).unwrap_or(&none);
+                    is_only(a, b, pieces) || is_only(b, a, pieces)
+                }
+                _ => false,
+            };
+            if !fine {
+                let (was, is) = (before.get(path), after.get(path));
+                self.wrong
+                    .push(format!("{command:?}: {path} was {was:?} and is {is:?}"));
+            }
+        }
         out.status.success()
     }
-    fn zack(&mut self, args: &[&str]) -> bool {
+    /// What the receipt says that Zack put into files of the person, by file.
+    fn pieces(&self) -> BTreeMap<String, Vec<String>> {
+        let list = fs::read(self.home.join(".config/zack/receipt.json")).unwrap_or_default();
+        let list: Value = serde_json::from_slice(&list).unwrap_or_default();
+        let real = fs::canonicalize(&self.home).unwrap();
+        let of = |field: &str| list[field].as_object().cloned().unwrap_or_default();
+        let name = |path: &str| {
+            // The person may have moved it behind a link since.
+            let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+            let path = path.strip_prefix(&real);
+            path.unwrap().to_str().unwrap().to_owned()
+        };
+        let mut found = BTreeMap::new();
+        for (path, entry) in of("clients") {
+            let launch = &entry["launch"];
+            let base = format!("zack command {} args {}", launch["command"], launch["args"]);
+            // OpenCode has one list and two fields more.
+            let one = format!(
+                "zack type local enabled true command {} {}",
+                launch["command"], launch["args"]
+            );
+            let sections = ["", "mcpServers", "mcp_servers", "mcp"];
+            let all = [base, one];
+            let all = all
+                .iter()
+                .flat_map(|e| sections.map(|s| format!("{s} {e}")));
+            // In TOML the section is part of the name of the table.
+            let all: Vec<String> = all.collect();
+            // The person may have given the file the other name since.
+            for other in [NEWER, OPENCODE]
+                .iter()
+                .filter(|_| path.contains("opencode"))
+            {
+                let other = real.join(other);
+                found.insert(name(other.to_str().unwrap()), all.clone());
+            }
+            found.insert(name(&path), all);
+        }
+        for (path, line) in of("lines") {
+            found.insert(name(&path), vec![line["text"].as_str().unwrap().into()]);
+        }
+        found
+    }
+    pub fn zack(&mut self, args: &[&str]) -> bool {
         self.run(Command::new(env!("CARGO_BIN_EXE_zack")).args(args))
     }
     pub fn script(&mut self, args: &[&str]) -> bool {
@@ -317,17 +424,18 @@ impl Life {
         if real.is_file() {
             fs::write(&real, edit(&self.read(path))).unwrap();
         }
+        let edit = |text: &[u8]| edit(std::str::from_utf8(text).unwrap()).into_bytes();
         // Through the link, if there is one.
         let mut name = path.to_owned();
         while let Some(Item::Link(to)) = self.own.get(&name) {
-            name = to.to_str().unwrap().into();
+            name = to.to_str().unwrap().trim_start_matches("../").into();
         }
         if let Some(Item::File(_, text)) = self.own.get_mut(&name) {
             *text = edit(text);
         } else if self.home.join(&name).is_file() {
             // Zack made the file. From now on it holds something of the person.
             let mode = self.mode(&name);
-            self.own.insert(name, Item::File(mode, edit("")));
+            self.own.insert(name, Item::File(mode, edit(b"")));
         }
     }
     fn mode(&self, path: &str) -> u32 {
@@ -347,26 +455,7 @@ impl Life {
                 }
                 let store = Store::open(self.home.join(".config/zack")).unwrap();
                 if store.list().unwrap().is_empty() {
-                    let key = ProofKey::generate();
-                    let now: zack_proto::Time = std::time::SystemTime::now().into();
-                    let profile = Profile {
-                        profile_id: PROFILE.into(),
-                        origin: release().origin.clone(),
-                        label: "test".into(),
-                        workspace_id: Id::from_u128(1),
-                        actor_id: Id::from_u128(2),
-                        connection_id: Id::from_u128(3),
-                        access_token: "at".into(),
-                        refresh_token: "rt".into(),
-                        token_expires_at: now + chrono::Duration::hours(2),
-                        proof_private_key_b64: key.private_b64(),
-                        proof_public_key_b64: key.public_b64(),
-                        replica_seq: Seq::ZERO,
-                        briefing_seq: Seq::ZERO,
-                        signal_seq: Seq::ZERO,
-                        refresh_unknown_since: None,
-                    };
-                    store.save(&profile).unwrap();
+                    sign_in(&store, &release().origin);
                 }
                 self.zack(&["doctor"]);
             }
@@ -378,8 +467,15 @@ impl Life {
                 }
                 let read = |t: &str| kind.read(t).ok();
                 let own = match &self.own[path] {
-                    Item::File(_, text) => text.clone(),
-                    _ => self.read(&format!("dot/{}", path.rsplit('/').next().unwrap())),
+                    Item::File(_, text) => String::from_utf8(text.clone()).unwrap(),
+                    Item::Link(to) => {
+                        let to = to.to_str().unwrap().trim_start_matches("../");
+                        match self.own.get(to) {
+                            Some(Item::File(_, text)) => String::from_utf8(text.clone()).unwrap(),
+                            _ => self.read(path),
+                        }
+                    }
+                    _ => self.read(path),
                 };
                 // What nobody can read, nobody edits by its structure either.
                 let (Some(data), Some(_)) = (read(&own), read(&self.read(path))) else {
@@ -391,10 +487,12 @@ impl Life {
                 if comment || blank && matches!(what, 3 | 6) {
                     return;
                 }
-                if what == 2 && data[section(path)].is_null() {
-                    self.moved.push(path);
+                let real = fs::canonicalize(self.home.join(path)).unwrap();
+                let real = real.strip_prefix(fs::canonicalize(&self.home).unwrap());
+                let real = real.unwrap().to_str().unwrap().to_owned();
+                if self.pieces().contains_key(&real) {
+                    self.edited.push(real);
                 }
-                self.edited.push(path);
                 self.change(path, |text| kind.edit(what, text, section(path)));
             }
             Step::More(path) => self.change(path, |text| {
@@ -414,9 +512,9 @@ impl Life {
                     let mode = self.mode(profile);
                     let mut name = profile.to_owned();
                     while let Some(Item::Link(to)) = self.own.get(&name) {
-                        name = to.to_str().unwrap().into();
+                        name = to.to_str().unwrap().trim_start_matches("../").into();
                     }
-                    self.own.insert(name, Item::File(mode, after));
+                    self.own.insert(name, Item::File(mode, after.into_bytes()));
                 }
             }
             Step::Own(path) => {
@@ -429,15 +527,50 @@ impl Life {
                 fs::write(&real, format!("my own {path}\n")).unwrap();
                 chmod(&real, 0o600);
                 let text = format!("my own {path}\n");
-                self.own.insert(path.into(), Item::File(0o600, text));
-                // Every folder with a file of the person in it has to stay.
-                for dir in Path::new(path).ancestors().skip(1) {
-                    let name = dir.to_str().unwrap().to_owned();
-                    if !name.is_empty() && !self.own.contains_key(&name) {
-                        let mode = self.mode(&name);
-                        self.own.insert(name, Item::Folder(mode));
-                    }
+                self.own
+                    .insert(path.into(), Item::File(0o600, text.into_bytes()));
+                self.keep_folders(path);
+            }
+            Step::Link(path) => {
+                let real = self.home.join(path);
+                let name = format!("kept/{}", path.rsplit('/').next().unwrap());
+                let kept = self.home.join(&name);
+                if !real.is_file() || kept.exists() {
+                    return;
                 }
+                fs::create_dir_all(self.home.join("kept")).unwrap();
+                fs::copy(&real, &kept).unwrap();
+                fs::remove_file(&real).unwrap();
+                symlink(&kept, &real).unwrap();
+                let item = Item::File(self.mode(&name), fs::read(&kept).unwrap());
+                self.own.insert(name.clone(), item);
+                self.own.insert(path.into(), Item::Link(kept));
+                self.keep_folders(&name);
+                self.keep_folders(path);
+            }
+            Step::Move(path) => {
+                let old = self.home.join(path);
+                let name = format!("dot/moved-{}", path.rsplit('/').next().unwrap());
+                let new = self.home.join(&name);
+                let plain = fs::symlink_metadata(&old).is_ok_and(|m| m.is_file());
+                if !plain || new.exists() {
+                    return;
+                }
+                fs::create_dir_all(new.parent().unwrap()).unwrap();
+                fs::rename(&old, &new).unwrap();
+                let up = "../".repeat(path.matches('/').count());
+                let link = Path::new(&up).join(&name);
+                symlink(&link, &old).unwrap();
+                // One that Zack made is the person's from now on, without what Zack wrote.
+                let none = Item::File(self.mode(&name), vec![]);
+                let item = self.own.remove(path).unwrap_or(none);
+                self.own.insert(name.clone(), item);
+                self.own.insert(path.into(), Item::Link(link));
+                if self.edited.iter().any(|e| e == path) {
+                    self.edited.push(name.clone());
+                }
+                self.keep_folders(&name);
+                self.keep_folders(path);
             }
             Step::Rename(from, to) => {
                 let (old, new) = (self.home.join(from), self.home.join(to));
@@ -445,13 +578,20 @@ impl Life {
                     fs::rename(old, new).unwrap();
                     let item = self.own.remove(from).unwrap();
                     self.own.insert(to.into(), item);
-                    if self.edited.contains(&from) {
-                        self.edited.push(to);
-                    }
-                    if self.moved.contains(&from) {
-                        self.moved.push(to);
+                    if self.edited.iter().any(|e| e == from) {
+                        self.edited.push(to.into());
                     }
                 }
+            }
+        }
+    }
+    /// Every folder with a file of the person in it has to stay.
+    fn keep_folders(&mut self, path: &str) {
+        for dir in Path::new(path).ancestors().skip(1) {
+            let name = dir.to_str().unwrap().to_owned();
+            if !name.is_empty() && !self.own.contains_key(&name) {
+                let mode = self.mode(&name);
+                self.own.insert(name, Item::Folder(mode));
             }
         }
     }
@@ -461,55 +601,23 @@ impl Life {
         self.zack(&["disconnect"]);
         let gone = self.script(&["--uninstall"]);
         let left = tree(&self.home);
-        let mut wrong = vec![];
+        let still = self.pieces();
+        let mut wrong = std::mem::take(&mut self.wrong);
         for (path, own) in &self.own {
             let now = left.get(path);
-            if now == Some(own) {
+            // `run` has seen that nothing but the entry went, and now it has to be gone.
+            let edited = self.edited.contains(path) && !still.contains_key(path);
+            if now == Some(own) || edited {
                 continue;
-            }
-            // A client's file reads the same, with the same words. Only blanks may differ, and
-            // only if the person changed it in the meantime.
-            if let (Some(Item::File(mode, now)), Item::File(was, own)) = (now, own)
-                && mode == was
-                && let Some(kind) = kind(path).or_else(|| kind(self.links_to(path)?))
-                && self
-                    .edited
-                    .iter()
-                    .any(|e| e.rsplit('/').next() == path.rsplit('/').next())
-                && let (Ok(a), Ok(b)) = (kind.read(now), kind.read(own))
-            {
-                let sorted = |text: &str| {
-                    let mut all: Vec<char> = words(text).chars().collect();
-                    all.sort_unstable();
-                    all
-                };
-                let moved = self
-                    .moved
-                    .iter()
-                    .any(|m| m.rsplit('/').next() == path.rsplit('/').next());
-                let blank = |v: &Value| v.is_null() || *v == json!({});
-                let same = match moved {
-                    _ if words(own).is_empty() => blank(&a) && blank(&b),
-                    true => a == b && sorted(now) == sorted(own),
-                    false => a == b && words(now) == words(own),
-                };
-                if same {
-                    continue;
-                }
             }
             // The line may stay if Zack says so.
             if let (Some(Item::File(mode, now)), Item::File(was, own)) = (now, own)
+                && let Some(line) = still.get(path)
                 && mode == was
+                && is_only(now, own, line)
                 && self.said.contains("the line in ")
             {
-                let mark = "# added by the Zack installer\n";
-                let end = now.find(mark).map_or(0, |i| i + mark.len());
-                let start = now[..end].trim_end().rfind('\n').unwrap_or(0);
-                // It came with an empty line, and with a line feed if the last line had none.
-                let mut heads = [Some(&now[..start]), now[..start].strip_suffix('\n')].into_iter();
-                if heads.any(|h| h.is_some_and(|h| *own == format!("{h}{}", &now[end..]))) {
-                    continue;
-                }
+                continue;
             }
             wrong.push(format!("{path} was {own:?} and is {now:?}"));
         }
@@ -548,16 +656,18 @@ impl Life {
         }
         wrong
     }
-    /// The place that leads to this file through a link.
-    fn links_to(&self, path: &str) -> Option<&str> {
-        let links = self.own.iter();
-        let mut links = links.filter(|(_, i)| matches!(i, Item::Link(to) if to.ends_with(path) || Path::new(path).ends_with(to.file_name().unwrap())));
-        links.next().map(|(from, _)| from.as_str())
+    /// Bytes that are no text, and a link to them, as they lie in every home.
+    fn strange(&mut self) {
+        fs::write(self.home.join("raw"), [0xff, 0, b'\n']).unwrap();
+        chmod(&self.home.join("raw"), 0o640);
+        symlink("raw", self.home.join("to-raw")).unwrap();
+        self.own = tree(&self.home);
     }
 }
 fn live(system: &'static str, before: &[(&'static str, &str)], steps: &[Step]) {
     let before: Vec<_> = before.iter().map(|(p, t)| (*p, t.to_string())).collect();
     let mut life = Life::new(system, &before);
+    life.strange();
     for step in steps {
         life.step(step);
     }
@@ -648,6 +758,47 @@ fn a_command_that_nobody_installed_stays() {
         live(system, &[], &[Step::Install, Step::Own(COMMAND)]);
     }
 }
+/// The bytes are still those of Zack, but the link is the person's.
+#[test]
+fn a_link_in_place_of_a_file_or_to_another_place_stays() {
+    let before = [(".claude/settings.json", "{}")];
+    for path in [SKILL, VIEWER, COMMAND] {
+        live(
+            "Linux",
+            &before,
+            &[Step::Install, Step::Connect, Step::Link(path)],
+        );
+    }
+    live("Darwin", &before, &[Step::Install, Step::Link(COMMAND)]);
+}
+/// People keep their dotfiles in one folder, and some start with that after Zack is there.
+#[test]
+fn files_moved_behind_links_lose_what_zack_wrote_and_nothing_else() {
+    for (system, profile) in [("Linux", ".profile"), ("Darwin", ".zprofile")] {
+        let texts = [
+            (CURSOR, "{\"theme\":1}"),
+            (CODEX, "model = 1\n"),
+            (profile, "a\n"),
+        ];
+        for before in [&texts[..], &texts[..2]] {
+            let moves = [CURSOR, CODEX, profile].map(Step::Move);
+            let [a, b, c] = moves;
+            let steps = [Step::Install, Step::Connect, a, b, c];
+            live(system, before, &steps);
+            let [a, b, c] = [CURSOR, CODEX, profile].map(Step::Move);
+            let more = [
+                Step::Install,
+                Step::Connect,
+                a,
+                b,
+                c,
+                Step::Install,
+                Step::Connect,
+            ];
+            live(system, before, &more);
+        }
+    }
+}
 #[test]
 fn own_files_in_zacks_folder_stay() {
     let names = [
@@ -657,6 +808,68 @@ fn own_files_in_zacks_folder_stay() {
         ".config/zack/daemon-notes.sock",
     ];
     live("Linux", &names.map(|n| (n, "text")), &[]);
+    // Names that Zack uses too, with something else in them.
+    let names = [
+        ".config/zack/app/agents.json",
+        ".config/zack/default-profile",
+        ".config/zack/daemon-local-00000001.sock",
+        ".config/zack/installed-clients.json",
+        ".config/zack/installed-skills.json",
+        ".config/zack/profiles/test-0a1b2c3d/journal.jsonl",
+        ".local/share/zack-app/theme",
+        ".local/share/zack-app/aa.sqlite3",
+    ];
+    let names = names.map(|n| (n, "mine"));
+    live("Linux", &names, &[]);
+    live("Linux", &names, &[Step::Install]);
+    // A sign-in writes who is signed in, whatever stood there.
+    let names = names
+        .into_iter()
+        .filter(|n| !n.0.ends_with("default-profile"));
+    let names: Vec<_> = names.collect();
+    live("Linux", &names, &[Step::Install, Step::Connect]);
+}
+/// Otherwise nobody knows what a green run is worth.
+#[test]
+fn the_judge_sees_every_kind_of_change() {
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 8] = [
+        ("a byte", |h| {
+            fs::write(h.join("raw"), [0xfe, 0, b'\n']).unwrap()
+        }),
+        ("a mode", |h| chmod(&h.join("raw"), 0o641)),
+        ("a link", |h| {
+            fs::remove_file(h.join("to-raw")).unwrap();
+            symlink("other", h.join("to-raw")).unwrap();
+        }),
+        ("the home itself", |h| chmod(h, 0o711)),
+        ("a blank in the file of a client", |h| {
+            let text = fs::read_to_string(h.join(CURSOR)).unwrap();
+            fs::write(h.join(CURSOR), text + " ").unwrap();
+        }),
+        ("a file gone", |h| fs::remove_file(h.join("raw")).unwrap()),
+        ("a folder gone", |h| {
+            fs::remove_dir(h.join("empty")).unwrap()
+        }),
+        ("a file more", |h| {
+            fs::write(h.join(".local-file"), "").unwrap()
+        }),
+    ];
+    for (what, change) in changes {
+        let mut life = Life::new("Linux", &[(CURSOR, "{}".into())]);
+        fs::create_dir(life.home.join("empty")).unwrap();
+        life.strange();
+        life.step(&Step::Install);
+        life.step(&Step::Connect);
+        change(&life.home);
+        assert!(!life.end().is_empty(), "{what}");
+    }
+    let piece = ["zack command x".to_owned()];
+    let with = br#"{"a": 1,"zack":{"command":"x"}}"#;
+    assert!(is_only(with, br#"{"a": 1}"#, &piece));
+    for other in [&br#"{"a":1}"#[..], br#"{"a": 2}"#, br#"{"b": 1}"#, b"{}"] {
+        assert!(!is_only(with, other, &piece));
+    }
 }
 #[test]
 fn a_renamed_file_of_opencode_is_found_again() {
@@ -791,6 +1004,7 @@ fn random(seed: u64) -> Option<String> {
         }
     }
     let mut life = Life::new(system, &before);
+    life.strange();
     let installed = dice.roll(4) > 0;
     if installed {
         life.step(&Step::Install);
@@ -825,6 +1039,8 @@ fn random(seed: u64) -> Option<String> {
                 Step::Own(places[dice.roll(7) as usize])
             }
             5 if opencode == NEWER => Step::Rename(NEWER, OPENCODE),
+            6 => Step::Link([SKILL, COMMAND, VIEWER][dice.roll(3) as usize]),
+            7 | 8 => Step::Move([&files[..], &[profile]].concat()[dice.roll(7) as usize]),
             _ => Step::Edit(files[dice.roll(6) as usize], dice.roll(9)),
         };
         life.step(&step);

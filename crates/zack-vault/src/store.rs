@@ -216,7 +216,7 @@ pub async fn get(
 /// Makes a collection or changes who may do what with its keys.
 ///
 /// A collection belongs to a person, and only a person decides about it. An agent may make one
-/// for its own person, who then approves, and changes none.
+/// for its own person, who then approves, names nobody else in it and changes none.
 pub async fn collection(
     tx: &mut Tx<'_>,
     root: &VaultRoot,
@@ -225,7 +225,12 @@ pub async fn collection(
 ) -> Result<KeyCollectionOutput, ErrorCode> {
     let caller = principal(tx, auth).await?;
     if !caller.human {
-        if input.expected != Rev::ZERO || input.approvers.iter().any(|id| *id != caller.person) {
+        // Whoever may write replaces what the person stores there later, so the person adds them.
+        let mut named = input.visible_to.iter().chain(&input.writers);
+        if input.expected != Rev::ZERO
+            || named.any(|id| *id != caller.person && *id != auth.actor)
+            || input.approvers.iter().any(|id| *id != caller.person)
+        {
             return Err(Forbidden);
         }
         input.approvers = vec![caller.person];

@@ -44,6 +44,9 @@ const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
 const ICON: &str = include_str!("../../../docs/brand/app-icon.svg");
 /// The way back from every page that has nothing left to do. The front page signs in first.
 pub(crate) const BACK: &str = "<p class=\"back\"><a href=\"/\">← Back to inbox</a></p>";
+/// What every page needs around its cards, and the room that leaves for them, in bytes.
+const FRAME: usize = CSS.len() + WORDMARK.len() + 2_000;
+const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
@@ -144,34 +147,81 @@ fn files() -> Router<Arc<App>> {
         })
 }
 
+/// Text for a page. It shows what it says: whatever nobody would see is left out.
 pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut last = ' ';
     for c in text.chars() {
+        let before = std::mem::replace(&mut last, c);
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            c if c.is_control() && c != '\n' => out.push(' '),
-            // Direction overrides could make a name read as something else.
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {}
+            '\n' => out.push(c),
+            '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() => out.push(' '),
+            c if crate::hidden(before, c) => {}
             c => out.push(c),
         }
     }
     out
 }
-/// Characters that `esc` leaves out or replaces.
+/// Characters that change what a proposed text says, so nobody approves one that has them here.
 fn unprintable(c: char) -> bool {
     c.is_control() && !matches!(c, '\n' | '\r' | '\t')
         || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 /// Escaped and cut, so no stored text can push a page over its limit.
 fn cut(text: &str, max: usize) -> String {
+    esc(&short(text, max))
+}
+fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
-        return esc(text);
+        return text.into();
     }
-    esc(&text.chars().take(max).chain(['…']).collect::<String>())
+    text.chars().take(max).chain(['…']).collect()
+}
+/// Collects whole pieces of markup up to a size in bytes, so no stored text can push a
+/// page over its limit or cut it inside a tag.
+struct Bounded {
+    html: String,
+    left: usize,
+    full: bool,
+}
+impl Bounded {
+    fn new(left: usize) -> Self {
+        Self {
+            html: String::new(),
+            left,
+            full: false,
+        }
+    }
+    /// Whether the piece fitted. Nothing is added after the first one that did not.
+    fn push(&mut self, piece: &str) -> bool {
+        self.full |= piece.len() > self.left;
+        if !self.full {
+            self.left -= piece.len();
+            self.html.push_str(piece);
+        }
+        !self.full
+    }
+}
+/// Escaped and cut to a number of bytes, and whether that is all of it.
+fn fit(text: &str, room: usize) -> (String, bool) {
+    let mut out = esc(text);
+    if out.len() <= room {
+        return (out, true);
+    }
+    let end = (0..=room).rev().find(|at| out.is_char_boundary(*at));
+    out.truncate(end.unwrap_or_default());
+    // Half of an escaped character says nothing.
+    if let Some(at) = out.rfind('&').filter(|at| !out[*at..].contains(';')) {
+        out.truncate(at);
+    }
+    out.push('…');
+    (out, false)
 }
 
 pub(crate) fn page(status: u16, title: &str, body: &str) -> Response {
@@ -958,8 +1008,8 @@ struct Recipient {
     own: bool,
     /// What the computer called itself, or how it was named when it was connected.
     computer: String,
-    /// Somebody else in the workspace has the same name.
-    twin: bool,
+    /// Somebody else in the workspace has the same name. True if one of them is a person.
+    twin: Option<bool>,
 }
 impl Recipient {
     fn whose(&self) -> String {
@@ -980,19 +1030,22 @@ impl Recipient {
             if whose.is_empty() { "" } else { "," },
             zack_proto::may_use(keys)
         );
-        if self.twin {
+        if let Some(person) = self.twin {
             let _ = write!(
                 out,
-                "<p class=\"fine\">Another agent has the same name. This one is @{}{whose}.</p>",
+                "<p class=\"fine\">Another {} has the same name. This one is @{}{whose}.</p>",
+                if person { "person" } else { "agent" },
                 cut(&self.handle, 120)
             );
         }
         out
     }
 }
-/// What a card has room for: the names of the keys, and what was written about them.
+/// What a card holds besides the texts to agree to: names, buttons and forms, at their longest.
+const REST: usize = 10_000;
+/// Where not everything fits: the names of the keys, and each other text.
 const KEYS: usize = 14_000;
-const WORDS: usize = 12_000;
+const PART: usize = 1_500;
 /// What the card shows of each value, of the list, and of all values together.
 const VALUE: usize = 600;
 const FIELDS: usize = 20;
@@ -1002,7 +1055,11 @@ const TOO_LARGE: &str =
 const STALE: &str = "This changed after the suggestion was made, so it cannot be approved any more. Reject it and ask for a new one.";
 const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
+/// The app shows every request with all of its text.
+const MORE_WORDS: &str = "<p class=\"fine\">The rest of this text is in the Zack app.</p>";
 const TOO_MANY_KEYS: &str = "This asks for more than this page can show, so it cannot be approved here. Reject it and ask for fewer keys.";
+const LONG_WITH_KEYS: &str = "This text is longer than this page can show, so the keys cannot be released here. Reject it and ask for a shorter text.";
+const LONG: &str = "This text is longer than this page can show, so you cannot agree to it here. Decide in the Zack app.";
 
 impl Decision {
     /// The changes that fit on the card, escaped, and whether that is all of them in
@@ -1051,38 +1108,63 @@ impl Decision {
         }
         (out, true)
     }
-    /// What was written about the request, escaped, and whether that is all of it.
-    fn words(&self) -> (Vec<String>, bool) {
-        if self.keys.is_empty() {
-            return (
-                self.context.iter().map(|text| cut(text, 1500)).collect(),
-                true,
-            );
-        }
-        let (mut left, mut whole) = (WORDS, true);
-        let row = |text: &String| {
-            let mut row = esc(text);
-            if row.len() > left {
-                row = cut(text, 300);
-                whole = false;
-            }
-            whole &= !text.contains(unprintable);
-            left = left.saturating_sub(row.len());
-            row
-        };
-        (self.context.iter().map(row).collect(), whole)
+    fn stand(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let stand = self.issue.as_ref().and_then(|i| i.stand.as_ref());
+        [("Done", "done"), ("Next", "next")]
+            .into_iter()
+            .filter_map(move |(label, name)| Some((label, stand?[name].as_str()?)))
+            .filter(|(_, text)| !text.is_empty())
     }
-    /// Why this card may not offer an approval. A handoff can still be released without its keys.
+    /// Whether the card has room for everything that a person agrees to. If not, it cuts.
+    fn fits(&self) -> bool {
+        // Around each text, at most: a button with its value.
+        const TAGS: usize = 80;
+        let texts = [&self.question].into_iter().chain(&self.context);
+        let texts = texts.chain(&self.options).map(String::as_str);
+        let texts = texts.chain(self.stand().map(|(_, text)| text));
+        let texts: usize = texts.map(|text| esc(text).len() + TAGS).sum();
+        let changes = self.shown().0;
+        let changes: usize = changes.iter().flatten().map(|v| v.len() + TAGS).sum();
+        texts + changes + self.named().0.len() <= CARD - REST
+    }
+    /// What was written about the request, as far as it fits. It never takes the place of a key
+    /// or of a button.
+    fn words(&self, mut room: usize) -> String {
+        const TAGS: usize = "<p>…</p>".len();
+        let mut out = String::new();
+        for text in &self.context {
+            // A few letters of a sentence help nobody.
+            if room < TAGS + 40 {
+                break;
+            }
+            let (text, _) = fit(text, room - TAGS);
+            room = room.saturating_sub(TAGS + text.len());
+            let _ = write!(out, "<p>{text}</p>");
+        }
+        out
+    }
+    /// Why nobody can agree to this here: the card cuts something, or it is out of date. Saying no
+    /// still works, and so does a handoff without its keys.
     fn blocked(&self) -> Option<&'static str> {
-        if !self.keys.is_empty() {
-            (!self.named().1 || !self.words().1).then_some(TOO_MANY_KEYS)
+        if !self.named().1 {
+            Some(TOO_MANY_KEYS)
         } else if self.unseen {
             Some(UNSEEN)
         } else if self.stale {
             Some(STALE)
+        } else if !self.shown().1 {
+            Some(TOO_LARGE)
+        } else if self.fits() {
+            None
+        } else if self.keys.is_empty() {
+            Some(LONG)
         } else {
-            (!self.shown().1).then_some(TOO_LARGE)
+            Some(LONG_WITH_KEYS)
         }
+    }
+    /// Whether this button agrees to what the card says.
+    fn agrees(&self, action: &str) -> bool {
+        action != "reject" && !(action == "without_key" && !self.keys.is_empty())
     }
     fn open(&self) -> bool {
         let live = match self.kind {
@@ -1162,29 +1244,37 @@ async fn actor_name(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<String, Er
         .map_err(db)
 }
 
-/// Whether person $2 approves in every collection of batch `b`, as `key.grant` asks. The first of
-/// them who decides decides for all.
-const APPROVES: &str =
-    "EXISTS(SELECT FROM actors me WHERE me.workspace_id=$1 AND me.id=$2 AND me.kind='human')
-    AND b.id IS NOT NULL AND NOT EXISTS(SELECT FROM jsonb_array_elements(b.refs) k WHERE NOT EXISTS(
-      SELECT FROM key_collections c WHERE c.workspace_id=$1 AND c.slug=split_part(k->>'ref','/',1)
-        AND c.archived_at IS NULL AND $2=ANY(c.approvers)))";
+/// Which cards person $2 may decide, by the rules of Core. The card and the list on the home page
+/// both ask here, for a request `r` and its key batch `b`.
+///
+/// Whoever a handoff works for decides about it. Whoever approves in every collection of a key
+/// request decides for all, unless a handoff that is waiting decides about these keys.
+const DECIDES: &str = "CASE r.kind
+    WHEN 'handoff' THEN EXISTS(SELECT FROM actors w WHERE w.workspace_id=$1
+      AND w.id=coalesce(r.claimed_by,r.target_id) AND $2 IN (w.id,w.owner_id))
+    WHEN 'key' THEN (coalesce(r.target_id=$2,false)
+        OR EXISTS(SELECT FROM actors me WHERE me.workspace_id=$1 AND me.id=$2 AND me.kind='human')
+        AND b.id IS NOT NULL AND NOT EXISTS(SELECT FROM jsonb_array_elements(b.refs) k WHERE NOT EXISTS(
+          SELECT FROM key_collections c WHERE c.workspace_id=$1 AND c.slug=split_part(k->>'ref','/',1)
+            AND c.archived_at IS NULL AND $2=ANY(c.approvers))))
+      AND NOT EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=r.id
+        AND h.kind='handoff' AND h.state IN ('open','pending_release'))
+    ELSE coalesce(r.target_id=$2,false) END";
 
-/// The handoff that decides about a key request, while one is waiting. Only whoever may open it
+/// The handoff that decides about a key request, while one is waiting. Only whoever decides it
 /// learns that there is one.
 async fn deciding_handoff(app: &App, caller: &Caller, key: Id) -> Result<Option<Id>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    sqlx::query_scalar(
-        "SELECT r.id FROM requests r LEFT JOIN actors receiver ON receiver.workspace_id=r.workspace_id
-           AND receiver.id=coalesce(r.claimed_by,r.target_id)
-         WHERE r.workspace_id=$1 AND r.key_batch_id=$2 AND r.id<>$2
-         AND r.kind='handoff' AND r.state IN ('open','pending_release')
-         AND $3 IN (r.target_id,receiver.id,receiver.owner_id) LIMIT 1",
-    )
+    sqlx::query_scalar(&format!(
+        "SELECT r.id FROM requests r
+         LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
+         WHERE r.workspace_id=$1 AND r.key_batch_id=$3 AND r.kind='handoff'
+           AND r.state IN ('open','pending_release') AND {DECIDES} LIMIT 1"
+    ))
     .bind(p.workspace)
-    .bind(key)
     .bind(p.actor)
+    .bind(key)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)
@@ -1209,11 +1299,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
          FROM requests r
          CROSS JOIN LATERAL (SELECT r.issue_id IS NOT NULL AND {standing}=2 AS issue) hidden
          LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
-         LEFT JOIN actors receiver ON receiver.workspace_id=r.workspace_id
-           AND receiver.id=coalesce(r.claimed_by,r.target_id)
-         WHERE r.workspace_id=$1 AND r.id=$5 AND r.archived_at IS NULL
-           AND (r.target_id=$2 OR (r.kind='handoff' AND $2 IN (receiver.id,receiver.owner_id))
-             OR (r.kind='key' AND {APPROVES}))",
+         WHERE r.workspace_id=$1 AND r.id=$5 AND r.archived_at IS NULL AND {DECIDES}",
         standing = standing_sql("'issue'", "r.issue_id")
     ))
     .bind(workspace)
@@ -1287,7 +1373,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
                     coalesce(c.host,c.device_label) AS computer,
-                    EXISTS(SELECT FROM actors t WHERE t.workspace_id=a.workspace_id AND t.id<>a.id
+                    (SELECT bool_or(t.kind='human') FROM actors t WHERE t.workspace_id=a.workspace_id AND t.id<>a.id
                       AND t.enabled AND t.archived_at IS NULL AND lower(t.name)=lower(a.name)) AS twin
              FROM key_batches b JOIN actors a ON a.workspace_id=b.workspace_id AND a.id=b.target_actor_id
              LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
@@ -1360,7 +1446,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             if found.keys.is_empty() && body["_key_batch"].is_object() {
                 let lost =
                     "The requested keys changed since. You can release the work without them.";
-                found.context.push(lost.into());
+                found.context.insert(0, lost.into());
             }
         }
         Kind::Takeover => {
@@ -1644,10 +1730,21 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             cut(&issue.title, 60)
         );
     }
-    let _ = write!(out, "</div><h1>{}</h1>", cut(&d.question, 1000));
-    for text in d.words().0 {
-        let _ = write!(out, "<p>{text}</p>");
-    }
+    let whole = d.fits();
+    let part = if whole { usize::MAX } else { PART };
+    let _ = write!(out, "</div><h1>{}</h1>", fit(&d.question, part).0);
+    // Everything that a decision needs comes first. The text gets the room that is left.
+    let words = out.len();
+    let finish = |mut out: String| {
+        let more = if whole { "" } else { MORE_WORDS };
+        let room = if whole {
+            usize::MAX
+        } else {
+            CARD.saturating_sub(out.len() + more.len())
+        };
+        out.insert_str(words, &(d.words(room) + more));
+        page(status, "Decision", &out)
+    };
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
         let _ = write!(
             out,
@@ -1664,14 +1761,8 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     if !d.keys.is_empty() {
         let _ = write!(rows, "<dt>Keys</dt><dd class=\"keys\">{}</dd>", d.named().0);
     }
-    let stand = d.issue.as_ref().and_then(|i| i.stand.as_ref());
-    for (label, name) in [("Done", "done"), ("Next", "next")] {
-        if let Some(text) = stand
-            .and_then(|s| s[name].as_str())
-            .filter(|s| !s.is_empty())
-        {
-            let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", cut(text, 300));
-        }
+    for (label, text) in d.stand() {
+        let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part).0);
     }
     let shown = d.shown().0;
     for [name, before, after] in &shown {
@@ -1708,7 +1799,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             "<p class=\"{class}\" role=\"status\">{}</p>{BACK}",
             d.outcome()
         );
-        return page(status, "Decision", &out);
+        return finish(out);
     }
     let path = format!("/approve/{}", d.id);
     let form = format!(
@@ -1717,7 +1808,11 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         d.rev
     );
     out.push_str(&form);
-    if !d.keys.is_empty() {
+    let blocked = d.blocked();
+    if let Some(reason) = blocked {
+        let _ = write!(out, "<p role=\"status\">{reason}</p>");
+    }
+    if blocked.is_none() && !d.keys.is_empty() {
         // The vault accepts only the requested time for a key card. A release
         // of work may choose another one.
         let fixed = d.kind == Kind::Key;
@@ -1741,54 +1836,44 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
     };
     match d.kind {
-        Kind::Handoff if !d.keys.is_empty() => {
-            match d.blocked() {
-                Some(reason) => {
-                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
-                }
-                None => out.push_str(&button(
-                    "p",
-                    "with_key",
-                    if d.keys.len() == 1 {
+        Kind::Handoff => {
+            if !d.keys.is_empty() {
+                if blocked.is_none() {
+                    let label = if d.keys.len() == 1 {
                         "Release with key"
                     } else {
                         "Release with keys"
-                    },
-                )),
+                    };
+                    out.push_str(&button("p", "with_key", label));
+                }
+                out.push_str(&button("", "without_key", "Release without key"));
+            } else if blocked.is_none() {
+                out.push_str(&button("p", "without_key", "Release"));
             }
-            out.push_str(&button("", "without_key", "Release without key"));
             out.push_str(&button("", "reject", "Reject"));
         }
-        Kind::Handoff => {
-            out.push_str(&button("p", "without_key", "Release"));
-            out.push_str(&button("", "reject", "Reject"));
-        }
-        Kind::Ask => {
-            for (n, option) in d.options.iter().enumerate().take(12) {
+        Kind::Ask if blocked.is_none() => {
+            for (n, option) in d.options.iter().enumerate() {
                 let best = d.recommended.as_ref() == Some(option);
-                out.push_str(&button(
-                    if best { "p" } else { "" },
-                    &format!("option:{n}"),
-                    &cut(option, 300),
-                ));
+                let class = if best { "p" } else { "" };
+                out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
             }
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}");
             out.push_str("<label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\" maxlength=\"4000\"></textarea></label>");
             out.push_str(&button("", "answer", "Send answer"));
         }
+        // A question has no button that says no.
+        Kind::Ask => {}
         _ => {
-            match d.blocked() {
-                Some(reason) => {
-                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
-                }
-                None => out.push_str(&button("p", "approve", "Approve")),
+            if blocked.is_none() {
+                out.push_str(&button("p", "approve", "Approve"));
             }
             out.push_str(&button("", "reject", "Reject"));
         }
     }
     let _ = write!(out, "{}</form>{BACK}", signed_in_as(caller));
-    page(status, "Decision", &out)
+    finish(out)
 }
 
 const APPROVE_INTRO: &str = "<h1>Sign in to decide</h1><p>Somebody is waiting for your decision. Details appear after you sign in.</p>";
@@ -1910,7 +1995,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if valid && form.action == "signout" {
             return Ok(sign_out(&app, &caller, &path).await);
         }
-        // One form decides once. A second tap shows what the first one did.
+        let handoff = deciding_handoff(&app, &caller, id).await?;
+        let current = decision(&app, &caller, id).await?;
+        // One form decides once. A second tap shows what the first one did. Asked after the card
+        // was read: whatever the first tap changed on it, its form was spent before that.
         let workspace = caller.principal.workspace;
         let spent = app
             .keys
@@ -1919,12 +2007,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             first_tap(&app, &caller, id, form.rev).await?;
             return Ok(redirect(&path));
         }
-        if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
+        if let Some(handoff) = handoff {
             return Ok(redirect(&format!("/approve/{handoff}")));
         }
-        let current = decision(&app, &caller, id)
-            .await?
-            .ok_or(ErrorCode::NotFound)?;
+        let current = current.ok_or(ErrorCode::NotFound)?;
         // Nobody decides about something that is hidden from them.
         if current.withheld {
             return Ok(withheld(403));
@@ -1945,8 +2031,8 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if !current.open() {
             return again(410, "This is already closed. Your tap changed nothing.");
         }
-        let gives = matches!(form.action.as_str(), "approve" | "with_key");
-        if let Some(reason) = current.blocked().filter(|_| gives) {
+        let agrees = current.agrees(&form.action);
+        if let Some(reason) = current.blocked().filter(|_| agrees) {
             return again(413, reason);
         }
         let input = match command(&current, &form) {

@@ -1954,6 +1954,12 @@ async fn an_agent_adds_keys_and_decides_nothing_about_them() {
         let refused = store::collection(&mut tx, &root(), e.agent, other).await;
         assert_eq!(refused.unwrap_err(), Forbidden);
     }
+    for list in 0..2 {
+        let mut other = create("other", e.agent.actor, e.owner.actor);
+        [&mut other.visible_to, &mut other.writers][list].push(e.admin.actor);
+        let refused = store::collection(&mut tx, &root(), e.agent, other).await;
+        assert_eq!(refused.unwrap_err(), Forbidden);
+    }
     // It changes nothing about who may, not even in what it made.
     let change = |approver: Id| KeyCollectionInput {
         id: made.id,

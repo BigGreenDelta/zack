@@ -329,7 +329,7 @@ pub(crate) async fn failure(
         caller.human,
         match op.name {
             "key.collection" => Some(
-                "An agent makes a collection for its own person, who then approves. It never changes who may see, add or approve.",
+                "An agent makes a collection for its own person, who then approves, and names nobody else in it. It never changes who may see, add or approve.",
             ),
             "key.set" => Some(
                 "An agent adds new keys where it may write. It never replaces a key that is there.",
@@ -338,10 +338,13 @@ pub(crate) async fn failure(
         },
     ) {
         error.message = message.into();
-        error.next_step = format!(
-            "Ask a person to do it in the browser: {}/keys",
-            app.core.public_origin
-        );
+        let page = format!("{}/keys", app.core.public_origin);
+        error.next_step = match &caller.of {
+            Some(name) if op.name == "key.collection" => {
+                format!("{name} can add people on the Keys page: {page}")
+            }
+            _ => format!("Ask a person to do it in the browser: {page}"),
+        };
     }
     let told = match (op.name, code) {
         ("contact.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((

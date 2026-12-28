@@ -78,14 +78,20 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             t,
             "Workspace closed",
             s.locked.as_deref().unwrap_or_default(),
-            Some(button(
-                t,
-                Kind::Primary,
-                None,
-                "Sign in again",
-                "",
-                Act::SignIn,
-            )),
+            Some(
+                col()
+                    .items_center()
+                    .gap(14.0)
+                    .children(inbox::interrupted_alone(s))
+                    .child(button(
+                        t,
+                        Kind::Primary,
+                        None,
+                        "Sign in again",
+                        "",
+                        Act::SignIn,
+                    )),
+            ),
         )
         .role("status"),
         // Every workspace has at least you in it. Until then nothing can be said about it.
@@ -424,7 +430,9 @@ fn sidebar(s: &State) -> El {
                 format!("{n} changes queued")
             };
             o = o.child(cut(
-                if n == 0 {
+                if s.unconfirmed && n > 0 {
+                    format!("{n} unconfirmed · retrying")
+                } else if n == 0 {
                     "Offline".into()
                 } else {
                     format!("Offline, {queue}")

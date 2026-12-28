@@ -29,7 +29,7 @@ fn key_name(text: &str) -> String {
 }
 
 /// How Zack can send a key, as the form offers it. The last two need a name.
-const PLACES: [(&str, &str); 4] = [
+const WAYS: [(&str, &str); 4] = [
     ("bearer", "Bearer token"),
     ("basic_user", "User name, without a password"),
     ("basic_password", "Password of a user"),
@@ -47,7 +47,7 @@ fn used(typed: &Form, replace: bool) -> String {
             "Left empty, agents receive the value."
         }
     );
-    for (place, label) in PLACES {
+    for (place, label) in WAYS {
         let on = if place == typed.place {
             " selected"
         } else {
@@ -81,19 +81,112 @@ fn typed_use(form: &Form) -> Result<Option<KeyUse>, ErrorCode> {
     }))
 }
 
-/// The collections this person may write to.
-async fn collections(app: &App, caller: &Caller) -> Result<Vec<String>, ErrorCode> {
+/// Somebody who has rights in a collection.
+#[derive(serde::Deserialize)]
+struct Also {
+    name: String,
+    handle: String,
+    human: bool,
+    /// The person an agent works for.
+    of: Option<String>,
+    own: bool,
+    you: bool,
+    adds: bool,
+    approves: bool,
+}
+impl Also {
+    fn label(&self) -> String {
+        if self.you {
+            return "you".into();
+        }
+        let whose = match &self.of {
+            _ if self.own => ", your agent".into(),
+            Some(of) => format!(", {}'s agent", cut(of, 30)),
+            None => String::new(),
+        };
+        format!(
+            "{} (@{}{whose})",
+            cut(&self.name, 40),
+            cut(&self.handle, 40)
+        )
+    }
+}
+/// A collection this person may write to, and everybody who has rights in it.
+struct Place {
+    slug: String,
+    who: Vec<Also>,
+}
+impl Place {
+    /// What others can do with the keys in it, escaped. No agent replaces a key.
+    fn others(&self) -> String {
+        let mut lines = vec![];
+        let mut line = |label: &str, who: Vec<&Also>| {
+            // One collection never takes the room of the whole page.
+            const NAMES: usize = 6;
+            if who.is_empty() {
+                return;
+            }
+            let mut names: Vec<_> = who.iter().take(NAMES).map(|a| a.label()).collect();
+            if who.len() > NAMES {
+                names.push(format!("and {} more", who.len() - NAMES));
+            }
+            lines.push(format!("<small>{label}: {}</small>", names.join(", ")));
+        };
+        let others = || self.who.iter().filter(|a| !a.you);
+        line(
+            "Can replace keys",
+            others().filter(|a| a.adds && a.human).collect(),
+        );
+        line("Can ask for keys", others().collect());
+        let approvers: Vec<_> = self.who.iter().filter(|a| a.approves).collect();
+        if approvers.iter().any(|a| !a.you) {
+            line("Approves", approvers);
+        }
+        if lines.is_empty() {
+            return "<small>Nobody else can replace its keys or ask for them.</small>".into();
+        }
+        lines.concat()
+    }
+}
+/// The collections this person may write to, `first` before the others, and how many there are.
+async fn collections(
+    app: &App,
+    caller: &Caller,
+    first: &str,
+) -> Result<(Vec<Place>, i64), ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    sqlx::query_scalar(
-        "SELECT slug FROM key_collections WHERE workspace_id=$1 AND archived_at IS NULL
-        AND (owner_id=$2 OR $2=ANY(writers)) ORDER BY slug LIMIT 100",
+    let rows = sqlx::query(
+        "SELECT c.slug,count(*) OVER () AS total,who.list FROM key_collections c
+         CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('name',a.name,'handle',a.handle,
+             'human',a.kind='human','of',o.name,'own',coalesce(a.owner_id=$2,false),'you',a.id=$2,
+             'adds',a.id=c.owner_id OR a.id=ANY(c.writers),'approves',a.id=ANY(c.approvers))
+             ORDER BY a.id<>$2,a.kind<>'human',a.handle),'[]') AS list
+           FROM actors a LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
+           WHERE a.workspace_id=$1 AND a.id=ANY(c.owner_id||c.visible_to||c.writers||c.approvers)
+             AND a.enabled AND a.archived_at IS NULL
+             AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))) who
+         WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND (c.owner_id=$2 OR $2=ANY(c.writers))
+         ORDER BY c.slug<>$3,c.slug LIMIT 100",
     )
     .bind(p.workspace)
     .bind(p.actor)
+    .bind(first)
     .fetch_all(&mut *tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    let total = rows.first().map_or(0, |r| r.get("total"));
+    let place = |r: sqlx::postgres::PgRow| {
+        Ok(Place {
+            slug: r.get("slug"),
+            who: serde_json::from_value(r.get("list")).map_err(|_| ErrorCode::Unavailable)?,
+        })
+    };
+    let all = rows
+        .into_iter()
+        .map(place)
+        .collect::<Result<_, ErrorCode>>()?;
+    Ok((all, total))
 }
 async fn version(app: &App, caller: &Caller, key: &KeyName) -> Result<Option<i64>, ErrorCode> {
     let p = caller.principal;
@@ -124,7 +217,7 @@ struct Mine {
     adds: Vec<Id>,
     approves: Vec<Id>,
 }
-async fn mine(app: &App, caller: &Caller) -> Result<Vec<Mine>, ErrorCode> {
+async fn mine(app: &App, caller: &Caller, first: &str) -> Result<Vec<Mine>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let rows = sqlx::query(
@@ -133,10 +226,11 @@ async fn mine(app: &App, caller: &Caller) -> Result<Vec<Mine>, ErrorCode> {
            OR EXISTS(SELECT FROM actors me WHERE me.workspace_id=$1 AND me.id=$2 AND me.role='owner')
              AND NOT EXISTS(SELECT FROM actors o WHERE o.workspace_id=$1 AND o.id=c.owner_id
                AND o.kind='human' AND o.enabled AND o.archived_at IS NULL))
-         ORDER BY slug LIMIT 100",
+         ORDER BY slug<>$3,slug LIMIT 100",
     )
     .bind(p.workspace)
     .bind(p.actor)
+    .bind(first)
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
@@ -152,6 +246,10 @@ async fn mine(app: &App, caller: &Caller) -> Result<Vec<Mine>, ErrorCode> {
     Ok(rows.into_iter().map(row).collect())
 }
 
+/// The room for the collections to choose from and for the own ones, in bytes.
+const PLACES: usize = 14_000;
+const OWN: usize = 8_000;
+
 /// The form with everything that was typed except the value. `replace` is the version that a
 /// second try may replace.
 async fn show(
@@ -162,7 +260,7 @@ async fn show(
     message: Option<&str>,
     replace: Option<i64>,
 ) -> Result<Response, ErrorCode> {
-    let all = collections(app, caller).await?;
+    let (all, mut unlisted) = collections(app, caller, &typed.collection).await?;
     let mut out = format!(
         "<h1>Add key</h1>{}<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
         note(message),
@@ -175,20 +273,33 @@ async fn show(
             "<a class=\"p\" href=\"{COLLECTIONS}\">New collection</a>"
         );
     } else {
-        out.push_str(
-            "<label class=\"f\">Collection<select class=\"t\" name=\"collection\" required>",
-        );
-        for slug in &all {
-            let on = if *slug == typed.collection {
-                " selected"
-            } else {
-                ""
-            };
-            let _ = write!(out, "<option{on}>{}</option>", esc(slug));
+        out.push_str("<fieldset class=\"pick\"><legend>Collection</legend>");
+        if !typed.collection.is_empty() && all[0].slug != typed.collection {
+            let _ = write!(
+                out,
+                "<p class=\"fine\">You cannot store keys in {}.</p>",
+                cut(&typed.collection, 60)
+            );
         }
+        let mut rows = Bounded::new(PLACES);
+        for (n, place) in all.iter().enumerate() {
+            // A name that is not there chooses nothing, so no key ends up somewhere else.
+            let on = n == 0 && (typed.collection.is_empty() || place.slug == typed.collection);
+            let row = format!(
+                "<label class=\"c\"><input type=\"radio\" name=\"collection\" value=\"{0}\" required{1}><span><b>{0}</b>{2}</span></label>",
+                esc(&place.slug),
+                if on { " checked" } else { "" },
+                place.others()
+            );
+            if !rows.push(&row) {
+                break;
+            }
+            unlisted -= 1;
+        }
+        out.push_str(&rows.html);
         let _ = write!(
             out,
-            "</select></label><label class=\"f\">Name<input class=\"t\" name=\"name\" value=\"{}\" placeholder=\"MAIL_API_KEY\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" required maxlength=\"180\"></label><label class=\"f\">Value<input class=\"t\" type=\"password\" name=\"value\" autocomplete=\"off\" required maxlength=\"8192\"></label>",
+            "</fieldset><label class=\"f\">Name<input class=\"t\" name=\"name\" value=\"{}\" placeholder=\"MAIL_API_KEY\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" required maxlength=\"180\"></label><label class=\"f\">Value<input class=\"t\" type=\"password\" name=\"value\" autocomplete=\"off\" required maxlength=\"8192\"></label>",
             cut(&typed.name, 180)
         );
         if let Some(version) = replace {
@@ -198,21 +309,32 @@ async fn show(
             );
         }
         out.push_str(&used(typed, replace.is_some()));
-        out.push_str("<p class=\"fine\">Nobody can read the value back here. Agents ask you before they use it.</p><button class=\"p\" name=\"action\" value=\"save\">Save key</button>");
+        out.push_str("<p class=\"fine\">Nobody can read the value back here. Agents ask before they use it.</p><button class=\"p\" name=\"action\" value=\"save\">Save key</button>");
     }
     let _ = write!(out, "{}</form>", signed_in_as(caller));
-    let mine = mine(app, caller).await?;
+    let mine = mine(app, caller, &typed.collection).await?;
     if !mine.is_empty() {
         out.push_str("<h2>Your collections</h2><ul class=\"rows\">");
+        let mut rows = Bounded::new(OWN);
         for c in &mine {
-            let _ = write!(
-                out,
+            let row = format!(
                 "<li><a href=\"{COLLECTIONS}?change={0}\"><span><b>{0}</b><small>{1}</small></span><span class=\"chip\">Change</span></a></li>",
                 esc(&c.slug),
                 cut(&c.purpose, 100)
             );
+            if !rows.push(&row) {
+                unlisted = unlisted.max(1);
+                break;
+            }
         }
+        out.push_str(&rows.html);
         out.push_str("</ul>");
+    }
+    if unlisted > 0 {
+        let _ = write!(
+            out,
+            "<form action=\"{PATH}\"><label class=\"f\">Some collections are not listed. Write the name of one.<input class=\"t\" name=\"collection\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required maxlength=\"180\"></label><button>Show</button></form>"
+        );
     }
     if !all.is_empty() || !mine.is_empty() {
         let _ = write!(
@@ -232,10 +354,8 @@ pub(super) async fn get(State(app): AppRef, request: Request) -> Response {
             Some(caller) => {
                 let saved = query(&parts, "saved").and_then(|key| key.parse::<KeyName>().ok());
                 if let Some(key) = saved
-                    && collections(&app, &caller)
-                        .await?
-                        .iter()
-                        .any(|slug| slug == key.parts().0)
+                    && let (places, _) = collections(&app, &caller, key.parts().0).await?
+                    && places.first().is_some_and(|p| p.slug == key.parts().0)
                     && version(&app, &caller, &key).await?.is_some()
                 {
                     let body = format!(
@@ -460,7 +580,7 @@ pub(super) async fn collection(State(app): AppRef, request: Request) -> Response
         let Some(slug) = query(&parts, "change") else {
             return edit(&app, &caller, None, None, 200, None).await;
         };
-        let mine = mine(&app, &caller).await?;
+        let mine = mine(&app, &caller, slug).await?;
         let now = mine
             .iter()
             .find(|c| c.slug == slug)
@@ -479,7 +599,7 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
         let field = |name: &str| typed.get(name).map_or("", String::as_str);
         let id: Id = field("id").parse().map_err(|_| ErrorCode::InvalidInput)?;
         let rev: i64 = field("rev").parse().map_err(|_| ErrorCode::InvalidInput)?;
-        let mine = mine(&app, &caller).await?;
+        let mine = mine(&app, &caller, field("name")).await?;
         let now = match rev {
             0 => None,
             _ => Some(

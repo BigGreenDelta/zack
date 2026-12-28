@@ -9,32 +9,6 @@ use zack_proto::{Fact, FactListInput, List, Page};
 const ROWS: i64 = 20;
 const COMMENTS: i64 = 30;
 
-/// Collects whole pieces of markup up to a size in bytes, so no stored text can push a
-/// page over its limit or cut it inside a tag.
-struct Bounded {
-    html: String,
-    left: usize,
-    full: bool,
-}
-impl Bounded {
-    fn new(left: usize) -> Self {
-        Self {
-            html: String::new(),
-            left,
-            full: false,
-        }
-    }
-    /// Whether the piece fitted. Nothing is added after the first one that did not.
-    fn push(&mut self, piece: &str) -> bool {
-        self.full |= piece.len() > self.left;
-        if !self.full {
-            self.left -= piece.len();
-            self.html.push_str(piece);
-        }
-        !self.full
-    }
-}
-
 // Markdown
 
 /// One line of a stored text can be as long as the text.
@@ -454,16 +428,14 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
              WHERE r.workspace_id=$1 AND r.archived_at IS NULL
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
+             AND {DECIDES}
              AND CASE r.kind
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
-                 AND $2 IN (worker.id,worker.owner_id)
-               WHEN 'ask' THEN r.target_id=$2 AND (r.state='fallback' OR r.state='pending'
-                 AND (coalesce(r.deadline>now(),true) OR r.body->>'fallback' IS NOT NULL))
-               WHEN 'takeover' THEN r.target_id=$2 AND r.state='pending' AND EXISTS(SELECT FROM requests p
+               WHEN 'ask' THEN r.state='fallback' OR r.state='pending'
+                 AND (coalesce(r.deadline>now(),true) OR r.body->>'fallback' IS NOT NULL)
+               WHEN 'takeover' THEN r.state='pending' AND EXISTS(SELECT FROM requests p
                  WHERE p.workspace_id=$1 AND p.id=r.parent_id AND p.state='released' AND p.deadline>now())
-               ELSE (r.target_id=$2 OR r.kind='key' AND {APPROVES}) AND r.state='pending' AND coalesce(r.deadline>now(),true) END
-             AND NOT (r.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1
-               AND h.key_batch_id=r.id AND h.id<>r.id AND h.kind='handoff' AND h.state IN ('open','pending_release')))
+               ELSE r.state='pending' AND coalesce(r.deadline>now(),true) END
            UNION ALL
            SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'

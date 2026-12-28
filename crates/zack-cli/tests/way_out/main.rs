@@ -1,6 +1,7 @@
 //! What `zack disconnect` leaves behind: the person's files as if Zack had never been there. It
 //! takes away only what Zack put there, and says what it could not take away.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods)]
 mod home;
 mod install;
 use serde_json::{Value, json};
@@ -11,12 +12,16 @@ use std::{
     process::{Command, Output},
 };
 use zack_cli::{
-    adapters::{self, Homes, Launch},
+    adapters::{self, Homes, Launch, Outcome},
     dir::{Accounts, Dir},
-    document, jsonc, legacy,
-    profile::Store,
-    receipt::Receipt,
+    document,
+    door::{Edit, Form, Rules, Spot, edit_file, put},
+    jsonc, legacy,
+    profile::{Profile, Store},
+    proof::ProofKey,
+    receipt::{Receipt, What},
 };
+use zack_proto::{Id, Seq};
 
 const PROFILE: &str = "test-0a1b2c3d";
 const CODEX: &str = ".codex/config.toml";
@@ -83,6 +88,29 @@ impl Drop for Home {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// Saves a sign-in as `zack connect` would.
+fn sign_in(store: &Store, origin: &str) {
+    let key = ProofKey::generate();
+    let now: zack_proto::Time = std::time::SystemTime::now().into();
+    let profile = Profile {
+        profile_id: PROFILE.into(),
+        origin: origin.into(),
+        label: "test".into(),
+        workspace_id: Id::from_u128(1),
+        actor_id: Id::from_u128(2),
+        connection_id: Id::from_u128(3),
+        access_token: "at".into(),
+        refresh_token: "rt".into(),
+        token_expires_at: now + chrono::Duration::hours(2),
+        proof_private_key_b64: key.private_b64(),
+        proof_public_key_b64: key.public_b64(),
+        replica_seq: Seq::ZERO,
+        briefing_seq: Seq::ZERO,
+        signal_seq: Seq::ZERO,
+        refresh_unknown_since: None,
+    };
+    store.save(&profile).unwrap();
+}
 fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -138,6 +166,413 @@ fn backups_of_somebody_else_are_not_read_replaced_or_removed() {
     assert_eq!(fs::read_to_string(&notes[1]).unwrap(), "my notes too");
     assert_eq!(home.read(CURSOR), "{\"theme\":1}");
     assert!(!home.root().exists(), "the copy went with the way back");
+}
+
+/// The person wrote into the copy, and it happens to be what the file is now.
+#[test]
+fn an_edited_copy_stays() {
+    let home = Home::new();
+    home.write(CURSOR, "{}");
+    home.connect(false);
+    let mut now = document::json(&home.read(CURSOR)).unwrap();
+    now["theme"] = json!("custom");
+    home.write(CURSOR, now.to_string());
+    let copy = home.write("zack/config-backup/mcp.json", r#"{"theme":"custom"}"#);
+    chmod(&copy, 0o600);
+    let (gone, said) = home.disconnect();
+    assert!(gone && said.contains("mcp.json of "), "{said}");
+    assert_eq!(home.read(CURSOR), r#"{"theme":"custom"}"#);
+    assert!(copy.exists());
+}
+
+/// Every file of a client that Zack writes into.
+const CLIENTS: [&str; 9] = [
+    ".claude.json",
+    CODEX,
+    CURSOR,
+    ".gemini/antigravity/mcp_config.json",
+    ".gemini/config/mcp_config.json",
+    ".gemini/settings.json",
+    OPENCODE,
+    ".config/opencode/opencode.jsonc",
+    HERMES,
+];
+/// What a person has in such a file.
+fn sample(file: &str) -> &'static str {
+    match file {
+        CODEX => "model = \"o3\"\n",
+        HERMES => "name: bot\n",
+        _ => "{\"theme\": 1}\n",
+    }
+}
+/// The way from a file in the home to one in its folder `dot`, as people link their dotfiles.
+fn way(file: &str, to: &str) -> PathBuf {
+    Path::new(&"../".repeat(file.matches('/').count())).join(to)
+}
+/// Keeps the file in another folder from now on. Every second one behind two links.
+fn move_behind_link(home: &Home, n: usize, file: &str) -> (PathBuf, PathBuf) {
+    let to = home.at(&format!("dot/{n}"));
+    fs::create_dir_all(home.at("dot")).unwrap();
+    fs::rename(home.at(file), &to).unwrap();
+    let mut target = way(file, &format!("dot/{n}"));
+    if n % 2 == 1 {
+        symlink(n.to_string(), home.at(&format!("dot/to-{n}"))).unwrap();
+        target = home.at(&format!("dot/to-{n}"));
+    }
+    symlink(&target, home.at(file)).unwrap();
+    (to, target)
+}
+
+#[test]
+fn a_file_behind_a_link_changes_there_and_the_link_stays() {
+    // A link before the first connect, after it, and with another connect behind that.
+    for (before, again) in [(true, false), (true, true), (false, false), (false, true)] {
+        // One of the two names of OpenCode at a time.
+        for other in [OPENCODE, ".config/opencode/opencode.jsonc"] {
+            let home = Home::new();
+            let files = CLIENTS.into_iter().filter(|f| *f != other);
+            let files: Vec<&str> = files.collect();
+            for file in &files {
+                home.write(file, sample(file));
+            }
+            let link = || -> Vec<_> {
+                let all = files.iter().enumerate();
+                all.map(|(n, file)| move_behind_link(&home, n, file))
+                    .collect()
+            };
+            let links = if before {
+                let links = link();
+                home.connect(false);
+                links
+            } else {
+                home.connect(false);
+                link()
+            };
+            if again {
+                home.connect(true);
+            }
+            for (file, (place, target)) in files.iter().zip(&links) {
+                assert_eq!(fs::read_link(home.at(file)).unwrap(), *target, "{file}");
+                let text = fs::read_to_string(place).unwrap();
+                assert!(text.contains("/opt/zack/bin/zack"), "{file}: {text}");
+                assert_eq!(text.contains("--code"), again, "{file}: {text}");
+            }
+            let (gone, said) = home.disconnect();
+            assert!(gone, "{said}");
+            for (file, (place, target)) in files.iter().zip(&links) {
+                assert_eq!(fs::read_link(home.at(file)).unwrap(), *target, "{file}");
+                assert_eq!(fs::read_to_string(place).unwrap(), sample(file), "{file}");
+            }
+            // The copies are of the same files, so nobody needs them.
+            assert!(!home.root().exists(), "{said}");
+        }
+    }
+}
+/// The person moves the file or its link while Zack works on it.
+#[test]
+fn a_link_that_changes_in_between_stops_the_edit() {
+    let home = Home::new();
+    let store = home.store();
+    let receipt = Receipt::of(&store).unwrap();
+    let rules = Rules {
+        form: Form::Text,
+        without: &|_| {},
+        ready: &|_| Ok(()),
+    };
+    let (one, two) = (home.write("dot/one", "1"), home.write("dot/two", "1"));
+    let name = home.at("name");
+    for link in [true, false] {
+        let _ = fs::remove_file(&name);
+        if link {
+            symlink(&one, &name).unwrap();
+        } else {
+            fs::write(&name, "1").unwrap();
+        }
+        let spot = Spot::of(&name).unwrap();
+        let done = edit_file(&receipt, &spot, &rules, |_, _| {
+            fs::remove_file(&name).unwrap();
+            symlink(&two, &name).unwrap();
+            Ok(Edit::Write("2".into(), Outcome::Updated))
+        });
+        assert!(done.is_err(), "{link}");
+        assert_eq!(fs::read_link(&name).unwrap(), two);
+        for file in [&one, &two] {
+            assert_eq!(fs::read_to_string(file).unwrap(), "1");
+        }
+    }
+    // Whoever puts a whole file somewhere does not replace a link either.
+    assert!(put(&receipt, &name, b"2", 0o600, || Ok(())).is_err());
+    assert_eq!(fs::read_link(&name).unwrap(), two);
+    let left = fs::read_dir(&home.0).unwrap().count();
+    assert_eq!(left, 3, "no half of a file is left");
+}
+/// The instructions and hooks of version 1, wherever it wrote them.
+#[test]
+fn old_instructions_and_hooks_behind_links_go_and_the_links_stay() {
+    let block = "head\n<!-- zack:begin v4 -->\nnotes\n<!-- zack:end -->\nfoot\n";
+    let hook = |at: &str| {
+        let hook = json!({"type":"command","command":format!("node /opt/bin/zack hook stop {at}")});
+        json!({"theme":1,"hooks":{"Stop":[{"hooks":[hook]}]}}).to_string()
+    };
+    let home = Home::new();
+    let texts = [
+        ".claude/CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".codex/AGENTS.override.md",
+        ".gemini/GEMINI.md",
+    ];
+    for file in texts {
+        home.write(file, block);
+    }
+    home.write(".claude/settings.json", hook("claude"));
+    home.write(".codex/hooks.json", hook("codex"));
+    let all = texts
+        .into_iter()
+        .chain([".claude/settings.json", ".codex/hooks.json"]);
+    let all: Vec<&str> = all.collect();
+    let links = all.iter().enumerate();
+    let links = links.map(|(n, file)| move_behind_link(&home, n, file));
+    let links: Vec<_> = links.collect();
+    home.connect(false);
+    for step in ["connect", "disconnect"] {
+        for (file, (place, target)) in all.iter().zip(&links) {
+            assert_eq!(
+                fs::read_link(home.at(file)).unwrap(),
+                *target,
+                "{step} {file}"
+            );
+            let text = fs::read_to_string(place).unwrap();
+            match texts.contains(file) {
+                true => assert_eq!(text, "head\nfoot\n", "{step} {file}"),
+                false => assert!(!text.contains("hook stop"), "{step} {file}: {text}"),
+            }
+        }
+        let (gone, said) = home.disconnect();
+        assert!(gone, "{said}");
+    }
+}
+#[test]
+fn a_link_that_leads_nowhere_stays_and_is_named() {
+    for (target, why) in [
+        ("../dot/none", "it is a link to a file that is missing"),
+        ("mcp.json", "it is a link that leads nowhere"),
+    ] {
+        let home = Home::new();
+        home.write(CURSOR, "{}");
+        home.write(".codex/AGENTS.md", "");
+        home.connect(false);
+        let with = home.read(CURSOR);
+        fs::remove_file(home.at(".codex/AGENTS.md")).unwrap();
+        let md = if target == "mcp.json" {
+            "AGENTS.md"
+        } else {
+            target
+        };
+        symlink(md, home.at(".codex/AGENTS.md")).unwrap();
+        fs::remove_file(home.at(CURSOR)).unwrap();
+        symlink(target, home.at(CURSOR)).unwrap();
+
+        let (homes, store) = (home.homes(), home.store());
+        let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, false).unwrap();
+        {
+            let receipt = Receipt::of(&store).unwrap();
+            let reports = adapters::install_clients(&homes, &receipt, &launch);
+            let cursor = reports.iter().find(|r| r.name == "Cursor").unwrap();
+            assert!(!cursor.ok() && cursor.to_string().contains(why), "{cursor}");
+            let cleaned = legacy::clean(&homes, &receipt);
+            assert!(cleaned[0].kept[0].contains(why), "{cleaned:?}");
+        }
+        for _ in 0..2 {
+            let (gone, said) = home.disconnect();
+            assert!(
+                !gone && said.contains(why) && said.contains(CURSOR),
+                "{said}"
+            );
+            assert_eq!(fs::read_link(home.at(CURSOR)).unwrap(), Path::new(target));
+        }
+        // The file is back, for example with its disk.
+        if target != "mcp.json" {
+            home.write("dot/none", with);
+            let (gone, said) = home.disconnect();
+            assert!(gone, "{said}");
+            assert_eq!(home.read("dot/none"), "{}");
+        }
+    }
+}
+/// The person brings the whole folder from another computer, or writes the same by hand.
+#[test]
+fn an_entry_that_the_person_wrote_is_never_ours() {
+    for mine in CLIENTS {
+        let home = Home::new();
+        // Another home of the same person has it.
+        let other = Home::new();
+        other.write(mine, sample(mine));
+        other.connect(false);
+        let text = other.read(mine);
+        let first = if mine == CURSOR { CODEX } else { CURSOR };
+        home.write(first, sample(first));
+        home.connect(false);
+        let text = format!("{text}\n");
+        home.write(mine, &text);
+        home.connect(false);
+        home.connect(false);
+        let list = home.read("zack/receipt.json");
+        assert!(!list.contains(mine), "{list}");
+        let (gone, said) = home.disconnect();
+        assert!(!gone && said.contains(mine), "{said}");
+        assert!(said.contains("still starts Zack"), "{said}");
+        assert_eq!(home.read(mine), text);
+        assert_eq!(home.read(first), sample(first));
+        fs::remove_file(home.at(mine)).unwrap();
+        assert!(home.disconnect().0);
+    }
+}
+/// Without a list every file is read as leniently as its client reads it.
+#[test]
+fn no_form_of_a_file_hides_an_entry_without_a_list() {
+    for file in CLIENTS {
+        let home = Home::new();
+        home.write(file, sample(file));
+        home.connect(false);
+        let plain = home.read(file);
+        fs::remove_file(home.root().join("receipt.json")).unwrap();
+        let mut forms = vec![
+            format!("\u{feff}{plain}"),
+            plain.replace('\n', "\r\n"),
+            format!("\u{feff}{}", plain.replace('\n', "\r\n")),
+        ];
+        if !matches!(file, CODEX | HERMES) {
+            forms.push(format!("// mine\n{plain}"));
+        }
+        for text in forms {
+            home.write(file, &text);
+            let (gone, said) = home.disconnect();
+            assert!(!gone && said.contains(file), "{file} {text:?}: {said}");
+            assert_eq!(home.read(file), text);
+        }
+        // OpenCode has two names for its file, and the other one may be empty.
+        if file.contains("opencode") {
+            let both = [OPENCODE, ".config/opencode/opencode.jsonc"];
+            let other = both.into_iter().find(|f| *f != file).unwrap();
+            home.write(other, "{}");
+            home.write(file, &plain);
+            let (gone, said) = home.disconnect();
+            assert!(!gone && said.contains(file), "{file}: {said}");
+        }
+    }
+}
+/// The folder of the service cannot be changed for a while.
+#[test]
+fn a_listener_that_cannot_go_yet_goes_with_the_next_try() {
+    for file in [
+        ".config/systemd/user/zack-test-0a1b2c3d.service",
+        "Library/LaunchAgents/io.github.duozokker.zack.listener.test-0a1b2c3d.plist",
+    ] {
+        for profile in [true, false] {
+            let home = Home::new();
+            home.write(CURSOR, "{}");
+            home.connect(false);
+            {
+                let store = home.store();
+                sign_in(&store, "http://127.0.0.1:1");
+                let receipt = Receipt::of(&store).unwrap();
+                let text = b"starts zack";
+                let done = receipt.place(What::Listener, &home.at(file), text, 0o644);
+                assert!(done.is_ok());
+            }
+            if !profile {
+                fs::remove_dir_all(home.root().join("profiles").join(PROFILE)).unwrap();
+            }
+            let dir = home.at(file).parent().unwrap().to_owned();
+            chmod(&dir, 0o555);
+            for _ in 0..2 {
+                let (gone, said) = home.disconnect();
+                assert!(!gone && said.contains(file), "{said}");
+                assert!(said.contains("Permission denied"), "{said}");
+                assert!(!said.contains("not as Zack left it"), "{said}");
+                assert_eq!(home.read(file), "starts zack");
+                assert_eq!(home.read(CURSOR), "{}");
+            }
+            chmod(&dir, 0o755);
+            let (gone, said) = home.disconnect();
+            assert!(gone, "{said}");
+            assert!(!home.at(file).exists() && !home.root().exists(), "{said}");
+        }
+    }
+}
+
+/// Whoever loses the list still learns which clients start Zack.
+#[test]
+fn entries_without_a_list_are_named_and_not_touched() {
+    let home = Home::new();
+    for file in [CODEX, HERMES, CURSOR, OPENCODE] {
+        home.write(file, "");
+    }
+    // Somebody's own server of that name.
+    let own = r#"{"mcpServers":{"zack":{"command":"/opt/zack","args":["serve"]}}}"#;
+    home.write(".claude/settings.json", "{}");
+    home.connect(false);
+    home.write(".claude.json", own);
+    let with = [CODEX, HERMES, CURSOR, OPENCODE].map(|file| home.read(file));
+    fs::remove_file(home.root().join("receipt.json")).unwrap();
+    let (gone, said) = home.disconnect();
+    assert!(!gone, "{said}");
+    for (file, with) in [CODEX, HERMES, CURSOR, OPENCODE].into_iter().zip(with) {
+        assert!(said.contains(file), "{file}: {said}");
+        assert_eq!(home.read(file), with);
+    }
+    assert!(!said.contains(".claude.json"), "{said}");
+}
+
+/// Both ways to set the listener up ask the same list.
+#[test]
+fn a_changed_listener_stays() {
+    let home = Home::new();
+    sign_in(&home.store(), "http://127.0.0.1:1");
+    let unit = ".config/systemd/user/zack-test-0a1b2c3d.service";
+    let agent = "Library/LaunchAgents/io.github.duozokker.zack.listener.test-0a1b2c3d.plist";
+    let file = if cfg!(target_os = "macos") {
+        agent
+    } else {
+        unit
+    };
+    let install = || home.zack(&["daemon", "--install-service"]);
+    assert!(install().status.success() && install().status.success());
+    let changed = home.read(file) + "# my change\n";
+    home.write(file, &changed);
+    let output = install();
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("is not as Zack left it"), "{said}");
+    assert_eq!(home.read(file), changed);
+    let (gone, said) = home.disconnect();
+    assert!(!gone && said.contains(file), "{said}");
+    assert_eq!(home.read(file), changed);
+}
+
+/// Old instructions break agents, so a block of version 1 goes also when somebody wrote into it.
+/// Then the whole file is kept beside it. Another marker is not one of version 1.
+#[test]
+fn a_changed_block_goes_and_the_file_is_kept_beside() {
+    let home = Home::new();
+    let block = "head\n<!-- zack:begin v4 -->\nmy notes\n<!-- zack:end -->\nfoot\n";
+    let other = "head\n<!-- zack:begin v8 personal example -->\nmy notes\n<!-- zack:end -->\n";
+    let file = home.write(".codex/AGENTS.md", block);
+    home.write(".claude/CLAUDE.md", other);
+    home.write(".codex/AGENTS.md.zack-old", "an older one");
+    let store = home.store();
+    let receipt = Receipt::of(&store).unwrap();
+    let cleaned = legacy::clean(&home.homes(), &receipt);
+    assert_eq!(cleaned.len(), 1, "{cleaned:?}");
+    let place = fs::canonicalize(&file).unwrap();
+    let copy = format!("{}.zack-old.2", place.display());
+    assert!(cleaned[0].kept[0].contains(&copy), "{cleaned:?}");
+    assert_eq!(home.read(".codex/AGENTS.md"), "head\nfoot\n");
+    assert_eq!(home.read(".claude/CLAUDE.md"), other);
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert_eq!(home.read(".codex/AGENTS.md.zack-old"), "an older one");
+    assert_eq!(fs::read_to_string(copy).unwrap(), block);
 }
 
 #[test]
@@ -226,6 +661,8 @@ fn the_lists_of_the_first_release_still_count() {
     );
     old("installed-skills.json", json!({ (skill.clone()): digest }));
     fs::remove_file(home.root().join("receipt.json")).unwrap();
+    // That release would have listed this one too.
+    fs::remove_file(home.at(".claude.json")).unwrap();
     let (gone, said) = home.disconnect();
     assert!(gone, "{said}");
     assert!(said.contains("Codex disconnected\n"), "{said}");
