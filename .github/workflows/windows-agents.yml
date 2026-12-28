@@ -36,13 +36,25 @@ jobs:
           name: zack-windows
           path: target/debug/zack.exe
           retention-days: 3
+
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo test --locked -p zack-cli --lib --no-fail-fast
+      - run: cargo test --locked -p zack-cli --test cli_flows --no-fail-fast
+        if: ${{ !cancelled() }}
 
   day:
     name: day (${{ matrix.who }})
     needs: build
-    # A test that is red there says nothing about this one.
-    if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 25
     strategy:
