@@ -94,7 +94,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         ];
         let _ = write!(
             main,
-            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when {who} assigned it to {agent} and moved it to Todo. {agent} works in its own copy, runs as you and hands everything in. It is told not to merge, push or release.</p>{}</section>",
+            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when {who} assigned it to {agent} and moved it to Todo. {agent} works in its own copy, runs as you and hands everything in. It is told not to merge, push or release.</p><p>This turns the project on for everybody, also on other computers that were allowed for it before.</p>{}</section>",
             cut(row.get("project"), 180),
             cut(row.get("computer"), 80),
             tagless(&asked.folder),
@@ -105,7 +105,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         "SELECT m.*,f.folder,q.id AS project_id,q.name AS project,q.starts_work AS project_on
          FROM (SELECT c.id,c.starts_work,a.name||' on '||coalesce(c.host,c.device_label) AS title {MINE}) m
          JOIN work_folders f ON f.workspace_id=$1 AND f.connection_id=m.id
-         JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id
+         JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id AND q.archived_at IS NULL
          ORDER BY m.title,m.id,q.name,q.id LIMIT 100"
     ))
     .bind(p.workspace)
@@ -131,7 +131,28 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         let on = row.get("project_on");
         list.push(&switch(&token, &name, ("project", &project), on));
     }
-    let list = match rows.is_empty() {
+    // Everybody can stop a project, also one that runs only on the computers of others.
+    let others = sqlx::query(&format!(
+        "SELECT q.id,q.name FROM projects q WHERE q.workspace_id=$1 AND q.starts_work AND q.archived_at IS NULL
+         AND EXISTS(SELECT 1 FROM work_folders f WHERE f.workspace_id=$1 AND f.project_id=q.id)
+         AND NOT EXISTS(SELECT 1 FROM work_folders f JOIN (SELECT c.id {MINE}) m ON m.id=f.connection_id
+             WHERE f.workspace_id=$1 AND f.project_id=q.id)
+         ORDER BY q.name,q.id LIMIT 100"
+    ))
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    for row in &others {
+        let project = row.get::<Id, _>("id").to_string();
+        let name = format!(
+            "<p>{}<small>On a computer of somebody else · For everybody</small></p>",
+            cut(row.get("name"), 120)
+        );
+        list.push(&switch(&token, &name, ("project", &project), true));
+    }
+    let list = match rows.is_empty() && others.is_empty() {
         true => "<p>Run <code>zack runner on</code> in the folder of a project.</p>".into(),
         false => format!("<ul class=\"rows\">{}</ul>", list.html),
     };

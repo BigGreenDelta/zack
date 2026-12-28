@@ -15,6 +15,7 @@ use crate::{
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
     receipt::{EARLIER, RECEIPT, Receipt, State, What},
+    runner,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -293,6 +294,7 @@ async fn same_person(
         let _lock = store.lock_clients().await?;
         end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?
     };
+    problems.extend(unfinished(store, Some(&old)).await);
     let ended = revoke(&store.load(&old)?).await;
     store.update(&old, Profile::clear_credentials).await?;
     problems.extend(ended.err().map(|e| {
@@ -447,7 +449,7 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
 pub struct Left {
     /// Something is still there that has to go.
     pub stays: bool,
-    /// A listener is part of that.
+    /// A listener or what it started is part of that.
     pub listener: bool,
 }
 /// Everything but Zack's own folder. Callers hold the `lock_clients` lock.
@@ -468,6 +470,13 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             };
             commands::print_line(&text)?;
         }
+    }
+    if let Some(text) = unfinished(store, None).await {
+        left = Left {
+            stays: true,
+            listener: true,
+        };
+        commands::print_line(&text)?;
     }
     let mut profiles: Vec<Profile> = store
         .list()?
@@ -520,6 +529,11 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     }
     commands::print_line("This computer is signed out of Zack.")?;
     Ok(left)
+}
+/// An agent that was started by itself goes with the sign-in. What to say if it does not.
+async fn unfinished(store: &Store, profile: Option<&str>) -> Option<String> {
+    let e = runner::leave(store, profile).await.err()?;
+    Some(format!("An agent may still be at work here: {e}"))
 }
 /// What a file that Zack writes for itself holds. These files change all the time, so the receipt
 /// has no digest of them.
