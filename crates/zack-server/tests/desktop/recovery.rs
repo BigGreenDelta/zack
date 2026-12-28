@@ -11,6 +11,8 @@ use axum::{
 struct Faults {
     // Drop replies *after* the real server stores the writes.
     lose_comment: bool,
+    lose_answer: bool,
+    answer_posts: usize,
     cut_comment: bool,
     lose_priority: bool,
     block_updates: bool,
@@ -60,6 +62,9 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 }
                 let hold = {
                     let mut r = rules.lock().unwrap();
+                    if path.ends_with("/request.answer") {
+                        r.answer_posts += 1;
+                    }
                     if path.ends_with("/page.save") {
                         r.page_posts += 1;
                     }
@@ -166,6 +171,9 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     return std::future::pending().await;
                 }
                 let mut r = rules.lock().unwrap();
+                if path.ends_with("/request.answer") && r.lose_answer && status == StatusCode::OK {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
                 if path.ends_with("/issue.comment") && std::mem::take(&mut r.lose_comment) {
                     return StatusCode::NOT_FOUND.into_response();
                 }

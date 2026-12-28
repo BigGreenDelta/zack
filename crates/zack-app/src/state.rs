@@ -84,6 +84,7 @@ pub(crate) enum DeliveryQuestion {
 
 #[derive(Clone, Debug)]
 pub struct Conflict {
+    pub(crate) decision: Option<String>,
     pub(crate) delivery: Option<DeliveryQuestion>,
     write: Pending,
     pub(crate) before: Option<Value>,
@@ -103,6 +104,7 @@ impl From<Pending> for Conflict {
         Self {
             write,
             before,
+            decision: None,
             delivery: None,
         }
     }
@@ -1686,6 +1688,7 @@ impl State {
                     self.keep_conflict(Conflict {
                         write,
                         before: original.map(Value::String),
+                        decision: None,
                         delivery: Some(question),
                     });
                 }
@@ -1700,14 +1703,16 @@ impl State {
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
-                        && (restored || write.reviewable())
+                        && (restored || write.reviewable(stale))
                     {
+                        let decision = (stale && write.is_decision()).then(|| text.clone());
                         if !stale {
                             self.say(text, ToastAct::None);
                         }
                         self.keep_conflict(Conflict {
                             write,
                             before,
+                            decision,
                             delivery: None,
                         });
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
@@ -1729,6 +1734,7 @@ impl State {
                             self.keep_conflict(Conflict {
                                 write,
                                 before,
+                                decision: None,
                                 delivery: None,
                             });
                         }
@@ -1773,8 +1779,6 @@ impl State {
                                 ToastAct::None,
                             );
                         }
-                    } else if stale && write.is_decision() {
-                        self.say(text, ToastAct::None);
                     } else {
                         self.say(text, ToastAct::Retry(write.key));
                     }

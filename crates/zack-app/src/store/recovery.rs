@@ -546,7 +546,18 @@ impl Store {
                     "SELECT 1 FROM replica WHERE kind='proposal' AND json_extract(json,'$.author')=?1
                      AND json_extract(json,'$.op')=?2 AND json_extract(json,'$.input')=?3"
                 )?.exists(params![who.actor_id, p.op, p.input.to_string()])?;
-            let delivered = exists || proposed;
+            // An answer may be committed even when its receipt never arrived.
+            // A fallback or an answer with different wording is not our intent.
+            let answered = p.op == "request.answer"
+                && p.input["reply"]["type"] == "answer"
+                && tx
+                    .prepare_cached(
+                        "SELECT 1 FROM replica WHERE kind='request' AND id=?1
+                     AND json_extract(json,'$.state')='answered'
+                     AND json_extract(json,'$.outcome.text')=?2",
+                    )?
+                    .exists(params![id, p.input["reply"]["text"].as_str()])?;
+            let delivered = exists || proposed || answered;
             if same && ((!undo && delivered) || (undo && kind.is_some() && !delivered)) {
                 tx.execute("DELETE FROM pending WHERE key=?1", [&p.key])?;
                 continue;
@@ -883,6 +894,21 @@ mod tests {
             ("other_restore", "issue.comment", json!({"id":"known"})),
             ("proposed", "page.save", proposal.clone()),
             (
+                "answered",
+                "request.answer",
+                json!({"id":"ask","expected":"1","reply":{"type":"answer","text":"Yes"}}),
+            ),
+            (
+                "different",
+                "request.answer",
+                json!({"id":"ask","expected":"1","reply":{"type":"answer","text":"No"}}),
+            ),
+            (
+                "fallback",
+                "request.answer",
+                json!({"id":"expired","expected":"1","reply":{"type":"answer","text":"Yes"}}),
+            ),
+            (
                 "changed",
                 "issue.update",
                 json!({"id":"i","expected":"1","patch":{"title":"Hi"}}),
@@ -922,6 +948,16 @@ mod tests {
             MAIN,
             &[
                 row("comment", "known", json!({})),
+                row(
+                    "request",
+                    "ask",
+                    json!({"state":"answered","outcome":{"text":"Yes"}}),
+                ),
+                row(
+                    "request",
+                    "expired",
+                    json!({"state":"fallback","outcome":{"text":"Yes"}}),
+                ),
                 row("issue", "missing", json!({})),
                 row(
                     "proposal",
@@ -939,7 +975,14 @@ mod tests {
                 .iter()
                 .map(|p| p.key.clone())
                 .collect::<Vec<_>>(),
-            ["absent", "other_restore", "changed", "never_sent"]
+            [
+                "absent",
+                "other_restore",
+                "different",
+                "fallback",
+                "changed",
+                "never_sent"
+            ]
         );
         assert_eq!(s.conflicts()?[0].1["input"]["body"], "Undo this");
         assert!(!s.retry("cancelled", "unwanted")?);

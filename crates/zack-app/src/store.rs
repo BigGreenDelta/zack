@@ -255,13 +255,17 @@ impl Pending {
                 | "key.extend"
                 | "key.revoke"
                 | "request.stop"
+                | "request.answer"
                 | "issue.relate"
                 | "proposal.resolve"
-        ) || (self.op == "request.answer" && self.input["reply"]["text"].is_null())
+        )
     }
 
-    pub(crate) fn reviewable(&self) -> bool {
-        self.is_save() || self.has_command() || self.draft_text().is_some()
+    pub(crate) fn reviewable(&self, stale: bool) -> bool {
+        self.is_save()
+            || self.has_command()
+            || self.draft_text().is_some()
+            || (stale && self.is_decision())
     }
 
     /// The same comparison drives the dialog and its answer. Compare normalized
