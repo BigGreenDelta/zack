@@ -365,7 +365,7 @@ async fn overview(app: &App, caller: &Caller, look: &Look) -> Result<Response, E
     drop(tx);
     let _ = write!(
         main,
-        "<div class=\"bar foot\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>{GET_ZACK}",
+        "<div class=\"bar foot\"><p>Signed in as <b>{}</b></p><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div><p class=\"more\"><a href=\"/notifications\">Notifications</a><a href=\"/slack\">Slack</a><a href=\"/keys\">Add a key</a></p>{GET_ZACK}",
         fit(&caller.name, 160),
         csrf(app, &holder(caller), "/logout")
     );
