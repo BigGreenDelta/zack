@@ -62,6 +62,7 @@ fn clean_name(text: &str) -> Result<&str, ErrorCode> {
 struct Opened<'a> {
     app: &'a Arc<App>,
     path: &'a str,
+    token: &'a str,
     link: Link,
 }
 impl Opened<'_> {
@@ -146,11 +147,23 @@ impl Opened<'_> {
             return Err(ErrorCode::InvalidInput);
         }
         let mut name = "";
+        let code = form.challenge.filter(|_| verify);
         let email = if verify {
-            let challenge = form.challenge.ok_or(ErrorCode::InvalidInput)?;
+            let challenge = code.ok_or(ErrorCode::InvalidInput)?;
             match team::check_code(self.app, &self.link, challenge, &form.otp).await {
                 Ok(email) => email,
                 Err(ErrorCode::Unauthenticated) => {
+                    // The second of two presses: the first has used the code and the link.
+                    let now = team::find(self.app, self.token, Some(pre)).await?;
+                    if let Some(link) = now.filter(|link| link.used) {
+                        let email = link.email.clone().unwrap_or_default();
+                        let cookie = team::join(self.app, &link, "", &email, None, pre).await;
+                        return match cookie {
+                            Ok(cookie) => Ok(inside(&link, cookie)),
+                            Err(No::Code(code)) => Err(code),
+                            Err(_) => Ok(gone()),
+                        };
+                    }
                     let hint = "This code is wrong, used or expired. After five attempts you need a new one.";
                     return Ok(self.code(pre, 401, Some(hint), challenge, &form.email));
                 }
@@ -181,14 +194,9 @@ impl Opened<'_> {
                 .await
                 .map(|id| self.code(pre, 200, None, id, &email))
         } else {
-            team::join(self.app, &self.link, name, &email, pre)
+            team::join(self.app, &self.link, name, &email, code, pre)
                 .await
-                .map(|cookie| {
-                    let again = self.link.server && !self.link.first;
-                    let mut reply = redirect(if again { "/" } else { "/download" });
-                    reply.headers_mut().insert(header::SET_COOKIE, cookie);
-                    reply
-                })
+                .map(|cookie| inside(&self.link, cookie))
         };
         match done {
             Ok(reply) => Ok(reply),
@@ -202,6 +210,17 @@ impl Opened<'_> {
     }
 }
 
+/// Whoever is new gets the page with both ways into Zack.
+fn inside(link: &Link, cookie: HeaderValue) -> Response {
+    let again = link.server && !link.first;
+    let mut reply = redirect(if again { "/" } else { "/download" });
+    reply.headers_mut().insert(header::SET_COOKIE, cookie);
+    reply
+}
+/// Each kind of link has its own page.
+fn fits(link: &Link, path: &str) -> bool {
+    link.first == path.starts_with("/start/")
+}
 /// Guessing a link is hopeless. This keeps it from being free.
 fn slow(app: &App, parts: &Parts) -> Result<(), ErrorCode> {
     auth::throttle(app, parts, "link", 120)
@@ -211,11 +230,14 @@ async fn open(State(app): AppRef, Path(token): Path<String>, request: Request) -
     let (parts, _) = request.into_parts();
     let run = async {
         slow(&app, &parts)?;
-        let Some(link) = team::find(&app, &token, None).await? else {
+        let path = parts.uri.path();
+        let link = team::find(&app, &token, None).await?;
+        let Some(link) = link.filter(|link| fits(link, path)) else {
             return Ok(gone());
         };
-        let path = parts.uri.path();
-        if let Some(caller) = person(&app, &parts).await? {
+        // A sign-in link for themselves is for them, also while they are signed in: it proves more.
+        let caller = person(&app, &parts).await?;
+        if let Some(caller) = caller.filter(|c| !link.is_own(c.principal.actor)) {
             // Or the owner who tries their own link becomes somebody else.
             let body = format!(
                 "<h1>This link is for {}</h1><p>You are signed in as {}. Send the link on, it still works.</p><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form><p><a href=\"/people\">Back to people</a></p>",
@@ -233,6 +255,7 @@ async fn open(State(app): AppRef, Path(token): Path<String>, request: Request) -
         let opened = Opened {
             app: &app,
             path,
+            token: &token,
             link,
         };
         Ok(opened.show(&pre, 200, None, &typed))
@@ -247,12 +270,14 @@ async fn open_post(State(app): AppRef, Path(token): Path<String>, request: Reque
         let pre = pre_cookie(&parts)
             .filter(|pre| csrf_valid(&app, pre, path, &form.csrf))
             .ok_or(ErrorCode::Forbidden)?;
-        let Some(link) = team::find(&app, &token, Some(pre)).await? else {
+        let link = team::find(&app, &token, Some(pre)).await?;
+        let Some(link) = link.filter(|link| fits(link, path)) else {
             return Ok(gone());
         };
         let opened = Opened {
             app: &app,
             path,
+            token: &token,
             link,
         };
         opened.post(pre, &form).await
@@ -465,11 +490,36 @@ fn person_page(
         cut(who.email.as_deref().unwrap_or("Not known yet"), 254),
         who.agents
     );
+    for email in &who.closed {
+        let _ = write!(
+            body,
+            "<p>Private things of before stay closed until <b>{}</b> is confirmed.</p>",
+            cut(email, 254)
+        );
+    }
+    if let Some(email) = who
+        .closed
+        .first()
+        .filter(|_| who.standing == Standing::Here)
+    {
+        body += &if team::mails(app) {
+            "<p class=\"fine\">Signing in with a code to that address opens them.</p>".into()
+        } else {
+            format!(
+                "<p class=\"fine\">This server sends no mail, so its machine prints a link that opens them:</p><pre>zack-server --sign-in-link {}</pre>",
+                cut(email, 254)
+            )
+        };
+    }
     const LINK: &str = "<button class=\"p\" name=\"action\" value=\"link\">";
     if who.standing == Standing::Removed {
-        body += &form(&format!("{LINK}Invite again</button>"));
-        body +=
-            "<p class=\"fine\">They come back as a member. What they held before stays ended.</p>";
+        let email = email_field(
+            "Email that may use the link",
+            who.email.as_deref().unwrap_or_default(),
+            "autocomplete=\"off\"",
+        );
+        body += &form(&format!("{email}{LINK}Invite again</button>"));
+        body += "<p class=\"fine\">They come back as a member, with everything they shared. What only they could see opens with a code to their old address.</p>";
     } else if last {
         body += "<p>The only owner. Make somebody else an owner before this one goes.</p>";
     } else {
@@ -491,7 +541,84 @@ fn person_page(
     );
     layout(status, &who.name, " class=\"wide\"", &main)
 }
-fn remove_page(app: &App, caller: &Caller, who: &Person) -> Response {
+/// For somebody who came back, on their front page. Whoever holds a link may be anybody, so the
+/// address itself stays with the owners.
+pub(super) async fn closed_note(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
+    if !team::is_closed(app, caller).await? {
+        return Ok(String::new());
+    }
+    let how = if team::mails(app) {
+        "Sign out, then sign in with a code to that address."
+    } else {
+        "This server sends no mail. Ask whoever runs it for a sign-in link."
+    };
+    Ok(format!(
+        "<p class=\"note\">Your private things of before stay closed until the address you had then is confirmed. {how}</p>"
+    ))
+}
+/// Up to three names, and how many more there are.
+fn names(all: &[&team::Bequest]) -> String {
+    let known: Vec<_> = all.iter().filter(|b| b.known).take(3).collect();
+    let mut parts: Vec<String> = known
+        .iter()
+        .map(|b| format!("<b>{}</b>", cut(&b.slug, 60)))
+        .collect();
+    match all.len() - known.len() {
+        0 => {}
+        1 if known.is_empty() => parts.push("1 collection".into()),
+        n if known.is_empty() => parts.push(format!("{n} collections")),
+        n => parts.push(format!("{n} more")),
+    }
+    let last = parts.pop().unwrap_or_default();
+    if parts.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", parts.join(", "))
+    }
+}
+/// Where the keys go, in words, before anything happens. Collections that the owner does not know
+/// are only counted.
+fn keys_go(caller: &Caller, who: &Person, all: &[team::Bequest]) -> String {
+    let mut out = String::new();
+    let mut heirs: Vec<&(Id, String)> = vec![];
+    for heir in all.iter().filter_map(|b| b.to.as_ref()) {
+        if !heirs.contains(&heir) {
+            heirs.push(heir);
+        }
+    }
+    for heir in heirs {
+        let theirs: Vec<_> = all.iter().filter(|b| b.to.as_ref() == Some(heir)).collect();
+        let to = if heir.0 == caller.principal.actor {
+            "you".into()
+        } else {
+            cut(&heir.1, 80)
+        };
+        let _ = match theirs[..] {
+            [one] => write!(out, "<p>{} goes to {to}.</p>", names(&[one])),
+            _ => write!(out, "<p>{} collections go to {to}.</p>", theirs.len()),
+        };
+    }
+    let closed: Vec<_> = all.iter().filter(|b| b.to.is_none()).collect();
+    if !closed.is_empty() {
+        let (only, whom) = if who.id == caller.principal.actor {
+            ("you".into(), "Add")
+        } else {
+            (cut(&who.name, 80), "Ask them to add")
+        };
+        let stay = if closed.len() == 1 {
+            "it stays"
+        } else {
+            "they stay"
+        };
+        let _ = write!(
+            out,
+            "<p>Only {only} can open {}. {whom} somebody first, or {stay} closed.</p>",
+            names(&closed)
+        );
+    }
+    out
+}
+fn remove_page(app: &App, caller: &Caller, who: &Person, keys: &[team::Bequest]) -> Response {
     let path = format!("/people/{}", who.id);
     let agents = match who.agents {
         0 => "Sessions and keys end now.".into(),
@@ -503,7 +630,8 @@ fn remove_page(app: &App, caller: &Caller, who: &Person) -> Response {
         200,
         "Remove",
         &format!(
-            "<h1>Remove {name}?</h1><p>{agents}</p><p>What they wrote stays, under their name. Keys that others use too go to you.</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"remove_now\">Remove {name}</button></form><a class=\"b\" href=\"{path}\">Cancel</a>",
+            "<h1>Remove {name}?</h1><p>{agents}</p><p>What they wrote stays, under their name.</p>{}<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"remove_now\">Remove {name}</button></form><a class=\"b\" href=\"{path}\">Cancel</a>",
+            keys_go(caller, who, keys),
             csrf(app, &holder(caller), &path)
         ),
     )
@@ -552,12 +680,23 @@ async fn one_post(State(app): AppRef, Path(id): Path<Id>, request: Request) -> R
             "role" => team::set_role(app, caller, id, &form.role)
                 .await
                 .map(|()| redirect(&path)),
-            "link" => team::relink(app, caller, id)
-                .await
-                .map(|(who, link)| link_page(&who.name, &link)),
-            "remove" => team::get(app, caller, id)
-                .await
-                .map(|(who, _)| remove_page(app, caller, &who)),
+            "link" => {
+                let email = match form.email.trim() {
+                    "" => None,
+                    typed => Some(auth::address(typed)?),
+                };
+                team::relink(app, caller, id, email.as_deref())
+                    .await
+                    .map(|(who, link)| link_page(&who.name, &link))
+            }
+            "remove" => {
+                let asked = async {
+                    let (who, _) = team::get(app, caller, id).await?;
+                    let keys = team::bequests(app, caller, id).await?;
+                    Ok(remove_page(app, caller, &who, &keys))
+                };
+                asked.await
+            }
             "remove_now" => team::remove(app, caller, id)
                 .await
                 .map(|()| redirect("/people")),
@@ -569,7 +708,7 @@ async fn one_post(State(app): AppRef, Path(id): Path<Id>, request: Request) -> R
         };
         let message = match no {
             No::LastOwner => "Nothing was changed. The last owner has to stay one.",
-            No::Taken => "Nothing was changed. This person has joined already.",
+            No::Taken => "Nothing was changed. This person or this address is here already.",
             no => return Ok(refused(no)),
         };
         Ok(match team::get(app, caller, id).await {

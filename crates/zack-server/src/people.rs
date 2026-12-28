@@ -18,6 +18,8 @@ use std::time::Duration;
 use zack_core::Tx;
 use zack_proto::{ErrorCode, Hint, Id};
 
+pub(crate) mod kept;
+
 /// Any number, as long as every start of a server takes the same one.
 const HOME_LOCK: i64 = 0x7A61_636B_0040;
 /// A link that still works, or that this browser ($3) used within the last minute: a second press
@@ -33,7 +35,8 @@ macro_rules! usable {
 macro_rules! person_sql {
     ($rest:literal) => {
         concat!(
-            "SELECT a.id,a.name,a.role,coalesce(a.verified_email,i.email) AS email,a.verified_email IS NOT NULL AS joined,
+            "SELECT a.id,a.name,a.role,lower(coalesce(a.verified_email,i.email,k.closed[1])) AS email,
+                coalesce(k.closed,'{}') AS closed,a.verified_email IS NOT NULL AS joined,
                 (NOT a.enabled OR a.archived_at IS NOT NULL OR EXISTS(SELECT FROM removed_logins r
                    WHERE r.workspace_id=a.workspace_id AND lower(r.email)=lower(a.verified_email))) AS removed,
                 coalesce(i.expires_at>clock_timestamp(),false) AS invited,
@@ -41,7 +44,10 @@ macro_rules! person_sql {
                    AND g.enabled AND g.archived_at IS NULL) AS agents
              FROM actors a LEFT JOIN invites i ON i.workspace_id=a.workspace_id AND i.actor_id=a.id
                AND i.accepted_at IS NULL AND i.revoked_at IS NULL
-             WHERE a.workspace_id=$1 AND a.kind='human' ",
+             LEFT JOIN LATERAL (SELECT array_agg(k.email ORDER BY k.created_at DESC) AS closed FROM kept k
+               WHERE k.workspace_id=a.workspace_id AND k.actor_id=a.id AND k.opened_at IS NULL) k ON true
+             WHERE a.workspace_id=$1 AND a.kind='human'
+               AND NOT EXISTS(SELECT FROM kept h WHERE h.workspace_id=a.workspace_id AND h.id=a.id) ",
             $rest
         )
     };
@@ -65,8 +71,60 @@ impl From<ErrorCode> for No {
 
 // The server itself
 
-/// The one workspace of this server. The first start makes it, and an import that fills another
-/// one takes its place. `None` when several are in use, so nobody can tell which one is meant.
+/// Which workspace of the database has people.
+pub enum Found {
+    One(Id),
+    /// Nobody anywhere, and the workspace that waits for them, if it exists.
+    Nobody(Option<Id>),
+    /// Nobody can tell which one is meant.
+    Several,
+}
+/// Asked again until there is somebody, because an import can bring people at any time.
+pub async fn found(pool: &PgPool) -> Result<Found, ErrorCode> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    look(&mut tx).await
+}
+async fn look(tx: &mut Tx<'_>) -> Result<Found, ErrorCode> {
+    let known: Option<Option<Id>> = sqlx::query_scalar("SELECT workspace_id FROM installation")
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    let known = known.flatten();
+    // Row security would leave out what it hides without saying so. The policy `listing` shows the
+    // ids, and then every workspace is asked in its own scope.
+    let list = async |tx: &mut Tx<'_>, on: &str| {
+        sqlx::query("SELECT set_config('zack.listing',$1,true)")
+            .bind(on)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)
+    };
+    list(tx, "on").await?;
+    let all: Vec<Id> = sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id")
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+    list(tx, "").await?;
+    if known.is_some_and(|id| !all.contains(&id)) {
+        tracing::error!(
+            "this login cannot see the workspaces. Start the server once to update the database"
+        );
+        return Err(ErrorCode::Unavailable);
+    }
+    let mut used = None;
+    for id in &all {
+        set_scope(tx, *id, Id::nil()).await?;
+        if !empty(tx, *id).await? && used.replace(*id).is_some() {
+            return Ok(Found::Several);
+        }
+    }
+    Ok(match used {
+        Some(id) => Found::One(id),
+        None => Found::Nobody(known.or(all.first().copied())),
+    })
+}
+/// The workspace of this server when it starts, made now if there is none. `None` when several have
+/// people.
 pub async fn home(pool: &PgPool) -> Result<Option<Id>, ErrorCode> {
     let mut tx = pool.begin().await.map_err(db)?;
     // Two first requests, or two processes that start together, make one workspace.
@@ -75,42 +133,10 @@ pub async fn home(pool: &PgPool) -> Result<Option<Id>, ErrorCode> {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    // Whoever empties a database by hand takes this row along.
-    sqlx::query("INSERT INTO installation DEFAULT VALUES ON CONFLICT DO NOTHING")
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-    let (known, several, blind): (Option<Id>, bool, bool) = sqlx::query_as(
-        "SELECT workspace_id,several,row_security_active('workspaces') FROM installation",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db)?;
-    let (found, several) = if blind {
-        (known, several)
-    } else {
-        let all: Vec<(Id, bool)> = sqlx::query_as(
-            "SELECT w.id,EXISTS(SELECT FROM actors a WHERE a.workspace_id=w.id)
-             FROM workspaces w ORDER BY w.created_at,w.id",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        let used: Vec<Id> = all.iter().filter(|w| w.1).map(|w| w.0).collect();
-        match used[..] {
-            [one] => (Some(one), false),
-            [] => (known.or(all.first().map(|w| w.0)), false),
-            _ => (None, true),
-        }
-    };
-    if several {
-        remember(&mut tx, None).await?;
-        tx.commit().await.map_err(db)?;
-        return Ok(None);
-    }
-    let id = match found {
-        Some(id) => id,
-        None => {
+    let id = match look(&mut tx).await? {
+        Found::One(id) | Found::Nobody(Some(id)) => Some(id),
+        Found::Several => None,
+        Found::Nobody(None) => {
             let id = Id::new_v4();
             set_scope(&mut tx, id, Id::nil()).await?;
             sqlx::query(
@@ -120,29 +146,20 @@ pub async fn home(pool: &PgPool) -> Result<Option<Id>, ErrorCode> {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-            id
+            Some(id)
         }
     };
-    if known != Some(id) {
-        remember(&mut tx, Some(id)).await?;
-    }
+    // Whoever empties a database by hand takes this row along.
+    sqlx::query(
+        "INSERT INTO installation(workspace_id,several) VALUES($1,$1::uuid IS NULL)
+         ON CONFLICT (single) DO UPDATE SET workspace_id=excluded.workspace_id,several=excluded.several",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     tx.commit().await.map_err(db)?;
-    Ok(Some(id))
-}
-/// What `home` found when the server started.
-pub async fn known(pool: &PgPool) -> Result<Option<Id>, sqlx::Error> {
-    let row: Option<Option<Id>> = sqlx::query_scalar("SELECT workspace_id FROM installation")
-        .fetch_optional(pool)
-        .await?;
-    Ok(row.flatten())
-}
-async fn remember(tx: &mut Tx<'_>, id: Option<Id>) -> Result<(), ErrorCode> {
-    sqlx::query("UPDATE installation SET workspace_id=$1::uuid,several=$1::uuid IS NULL")
-        .bind(id)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    Ok(())
+    Ok(id)
 }
 
 /// The link that makes the first owner, while nobody is here. It works once and for an hour, and a
@@ -152,6 +169,7 @@ pub async fn start_link(
     origin: &str,
     workspace: Id,
 ) -> Result<Option<String>, ErrorCode> {
+    let nobody = matches!(found(pool).await?, Found::Nobody(_));
     let mut tx = pool.begin().await.map_err(db)?;
     set_scope(&mut tx, workspace, Id::nil()).await?;
     let there: Option<Id> = sqlx::query_scalar("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
@@ -164,6 +182,10 @@ pub async fn start_link(
         return Ok(None);
     }
     if !empty(&mut tx, workspace).await? {
+        return Ok(None);
+    }
+    if !nobody {
+        tracing::warn!(%workspace, "ZACK_WORKSPACE_ID names an empty workspace, and another one has people. Nobody can sign in until it names that one");
         return Ok(None);
     }
     sqlx::query("DELETE FROM invites WHERE workspace_id=$1 AND actor_id IS NULL")
@@ -218,7 +240,7 @@ pub async fn sign_in_link(
         Some(who) => all
             .iter()
             .filter(here)
-            .filter(|p| p.email.as_ref().is_some_and(|e| e.to_lowercase() == who))
+            .filter(|p| p.email.as_ref() == Some(&who) || p.closed.contains(&who))
             .collect(),
         None => all
             .iter()
@@ -259,22 +281,36 @@ pub(crate) async fn waiting(app: &App) -> Result<bool, ErrorCode> {
     if app.core.dev_mode {
         return Ok(false);
     }
-    let Some(home) = app.home().await? else {
-        // With several in use there are people, only no single place to look for them.
-        let several: Option<bool> = sqlx::query_scalar("SELECT several FROM installation")
-            .fetch_optional(&app.core.pool)
-            .await
-            .map_err(db)?;
-        return Ok(several != Some(true));
+    let Some(named) = app.config.workspace else {
+        // Whoever was found once stays.
+        return Ok(
+            app.home.get().is_none() && matches!(found(&app.core.pool).await?, Found::Nobody(_))
+        );
     };
-    let mut tx = app.scoped(home, Id::nil()).await?;
-    empty(&mut tx, home).await
+    let mut tx = app.scoped(named, Id::nil()).await?;
+    empty(&mut tx, named).await
+}
+
+/// Whether they came back and have not proven yet that they are who they were.
+pub(crate) async fn is_closed(app: &App, caller: &Caller) -> Result<bool, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM kept WHERE workspace_id=$1 AND actor_id=$2 AND opened_at IS NULL)",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)
 }
 
 // Links
 
 pub(crate) struct Link {
     id: Id,
+    /// This browser used it a moment ago.
+    pub used: bool,
     workspace: Id,
     actor: Option<Id>,
     /// The link that makes the first owner.
@@ -288,6 +324,12 @@ pub(crate) struct Link {
     pub from: String,
     /// The only address that may use it.
     pub email: Option<String>,
+}
+impl Link {
+    /// Whether it signs in whoever is signed in already.
+    pub(crate) fn is_own(&self, actor: Id) -> bool {
+        self.server && self.actor == Some(actor)
+    }
 }
 fn digest(token: &str) -> Option<[u8; 32]> {
     let plain = token.len() == 43
@@ -309,19 +351,20 @@ pub(crate) async fn find(
     let Some(digest) = digest(token) else {
         return Ok(None);
     };
-    let mut tx = app.at_home().await?;
+    let home = app.home().await?;
+    let mut tx = app.scoped(home.unwrap_or_default(), Id::nil()).await?;
     let row = sqlx::query(concat!(
-        "SELECT i.id,i.workspace_id,i.actor_id,i.created_by IS NULL AS server,a.verified_email,i.email,a.name,f.name AS from_name FROM invites i
+        "SELECT i.id,i.accepted_at IS NOT NULL AS used,i.workspace_id,i.actor_id,i.created_by IS NULL AS server,a.verified_email,i.email,a.name,f.name AS from_name FROM invites i
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.actor_id
          LEFT JOIN actors f ON f.workspace_id=i.workspace_id AND f.id=i.created_by
          WHERE i.lookup_digest=$1 AND ($2::uuid IS NULL OR i.workspace_id=$2) AND ",
         usable!(),
         " AND CASE WHEN i.actor_id IS NULL
-               THEN NOT EXISTS(SELECT FROM actors x WHERE x.workspace_id=i.workspace_id)
+               THEN $2 IS NOT NULL AND NOT EXISTS(SELECT FROM actors x WHERE x.workspace_id=i.workspace_id)
                ELSE a.enabled AND a.archived_at IS NULL END"
     ))
     .bind(digest.as_slice())
-    .bind(app.config.workspace)
+    .bind(home)
     .bind(pre.map(|pre| browser(app, pre).to_vec()))
     .fetch_optional(&mut *tx)
     .await
@@ -330,6 +373,7 @@ pub(crate) async fn find(
     let server = |row: &PgRow| row.get::<bool, _>("server");
     Ok(row.map(|row| Link {
         id: row.get("id"),
+        used: row.get("used"),
         workspace: row.get("workspace_id"),
         actor: row.get("actor_id"),
         first: row.get::<Option<Id>, _>("actor_id").is_none(),
@@ -343,29 +387,47 @@ pub(crate) async fn find(
     }))
 }
 
-/// Whether the address may belong to whom the link is for. A removed one comes back only by a link
-/// that names it.
-async fn free(tx: &mut Tx<'_>, link: &Link, email: &str) -> Result<bool, ErrorCode> {
+/// Whom an address belongs to, the one place that says so: whoever signs in with it, whose private
+/// things wait for it, or whom an open link promised it to. `Some(None)` is an address that was
+/// removed before anybody here had it.
+async fn holder(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    email: &str,
+) -> Result<Option<Option<Id>>, ErrorCode> {
     sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND lower(verified_email)=$2
-              AND id IS DISTINCT FROM $3)
-            AND ($4 OR NOT EXISTS(SELECT FROM removed_logins WHERE workspace_id=$1 AND lower(email)=$2))",
+        "SELECT who FROM (
+           SELECT 1 AS n,id AS who FROM actors WHERE workspace_id=$1 AND lower(verified_email)=$2
+           UNION ALL SELECT 2,actor_id FROM kept WHERE workspace_id=$1 AND email=$2 AND opened_at IS NULL
+           UNION ALL SELECT 3,actor_id FROM invites WHERE workspace_id=$1 AND email=$2
+             AND accepted_at IS NULL AND revoked_at IS NULL
+           UNION ALL SELECT 4,NULL FROM removed_logins WHERE workspace_id=$1 AND lower(email)=$2
+         ) found ORDER BY n LIMIT 1",
     )
-    .bind(link.workspace)
+    .bind(workspace)
     .bind(email)
-    .bind(link.actor)
-    .bind(link.email.as_deref() == Some(email))
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db)
 }
+/// Whether the address may belong to whom the link is for. A removed one comes back only by a link
+/// that names it.
+async fn free(tx: &mut Tx<'_>, link: &Link, email: &str) -> Result<bool, ErrorCode> {
+    Ok(match holder(tx, link.workspace, email).await? {
+        None => true,
+        Some(None) => link.email.as_deref() == Some(email),
+        Some(who) => who == link.actor,
+    })
+}
 
-/// Uses the link up and signs this browser in. `email` is checked by the caller.
+/// Uses the link up and signs this browser in. `code` is the challenge that `check_code` found right
+/// for `email`. Without one, whoever holds the link is only who it says, not who that was before.
 pub(crate) async fn join(
     app: &App,
     link: &Link,
     name: &str,
     email: &str,
+    code: Option<Id>,
     pre: &str,
 ) -> Result<HeaderValue, No> {
     let workspace = link.workspace;
@@ -387,6 +449,7 @@ pub(crate) async fn join(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
+    let mut ended = None;
     let (actor, hint) = match row.ok_or(No::Gone)? {
         // The second of two presses. The browser dropped the answer to the first.
         (Some(actor), true) => {
@@ -405,6 +468,20 @@ pub(crate) async fn join(
             (actor, None)
         }
         (actor, _) => {
+            if let Some(challenge) = code {
+                let once = sqlx::query(
+                    "UPDATE auth_challenges SET state='consumed',consumed_at=clock_timestamp()
+                     WHERE workspace_id=$1 AND id=$2 AND state='pending' AND expires_at>clock_timestamp()",
+                )
+                .bind(workspace)
+                .bind(challenge)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+                if once.rows_affected() != 1 {
+                    return Err(ErrorCode::Unauthenticated.into());
+                }
+            }
             let actor = match actor {
                 Some(actor) => {
                     if !free(&mut tx, link, email).await? {
@@ -453,6 +530,10 @@ pub(crate) async fn join(
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+            if link.server || code.is_some() {
+                let proven = (!link.server).then_some(email);
+                ended = kept::open(&mut tx, workspace, actor, proven).await?;
+            }
             let (op, changes) = match &link.address {
                 None => ("person.join", json!([])),
                 Some(old) if old.to_lowercase() == email => ("person.sign_in", json!([])),
@@ -467,11 +548,40 @@ pub(crate) async fn join(
     };
     let cookie = auth::open_browser_session(app, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
+    for connection in ended.into_iter().flatten() {
+        app.forget(connection);
+    }
     if let Some(hint) = hint {
         app.core.publish_hint(hint);
     }
     tracing::info!(target: "security", %workspace, %actor, "joined");
     Ok(cookie)
+}
+
+/// What a mailed code to this address opens for somebody who is here, before they get a session.
+/// Then the address is theirs again, and every other session of theirs ends.
+pub(crate) async fn proven(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    actor: Id,
+    email: &str,
+) -> Result<Option<(Vec<Id>, Hint)>, ErrorCode> {
+    let Some(ended) = kept::open(tx, workspace, actor, Some(email)).await? else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE actors SET verified_email=$3,slack_user_id=CASE WHEN lower(verified_email)=$3 THEN slack_user_id END,
+           rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace)
+    .bind(actor)
+    .bind(email)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    let op = "person.confirm";
+    let hint = record(tx, workspace, actor, None, op, &[actor], &[], json!([])).await?;
+    Ok(Some((ended, hint)))
 }
 
 /// Whether this server can prove by mail that an address belongs to somebody.
@@ -515,7 +625,8 @@ pub(crate) async fn send_code(app: &App, link: &Link, email: &str) -> Result<Id,
     tokio::spawn(auth::send_code(api, key, from, to, code, None, id));
     Ok(id)
 }
-/// The address this code was mailed to, for this link. The attempt counts before it is compared.
+/// The address this code was mailed to, for this link. The attempt counts before it is compared, and
+/// `join` uses the code up.
 pub(crate) async fn check_code(
     app: &App,
     link: &Link,
@@ -586,8 +697,11 @@ pub(crate) struct Person {
     pub name: String,
     pub role: String,
     pub email: Option<String>,
+    /// The addresses that their private things of before wait for.
+    pub closed: Vec<String>,
     pub agents: i64,
     pub standing: Standing,
+    joined: bool,
 }
 fn person(row: &PgRow) -> Person {
     let flag = |name| row.get::<bool, _>(name);
@@ -596,7 +710,9 @@ fn person(row: &PgRow) -> Person {
         name: row.get("name"),
         role: row.get("role"),
         email: row.get("email"),
+        closed: row.get("closed"),
         agents: row.get("agents"),
+        joined: flag("joined"),
         standing: if flag("removed") {
             Standing::Removed
         } else if flag("joined") {
@@ -663,7 +779,7 @@ async fn new_link(
     end_links(tx, workspace, "actor_id", actor).await?;
     sqlx::query(
         "INSERT INTO invites(workspace_id,actor_id,created_by,email,lookup_digest,expires_at)
-         VALUES($1,$2,$3,$4,$5,clock_timestamp()
+         VALUES($1,$2,$3,lower($4),$5,clock_timestamp()
            +CASE WHEN $3::uuid IS NULL THEN interval '1 hour' ELSE interval '7 days' END)",
     )
     .bind(workspace)
@@ -725,7 +841,7 @@ pub(crate) async fn invite(
     ];
     let token = b64(&app.keys.mac("invite", &parts));
     let earlier: Option<bool> = sqlx::query_scalar(
-        "SELECT accepted_at IS NULL AND revoked_at IS NULL FROM invites
+        "SELECT accepted_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp() FROM invites
          WHERE workspace_id=$1 AND lookup_digest=$2",
     )
     .bind(workspace)
@@ -738,28 +854,24 @@ pub(crate) async fn invite(
         Some(false) => return Err(No::Gone),
         None => {}
     }
-    let mut known = None;
-    if let Some(email) = email {
-        let rows = sqlx::query(person_sql!(
-            "AND $2 IN (lower(a.verified_email),i.email) ORDER BY a.enabled DESC"
-        ))
-        .bind(workspace)
-        .bind(email)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        known = rows.first().map(person);
-        if known
-            .as_ref()
-            .is_some_and(|p| p.standing != Standing::Removed)
-        {
-            return Err(No::Taken);
-        }
+    let known = match email {
+        Some(email) => holder(&mut tx, workspace, email).await?.flatten(),
+        None => None,
+    };
+    let known = match known {
+        Some(id) => Some(one(&mut tx, workspace, id).await?),
+        None => None,
+    };
+    if known
+        .as_ref()
+        .is_some_and(|p| p.standing != Standing::Removed)
+    {
+        return Err(No::Taken);
     }
     let actor = match known {
         // Somebody who was here before comes back as themselves.
         Some(before) => {
-            readmit(&mut tx, workspace, before.id, Some((name, role))).await?;
+            readmit(&mut tx, workspace, &before, Some((name, role))).await?;
             before.id
         }
         None => create(&mut tx, workspace, name, role).await?,
@@ -797,20 +909,24 @@ async fn create(tx: &mut Tx<'_>, workspace: Id, name: &str, role: &str) -> Resul
     }
     Err(ErrorCode::Unavailable)
 }
-/// Back on the list, but not signed in. The address and Slack count again once the new link is used,
-/// or a button in an old Slack message would answer for them before that.
+/// Back on the list, but not signed in, and without what they kept to themselves. The address and
+/// Slack count again once the new link is used, or a button in an old Slack message would answer
+/// for them before that.
 async fn readmit(
     tx: &mut Tx<'_>,
     workspace: Id,
-    actor: Id,
+    who: &Person,
     renamed: Option<(&str, &str)>,
 ) -> Result<(), ErrorCode> {
+    if let Some(email) = who.email.as_ref().filter(|_| who.joined) {
+        kept::close(tx, workspace, who, email).await?;
+    }
     sqlx::query(
         "UPDATE actors SET enabled=true,archived_at=NULL,verified_email=NULL,slack_user_id=NULL,name=coalesce($3,name),
            role=coalesce($4,'member'),rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2",
     )
     .bind(workspace)
-    .bind(actor)
+    .bind(who.id)
     .bind(renamed.map(|r| r.0))
     .bind(renamed.map(|r| r.1))
     .execute(&mut **tx)
@@ -818,19 +934,31 @@ async fn readmit(
     .map_err(db)?;
     Ok(())
 }
-/// A new link for somebody who has not joined, or who was removed. The address they had stays
-/// theirs: only it can use the link.
-pub(crate) async fn relink(app: &App, caller: &Caller, id: Id) -> Result<(Person, String), No> {
+/// A new link for somebody who has not joined, or who was removed. Only the address they had can use
+/// it, or the one given here instead.
+pub(crate) async fn relink(
+    app: &App,
+    caller: &Caller,
+    id: Id,
+    email: Option<&str>,
+) -> Result<(Person, String), No> {
     let workspace = caller.principal.workspace;
     let mut tx = as_owner(app, caller).await?;
     let mut who = one(&mut tx, workspace, id).await?;
     match who.standing {
         Standing::Here => return Err(No::Taken),
         Standing::Removed => {
-            readmit(&mut tx, workspace, id, None).await?;
+            readmit(&mut tx, workspace, &who, None).await?;
             who.role = "member".into();
         }
         Standing::Invited | Standing::Waiting => {}
+    }
+    if let Some(email) = email {
+        let held = holder(&mut tx, workspace, email).await?.flatten();
+        if held.is_some_and(|other| other != id) {
+            return Err(No::Taken);
+        }
+        who.email = Some(email.into());
     }
     let token = b64(&random::<32>());
     let by_me = Some(caller.principal.actor);
@@ -893,55 +1021,32 @@ pub(crate) async fn remove(app: &App, caller: &Caller, id: Id) -> Result<(), No>
     if last_owner(&mut tx, workspace, &who).await? {
         return Err(No::LastOwner);
     }
-    let gone: Vec<Id> = sqlx::query_scalar(
+    // Their agents too, and those that were switched off before.
+    let all: Vec<Id> = sqlx::query_scalar(
         "UPDATE actors SET enabled=false,rev=rev+1,updated_at=clock_timestamp()
-         WHERE workspace_id=$1 AND (id=$2 OR owner_id=$2) AND enabled RETURNING id",
+         WHERE workspace_id=$1 AND (id=$2 OR owner_id=$2) RETURNING id",
     )
     .bind(workspace)
     .bind(id)
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
-    let mut all = gone.clone();
-    if !all.contains(&id) {
-        all.push(id);
-    }
     // Links to them, and those they handed out: one of these could be a way back in.
     end_links(&mut tx, workspace, "actor_id", id).await?;
     end_links(&mut tx, workspace, "created_by", id).await?;
-    for sql in [
-        "UPDATE api_tokens SET revoked_at=clock_timestamp()
-         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
-        "UPDATE auth_challenges SET state='expired'
-         WHERE workspace_id=$1 AND actor_id=ANY($2) AND state IN ('pending','authorized')",
-    ] {
-        sqlx::query(sql)
-            .bind(workspace)
-            .bind(&all)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-    }
-    let open: Vec<(Id, Option<Id>)> = sqlx::query_as(
-        "SELECT c.id,f.id FROM connections c LEFT JOIN token_families f
-           ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
-         WHERE c.workspace_id=$1 AND c.actor_id=ANY($2) AND c.revoked_at IS NULL",
-    )
-    .bind(workspace)
-    .bind(&all)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db)?;
-    for (connection, family) in &open {
-        let family = family.unwrap_or_default();
-        oauth::end_connection(&mut tx, workspace, family, *connection).await?;
-    }
-    let mut touched = hand_over_keys(&mut tx, workspace, id, &all, caller.principal.actor).await?;
+    let ended = end_access(&mut tx, workspace, &all).await?;
+    let mut touched = hand_over_keys(&mut tx, workspace, id, &all).await?;
     if !touched.is_empty() {
         // Others see a different set of keys now, as after any change of who may see a collection.
         zack_core::sync::bump_epoch(&mut tx, workspace).await?;
     }
     touched.extend(withdraw(&mut tx, workspace, &all).await?);
+    let origin = zack_core::sync::Origin {
+        workspace,
+        actor: caller.principal.actor,
+        connection: Some(caller.principal.connection),
+    };
+    zack_core::requests::departed(&mut tx, origin, &who.name, &all).await?;
     let subject = format!("actor:{id}");
     let changes =
         json!([{ "subject": subject, "field": "enabled", "before": true, "after": false }]);
@@ -959,41 +1064,115 @@ pub(crate) async fn remove(app: &App, caller: &Caller, id: Id) -> Result<(), No>
     )
     .await?;
     tx.commit().await.map_err(db)?;
-    for (connection, _) in open {
+    for connection in ended {
         app.forget(connection);
     }
     app.core.publish_hint(hint);
     tracing::info!(target: "security", %workspace, actor = %id, by = %p.actor, "removed");
     Ok(())
 }
-/// Takes them out of every key collection. One that others use goes to whoever removes them, so it
-/// still has somebody who can change it. One that only they could see stays closed.
+/// Ends every session, token and connection of these actors. The caller forgets the connections
+/// that come back once this is committed.
+async fn end_access(tx: &mut Tx<'_>, workspace: Id, all: &[Id]) -> Result<Vec<Id>, ErrorCode> {
+    for sql in [
+        "UPDATE api_tokens SET revoked_at=clock_timestamp()
+         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
+        "UPDATE auth_challenges SET state='expired'
+         WHERE workspace_id=$1 AND actor_id=ANY($2) AND state IN ('pending','authorized')",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(all)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    let open: Vec<(Id, Option<Id>)> = sqlx::query_as(
+        "SELECT c.id,f.id FROM connections c LEFT JOIN token_families f
+           ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
+         WHERE c.workspace_id=$1 AND c.actor_id=ANY($2) AND c.revoked_at IS NULL",
+    )
+    .bind(workspace)
+    .bind(all)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for (connection, family) in &open {
+        let family = family.unwrap_or_default();
+        oauth::end_connection(tx, workspace, family, *connection).await?;
+    }
+    Ok(open.into_iter().map(|(connection, _)| connection).collect())
+}
+
+/// What happens to a key collection of somebody who is removed.
+pub(crate) struct Bequest {
+    pub slug: String,
+    /// Who gets it. Nobody: it stays closed, and those who saw the names in it still do.
+    pub to: Option<(Id, String)>,
+    /// Whether the one who removes knows this collection.
+    pub known: bool,
+}
+/// Somebody who could already approve its keys, or else write to it, and of those the one who has
+/// been here longest. Aliases: collection `c`, and $2 for everybody who goes.
+macro_rules! heir_sql {
+    () => {
+        "LEFT JOIN LATERAL (SELECT a.id,a.name FROM actors a WHERE a.workspace_id=c.workspace_id
+           AND a.kind='human' AND a.enabled AND a.archived_at IS NULL AND a.verified_email IS NOT NULL
+           AND a.id<>ALL($2) AND a.id=ANY(c.approvers||c.writers)
+           AND NOT EXISTS(SELECT FROM removed_logins r WHERE r.workspace_id=a.workspace_id AND lower(r.email)=lower(a.verified_email))
+           ORDER BY a.id=ANY(c.approvers) DESC,a.created_at,a.id LIMIT 1) h ON true"
+    };
+}
+/// What a removal would do to the keys, for the page that asks before.
+pub(crate) async fn bequests(app: &App, caller: &Caller, id: Id) -> Result<Vec<Bequest>, No> {
+    let mut tx = as_owner(app, caller).await?;
+    let rows = sqlx::query(concat!(
+        "SELECT c.slug,h.id,h.name,$3=ANY(c.owner_id||c.visible_to||c.writers||c.approvers) AS known
+         FROM key_collections c ",
+        heir_sql!(),
+        " WHERE c.workspace_id=$1 AND c.owner_id=ANY($2) AND c.archived_at IS NULL ORDER BY c.slug"
+    ))
+    .bind(caller.principal.workspace)
+    .bind([id])
+    .bind(caller.principal.actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .iter()
+        .map(|row| Bequest {
+            slug: row.get("slug"),
+            to: row.get::<Option<Id>, _>("id").zip(row.get("name")),
+            known: row.get("known"),
+        })
+        .collect())
+}
+/// Takes them out of every key collection. Their own go to somebody who could already open them.
+/// Nobody gets more than they had, whoever removes included, so one without anybody else stays as
+/// it is, closed.
 async fn hand_over_keys(
     tx: &mut Tx<'_>,
     workspace: Id,
     who: Id,
     all: &[Id],
-    heir: Id,
 ) -> Result<Vec<(&'static str, Id, i64)>, ErrorCode> {
-    let rows: Vec<(Id, i64)> = sqlx::query_as(
+    let rows: Vec<(Id, i64)> = sqlx::query_as(concat!(
         "WITH without AS (
-           SELECT c.id,c.owner_id,
+           SELECT c.id,CASE WHEN c.owner_id=$3 THEN h.id ELSE c.owner_id END AS owner_id,
              ARRAY(SELECT m FROM unnest(c.visible_to) m WHERE m<>ALL($2)) AS visible_to,
              ARRAY(SELECT m FROM unnest(c.writers) m WHERE m<>ALL($2)) AS writers,
              ARRAY(SELECT m FROM unnest(c.approvers) m WHERE m<>ALL($2)) AS approvers
-           FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL
+           FROM key_collections c ",
+        heir_sql!(),
+        " WHERE c.workspace_id=$1 AND c.archived_at IS NULL
              AND (c.owner_id=$3 OR c.visible_to&&$2 OR c.writers&&$2 OR c.approvers&&$2))
          UPDATE key_collections c SET visible_to=w.visible_to,writers=w.writers,approvers=w.approvers,
-           owner_id=CASE WHEN w.owner_id=$3 AND $4<>$3 AND EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1
-             AND a.id=ANY(w.visible_to||w.writers||w.approvers) AND a.enabled AND a.archived_at IS NULL)
-             THEN $4 ELSE w.owner_id END,
-           rev=c.rev+1,updated_at=clock_timestamp()
-         FROM without w WHERE c.workspace_id=$1 AND c.id=w.id RETURNING c.id,c.rev",
-    )
+           owner_id=w.owner_id,rev=c.rev+1,updated_at=clock_timestamp()
+         FROM without w WHERE c.workspace_id=$1 AND c.id=w.id AND w.owner_id IS NOT NULL RETURNING c.id,c.rev"
+    ))
     .bind(workspace)
     .bind(all)
     .bind(who)
-    .bind(heir)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

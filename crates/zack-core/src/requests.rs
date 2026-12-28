@@ -2011,6 +2011,77 @@ pub async fn request_stop(
     answer(tx, &viewer, r.id).await
 }
 
+/// Somebody was removed, with their agents: `gone`, who are switched off already. What waited for
+/// them goes back to whoever asked, with a word about why. Work they had taken from everybody is
+/// open again. The caller holds the workspace lock and takes the sequence number.
+pub async fn departed(
+    tx: &mut Tx<'_>,
+    origin: crate::sync::Origin,
+    name: &str,
+    gone: &[Id],
+) -> Result<(), ErrorCode> {
+    let workspace = origin.workspace;
+    let waiting: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE workspace_id=$1 AND state IN ('pending','open','pending_release','released')
+           AND (target_id=ANY($2) OR claimed_by=ANY($2)) ORDER BY parent_id NULLS FIRST,created_at,id",
+    )
+    .bind(workspace)
+    .bind(gone)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let note = format!("{name} is no longer here.");
+    for id in waiting {
+        let mut r = one(tx, workspace, id).await?;
+        let before = r.stored;
+        // One that hung on another may have ended with it.
+        if !live(before) {
+            continue;
+        }
+        let mut frame = Frame::default();
+        let batch = r.key_batch;
+        let again = r.kind == RequestKind::Handoff && r.target.is_none();
+        r.snoozed_until = None;
+        r.state = if again {
+            r.claimant = None;
+            r.claimant_connection = None;
+            r.key_batch = None;
+            if let Some(body) = r.body.as_object_mut() {
+                body.remove(RELEASED);
+            }
+            RequestState::Open
+        } else {
+            r.outcome = Some(serde_json::json!({ "text": note }));
+            RequestState::Rejected
+        };
+        let mut r = save(tx, workspace, &r).await?;
+        if r.kind == RequestKind::Key {
+            // The revision of a key request stays in lockstep with its batch.
+            sqlx::query(
+                "UPDATE key_batches SET state='rejected',rev=rev+1,updated_at=clock_timestamp()
+                 WHERE workspace_id=$1 AND id=$2 AND state='pending'",
+            )
+            .bind(workspace)
+            .bind(r.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        }
+        let event = moved(&mut frame, "request.return", Some(before), &r, vec![])?;
+        let (kind, text, to) = if again {
+            let others = eligible(tx, workspace, &r).await?;
+            (SignalKind::Handoff, None, others)
+        } else {
+            (SignalKind::Outcome, Some(note.clone()), vec![r.requester])
+        };
+        frame.signal(event, kind, r.subject(), text, to, None);
+        r.key_batch = batch;
+        close(tx, workspace, &mut frame, event, &r, true).await?;
+        frame.stage(tx, origin).await?;
+    }
+    Ok(())
+}
+
 /// Close one overdue request under the workspace lock. Returns false when nothing was due.
 pub(crate) async fn sweep(
     tx: &mut Tx<'_>,

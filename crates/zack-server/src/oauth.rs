@@ -167,7 +167,7 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
     let workspace = match input.workspace {
         // The approval page and the poll look in the home workspace only, so a code
         // for another one could never be used.
-        Some(id) if app.config.workspace.is_some_and(|home| home != id) => {
+        Some(id) if app.home().await?.is_some_and(|home| home != id) => {
             return Err(Refusal(
                 400,
                 "invalid_request",

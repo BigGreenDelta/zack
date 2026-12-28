@@ -263,8 +263,9 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let issues = open_issues(&mut tx, &viewer).await?;
     let pages = recent_pages(&mut tx, &viewer).await?;
     drop(tx);
+    let closed = people::closed_note(app, caller).await?;
     let main = format!(
-        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/people\">People</a><a href=\"/download\">Download</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/people\">People</a><a href=\"/download\">Download</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>{closed}
 <section class=\"card\"><h1>Needs you</h1>{needs}</section>
 <section class=\"card\"><h2>Open issues</h2>{issues}</section>
 <section class=\"card\"><h2>Wiki</h2>{pages}</section>

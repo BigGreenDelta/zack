@@ -1619,6 +1619,8 @@ fn release(app: &App) -> Option<(String, String)> {
             .all(|b| b.is_ascii_alphanumeric() || b"+/=- \n".contains(&b));
     (base.starts_with("https://") && plain(base) && pem).then(|| (base.to_owned(), key))
 }
+/// Whoever just joined lands here, and not everybody wants to install something first.
+const OPEN: &str = "<p><a href=\"/\">Open Zack in the browser →</a></p>";
 async fn download(State(app): AppRef) -> Response {
     let origin = esc(&app.core.public_origin);
     let body = match release(&app) {
@@ -1630,12 +1632,12 @@ async fn download(State(app): AppRef) -> Response {
                 );
             }
             format!(
-                "<h1>Get zack</h1><p>One native binary for your terminal and your agents.</p><h2>macOS and Linux</h2><pre>curl -fsSL {origin}/install.sh | sh</pre><p>The script checks the release signature before it installs anything.</p><h2>Command only</h2><ul>{commands}</ul>{apps}<p><a href=\"{0}/SHA256SUMS\">Checksums</a> and <a href=\"{0}/SHA256SUMS.sig\">signature</a></p><h2>Connect</h2><pre>zack connect --url {origin}</pre>",
+                "<h1>Get zack</h1>{OPEN}<p>One native binary for your terminal and your agents.</p><h2>macOS and Linux</h2><pre>curl -fsSL {origin}/install.sh | sh</pre><p>The script checks the release signature before it installs anything.</p><h2>Command only</h2><ul>{commands}</ul>{apps}<p><a href=\"{0}/SHA256SUMS\">Checksums</a> and <a href=\"{0}/SHA256SUMS.sig\">signature</a></p><h2>Connect</h2><pre>zack connect --url {origin}</pre>",
                 esc(&base)
             )
         }
         None => format!(
-            "<h1>Get zack</h1><p>This server has no signed release yet. Build the command from the source checkout:</p><pre>cargo install --locked --path crates/zack-cli</pre><h2>Connect</h2><pre>zack connect --url {origin}</pre>"
+            "<h1>Get zack</h1>{OPEN}<p>This server has no signed release yet. Build the command from the source checkout:</p><pre>cargo install --locked --path crates/zack-cli</pre><h2>Connect</h2><pre>zack connect --url {origin}</pre>"
         ),
     };
     page(200, "Download", &body)

@@ -59,11 +59,22 @@ async fn whoami(State(app): AppRef, request: Request) -> Result<Response, Proble
         connection,
         ..
     } = caller.principal;
+    let mut tx = app.scoped(workspace, actor).await?;
+    // Who may invite, so a client offers it to nobody else. The page itself asks again.
+    let owner: bool = sqlx::query_scalar(
+        "SELECT kind='human' AND role='owner' FROM actors WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
     let body = serde_json::json!({
         "workspace": workspace,
         "actor": actor,
         "connection": connection,
         "via": caller.via,
+        "owner": owner,
     });
     Ok(json(200, body.to_string()))
 }
@@ -743,26 +754,24 @@ async fn login_target(
     email: &str,
     pinned: Option<Id>,
 ) -> Result<Option<(Id, Option<Id>)>, ErrorCode> {
-    // A server set up for one workspace never signs anybody into another.
-    if app.config.workspace.is_some() && pinned.is_some_and(|id| Some(id) != app.config.workspace) {
+    // A server of one workspace never signs anybody into another.
+    let home = app.home().await?;
+    if pinned.is_some() && home.is_some() && pinned != home {
         return Ok(None);
     }
-    let pinned = pinned.or(app.config.workspace);
-    let home = match pinned {
-        Some(id) => Some(id),
-        None => app.home().await?,
-    };
+    let home = pinned.or(home);
     let mut tx = app.scoped(home.unwrap_or_default(), Id::nil()).await?;
     let found: Option<(Id, Id)> = sqlx::query_as(
         "SELECT a.workspace_id,a.id FROM actors a
-         WHERE lower(a.verified_email)=$1 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+         WHERE a.verified_email IS NOT NULL AND (lower(a.verified_email)=$1 OR EXISTS (SELECT FROM kept k
+             WHERE k.workspace_id=a.workspace_id AND k.actor_id=a.id AND k.email=$1 AND k.opened_at IS NULL))
+           AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
            AND ($2::uuid IS NULL OR a.workspace_id=$2)
            AND NOT EXISTS (SELECT FROM removed_logins r
              WHERE r.workspace_id=a.workspace_id AND lower(r.email)=$1)
-         ORDER BY a.workspace_id=$3 DESC NULLS LAST,a.created_at LIMIT 1",
+         ORDER BY a.created_at LIMIT 1",
     )
     .bind(email)
-    .bind(pinned)
     .bind(home)
     .fetch_optional(&mut *tx)
     .await
@@ -868,7 +877,9 @@ pub(crate) async fn finish_login(
     };
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2 AND a.enabled
-           AND a.archived_at IS NULL AND lower(a.verified_email)=$3
+           AND a.archived_at IS NULL AND a.verified_email IS NOT NULL
+           AND (lower(a.verified_email)=$3 OR EXISTS (SELECT FROM kept k WHERE k.workspace_id=$1
+             AND k.actor_id=$2 AND k.email=$3 AND k.opened_at IS NULL))
            AND NOT EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=$1 AND lower(r.email)=$3))",
     )
     .bind(workspace)
@@ -880,8 +891,15 @@ pub(crate) async fn finish_login(
     if !allowed {
         return Err(ErrorCode::Unauthenticated);
     }
+    let opened = people::proven(&mut tx, workspace, actor, &email).await?;
     let cookie = open_browser_session(app, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
+    if let Some((ended, hint)) = opened {
+        for connection in ended {
+            app.forget(connection);
+        }
+        app.core.publish_hint(hint);
+    }
     tracing::info!(target: "security", %workspace, %actor, "signed in");
     Ok((actor, cookie))
 }
