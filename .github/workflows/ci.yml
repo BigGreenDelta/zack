@@ -218,13 +218,14 @@ jobs:
           DAY_TEST_SKIP: ${{ matrix.others }}
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: always()
         with:
           name: day-test-${{ matrix.client }}
           path: |
             /tmp/zack-day-*/*.jsonl
             /tmp/zack-day-*/*.log
             /tmp/zack-day-*/*.screen
+            /tmp/zack-day-*/*.touched
             /tmp/zack-day-*/lab/.operator/server.log
           include-hidden-files: true
           if-no-files-found: ignore
