@@ -925,8 +925,13 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
         zack_binary().await.display(),
         first.unwrap_or_default()
     );
-    fs::write(&cli, script).unwrap();
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    // A program that another test starts right now could inherit the open file, and then Linux runs
+    // the script for nobody. So this process never opens it.
+    let draft = home.0.join("sealed-zack.txt");
+    fs::write(&draft, script).unwrap();
+    fs::set_permissions(&draft, fs::Permissions::from_mode(0o700)).unwrap();
+    let copy = Command::new("cp").arg("-p").args([&draft, &cli]).status();
+    assert!(copy.await.unwrap().success());
     let options = signin::Options {
         origin: stack.origin.clone(),
         root,
