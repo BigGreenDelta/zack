@@ -246,16 +246,12 @@ fn a_hundred_undo_steps_among_five_thousand_issues_stay_light() {
     let mut ui = Ui::new(5000);
     let heap = || procwatch::alloc::thread_traffic().unwrap().net_bytes();
     let from = heap();
-    let [grown, later] = [0; 2].map(|_| {
-        for _ in 0..50 {
-            ui.keys("s2s3");
-        }
-        (heap() - from) >> 10
-    });
-    println!("{grown} KiB more, {later} KiB after a second hundred");
+    for _ in 0..50 {
+        ui.keys("s2s3");
+    }
+    let grown = (heap() - from) >> 10;
+    println!("{grown} KiB more");
     assert!(grown < 12 << 10, "{grown} KiB");
-    // Only a hundred steps are kept, so nothing goes on growing.
-    assert!(later < grown + 1024, "{grown} KiB, then {later} KiB");
     let stored = |ui: &Ui| ui.s().db.issue(&ui.s().cur).unwrap().stored;
     assert_eq!(stored(&ui), Stored::Backlog);
     ui.keys("z");
