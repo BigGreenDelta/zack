@@ -439,7 +439,21 @@ async fn desktop_writes() {
         s.db.issue(&id).unwrap().prio == 1
     })
     .await;
-    until(&mut agent, "page", |s| s.db.page("notes").is_some()).await;
+    // Only the title changes below. The proposal has the text as somebody wrote it.
+    let written = "# Invoices\n\nFirst line  \nsecond line\\\nthird line\nfourth line\n\n\
+        ```sql\nselect 1;\n\n  -- two\n```\n";
+    let page = stack.op("page.get", json!({"ref": "wiki:notes"})).await;
+    stack
+        .op(
+            "page.save",
+            json!({"id": page["id"], "expected": page["rev"], "slug": "notes", "title": "Notes",
+                "markdown": written, "purpose": page["purpose"], "scope": page["scope"]}),
+        )
+        .await;
+    until(&mut agent, "page", |s| {
+        s.db.page("notes").is_some_and(|p| p.md == written)
+    })
+    .await;
     agent.state.apply(Act::OpenPage("notes".into()));
     title_page(&mut agent, "Invoice notes");
     // Nobody is asked while they write. The edit waits here, and closing the question keeps it.
@@ -487,6 +501,15 @@ async fn desktop_writes() {
         1
     );
     assert_eq!(agent.state.db.page("notes").unwrap().name, "Notes");
+    let (title, text): (String, String) = sqlx::query_as(
+        "SELECT frozen_input->>'title',frozen_input->>'markdown' FROM proposals
+         WHERE workspace_id=$1 AND state='pending'",
+    )
+    .bind(stack.ws)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!((&*title, &*text), ("Invoice notes", written));
     act!(Act::Block("Z-2".into(), id.clone()));
     assert_eq!(ui.state.db.issue("Z-2").unwrap().st, St::Blocked);
 
