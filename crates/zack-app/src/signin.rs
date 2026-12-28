@@ -136,6 +136,19 @@ pub fn cli() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// A command that runs behind the window. Windows would open a black one for it.
+pub(crate) fn behind(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 pub fn start(options: Options, wake: impl Fn() + Send + 'static) -> Result<Handle, String> {
     let options = Options {
         origin: canonical_origin(&options.origin)?,
@@ -184,7 +197,7 @@ impl Agents {
     /// The command may be new here, put there by an installer or an update a moment ago. The error is
     /// for the person.
     fn start(cli: &Path, options: &Options) -> Result<Self, String> {
-        let mut command = Command::new(cli);
+        let mut command = behind(cli);
         command
             .args(["connect", "--json", "--url", &options.origin])
             .env("ZACK_HOME", &options.root)
@@ -453,7 +466,7 @@ fn own_link(link: &str, origin: &str) -> Option<String> {
 /// The name of this computer, for the page where a person approves it. The command has the same.
 fn host() -> String {
     let asked = || {
-        let output = Command::new("hostname").output().ok()?;
+        let output = behind("hostname").output().ok()?;
         String::from_utf8(output.stdout).ok()
     };
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
