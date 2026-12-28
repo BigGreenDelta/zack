@@ -520,8 +520,28 @@ fn a_menu_goes_with_its_question() {
     assert!(d.ui.state.ov.is_none());
     d.ignored(GONE);
     d.enter();
+    d.ignored(GONE);
+    d.enter();
     d.ignored(APPEARED);
     assert_eq!(d.ui.state.db.inbox.len(), 3);
+
+    // The key for the menu may come long after the next question is there and could be answered.
+    type Change = fn(&mut Db);
+    let gone: Change = |d| drop(d.inbox.remove(0));
+    for (change, id) in [(gone, "i2"), (|d| d.inbox[0].cx = "Now".into(), "i1")] {
+        for key in [Key::Text("2".into()), Key::Enter, Key::Down] {
+            let mut d = Desk::new("i1");
+            d.keys("h");
+            d.sync(change);
+            d.wait(0.0);
+            d.wait(2.0);
+            d.key(key);
+            assert_eq!(d.sent(), []);
+            assert_eq!(d.ui.state.item.as_deref(), Some(id));
+            d.keys("2");
+            d.answered(id);
+        }
+    }
 
     // Another version is another question.
     let mut d = Desk::new("i1");

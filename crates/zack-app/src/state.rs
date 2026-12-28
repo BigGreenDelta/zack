@@ -920,7 +920,10 @@ impl State {
                 }
             }
         });
-        self.sel.clear();
+        // What was marked for this is done. An edit in the inspector leaves every mark.
+        if !matches!(&ids[..], [one] if self.open.as_ref() == Some(one)) {
+            self.sel.retain(|id| !ids.contains(id));
+        }
         ids
     }
 
@@ -1993,7 +1996,6 @@ impl State {
                 self.open = None;
                 self.ov = None;
                 self.team = false;
-                self.sel.clear();
                 self.cur = self.first();
             }
             Act::OpenProject(p) => {
@@ -2004,7 +2006,6 @@ impl State {
                 self.open = None;
                 self.ov = None;
                 self.team = false;
-                self.sel.clear();
                 self.cur = self.first();
             }
             Act::OpenPage(p) => {
@@ -2198,9 +2199,10 @@ impl State {
                 if self.open.is_none() && !self.sel.is_empty() {
                     self.apply(Act::BulkMenu(p));
                 } else {
-                    let anchor = match &self.open {
-                        Some(_) => format!("prop-{p:?}"),
-                        None => format!("row-{id}"),
+                    let anchor = if self.open.as_ref() == Some(&id) {
+                        format!("prop-{p:?}")
+                    } else {
+                        format!("row-{id}")
                     };
                     self.issue_menu(p, vec![id], &anchor);
                 }
@@ -2417,7 +2419,6 @@ impl State {
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
-                self.sel.clear();
                 self.cur = self.first();
             }
             Act::FilterMenu => {

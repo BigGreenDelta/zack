@@ -46,6 +46,16 @@ impl State {
             &self.cur
         }
     }
+    /// What a key acts on: the issue or contact that is open, else the row under the cursor. The
+    /// pointer moves the cursor, and what is open stays.
+    pub fn meant(&self) -> String {
+        let contact = self.contacts.open.as_ref().filter(|_| self.on_contacts());
+        self.open
+            .as_ref()
+            .or(contact)
+            .unwrap_or(self.cursor())
+            .clone()
+    }
     /// Key of the row or card under the keyboard cursor.
     pub(super) fn cursor_row(&self) -> Option<String> {
         let kind = match self.on_contacts() {
@@ -151,12 +161,11 @@ impl State {
             _ => Some(OTHER),
         }
     }
-    /// Closes a menu that no longer holds. The next key was meant for it. A question has its own
-    /// guard against that key, which also says why.
+    /// Closes a menu that no longer holds. The next key was meant for it, however late it comes.
     pub(super) fn drop_menu(&mut self) {
         if let Some(Overlay::Menu(m)) = self.ov.take() {
             self.ov = m.back.map(|b| *b);
-            self.menu_lost = !matches!(m.about, About::Question(_));
+            self.menu_lost = true;
         }
     }
     /// After news: a menu whose target is gone or different goes too. Any other one stays in sight.

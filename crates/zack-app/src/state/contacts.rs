@@ -979,7 +979,6 @@ impl State {
                 self.contacts.on = on;
                 self.contacts.shut();
                 self.open = None;
-                self.sel.clear();
                 self.repair_contacts();
                 if !on {
                     self.cur = self.first();
@@ -1195,7 +1194,7 @@ impl State {
     /// Title and anchor of a menu for one field of a contact.
     fn contact_menu(&self, field: &str, id: &str) -> (String, String) {
         let name = self.db.contact(id).map(|c| brief(&c.name));
-        let anchor = if self.contacts.open.is_some() {
+        let anchor = if self.contacts.open.as_deref() == Some(id) {
             format!("contact-{}", field.to_lowercase())
         } else {
             format!("contact-{id}")

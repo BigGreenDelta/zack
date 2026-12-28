@@ -115,7 +115,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // A menu went away under the finger: the key that was meant for it lands nowhere.
-    if s.menu_lost && !passes(e, tx) {
+    if s.menu_lost && !matches!(k, K::Other) && !passes(e, tx) {
         s.menu_lost = false;
         let aimed = matches!(k, K::Enter | K::Esc | K::Up | K::Down) || digit(&k).is_some();
         if aimed && !tx.text_focused() {
@@ -240,7 +240,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.is_list() {
         return list(s, &k, e.mods.shift, tx);
     }
-    false
+    // An issue can be open over any screen.
+    s.open.is_some() && issue(s, &k, tx)
 }
 
 fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -415,7 +416,7 @@ fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Char("n" | "N") => return go(s, ContactAct::Start),
         _ => {}
     }
-    let cur = s.contacts.cur.clone();
+    let cur = s.meant();
     let to = if step(k) != 0 {
         let order = s.contact_order();
         let at = order.iter().position(|x| *x == cur);
@@ -479,7 +480,7 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         }
         let at = order
             .iter()
-            .position(|x| *x == s.cur)
+            .position(|x| *x == s.meant())
             .map_or(-1, |n| n as i32);
         let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].clone();
         if shift {
@@ -500,7 +501,7 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     if s.is_board() && matches!(k, K::Left | K::Right) {
         let pool = s.pool();
         let at =
-            s.db.issue(&s.cur)
+            s.db.issue(&s.meant())
                 .and_then(|i| St::ORDER.iter().position(|x| *x == i.st))
                 .unwrap_or(0);
         let first = |st: &St| {
@@ -514,16 +515,32 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
             _ => St::ORDER[..at].iter().rev().find_map(first),
         };
         if let Some(id) = next {
-            tx.instant();
-            tx.scroll_into_view(format!("row-{id}"));
-            s.cur = id;
+            let row = format!("row-{id}");
+            if s.open.is_some() {
+                go(s, Act::Open(id));
+            } else {
+                s.cur = id;
+                tx.instant();
+            }
+            tx.scroll_into_view(row);
         }
         return true;
     }
-    if s.db.issue(&s.cur).is_none() {
+    issue(s, k, tx)
+}
+
+/// The keys for one issue: the open one, else the row under the cursor.
+fn issue(s: &mut State, k: &K, tx: &mut Tx) -> bool {
+    let mut go = |s: &mut State, a: Act| {
+        s.pointer = false;
+        tx.instant();
+        s.run(a, tx);
+        true
+    };
+    let cur = s.meant();
+    if s.db.issue(&cur).is_none() {
         return false;
     }
-    let cur = s.open.clone().unwrap_or_else(|| s.cur.clone());
     match k {
         K::Char(" " | "x" | "X") | K::Enter if s.open.is_none() => {
             let act = match k {

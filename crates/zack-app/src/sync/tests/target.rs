@@ -2,9 +2,9 @@
 //! window as for the questions: real keys, news at the worst moment, every write that leaves the app.
 use super::shown::Desk;
 use super::*;
-use crate::model::{Filter, Remote, Side, Stage};
+use crate::model::{Filter, Note, Remote, Side, Stage};
 use crate::state::{Overlay, Prop, Screen};
-use rune::Key;
+use rune::{Key, TextEdit};
 
 const LOST: &str = "no longer here";
 const OTHER: &str = "just changed";
@@ -321,8 +321,8 @@ fn contacts_follow_the_same_rule() {
             assert_eq!(d.title(), "");
         }
 
-        // Enter on a contact nobody can see only shows it. Not on the board: scrolling one of its
-        // columns stops debug builds of Rune fe9b5cf with "clean span own mismatch".
+        // Enter on a contact nobody can see only shows it. Not on the board: there this scroll stops
+        // debug builds of Rune fe9b5cf with "clean span own mismatch". Release builds go on.
         if board {
             continue;
         }
@@ -385,7 +385,6 @@ fn nothing_stays_marked_that_nobody_sees() {
     for act in [
         Act::Fold(St::Todo),
         Act::SetFilter(high),
-        Act::View("Active".into()),
         Act::Go(Screen::My),
         Act::Go(Screen::Inbox),
         Act::OpenPage("payments".into()),
@@ -400,6 +399,17 @@ fn nothing_stays_marked_that_nobody_sees() {
     // The board shows the same column, so it stays.
     let mut d = marked(false);
     d.act(Act::Board(true));
+    assert_eq!(d.selected(), ["Z-200"]);
+    // Another view that shows the row keeps its mark, and so does an edit of another issue.
+    for view in ["Active", "All"] {
+        d.act(Act::View(view.into()));
+        assert_eq!(d.selected(), ["Z-200"], "{view}");
+    }
+    d.act(Act::Open("Z-203".into()));
+    d.sent();
+    d.keys("p1");
+    d.wrote("issue.update", &["Z-203"]);
+    d.act(Act::Close);
     assert_eq!(d.selected(), ["Z-200"]);
     // Somebody else finishes it.
     d.sync(|db| {
@@ -439,6 +449,80 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.wait(0.5);
     d.keys("1");
     d.wrote("issue.update", &["Z-201"]);
+}
+
+/// The pointer passes over the left part of a row, which nothing covers.
+fn passes_over(d: &mut Desk, key: &str) {
+    let all = d.ui.elements();
+    let row = all.iter().find(|e| e.key.as_deref() == Some(key));
+    let [x, y, _, h] = row.unwrap_or_else(|| panic!("no {key}")).rect;
+    for (x, y) in [(1.0, 1.0), (x + 70.0, y + h / 2.0)] {
+        d.ui.pointer_move(x, y);
+        d.next(1.0 / 60.0);
+    }
+}
+#[test]
+fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
+    for board in [false, true] {
+        let mut d = Desk::issues(false);
+        d.act(Act::OpenProject("checkout".into()));
+        d.act(Act::Contact(ContactAct::Tab(true)));
+        d.act(Act::Contact(ContactAct::Board(board)));
+        d.at("c3");
+        d.act(Act::Contact(ContactAct::Open("c3".into())));
+        d.wait(0.5);
+        d.sent();
+        for (keys, title) in [("s", "Stage, Person 03"), ("a", "Owner, Person 03")] {
+            passes_over(&mut d, "contact-c5");
+            assert_eq!(d.ui.state.contacts.cur, "c5");
+            d.keys(keys);
+            assert_eq!(d.title(), title, "board {board}");
+            d.key(Key::Escape);
+        }
+        d.keys("s3");
+        d.wrote("contact.save", &["c3"]);
+        d.act(Act::Contact(ContactAct::Open("c6".into())));
+        passes_over(&mut d, "contact-c9");
+        d.key(Key::Down);
+        assert_eq!(d.ui.state.contacts.open.as_deref(), Some("c7"));
+
+        let mut d = Desk::issues(board);
+        d.at("Z-205");
+        d.act(Act::Open("Z-203".into()));
+        d.wait(0.5);
+        d.sent();
+        for (keys, title) in [
+            ("s", "Status, Z-203"),
+            ("p", "Priority, Z-203"),
+            ("a", "Assign to, Z-203"),
+        ] {
+            passes_over(&mut d, "row-Z-205");
+            assert_eq!(d.ui.state.cur, "Z-205", "board {board}");
+            d.keys(keys);
+            assert_eq!(d.title(), title, "board {board}");
+            d.key(Key::Escape);
+        }
+        d.keys("p1");
+        d.wrote("issue.update", &["Z-203"]);
+        passes_over(&mut d, "row-Z-205");
+        d.key(Key::Down);
+        assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
+    }
+    // An issue opened from the search lies over any other screen.
+    for (screen, row) in [
+        (Screen::Wiki, "page-payments"),
+        (Screen::Projects, "project-checkout"),
+        (Screen::Inbox, "item-i2"),
+    ] {
+        let mut d = Desk::issues(false);
+        d.act(Act::Go(screen));
+        d.act(Act::Open("Z-203".into()));
+        d.wait(0.5);
+        d.sent();
+        passes_over(&mut d, row);
+        d.keys("p1");
+        d.wrote("issue.update", &["Z-203"]);
+    }
 }
 
 #[test]
@@ -530,5 +614,160 @@ fn a_press_beside_the_box_of_a_card_picks_and_never_opens() {
         d.click_at(x + dx, y + dy);
         assert_eq!(d.selected(), ["Z-200"], "{dx} {dy}");
         assert_eq!(d.ui.state.open, None);
+    }
+}
+
+/// Contacts, issues, questions, projects, pages and notes, `n` of each. Contacts stand by name, so
+/// the numbers have leading zeros.
+fn fill(db: &mut Db, n: usize) {
+    fn copies<T: Clone>(all: &mut Vec<T>, n: usize, name: impl Fn(&mut T, String)) {
+        let first = all[0].clone();
+        *all = (0..n)
+            .map(|n| {
+                let mut x = first.clone();
+                name(&mut x, format!("n{n:02}"));
+                x
+            })
+            .collect();
+    }
+    copies(&mut db.contacts, n, |c, id| {
+        (c.name, c.id) = (id.clone(), id);
+        (c.stage, c.project) = (Stage::Lead, "n00".into());
+    });
+    if let Some(c) = db.contacts.first_mut() {
+        let note = Note {
+            id: String::new(),
+            rev: "1".into(),
+            meeting: false,
+            at: "1d".into(),
+            text: "Called.".into(),
+            with: vec![],
+            who: db.me.clone(),
+        };
+        c.notes = vec![note];
+        copies(&mut c.notes, n, |x, id| x.id = id);
+    }
+    db.issues = (0..n)
+        .map(|n| {
+            let mut i = Issue::new(&format!("n{n:02}"), "Work", Stored::Todo);
+            // Every second one is for the filter.
+            i.draft = n % 2 == 1;
+            i
+        })
+        .collect();
+    copies(&mut db.inbox, n, |a, id| a.id = id);
+    db.quiet.clear();
+    copies(&mut db.projects, n, |p, id| {
+        (p.name, p.id) = (id.clone(), id)
+    });
+    copies(&mut db.pages, n, |p, id| {
+        (p.name, p.id) = (id.clone(), id);
+        p.parent = None;
+    });
+}
+impl Desk {
+    /// Both ends of a list can be reached, and the row there is drawn whole.
+    #[track_caller]
+    fn ends(&mut self, pane: &str, first: &str, last: &str, why: &str) {
+        for (y, key) in [(1e6, last), (0.0, first)] {
+            self.pane(pane, y);
+            let all = self.ui.elements();
+            let find = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+            let outer = find(pane).unwrap().rect;
+            let Some(inner) = find(key).map(|e| e.rect) else {
+                panic!("{pane}, {why}: no {key}")
+            };
+            let ([_, y, _, h], [_, top, _, room]) = (inner, outer);
+            let whole = y >= top - 1.0 && y + h <= top + room + 1.0;
+            assert!(whole, "{pane}, {why}: {key} at {inner:?} in {outer:?}");
+        }
+    }
+    fn rest(&mut self) {
+        for _ in 0..8 {
+            self.next(0.05);
+        }
+    }
+}
+/// Rows arrive one by one and many at once, and go away, with the reader at the far end of the list.
+fn changes_while_open(pane: &str, row: &str, steps: &[usize], open: fn(&mut Desk)) {
+    let mut d = Desk::new("i1");
+    d.sync(|db| fill(db, 12));
+    open(&mut d);
+    d.rest();
+    for &n in steps {
+        d.pane(pane, 1e6);
+        d.sync(|db| fill(db, n));
+        d.rest();
+        let (first, last) = (format!("{row}-n00"), format!("{row}-n{:02}", n - 1));
+        d.ends(pane, &first, &last, &format!("{n} rows"));
+    }
+}
+fn people(d: &mut Desk, board: bool) {
+    d.act(Act::OpenProject("n00".into()));
+    d.act(Act::Contact(ContactAct::Tab(true)));
+    d.act(Act::Contact(ContactAct::Board(board)));
+}
+
+/// The only lists that build no more than what is near the window.
+#[test]
+fn contacts_that_arrive_can_all_be_reached() {
+    let steps = [13, 72, 5, 72];
+    changes_while_open("contacts", "contact", &steps, |d| people(d, false));
+    changes_while_open("stage-cards-Lead", "contact", &steps, |d| people(d, true));
+}
+#[test]
+fn every_other_list_ends_at_its_last_row() {
+    type Open = fn(&mut Desk);
+    let lists: [(&str, &str, Open); 6] = [
+        ("contact-body-n00", "note-more", |d| {
+            people(d, false);
+            d.act(Act::Contact(ContactAct::Open("n00".into())));
+        }),
+        ("issues", "row", |d| d.act(Act::Go(Screen::Issues))),
+        ("cards-Todo", "row", |d| {
+            d.act(Act::Go(Screen::Issues));
+            d.act(Act::Board(true));
+        }),
+        ("inbox-list", "item", |d| d.act(Act::Go(Screen::Inbox))),
+        ("projects", "project", |d| d.act(Act::Go(Screen::Projects))),
+        ("tree", "page", |d| d.act(Act::Go(Screen::Wiki))),
+    ];
+    for (pane, row, open) in lists {
+        changes_while_open(pane, row, &[72, 5], open);
+    }
+}
+#[test]
+fn a_filter_that_changes_leaves_both_ends_in_reach() {
+    for (board, pane) in [(false, "issues"), (true, "cards-Todo")] {
+        let mut d = Desk::new("i1");
+        d.sync(|db| fill(db, 72));
+        d.act(Act::Go(Screen::Issues));
+        d.act(Act::Board(board));
+        for y in [0.0, 1e6] {
+            for draft in [true, false] {
+                d.pane(pane, y);
+                let filter = Filter {
+                    draft,
+                    ..Filter::default()
+                };
+                d.act(Act::SetFilter(filter));
+                d.rest();
+                let first = if draft { "row-n01" } else { "row-n00" };
+                d.ends(pane, first, "row-n71", &format!("drafts {draft}"));
+            }
+        }
+    }
+    // The words in the search are its filter.
+    let mut d = Desk::new("i1");
+    d.sync(|db| fill(db, 3));
+    d.act(Act::Palette);
+    for (n, words) in [(3, "work"), (72, "n"), (72, "work"), (4, "n"), (72, "")] {
+        d.sync(|db| fill(db, n));
+        d.ui.update(|s, _| s.query = TextEdit::new(words));
+        d.rest();
+        let ids = d.ui.state.result_ids();
+        let key = |id: Option<&String>| format!("pal-{}", id.unwrap());
+        let (first, last) = (key(ids.first()), key(ids.last()));
+        d.ends("palette-list", &first, &last, &format!("“{words}”, {n}"));
     }
 }
