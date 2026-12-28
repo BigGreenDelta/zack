@@ -97,7 +97,7 @@ impl Look {
     }
     pub fn text(&self) -> String {
         let accent = self.accent_name.name().to_lowercase();
-        format!("{} {accent} {}\n", self.theme.id(), self.glass)
+        format!("{} {accent} {}", self.theme.id(), self.glass)
     }
 }
 
@@ -397,15 +397,15 @@ mod tests {
     fn a_look_survives_the_file_and_a_broken_one_harms_nothing() {
         let base = Look::new(Theme::Dark, Accent::Steel);
         let look = Look::new(Theme::Light, Accent::Cobalt).with_glass(35);
-        assert_eq!(look.text(), "light cobalt 35\n");
+        assert_eq!(look.text(), "light cobalt 35");
         assert_eq!(base.parse(&look.text()).text(), look.text());
         for (text, same) in [
-            ("glass ember", "glass ember 60\n"),
-            ("light", "light steel 0\n"),
-            ("", "dark steel 0\n"),
-            ("x y z", "dark steel 0\n"),
-            ("dark steel 999", "dark steel 0\n"),
-            ("dark steel 200", "dark steel 100\n"),
+            ("glass ember", "glass ember 60"),
+            ("light", "light steel 0"),
+            ("", "dark steel 0"),
+            ("x y z", "dark steel 0"),
+            ("dark steel 999", "dark steel 0"),
+            ("dark steel 200", "dark steel 100"),
         ] {
             assert_eq!(base.parse(text).text(), same, "{text}");
         }
