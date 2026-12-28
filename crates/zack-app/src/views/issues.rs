@@ -80,7 +80,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     focusable(chip.on_press(on(Act::SetFilter(rest))), t)
                 }))
                 .child(gap())
-                .child(button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)),
+                .child(if s.can_save_view() {
+                    button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)
+                } else {
+                    txt("This filter can’t be saved", META, t.ink3)
+                }),
         );
     }
     e = e.child(if s.board {

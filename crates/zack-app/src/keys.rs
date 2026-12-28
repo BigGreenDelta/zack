@@ -238,6 +238,9 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             }
             true
         }
+        Overlay::Conflict(_) if matches!(k, K::Char("z" | "Z")) && s.can_restore_conflict() => {
+            go(s, Act::Undo { sure: true })
+        }
         // ⌘Enter sends from any field of a dialog. Plain Enter belongs to the title.
         Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Create),
         Overlay::NewProject if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::CreateProject),
@@ -245,6 +248,8 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         | Overlay::NewProject
         | Overlay::AddKey { .. }
         | Overlay::Connect
+        | Overlay::Conflict(_)
+        | Overlay::Evidence
         | Overlay::Question { .. } => false,
     }
 }
