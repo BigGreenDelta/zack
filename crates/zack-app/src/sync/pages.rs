@@ -109,8 +109,19 @@ fn plain(input: &Value) -> bool {
 }
 /// Whether every block that `edit` added stands in `all` too.
 fn has(all: &Value, edit: &Value) -> bool {
-    let [all, base, mine] = [all, &edit["base"], edit].map(|v| Doc::parse(&Text::of(v).md).blocks);
-    document::added(&all, &document::added(&base, &mine)).is_empty()
+    let [all, base, mine] = [all, &edit["base"], edit].map(|v| Text::of(v).md);
+    holds(&all, &base, &mine) != Some(false)
+}
+/// Whether the blocks added between `base` and `mine` stand in `all`, each as often as in `mine`: a line
+/// that was there and was doubled has to be there twice. `None` when nothing was added.
+fn holds(all: &str, base: &str, mine: &str) -> Option<bool> {
+    let [all, base, mut mine] = [all, base, mine].map(|md| Doc::parse(md).blocks);
+    let new = document::added(&base, &mine);
+    if new.is_empty() {
+        return None;
+    }
+    mine.retain(|b| document::added(&new, std::slice::from_ref(b)).is_empty());
+    Some(document::added(&all, &mine).is_empty())
 }
 /// What one person wrote at two times. Where that cannot be merged, the page has both, one behind the
 /// other.
@@ -130,17 +141,17 @@ fn joined(base: &str, new: &str, old: &str) -> String {
 /// while a proof was on its way the page was shown as the others have it. `base` is what the editor
 /// started from, `now` what stands in it.
 pub(crate) fn united(base: &Text, now: &Text, k: &Kept) -> Text {
-    let blocks = |md: &str| Doc::parse(md).blocks;
-    let added = |from: &str, to: &str| document::added(&blocks(from), &blocks(to));
-    // Whether these words are there and all of them stand in `all`.
-    let has = |all: &str, words: &[document::Block]| {
-        !words.is_empty() && document::added(&blocks(all), words).is_empty()
-    };
+    let has = |all: &str, base: &str, mine: &str| holds(all, base, mine) == Some(true);
     let mine = &k.mine;
-    let md = if base.md == mine.md || has(&now.md, &added(&k.base.md, &mine.md)) {
+    let md = if base.md == mine.md {
         // The editor went on from there.
         now.md.clone()
-    } else if now.md == base.md || has(&mine.md, &added(&base.md, &now.md)) {
+    } else if now.md == base.md {
+        // Nothing was typed. What others wrote comes back with their page.
+        mine.md.clone()
+    } else if has(&now.md, &k.base.md, &mine.md) {
+        now.md.clone()
+    } else if has(&mine.md, &base.md, &now.md) {
         mine.md.clone()
     } else {
         joined(&base.md, &now.md, &mine.md)

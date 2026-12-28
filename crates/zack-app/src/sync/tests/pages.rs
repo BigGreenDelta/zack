@@ -490,6 +490,12 @@ fn work_on_a_page_becomes_one_edit_with_every_word() {
             "A1||B||C2",
         ),
         (&[("A||B", "A1||B")], &[("A||B", "A2||B")], "A2||A1||B"),
+        // A line that was there already, once more.
+        (
+            &[("A||M||B", "A||M||B||B")],
+            &[("A||M||B", "A1||M||B")],
+            "A1||M||B||B",
+        ),
         // Typed back to what it was before the second edit.
         (&[("A", "A1")], &[("A1", "A12"), ("A12", "A1")], "A1"),
     ] {

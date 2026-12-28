@@ -2346,6 +2346,8 @@ mod tests {
             ("Pay", "One more\n\nTwo"),
             ("Pay", "One\n\nTwo\n\nThree"),
             ("Pay", "One"),
+            // A line that was there already, once more.
+            ("Pay", "One\n\nTwo\n\nTwo"),
         ] {
             let (mut s, base) = opened("Pay", "One\n\nTwo");
             let k = refused(&s, &base, title, md);
@@ -2375,15 +2377,40 @@ mod tests {
             assert_eq!(*mine, s.wiki_text().md);
         }
     }
+    /// How often a line stands there counts.
+    #[test]
+    fn a_doubled_line_of_a_refused_edit_stays_two_lines() {
+        let one = "Top\n\nMiddle\n\n- 1 box";
+        let two = "Top\n\nMiddle\n\n- 1 box\n- 1 box";
+        for (typed, all) in [
+            (None, two.to_string()),
+            (Some(" typed"), two.replacen("Top", "Top typed", 1)),
+        ] {
+            let (mut s, base) = opened("Pay", one);
+            if let Some(words) = typed {
+                write(&mut s, words);
+            }
+            let k = refused(&s, &base, "Pay", two);
+            s.wiki_kept(k);
+            assert_eq!(s.wiki_text().md, all);
+            write(&mut s, "!");
+            s.wiki_save();
+            let first = all.lines().next().unwrap();
+            let all = all.replacen(first, &format!("{first}!"), 1);
+            assert_eq!(s.kept().unwrap().mine.md, all);
+        }
+    }
     /// A window that went on from its own words keeps them as they are, also with those of somebody else
     /// between them.
     #[test]
     fn a_refused_save_changes_nothing_in_an_editor_that_has_it() {
-        for now in ["Mine", "Mine and more", "Mine\n\nTheirs"] {
+        for (from, now) in [
+            ("Mine", "Mine"),
+            ("Mine", "Mine and more"),
+            ("Mine\n\nTheirs", "Mine\n\nTheirs\n\nMore"),
+        ] {
             let (mut s, _) = opened("Pay", now);
-            if now.contains("more") {
-                s.wiki.base.md = "Mine".into();
-            }
+            s.wiki.base.md = from.into();
             let base = Text {
                 title: "Pay".into(),
                 md: "One".into(),
