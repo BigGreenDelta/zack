@@ -4500,6 +4500,7 @@ export const translated = (h: Helpers) => ({
   "webTasks.stayAndKeep": "Остаться и сохранить текст",
   "webTasks.stillSaving": "Он ещё отправляется на сервер.",
   "webTasks.suggestionApplied": "Применено.",
+  "webTasks.suggestionConflict": "Предложение больше не подходит.",
   "webTasks.suggestionDismissed": "Отклонено.",
   "webTasks.suggestionsAria": "Предложения",
   "webTasks.suggestsChange": "предлагает правку",

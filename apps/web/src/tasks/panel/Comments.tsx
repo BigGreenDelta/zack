@@ -13,7 +13,6 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { toast } from "../../ui/Toast";
 import { type TaskDetail, timeAgo } from "../model";
-import { suggestionConflict } from "../suggestion";
 import type { TextFields } from "./Editors";
 
 /** Comments by one author closer together than this read as one turn. */
@@ -107,7 +106,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
             )}
             {conflict && (
               <p className="mt-2 text-meta text-danger">
-                {suggestionConflict(t)}
+                {t("webTasks.suggestionConflict")}
               </p>
             )}
             <div className="mt-3 flex flex-wrap gap-2">

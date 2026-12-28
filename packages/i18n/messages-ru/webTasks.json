@@ -166,6 +166,7 @@
   "webTasks.suggestionApplied": "Применено.",
   "webTasks.suggestionDismissed": "Отклонено.",
   "webTasks.suggestionsAria": "Предложения",
+  "webTasks.suggestionConflict": "Предложение больше не подходит.",
   "webTasks.suggestsChange": "предлагает правку",
   "webTasks.clearDescription": "Очистить описание",
   "webTasks.apply": "Применить",

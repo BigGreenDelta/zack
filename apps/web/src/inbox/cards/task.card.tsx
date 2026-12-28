@@ -19,7 +19,6 @@ import {
   taskId,
   timeAgo,
 } from "../../tasks/model";
-import { suggestionConflict } from "../../tasks/suggestion";
 import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
@@ -812,7 +811,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         : null,
       title: kind === "suggestion" && patch?.title ? patch.title : title,
       body: body || undefined,
-      ask: lead.suggestionConflict ? suggestionConflict(t) : ask,
+      ask: lead.suggestionConflict ? t("webTasks.suggestionConflict") : ask,
       why,
       question: !!question?.length,
       // Under Notiert, an agent's own drafts (inbox-cards.ts ownAgentDraft)
