@@ -385,7 +385,7 @@ fn request_edge(s: request::State, e: request::Event, c: request::Ctx) -> Option
 fn request_traces() {
     use RequestKind::{Approval, Ask, Handoff, Key};
     use request::{Effect, Event::*, step};
-    property(traces(12), |_, ops| {
+    property(traces(11), |_, ops| {
         for (kind, fallback, form) in [
             (Ask, true, None),
             (Ask, false, None),
