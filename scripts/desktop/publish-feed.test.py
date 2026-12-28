@@ -18,6 +18,7 @@ FILES = {
     "darwin-x86_64": "Zack-macos.zip",
     "linux-x86_64-zst": "Zack-linux-x64.tar.zst",
     "linux-x86_64-appimage": "Zack-linux-x64.AppImage",
+    "windows-x86_64": "Zack-windows-x64.zip",
 }
 # gh, as far as publish-feed.py uses it. A file named `fail-<n>` in the hub breaks the n-th call
 # whose words contain what the file says.
@@ -151,7 +152,7 @@ def main():
     expect("a draft is not published", False, None, publish("0.2.0"), "not published")
     (d / ".draft").unlink()
     expect("the files of the release are checked before it is out", True, None,
-           run("publish-feed.py", "--verify", d, "v2-desktop-0.2.0"), "4 targets")
+           run("publish-feed.py", "--verify", d, "v2-desktop-0.2.0"), "5 targets")
     expect("the first release makes the channel", True, "0.2.0", publish("0.2.0"))
     asked = (hub / "asked").read_text()
     assert "release create app-updates --prerelease --latest=false" in asked
@@ -174,8 +175,9 @@ def main():
     # What must not get in.
     release("0.3.0", 10, seed=other)
     expect("a feed signed with another key", False, "0.2.1", publish("0.3.0"), "Installed apps refuse it")
-    release("0.3.1", 10, change=lambda f: f["release"]["targets"].pop("darwin-x86_64"))
-    expect("a feed without one of the systems", False, "0.2.1", publish("0.3.1"), "Expected")
+    for n, system in enumerate(FILES):
+        release(f"0.3.1{n}", 10, change=lambda f: f["release"]["targets"].pop(system))
+        expect(f"a feed without {system}", False, "0.2.1", publish(f"0.3.1{n}"), "Expected")
     d = release("0.3.2", 10)
     (d / "Zack-linux-x64.tar.zst").write_text("replaced later")
     expect("a file that was replaced", False, "0.2.1", publish("0.3.2"), "not the file that was signed")
@@ -210,15 +212,22 @@ def main():
     expect("and is repaired, with an upload that is repeated", True, "0.4.0", publish("0.4.0"))
     assert [f.name for f in (rel / "app-updates").iterdir()] == ["latest.json"]
 
-    release("0.5.0", 12, seed=other)
+    # The version that is out knows no Windows yet.
+    d = release("0.4.1", 11, change=lambda f: f["release"]["targets"].pop("windows-x86_64"))
+    (rel / "app-updates/latest.json").write_bytes((d / "latest.json").read_bytes())
+    expect("nor does an older one come back over a feed without Windows", False, "0.4.1", publish("0.4.0"), "not newer")
+    release("0.4.2", 12)
+    expect("the first version for Windows follows one without", True, "0.4.2", publish("0.4.2"))
+
+    release("0.5.0", 13, seed=other)
     pin(half(other))
-    expect("a new key in the repository cannot take over", False, "0.4.0", publish("0.5.0"), "Installed apps refuse")
+    expect("a new key in the repository cannot take over", False, "0.4.2", publish("0.5.0"), "Installed apps refuse")
     pin(half(ours))
-    release("0.5.1", 12)
+    release("0.5.1", 13)
     (rel / "app-updates/.immutable").touch()
-    expect("an immutable channel is reported", False, "0.4.0", publish("0.5.1"), "immutable")
+    expect("an immutable channel is reported", False, "0.4.2", publish("0.5.1"), "immutable")
     done = publish("0.5.1", FEED="https://github.com/duozokker/zack/releases/latest/download/latest.json")
-    expect("an app that looks at Latest cannot be published", False, "0.4.0", done, "The app looks at")
+    expect("an app that looks at Latest cannot be published", False, "0.4.2", done, "The app looks at")
 
     print(f"{len(bad)} failed" if bad else "all good")
     sys.exit(bool(bad))
