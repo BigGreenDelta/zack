@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """As much of a Zack server as the first step of a sign-in needs. It writes every page a browser asks for
-into a file, to the letter. For prove-windows.ps1.
+into a file, to the letter. For prove-windows.ps1 and capture-macos.sh.
 
   scripts/desktop/signin-server.py <port> <file> <path of the sign-in page>
 """

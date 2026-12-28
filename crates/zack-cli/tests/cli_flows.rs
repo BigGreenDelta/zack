@@ -2037,7 +2037,7 @@ async fn a_key_with_a_host_is_set_asked_for_and_not_given_to_programs() {
     assert_eq!(asked[0].json().get("show"), None);
     assert_eq!(asked[1].json()["show"], true);
 
-    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "true"];
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", BIN, "--version"];
     let output = bench.zack(&run, "").await;
     assert!(!output.status.success());
     for way in ["zack keys call pay/STRIPE_KEY", "--show"] {
@@ -3801,7 +3801,8 @@ async fn windows_has_the_listener_until_disconnect() {
     let known = fs::read_to_string(&file).unwrap();
     let free = || bench.store.try_lock_daemon(&id).unwrap().is_some();
     let ensure = || daemon::ensure_running(&bench.store, &id, Path::new(BIN), &homes, false);
-    for useless in [r#""C:\none\zack.exe""#, "cmd.exe /c exit 1"] {
+    let no_listener = "conhost.exe --headless cmd.exe /c exit 1";
+    for useless in [r#""C:\none\zack.exe""#, no_listener] {
         os::end(os::parent(pid().await.unwrap()).unwrap(), true).await;
         until("the end", free).await;
         fs::write(&file, known.replace(&line, useless)).unwrap();

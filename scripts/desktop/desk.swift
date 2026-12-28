@@ -107,6 +107,13 @@ case "window":
         print(w[kCGWindowNumber as String]!, Int(r.minX), Int(r.minY), Int(r.width), Int(r.height))
         break
     }
+case "terminals":
+    // Every window of a terminal, also one more of a terminal that was open before.
+    let names = ["terminal", "iterm2", "ghostty", "warp", "kitty", "alacritty", "wezterm"]
+    for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String: Any]] {
+        let name = w[kCGWindowOwnerName as String] as? String ?? ""
+        if names.contains(name.lowercased()) { print(name, "window", w[kCGWindowNumber as String]!) }
+    }
 case "click":
     post(.mouseMoved, number(1), number(2))
     for n in 1...(args.count > 3 ? Int(args[3])! : 1) {
@@ -149,5 +156,5 @@ case "modes", "mode":
         if args[0] == "mode" { fflush(stdout); pause() }
     }
 default:
-    fatalError("window <pid> | tree <pid> | inside <pid> <words> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | pixel <png> x y | reduced | screen | mode")
+    fatalError("window <pid> | terminals | tree <pid> | inside <pid> <words> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | pixel <png> x y | reduced | screen | mode")
 }
