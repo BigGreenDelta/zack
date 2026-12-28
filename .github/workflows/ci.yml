@@ -66,7 +66,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2 # only main writes, so its set is not pushed out
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p zack-cli --no-fail-fast -- --test-threads=4
+      # The two tests of `zack export` need Postgres and a server. The job `test` has both.
+      - run: >-
+          cargo test --locked -p zack-cli --no-fail-fast -- --test-threads=4
+          --skip a_half_export_never_takes_the_final_name --skip the_folder_reads_without_zack_and_is_complete
 
   test:
     runs-on: ubuntu-24.04

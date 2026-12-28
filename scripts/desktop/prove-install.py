@@ -273,6 +273,14 @@ def quit_app():
     soon("the app is closed", lambda: not apps())
 
 
+def open_app():
+    if MAC:
+        sh("open", BUNDLE)
+    else:
+        subprocess.Popen([app_home() / "app/bin/zack-app"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=person(),
+                         start_new_session=True)
+
+
 def app_runs(how):
     pid = soon(f"the installed app runs, {how}", app)
     time.sleep(5)
@@ -618,8 +626,11 @@ def one_zack(site, work, packages):
         check("macOS would ask you first" in said, "zack doctor names the place where it did not look")
 
     print("\n---- Uninstalled, and the same version comes back without the install line ----", flush=True)
+    # On Linux the first start found version 1 open, so only the next one is done.
     quit_app()
+    open_app()
     soon("the app remembers that it looked", (DATA / "tidied").exists)
+    quit_app()
     line(site, work, "--uninstall")
     check(not app_home().exists() and run(*SHELL, "command -v zack", env=person()).returncode != 0, "the app and the command are gone")
     place = HOME / "Applications/Zack.app" if MAC else DOWNLOADS / "Zack"
@@ -628,7 +639,6 @@ def one_zack(site, work, packages):
     n = len(trash())
     if MAC:
         sh("ditto", "-x", "-k", packages / "Zack-macos.zip", BUNDLE.parent)
-        sh("open", BUNDLE)
     else:
         # The app for Linux makes a command only in the place of an older one.
         fetch(V010, work / "v010/again")
@@ -641,8 +651,7 @@ def one_zack(site, work, packages):
         sh("tar", "-C", new, "-xzf", packages / "Zack-linux-x64.tar.gz")
         print(sh(new / "Zack/bin/zack-app", "--install-linux", env=person()).strip())
         check("Exec=zack-desktop" in MENU.read_text(), "the menu entry of version 1 is still there")
-        subprocess.Popen([app_home() / "app/bin/zack-app"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=person(),
-                         start_new_session=True)
+    open_app()
     soon("the app moved the older copy", lambda: not place.exists(), 60)
     check(len(trash()) == n + (1 if MAC else 3), "the app moved everything older to the Trash by itself")
     soon("the app remembers that", (DATA / "tidied").exists)

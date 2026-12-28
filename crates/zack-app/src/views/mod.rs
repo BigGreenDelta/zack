@@ -11,6 +11,7 @@ pub mod welcome;
 pub mod widgets;
 pub mod wiki;
 
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::platform::frame::Frame;
@@ -519,7 +520,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             if matches!(p.health, Health::Risk | Health::Off) {
                 k = k.child(low(txt(p.health.name(), META, health_ink(t, p.health))));
             }
-            let k = k
+            let k = actions::menu(k, On::Project(p.id.clone()))
                 .key(format!("nav-project-{}", p.id))
                 .role("button")
                 .label(format!("{}, {}", p.name, p.health.name()))

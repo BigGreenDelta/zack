@@ -485,7 +485,8 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
                 .items_center()
                 .child(number(t, i, META, t.ink3)),
         )
-        .child(cut(&i.title, style, ink));
+        .child(cut(&i.title, style, ink))
+        .children(lock(t, i.private));
     let roomy = width >= ROOMY;
     // The dashed frame still says that it is a draft. The open issue has the button as well.
     let tight = width < TIGHT;
@@ -726,6 +727,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(number(t, i, META, t.ink3))
+                .children(lock(t, i.private))
                 .child(gap())
                 .child(badge(s, &i.who)),
         )
