@@ -777,6 +777,19 @@ async fn participants(tx: &mut Tx<'_>, workspace: Id, request: Id) -> Result<Aud
     crate::requests::audience(tx, workspace, request).await
 }
 
+/// Whether facts stand on this page, or a text anywhere rests on it.
+async fn carries(tx: &mut Tx<'_>, workspace: Id, page: Id) -> Result<bool, ErrorCode> {
+    let facts: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM memory_facts WHERE workspace_id=$1 AND page_id=$2)",
+    )
+    .bind(workspace)
+    .bind(page)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(facts || crate::access::cited(tx, workspace, "page", page).await?)
+}
+
 /// Record what a memory or vault operation did, from its typed safe output.
 pub async fn after(
     tx: &mut Tx<'_>,
@@ -809,7 +822,9 @@ pub async fn after(
                     .page
                     .as_ref()
                     .is_some_and(|old| old["scope"] != after.as_ref().unwrap_or(old)["scope"]);
-                if moved {
+                // Facts go and come back with their page, and no revision of theirs tells a replica.
+                let fate = seen.page.is_some() != after.is_some();
+                if moved || fate && carries(tx, auth.workspace, page.id).await? {
                     bump_epoch(tx, auth.workspace).await?;
                 }
                 let changes = diff(&subject, seen.page.as_ref(), after.as_ref());

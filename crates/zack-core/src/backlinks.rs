@@ -126,7 +126,7 @@ impl Around {
         self.citing = true;
         self.strands = strands(tx, workspace, &self.ids, true).await?;
         self.links
-            .extend(naming(tx, workspace, &[literal(slug)], Some(id)).await?);
+            .extend(naming(tx, workspace, &[slug.to_string()], Some(id)).await?);
         Ok(self)
     }
     /// Around a project that is about to be saved and its pages, which texts name by its slug.
