@@ -297,6 +297,10 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
+    /// The last day of a project, counted as in [`Timeline`].
+    Target(String, i32),
+    /// Which one of these issues to open: title, anchor, issues.
+    DueMenu(String, String, Vec<String>),
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
@@ -470,8 +474,8 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// The state before, the item, the writes it sent, or what was done to whole wiki pages instead.
-type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Did>);
+/// What a change touched, the item, the writes it sent, or what was done to whole wiki pages instead.
+type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
@@ -500,6 +504,9 @@ pub struct State {
     pub open: Option<String>,
     pub proj: Option<String>,
     pub ptab: PTab,
+    pub span: Span,
+    /// The end of a project while it is dragged.
+    pub drag: Option<(String, i32)>,
     pub side: Side,
     pub page: String,
     pub facts: bool,
@@ -696,6 +703,8 @@ impl State {
             open: None,
             proj: None,
             ptab: PTab::Overview,
+            span: Span::OPENS,
+            drag: None,
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
@@ -883,6 +892,26 @@ impl State {
     pub fn is_board(&self) -> bool {
         self.board && matches!(self.screen, Screen::Issues | Screen::My)
     }
+    pub fn on_roadmap(&self) -> bool {
+        self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
+    }
+    /// The middle of the roadmap never leaves the days on which something is planned.
+    pub fn show_span(&mut self, mut to: Span) {
+        let db = &self.db;
+        let ends = db.projects.iter().flat_map(|p| {
+            let marks = p.ms.iter().map(|m| m.day);
+            marks.chain(p.to).chain([p.from])
+        });
+        let due = db.issues.iter().filter_map(|i| Some(i.due.as_ref()?.day));
+        let (first, last) = ends
+            .chain(due)
+            .fold((0, Span::OPENS.days as i32), |(a, b), d| {
+                (a.min(d), b.max(d))
+            });
+        let half = to.days / 2.0;
+        to.from = to.from.clamp(first as f32 - half, last as f32 - half);
+        self.span = to;
+    }
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
             || (self.screen == Screen::Projects
@@ -948,14 +977,13 @@ impl State {
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
         self.kept = None;
+        let before = self.db.changed(f);
         self.undo
-            .push((Some(self.db.clone()), self.item.clone(), vec![], vec![]));
+            .push((Some(before), self.item.clone(), vec![], vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = None;
-        f(&mut self.db);
-        self.db.derive();
         let msg = msg.into();
         if !msg.is_empty() {
             self.say(msg, ToastAct::Undo);
@@ -977,15 +1005,11 @@ impl State {
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn finally(&mut self, f: impl Fn(&mut Db)) {
-        for db in self
-            .undo
-            .iter_mut()
-            .filter_map(|u| u.0.as_mut())
-            .chain([&mut self.db])
-        {
+        let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             f(db);
-            db.derive();
         }
+        self.db.derive();
     }
     /// Queue the matching server operation. Does nothing in the demo.
     fn send(&mut self, op: &str, remote: Option<Remote>, input: Value) {
@@ -1337,7 +1361,7 @@ impl State {
                 "Assign to",
                 d.who
                     .iter()
-                    .filter(|w| w.human || d.agent(&w.id).is_some())
+                    .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1352,7 +1376,7 @@ impl State {
                 "Lead",
                 d.who
                     .iter()
-                    .filter(|w| w.human)
+                    .filter(|w| !w.gone && w.human)
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1594,7 +1618,7 @@ impl State {
         }
         let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
         let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
-        for db in old.chain([&mut self.db]) {
+        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             db.quiet.retain(|q| q.id != card || q.made.is_none());
         }
     }
@@ -1781,7 +1805,7 @@ impl State {
                 Final::Decision => self.say("This is final and has no undo.", ToastAct::None),
             };
         }
-        let Some((db, item, keys, pages)) = self.undo.pop() else {
+        let Some((before, item, keys, pages)) = self.undo.pop() else {
             return;
         };
         if !pages.is_empty() {
@@ -1794,8 +1818,9 @@ impl State {
             live.undo(keys);
             return self.say("Undo requested", ToastAct::None);
         }
-        if let Some(db) = db {
-            let pages = std::mem::replace(&mut self.db, db).pages;
+        if let Some(before) = before {
+            let pages = self.db.pages.to_vec();
+            self.db.rewind(before);
             self.keep_pages(pages);
         }
         self.item = item;
@@ -2448,12 +2473,8 @@ impl State {
                 true
             }
             Timer::Lease => {
-                for db in self
-                    .undo
-                    .iter_mut()
-                    .filter_map(|u| u.0.as_mut())
-                    .chain([&mut self.db])
-                {
+                let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+                for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 }
@@ -2474,6 +2495,7 @@ impl State {
                     human: false,
                     boss: db.me.clone(),
                     short: "cs".into(),
+                    gone: false,
                     remote: None,
                 });
             }
@@ -3234,12 +3256,37 @@ impl State {
                     return;
                 };
                 self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
-                    db.projects
-                        .iter_mut()
-                        .filter(|x| x.id == p.id)
-                        .for_each(|x| x.health = h);
+                    if let Some(x) = db.projects.row(|x| x.id == p.id) {
+                        x.health = h;
+                    }
                 });
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
+            }
+            Act::Target(id, day) => {
+                let Some(p) = self.db.project(&id).cloned() else {
+                    return;
+                };
+                let date = self.db.timeline.date(day);
+                self.change(format!("{} ends {}", p.name, date.format("%b %-d")), |db| {
+                    let all = db.projects.iter_mut();
+                    all.filter(|x| x.id == id).for_each(|x| {
+                        x.to = Some(day);
+                        x.target = date.format("%b %-d %Y").to_string();
+                    });
+                });
+                let input = json!({"target_date": date.to_string()});
+                self.send("project.save", p.remote, input);
+            }
+            Act::DueMenu(title, anchor, ids) => {
+                let issues = ids.iter().filter_map(|id| self.db.issue(id));
+                let items = issues.map(|i| MenuItem {
+                    glyph: Glyph::Ring(i.st),
+                    text: format!("{} {}", i.number(), i.title),
+                    on: false,
+                    act: Act::Open(i.lasting().into()),
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, &title, &anchor, items);
             }
             Act::Facts => self.facts = !self.facts,
             Act::Jump(k) => {
@@ -3721,10 +3768,10 @@ impl State {
         let used: Vec<Bead> = self.db.projects.iter().map(|p| p.bead).collect();
         let target = chrono::NaiveDate::parse_from_str(&d.target, "%b %d %Y").ok();
         let day = match d.target.as_str() {
-            "Jan 30" => 90,
-            "Feb 27" => 118,
-            "Mar 27" => 146,
-            _ => target.map_or(0, |date| {
+            "Jan 30" => Some(90),
+            "Feb 27" => Some(118),
+            "Mar 27" => Some(146),
+            _ => target.map(|date| {
                 self.db.timeline.today
                     + (date - chrono::Local::now().date_naive()).num_days() as i32
             }),

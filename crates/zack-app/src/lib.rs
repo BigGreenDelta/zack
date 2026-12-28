@@ -7,11 +7,13 @@ pub mod keys;
 pub mod look;
 pub mod model;
 pub mod platform;
+#[cfg(any(debug_assertions, feature = "tooling"))]
 pub mod scenes;
 pub mod signin;
 pub mod sound;
 pub mod state;
 pub mod store;
 pub mod sync;
+pub mod table;
 pub mod theme;
 pub mod views;
