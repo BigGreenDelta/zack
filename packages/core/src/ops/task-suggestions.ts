@@ -1,4 +1,5 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { isDeepStrictEqual } from "node:util";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { comment, task } from "../db/schema.ts";
 import { taskSuggestionState } from "../task-suggestion.ts";
 import type { RunContext } from "./define.ts";
@@ -53,7 +54,7 @@ export async function suggestTaskEdit(
     .where(eq(task.id, current.id))
     .for("update");
   const { base, ...values } = patch;
-  const [existing] = await ctx.db
+  const open = await ctx.db
     .select()
     .from(comment)
     .where(
@@ -62,10 +63,12 @@ export async function suggestTaskEdit(
         eq(comment.authorId, ctx.actor.id),
         eq(comment.kind, "suggestion"),
         isNull(comment.resolvedAt),
-        sql`(${comment.patch} - 'base') = ${JSON.stringify(values)}::jsonb`,
       ),
-    )
-    .limit(1);
+    );
+  const existing = open.find((row) => {
+    const state = taskSuggestionState(current, row.patch);
+    return !state.conflict && isDeepStrictEqual(state.pending, values);
+  });
   if (existing) return existing;
   const suggestion = await addComment(ctx, current, {
     body: "Suggested task edit.",

@@ -1056,6 +1056,36 @@ describe("policy", () => {
     expect((await propose("Revised")).suggestion?.id).not.toBe(first?.id);
   });
 
+  it("files a fresh suggestion when the previous proposal no longer fits", async () => {
+    const { num: id } = await callOp(context(), "task.create", { title: "A" });
+    const propose = () =>
+      callOp(context(agent), "task.update", { id, title: "B" });
+    const first = await propose();
+    await callOp(context(), "task.update", { id, title: "C" });
+    const retry = await propose();
+    expect(retry.suggestion?.id).not.toBe(first.suggestion?.id);
+    await callOp(context(), "suggestion.apply", {
+      id: retry.suggestion?.id ?? "",
+    });
+    expect(await callOp(context(), "task.get", { id })).toMatchObject({
+      title: "B",
+    });
+  });
+
+  it("reuses a suggestion when only its description is still pending", async () => {
+    const { num: id } = await callOp(context(), "task.create", { title: "A" });
+    const propose = () =>
+      callOp(context(agent), "task.update", {
+        id,
+        title: "B",
+        body: "New text",
+      });
+    const first = await propose();
+    await callOp(context(), "task.update", { id, title: "B" });
+    expect((await propose()).suggestion?.id).toBe(first.suggestion?.id);
+    expect(await callOp(context(), "comment.list", { id })).toHaveLength(1);
+  });
+
   it("stores suggestions, dismisses them and reverts an applied suggestion atomically", async () => {
     const task = await callOp(context(), "task.create", {
       title: "Original",
