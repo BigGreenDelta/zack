@@ -103,7 +103,7 @@ Deliver text, source evidence and the returned structured `key_ref`, for example
 zack keys run mail/MAIL_API_KEY -- ./verify
 ```
 
-Whoever knows the host of a key stores it with the key. Then no program needs to see it, and Zack sends the request:
+A person stores the host with the key on `/keys`, under "Where may it be used". An agent can do the same with a new key. Then no program needs to see it, and Zack sends the request:
 
 ```sh
 zack keys set payments/STRIPE_KEY --host api.stripe.com

@@ -20,13 +20,8 @@ use tokio::{
     time::Instant,
 };
 use zack_proto::{
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-    ErrorCode, KEY_CALL, KeyCallOutput, Kind, MCP_CODE_TOOLS_LIST_JSON,
+    Brief, ErrorCode, Id, KEY_CALL, KeyCallOutput, Kind, MCP_CODE_TOOLS_LIST_JSON,
     MCP_GROUPED_TOOLS_LIST_JSON, OpChannel, Operation,
-=======
-    Brief, ErrorCode, Id, Kind, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, OpChannel,
-    Operation,
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -325,17 +320,13 @@ impl Server {
             ))
         })?;
         let mut answer = self.client()?.key_call(&input, Some(key)).await?;
-        let mut bytes = vec![];
-        while let Some(piece) = answer.next().await? {
-            bytes.extend(piece);
-            if bytes.len() > 1024 * 1024 {
-                return Err(Error::invalid(format!(
-                    "The service answered {}, but with more than 1 MiB. The request was sent. Use zack keys call for large answers.",
-                    answer.status
-                )));
-            }
-        }
-        Ok(KeyCallOutput::new(answer.status, answer.headers, bytes))
+        let (status, headers) = (answer.status, std::mem::take(&mut answer.headers));
+        let whole = KeyCallOutput::collect(status, headers, async || answer.next().await).await?;
+        whole.ok_or_else(|| {
+            Error::invalid(format!(
+                "The service answered {status}, but with more than 1 MiB. The request was sent. Use zack keys call for large answers."
+            ))
+        })
     }
     async fn execute(&self, arguments: &Value) -> Result<Value> {
         let arguments = closed(arguments, &["reads"])?;

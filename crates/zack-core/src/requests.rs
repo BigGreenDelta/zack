@@ -371,8 +371,7 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
         show: row.get("show"),
         says: vec![],
     };
-    batch.says =
-        zack_vault::leases::says(tx, workspace, &batch.refs, batch.minutes, batch.show).await?;
+    batch.says = zack_vault::leases::says(tx, workspace, &batch.refs, batch.show).await?;
     if batch.state == BatchState::Pending {
         batch.card = Some(key_card(
             &batch,

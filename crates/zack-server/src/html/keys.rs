@@ -3,7 +3,7 @@
 //! keys.
 use super::*;
 use std::collections::{HashMap, HashSet};
-use zack_proto::{KeyCollectionInput, KeyName, KeySetInput};
+use zack_proto::{KeyCollectionInput, KeyName, KeySetInput, KeyUse};
 
 const PATH: &str = "/keys";
 const COLLECTIONS: &str = "/keys/collections";
@@ -26,6 +26,59 @@ fn key_name(text: &str) -> String {
     }
     out.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')
         .into()
+}
+
+/// How Zack can send a key, as the form offers it. The last two need a name.
+const PLACES: [(&str, &str); 4] = [
+    ("bearer", "Bearer token"),
+    ("basic_user", "User name, without a password"),
+    ("basic_password", "Password of a user"),
+    ("header", "Its own header"),
+];
+/// The folded part of the form. Left empty, the key works as every key did before.
+fn used(typed: &Form, replace: bool) -> String {
+    let mut out = format!(
+        "<details{}><summary>Where may it be used</summary><label class=\"f\">Host<input class=\"t\" name=\"host\" value=\"{}\" placeholder=\"api.stripe.com\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"253\"></label><p class=\"fine\">With a host, Zack sends the key there itself and agents never see it. {}</p><label class=\"f\">How it is sent<select class=\"t\" name=\"place\">",
+        if typed.host.is_empty() { "" } else { " open" },
+        cut(&typed.host, 253),
+        if replace {
+            "Left empty, a host that is stored stays."
+        } else {
+            "Left empty, agents receive the value."
+        }
+    );
+    for (place, label) in PLACES {
+        let on = if place == typed.place {
+            " selected"
+        } else {
+            ""
+        };
+        let _ = write!(out, "<option value=\"{place}\"{on}>{label}</option>");
+    }
+    let _ = write!(
+        out,
+        "</select></label><label class=\"f\">User or header name, if it needs one<input class=\"t\" name=\"with\" value=\"{}\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"128\"></label></details>",
+        cut(&typed.with, 128)
+    );
+    out
+}
+/// What the folded part says, or an error when it makes no sense.
+fn typed_use(form: &Form) -> Result<Option<KeyUse>, ErrorCode> {
+    let host = form.host.trim().to_ascii_lowercase();
+    // An address copied from a browser names the host as well.
+    let host = host.trim_start_matches("https://").trim_end_matches('/');
+    if host.is_empty() {
+        return Ok(None);
+    }
+    let place = match form.place.as_str() {
+        "" => "bearer".to_owned(),
+        place @ ("bearer" | "basic_user") => place.to_owned(),
+        place => format!("{place}:{}", form.with.trim()),
+    };
+    Ok(Some(KeyUse {
+        host: host.parse()?,
+        place: place.parse()?,
+    }))
 }
 
 /// The collections this person may write to.
@@ -144,6 +197,7 @@ async fn show(
                 "<label class=\"c\"><input type=\"checkbox\" name=\"rev\" value=\"{version}\"><span>Replace the stored value. Agents that use it now lose their access.</span></label>"
             );
         }
+        out.push_str(&used(typed, replace.is_some()));
         out.push_str("<p class=\"fine\">Nobody can read the value back here. Agents ask you before they use it.</p><button class=\"p\" name=\"action\" value=\"save\">Save key</button>");
     }
     let _ = write!(out, "{}</form>", signed_in_as(caller));
@@ -559,10 +613,15 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
             let text = "Enter a value. Nothing was saved.";
             return show(&app, &caller, &form, 400, Some(text), None).await;
         }
+        let Ok(r#use) = typed_use(&form) else {
+            let text = "Enter a host such as api.stripe.com, and the user or header name where it needs one. Nothing was saved.";
+            return show(&app, &caller, &form, 400, Some(text), None).await;
+        };
         let input = Input::KeySet(Box::new(KeySetInput {
             r#ref: key.clone(),
             expected: form.rev.unwrap_or(Rev::ZERO),
             value,
+            r#use,
         }));
         // This page is the private channel of the browser. The session was checked above, the
         // value goes straight to the vault, and no answer has it.
@@ -595,6 +654,10 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
                 return show(&app, &caller, &form, 409, Some(&text), version).await;
             }
             Err(ErrorCode::Forbidden) => (403, "You may not add keys to this collection."),
+            Err(ErrorCode::InvalidInput) => (
+                400,
+                "Zack cannot send this value to a host. It needs 8 to 4096 characters on one line, without spaces at its ends.",
+            ),
             Err(ErrorCode::IdempotencyConflict) => {
                 (409, "This form was sent already. Enter the value again.")
             }

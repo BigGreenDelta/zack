@@ -18,8 +18,9 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{Deadline, Envelope, Output};
 use zack_proto::{
-    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, List, OpChannel,
-    OpSpec, Operation, OpsInput, Proposal, Ref, Rev, Seq, TypedInput, list_ops, operation,
+    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, KNOWS, Kind, List, OpChannel,
+    OpSpec, Operation, OpsInput, Proposal, Ref, Rev, Seq, TypedInput, leave_out, list_ops,
+    operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -510,7 +511,10 @@ async fn op(
     )
     .await
     {
-        Ok(reply) => success(reply),
+        Ok(reply) => {
+            let known = text(&parts.headers, KNOWS).unwrap_or_default();
+            success(reply, op.name, known)
+        }
         Err(code) => Err(Problem(failure(&app, &caller, (op, needs), code, id).await)),
     }
 }
@@ -525,7 +529,7 @@ pub(crate) fn clear(body: Bytes) {
         bytes.as_mut().zeroize();
     }
 }
-fn success(reply: Reply) -> Result<Response, Problem> {
+fn success(reply: Reply, op: &str, known: &str) -> Result<Response, Problem> {
     let status = if reply.staged() { 202 } else { 200 };
     let Reply { data, seq, event } = reply;
     let fail = |_| ErrorCode::Unavailable;
@@ -541,7 +545,10 @@ fn success(reply: Reply) -> Result<Response, Problem> {
         })
     }
     let body = match data {
-        Output::Public(value) => wrap(value, seq, event).map_err(fail)?.into(),
+        Output::Public(mut value) => {
+            leave_out(op, known, &mut value);
+            wrap(value, seq, event).map_err(fail)?.into()
+        }
         Output::Secret(value) => private(wrap(value, seq, event).map_err(fail)?),
         Output::SecretMap(value) => private(wrap(value, seq, event).map_err(fail)?),
     };

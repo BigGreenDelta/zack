@@ -116,6 +116,28 @@ impl Service {
 fn basic(pair: &str) -> String {
     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pair)
 }
+fn line_of(seen: &Mutex<Vec<Seen>>) -> String {
+    seen.lock().unwrap().last().unwrap().line.clone()
+}
+/// How services and their proxies write a text into JSON, addresses and pages.
+fn written(text: &str) -> Vec<String> {
+    let each = |how: &dyn Fn(u8) -> String| -> String {
+        let one = |b: u8| match b.is_ascii_alphanumeric() || b == b'_' {
+            true => char::from(b).to_string(),
+            false => how(b),
+        };
+        text.bytes().map(one).collect()
+    };
+    vec![
+        text.to_owned(),
+        text.replace('/', "\\/"),
+        text.replace('/', "&#x2F;"),
+        each(&|b| format!("%{b:02X}")),
+        each(&|b| format!("%{b:02x}")),
+        each(&|b| format!("\\u{b:04x}")),
+        each(&|b| format!("&#{b};")),
+    ]
+}
 async fn serve(
     tls: &mut tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     seen: &Mutex<Vec<Seen>>,
@@ -148,6 +170,7 @@ async fn serve(
     }
     let body = String::from_utf8_lossy(&raw[head..]).into_owned();
     let path = line.split(' ').nth(1).unwrap().to_owned();
+    let sent = headers.clone();
     seen.lock().unwrap().push(Seen {
         line,
         headers,
@@ -160,6 +183,7 @@ async fn serve(
         )
     };
     let path = path.split('?').next().unwrap();
+    let head_only = line_of(seen).starts_with("HEAD ");
     let reply = match path {
         "/v1/refunds" => whole(
             "201 Created",
@@ -196,24 +220,68 @@ async fn serve(
             format!("{:x}\r\n{b}\r\n6\r\n last \r\n0\r\n\r\n", b.len())
         }
         "/echo" => {
-            let escaped = "sk_live%2FCANARY%2B9948271";
-            let body = [
-                KEY,
-                escaped,
-                &escaped.to_lowercase().replace("canary", "CANARY"),
-                &KEY.replace('/', "\\/"),
-                &basic(&format!("{KEY}:")),
-                basic(&format!("{KEY}:")).trim_end_matches('='),
-                &basic(&format!("user:{KEY}")),
-                &basic(&format!("x{KEY}")),
-                &basic(&format!("xx{KEY}yy")),
-            ]
-            .join("|");
-            whole("200 OK", &format!("x-echo: <{KEY}>\r\n"), &body)
+            // Everything it was sent, in every form, in every place that an answer has.
+            let sent = sent
+                .iter()
+                .find(|(n, _)| n == "authorization" || n == "x-key");
+            let sent = &sent.unwrap().1;
+            let word = sent.rsplit(' ').next().unwrap();
+            let bare = word.trim_end_matches('=');
+            let mut forms = written(KEY);
+            forms.extend(written(word));
+            forms.extend(written(bare));
+            forms.push(bare.replace('+', "-").replace('/', "_"));
+            forms.push(basic(&format!("x{KEY}")));
+            forms.push(basic(&format!("xx{KEY}yy")));
+            let name = &written(KEY)[3];
+            let head = format!(
+                "HTTP/1.1 200 {KEY} {word}\r\ntransfer-encoding: chunked\r\ntrailer: x-end\r\n\
+                 x-{name}: 1\r\nx-{}: 1\r\nx-echo: <{KEY}>\r\nx-all: {}\r\n\r\n",
+                written(word)[3],
+                forms.join("|")
+            );
+            tls.write_all(head.as_bytes()).await?;
+            let body = forms.join("|");
+            let mut rest = body.as_bytes();
+            // Every form falls apart somewhere else.
+            for size in [1, 2, 3, 5, 7, 11].into_iter().cycle() {
+                let (piece, more) = rest.split_at(rest.len().min(size));
+                tls.write_all(format!("{:x}\r\n", piece.len()).as_bytes())
+                    .await?;
+                tls.write_all(piece).await?;
+                tls.write_all(b"\r\n").await?;
+                tls.flush().await?;
+                rest = more;
+                if rest.is_empty() {
+                    break;
+                }
+            }
+            format!("0\r\nx-end: {KEY}\r\n\r\n")
+        }
+        "/headers" => {
+            let quotes = "\"".repeat(200);
+            let many: String = (0..40).map(|n| format!("x-{n}: {quotes}\r\n")).collect();
+            whole("200 OK", &format!("x-first: 1\r\n{many}x-last: 1\r\n"), "")
+        }
+        "/flood" => {
+            let head = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+            tls.write_all(head).await?;
+            let piece = format!("4000\r\n{}\r\n", "x".repeat(0x4000));
+            while tls.write_all(piece.as_bytes()).await.is_ok() {}
+            seen.lock().unwrap().push(Seen {
+                line: "closed".into(),
+                headers: vec![],
+                body: String::new(),
+            });
+            return Ok(());
         }
         _ => whole("404 Not Found", "", "nothing here"),
     };
-    tls.write_all(reply.as_bytes()).await?;
+    let end = match reply.find("\r\n\r\n") {
+        Some(at) if head_only => at + 4,
+        _ => reply.len(),
+    };
+    tls.write_all(&reply.as_bytes()[..end]).await?;
     tls.flush().await
 }
 
@@ -265,13 +333,13 @@ impl Shop {
         let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
         let collection = json!({ "id": Id::new_v4(), "expected": "0", "slug": "pay", "purpose": "Payments",
             "visible_to": [agent.text("actor_id")], "writers": [], "approvers": [owner] });
-        app.op(&lab, "key.collection", collection, "shop-collection-01")
+        lab.browser_op(&cookie, "key.collection", &collection)
             .await
             .is(200);
-        let value = json!({ "ref": "pay/KEY", "expected": "0", "value": KEY,
-            "use": { "host": host, "place": place } });
-        let stored = app.op(&lab, "key.set", value, "shop-key-set-00001").await;
-        let key = stored.is(200).json()["data"].take();
+        let (place, with) = place.split_once(':').unwrap_or((place, ""));
+        let used = [("host", host), ("place", place), ("with", with)];
+        save(&lab, &cookie, "pay/KEY", &used).await.is(303);
+        let key = json!({ "ref": "pay/KEY", "version": "1" });
         Self {
             lab,
             cookie,
@@ -283,7 +351,10 @@ impl Shop {
     }
     /// The agent asks, and the person presses Approve on the page.
     async fn release(&self, show: bool) -> (Value, String) {
-        let mut ask = json!({ "refs": [self.key], "minutes": 30, "reason": "Refund an order",
+        self.release_all(&[self.key.clone()], show).await
+    }
+    async fn release_all(&self, refs: &[Value], show: bool) -> (Value, String) {
+        let mut ask = json!({ "refs": refs, "minutes": 30, "reason": "Refund an order",
             "target": { "actor": self.agent.text("actor_id"), "connection": self.agent.text("connection_id") } });
         if show {
             ask["show"] = json!(true);
@@ -309,33 +380,43 @@ impl Shop {
         self.call_as(input, &format!("call-{}", Id::new_v4())).await
     }
     async fn call_as(&self, input: Value, idem: &str) -> Res {
-        let (bearer, token) = (self.agent.bearer(), self.agent.text("access_token"));
-        let extra = [
-            ("authorization", bearer.as_str()),
-            ("idempotency-key", idem),
-        ];
-        let body = input.to_string();
-        self.lab
-            .proven(
-                &self.agent.key,
-                "POST",
-                "/api/v1/key/call",
-                "application/json",
-                body,
-                token,
-                &extra,
-            )
-            .await
+        let request = self.signed("/api/v1/key/call", &input, idem);
+        self.lab.send(request).await
     }
     /// The answer before its body has arrived.
     async fn open(&self, path: &str) -> axum::response::Response {
-        let request = Request::post("/api/v1/key/call")
+        let idem = format!("open-{}", Id::new_v4());
+        let request = self.signed("/api/v1/key/call", &get(path), &idem);
+        self.lab.router.clone().oneshot(request).await.unwrap()
+    }
+    fn signed(&self, path: &str, body: &Value, idem: &str) -> Request<Body> {
+        let (body, token) = (body.to_string(), self.agent.text("access_token"));
+        let mut request = Request::post(path)
             .header(header::AUTHORIZATION, self.agent.bearer())
             .header(header::CONTENT_TYPE, "application/json")
-            .header("idempotency-key", format!("open-{}", Id::new_v4()))
-            .body(Body::from(get(path).to_string()))
-            .unwrap();
-        self.lab.router.clone().oneshot(request).await.unwrap()
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("idempotency-key", idem);
+        for (name, value) in prove(&self.agent.key, "POST", path, body.as_bytes(), token) {
+            request = request.header(name, value);
+        }
+        request.body(Body::from(body)).unwrap()
+    }
+    /// One tool call that the installation signed.
+    async fn tool(&self, path: &str, name: &str, arguments: Value) -> (Value, bool) {
+        let call = tool_call(name, arguments);
+        let reply = self.lab.send(self.signed(path, &call, "")).await;
+        tool_result(&reply.is(200))
+    }
+    /// Until the seats of answers that nobody reads any more are free.
+    async fn call_when_free(&self) -> Res {
+        for _ in 0..200 {
+            let reply = self.call(get("/v1/refunds")).await;
+            if reply.status != 429 {
+                return reply;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the seats stay taken");
     }
     async fn lease(&self) -> Value {
         let list = self
@@ -344,6 +425,30 @@ impl Shop {
             .await;
         list.is(200).json()["data"]["items"][0]["leases"][0].take()
     }
+}
+/// Fills in the page where a person stores a key, with the folded part.
+async fn save(lab: &Lab, cookie: &str, key: &str, more: &[(&str, &str)]) -> Res {
+    let csrf = lab.get("/keys", cookie).await.is(200).hidden("csrf");
+    let (collection, name) = key.split_once('/').unwrap();
+    let mut fields = vec![
+        ("csrf", csrf.as_str()),
+        ("action", "save"),
+        ("collection", collection),
+        ("name", name),
+        ("value", KEY),
+    ];
+    fields.extend(more);
+    lab.submit("/keys", cookie, &fields).await
+}
+fn tool_call(name: &str, arguments: Value) -> Value {
+    let params = json!({ "name": name, "arguments": arguments });
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params })
+}
+fn tool_result(reply: &Res) -> (Value, bool) {
+    let result = reply.json()["result"].take();
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let failed = result["isError"].as_bool().unwrap();
+    (serde_json::from_str(text).unwrap(), failed)
 }
 fn get(path: &str) -> Value {
     json!({ "ref": "pay/KEY", "method": "GET", "url": path })
@@ -373,10 +478,10 @@ async fn the_agent_uses_a_key_it_never_gets() {
     assert!(shop.service.seen().is_empty());
 
     let (batch, page) = shop.release(false).await;
-    let says = "The agent may call api.pay.test for 30 minutes. It never sees the key.";
+    let says = "It may call api.pay.test. It never sees this key.";
     assert_eq!(batch["says"], json!([says]));
     assert!(page.contains(says), "{page}");
-    assert!(!page.contains("will see this key"));
+    assert!(!page.contains("receives"));
 
     let done = shop
         .call_as(input.clone(), "refund-0000000001")
@@ -470,7 +575,7 @@ async fn a_shown_key_is_announced_as_such() {
     let shop = Shop::new("bearer").await;
     let (batch, page) = shop.release(true).await;
     assert_eq!(batch["show"], true);
-    assert!(page.contains("The agent will see this key."), "{page}");
+    assert!(page.contains("It receives this value."), "{page}");
     assert!(!page.contains("never sees"), "{page}");
     let redeem = json!({ "refs": [shop.key], "leases": [shop.lease().await["id"]] });
     let value = shop
@@ -609,7 +714,18 @@ async fn the_answer_comes_without_the_key() {
     ] {
         let shop = Shop::new(place).await;
         shop.release(false).await;
-        let echo = shop.call(get("/echo")).await.is(200);
+        let mut echo = shop.open("/echo").await;
+        let headers = echo.headers().clone();
+        let mut body = vec![];
+        // Nothing but data, so no trailer goes on.
+        while let Some(piece) = piece(echo.body_mut()).await {
+            body.extend(piece.unwrap());
+        }
+        let echo = Res {
+            status: echo.status(),
+            headers,
+            body: String::from_utf8(body).unwrap(),
+        };
         println!("{place}: {}", echo.body);
         let seen = &shop.service.seen()[0];
         let sent = match place {
@@ -625,20 +741,36 @@ async fn the_answer_comes_without_the_key() {
             ),
         };
         assert_eq!(seen.all(sent.0), [sent.1]);
-        let parts: Vec<_> = echo.body.split('|').collect();
-        assert_eq!(parts.len(), 9);
-        for part in &parts[..4] {
-            assert_eq!(*part, "[REDACTED]", "{place}");
-        }
-        for part in &parts {
-            assert!(part.contains("[REDACTED]"), "{place}: {part}");
-            // Up to three characters at each end also belong to the neighbours.
-            assert!(
-                part.replace("[REDACTED]", "").len() <= 14,
-                "{place}: {part}"
-            );
-        }
-        assert!(sent_headers(&echo).contains(&("x-echo".into(), "<[REDACTED]>".into())));
+        let clean = |text: &str| {
+            let parts: Vec<_> = text.split('|').collect();
+            assert_eq!(parts.len(), 24, "{place}: {text}");
+            for part in &parts[..7] {
+                assert_eq!(*part, "[REDACTED]", "{place}");
+            }
+            for part in &parts {
+                assert!(part.contains("[REDACTED]"), "{place}: {part}");
+                // Up to three characters at each end also belong to the neighbours.
+                assert!(
+                    part.replace("[REDACTED]", "").len() <= 14,
+                    "{place}: {part}"
+                );
+            }
+        };
+        clean(&echo.body);
+        let headers = sent_headers(&echo);
+        clean(&headers.iter().find(|(name, _)| name == "x-all").unwrap().1);
+        assert!(headers.contains(&("x-echo".into(), "<[REDACTED]>".into())));
+        let names = headers.iter().filter(|(_, value)| value == "1");
+        let names: Vec<_> = names.map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["x-[REDACTED]"; 2], "{place}");
+        // The words after the status number go nowhere.
+        assert_eq!(echo.header("x-zack-status"), "200");
+        // The other way out.
+        let input = json!({ "op": "key.call", "input": get("/echo"), "idempotency_key": "mcp-echo-00000001" });
+        let (whole, failed) = shop.tool("/mcp", "zack_key", input).await;
+        assert!(!failed, "{whole}");
+        clean(whole["data"]["body"].as_str().unwrap());
+        assert_eq!(whole["data"]["headers"], json!(headers));
 
         // Nobody can look for a key in an answer that is packed.
         for path in ["/gzip", "/coded"] {
@@ -646,6 +778,17 @@ async fn the_answer_comes_without_the_key() {
             assert!(packed.body.contains("dropped"), "{}", packed.body);
             assert!(!packed.body.contains(KEY));
         }
+        // Without a body there is nothing to look for.
+        let mut head = get("/gzip");
+        head["method"] = json!("HEAD");
+        let head = shop.call(head).await.is(200);
+        assert_eq!(head.body, "");
+        assert!(sent_headers(&head).contains(&("content-encoding".into(), "gzip".into())));
+        // As sent, and what is small enough stays.
+        let many = shop.call(get("/headers")).await.is(200);
+        assert!(many.header("x-zack-headers").len() <= 4096);
+        let kept = sent_headers(&many);
+        assert!(kept.len() > 4 && kept.contains(&("x-last".into(), "1".into())));
     }
 }
 
@@ -680,7 +823,7 @@ async fn calls_are_limited_in_number_and_time() {
     assert_eq!(shop.service.seen().len(), 4);
     // An answer nobody reads any more makes room.
     open.clear();
-    shop.call(get("/v1/refunds")).await.is(200);
+    shop.call_when_free().await.is(200);
 
     // The end of the release ends a call that is still running, before and in the answer.
     for path in ["/slow", "/silent"] {
@@ -711,6 +854,220 @@ async fn calls_are_limited_in_number_and_time() {
     shop.call(get("/v1/refunds")).await.is(403);
 }
 
+/// The answers stay open and are not read, as a client that hangs would do it.
+#[tokio::test]
+async fn an_answer_nobody_reads_ends_in_time() {
+    let shop = Shop::new("bearer").await;
+    shop.release(false).await;
+    let until = |time: &str| {
+        let sql = format!(
+            "UPDATE key_leases SET state='active',expires_at=clock_timestamp()+interval '{time}' WHERE workspace_id=$1"
+        );
+        async move { shop.lab.exec(&sql).await }
+    };
+    let shop = &shop;
+    until("6 seconds").await;
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        let reply = shop.open("/flood").await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        open.push(reply);
+    }
+    let closed = || {
+        let seen = shop.service.seen();
+        seen.iter().filter(|s| s.line == "closed").count()
+    };
+    assert_eq!(closed(), 0);
+    shop.call(get("/v1/refunds")).await.is(429);
+    for _ in 0..400 {
+        if closed() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(closed(), 4, "the service is still connected");
+    until("10 minutes").await;
+    shop.call_when_free().await.is(200);
+    // Whoever reads on learns that this is not the end of the answer.
+    for reply in open {
+        assert!(to_bytes(reply.into_body(), usize::MAX).await.is_err());
+    }
+}
+
+/// One rule for receiving a key and for using it, at every door.
+#[tokio::test]
+async fn only_the_installation_itself_uses_a_key() {
+    let shop = Shop::new("bearer").await;
+    shop.release(false).await;
+    let v1 = shop.lab.v1_token(shop.agent.id("actor_id")).await;
+    let copied = shop.agent.text("access_token");
+    let input = get("/v1/refunds");
+    let redeem = json!({ "refs": [shop.key], "leases": [shop.lease().await["id"]] });
+    let grouped =
+        json!({ "op": "key.call", "input": input, "idempotency_key": "stolen-call-000001" });
+    let single = json!({ "writes": [{ "op": "key.call", "input": input }], "idempotency_key": "stolen-call-000002" });
+    let kind = "application/json";
+    let send = async |path: &str, kind: &str, body: &Value, who: (&str, &str)| {
+        let request = Request::post(path)
+            .header(who.0, who.1)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::ORIGIN, "null")
+            .header(header::CONTENT_TYPE, kind)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("idempotency-key", format!("stolen-{}", Id::new_v4()));
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        shop.lab.send(request).await
+    };
+    for token in [v1.as_str(), copied] {
+        let bearer = format!("Bearer {token}");
+        let who = ("authorization", bearer.as_str());
+        for (path, body) in [
+            ("/api/v1/key/call", &input),
+            ("/api/v1/op/key.redeem", &redeem),
+        ] {
+            let refused = send(path, kind, body, who).await.is(403);
+            assert!(refused.body.contains("installation proof"), "{path}");
+        }
+        for (path, name, arguments) in [
+            ("/mcp", "zack_key", &grouped),
+            ("/mcp/code", "apply", &single),
+        ] {
+            let call = tool_call(name, arguments.clone());
+            let (value, failed) = tool_result(&send(path, kind, &call, who).await.is(200));
+            assert!(failed, "{path}: {value}");
+            assert_eq!(value["error"]["code"], "forbidden", "{path}");
+        }
+    }
+    let page = ("cookie", shop.cookie.as_str());
+    send("/api/v1/key/call", kind, &input, page).await.is(403);
+    // A page of somebody else can send this without asking, so it is no way in.
+    let bearer = shop.agent.bearer();
+    let plain = send(
+        "/api/v1/key/call",
+        "text/plain",
+        &input,
+        ("authorization", &bearer),
+    );
+    plain.await.is(415);
+    assert!(shop.service.seen().is_empty());
+    shop.call(input.clone()).await.is(200);
+}
+
+#[tokio::test]
+async fn zack_never_calls_itself() {
+    let mut shop = Shop::new("bearer").await;
+    shop.release(false).await;
+    let mut core = Core::new(shop.lab.core.pool.clone(), Some(root()));
+    core.public_origin = format!("https://{HOST}");
+    core.dev_mode = true;
+    shop.lab = shop.lab.restarted(core, ServerConfig::default());
+    let refused = shop.call(get("/api/v1/sync")).await.is(403);
+    assert!(refused.body.contains("Zack itself"), "{}", refused.body);
+    let calls = "SELECT count(*) FROM key_calls WHERE workspace_id=$1";
+    assert_eq!(shop.lab.count(calls).await, 0);
+}
+
+/// A person stores a key in the browser only, so the page has to know hosts.
+#[tokio::test]
+async fn the_page_says_where_a_key_may_be_used() {
+    let shop = Shop::new("header:X-Api-Key").await;
+    let (lab, cookie) = (&shop.lab, shop.cookie.as_str());
+    let page = lab.get("/keys", cookie).await.is(200);
+    check_page("add a key", &page);
+    // Folded away until somebody wants it.
+    assert!(page.body.contains("<details><summary>Where may it be used"));
+    let used = async |name: &str| {
+        let input = json!({ "ref": format!("pay/{name}") });
+        let meta = shop.agent.op(lab, "key.get", input, "").await.is(200);
+        meta.json()["data"]["use"].take()
+    };
+    let stored = json!({ "host": HOST, "place": "header:x-api-key" });
+    assert_eq!(used("KEY").await, stored);
+    for (more, why) in [
+        (&[("host", "10.0.0.7")][..], "Enter a host"),
+        (&[("host", HOST), ("place", "header")], "Enter a host"),
+        (
+            &[("host", HOST), ("place", "header"), ("with", "Host")],
+            "Enter a host",
+        ),
+        (&[("host", HOST), ("value", "short")], "8 to 4096"),
+    ] {
+        let refused = save(lab, cookie, "pay/OTHER", more).await.is(400);
+        assert!(refused.body.contains(why), "{more:?}: {}", refused.body);
+        assert!(refused.body.contains("<details open>"));
+        assert!(!refused.body.contains(KEY));
+    }
+    // A copied address is fine, and nothing at all is a key like any other.
+    let copied = [("host", " https://API.pay.test/ "), ("place", "basic_user")];
+    save(lab, cookie, "pay/OTHER", &copied).await.is(303);
+    let basic = json!({ "host": HOST, "place": "basic_user" });
+    assert_eq!(used("OTHER").await, basic);
+    save(lab, cookie, "pay/PLAIN", &[]).await.is(303);
+    assert_eq!(used("PLAIN").await, Value::Null);
+    // Replacing the value does not open the key.
+    save(lab, cookie, "pay/KEY", &[("rev", "1")]).await.is(303);
+    assert_eq!(used("KEY").await, stored);
+    // Without a host Zack cannot call, and it names the place where a person can change that.
+    let plain = json!({ "ref": "pay/PLAIN", "method": "GET", "url": "/" });
+    let refused = shop.call(plain).await.is(400);
+    let there = format!("{ORIGIN}/keys");
+    assert!(refused.body.contains(&there), "{}", refused.body);
+}
+
+/// Two keys with one name, and only one of them goes to the agent.
+#[tokio::test]
+async fn each_key_on_a_card_says_one_thing() {
+    let shop = Shop::new("bearer").await;
+    let owner: Id =
+        sqlx::query_scalar("SELECT owner_id FROM key_collections WHERE workspace_id=$1")
+            .bind(shop.lab.ws)
+            .fetch_one(&shop.lab.pool)
+            .await
+            .unwrap();
+    let collection = json!({ "id": Id::new_v4(), "expected": "0", "slug": "ops", "purpose": "",
+        "visible_to": [shop.agent.text("actor_id")], "writers": [], "approvers": [owner] });
+    let made = shop
+        .lab
+        .browser_op(&shop.cookie, "key.collection", &collection);
+    made.await.is(200);
+    save(&shop.lab, &shop.cookie, "ops/KEY", &[]).await.is(303);
+    let refs = [
+        json!({ "ref": "ops/KEY", "version": "1" }),
+        shop.key.clone(),
+    ];
+    let (batch, page) = shop.release_all(&refs, false).await;
+    let (gets, calls) = (
+        "It receives this value.",
+        "It may call api.pay.test. It never sees this key.",
+    );
+    assert_eq!(batch["says"], json!([gets, calls]));
+    for (collection, says) in [("ops", gets), ("pay", calls)] {
+        let row = format!(
+            "<span class=\"fine\">{collection}</span><code>KEY</code><small>{says}</small>"
+        );
+        assert!(page.contains(&row), "{page}");
+    }
+}
+
+/// A CLI from before this refuses answers with fields it does not know.
+#[tokio::test]
+async fn an_older_cli_gets_the_answers_it_knows() {
+    let shop = Shop::new("bearer").await;
+    shop.release(false).await;
+    shop.call(get("/v1/refunds")).await.is(200);
+    let path = "/api/v1/op/key.list";
+    let old = shop.lab.send(shop.signed(path, &json!({}), "")).await;
+    let old = old.is(200).json()["data"]["items"][0].take();
+    let new = shop.agent.op(&shop.lab, "key.list", json!({}), "").await;
+    let new = new.is(200).json()["data"]["items"][0].take();
+    assert_eq!(new["leases"][0]["calls"]["count"], 1);
+    assert_eq!(new["keys"][0]["use"]["host"], HOST);
+    let fields = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(fields(&old["keys"][0]), ["key_ref", "updated_at"]);
+    assert!(!fields(&old["leases"][0]).contains(&"calls".to_owned()));
+    assert_eq!(old["leases"][0]["id"], new["leases"][0]["id"]);
+}
+
 #[tokio::test]
 async fn a_call_works_over_mcp_inside_the_key_tool() {
     let shop = Shop::new("bearer").await;
@@ -732,27 +1089,22 @@ async fn a_call_works_over_mcp_inside_the_key_tool() {
     );
     let mut input = get("/echo");
     let once = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000001" });
-    let (value, failed) = shop
-        .agent
-        .tool(&shop.lab, "/mcp", "zack_key", once.clone())
-        .await;
+    let (value, failed) = shop.tool("/mcp", "zack_key", once.clone()).await;
     assert!(!failed, "{value}");
     assert_eq!(value["data"]["status"], 200);
     let body = value["data"]["body"].as_str().unwrap();
     assert!(body.starts_with("[REDACTED]|") && !value.to_string().contains(KEY));
-    let (value, failed) = shop.agent.tool(&shop.lab, "/mcp", "zack_key", once).await;
+    let (value, failed) = shop.tool("/mcp", "zack_key", once).await;
     assert!(failed && value["error"]["code"] == "consumed", "{value}");
     let bare = json!({ "op": "key.call", "input": input });
-    let (value, failed) = shop.agent.tool(&shop.lab, "/mcp", "zack_key", bare).await;
+    let (value, failed) = shop.tool("/mcp", "zack_key", bare).await;
     assert!(failed, "{value}");
 
     // The code surface takes it as the only write.
     input["url"] = json!("/binary");
     let write = json!({ "op": "key.call", "input": input });
     let (value, failed) = shop
-        .agent
         .tool(
-            &shop.lab,
             "/mcp/code",
             "apply",
             json!({ "writes": [write], "idempotency_key": "mcp-call-00000002" }),
@@ -762,9 +1114,7 @@ async fn a_call_works_over_mcp_inside_the_key_tool() {
     assert_eq!(value["results"][0]["data"]["body_base64"], "//4A");
     let before = shop.service.seen().len();
     let (value, failed) = shop
-        .agent
         .tool(
-            &shop.lab,
             "/mcp/code",
             "apply",
             json!({ "writes": [write, write], "idempotency_key": "mcp-call-00000003" }),
@@ -776,7 +1126,7 @@ async fn a_call_works_over_mcp_inside_the_key_tool() {
     // One value of any size does not fit an agent.
     let input = get("/huge");
     let large = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000004" });
-    let (value, failed) = shop.agent.tool(&shop.lab, "/mcp", "zack_key", large).await;
+    let (value, failed) = shop.tool("/mcp", "zack_key", large).await;
     assert!(failed, "{value}");
     assert!(value.to_string().contains("too large"), "{value}");
 }

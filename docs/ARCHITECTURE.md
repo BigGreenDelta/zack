@@ -167,7 +167,7 @@ Whoever may approve in every collection of the batch may open the card and decid
 A person in a browser decides about keys. Nothing that lies on a computer does.
 
 - **A collection belongs to a person.** One that an agent makes belongs to the agent's person, who approves its releases. An agent without a person cannot make one. An agent may add a new key where it is a writer. It never replaces, renames or revokes a stored key and never changes who sees, writes or approves. Those answers are 403 and name `/keys`, where a person makes and changes collections. A collection whose owner is no active person can be changed by an owner of the workspace, who then owns it.
-- **The card shows everything, or nobody can approve it.** `/approve/{id}` lists every key by collection and says who receives the values: the name, the handle, whose agent it is and on which computer. A request that does not fit can only be rejected.
+- **The card shows everything, or nobody can approve it.** `/approve/{id}` lists every key by collection and says who may use them: the name, the handle, whose agent it is and on which computer. Each key says one thing: the agent never sees it, or it receives the value. A request that does not fit can only be rejected.
 - **A cookie alone proves nothing.** A change with a session cookie needs our own `Origin` or `Sec-Fetch-Site: same-origin`, otherwise it is 403. Requests with a token are not concerned.
 
 The app keeps a person's sign-in and its proof key in a file. Every agent of the same user can read that file, so this sign-in proves no person where a key is at stake. A test puts every operation on one side of this table.

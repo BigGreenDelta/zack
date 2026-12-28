@@ -201,40 +201,34 @@ fn card(b: &Batch, requester: Id, recipient: Id) -> Card {
     }
 }
 
-/// What approving this batch allows. A version never changes its host, so the words
-/// stay true for as long as the batch exists.
+/// What approving allows, one sentence for each of `refs`. A version never changes its host, so
+/// the words stay true for as long as the batch exists.
 pub async fn says(
     tx: &mut Tx<'_>,
     workspace: Id,
     refs: &[KeyRef],
-    minutes: Minutes,
     show: bool,
 ) -> Result<Vec<String>, ErrorCode> {
-    let rows = sqlx::query(
-        "SELECT k.ref,v.use_host FROM jsonb_to_recordset($2) AS k(ref text,version bigint)
-        LEFT JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(k.ref,'/',1)
+    let hosts: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT v.use_host FROM jsonb_array_elements($2) WITH ORDINALITY AS k(key,n)
+        LEFT JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(k.key->>'ref','/',1)
           AND c.archived_at IS NULL
         LEFT JOIN secrets s ON s.workspace_id=$1 AND s.collection_id=c.id
-          AND s.name=split_part(k.ref,'/',2) AND s.archived_at IS NULL
+          AND s.name=split_part(k.key->>'ref','/',2) AND s.archived_at IS NULL
         LEFT JOIN secret_versions v ON v.workspace_id=$1 AND v.secret_id=s.id
-          AND v.version=k.version
-        ORDER BY k.ref",
+          AND v.version=(k.key->>'version')::bigint
+        ORDER BY k.n",
     )
     .bind(workspace)
     .bind(Json(refs))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut keys = Vec::with_capacity(rows.len());
-    for row in rows {
-        // An unknown host counts as none, so the card never promises too much.
-        let host: Option<&str> = row.get("use_host");
-        keys.push((
-            row.get::<&str, _>("ref").parse()?,
-            host.and_then(|h| h.parse().ok()),
-        ));
-    }
-    Ok(release_says(&keys, minutes, show))
+    // An unknown host counts as none, so the card never promises too much.
+    let hosts = hosts.iter().map(|host| host.as_deref()?.parse().ok());
+    Ok(hosts
+        .map(|host| release_says(host.as_ref().filter(|_| !show)))
+        .collect())
 }
 
 struct ReviewRow {
@@ -321,7 +315,7 @@ async fn load_batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<ReviewRow,
         show: row.get("show"),
         says: vec![],
     };
-    batch.says = says(tx, workspace, &batch.refs, batch.minutes, batch.show).await?;
+    batch.says = says(tx, workspace, &batch.refs, batch.show).await?;
     if batch.state == BatchState::Pending {
         batch.card = Some(card(
             &batch,

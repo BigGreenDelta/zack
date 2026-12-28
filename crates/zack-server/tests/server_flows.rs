@@ -30,12 +30,9 @@ use zack_server::{
 };
 use zack_vault::VaultRoot;
 
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
 mod key_calls;
-=======
 #[path = "flows/key_doors.rs"]
 mod key_doors;
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -431,6 +428,7 @@ impl Device {
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
+            (zack_proto::KNOWS, &zack_proto::knows()),
         ];
         let token = self.text("access_token");
         lab.proven(
@@ -3515,7 +3513,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("issues", &own),
         link("wiki", &"ops/guide"),
         link("wiki", &"mine"),
-        "Give Codex 1 key?".into(),
+        "Let Codex use 1 key?".into(),
         "Ship it?".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
         "Z-1 · Payments".into(),
@@ -3811,13 +3809,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-        "The agent will see this key.",
-        "For use on Codex",
-=======
-        "<b>Codex</b> (@codex), your agent on Codex, receives this value.",
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
-        "STRIPE_RESTRICTED_KEY",
+        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",

@@ -108,6 +108,12 @@ pub async fn begin(
             jsonb_build_object('ref',c.slug||'/'||s.name,'version',s.current_version::text))
         JOIN key_leases r ON r.workspace_id=l.workspace_id AND r.id=l.root_id
           AND r.state='active' AND r.revoked_at IS NULL
+        JOIN connections p ON p.workspace_id=r.workspace_id AND p.id=r.target_connection_id
+          AND p.archived_at IS NULL AND p.revoked_at IS NULL
+        JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=r.target_actor_id
+          AND a.enabled AND a.archived_at IS NULL
+        JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=coalesce(a.owner_id,a.id)
+          AND o.enabled AND o.archived_at IS NULL
         WHERE c.workspace_id=$1 AND c.slug=$2 AND c.archived_at IS NULL
           AND least(l.expires_at,r.expires_at)>clock_timestamp()
         ORDER BY least(l.expires_at,r.expires_at) DESC,l.id LIMIT 1",

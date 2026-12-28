@@ -644,7 +644,8 @@ impl Client {
             .bearer_auth(token)
             .header("X-Zack-Timestamp", proof.timestamp)
             .header("X-Zack-Nonce", proof.nonce)
-            .header("X-Zack-Proof", proof.proof);
+            .header("X-Zack-Proof", proof.proof)
+            .header(zack_proto::KNOWS, zack_proto::knows());
         for (name, value) in &request.headers {
             builder = builder.header(*name, value);
         }

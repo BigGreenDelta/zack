@@ -378,25 +378,24 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
         } else {
             row().gap(10.0).items_center()
         };
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-        let key = col().child(first.child(txt(&a.key, MONO.lh(20.0), t.ink)).child(cut(
-            scope,
-            META_M.lh(20.0),
-            t.ink2,
-        )));
-=======
         let key = col()
             .child(first.child(txt(&a.key, MONO.lh(20.0), t.ink)).child(cut(
                 scope,
                 META_M.lh(20.0),
                 t.ink2,
             )))
-            .child(txt(
-                format!("{} {}", a.to, zack_proto::receives(1)),
+            .child(para(
+                &format!("{} {}.", a.to, zack_proto::may_use(a.keys.len())),
                 META,
                 t.ink3,
-            ));
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
+            ))
+            .children(a.keys.iter().map(|k| {
+                let text = match a.keys.len() {
+                    1 => k.says.clone(),
+                    _ => format!("{}: {}", k.name, k.says),
+                };
+                para(&text, META, t.ink3)
+            }));
         rows.push(("Key", key));
         rows.push(("Access", access(s, a, false, tight)));
     }
@@ -548,17 +547,20 @@ fn keys(s: &State, a: &Ask) -> El {
         .radius(8.0)
         .border(1.0, t.line)
         .children(a.keys.iter().enumerate().map(|(n, k)| {
-            let mut e = row().h(40.0).px(12.0).gap(10.0).items_center();
+            let mut e = row().px(12.0).py(9.5).gap(10.0).items_center();
             if n > 0 {
                 e = e.border_sides([1.0, 0.0, 0.0, 0.0], t.line);
             }
             // All keys of a request are released together, so there is nothing to tick.
             let whole = s.in_browser(a);
             let e = if whole { e } else { e.child(checkbox(t, k.on)) };
-            let e = e
-                .child(cut(&k.name, MONO, t.ink))
-                .child(gap())
-                .child(txt(&k.right, META, t.ink3));
+            let e = e.child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(cut(&k.name, MONO, t.ink))
+                    .child(para(&k.says, META, t.ink3)),
+            );
             if whole {
                 return e;
             }
@@ -566,7 +568,7 @@ fn keys(s: &State, a: &Ask) -> El {
                 e.hover_fill(t.hover)
                     .role("checkbox")
                     .checked(k.on)
-                    .label(format!("{}, {}", k.name, k.right))
+                    .label(format!("{}, {}", k.name, k.says))
                     .on_press(on(Act::TickKey(a.id.clone(), n))),
                 t,
             )

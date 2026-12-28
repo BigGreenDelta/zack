@@ -174,6 +174,10 @@ impl Caller {
     /// Scopes narrow a connection. They never add to the actor's own rights.
     pub fn permits(&self, op: &Operation) -> bool {
         let has = |scope: &str| self.scopes.iter().any(|s| s == scope);
+        // Only the installation itself can sign. A shared v1 token and a copied sign-in cannot.
+        if op.name == "key.redeem" && !(self.via == Via::Bearer && self.principal.private) {
+            return false;
+        }
         let touches_keys = op.kind != Kind::Read && op.name.starts_with("key.")
             || op.channel == OpChannel::Private;
         self.via != Via::Bearer

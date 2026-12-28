@@ -1544,7 +1544,6 @@ async fn new_and_legacy_request_digests_survive_root_transition() {
     }
 }
 
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
 // Keys with a host
 
 fn at(host: &str, place: &str) -> KeyUse {
@@ -1646,7 +1645,7 @@ async fn a_call_release_never_hands_the_key_out() {
     let batch = leases::request(&mut tx, &root(), e.agent, IDEM, e.request())
         .await
         .unwrap();
-    let says = "The agent may call api.a.test for 15 minutes. It never sees the key.";
+    let says = "It may call api.a.test. It never sees this key.";
     assert_eq!(batch.says, [says]);
     let change = &batch.card.as_ref().unwrap().changes[0];
     assert_eq!(change.after.as_ref().unwrap()["says"][0], says);
@@ -1677,7 +1676,7 @@ async fn a_call_release_never_hands_the_key_out() {
     let batch = leases::request(&mut tx, &root(), e.agent, "vault-test-00000002", ask)
         .await
         .unwrap();
-    assert_eq!(batch.says, ["The agent will see this key."]);
+    assert_eq!(batch.says, ["It receives this value."]);
     // The person approved exactly what the card said.
     sqlx::query("UPDATE key_batches SET show=false WHERE workspace_id=$1 AND id=$2")
         .bind(e.owner.workspace)
@@ -1823,7 +1822,7 @@ async fn a_call_needs_its_own_open_release_and_goes_out_once() {
         .unwrap()
         .leases[0]
         .clone();
-    // Seeing nothing takes no proof, but it does take the right connection.
+    // The server asks for the proof. Here it takes the right connection.
     let agent = AuthContext {
         private: false,
         ..e.agent
@@ -1902,7 +1901,40 @@ async fn a_call_needs_its_own_open_release_and_goes_out_once() {
     e.call(&mut tx, agent, None, &n(2))
         .await
         .unwrap_or_else(|r| panic!("{r:?}"));
-=======
+
+    // The other installation has one release through this agent, and one of its own that ends
+    // earlier. When this agent is gone, the second still counts.
+    e.handoff(&mut tx, &lease).await;
+    let ask = KeyRequestInput {
+        target: target(e.other),
+        ..e.request()
+    };
+    let batch = leases::request(&mut tx, &root(), e.other, "vault-test-00000005", ask)
+        .await
+        .unwrap();
+    let own = leases::grant(&mut tx, &root(), e.owner, grant(&batch))
+        .await
+        .unwrap()
+        .leases[0]
+        .clone();
+    for (sql, id) in [
+        (
+            "UPDATE key_leases SET expires_at=expires_at-interval '5 minutes' WHERE workspace_id=$1 AND id=$2",
+            own.id,
+        ),
+        (
+            "UPDATE connections SET revoked_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2",
+            e.agent.connection,
+        ),
+    ] {
+        let done = sqlx::query(sql).bind(e.owner.workspace).bind(id);
+        done.execute(&mut *tx).await.unwrap();
+    }
+    e.call(&mut tx, e.other, None, &n(3))
+        .await
+        .unwrap_or_else(|r| panic!("{r:?}"));
+}
+
 /// What is true for every way in, since all of them end here.
 #[tokio::test]
 async fn an_agent_adds_keys_and_decides_nothing_about_them() {
@@ -1958,5 +1990,4 @@ async fn an_agent_adds_keys_and_decides_nothing_about_them() {
         .await
         .unwrap();
     assert_eq!(kept.owner, e.owner.actor);
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
 }

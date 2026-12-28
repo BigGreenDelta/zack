@@ -211,17 +211,21 @@ A collection belongs to a person: `key.collection` from an agent makes one for i
 
 ## Calls with a key
 
-A key version can carry the one host it is for and its place in a request. Both are part of the encryption binding. A new version without `use` keeps them. A release of such a key is a call release: `key.redeem` refuses it, and Zack sends the requests itself. A request with `show` asks to see the keys. The card says which of the two it is, in `says`.
+A key version can carry the one host it is for and its place in a request. Both are part of the encryption binding. A new version without `use` keeps them. A release of such a key is a call release: `key.redeem` refuses it, and Zack sends the requests itself. A request with `show` asks to see the keys. `says` has one sentence for each of `refs`: the agent never sees this key, or it receives this value. A person gives a key its host on `/keys`.
 
 `POST /api/v1/key/call` takes `{ref:KeyName,method:str,url:str,headers?:map<str,str>,body?:str,body_base64?:str}` and an `Idempotency-Key`. It is not an operation. Over MCP it is `key.call` in `zack_key`, or the only write of an `apply`. `ops` with the name `key.call` returns its schema.
 
-- The sign-in and scope are those of `key.redeem`. The proof is optional, as everywhere where no value is returned.
-- The host comes from the key. `url` is a path, or an https address at exactly this host. Port 443 only. The name is resolved once, and an address that is not public is refused.
+- One rule decides about `key.redeem` and this: the scope `keys` and an installation proof. A shared v1 token and a bearer without its proof are refused, over MCP too. The request is `application/json`.
+- The host comes from the key. `url` is a path, or an https address at exactly this host. Port 443 only. The name is resolved once, and an address that is not public is refused. So is the address of Zack itself.
 - The caller cannot set the header of the key, `Authorization`, `Host`, `Cookie`, `Range`, `Accept-Encoding`, or hop, proxy and forwarding headers. Redirects are returned, not followed.
 - An idempotency key sends one request, ever. Its second use answers `consumed` with the first status.
-- The answer has status 200, the status of the service in `X-Zack-Status`, its headers in `X-Zack-Headers` as Base64url of a JSON list of pairs, and its body as a stream. The key is taken out in raw, percent, JSON and Base64 form. A compressed answer is dropped. A stream that breaks off was cut.
-- Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, 4 calls at once for a connection and 32 in total. Over MCP 1 MiB out and 60 seconds.
+- The answer has status 200, the status of the service in `X-Zack-Status`, its headers in `X-Zack-Headers` as Base64url of a JSON list of pairs, at most 4 KiB, and its body as a stream. The words after the status and the trailers do not go on. The key is taken out of header names, header values and the body: in capital and small letters, raw, in percent, JSON, HTML and Base64 form, and for a Basic login the encoded pair in all of these forms too. A compressed answer is dropped, unless it has no body. A stream that breaks off was cut.
+- Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, also when nobody reads the answer. At once 4 calls of a person or agent, 16 of a workspace and 64 in total. A key with a host has 8 to 4,096 characters. Over MCP 1 MiB out and 60 seconds.
 - `key_calls` records actor, connection, key, host, method, status and times. Never a path, query, header or body.
+
+## Newer fields
+
+Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there is `key-call`: `use`, `show`, `calls` and `says` in the answers of `key.*`.
 
 ## Errors
 

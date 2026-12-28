@@ -319,8 +319,10 @@ pub struct Opt {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyAsk {
+    /// With its collection, since two keys can have the same name.
     pub name: String,
-    pub right: String,
+    /// Whether the agent receives it.
+    pub says: String,
     pub on: bool,
 }
 

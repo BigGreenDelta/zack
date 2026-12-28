@@ -289,6 +289,10 @@ struct Form {
     collection: String,
     name: String,
     value: Option<zack_proto::Secret>,
+    /// Where Zack may use the key itself, how it is sent, and the user or header for that.
+    host: String,
+    place: String,
+    with: String,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -923,7 +927,8 @@ struct Decision {
     /// Who gets the values of the keys.
     gets: Option<Recipient>,
     issue: Option<Issue>,
-    keys: Vec<String>,
+    /// Each key, and whether the agent receives it.
+    keys: Vec<(String, String)>,
     minutes: Option<u16>,
     target: Option<Target>,
     options: Vec<String>,
@@ -964,7 +969,7 @@ impl Recipient {
             None => String::new(),
         }
     }
-    /// The one sentence that says where the values go. Escaped.
+    /// The one sentence that says who it is about. Escaped.
     fn sentence(&self, keys: usize) -> String {
         let whose = self.whose();
         let mut out = format!(
@@ -973,7 +978,7 @@ impl Recipient {
             cut(&self.handle, 120),
             cut(&self.computer, 120),
             if whose.is_empty() { "" } else { "," },
-            zack_proto::receives(keys)
+            zack_proto::may_use(keys)
         );
         if self.twin {
             let _ = write!(
@@ -1026,14 +1031,19 @@ impl Decision {
     /// Nobody releases a key that the card does not name.
     fn named(&self) -> (String, bool) {
         let (mut out, mut over) = (String::new(), "");
-        for key in &self.keys {
+        for (key, says) in &self.keys {
             let (collection, name) = key.split_once('/').unwrap_or(("", key));
             let mut row = String::new();
             if collection != over {
                 let _ = write!(row, "<span class=\"fine\">{}</span>", esc(collection));
                 over = collection;
             }
-            let _ = write!(row, "<code>{}</code>", esc(name));
+            let _ = write!(
+                row,
+                "<code>{}</code><small>{}</small>",
+                esc(name),
+                esc(says)
+            );
             if out.len() + row.len() > KEYS {
                 return (out, false);
             }
@@ -1134,7 +1144,7 @@ fn release_question(receiver: &str) -> String {
 }
 fn key_question(receiver: &str, keys: usize) -> String {
     let noun = if keys == 1 { "key" } else { "keys" };
-    format!("Give {receiver} {keys} {noun}?")
+    format!("Let {receiver} use {keys} {noun}?")
 }
 fn proposal_question(op: &str, title: &str) -> String {
     match op {
@@ -1295,13 +1305,12 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         .map_err(db)?;
         if let Some(batch) = batch {
             // References only. No value is ever loaded for this page.
-            found.keys = batch
-                .get::<Value, _>("refs")
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["ref"].as_str().map(str::to_owned))
-                .collect();
+            let refs = serde_json::from_value::<Vec<KeyRef>>(batch.get("refs"))
+                .map_err(|_| ErrorCode::Unavailable)?;
+            let show = batch.get("show");
+            let says = zack_vault::leases::says(&mut tx, workspace, &refs, show).await?;
+            let names = refs.iter().map(|r| r.r#ref.to_string());
+            found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
             found.target = Some(Target {
                 actor: batch.get("target_actor_id"),
@@ -1323,15 +1332,6 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 if matches!(found.state.as_str(), "approved" | "rejected") {
                     found.by = decider(&mut tx, workspace, me, id).await?;
                 }
-            }
-            // Who gets to see the keys is what this person decides about.
-            let refs = serde_json::from_value::<Vec<KeyRef>>(batch.get("refs"))
-                .map_err(|_| ErrorCode::Unavailable)?;
-            if let Some(minutes) = found.minutes.and_then(|n| Minutes::try_from(n).ok()) {
-                let show = batch.get("show");
-                let says =
-                    zack_vault::leases::says(&mut tx, workspace, &refs, minutes, show).await?;
-                found.context.extend(says);
             }
         }
     }
@@ -1662,24 +1662,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     }
     let mut rows = String::new();
     if !d.keys.is_empty() {
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-        rows.push_str("<dt>Keys</dt><dd>");
-        for key in d.keys.iter().take(30) {
-            let (collection, name) = key.split_once('/').unwrap_or(("", key));
-            let _ = write!(
-                rows,
-                "<code>{}</code><span class=\"fine\">{}</span>",
-                cut(name, 120),
-                cut(collection, 60)
-            );
-        }
-        if d.keys.len() > 30 {
-            let _ = write!(rows, "<p>and {} more</p>", d.keys.len() - 30);
-        }
-        rows.push_str("</dd>");
-=======
         let _ = write!(rows, "<dt>Keys</dt><dd class=\"keys\">{}</dd>", d.named().0);
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
     }
     let stand = d.issue.as_ref().and_then(|i| i.stand.as_ref());
     for (label, name) in [("Done", "done"), ("Next", "next")] {
@@ -2259,7 +2242,7 @@ mod tests {
             receiver: None,
             gets: None,
             issue: None,
-            keys: vec!["pay/KEY".into()],
+            keys: vec![("pay/KEY".into(), "It receives this value.".into())],
             minutes: Some(60),
             target: None,
             options: vec!["Yes".into()],

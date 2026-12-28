@@ -1047,52 +1047,6 @@ impl Worker {
         self.post(&p.op, attempt, body).await
     }
 
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-    /// One try, held in memory only. Returns what to tell the person, as an error when the server
-    /// refused the login itself.
-    async fn save_key(&self, name: KeyName, value: Secret) -> Result<String, String> {
-        let what = name.to_string();
-        // Checked before the value is written into a request at all, and again for its address.
-        if let Err(e) = canonical_origin(&self.login.origin) {
-            return Ok(format!("{what} was not saved. {e}"));
-        }
-        // Revision 0 only ever adds. Replacing a key would end the access of every agent using it.
-        let input = KeySetInput {
-            r#ref: name,
-            expected: Rev::from(0),
-            value,
-            r#use: None,
-        };
-        // Room for the longest value with every byte escaped, so growing leaves no copy behind.
-        let mut body = Vec::with_capacity(64 * 1024);
-        if serde_json::to_writer(&mut body, &input).is_err() {
-            return Ok(format!("{what} was not saved"));
-        }
-        drop(input);
-        let key = uuid::Uuid::new_v4().to_string();
-        Ok(match self.post("key.set", &key, body).await {
-            Ok(_) => format!("{what} is in the vault"),
-            Err(Fail::No(e)) => match e["code"].as_str() {
-                Some("stale_revision") => format!("{what} already exists. Nothing was changed."),
-                Some("forbidden") => match self.recheck().await {
-                    Ok(()) => format!("{what} was not saved, you may not write there."),
-                    Err(Fail::Lost(why)) => return Err(format!("{what} was not saved. {why}")),
-                    Err(_) => format!("{what} was not saved. {UNCONFIRMED}"),
-                },
-                Some("unauthenticated") => {
-                    return Err(format!("{what} was not saved. {SIGNED_OUT}"));
-                }
-                _ => format!(
-                    "{what} was not saved: {}",
-                    e["message"].as_str().unwrap_or("the server refused it")
-                ),
-            },
-            Err(_) => format!("No answer for {what}. Look in the vault before you try again."),
-        })
-    }
-
-=======
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
     async fn post(&self, op: &str, key: &str, body: Vec<u8>) -> Res<Value> {
         self.login.post(&self.http, op, Some(key), body).await
     }
@@ -2132,12 +2086,17 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                 .flatten()
                 .filter_map(|v| v["ref"].as_str())
         };
-        // The server knows who gets to see the keys. An older one does not say it.
-        let says = || {
-            let said = access["says"].as_array().into_iter().flatten();
-            said.filter_map(|v| v.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
+        // An older server says nothing about each key, and hands every key out.
+        let asked = || -> Vec<KeyAsk> {
+            let all = refs().enumerate().map(|(n, name)| KeyAsk {
+                name: name.into(),
+                says: match access["says"][n].as_str() {
+                    Some(says) => says.into(),
+                    None => zack_proto::release_says(None),
+                },
+                on: true,
+            });
+            all.collect()
         };
         let (q, cx, opts, keys) = match kind {
             AskKind::Handoff if refs().next().is_none() => (
@@ -2148,36 +2107,23 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             ),
             AskKind::Handoff => (
                 s(&card["summary"]),
-                [s(&b["need"]), says()].join("\n").trim_end().into(),
+                s(&b["need"]),
                 vec![
                     opt("Release with key".into(), &format!("{to} starts now")),
                     opt("Release without key".into(), "Work only, no access"),
                     opt(format!("Keep it with {from}"), ""),
                 ],
-                vec![],
+                asked(),
             ),
-            AskKind::Keys => {
-                let keys = refs()
-                    .map(|k| KeyAsk {
-                        name: k.rsplit('/').next().unwrap_or(k).into(),
-                        right: k.into(),
-                        on: true,
-                    })
-                    .collect();
-                (
-                    s(&card["summary"]),
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-                    says(),
-=======
-                    format!("{to} {}.", zack_proto::receives(refs().count())),
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
-                    vec![
-                        opt("Approve".into(), ""),
-                        opt("Decline".into(), "The issue stays blocked"),
-                    ],
-                    keys,
-                )
-            }
+            AskKind::Keys => (
+                s(&card["summary"]),
+                format!("{to} {}.", zack_proto::may_use(refs().count())),
+                vec![
+                    opt("Approve".into(), ""),
+                    opt("Decline".into(), "The issue stays blocked"),
+                ],
+                asked(),
+            ),
             _ => {
                 let mut o: Vec<Opt> = b["options"]
                     .as_array()

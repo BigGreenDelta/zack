@@ -3,8 +3,9 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller},
+    is_json,
     keys::b64,
-    problem, read, text,
+    not_json, problem, read, text,
 };
 use axum::{
     Router,
@@ -25,7 +26,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::time::Instant;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until, timeout_at},
+};
 use zack_proto::{
     ApiError, ErrorCode, Id, KEY_CALL, KeyCallInput, KeyCallOutput, KeyName, caller_may_set,
     operation, scrub::Scrubber,
@@ -39,11 +43,10 @@ const LONGEST_WHOLE: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(60);
 const LARGEST: usize = 32 * 1024 * 1024;
-const LARGEST_WHOLE: usize = 1024 * 1024;
-/// Every proxy on the way has to take the headers of an answer in one piece.
-const LARGEST_HEADERS: usize = 6 * 1024;
-const AT_ONCE: usize = 32;
-const AT_ONCE_EACH: usize = 4;
+/// As JSON, which is 4 KiB on the way. Every proxy there has to take it in one piece.
+const LARGEST_HEADERS: usize = 3 * 1024;
+/// Calls at the same time: of one person or agent, of their workspace, and of everybody.
+const AT_ONCE: [usize; 3] = [4, 16, 64];
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new().route("/api/v1/key/call", routing::post(call))
@@ -135,10 +138,12 @@ impl Resolve for Lookup {
     }
 }
 
-/// The way out, and how many are on it.
+/// Who is on a call, as a workspace and an actor.
+type Open = Arc<Mutex<Vec<(Id, Id)>>>;
+/// The way out, and who is on it.
 pub(crate) struct Desk {
     http: reqwest::Client,
-    open: Arc<Mutex<HashMap<Id, usize>>>,
+    open: Open,
 }
 impl Desk {
     pub fn new(outside: Option<&Outside>) -> Self {
@@ -167,35 +172,29 @@ impl Desk {
             open: Arc::default(),
         }
     }
-    fn enter(&self, connection: Id) -> Option<Seat> {
+    fn enter(&self, workspace: Id, actor: Id) -> Option<Seat> {
         let mut open = crate::lock(&self.open);
-        if open.values().sum::<usize>() >= AT_ONCE {
+        let theirs = open.iter().filter(|(w, _)| *w == workspace);
+        let mine = theirs.clone().filter(|(_, a)| *a == actor);
+        let taken = [mine.count(), theirs.count(), open.len()];
+        if taken
+            .iter()
+            .zip(AT_ONCE)
+            .any(|(taken, most)| *taken >= most)
+        {
             return None;
         }
-        let mine = open.entry(connection).or_default();
-        if *mine >= AT_ONCE_EACH {
-            return None;
-        }
-        *mine += 1;
-        Some(Seat {
-            open: self.open.clone(),
-            connection,
-        })
+        open.push((workspace, actor));
+        Some(Seat(self.open.clone(), (workspace, actor)))
     }
 }
-/// One running call. Leaves when its answer has been read or given up.
-struct Seat {
-    open: Arc<Mutex<HashMap<Id, usize>>>,
-    connection: Id,
-}
+/// One running call. Leaves when it ends, whether somebody reads its answer or not.
+struct Seat(Open, (Id, Id));
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut open = crate::lock(&self.open);
-        if let Some(n) = open.get_mut(&self.connection) {
-            *n -= 1;
-            if *n == 0 {
-                open.remove(&self.connection);
-            }
+        let mut open = crate::lock(&self.0);
+        if let Some(at) = open.iter().position(|who| *who == self.1) {
+            open.swap_remove(at);
         }
     }
 }
@@ -303,13 +302,17 @@ fn draft(input: KeyCallInput) -> Result<Draft, ApiError> {
     })
 }
 
-fn refusal(key: &KeyName, refusal: Refusal) -> ApiError {
+fn refusal(app: &App, key: &KeyName, refusal: Refusal) -> ApiError {
     match refusal {
         Refusal::Code(code) => problem(code, None),
         Refusal::NoHost => refuse(
             ErrorCode::InvalidInput,
             format!("{key} has no host, so Zack cannot send it."),
-            format!("Use zack keys run, or have it stored with zack keys set {key} --host."),
+            format!(
+                "Use zack keys run, or ask a person to store it again at {}/keys, under \
+                 \"Where may it be used\".",
+                app.core.public_origin
+            ),
         ),
         Refusal::NotReleased => refuse(
             ErrorCode::Forbidden,
@@ -338,19 +341,16 @@ fn refusal(key: &KeyName, refusal: Refusal) -> ApiError {
     }
 }
 
-/// What the service said, with its body still on the way.
+/// What the service said, with its body still on the way. Only `cleaned` makes one, so nothing
+/// a service wrote goes back unsearched. Its own words for the status and its trailers do not
+/// go back at all.
 pub(crate) struct Answer {
     status: u16,
     headers: Vec<(String, String)>,
-    rest: Rest,
+    pieces: mpsc::Receiver<Piece>,
 }
-struct Rest {
-    response: Option<reqwest::Response>,
-    scrubber: Scrubber,
-    left: usize,
-    until: Instant,
-    _seat: Seat,
-}
+/// A part of the body, or `None` at its end.
+type Piece = Result<Option<Bytes>, Cut>;
 #[derive(Debug)]
 struct Cut(&'static str);
 impl std::fmt::Display for Cut {
@@ -359,35 +359,62 @@ impl std::fmt::Display for Cut {
     }
 }
 impl std::error::Error for Cut {}
-impl Rest {
+impl Answer {
     /// The next piece without the key. An error ends the connection to the caller, so a
     /// cut answer never looks like a whole one.
-    async fn next(&mut self) -> Result<Option<Bytes>, Cut> {
-        loop {
-            let Some(response) = &mut self.response else {
-                return Ok(None);
-            };
-            let chunk = tokio::time::timeout_at(self.until, response.chunk())
-                .await
-                .map_err(|_| Cut("the time for this call is over"))?
-                .map_err(|_| Cut("the service ended its answer early"))?;
-            let clean = match chunk {
-                Some(chunk) => {
-                    self.left = self
-                        .left
-                        .checked_sub(chunk.len())
-                        .ok_or(Cut("the answer is too large"))?;
-                    self.scrubber.push(&chunk)
+    async fn next(&mut self) -> Piece {
+        let over = Err(Cut("the time for this call is over"));
+        self.pieces.recv().await.unwrap_or(over)
+    }
+}
+/// Takes the key out of everything an answer has. The body goes on in a task that ends in time,
+/// also when nobody reads, and then lets go of the service and the seat.
+fn cleaned(
+    mut response: reqwest::Response,
+    forms: Vec<zeroize::Zeroizing<Vec<u8>>>,
+    until: Instant,
+    seat: Seat,
+) -> Answer {
+    let mut scrubber = Scrubber::any_case(forms);
+    let status = response.status().as_u16();
+    let headers = passed(response.headers(), &mut scrubber);
+    let (out, pieces) = mpsc::channel::<Piece>(4);
+    tokio::spawn(async move {
+        let _seat = seat;
+        let body = async {
+            let mut left = LARGEST;
+            loop {
+                let chunk = response.chunk().await;
+                let chunk = chunk.map_err(|_| Cut("the service ended its answer early"))?;
+                let end = chunk.is_none();
+                let clean = match chunk {
+                    Some(chunk) => {
+                        left = left
+                            .checked_sub(chunk.len())
+                            .ok_or(Cut("the answer is too large"))?;
+                        scrubber.push(&chunk)
+                    }
+                    None => scrubber.finish(),
+                };
+                if !clean.is_empty() && out.send(Ok(Some(clean.into()))).await.is_err() || end {
+                    return Ok(());
                 }
-                None => {
-                    self.response = None;
-                    self.scrubber.finish()
-                }
-            };
-            if !clean.is_empty() {
-                return Ok(Some(clean.into()));
             }
+        };
+        let work = async {
+            let last = body.await.map(|()| None);
+            let _ = out.send(last).await;
+        };
+        tokio::select! {
+            () = work => {}
+            () = out.closed() => {}
+            () = sleep_until(until) => {}
         }
+    });
+    Answer {
+        status,
+        headers,
+        pieces,
     }
 }
 
@@ -397,26 +424,27 @@ async fn send(
     caller: &Caller,
     input: KeyCallInput,
     idempotency_key: &str,
-    (longest, largest): (Duration, usize),
+    longest: Duration,
 ) -> Result<Answer, ApiError> {
-    // The scope that receiving a key needs. Using one is not less.
+    // Whoever may not receive a key may not use one either.
     let receiving = operation("key.redeem").expect("registered operation");
     if !caller.permits(receiving) {
-        return Err(problem(ErrorCode::Forbidden, None));
+        return Err(refuse(
+            ErrorCode::Forbidden,
+            format!("{KEY_CALL} needs an installation proof."),
+            "Run it from the connected zack CLI on this device.",
+        ));
     }
     let draft = draft(input)?;
-    let seat = app
-        .calls
-        .enter(caller.principal.connection)
-        .ok_or_else(|| {
-            refuse(
-                ErrorCode::RateLimited,
-                "Too many calls are running.",
-                "Wait until one of them is done.",
-            )
-        })?;
-    let names: Vec<String> = draft.headers.keys().map(|n| n.as_str().into()).collect();
     let p = caller.principal;
+    let seat = app.calls.enter(p.workspace, p.actor).ok_or_else(|| {
+        refuse(
+            ErrorCode::RateLimited,
+            "Too many calls are running.",
+            "Wait until one of them is done.",
+        )
+    })?;
+    let names: Vec<String> = draft.headers.keys().map(|n| n.as_str().into()).collect();
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let root = app.core.root.as_ref().ok_or(ErrorCode::Unavailable)?;
     let wanted = Wanted {
@@ -434,13 +462,21 @@ async fn send(
     };
     let started = begin(&mut tx, root, auth, wanted)
         .await
-        .map_err(|r| refusal(&draft.key, r))?;
+        .map_err(|r| refusal(app, &draft.key, r))?;
+    let own = Url::parse(&app.core.public_origin).map_err(|_| ErrorCode::Unavailable)?;
+    if own.host_str() == Some(started.used.host.as_str()) {
+        return Err(refuse(
+            ErrorCode::Forbidden,
+            "This key is for the address of Zack itself. Nothing was sent.",
+            "Use the zack command for what Zack does.",
+        ));
+    }
     // From here on this idempotency key is used up, whatever happens.
     tx.commit().await.map_err(crate::db)?;
     let until = Instant::now() + longest.min(started.left);
     // In a task of its own: when the caller goes away, the status is still recorded.
     let app = app.clone();
-    tokio::spawn(async move { forward(&app, p, draft, started, until, largest, seat).await })
+    tokio::spawn(async move { forward(&app, p, draft, started, until, seat).await })
         .await
         .map_err(|_| problem(ErrorCode::Unavailable, None))?
 }
@@ -451,7 +487,6 @@ async fn forward(
     draft: Draft,
     started: Started,
     until: Instant,
-    largest: usize,
     seat: Seat,
 ) -> Result<Answer, ApiError> {
     let Started {
@@ -476,11 +511,12 @@ async fn forward(
         .parse()
         .map_err(|_| problem(ErrorCode::Forbidden, None))?;
     headers.insert(name, sent);
+    let head = draft.method == Method::HEAD;
     let mut request = app.calls.http.request(draft.method, url).headers(headers);
     if !draft.body.is_empty() {
         request = request.body(draft.body);
     }
-    let response = match tokio::time::timeout_at(until, request.send()).await {
+    let response = match timeout_at(until, request.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => return Err(unsent(host, &error)),
         Err(_) => return Err(unknown(host)),
@@ -500,10 +536,11 @@ async fn forward(
                 .is_ok_and(|v| v.trim().eq_ignore_ascii_case(allowed))
         })
     };
-    if status < 200
-        || !plain(header::CONTENT_ENCODING, "identity")
-        || !plain(header::TRANSFER_ENCODING, "chunked")
-    {
+    // Without a body there is nothing to search.
+    let empty = head || matches!(status, 204 | 304);
+    let searched =
+        plain(header::CONTENT_ENCODING, "identity") && plain(header::TRANSFER_ENCODING, "chunked");
+    if status < 200 || !empty && !searched {
         return Err(refuse(
             ErrorCode::Unavailable,
             format!(
@@ -513,19 +550,7 @@ async fn forward(
             "The request was sent. Look at the service before sending it again.",
         ));
     }
-    let forms = used.forms(value.expose());
-    let headers = passed(response.headers(), &forms);
-    Ok(Answer {
-        status,
-        headers,
-        rest: Rest {
-            response: Some(response),
-            scrubber: Scrubber::new(forms),
-            left: largest,
-            until,
-            _seat: seat,
-        },
-    })
+    Ok(cleaned(response, used.forms(value.expose()), until, seat))
 }
 fn unknown(host: &str) -> ApiError {
     refuse(
@@ -557,7 +582,7 @@ fn unsent(host: &str, error: &reqwest::Error) -> ApiError {
 }
 
 /// Headers of the answer that mean something to the caller, without the key.
-fn passed(headers: &HeaderMap, forms: &[zeroize::Zeroizing<Vec<u8>>]) -> Vec<(String, String)> {
+fn passed(headers: &HeaderMap, scrubber: &mut Scrubber) -> Vec<(String, String)> {
     // Cookies are credentials, the others speak about a connection or a page.
     const DROPPED: &[&str] = &[
         "alt-svc",
@@ -583,14 +608,11 @@ fn passed(headers: &HeaderMap, forms: &[zeroize::Zeroizing<Vec<u8>>]) -> Vec<(St
         .iter()
         .filter(|(name, _)| !DROPPED.contains(&name.as_str()))
         .map(|(name, value)| {
-            let mut scrubber = Scrubber::new(forms.to_vec());
-            let mut clean = scrubber.push(value.as_bytes());
-            clean.extend(scrubber.finish());
-            let clean = String::from_utf8_lossy(&clean).into_owned();
-            (name.as_str().to_owned(), clean)
+            let name = scrubber.text(name.as_str().as_bytes());
+            (name, scrubber.text(value.as_bytes()))
         })
-        .filter(|(name, value)| {
-            let more = name.len() + value.len() + 8;
+        .filter(|header| {
+            let more = serde_json::to_vec(header).map_or(LARGEST_HEADERS, |json| json.len() + 1);
             let fits = size + more <= LARGEST_HEADERS;
             size += if fits { more } else { 0 };
             fits
@@ -599,22 +621,26 @@ fn passed(headers: &HeaderMap, forms: &[zeroize::Zeroizing<Vec<u8>>]) -> Vec<(St
 }
 
 async fn call(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
     let key = text(&parts.headers, "idempotency-key").unwrap_or_default();
     let input = parse(&body).map_err(Problem)?;
-    let answer = send(&app, &caller, input, key, (LONGEST, LARGEST))
+    let answer = send(&app, &caller, input, key, LONGEST)
         .await
         .map_err(Problem)?;
     let headers = serde_json::to_vec(&answer.headers).map_err(|_| ErrorCode::Unavailable)?;
-    let stream = futures_util::stream::try_unfold(answer.rest, |mut rest| async move {
-        Ok::<_, Cut>(rest.next().await?.map(|piece| (piece, rest)))
+    let status = answer.status;
+    let stream = futures_util::stream::try_unfold(answer, |mut answer| async move {
+        Ok::<_, Cut>(answer.next().await?.map(|piece| (piece, answer)))
     });
     // The answer of a stranger must never act as a page of this server.
     Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header(header::CONTENT_DISPOSITION, "attachment")
-        .header("x-zack-status", answer.status)
+        .header("x-zack-status", status)
         .header("x-zack-headers", b64(&headers))
         .body(Body::from_stream(stream))
         .map_err(|_| ErrorCode::Unavailable.into())
@@ -631,33 +657,18 @@ pub(crate) async fn whole(
     input: &str,
     idempotency_key: &str,
 ) -> Result<KeyCallOutput, ApiError> {
-    let limits = (LONGEST_WHOLE, LARGEST_WHOLE);
-    let mut answer = send(
-        app,
-        caller,
-        parse(input.as_bytes())?,
-        idempotency_key,
-        limits,
-    )
-    .await?;
-    let mut bytes = Vec::new();
-    loop {
-        match answer.rest.next().await {
-            Ok(Some(piece)) => bytes.extend_from_slice(&piece),
-            Ok(None) => break,
-            Err(Cut(why)) => {
-                return Err(refuse(
-                    ErrorCode::Unavailable,
-                    format!(
-                        "The service answered {}, but {why}. The request was sent.",
-                        answer.status
-                    ),
-                    "Use zack keys call for answers over 1 MiB or 60 seconds.",
-                ));
-            }
-        }
-    }
-    Ok(KeyCallOutput::new(answer.status, answer.headers, bytes))
+    let input = parse(input.as_bytes())?;
+    let mut answer = send(app, caller, input, idempotency_key, LONGEST_WHOLE).await?;
+    let (status, headers) = (answer.status, std::mem::take(&mut answer.headers));
+    let whole = KeyCallOutput::collect(status, headers, async || answer.next().await).await;
+    let whole = whole.and_then(|whole| whole.ok_or(Cut("the answer is too large")));
+    whole.map_err(|Cut(why)| {
+        refuse(
+            ErrorCode::Unavailable,
+            format!("The service answered {status}, but {why}. The request was sent."),
+            "Use zack keys call for answers over 1 MiB or 60 seconds.",
+        )
+    })
 }
 
 #[cfg(test)]

@@ -4,11 +4,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
-    calls, json,
-=======
-    is_json, json,
->>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
+    calls, is_json, json,
     keys::sha256,
     not_json,
     private::Store,

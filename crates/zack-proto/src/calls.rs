@@ -1,13 +1,13 @@
 //! A key that Zack uses itself: its host, where it goes in a request, and what a
 //! release of it means in words.
-use crate::{KeyName, Kind, Minutes, OpChannel, OpSpec, types::ErrorCode};
+use crate::{KeyName, Kind, OpChannel, OpSpec, types::ErrorCode};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    str::FromStr,
-};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 use zeroize::Zeroizing;
 
 /// An exact, public looking DNS name. No address, port, wildcard or trailing dot.
@@ -127,6 +127,8 @@ pub struct KeyUse {
 }
 /// Shorter values cannot be taken out of an answer without damaging it.
 const SHORTEST: usize = 8;
+/// No service takes much longer headers, and every form of the key is held for the search.
+const LONGEST: usize = 4096;
 impl KeyUse {
     /// Whether this value fits into its place and can be found again in an answer.
     pub fn accepts(&self, value: &str) -> bool {
@@ -138,13 +140,13 @@ impl KeyUse {
                 value.bytes().all(|b| (b' '..=b'~').contains(&b)) && value.trim() == value
             }
         };
-        fits && value.len() >= SHORTEST
+        fits && (SHORTEST..=LONGEST).contains(&value.len())
     }
     /// The header Zack adds, and its value.
     pub fn header(&self, value: &str) -> (&str, Zeroizing<String>) {
         let basic = |user: &str, password: &str| {
             let pair = Zeroizing::new(format!("{user}:{password}"));
-            let text = Zeroizing::new(base64(pair.as_bytes(), false, true));
+            let text = Zeroizing::new(STANDARD.encode(pair.as_bytes()));
             Zeroizing::new(format!("Basic {}", *text))
         };
         match &self.place {
@@ -154,49 +156,85 @@ impl KeyUse {
             Place::Header(name) => (name.as_str(), Zeroizing::new(value.to_owned())),
         }
     }
-    /// Every form of the key that Zack can produce itself, for the scrubber.
+    /// Every form in which a service may repeat the key. The scrubber finds each in any case.
     pub fn forms(&self, value: &str) -> Vec<Zeroizing<Vec<u8>>> {
         let mut plain = vec![Zeroizing::new(value.to_owned())];
-        // "Token abc" in a header: a service would repeat the second word alone.
-        if let (Place::Header(_), Some((_, word))) = (&self.place, value.rsplit_once(' '))
-            && word.len() >= SHORTEST
-        {
-            plain.push(Zeroizing::new(word.to_owned()));
+        // `Token abc` or `id=1, key="abc"`: a service would repeat one part alone.
+        if let Place::Header(_) = self.place {
+            let parts = value.split([' ', ',', ';', ':', '=', '"']);
+            let parts = parts.filter(|part| part.len() >= SHORTEST);
+            plain.extend(parts.map(|part| Zeroizing::new(part.to_owned())));
         }
         let (_, sent) = self.header(value);
-        let mut forms: Vec<Zeroizing<Vec<u8>>> = Vec::new();
         if let Some(pair) = sent.strip_prefix("Basic ") {
-            let bare = pair.trim_end_matches('=');
-            for text in [pair, bare] {
-                forms.push(Zeroizing::new(text.as_bytes().to_vec()));
-                let url = text.replace('+', "-").replace('/', "_");
-                forms.push(Zeroizing::new(url.into_bytes()));
+            for text in [pair, pair.trim_end_matches('=')] {
+                plain.push(Zeroizing::new(text.to_owned()));
+                plain.push(Zeroizing::new(text.replace('+', "-").replace('/', "_")));
             }
         }
+        let mut forms: Vec<Zeroizing<Vec<u8>>> = Vec::new();
         for text in &plain {
-            let bytes = text.as_bytes();
-            forms.push(Zeroizing::new(bytes.to_vec()));
-            for keep in [&b"-._~"[..], b"-._~!*'()", b"-._*", b""] {
-                for upper in [true, false] {
-                    let escaped = percent(bytes, keep, upper);
-                    // A form post writes a space as a plus sign.
-                    forms.push(Zeroizing::new(escaped.replace("%20", "+").into_bytes()));
-                    forms.push(Zeroizing::new(escaped.into_bytes()));
-                }
+            let mut add = |form: String| forms.push(Zeroizing::new(form.into_bytes()));
+            add(text.to_string());
+            for keep in ["-._~", "-._~!*'()", "-._*", "", "-._~!*'();/?:@&=+$,#"] {
+                let form = escaped(text, |c| {
+                    let bytes = c.encode_utf8(&mut [0; 4]).bytes();
+                    (!keep.contains(c)).then(|| bytes.map(|b| format!("%{b:02x}")).collect())
+                });
+                // A form post writes a space as a plus sign.
+                add(form.replace("%20", "+"));
+                add(form.to_string());
             }
-            let quoted = Zeroizing::new(serde_json::Value::from(text.as_str()).to_string());
-            let quoted = &quoted[1..quoted.len() - 1];
-            forms.push(Zeroizing::new(quoted.replace('/', "\\/").into_bytes()));
-            forms.push(Zeroizing::new(quoted.as_bytes().to_vec()));
+            let json = Zeroizing::new(serde_json::Value::from(text.as_str()).to_string());
+            let json = &json[1..json.len() - 1];
+            add(json.replace('/', "\\/"));
+            add(json.to_owned());
+            let unicode = |c: char| format!("\\u{:04x}", u32::from(c));
+            add(escaped(json, |c| "<>&'".contains(c).then(|| unicode(c))).to_string());
+            // Some write every sign as a number, or all but the harmless ones.
+            for keep in ["", "-._~"] {
+                let mut numbers = |how: &dyn Fn(char) -> String| {
+                    let form = escaped(text, |c| (!keep.contains(c)).then(|| how(c)));
+                    add(form.to_string());
+                };
+                numbers(&unicode);
+                numbers(&|c| format!("&#{};", u32::from(c)));
+                numbers(&|c| format!("&#x{:x};", u32::from(c)));
+            }
+            // Pages write quotes and slashes in several ways.
+            for own in [
+                &[][..],
+                &[('"', "&quot;")],
+                &[('"', "&quot;"), ('\'', "&#39;")],
+                &[('"', "&quot;"), ('\'', "&#039;")],
+                &[('"', "&quot;"), ('\'', "&#x27;")],
+                &[('"', "&quot;"), ('\'', "&apos;")],
+                &[('"', "&quot;"), ('\'', "&#x27;"), ('/', "&#x2f;")],
+                &[('"', "&#34;"), ('\'', "&#39;"), ('+', "&#43;")],
+                &[
+                    ('"', "&quot;"),
+                    ('\'', "&#39;"),
+                    ('/', "&#x2f;"),
+                    ('=', "&#x3d;"),
+                    ('`', "&#x60;"),
+                ],
+            ] {
+                let named = [('&', "&amp;"), ('<', "&lt;"), ('>', "&gt;")];
+                let form = escaped(text, |c| {
+                    let mut all = named.iter().chain(own);
+                    all.find(|(sign, _)| *sign == c)
+                        .map(|(_, name)| (*name).to_owned())
+                });
+                add(form.to_string());
+            }
             // Base64 of any text around the key. The characters at both ends also
             // depend on their neighbours, so they stay.
             for before in 0..3 {
                 let mut padded = Zeroizing::new(vec![0; before]);
-                padded.extend_from_slice(bytes);
-                for url in [false, true] {
-                    let text = Zeroizing::new(base64(&padded, url, false));
-                    let inner = &text[(8 * before).div_ceil(6)..8 * padded.len() / 6];
-                    forms.push(Zeroizing::new(inner.as_bytes().to_vec()));
+                padded.extend_from_slice(text.as_bytes());
+                for engine in [STANDARD_NO_PAD, URL_SAFE_NO_PAD] {
+                    let text = Zeroizing::new(engine.encode(&padded));
+                    add(text[(8 * before).div_ceil(6)..8 * padded.len() / 6].to_owned());
                 }
             }
         }
@@ -205,43 +243,16 @@ impl KeyUse {
         forms
     }
 }
-
-fn percent(bytes: &[u8], keep: &[u8], upper: bool) -> String {
-    let mut text = String::with_capacity(bytes.len() * 3);
-    for b in bytes {
-        if b.is_ascii_alphanumeric() || keep.contains(b) {
-            text.push(char::from(*b));
-        } else if upper {
-            text.push_str(&format!("%{b:02X}"));
-        } else {
-            text.push_str(&format!("%{b:02x}"));
+/// Replaces signs, and leaves letters and digits alone.
+fn escaped(text: &str, how: impl Fn(char) -> Option<String>) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(text.len() * 8));
+    for c in text.chars() {
+        match how(c).filter(|_| !c.is_ascii_alphanumeric()) {
+            Some(form) => out.push_str(&form),
+            None => out.push(c),
         }
     }
-    text
-}
-fn base64(bytes: &[u8], url: bool, pad: bool) -> String {
-    let set = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let last = if url { b"-_" } else { b"+/" };
-    let mut text = String::with_capacity(bytes.len() * 4 / 3 + 4);
-    for group in bytes.chunks(3) {
-        let n = group
-            .iter()
-            .chain([&0, &0])
-            .take(3)
-            .fold(0usize, |n, b| n << 8 | usize::from(*b));
-        for i in 0..=group.len() {
-            let digit = n >> (18 - 6 * i) & 63;
-            let c = set
-                .get(digit)
-                .copied()
-                .unwrap_or_else(|| last[digit - set.len()]);
-            text.push(char::from(c));
-        }
-        if pad {
-            (group.len()..3).for_each(|_| text.push('='));
-        }
-    }
-    text
+    out
 }
 
 /// Not in the registry: its answer is a stream from somebody else and not a record.
@@ -281,17 +292,29 @@ pub struct KeyCallOutput {
     pub body_base64: Option<String>,
 }
 impl KeyCallOutput {
-    pub fn new(status: u16, headers: Vec<(String, String)>, bytes: Vec<u8>) -> Self {
+    /// Reads the pieces of a body into one value. `None` when it is larger than 1 MiB.
+    pub async fn collect<B: AsRef<[u8]>, E>(
+        status: u16,
+        headers: Vec<(String, String)>,
+        mut next: impl AsyncFnMut() -> Result<Option<B>, E>,
+    ) -> Result<Option<Self>, E> {
+        let mut bytes = vec![];
+        while let Some(piece) = next().await? {
+            bytes.extend_from_slice(piece.as_ref());
+            if bytes.len() > 1024 * 1024 {
+                return Ok(None);
+            }
+        }
         let (body, body_base64) = match String::from_utf8(bytes) {
             Ok(text) => (Some(text), None),
-            Err(error) => (None, Some(base64(error.as_bytes(), false, true))),
+            Err(error) => (None, Some(STANDARD.encode(error.as_bytes()))),
         };
-        Self {
+        Ok(Some(Self {
             status,
             headers,
             body,
             body_base64,
-        }
+        }))
     }
 }
 pub(crate) fn key_call_spec() -> OpSpec {
@@ -341,51 +364,50 @@ pub fn caller_may_set(name: &str) -> bool {
             .any(|p| name.starts_with(p))
 }
 
-/// What the person allows, in the words of the card.
-pub fn release_says(keys: &[(KeyName, Option<Host>)], minutes: Minutes, show: bool) -> Vec<String> {
-    let list = |names: Vec<&str>| match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.concat(),
-    };
-    let hosts: BTreeSet<&str> = keys
-        .iter()
-        .filter(|_| !show)
-        .filter_map(|(_, host)| host.as_ref().map(Host::as_str))
-        .collect();
-    let called = |host: &Option<Host>| !show && host.is_some();
-    let seen: Vec<&str> = keys
-        .iter()
-        .filter(|(_, host)| !called(host))
-        .map(|(key, _)| key.parts().1)
-        .collect();
-    let mut says = Vec::new();
-    if !hosts.is_empty() {
-        let time = match u16::from(minutes) {
-            n if n < 120 => format!("{n} minutes"),
-            n => format!("{} hours", n / 60),
-        };
-        let it = if keys.len() - seen.len() == 1 {
-            "the key"
-        } else {
-            "these keys"
-        };
-        let hosts = list(hosts.into_iter().collect());
-        says.push(format!(
-            "The agent may call {hosts} for {time}. It never sees {it}."
-        ));
+/// What approving means for one key, after a sentence that names the agent. The host is there
+/// when Zack makes the calls.
+pub fn release_says(host: Option<&Host>) -> String {
+    match host {
+        Some(host) => format!("It may call {host}. It never sees this key."),
+        None => "It receives this value.".into(),
     }
-    match seen.len() {
-        0 => {}
-        _ if !says.is_empty() => says.push(format!("The agent will see {}.", list(seen))),
-        1 => says.push("The agent will see this key.".into()),
-        _ => says.push("The agent will see these keys.".into()),
+}
+
+/// The header with which a client names the additions it knows.
+pub const KNOWS: &str = "x-zack-knows";
+/// Fields that came after the first release: their name, the operations that answer with them,
+/// and the fields. Older clients refuse a field they do not know.
+const ADDITIONS: &[(&str, &str, &[&str])] =
+    &[("key-call", "key.", &["use", "show", "calls", "says"])];
+/// What this version knows, for that header.
+pub fn knows() -> String {
+    let names: Vec<_> = ADDITIONS.iter().map(|(name, ..)| *name).collect();
+    names.join(",")
+}
+/// Leaves out of an answer what its reader did not name.
+pub fn leave_out(op: &str, known: &str, answer: &mut serde_json::Value) {
+    fn strip(value: &mut serde_json::Value, fields: &[&str]) {
+        match value {
+            serde_json::Value::Object(all) => {
+                all.retain(|name, _| !fields.contains(&name.as_str()));
+                all.values_mut().for_each(|v| strip(v, fields));
+            }
+            serde_json::Value::Array(all) => all.iter_mut().for_each(|v| strip(v, fields)),
+            _ => {}
+        }
     }
-    says
+    for (name, ops, fields) in ADDITIONS {
+        if op.starts_with(ops) && !known.split(',').any(|known| known.trim() == *name) {
+            strip(answer, fields);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scrub::Scrubber;
+    use serde_json::json;
 
     fn using(place: &str) -> KeyUse {
         KeyUse {
@@ -508,44 +530,89 @@ mod tests {
     }
 
     #[test]
-    fn the_card_says_who_sees_the_key() {
-        let key = |name: &str, host: Option<&str>| {
-            (
-                format!("pay/{name}").parse().unwrap(),
-                host.map(|h| h.parse().unwrap()),
-            )
+    fn an_older_client_gets_the_answer_it_knows() {
+        let new = json!({ "id": "1", "show": true, "says": ["x"], "leases": [
+            { "rev": "2", "calls": { "count": 1 } }], "keys": [{ "use": { "host": "a.b" } }] });
+        let old = json!({ "id": "1", "leases": [{ "rev": "2" }], "keys": [{}] });
+        for (op, known, answer) in [
+            ("key.list", "", &old),
+            ("key.list", "something, else", &old),
+            ("key.list", "else, key-call", &new),
+            ("key.list", &knows(), &new),
+            ("page.get", "", &new),
+        ] {
+            let mut sent = new.clone();
+            leave_out(op, known, &mut sent);
+            assert_eq!(&sent, answer, "{op} {known}");
+        }
+    }
+
+    /// Texts that somebody else would write around or instead of the key.
+    #[test]
+    fn a_repeated_key_is_found_in_every_form() {
+        let value = "k&y<'9\"/+=x_Z~ 7`end";
+        let clean = |place: &str, value: &str, text: &str| {
+            Scrubber::any_case(using(place).forms(value)).text(text.as_bytes())
         };
-        let stripe = key("STRIPE", Some("api.stripe.com"));
-        let half = Minutes::Thirty;
-        let says = |keys: &[(KeyName, Option<Host>)], show| release_says(keys, half, show);
-        assert_eq!(
-            says(std::slice::from_ref(&stripe), false),
-            ["The agent may call api.stripe.com for 30 minutes. It never sees the key."]
-        );
-        assert_eq!(
-            says(std::slice::from_ref(&stripe), true),
-            ["The agent will see this key."]
-        );
-        assert_eq!(
-            says(&[key("DB", None)], false),
-            ["The agent will see this key."]
-        );
-        assert_eq!(
-            release_says(
-                &[
-                    stripe,
-                    key("GH", Some("api.github.com")),
-                    key("DB", None),
-                    key("SSH", None)
-                ],
-                Minutes::EightHours,
-                false
-            ),
-            [
-                "The agent may call api.github.com and api.stripe.com for 8 hours. It never sees these keys.",
-                "The agent will see DB and SSH."
-            ]
-        );
+        for text in [
+            "k&y<'9\"/+=x_Z~ 7`end",
+            "K&Y<'9\"/+=X_Z~ 7`END",
+            "k%26y%3C%279%22%2F%2B%3Dx_Z~%207%60end",
+            "k%26y%3c'9%22%2f%2b%3dx_Z~%207%60end",
+            "k%26y%3C%279%22%2F%2B%3Dx_Z%7E+7%60end",
+            "k&y%3C'9%22/+=x_Z~%207%60end",
+            "k&y<'9\\\"/+=x_Z~ 7`end",
+            "k&y<'9\\\"\\/+=x_Z~ 7`end",
+            "k\\u0026y\\u003C'9\\\"/+=x_Z~ 7`end",
+            "k&amp;y&lt;'9\"/+=x_Z~ 7`end",
+            "k&amp;y&lt;&#39;9&quot;/+=x_Z~ 7`end",
+            "k&amp;y&lt;&#039;9&quot;/+=x_Z~ 7`end",
+            "k&amp;y&lt;&#x27;9&quot;/+=x_Z~ 7`end",
+            "k&amp;y&lt;&apos;9&quot;/+=x_Z~ 7`end",
+            "k&amp;y&lt;&#x27;9&quot;&#x2F;+=x_Z~ 7`end",
+            "k&amp;y&lt;&#39;9&#34;/&#43;=x_Z~ 7`end",
+            "k&amp;y&lt;&#39;9&quot;&#x2F;+&#x3D;x_Z~ 7&#x60;end",
+        ] {
+            assert_eq!(clean("basic_user", value, text), "[REDACTED]", "{text}");
+        }
+        // The pair of a Basic login is as good as the key, in all of these forms too.
+        let pair = "azo/Pz8+fn5+YWJjZDo=";
+        assert_eq!(*using("basic_user").header("k:").1, "Basic azo6".to_owned());
+        let secret = String::from_utf8(STANDARD.decode(pair).unwrap()).unwrap();
+        let secret = secret.strip_suffix(':').unwrap();
+        for text in [
+            pair,
+            "azo/Pz8+fn5+YWJjZDo",
+            "azo_Pz8-fn5-YWJjZDo",
+            "azo_Pz8-fn5-YWJjZDo%3D",
+            "azo\\/Pz8+fn5+YWJjZDo=",
+            "azo%2FPz8%2Bfn5%2BYWJjZDo%3D",
+            "azo%2fPz8%2bfn5%2bYWJjZDo%3d",
+            "azo&#x2F;Pz8+fn5+YWJjZDo=",
+            "azo/Pz8\\u002bfn5\\u002bYWJjZDo\\u003d",
+        ] {
+            let left = clean("basic_user", secret, text);
+            assert!(left.starts_with("[REDACTED]") && left.len() <= 13, "{left}");
+        }
+        // One word of a header that has several.
+        let value = "ID=abcdefgh, Key=\"ijklmnop\" qrstuvwx";
+        for word in ["abcdefgh", "ijklmnop", "qrstuvwx", "IJKLMNOP"] {
+            assert_eq!(clean("header:x-key", value, word), "[REDACTED]");
+        }
+    }
+
+    #[test]
+    fn a_long_answer_is_searched_in_one_pass() {
+        let key = "a".repeat(LONGEST);
+        let text = "a".repeat(LONGEST - 1) + "b";
+        let text = text.repeat(1024);
+        let started = std::time::Instant::now();
+        let mut scrubber = Scrubber::any_case(using("bearer").forms(&key));
+        for chunk in text.as_bytes().chunks(1000) {
+            scrubber.push(chunk);
+        }
+        // Comparing at every byte takes minutes for these 4 MiB.
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
     #[test]
