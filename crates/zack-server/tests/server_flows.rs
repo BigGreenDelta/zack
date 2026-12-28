@@ -4097,6 +4097,18 @@ async fn questions_are_answered_from_the_page() {
         .unwrap();
     let path = format!("/approve/{late}");
     let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("so the agent goes on with: I wait"));
+    // Nobody may believe that an agent hears what comes after it went on.
+    let read = json!({ "session_id": Id::new_v4(), "state": "working", "listener": true, "receipts": [
+        { "request": late, "state": "working", "at": Utc::now(), "client": "codex", "fallback": true }] });
+    agent
+        .op(&lab, "session.beat", read, "beat-000000000001")
+        .await
+        .is(200);
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, after the fallback", &page);
+    assert!(page.body.contains("already went on with “I wait”"));
+    assert!(page.body.contains("does not reach it by itself"));
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
     let own = [
         ("csrf", csrf.as_str()),
@@ -4105,6 +4117,17 @@ async fn questions_are_answered_from_the_page() {
         ("answer", "Go ahead"),
     ];
     lab.submit(&path, &cookie, &own).await.is(303);
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, answered too late", &page);
+    for text in [
+        "already went on with “I wait”",
+        "Go ahead",
+        "came too late",
+        "under Handled",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    assert!(!page.body.contains("This is answered."));
 }
 
 /// The text of a request is as private as the issue it belongs to, also after the fact.

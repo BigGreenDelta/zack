@@ -247,6 +247,8 @@ pub enum Act {
     CreateProject,
     CopyLink(String),
     CopyDraft,
+    /// The line for the session that has not read this answer.
+    CopyLine(String),
     Shortcuts,
     ToggleOffline,
     /// Hide the notice about an older cache until the next start. The file stays.
@@ -445,6 +447,8 @@ pub struct State {
     /// The desktop around the views: window, notifications, updates.
     pub shell: crate::platform::Shell,
     undo: Vec<(Option<Db>, Option<String>, Vec<String>)>,
+    /// Handled cards that were put away. Their receipts still arrive.
+    dismissed: HashSet<String>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -582,6 +586,7 @@ impl State {
             live: None,
             shell: Default::default(),
             undo: vec![],
+            dismissed: HashSet::new(),
             guard: false,
             seq: demo::LAST_NUMBER,
             ids: 0,
@@ -860,6 +865,9 @@ impl State {
         let Some(ask) = self.ask(id).cloned() else {
             return;
         };
+        if ask.kind == AskKind::Notice {
+            return;
+        }
         if self.live.is_some()
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
@@ -942,6 +950,7 @@ impl State {
                 json!({"type": "answer", "text": on.join(", ")})
             }
             (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Notice, _) => return,
         };
         self.send(
             "request.answer",
@@ -1431,6 +1440,7 @@ impl State {
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
         let place = self.place();
+        keep_handled(&mut db, &self.db, &self.dismissed);
         shown::keep_ticks(&self.db, &mut db);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
@@ -1540,6 +1550,11 @@ impl State {
                 "zack://{}/{id}",
                 if draft { "proposal" } else { "issue" }
             ));
+        }
+        if let Act::CopyLine(id) = &act
+            && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
+        {
+            tx.copy(q.line.clone());
         }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
@@ -2045,6 +2060,7 @@ impl State {
                 | Act::CopyPrompt
                 | Act::CopyDraft
                 | Act::CopyLink(_)
+                | Act::CopyLine(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
@@ -2199,7 +2215,11 @@ impl State {
             }
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
-                if let Some(a) = self.ask(&id).cloned() {
+                if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
+                    self.change("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                    self.send("request.stop", a.remote, json!({"reason":"Seen"}));
+                    self.item = next;
+                } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.change(
                         format!("Closed without an answer. {} is blocked.", a.issue),
@@ -2223,9 +2243,11 @@ impl State {
                             a.remote,
                             json!({"reply":{"type":"reject"}}),
                         ),
+                        AskKind::Notice => {}
                     }
                     self.item = next;
                 } else {
+                    self.dismissed.insert(id.clone());
                     self.change("Dismissed", |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
@@ -2871,6 +2893,7 @@ impl State {
             Act::CreateProject => self.create_project(),
             Act::CopyDraft => self.say("Draft copied", ToastAct::None),
             Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
+            Act::CopyLine(_) => self.say("Copied. Paste it into that session.", ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
                 self.offline = !self.offline;
@@ -3623,6 +3646,7 @@ fn answer(
                     stand = Some(Box::new(|s| s.needs.clear()));
                 }
             }
+            (AskKind::Notice, _) => return String::new(),
             (AskKind::Multi, _) => {
                 let on: Vec<&str> = a
                     .opts
@@ -3676,8 +3700,35 @@ fn answer(
             at: "now".into(),
             q: a.q.clone(),
             text: result,
+            went: String::new(),
+            line: String::new(),
             receipt,
+            made: Some(std::time::Instant::now()),
         },
     );
     msg
+}
+
+/// Cards that were handled here stay for a day like all others, although the replica does not have
+/// them yet. Dismissed ones stay away.
+fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    let young = |q: &&Quiet| q.made.is_some_and(|at| at.elapsed() < DAY);
+    for card in old.quiet.iter().filter(young) {
+        let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
+        let back = new.inbox.iter().chain(&new.snoozed).any(open);
+        if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            // Undo takes back the newest change, which by now can be another one.
+            let receipt = match card.receipt {
+                Receipt::Undo => Receipt::None,
+                other => other,
+            };
+            new.quiet.push(Quiet {
+                at: String::new(),
+                receipt,
+                ..card.clone()
+            });
+        }
+    }
+    new.quiet.retain(|q| !dismissed.contains(&q.id));
 }
