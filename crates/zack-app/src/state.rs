@@ -467,8 +467,8 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// The state before, the item, the writes it sent, or what was done to whole wiki pages instead.
-type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Did>);
+/// What a change touched, the item, the writes it sent, or what was done to whole wiki pages instead.
+type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
@@ -951,14 +951,13 @@ impl State {
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
         self.kept = None;
+        let before = self.db.changed(f);
         self.undo
-            .push((Some(self.db.clone()), self.item.clone(), vec![], vec![]));
+            .push((Some(before), self.item.clone(), vec![], vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = None;
-        f(&mut self.db);
-        self.db.derive();
         let msg = msg.into();
         if !msg.is_empty() {
             self.say(msg, ToastAct::Undo);
@@ -980,15 +979,11 @@ impl State {
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn finally(&mut self, f: impl Fn(&mut Db)) {
-        for db in self
-            .undo
-            .iter_mut()
-            .filter_map(|u| u.0.as_mut())
-            .chain([&mut self.db])
-        {
+        let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             f(db);
-            db.derive();
         }
+        self.db.derive();
     }
     /// Queue the matching server operation. Does nothing in the demo.
     fn send(&mut self, op: &str, remote: Option<Remote>, input: Value) {
@@ -1597,7 +1592,7 @@ impl State {
         }
         let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
         let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
-        for db in old.chain([&mut self.db]) {
+        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             db.quiet.retain(|q| q.id != card || q.made.is_none());
         }
     }
@@ -1784,7 +1779,7 @@ impl State {
                 Final::Decision => self.say("This is final and has no undo.", ToastAct::None),
             };
         }
-        let Some((db, item, keys, pages)) = self.undo.pop() else {
+        let Some((before, item, keys, pages)) = self.undo.pop() else {
             return;
         };
         if !pages.is_empty() {
@@ -1797,8 +1792,9 @@ impl State {
             live.undo(keys);
             return self.say("Undo requested", ToastAct::None);
         }
-        if let Some(db) = db {
-            let pages = std::mem::replace(&mut self.db, db).pages;
+        if let Some(before) = before {
+            let pages = self.db.pages.to_vec();
+            self.db.rewind(before);
             self.keep_pages(pages);
         }
         self.item = item;
@@ -2455,12 +2451,8 @@ impl State {
                 true
             }
             Timer::Lease => {
-                for db in self
-                    .undo
-                    .iter_mut()
-                    .filter_map(|u| u.0.as_mut())
-                    .chain([&mut self.db])
-                {
+                let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+                for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 }
@@ -3241,10 +3233,9 @@ impl State {
                     return;
                 };
                 self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
-                    db.projects
-                        .iter_mut()
-                        .filter(|x| x.id == p.id)
-                        .for_each(|x| x.health = h);
+                    if let Some(x) = db.projects.row(|x| x.id == p.id) {
+                        x.health = h;
+                    }
                 });
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
             }

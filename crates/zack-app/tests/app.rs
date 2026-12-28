@@ -594,7 +594,7 @@ fn every_text_is_whole(w: f32, h: f32, scale: f32) {
     };
     let only = |n: usize, f: &dyn Fn(&mut Ask)| {
         let mut s = State::mock();
-        s.db.inbox = vec![s.db.inbox.swap_remove(n)];
+        s.db.inbox = vec![s.db.inbox.swap_remove(n)].into();
         f(&mut s.db.inbox[0]);
         s.item = Some(s.db.inbox[0].id.clone());
         s

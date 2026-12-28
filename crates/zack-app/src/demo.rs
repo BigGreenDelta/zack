@@ -121,12 +121,12 @@ pub const LAST_NUMBER: u32 = 62;
 pub fn db() -> Db {
     let mut db = Db {
         me: s("leo"),
-        who: people(),
-        projects: projects(),
-        agents: agents(),
-        issues: issues(),
-        inbox: inbox(),
-        snoozed: vec![],
+        who: people().into(),
+        projects: projects().into(),
+        agents: agents().into(),
+        issues: issues().into(),
+        inbox: inbox().into(),
+        snoozed: vec![].into(),
         quiet: vec![
             quiet(
                 "q1",
@@ -160,7 +160,8 @@ pub fn db() -> Db {
                 "Mara assigned you backups to object storage",
                 "No date set.",
             ),
-        ],
+        ]
+        .into(),
         vault: vec![
             Collection {
                 name: s("Payments"),
@@ -189,7 +190,8 @@ pub fn db() -> Db {
                 last: s(""),
                 keys: vec![(s("POSTMARK_SERVER_TOKEN"), s("Send only"))],
             },
-        ],
+        ]
+        .into(),
         leases: vec![
             Lease {
                 id: s("l1"),
@@ -209,7 +211,8 @@ pub fn db() -> Db {
                 all: false,
                 remote: None,
             },
-        ],
+        ]
+        .into(),
         label_ids: Default::default(),
         views: vec![
             SavedView {
@@ -240,9 +243,10 @@ pub fn db() -> Db {
                 },
                 caption: s("Priority high or urgent"),
             },
-        ],
-        pages: pages(),
-        contacts: contacts(),
+        ]
+        .into(),
+        pages: pages().into(),
+        contacts: contacts().into(),
         timeline: Timeline {
             months: [
                 ("Nov", 0),

@@ -552,7 +552,12 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    issue(s, k, tx)
+    // These are about the view, so they work without a row.
+    match k {
+        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
+        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
+        _ => issue(s, k, tx),
+    }
 }
 
 /// The keys for one issue: the open one, else the row under the cursor.
@@ -585,8 +590,6 @@ fn issue(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
         K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
         K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),
-        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
-        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
         _ => false,
     }
 }

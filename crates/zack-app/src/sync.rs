@@ -3242,7 +3242,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let target = targets.find(|t| t["connection"] == session["connection"]);
         let machine = target.map(|t| s(&t["device_label"])).unwrap_or_default();
         (person(&request["from"]), machine, number(&request["issue"]))
-    });
+    })
+    .into();
 
     for r in all("key_collection") {
         let keys: Vec<String> = r.data["keys"]

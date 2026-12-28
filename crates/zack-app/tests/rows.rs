@@ -128,7 +128,7 @@ impl Ui {
 #[test]
 fn five_thousand_issues_cost_what_fifty_do() {
     type Step = fn(&mut Ui);
-    let steps: [(&str, Step, Step); 9] = [
+    let steps: [(&str, Step, Step); 10] = [
         ("arrow key", |_| {}, |ui| ui.send(Key::Down, false)),
         (
             "arrow key, issue open",
@@ -164,6 +164,19 @@ fn five_thousand_issues_cost_what_fifty_do() {
             "arrow key on the board",
             |ui| ui.keys("v"),
             |ui| ui.send(Key::Down, false),
+        ),
+        // Undo keeps what the change touched, not the workspace.
+        (
+            "change a priority",
+            |_| {},
+            |ui| {
+                let id = ui.s().cur.clone();
+                let next = (ui.s().db.issue(&id).unwrap().prio + 1) % 5;
+                ui.0.update(|s, tx| {
+                    tx.instant();
+                    s.run(Act::Priority(vec![id], next), tx);
+                });
+            },
         ),
         (
             "list from the inbox",
@@ -499,4 +512,61 @@ fn looking_at_an_issue_never_edits_it() {
     ui.0.state.desc_edit = rune::TextEdit::new("New");
     ui.press(Key::Escape);
     assert_eq!(ui.s().db.issue(&id).unwrap().desc, "New");
+}
+
+/// Whatever stands before them, the project, the priority, the person and the age of all rows stand
+/// below each other.
+#[test]
+fn the_marks_of_all_rows_stand_in_straight_columns() {
+    let mut ui = Ui::new(60);
+    let long = "Invoices, reminders and everything else about money";
+    ui.0.update(|s, tx| {
+        tx.instant();
+        s.db.projects[0].name = long.into();
+        s.db.issues[0].title = long.repeat(4);
+        s.db.issues[1].up.clear();
+        s.db.issues[2].project.clear();
+        s.db.contacts[0].name = long.repeat(4);
+        s.db.contacts[1].up.clear();
+    });
+    let projects: Vec<_> = ui.s().db.projects.iter().map(|p| p.name.clone()).collect();
+    let check = |ui: &Ui, prefix: &str, marks: usize| {
+        let all = ui.0.elements();
+        let mut seen: Vec<(String, Vec<f32>)> = vec![];
+        let mut names = vec![];
+        for r in all.iter().filter(|e| e.role == "option") {
+            let Some(key) = r.key.as_deref().filter(|k| k.starts_with(prefix)) else {
+                continue;
+            };
+            let inside = format!("{}/", r.path);
+            let own = || all.iter().filter(|e| e.path.starts_with(&inside));
+            let images = own()
+                .filter(|e| e.role == "image")
+                .map(|e| e.rect[0].round());
+            let images: Vec<_> = images.collect();
+            assert!(images.len() >= marks, "{key}: {images:?}");
+            seen.push((key.into(), images[images.len() - marks..].to_vec()));
+            let name = own().find(|e| e.text.as_ref().is_some_and(|t| projects.contains(t)));
+            names.extend(name.map(|e| e.rect[0].round()));
+        }
+        assert!(seen.len() > 3, "{seen:?}");
+        for (key, at) in &seen {
+            assert_eq!(at, &seen[0].1, "{key} beside {}", seen[0].0);
+        }
+        assert!(names.iter().all(|x| *x == names[0]), "{names:?}");
+        assert_eq!(names.is_empty(), prefix == "contact-");
+    };
+    for size in [SIZE, (960.0, 600.0)] {
+        ui.0.set_viewport(size, 1.0);
+        ui.keys("ga");
+        ui.settle();
+        check(&ui, "row-", 2);
+        let project = ui.s().db.contacts[0].project.clone();
+        ui.0.update(|s, tx| {
+            s.run(Act::OpenProject(project), tx);
+            s.contacts.on = true;
+        });
+        ui.settle();
+        check(&ui, "contact-", 1);
+    }
 }
