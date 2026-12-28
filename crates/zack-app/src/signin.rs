@@ -5,8 +5,10 @@ use crate::sync::{Login, canonical_origin, http_client};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
+use rune_update::feed::compare_semver;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -134,6 +136,42 @@ pub fn cli() -> Option<PathBuf> {
     .flatten()
     .find(|p| p.is_file())
 }
+/// The command that the agents get. An AppImage takes its own along when its window closes, so a copy
+/// goes where the install line puts it, and on the same list. One that is as new stays, and one that
+/// is a link gets its updates from the app behind it. The error is for the person.
+fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
+    let dir = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let image = dir("APPDIR").and_then(|at| PathBuf::from(at).canonicalize().ok());
+    if !image.is_some_and(|at| cli.canonicalize().is_ok_and(|cli| cli.starts_with(at))) {
+        return Ok(cli.into());
+    }
+    let home = PathBuf::from(dir("HOME").ok_or("There is no home folder for the command.")?);
+    let bin = home.join(".local/bin");
+    let there = bin.join("zack");
+    let run = |command: &mut Command| {
+        let done = fork::patiently(|| command.stdin(Stdio::null()).output());
+        let done = done.map_err(|e| format!("{e}"))?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+        match done.status.success() {
+            true => Ok(text(&done.stdout)),
+            false => Err(text(&done.stderr)),
+        }
+    };
+    let said = run(Command::new(&there).arg("--version")).unwrap_or_default();
+    let new_enough = said.strip_prefix("zack ").is_some_and(|version| {
+        let order = compare_semver(version, crate::platform::VERSION);
+        there.is_symlink() || order.is_some_and(Ordering::is_ge)
+    });
+    if !new_enough {
+        let mut install = Command::new(cli);
+        install.args(["setup", "install"]).arg(cli);
+        install.arg("--bin").arg(&bin);
+        install.arg("--apps").arg(home.join("Applications"));
+        install.arg("--shell").arg(home.join(".profile"));
+        run(install.env("ZACK_HOME", root))?;
+    }
+    Ok(there)
+}
 
 pub fn start(options: Options, wake: impl Fn() + Send + 'static) -> Result<Handle, String> {
     let options = Options {
@@ -221,7 +259,8 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let http = http_client(origin)?;
     let had = agents_here(&options.root);
     let mut problems = vec![];
-    let agents = options.cli.as_ref().map(|cli| Agents::start(cli, options));
+    let agents = options.cli.as_ref();
+    let agents = agents.map(|cli| Agents::start(&lasting(cli, &options.root)?, options));
     let mut agents = agents.and_then(|started| started.map_err(|why| problems.push(why)).ok());
     // The agents ask first. The person's request names theirs, and one approval decides both.
     let first = match &mut agents {

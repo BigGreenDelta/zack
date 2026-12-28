@@ -362,7 +362,7 @@ A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-re
 | `Zack.dmg` | macOS 13 or newer, Apple silicon and Intel. `Zack.app` and a link to Applications |
 | `Zack-macos.zip` | The same `Zack.app`, for `/install.sh` and for updates |
 | `Zack-linux-x64.tar.gz` | `Zack/bin`, `Zack/share`. `Zack/bin/zack-app --install-linux` installs it for one person in `~/.local/lib/zack-app/app`, `--uninstall-linux` removes it. `/install.sh` uses this archive |
-| `Zack-linux-x64.AppImage` | The app in one file |
+| `Zack-linux-x64.AppImage` | The app in one file. When it connects the agents it puts its command into `~/.local/bin/zack`, as `/install.sh` does, unless one is there that is as new |
 | `Zack-windows-x64-setup.exe` | Windows 10 and 11, 64 bit. Installs the app and the command for one person, without administrator. `/install.ps1` uses it |
 | `Zack-windows-x64.zip` | The same files, for updates |
 | `Zack-linux-x64.tar.zst`, `latest.json` | For the updater only |

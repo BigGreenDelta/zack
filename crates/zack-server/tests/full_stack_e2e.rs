@@ -1025,6 +1025,96 @@ async fn a_browser_on_this_computer_comes_back_to_the_command() {
     assert!(typed, "the page did not ask for the code");
 }
 
+/// An AppImage is mounted while its window is open. What it gives the agents has to work afterwards.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_command_of_an_appimage_stays_when_the_app_is_closed() {
+    // Another environment for the whole test runner would redirect the other tests too.
+    let Some(home) = std::env::var_os("ZACK_TEST_APPIMAGE").map(PathBuf::from) else {
+        let home = Temp::new();
+        let real = zack_binary().await;
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .env("ZACK_TEST_BINARY", real)
+            .arg("the_command_of_an_appimage_stays_when_the_app_is_closed")
+            .env("ZACK_TEST_APPIMAGE", &home.0)
+            .env("ZACK_TEST_HOME", &home.0)
+            .env("ZACK_HOME", home.0.join("zack"))
+            .env("HOME", &home.0)
+            .env("APPDIR", home.0.join("mount"))
+            .status();
+        assert!(status.await.unwrap().success());
+        return;
+    };
+    let (mount, root) = (home.join("mount"), home.join("zack"));
+    let command = home.join(".local/bin/zack");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    let real = PathBuf::from(std::env::var_os("ZACK_TEST_BINARY").unwrap());
+    let stack = Stack::new().await;
+    let open_and_close = async || {
+        fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        let inside = mount.join("usr/bin/zack");
+        fs::copy(&real, &inside).unwrap();
+        let done = app_sign_in_with(&stack, root.clone(), Some(inside)).await;
+        fs::remove_dir_all(&mount).unwrap();
+        (done.1, done.2)
+    };
+    let run = async |args: &[&str]| {
+        let done = Command::new(&command).args(args).output().await.unwrap();
+        let text = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(done.status.success(), "{args:?}: {text}{done:?}");
+        text
+    };
+    let same = || fs::read(&command).unwrap() == fs::read(&real).unwrap();
+
+    let (agents, note) = open_and_close().await;
+    assert!(note.is_none() && agents.iter().all(|a| a.ok), "{note:?}");
+    let entry: Value =
+        serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+    let entry = &entry["mcpServers"]["zack"];
+    assert_eq!(entry["command"], json!(command));
+    assert!(same());
+    run(&["doctor"]).await;
+
+    // A later AppImage brings its command along, over an earlier one that Zack put there.
+    let stand_in = |version: &str| {
+        let text = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] || exec '{}' \"$@\"\necho zack {version}\n",
+            real.display()
+        );
+        script::program(&home.join("other"), &text);
+        text
+    };
+    let install = ["--bin", ".local/bin", "--apps", "x", "--shell", ".profile"];
+    let install = install.map(|part| match part.starts_with("--") {
+        true => part.to_owned(),
+        false => home.join(part).display().to_string(),
+    });
+    let place = async || {
+        let mut line = Command::new(&real);
+        line.args(["setup", "install"]).arg(home.join("other"));
+        assert!(line.args(&install).status().await.unwrap().success());
+    };
+    stand_in("0.9.0");
+    place().await;
+    assert!(!same());
+    assert_eq!(open_and_close().await.1, None);
+    assert!(same());
+    // A newer one stays.
+    let newer = stand_in("99.0.0");
+    place().await;
+    assert_eq!(open_and_close().await.1, None);
+    assert_eq!(fs::read_to_string(&command).unwrap(), newer);
+    // One of somebody else stays too, and the app says why the agents are not connected.
+    script::program(&command, "#!/bin/sh\necho mine\n");
+    let note = open_and_close().await.1.unwrap();
+    assert!(note.contains("is not from this installer"), "{note}");
+    assert_eq!(
+        fs::read_to_string(&command).unwrap(),
+        "#!/bin/sh\necho mine\n"
+    );
+}
+
 /// The app and the agents on one computer never act for two people without a word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_person_in_the_app_takes_the_agents_along() {
