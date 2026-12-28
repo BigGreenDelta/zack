@@ -238,8 +238,10 @@ fn app(s: &State) -> Vec<Row> {
     }
     let theme = Act::ThemePicker;
     let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
+    if s.shell.away.is_none() {
+        v.push(c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt));
+    }
     v.extend([
-        c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt),
         Row {
             also: "light dark color",
             ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)

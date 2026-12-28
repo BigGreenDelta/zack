@@ -237,8 +237,27 @@ mod tests {
         let mut rt = away(State::mock());
         rt.update(|s, tx| s.run(Act::Go(crate::state::Screen::Agents), tx));
         let all = read(&mut rt, &mut 0.0);
-        assert_eq!(count(&all, "Copy connect prompt"), 0);
-        assert_eq!((count(&all, AWAY), count(&all, BUTTON)), (2, 2), "{all:?}");
+        assert_eq!((count(&all, AWAY), count(&all, BUTTON)), (1, 1), "{all:?}");
+        assert_eq!(count(&all, "Connect an agent"), 0);
+        rt.update(|s, tx| s.run(Act::Palette, tx));
+        rt.update(|s, _| s.query = TextEdit::new("connect prompt"));
+        let all = read(&mut rt, &mut 60.0);
+        assert_eq!(count(&all, "Copy connect prompt"), 0, "{all:?}");
+    }
+    /// The new copy gets what is in the field, so a look at the sample first may not empty it.
+    #[test]
+    fn the_address_of_a_link_outlives_the_sample() {
+        for away in [true, false] {
+            let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+            s.shell.away = away.then(PathBuf::new);
+            let link = "zack://connect?url=https%3A%2F%2Fzack.example";
+            crate::platform::links::opened(&mut s, link, &mut tx);
+            for act in [Act::Sample, Act::ResetDemo] {
+                s.run(act, &mut tx);
+                let kept = if away { "https://zack.example" } else { "" };
+                assert_eq!(s.server.text, kept, "{away}");
+            }
+        }
     }
     /// The move ends this Zack, so it asks what the end asks, before anything is placed.
     #[test]

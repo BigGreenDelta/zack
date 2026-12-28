@@ -2098,6 +2098,10 @@ impl State {
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+        // Nobody signs in there, so the address is for the copy in Applications.
+        if self.shell.away.is_some() {
+            self.server = std::mem::take(&mut old.server);
+        }
     }
     fn look_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.prefs.as_ref()?.with_file_name("looks"))
@@ -2799,7 +2803,8 @@ impl State {
         }
         self.ov = None;
         self.server = TextEdit::new(origin.clone());
-        let old = self.welcome.take().or(Self::welcome(None, None).welcome);
+        let old = self.welcome.take();
+        let old = old.or_else(|| Self::welcome(None, None).welcome);
         self.welcome = old.map(|w| Welcome {
             step: Step::Ready,
             origin: None,
