@@ -231,7 +231,7 @@ async fn a_page_comes_back_although_the_reply_to_its_archive_was_lost() {
     let stack = Stack::new().await;
     for crash in [false, true] {
         let mut a = Box::pin(Device::new(&stack)).await;
-        a.act(Do::New(None));
+        a.act(Do::New(None, false));
         let title = format!("Lost {crash}");
         a.title(&title);
         a.write(0, "eins");
@@ -281,7 +281,7 @@ async fn nobody_archives_words_they_have_not_seen() {
         stack.op("page.get", page).await
     };
     for (n, made) in [false, false, true].into_iter().enumerate() {
-        a.act(Do::New(None));
+        a.act(Do::New(None, false));
         if !made {
             a.title(&format!("Seen {n}"));
             a.write(0, "eins");
@@ -319,7 +319,7 @@ async fn nobody_archives_words_they_have_not_seen() {
         assert_eq!(gone(&page).await, n % 2 == 0);
     }
     // What the window wrote itself a moment ago is nothing new, whatever it has heard of that.
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Own");
     a.write(0, "eins");
     a.saved().await;
@@ -334,7 +334,7 @@ async fn nobody_archives_words_they_have_not_seen() {
 async fn an_archive_that_never_left_changes_nothing() {
     let stack = Stack::new().await;
     let mut a = Box::pin(Device::new(&stack)).await;
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Still here");
     a.write(0, "eins");
     a.saved().await;
@@ -365,7 +365,7 @@ async fn an_archive_that_never_left_changes_nothing() {
 async fn a_page_edited_twice_over_a_hidden_change_keeps_it() {
     let stack = Stack::new().await;
     let mut a = Box::pin(Device::new(&stack)).await;
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Hidden");
     a.write(0, "First line");
     a.saved().await;
@@ -444,7 +444,7 @@ async fn a_page_that_comes_back_has_the_newest_text() {
 async fn an_old_version_goes_over_nothing_somebody_just_wrote() {
     let stack = Stack::new().await;
     let mut a = Box::pin(Device::new(&stack)).await;
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Versions");
     a.write(0, "eins");
     a.saved().await;
@@ -485,7 +485,7 @@ async fn the_wiki_never_loses_a_word() {
     };
 
     // A new page takes its address from its first title.
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Über Größe 🦀");
     a.write(0, "eins");
     a.saved().await;
@@ -602,7 +602,7 @@ async fn the_wiki_never_loses_a_word() {
     assert_eq!(page(slug).await["markdown"], settled);
 
     // Below another page and into the archive, both with undo.
-    b.act(Do::New(None));
+    b.act(Do::New(None, false));
     b.title("Team");
     b.saved().await;
     b.act(Do::Move(slug.into(), Some("team".into())));
@@ -627,7 +627,7 @@ async fn the_wiki_never_loses_a_word() {
     // The address of an archived page is taken, and nobody has to know that.
     b.act(Do::Archive("team".into()));
     b.saved().await;
-    b.act(Do::New(None));
+    b.act(Do::New(None, false));
     b.title("Team");
     b.write(0, "neu");
     b.saved().await;
@@ -637,4 +637,44 @@ async fn the_wiki_never_loses_a_word() {
     .await;
     let again = b.ui.state.page.clone();
     assert_eq!(page(&again).await["markdown"], "neu");
+}
+
+/// A page only its writer can read has the same id as an issue. New words in it stay as private as
+/// the page was, and the issue stays what it was: with a connection, and after a restart without one.
+#[tokio::test]
+async fn words_in_a_private_page_never_share_it() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Same id").await;
+    let page = json!({"id": issue["id"], "expected": "0", "slug": "mine", "title": "Mine",
+        "markdown": "eins", "purpose": "knowledge", "scope": "private"});
+    stack.op("page.save", page).await;
+    let read = async |op, kind| {
+        let named = format!("{kind}:{}", text(&issue["id"]));
+        stack.op(op, json!({"ref": named})).await
+    };
+    let before = read("issue.get", "issue").await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    a.open("mine").await;
+    a.write(0, " online");
+    a.saved().await;
+    let page = read("page.get", "page").await;
+    assert_eq!(
+        (&page["scope"], &page["rev"]),
+        (&json!("private"), &json!("2"))
+    );
+    a.until("its own words", |s| {
+        s.db.page("mine").unwrap().md == "eins online"
+    })
+    .await;
+    a.cut().await;
+    a.write(0, " offline");
+    a.restart().await;
+    a.plug(&stack).await;
+    a.saved().await;
+    let page = read("page.get", "page").await;
+    assert_eq!(
+        (&page["scope"], &page["markdown"]),
+        (&json!("private"), &json!("eins online offline"))
+    );
+    assert_eq!(read("issue.get", "issue").await, before);
 }

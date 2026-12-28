@@ -979,11 +979,15 @@ async fn the_archive_tells_nobody_else_about_a_page() {
 async fn people_who_left_and_pages_that_moved_in_v2_are_respected() {
     between_databases(async |w: World| {
         w.earlier().await;
-        let ada = signed_in(&w.v2, "ada").await;
-        let link = |to: &str| {
-            json!({"from":format!("page:{PLAN}"),"to":to,"predicate":"part of","source_ref":format!("page:{PLAN}"),"remove":false,"expected":"0"})
-        };
-        call(&w.v2, ada, "graph.link", link(UNLOGGED)).await;
+        run(
+            &w.v2,
+            &format!(
+                "INSERT INTO memory_edges(workspace_id,from_id,to_id,predicate,source_ref,source_rev)
+                 SELECT a.workspace_id,a.id,b.id,'part of','page:{PLAN}',1 FROM memory_entities a,memory_entities b
+                 WHERE 'page:'||a.object_id='page:{PLAN}' AND 'page:'||b.object_id='{UNLOGGED}'"
+            ),
+        )
+        .await;
         assert!(w.rest(true).await["kinds"]["open requests"]["taken_over"] == 1);
         run(&w.v2, "UPDATE actors SET enabled=false,archived_at=now() WHERE handle='ada-agent'").await;
         let report = w.rest(false).await;

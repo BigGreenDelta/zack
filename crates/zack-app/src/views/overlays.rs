@@ -1530,6 +1530,7 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             let open = micro(t, "Open page", "Open page".into(), Act::OpenPage(p.clone()));
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Move => e.pr(6.0).child(move_button(t, Kind::Secondary)),
         ToastAct::Lost(p) => {
             let act = Act::Wiki(crate::state::wiki::Do::Lost(p.clone()));
             let open = micro(t, "Show my text", "Show my text".into(), act);
@@ -1542,6 +1543,11 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         .role("status")
         .label(spelled(&x.text));
     s.lies_over(solid(e))
+}
+/// For a copy that is not in its place.
+pub(super) fn move_button(t: &Tokens, kind: Kind) -> El {
+    let go = crate::platform::moving::go;
+    button_press(t, kind, None, "Move to Applications", "", go)
 }
 /// The message where it floats above everything.
 pub fn toast(s: &State) -> Option<El> {

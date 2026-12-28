@@ -1,13 +1,14 @@
 use crate::*;
 use schemars::JsonSchema;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 pub struct Operation {
     pub name: &'static str,
     pub kind: OpKind,
     pub channel: OpChannel,
-    pub group: Option<&'static str>,
-    pub code_tool: Option<&'static str>,
+    /// Whether agents are told about it. What only a person may do, or only Zack's own programs
+    /// call, works all the same.
+    pub listed: bool,
     input: fn() -> Map<String, Value>,
     output: fn() -> Map<String, Value>,
     decode: fn(&[u8]) -> Result<Input, ErrorCode>,
@@ -16,32 +17,52 @@ pub struct Operation {
 }
 
 pub(crate) fn schema<T: JsonSchema>() -> Map<String, Value> {
-    schemars::schema_for!(T)
-        .to_value()
-        .as_object()
-        .unwrap()
-        .clone()
+    let mut schema = schemars::schema_for!(T).to_value();
+    let schema = schema.as_object_mut().unwrap();
+    slim(schema);
+    std::mem::take(schema)
 }
-impl Operation {
-    pub fn spec(&self) -> OpSpec {
-        OpSpec {
-            name: self.name.into(),
-            kind: self.kind,
-            channel: self.channel,
-            group: self.group.map(str::to_owned),
-            input_schema: (self.input)(),
-            output_schema: (self.output)(),
+/// Leaves out what tells a caller nothing: the dialect and the names of our types.
+pub fn slim(schema: &mut Map<String, Value>) {
+    schema.retain(|key, value| !(matches!(key.as_str(), "$schema" | "title") && value.is_string()));
+    for value in schema.values_mut() {
+        match value {
+            Value::Object(inner) => slim(inner),
+            Value::Array(all) => all
+                .iter_mut()
+                .filter_map(Value::as_object_mut)
+                .for_each(slim),
+            _ => {}
         }
     }
-    pub fn mcp_spec(&self) -> Option<OpSpec> {
-        if self.channel == OpChannel::Private {
-            return None;
+}
+impl Operation {
+    /// The tool that takes it over MCP. Private values never go that way.
+    pub fn tool(&self) -> Option<&'static str> {
+        match (self.channel, self.kind) {
+            (OpChannel::Private, _) => None,
+            (_, OpKind::Read) => Some("zack_read"),
+            _ => Some("zack_write"),
         }
-        let mut spec = self.spec();
-        if self.channel == OpChannel::Mixed {
-            spec.input_schema = schema::<TextDeliveryInput>();
+    }
+    /// The fields it takes. A credential cannot be delivered over MCP.
+    pub fn input(&self, mcp: bool) -> Map<String, Value> {
+        match self.channel {
+            OpChannel::Mixed if mcp => schema::<TextDeliveryInput>(),
+            _ => (self.input)(),
         }
-        Some(spec)
+    }
+    pub fn output(&self) -> Map<String, Value> {
+        (self.output)()
+    }
+    /// The answer of `ops` about one operation. An agent sees a result when it gets it, so its
+    /// schema only comes when asked for.
+    pub fn told(&self, mcp: bool, output: bool) -> Value {
+        let mut told = json!({"name":self.name,"kind":self.kind,"input":self.input(mcp)});
+        if output {
+            told["output"] = self.output().into();
+        }
+        told
     }
     /// Decode directly from the wire so duplicate fields are never collapsed.
     pub fn parse(&self, bytes: &[u8], private: bool) -> Result<Input, ErrorCode> {
@@ -84,10 +105,10 @@ enum TextDelivery {
 }
 
 macro_rules! registry{
- ($($name:literal,$variant:ident,$input:ty,$output:ty,$kind:ident,$channel:ident,$group:expr,$tool:expr;)+)=>{
+ ($($name:literal,$variant:ident,$input:ty,$output:ty,$kind:ident,$channel:ident,$listed:literal;)+)=>{
  pub enum Input{$($variant(Box<$input>),)+}
  pub static OPERATIONS:&[Operation]=&[$(Operation{
- name:$name,kind:Kind::$kind,channel:OpChannel::$channel,group:$group,code_tool:$tool,
+ name:$name,kind:Kind::$kind,channel:OpChannel::$channel,listed:$listed,
  input:schema::<$input>,output:schema::<$output>,
  accepts_reply:|value| matches!(<ApiReply<$output> as serde::Deserialize>::deserialize(value),Ok(ApiReply::Success{..})),
  decode:|bytes|serde_json::from_slice(bytes).map(Input::$variant).map_err(|_|ErrorCode::InvalidInput)
@@ -98,80 +119,89 @@ macro_rules! registry{
  };
 }
 registry! {
-"prime",Prime,PrimeInput,PrimeOutput,Read,Public,Some("zack_workspace"),Some("execute");
-"ops",Ops,OpsInput,OpsOutput,Read,Public,Some("zack_workspace"),Some("execute");
-"search",Search,SearchInput,SearchOutput,Read,Public,Some("zack_workspace"),Some("execute");
-"directory",Directory,DirectoryInput,DirectoryOutput,Read,Public,Some("zack_workspace"),Some("execute");
-"session.beat",SessionBeat,SessionBeatInput,SessionBeatOutput,Write,Public,Some("zack_workspace"),Some("apply");
-"inbox.list",InboxList,InboxListInput,InboxListOutput,Read,Public,Some("zack_workspace"),Some("execute");
-"event.list",EventList,EventListInput,EventListOutput,Read,Public,Some("zack_workspace"),Some("execute");
-"event.undo",EventUndo,EventUndoInput,EventUndoOutput,Destructive,Public,Some("zack_workspace"),Some("apply");
-"project.list",ProjectList,ProjectListInput,ProjectListOutput,Read,Public,Some("zack_project"),Some("execute");
-"project.save",ProjectSave,ProjectSaveInput,ProjectSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"milestone.save",MilestoneSave,MilestoneSaveInput,MilestoneSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"cycle.save",CycleSave,CycleSaveInput,CycleSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"label.save",LabelSave,LabelSaveInput,LabelSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"view.save",ViewSave,ViewSaveInput,ViewSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"contact.list",ContactList,ContactListInput,ContactListOutput,Read,Public,Some("zack_project"),Some("execute");
-"contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,Some("zack_project"),Some("apply");
-"issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,Some("zack_issue"),Some("execute");
-"issue.get",IssueGet,IssueGetInput,IssueGetOutput,Read,Public,Some("zack_issue"),Some("execute");
-"issue.create",IssueCreate,IssueCreateInput,IssueCreateOutput,Write,Public,Some("zack_issue"),Some("apply");
-"issue.update",IssueUpdate,IssueUpdateInput,IssueUpdateOutput,Write,Public,Some("zack_issue"),Some("apply");
-"issue.transition",IssueTransition,IssueTransitionInput,IssueTransitionOutput,Write,Public,Some("zack_issue"),Some("apply");
-"issue.relate",IssueRelate,IssueRelateInput,IssueRelateOutput,Write,Public,Some("zack_issue"),Some("apply");
-"issue.comment",IssueComment,IssueCommentInput,IssueCommentOutput,Write,Public,Some("zack_issue"),Some("apply");
-"proposal.list",ProposalList,ProposalListInput,ProposalListOutput,Read,Public,Some("zack_issue"),Some("execute");
-"proposal.resolve",ProposalResolve,ProposalResolveInput,ProposalResolveOutput,Write,Public,Some("zack_issue"),Some("apply");
-"page.get",PageGet,PageGetInput,PageGetOutput,Read,Public,Some("zack_memory"),Some("execute");
-"page.save",PageSave,PageSaveInput,PageSaveOutput,Write,Public,Some("zack_memory"),Some("apply");
-"page.history",PageHistory,PageHistoryInput,PageHistoryOutput,Read,Public,Some("zack_memory"),Some("execute");
-"fact.list",FactList,FactListInput,FactListOutput,Read,Public,Some("zack_memory"),Some("execute");
-"fact.record",FactRecord,FactRecordInput,FactRecordOutput,Write,Public,Some("zack_memory"),Some("apply");
-"graph.get",GraphGet,GraphGetInput,GraphGetOutput,Read,Public,Some("zack_memory"),Some("execute");
-"graph.link",GraphLink,GraphLinkInput,GraphLinkOutput,Write,Public,Some("zack_memory"),Some("apply");
-"skill.export",SkillExport,SkillExportInput,SkillExportOutput,Read,Public,Some("zack_memory"),Some("execute");
-"request.list",RequestList,RequestListInput,RequestListOutput,Read,Public,Some("zack_request"),Some("execute");
-"request.ask",RequestAsk,RequestAskInput,RequestAskOutput,Write,Public,Some("zack_request"),Some("apply");
-"request.handoff",RequestHandoff,RequestHandoffInput,RequestHandoffOutput,Write,Public,Some("zack_request"),Some("apply");
-"request.claim",RequestClaim,RequestClaimInput,RequestClaimOutput,Write,Public,Some("zack_request"),Some("apply");
-"request.answer",RequestAnswer,RequestAnswerInput,RequestAnswerOutput,Write,Public,Some("zack_request"),Some("apply");
-"request.takeover",RequestTakeover,RequestTakeoverInput,RequestTakeoverOutput,Write,Public,Some("zack_request"),Some("apply");
-"request.deliver",RequestDeliver,RequestDeliverInput,RequestDeliverOutput,Write,Mixed,Some("zack_request"),Some("apply");
-"request.stop",RequestStop,RequestStopInput,RequestStopOutput,Destructive,Public,Some("zack_request"),Some("apply");
-"request.wait",RequestWait,RequestWaitInput,RequestWaitOutput,Read,Public,Some("zack_request"),Some("execute");
-"key.list",KeyList,KeyListInput,KeyListOutput,Read,Public,Some("zack_key"),Some("execute");
-"key.get",KeyGet,KeyGetInput,KeyGetOutput,Read,Public,Some("zack_key"),Some("execute");
-"key.collection",KeyCollection,KeyCollectionInput,KeyCollectionOutput,Write,Public,Some("zack_key"),Some("apply");
-"key.set",KeySet,KeySetInput,KeySetOutput,Write,Private,None,None;
-"key.request",KeyRequest,KeyRequestInput,KeyRequestOutput,Write,Public,Some("zack_key"),Some("apply");
-"key.grant",KeyGrant,KeyGrantInput,KeyGrantOutput,Write,Public,Some("zack_key"),Some("apply");
-"key.extend",KeyExtend,KeyExtendInput,KeyExtendOutput,Write,Public,Some("zack_key"),Some("apply");
-"key.revoke",KeyRevoke,KeyRevokeInput,KeyRevokeOutput,Destructive,Public,Some("zack_key"),Some("apply");
-"key.redeem",KeyRedeem,KeyRedeemInput,KeyRedeemOutput,Write,Private,None,None;
-"key.ssh",KeySsh,KeySshInput,KeySshOutput,Write,Public,Some("zack_key"),Some("apply");
-"key.receive",KeyReceive,KeyReceiveInput,KeyReceiveOutput,Destructive,Private,None,None;
-"connector.list",ConnectorList,ConnectorListInput,ConnectorListOutput,Read,Public,Some("zack_connector"),Some("execute");
-"connector.save",ConnectorSave,ConnectorSaveInput,ConnectorSaveOutput,Write,Public,Some("zack_connector"),Some("apply");
+"prime",Prime,PrimeInput,PrimeOutput,Read,Public,true;
+"ops",Ops,OpsInput,OpsOutput,Read,Public,true;
+"search",Search,SearchInput,SearchOutput,Read,Public,true;
+"directory",Directory,DirectoryInput,DirectoryOutput,Read,Public,true;
+"session.beat",SessionBeat,SessionBeatInput,SessionBeatOutput,Write,Public,false;
+"inbox.list",InboxList,InboxListInput,InboxListOutput,Read,Public,true;
+"event.list",EventList,EventListInput,EventListOutput,Read,Public,true;
+"event.undo",EventUndo,EventUndoInput,EventUndoOutput,Destructive,Public,true;
+"project.list",ProjectList,ProjectListInput,ProjectListOutput,Read,Public,true;
+"project.save",ProjectSave,ProjectSaveInput,ProjectSaveOutput,Write,Public,true;
+"milestone.save",MilestoneSave,MilestoneSaveInput,MilestoneSaveOutput,Write,Public,true;
+"cycle.save",CycleSave,CycleSaveInput,CycleSaveOutput,Write,Public,true;
+"label.save",LabelSave,LabelSaveInput,LabelSaveOutput,Write,Public,true;
+"view.save",ViewSave,ViewSaveInput,ViewSaveOutput,Write,Public,true;
+"contact.list",ContactList,ContactListInput,ContactListOutput,Read,Public,true;
+"contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,true;
+"note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
+"issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
+"issue.get",IssueGet,IssueGetInput,IssueGetOutput,Read,Public,true;
+"issue.create",IssueCreate,IssueCreateInput,IssueCreateOutput,Write,Public,true;
+"issue.update",IssueUpdate,IssueUpdateInput,IssueUpdateOutput,Write,Public,true;
+"issue.transition",IssueTransition,IssueTransitionInput,IssueTransitionOutput,Write,Public,true;
+"issue.relate",IssueRelate,IssueRelateInput,IssueRelateOutput,Write,Public,true;
+"issue.comment",IssueComment,IssueCommentInput,IssueCommentOutput,Write,Public,true;
+"proposal.list",ProposalList,ProposalListInput,ProposalListOutput,Read,Public,true;
+"proposal.resolve",ProposalResolve,ProposalResolveInput,ProposalResolveOutput,Write,Public,false;
+"page.get",PageGet,PageGetInput,PageGetOutput,Read,Public,true;
+"page.save",PageSave,PageSaveInput,PageSaveOutput,Write,Public,true;
+"page.history",PageHistory,PageHistoryInput,PageHistoryOutput,Read,Public,true;
+"fact.list",FactList,FactListInput,FactListOutput,Read,Public,true;
+"fact.record",FactRecord,FactRecordInput,FactRecordOutput,Write,Public,true;
+"request.list",RequestList,RequestListInput,RequestListOutput,Read,Public,true;
+"request.ask",RequestAsk,RequestAskInput,RequestAskOutput,Write,Public,true;
+"request.handoff",RequestHandoff,RequestHandoffInput,RequestHandoffOutput,Write,Public,true;
+"request.claim",RequestClaim,RequestClaimInput,RequestClaimOutput,Write,Public,true;
+"request.answer",RequestAnswer,RequestAnswerInput,RequestAnswerOutput,Write,Public,true;
+"request.deliver",RequestDeliver,RequestDeliverInput,RequestDeliverOutput,Write,Mixed,true;
+"request.stop",RequestStop,RequestStopInput,RequestStopOutput,Destructive,Public,true;
+"request.wait",RequestWait,RequestWaitInput,RequestWaitOutput,Read,Public,true;
+"key.list",KeyList,KeyListInput,KeyListOutput,Read,Public,true;
+"key.get",KeyGet,KeyGetInput,KeyGetOutput,Read,Public,true;
+"key.collection",KeyCollection,KeyCollectionInput,KeyCollectionOutput,Write,Public,true;
+"key.set",KeySet,KeySetInput,KeySetOutput,Write,Private,false;
+"key.request",KeyRequest,KeyRequestInput,KeyRequestOutput,Write,Public,true;
+"key.grant",KeyGrant,KeyGrantInput,KeyGrantOutput,Write,Public,false;
+"key.extend",KeyExtend,KeyExtendInput,KeyExtendOutput,Write,Public,false;
+"key.revoke",KeyRevoke,KeyRevokeInput,KeyRevokeOutput,Destructive,Public,false;
+"key.redeem",KeyRedeem,KeyRedeemInput,KeyRedeemOutput,Write,Private,false;
+"key.ssh",KeySsh,KeySshInput,KeySshOutput,Write,Public,true;
+"key.receive",KeyReceive,KeyReceiveInput,KeyReceiveOutput,Destructive,Private,false;
+"connector.list",ConnectorList,ConnectorListInput,ConnectorListOutput,Read,Public,true;
+"connector.save",ConnectorSave,ConnectorSaveInput,ConnectorSaveOutput,Write,Public,false;
 }
 
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
-pub fn op_spec(name: &str) -> Option<OpSpec> {
-    operation(name).map(Operation::spec)
+/// Everything `ops` tells about: the operations, and `key.call` beside them.
+pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
+    OPERATIONS.iter().chain([&CALLED])
 }
-pub fn list_ops(name: Option<&str>, kind: Option<Kind>, mcp: bool) -> Vec<OpSpec> {
-    // Answered beside the operations, so only its name finds it.
-    if name == Some(crate::KEY_CALL) {
-        return vec![crate::key_call_spec()];
-    }
-    OPERATIONS
-        .iter()
-        .filter(|o| name.is_none_or(|n| n == o.name) && kind.is_none_or(|k| k == o.kind))
-        .filter_map(|o| if mcp { o.mcp_spec() } else { Some(o.spec()) })
-        .collect()
+/// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
+static CALLED: Operation = Operation {
+    name: KEY_CALL,
+    kind: Kind::Destructive,
+    channel: OpChannel::Public,
+    listed: true,
+    input: schema::<KeyCallInput>,
+    output: schema::<KeyCallOutput>,
+    decode: |_| Err(ErrorCode::InvalidInput),
+    accepts_reply: |_| false,
+};
+/// The answer of `ops` to an agent: the names, or what one operation takes.
+pub fn ops_for_agents(input: &OpsInput) -> Option<Value> {
+    let Some(name) = &input.name else {
+        let names: Vec<_> = described()
+            .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))
+            .map(|op| op.name)
+            .collect();
+        return Some(json!({ "names": names }));
+    };
+    let op = described().find(|op| op.name == name && op.tool().is_some())?;
+    Some(op.told(true, input.output == Some(true)))
 }
 
 impl Input {
@@ -190,7 +220,6 @@ impl Input {
             ProposalList(v) => v.limit,
             PageHistory(v) => v.limit,
             FactList(v) => v.limit,
-            GraphGet(v) => v.limit,
             RequestList(v) => v.limit,
             RequestWait(v) => v.limit,
             KeyList(v) => v.limit,

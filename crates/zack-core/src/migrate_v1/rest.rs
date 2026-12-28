@@ -1040,7 +1040,7 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
     Ok(Outcome::Added(index))
 }
 
-/// The same edge `graph.link` would record, with the child as its source.
+/// The edge between an issue and its parent, with the child as its source.
 async fn link(
     tx: &mut crate::Tx<'_>,
     workspace: Id,

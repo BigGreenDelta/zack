@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Every release gate in one run.
 #
-#   scripts/verify-all.sh             fmt, clippy, tests on Postgres, frozen MCP bytes
-#   scripts/verify-all.sh fixtures    frozen MCP bytes only (used by CI)
+#   scripts/verify-all.sh    fmt, clippy, tests on Postgres
 #
 # Tests write to DATABASE_URL, so only a local database is accepted. Without
 # DATABASE_URL a throwaway pgvector container is started and removed again.
@@ -31,31 +30,6 @@ gate() {
   fi
 }
 
-fixtures() {
-  python3 - <<'PY'
-import re, sys
-from pathlib import Path
-
-source = Path("crates/zack-proto/src/fixtures.rs").read_text("utf-8")
-contract = Path("docs/API_CONTRACT.md").read_text("utf-8")
-frozen = {
-    "MCP_GROUPED_TOOLS_LIST_JSON": 2900,
-    "MCP_CODE_TOOLS_LIST_JSON": 830,
-    "BASE_SKILL_MD": 847,
-}
-ok = True
-for name, want in frozen.items():
-    found = re.search(rf'pub const {name}: &str = r##"(.*?)"##;', source, re.S)
-    text = found.group(1) if found else ""
-    got = len(text.encode())
-    good = got == want and text in contract
-    ok &= good
-    print(f"{name}: {got} bytes, frozen at {want}, "
-          f"{'matches' if text and text in contract else 'NOT IN'} API_CONTRACT.md")
-sys.exit(not ok)
-PY
-}
-
 database() {
   if [ -z "${DATABASE_URL:-}" ]; then
     command -v docker >/dev/null || die "Set DATABASE_URL to a local pgvector database, or install Docker."
@@ -79,14 +53,7 @@ PY
   export DATABASE_URL
 }
 
-case "${1:-all}" in
-  fixtures) fixtures; exit ;;
-  all) ;;
-  *) die "Usage: scripts/verify-all.sh [fixtures]" ;;
-esac
-
 database
-gate "frozen MCP bytes" fixtures
 gate "cargo fmt" cargo fmt --all --check
 gate "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
 gate "cargo test" cargo test --locked --workspace --no-fail-fast

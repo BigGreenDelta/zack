@@ -506,8 +506,8 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
-        GraphGet GraphLink SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
-        RequestTakeover RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
+        RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
+        RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
@@ -617,47 +617,6 @@ async fn receipt_of(
     })
 }
 
-/// The name under which a whole batch keeps its receipt.
-const BATCH: &str = "apply";
-
-/// Bind the key of a batch to exactly these items. Each item keeps its own receipt, so a retry
-/// answers from those. A reservation without a result binds its payload just the same: whoever
-/// holds the key under another digest gets a conflict, never a second payload.
-pub(crate) async fn prepare_batch(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    outer_key: &str,
-    items: &[(Input, String)],
-) -> Result<(), ErrorCode> {
-    let mut bytes = Vec::with_capacity(items.len());
-    for (input, _) in items {
-        bytes.push(canonical_bytes(input)?);
-    }
-    let mut parts: Vec<&[u8]> = vec![BATCH.as_bytes()];
-    for ((input, key), bytes) in items.iter().zip(&bytes) {
-        parts.extend([input.name().as_bytes(), key.as_bytes(), &bytes[..]]);
-    }
-    let digest: [u8; 32] = match receipt_of(tx, call, BATCH, &parts, outer_key).await? {
-        Found::New(digest) => digest,
-        Found::Same(_) => return Ok(()),
-        Found::Other => return Err(IdempotencyConflict),
-    };
-    sqlx::query(
-        "INSERT INTO operation_receipts(workspace_id,caller_connection_id,idempotency_key,op,keyed_digest,safe_result_ref,original_seq)
-         SELECT $1,$2,$3,$4,$5,$6,sync_seq FROM workspaces WHERE id=$1",
-    )
-    .bind(call.auth.workspace)
-    .bind(call.auth.connection)
-    .bind(outer_key)
-    .bind(BATCH)
-    .bind(digest.as_slice())
-    .bind(serde_json::json!({ "batch": items.len() }))
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(())
-}
-
 async fn hide_parent(tx: &mut Tx<'_>, viewer: &Viewer, issue: &mut Issue) -> Result<(), ErrorCode> {
     if let Some(parent) = issue.parent
         && concealed(tx, viewer, &object("issue", parent)).await?
@@ -741,28 +700,10 @@ async fn replayed(
             crate::issues::redact_proposal(tx, viewer, &mut value).await?;
             json(&IssueOrProposal::Proposal { value })
         }
-        Input::GraphLink(_) => {
-            let edge: GraphEdge = unjson(result)?;
-            let open: Option<bool> = sqlx::query_scalar(
-                "SELECT scope='workspace' OR owner_id=$3 FROM memory_edges WHERE workspace_id=$1 AND id=$2",
-            )
-            .bind(viewer.workspace)
-            .bind(edge.id)
-            .bind(viewer.reader())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db)?;
-            if open == Some(true) {
-                json(&edge)
-            } else {
-                Err(NotFound)
-            }
-        }
         Input::RequestAsk(_)
         | Input::RequestHandoff(_)
         | Input::RequestClaim(_)
         | Input::RequestAnswer(_)
-        | Input::RequestTakeover(_)
         | Input::RequestStop(_) => {
             json(&crate::requests::replayed(tx, viewer, unjson(result)?).await?)
         }
@@ -838,8 +779,6 @@ async fn replayed(
         | Input::PageGet(_)
         | Input::PageHistory(_)
         | Input::FactList(_)
-        | Input::GraphGet(_)
-        | Input::SkillExport(_)
         | Input::RequestList(_)
         | Input::RequestWait(_)
         | Input::KeyList(_)

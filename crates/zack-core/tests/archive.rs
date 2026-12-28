@@ -1,0 +1,459 @@
+//! What steps aside, by hand or by itself, and how it comes back.
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{path::Path, time::Duration};
+use tokio::time::Instant;
+use zack_core::{Core, Envelope, Output, Principal, sweep, sync};
+use zack_proto::{ErrorCode::*, *};
+
+mod common;
+
+fn id() -> String {
+    Id::new_v4().to_string()
+}
+
+struct World {
+    pool: PgPool,
+    core: Core,
+    ada: Principal,
+    agent: Principal,
+}
+impl World {
+    async fn new() -> Self {
+        let url = std::env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://zack:zack@127.0.0.1:54517/zack_v2".into());
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&url)
+            .await
+            .expect("local Postgres");
+        let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        zack_core::run_migrations(&pool, &migrations).await.unwrap();
+        let ada = common::workspace(&pool).await;
+        let agent: Id = sqlx::query_scalar(
+            "INSERT INTO actors(workspace_id,name,handle,kind,owner_id) VALUES($1,'Bot','bot','agent',$2) RETURNING id",
+        )
+        .bind(ada.workspace)
+        .bind(ada.actor)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let connection = sqlx::query_scalar(
+            "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'test','test','') RETURNING id",
+        )
+        .bind(ada.workspace)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent = Principal {
+            actor: agent,
+            connection,
+            ..ada
+        };
+        let core = Core::new(pool.clone(), None);
+        Self {
+            pool,
+            core,
+            ada,
+            agent,
+        }
+    }
+    async fn call(&self, who: Principal, op: &str, input: Value) -> Result<Value, ErrorCode> {
+        let op = operation(op).unwrap();
+        let envelope = Envelope {
+            input: op.parse(input.to_string().as_bytes(), true)?,
+            idempotency_key: (op.kind != Kind::Read).then(id),
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        match self.core.dispatch(who, envelope, deadline).await? {
+            Output::Public(v) => Ok(v),
+            _ => panic!("unexpected secret"),
+        }
+    }
+    async fn ok(&self, op: &str, input: Value) -> Value {
+        let shown = input.to_string();
+        let done = self.call(self.ada, op, input).await;
+        done.unwrap_or_else(|e| panic!("{op} failed with {e:?}: {shown}"))
+    }
+    async fn sql(&self, sql: &str) {
+        let query = sqlx::query(sql).bind(self.ada.workspace);
+        query.execute(&self.pool).await.unwrap();
+    }
+    async fn project(&self, name: &str) -> String {
+        let project = id();
+        let input = json!({"id":project,"expected":"0","name":name,"slug":name.to_lowercase(),
+            "tier":"firma","health":"unknown","archived":false});
+        self.ok("project.save", input).await;
+        project
+    }
+    async fn issue(&self, fields: Value) -> String {
+        let issue = id();
+        let input = json!({"id":issue,"fields":fields,"mode":"commit"});
+        self.ok("issue.create", input).await;
+        issue
+    }
+    /// Change one issue as it is now.
+    async fn patch(&self, who: Principal, issue: &str, patch: Value) -> Result<Value, ErrorCode> {
+        let rev = self.row(issue).await["rev"].clone();
+        let input = json!({"id":issue,"expected":rev,"patch":patch});
+        self.call(who, "issue.update", input).await
+    }
+    async fn rows(&self) -> Vec<Value> {
+        let page = sync::sync_page(&self.pool, self.ada, Seq::ZERO, None, Some(500), None);
+        let page = json!(page.await.unwrap());
+        page["objects"].as_array().unwrap().clone()
+    }
+    /// A record as a new replica gets it.
+    async fn row(&self, id: &str) -> Value {
+        let rows = self.rows().await;
+        let row = rows.into_iter().find(|r| r["id"] == id);
+        row.map_or(Value::Null, |r| r["data"].clone())
+    }
+    async fn listed(&self) -> usize {
+        let page = self.ok("issue.list", json!({})).await;
+        page["items"].as_array().unwrap().len()
+    }
+    /// Save a project as it is now, with these fields changed.
+    async fn save(&self, project: &str, fields: Value) {
+        let mut input = self.row(project).await;
+        input["expected"] = input["rev"].take();
+        input.as_object_mut().unwrap().remove("rev");
+        for (k, v) in fields.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        self.ok("project.save", input).await;
+    }
+    async fn last(&self) -> Value {
+        self.ok("event.list", json!({"limit":1})).await["items"][0].clone()
+    }
+    async fn sweep(&self) -> u32 {
+        let swept = sweep::sweep_workspace(&self.core, self.ada.workspace);
+        swept.await.unwrap().quiet
+    }
+    async fn age(&self) {
+        self.sql("UPDATE projects SET quiet_from=now()-interval '15 days',updated_at=now()-interval '15 days' WHERE workspace_id=$1").await;
+        for table in ["issues", "comments", "pages", "memory_facts"] {
+            self.sql(&format!(
+                "UPDATE {table} SET updated_at=now()-interval '15 days' WHERE workspace_id=$1"
+            ))
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_archived_issue_leaves_the_lists_and_comes_back_whole() {
+    let w = World::new().await;
+    let parent = w.issue(json!({"title":"Parent"})).await;
+    let child = w.issue(json!({"title":"Child","parent":parent})).await;
+    let comment = id();
+    let input = json!({"id":comment,"issue":parent,"body":"Keep this"});
+    w.ok("issue.comment", input).await;
+
+    let away = json!({"archived":true});
+    assert_eq!(
+        w.patch(w.agent, &parent, away.clone()).await,
+        Err(Forbidden)
+    );
+    w.patch(w.ada, &parent, away).await.unwrap();
+    assert_eq!(w.listed().await, 1);
+    assert_eq!(w.row(&parent).await["archived"], true);
+    let gone = json!({"ref":format!("issue:{parent}")});
+    assert_eq!(
+        w.call(w.ada, "issue.get", gone.clone()).await,
+        Err(NotFound)
+    );
+    let title = json!({"title":"No"});
+    assert_eq!(w.patch(w.ada, &parent, title).await, Err(NotFound));
+    let title = json!({"title":"Child of an archived issue"});
+    w.patch(w.ada, &child, title).await.unwrap();
+
+    w.patch(w.ada, &parent, json!({"archived":false}))
+        .await
+        .unwrap();
+    assert_eq!(w.listed().await, 2);
+    assert_eq!(w.row(&comment).await["body"], "Keep this");
+    assert_eq!(w.row(&parent).await["archived"], Value::Null);
+    let back = w.last().await;
+    assert_eq!(back["op"], "issue.update");
+    w.ok("event.undo", json!({"event_id":back["id"]})).await;
+    assert_eq!(w.row(&parent).await["archived"], true);
+}
+
+#[tokio::test]
+async fn an_issue_comes_back_where_it_still_fits() {
+    let w = World::new().await;
+    let (a, b) = (w.project("A").await, w.project("B").await);
+    let parent = w.issue(json!({"title":"Parent","project":a})).await;
+    let child = json!({"title":"Child","project":a,"parent":parent});
+    let child = w.issue(child).await;
+    w.sql("UPDATE issues SET status='backlog',expires_at=now()-interval '1 day' WHERE workspace_id=$1").await;
+    w.patch(w.ada, &child, json!({"archived":true}))
+        .await
+        .unwrap();
+    w.patch(w.ada, &parent, json!({"project":b})).await.unwrap();
+    w.patch(w.ada, &child, json!({"archived":false}))
+        .await
+        .unwrap();
+    let back = w.row(&child).await;
+    assert_eq!(
+        (&back["parent"], &back["project"]),
+        (&Value::Null, &json!(a))
+    );
+    let until: Time = serde_json::from_value(back["expires_at"].clone()).unwrap();
+    assert!(until > chrono::Utc::now() + chrono::Duration::days(6));
+}
+
+#[tokio::test]
+async fn an_issue_whose_creation_was_undone_is_in_no_archive() {
+    let w = World::new().await;
+    let issue = w.issue(json!({"title":"Oops"})).await;
+    let made = w.last().await;
+    w.ok("event.undo", json!({"event_id":made["id"]})).await;
+    assert_eq!(w.row(&issue).await, Value::Null);
+    let back = json!({"id":issue,"expected":"2","patch":{"archived":false}});
+    assert_eq!(w.call(w.ada, "issue.update", back).await, Err(NotFound));
+}
+
+#[tokio::test]
+async fn a_quiet_project_steps_aside_and_any_change_in_it_brings_it_back() {
+    let w = World::new().await;
+    let (still, busy, shut) = (
+        w.project("Still").await,
+        w.project("Busy").await,
+        w.project("Shut").await,
+    );
+    let issue = w.issue(json!({"title":"Later","project":still})).await;
+    let due = json!({"title":"Due","project":busy,"due_on":"2027-06-01"});
+    w.issue(due).await;
+    let inside = w.issue(json!({"title":"Inside","project":shut})).await;
+    w.save(&shut, json!({"archived":true})).await;
+    assert_eq!(w.sweep().await, 0, "two weeks have to pass");
+
+    let page = id();
+    let input = json!({"id":page,"expected":"0","slug":"notes","title":"Notes","markdown":"Text",
+        "project":still,"purpose":"knowledge","scope":"workspace"});
+    w.ok("page.save", input).await;
+    let changes = [
+        (
+            "fact.record",
+            json!({"page":page,"text":"We sell in Austria","kind":"decision",
+                "source_ref":format!("issue:{issue}"),"valid_from":"2026-12-01T09:00:00Z"}),
+        ),
+        (
+            "issue.comment",
+            json!({"issue":issue,"body":"Still wanted"}),
+        ),
+        (
+            "issue.create",
+            json!({"mode":"commit","fields":{"title":"New","project":still}}),
+        ),
+        (
+            "contact.save",
+            json!({"expected":"0","project":still,"name":"Grace"}),
+        ),
+    ];
+    for (op, mut input) in changes {
+        w.age().await;
+        w.sql("UPDATE contacts SET updated_at=now()-interval '15 days' WHERE workspace_id=$1")
+            .await;
+        assert_eq!(w.sweep().await, 1, "before {op}");
+        assert_eq!(w.last().await["op"], "sweep.quiet");
+        assert_eq!(w.row(&still).await["archived"], true);
+        assert_eq!(w.row(&busy).await["archived"], false);
+        assert_eq!(w.sweep().await, 0);
+        input["id"] = json!(id());
+        w.ok(op, input).await;
+        assert_eq!(w.row(&still).await["archived"], false, "after {op}");
+    }
+    let input = json!({"id":id(),"issue":inside,"body":"Still talking"});
+    w.ok("issue.comment", input).await;
+    assert_eq!(w.row(&shut).await["archived"], true, "a person did that");
+}
+
+#[tokio::test]
+async fn a_recent_decision_or_an_open_question_keeps_a_project() {
+    let w = World::new().await;
+    let project = w.project("Asked").await;
+    let issue = w.issue(json!({"title":"Later","project":project})).await;
+    let page = id();
+    let input = json!({"id":page,"expected":"0","slug":"notes","title":"Notes","markdown":"Text",
+        "project":project,"purpose":"knowledge","scope":"workspace"});
+    w.ok("page.save", input).await;
+    w.age().await;
+    let input = json!({"id":id(),"page":page,"text":"We sell in Austria","kind":"decision",
+        "source_ref":format!("issue:{issue}"),"valid_from":"2026-12-01T09:00:00Z"});
+    w.ok("fact.record", input).await;
+    assert_eq!(w.sweep().await, 0, "a decision");
+    let ask = json!({"id":id(),"to":w.ada.actor,"issue":issue,"question":"Which region?",
+        "deadline":chrono::Utc::now()+chrono::Duration::days(3)});
+    w.call(w.agent, "request.ask", ask).await.unwrap();
+    w.age().await;
+    w.sql("UPDATE requests SET updated_at=now()-interval '15 days' WHERE workspace_id=$1")
+        .await;
+    assert_eq!(w.sweep().await, 0, "a question");
+}
+
+#[tokio::test]
+async fn work_in_an_archived_project_is_in_no_list_and_blocks_nothing() {
+    let w = World::new().await;
+    let project = w.project("Shut").await;
+    let blocker = w.issue(json!({"title":"Blocker","project":project,"assignee":w.agent.actor}));
+    let blocker = blocker.await;
+    let next = w.issue(json!({"title":"Next"})).await;
+    let input = json!({"id":blocker,"expected":"1","to":next,"relation":"blocks","remove":false});
+    w.ok("issue.relate", input).await;
+    w.save(&project, json!({"archived":true})).await;
+    let drafts = json!({"filter":{"include_drafts":true}});
+    for input in [json!({}), drafts] {
+        assert_eq!(w.ok("issue.list", input).await["total_count"], 1);
+    }
+    let brief = w.call(w.agent, "prime", json!({})).await.unwrap();
+    assert_eq!(brief["open"], json!([]));
+    let rev = w.row(&next).await["rev"].clone();
+    let start = json!({"id":next,"expected":rev,"status":"in_progress"});
+    w.ok("issue.transition", start).await;
+    let seen = async |issue: &str| {
+        let found = w.ok("issue.get", json!({"ref":format!("issue:{issue}")}));
+        found.await["relations"].as_array().unwrap().len()
+    };
+    assert_eq!((seen(&next).await, seen(&blocker).await), (0, 1));
+}
+
+#[tokio::test]
+async fn contacts_of_an_archived_project_are_listed_with_the_archived_ones() {
+    let w = World::new().await;
+    let project = w.project("Shut").await;
+    let input = json!({"id":id(),"expected":"0","project":project,"name":"Grace"});
+    w.ok("contact.save", input).await;
+    let listed = async |input: Value| w.ok("contact.list", input).await["total_count"].clone();
+    assert_eq!(listed(json!({})).await, 1);
+    w.save(&project, json!({"archived":true})).await;
+    assert_eq!(listed(json!({})).await, 0);
+    assert_eq!(listed(json!({"archived":true})).await, 1);
+    assert_eq!(
+        listed(json!({"project":project})).await,
+        1,
+        "opened directly"
+    );
+}
+
+#[tokio::test]
+async fn the_sweep_leaves_archived_projects_alone() {
+    let w = World::new().await;
+    let (still, shut) = (w.project("Still").await, w.project("Shut").await);
+    let mut later = vec![];
+    for project in [&still, &shut] {
+        let issue = json!({"title":"Later","project":project});
+        later.push(w.issue(issue).await);
+    }
+    w.sql("UPDATE issues SET status='backlog',expires_at=now()+interval '1 day' WHERE workspace_id=$1").await;
+    w.save(&shut, json!({"archived":true})).await;
+    w.age().await;
+    assert_eq!(w.sweep().await, 1);
+    w.sql("UPDATE issues SET expires_at=now()-interval '1 day' WHERE workspace_id=$1")
+        .await;
+    // Something else ends in the quiet project.
+    w.sql(&format!(
+        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,issue_id,body,deadline)
+         SELECT $1,'ask',creator_id,creator_id,'pending',id,
+           '{{\"type\":\"ask\",\"question\":\"Which?\",\"options\":[]}}',now()-interval '1 hour'
+         FROM issues WHERE workspace_id=$1 AND id='{}'",
+        later[0]
+    ))
+    .await;
+    let swept = sweep::sweep_workspace(&w.core, w.ada.workspace);
+    let swept = swept.await.unwrap();
+    assert_eq!((swept.requests, swept.backlog), (1, 0));
+    assert_eq!(w.row(&still).await["archived"], true, "nobody touched it");
+
+    // Back again, their backlog has a week.
+    let input = json!({"id":id(),"issue":later[0],"body":"Still wanted"});
+    w.ok("issue.comment", input).await;
+    w.save(&shut, json!({"archived":false})).await;
+    w.sweep().await;
+    for issue in &later {
+        assert_eq!(w.row(issue).await["status"], "backlog");
+    }
+    w.sql("UPDATE projects SET quiet_from=now()-interval '8 days' WHERE workspace_id=$1")
+        .await;
+    w.sweep().await;
+    for issue in &later {
+        assert_eq!(w.row(issue).await["status"], "canceled");
+    }
+}
+
+#[tokio::test]
+async fn an_issue_comes_back_only_after_its_project() {
+    let w = World::new().await;
+    let project = w.project("Shut").await;
+    let issue = w.issue(json!({"title":"Inside","project":project})).await;
+    w.patch(w.ada, &issue, json!({"archived":true}))
+        .await
+        .unwrap();
+    let away = json!({"event_id":w.last().await["id"]});
+    w.save(&project, json!({"archived":true})).await;
+    let back = json!({"archived":false});
+    let refused = zack_core::access::explained(async {
+        let refused = w.patch(w.ada, &issue, back.clone()).await;
+        (refused, zack_core::access::wrong_field())
+    });
+    assert_eq!(refused.await, (Err(InvalidInput), Some("archived")));
+    assert!(w.call(w.ada, "event.undo", away).await.is_err());
+    w.save(&project, json!({"archived":false})).await;
+    w.patch(w.ada, &issue, back).await.unwrap();
+}
+
+#[tokio::test]
+async fn whoever_works_on_an_issue_hears_that_it_was_archived() {
+    let w = World::new().await;
+    let issue = json!({"title":"Mine","assignee":w.agent.actor});
+    let issue = w.issue(issue).await;
+    let since = w.last().await["seq"].clone();
+    let away = json!({"archived":true});
+    w.patch(w.ada, &issue, away).await.unwrap();
+    let page = w.call(w.agent, "request.wait", json!({"since":since}));
+    let page = page.await.unwrap();
+    assert_eq!(page["items"][0]["text"], "archived", "{page}");
+}
+
+#[tokio::test]
+async fn an_issue_leaves_a_side_behind_that_its_project_no_longer_has() {
+    let w = World::new().await;
+    let project = w.project("Shop").await;
+    w.save(&project, json!({"tier":"produkt"})).await;
+    for undo in [false, true] {
+        let issue = json!({"title":"Sell","project":project,"side":"sales"});
+        let issue = w.issue(issue).await;
+        w.patch(w.ada, &issue, json!({"archived":true}))
+            .await
+            .unwrap();
+        let away = w.last().await["id"].clone();
+        w.save(&project, json!({"tier":"firma"})).await;
+        if undo {
+            w.ok("event.undo", json!({"event_id":away})).await;
+        } else {
+            let back = json!({"archived":false});
+            w.patch(w.ada, &issue, back).await.unwrap();
+        }
+        let back = w.row(&issue).await;
+        assert_eq!(
+            (&back["archived"], &back["side"]),
+            (&json!(null), &json!(null))
+        );
+        w.save(&project, json!({"tier":"produkt"})).await;
+    }
+}
+
+#[tokio::test]
+async fn bringing_back_what_is_there_renews_nothing() {
+    let w = World::new().await;
+    let issue = w.issue(json!({"title":"Later"})).await;
+    w.sql("UPDATE issues SET status='backlog',expires_at=now()+interval '1 hour' WHERE workspace_id=$1").await;
+    let before = w.row(&issue).await["expires_at"].clone();
+    w.patch(w.ada, &issue, json!({"archived":false}))
+        .await
+        .unwrap();
+    assert_eq!(w.row(&issue).await["expires_at"], before);
+}

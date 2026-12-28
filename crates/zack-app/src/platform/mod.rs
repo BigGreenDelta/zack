@@ -5,14 +5,17 @@
 mod alone;
 mod bench;
 pub mod context;
+mod desk;
 pub mod frame;
 pub mod glass;
 mod install;
 pub mod leave;
 pub mod links;
 pub mod menu;
+pub mod moving;
 pub mod notify;
 mod owned;
+mod tidy;
 pub mod update;
 pub mod window;
 
@@ -35,6 +38,9 @@ pub struct Shell {
     pub notes: notify::Notes,
     pub rehearsal: notify::Rehearsal,
     pub update: update::Update,
+    /// This copy does not run from where it can stay, but from this disk image if it has a name.
+    pub(crate) away: Option<PathBuf>,
+    moved: bool,
     /// The context menu Rune asks us to draw where the system has none.
     pub menu: Option<context::Open>,
     pub(crate) window: Option<WindowHandle>,
@@ -66,6 +72,26 @@ pub fn boot() {
     update::boot();
     rune::set_app_id(APP_ID);
     rune::url_schemes([SCHEME]);
+}
+
+/// `zack-app --listener <rest>` is what Windows starts at login: `zack.exe <rest>` from the folder of
+/// this program, without the black window it would open by itself. It waits for nothing.
+#[cfg(windows)]
+pub fn listener() -> Option<std::process::ExitCode> {
+    use std::process::{ExitCode, Stdio};
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != "--listener" {
+        return None;
+    }
+    let started = std::env::current_exe().and_then(|exe| {
+        crate::signin::behind(exe.with_file_name("zack.exe"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    });
+    Some(ExitCode::from(u8::from(started.is_err())))
 }
 
 /// Flags for pictures and tests must not depend on this device, nor leave anything on it.
@@ -113,8 +139,14 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         app = app.keep_running().on_close_request(leave::hide);
     }
     #[cfg(target_os = "linux")]
-    std::thread::spawn(install::refresh);
+    std::thread::spawn(|| install::refresh(false));
+    #[cfg(windows)]
+    std::thread::spawn(install::tidy);
+    moving::arrive();
     let handle = app.handle();
+    if cfg!(unix) {
+        tidy::start(handle.clone(), dir.clone());
+    }
     notify::on_click(handle.clone());
     alone::listen(&handle);
     leave::on_signal(handle.clone());
@@ -122,12 +154,18 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     let shell = handle.clone();
     app.on_window(move |w| {
         let w = w.clone();
+        #[cfg(windows)]
+        if let Some((at, size)) = w.placement().and_then(|p| place.fit(&p)) {
+            w.resize_instant(size);
+            w.set_position(at);
+        }
         let (place, updates, here) = (place.clone(), shell.clone(), here.clone());
         shell.update(move |s: &mut State, _: &mut Tx| {
             s.shell.leave = here;
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
+            moving::look(s);
             s.shell.update.start(updates);
         });
     })
@@ -141,6 +179,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         window::save(s);
         s.shell.update.quitting();
         alone::done();
+        moving::open(s);
     })
 }
 
@@ -165,7 +204,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
     let ended = leave::poll(s);
-    dressed | linked | updated | asked | ended
+    let offered = moving::poll(s);
+    dressed | linked | updated | asked | ended | offered
 }
 
 #[cfg(test)]

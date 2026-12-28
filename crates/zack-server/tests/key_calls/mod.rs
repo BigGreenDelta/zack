@@ -776,7 +776,7 @@ async fn the_answer_comes_without_the_key() {
         assert_eq!(echo.header("x-zack-status"), "200");
         // The other way out.
         let input = json!({ "op": "key.call", "input": get("/echo"), "idempotency_key": "mcp-echo-00000001" });
-        let (whole, failed) = shop.tool("/mcp", "zack_key", input).await;
+        let (whole, failed) = shop.tool("/mcp", "zack_write", input).await;
         assert!(!failed, "{whole}");
         clean(whole["data"]["body"].as_str().unwrap());
         assert_eq!(whole["data"]["headers"], json!(headers));
@@ -911,9 +911,7 @@ async fn only_the_installation_itself_uses_a_key() {
     let copied = shop.agent.text("access_token");
     let input = get("/v1/refunds");
     let redeem = json!({ "refs": [shop.key], "leases": [shop.lease().await["id"]] });
-    let grouped =
-        json!({ "op": "key.call", "input": input, "idempotency_key": "stolen-call-000001" });
-    let single = json!({ "writes": [{ "op": "key.call", "input": input }], "idempotency_key": "stolen-call-000002" });
+    let tool = json!({ "op": "key.call", "input": input, "idempotency_key": "stolen-call-000001" });
     let kind = "application/json";
     let send = async |path: &str, kind: &str, body: &Value, who: (&str, &str)| {
         let request = Request::post(path)
@@ -934,15 +932,10 @@ async fn only_the_installation_itself_uses_a_key() {
             let refused = send(path, kind, body, who).await.is(403);
             assert!(refused.body.contains("installation proof"), "{path}");
         }
-        for (path, name, arguments) in [
-            ("/mcp", "zack_key", &grouped),
-            ("/mcp/code", "apply", &single),
-        ] {
-            let call = tool_call(name, arguments.clone());
-            let (value, failed) = tool_result(&send(path, kind, &call, who).await.is(200));
-            assert!(failed, "{path}: {value}");
-            assert_eq!(value["error"]["code"], "forbidden", "{path}");
-        }
+        let call = tool_call("zack_write", tool.clone());
+        let (value, failed) = tool_result(&send("/mcp", kind, &call, who).await.is(200));
+        assert!(failed, "{value}");
+        assert_eq!(value["error"]["code"], "forbidden");
     }
     let page = Request::post("/api/v1/key/call")
         .header(header::COOKIE, &shop.cookie)
@@ -1115,7 +1108,7 @@ async fn an_older_cli_gets_the_answers_it_knows() {
 }
 
 #[tokio::test]
-async fn a_call_works_over_mcp_inside_the_key_tool() {
+async fn a_call_works_over_mcp() {
     let shop = Shop::new("bearer").await;
     shop.release(false).await;
     let (ops, failed) = shop
@@ -1123,56 +1116,47 @@ async fn a_call_works_over_mcp_inside_the_key_tool() {
         .tool_full(
             &shop.lab,
             "/mcp",
-            "zack_workspace",
+            "zack_read",
             json!({ "op": "ops", "input": { "name": "key.call" } }),
         )
         .await;
     assert!(!failed);
-    let spec = &ops["data"]["items"][0];
-    assert!(
-        spec["input_schema"]["properties"]["url"].is_object(),
-        "{ops}"
-    );
+    let fields = &ops["data"]["input"]["properties"];
+    assert!(fields["url"].is_object(), "{ops}");
     let mut input = get("/echo");
     let once = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000001" });
-    let (value, failed) = shop.tool("/mcp", "zack_key", once.clone()).await;
+    let (value, failed) = shop.tool("/mcp", "zack_write", once.clone()).await;
     assert!(!failed, "{value}");
     assert_eq!(value["data"]["status"], 200);
     let body = value["data"]["body"].as_str().unwrap();
     assert!(body.starts_with("[REDACTED]|") && !value.to_string().contains(KEY));
-    let (value, failed) = shop.tool("/mcp", "zack_key", once).await;
+    let (value, failed) = shop.tool("/mcp", "zack_write", once).await;
     assert!(failed && value["error"]["code"] == "consumed", "{value}");
     let bare = json!({ "op": "key.call", "input": input });
-    let (value, failed) = shop.tool("/mcp", "zack_key", bare).await;
+    let (value, failed) = shop.tool("/mcp", "zack_write", bare).await;
     assert!(failed, "{value}");
-
-    // The code surface takes it as the only write.
-    input["url"] = json!("/binary");
-    let write = json!({ "op": "key.call", "input": input });
-    let (value, failed) = shop
-        .tool(
-            "/mcp/code",
-            "apply",
-            json!({ "writes": [write], "idempotency_key": "mcp-call-00000002" }),
-        )
-        .await;
-    assert!(!failed, "{value}");
-    assert_eq!(value["results"][0]["data"]["body_base64"], "//4A");
+    // Whoever allows the reading tool for good allows no call with it.
+    let read = json!({ "op": "key.call", "input": input });
     let before = shop.service.seen().len();
-    let (value, failed) = shop
-        .tool(
-            "/mcp/code",
-            "apply",
-            json!({ "writes": [write, write], "idempotency_key": "mcp-call-00000003" }),
-        )
-        .await;
-    assert!(failed, "{value}");
+    let (value, failed) = shop.tool("/mcp", "zack_read", read).await;
+    assert!(
+        failed && value.to_string().contains("zack_write"),
+        "{value}"
+    );
     assert_eq!(shop.service.seen().len(), before);
+
+    // What is no text arrives as base64.
+    input["url"] = json!("/binary");
+    let binary =
+        json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000002" });
+    let (value, failed) = shop.tool("/mcp", "zack_write", binary).await;
+    assert!(!failed, "{value}");
+    assert_eq!(value["data"]["body_base64"], "//4A");
 
     // One value of any size does not fit an agent.
     let input = get("/huge");
-    let large = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000004" });
-    let (value, failed) = shop.tool("/mcp", "zack_key", large).await;
+    let large = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000003" });
+    let (value, failed) = shop.tool("/mcp", "zack_write", large).await;
     assert!(failed, "{value}");
     assert!(value.to_string().contains("too large"), "{value}");
 }

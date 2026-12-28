@@ -214,3 +214,61 @@ fn enter_takes_the_name_after_an_at_and_sends_nothing() {
     ui.keys(" l");
     assert!(ui.s().mentions().is_none());
 }
+
+/// How lists are shown is a setting of this device, like the theme. A workspace that closes or
+/// comes back changes nothing about it.
+#[test]
+fn the_list_comes_back_as_it_was_left() {
+    let dir = std::env::temp_dir().join(format!("zack-list-{}", uuid::Uuid::new_v4()));
+    let again = || State::mock().with_prefs(dir.join("theme"));
+    let shown = |s: &State| (s.board, s.group, s.sort);
+    let mut ui = Ui::new();
+    ui.0.state = again();
+    for (act, want) in [
+        (Act::SortBy(By::Due), (false, By::Status, By::Due)),
+        (Act::GroupBy(By::Project), (false, By::Project, By::Due)),
+        (Act::Board(true), (true, By::Project, By::Due)),
+        (Act::Sample, (true, By::Project, By::Due)),
+        (Act::Sounds, (true, By::Project, By::Due)),
+        (Act::SortBy(By::Priority), (true, By::Project, By::Priority)),
+    ] {
+        ui.act(act);
+        assert_eq!(shown(ui.s()), want);
+        assert_eq!(shown(&again()), want, "after a restart");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_private_issue_has_its_lock_in_the_list_and_on_its_card() {
+    let mut ui = Ui::new();
+    let locks = |ui: &Ui| {
+        let all = ui.0.elements();
+        all.iter()
+            .filter(|e| e.key.as_deref() == Some("lock"))
+            .count()
+    };
+    for board in [false, true] {
+        ui.act(Act::Board(board));
+        let before = locks(&ui);
+        ui.0.update(|s, _| s.db.issue_mut("Z-38").unwrap().private = true);
+        ui.0.frame(0.5);
+        assert_eq!(locks(&ui), before + 1, "board: {board}");
+        ui.0.update(|s, _| s.db.issue_mut("Z-38").unwrap().private = false);
+        ui.0.frame(0.5);
+    }
+}
+
+#[test]
+fn a_project_in_the_sidebar_answers_a_right_click_like_its_row() {
+    let mut ui = Ui::new();
+    let mut claim = |key: &str| {
+        let all = ui.0.elements();
+        let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+        let [x, y, w, h] = e.expect(key).rect;
+        ui.0.secondary_down(x + w / 2.0, y + h / 2.0);
+        ui.0.secondary_claim()
+    };
+    assert_eq!(claim("nav-project-checkout"), "app");
+    assert_ne!(claim("nav-Views"), "app");
+}

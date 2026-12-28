@@ -221,13 +221,11 @@ fn participant() -> request::Ctx {
     request::Ctx {
         auth: auth(),
         target_human: true,
-        parent_released: true,
         has_capability: false,
         eligible: true,
         auto_release: false,
         receiving_owner: true,
         requester_owner: false,
-        pending_child: false,
         proof_valid: true,
         batch_validated: true,
     }
@@ -236,7 +234,7 @@ fn open(kind: RequestKind) -> request::Event {
     request::Event::Open {
         kind,
         target: Some(id(2)),
-        deadline: (kind != RequestKind::Takeover).then_some(auth().now + Duration::days(1)),
+        deadline: Some(auth().now + Duration::days(1)),
         fallback: false,
         form: (kind == RequestKind::Handoff).then_some(Form::Text),
     }
@@ -270,13 +268,9 @@ fn ask_fallback_and_deadlines() {
 }
 #[test]
 fn human_decisions_and_key_approval_are_distinct() {
-    use RequestState::{Answered, Approved, Rejected, Revoked};
+    use RequestState::{Approved, Rejected, Revoked};
     use request::{Event::*, step};
-    for kind in [
-        RequestKind::Approval,
-        RequestKind::Takeover,
-        RequestKind::Key,
-    ] {
+    for kind in [RequestKind::Approval, RequestKind::Key] {
         let mut c = participant();
         let pending = Some(step(None, open(kind), c).unwrap().0);
         assert_eq!(
@@ -292,14 +286,7 @@ fn human_decisions_and_key_approval_are_distinct() {
         c.auth.human = true;
         assert_eq!(step(pending, reject, c).unwrap().0.state, Rejected);
         let (s, effects) = step(pending, grant, c).unwrap();
-        assert_eq!(
-            s.state,
-            if kind == RequestKind::Takeover {
-                Answered
-            } else {
-                Approved
-            }
-        );
+        assert_eq!(s.state, Approved);
         assert_eq!(
             effects.contains(&request::Effect::Apply),
             kind == RequestKind::Approval
@@ -314,24 +301,14 @@ fn human_decisions_and_key_approval_are_distinct() {
     }
 }
 #[test]
-fn takeover_requires_live_parent_and_has_no_expiry() {
-    use request::{Event::*, step};
-    let mut c = participant();
-    let e = open(RequestKind::Takeover);
-    c.parent_released = false;
-    assert!(step(None, e, c).is_err());
-    c.parent_released = true;
-    let pending = Some(step(None, e, c).unwrap().0);
-    c.auth.now += Duration::days(10);
-    assert!(step(pending, Sweep, c).is_err());
-    c.auth.actor = id(2);
-    c.parent_released = false;
-    assert!(step(pending, Approve, c).is_err());
+fn nobody_opens_a_takeover_any_more() {
+    let opened = request::step(None, open(RequestKind::Takeover), participant());
+    assert_eq!(opened, Err(ErrorCode::InvalidInput));
 }
 #[test]
 fn handoff_claim_release_proof_and_credential_revocation() {
     use RequestState::{Delivered, PendingRelease, Released, Revoked};
-    use request::{Effect, Event::*, step};
+    use request::{Event::*, step};
     for form in [Form::Text, Form::Credential] {
         let mut c = participant();
         let mut s = step(None, open(RequestKind::Handoff), c).unwrap().0;
@@ -355,13 +332,6 @@ fn handoff_claim_release_proof_and_credential_revocation() {
         assert_eq!(step(Some(s), Claim, c).unwrap().0, released);
         assert_eq!(released.state, Released);
         assert_eq!(step(Some(released), Progress, c).unwrap().0, released);
-        assert_eq!(
-            step(Some(released), Takeover, c).unwrap().1,
-            [Effect::OpenChild]
-        );
-        c.pending_child = true;
-        assert!(step(Some(released), Deliver(form), c).is_err());
-        c.pending_child = false;
         c.proof_valid = false;
         assert!(step(Some(released), Deliver(form), c).is_err());
         c.proof_valid = true;

@@ -829,7 +829,7 @@ fn evidence_for_one_health_is_none_for_another() {
 fn a_new_page_asks_for_its_evidence() {
     let (fake, device) = with_an_agent();
     let mut ui = desk(&device);
-    run(&mut ui, Act::Wiki(Do::New(None)));
+    run(&mut ui, Act::Wiki(Do::New(None, false)));
     assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
     give(&mut ui, WORDS);
     submit(&mut ui);
@@ -1116,8 +1116,7 @@ fn a_new_issue_keeps_its_project_or_says_that_it_is_gone() {
 fn a_refused_private_issue_comes_back_private() {
     for way in ["at once", "behind a dialog", "after a restart"] {
         let (origin, fake) = serve();
-        let no = ("old-token".into(), "issue.create", 422, "invalid_input");
-        fake.lock().unwrap().denied.push(no);
+        deny(&fake, "issue.create", 400, "invalid_input");
         let device = Device::new(&origin);
         let mut ui = desk(&device);
         run(&mut ui, Act::New("Salaries".into()));
@@ -1126,7 +1125,7 @@ fn a_refused_private_issue_comes_back_private() {
         if way != "at once" {
             run(&mut ui, needs("Z-42"));
         }
-        wait(&mut ui, way, |s| {
+        wait(&mut ui, "the refusal", |s| {
             s.toast.as_ref().is_some_and(|t| t.warning)
         });
         if way != "at once" {

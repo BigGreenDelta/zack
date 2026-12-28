@@ -113,6 +113,11 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             prop(Glyph::Icon(&icons::PROJECT), "Project", "", Prop::Project),
         ]);
     }
+    if let [i] = found[..]
+        && !i.draft
+    {
+        out.push(away("Archive issue", Act::Archive(i.id.clone())));
+    }
     let running = |i: &&&Issue| !i.draft && i.stored.plain() != St::Done;
     let ids = lasting(found.iter().filter(running));
     if !ids.is_empty() {
@@ -134,7 +139,12 @@ fn page(s: &State, id: &str) -> Vec<Row> {
     let id = || id.to_string();
     let mut out = vec![
         row(&icons::PAGE, "Open", "", 0, Act::OpenPage(id())),
-        act("New page inside", &icons::PLUS, 1, Do::New(Some(id()))),
+        act(
+            "New page inside",
+            &icons::PLUS,
+            1,
+            Do::New(Some(id()), p.private),
+        ),
         act("Rename", &icons::PAGE, 1, Do::Rename(id())),
     ];
     if p.parent.is_some() {
@@ -228,8 +238,10 @@ fn app(s: &State) -> Vec<Row> {
     }
     let theme = Act::ThemePicker;
     let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
+    if s.shell.away.is_none() {
+        v.push(c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt));
+    }
     v.extend([
-        c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt),
         Row {
             also: "light dark color",
             ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)

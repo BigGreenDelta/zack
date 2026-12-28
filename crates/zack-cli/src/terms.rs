@@ -6,6 +6,7 @@
 //! nothing is started and the card asks a person to open the session.
 use crate::{
     error::{Error, Result},
+    os,
     seat::{self, Host, Mode, Seat},
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,8 @@ use std::{
     process::Command,
 };
 use zack_proto::Id;
+
+pub use crate::os::process;
 
 /// What a program that Zack starts gets to know. A list of what it may have, because a list of what
 /// to take away would miss the next token that somebody invents.
@@ -43,7 +46,10 @@ pub fn clean(command: &mut Command) -> &mut Command {
     command.env_clear();
     command.envs(std::env::vars_os().filter(|(name, _)| {
         name.to_str().is_some_and(|name| {
-            HANDED_ON.contains(&name) || name.starts_with("LC_") || name.starts_with("XDG_")
+            let is = |known: &&str| os::same_name(known, name);
+            HANDED_ON.iter().any(is)
+                || os::HANDED_ON.iter().any(is)
+                || ["LC_", "XDG_"].iter().any(|p| os::name_begins(name, p))
         })
     }))
 }
@@ -127,15 +133,10 @@ impl Allowed {
 /// are in its arguments, and it can be another one than at the time of the question.
 async fn codex_daemon(seat: &Seat) -> Result<(), String> {
     let socket = seat.config_dir().map(|dir| dir.join(seat::CODEX_DAEMON));
-    let Some(Ok(daemon)) = tokio::net::UnixStream::connect(socket.unwrap_or_default())
-        .await
-        .map(|line| line.peer_cred())
-        .ok()
-    else {
+    let Some(daemon) = os::listener_at(&socket.unwrap_or_default()).await else {
         return Ok(());
     };
-    let pid = daemon.pid().and_then(|pid| u32::try_from(pid).ok());
-    let (args, _) = pid
+    let (args, _) = daemon
         .and_then(process)
         .ok_or("Codex's background process is unknown")?;
     let mut now = Terms::default();
@@ -162,11 +163,11 @@ impl Terms {
         let mut terms = Self::default();
         // Where the client finds its own files.
         for (name, value) in env {
-            if name == "HOME" || name.starts_with("XDG_") {
+            if os::same_name(name, os::HOME) || name.starts_with("XDG_") {
                 terms.env.insert(name.clone(), value.clone());
             }
         }
-        if !terms.env.contains_key("HOME") {
+        if !terms.env.keys().any(|name| os::same_name(name, os::HOME)) {
             terms.unknown.push("its environment".into());
         }
         match host {
@@ -330,8 +331,11 @@ impl Terms {
             "CODEX_MANAGED_PACKAGE_ROOT",
             "CODEX_THREAD_ID",
         ];
+        /// Only on Windows: how its own background server will be asked to end.
+        const ENDS: &[&str] = &["CODEX_DAEMON_SHUTDOWN_FILE", "CODEX_DAEMON_SHUTDOWN_SOCKET"];
+        let fine = |n: &str| FINE.contains(&n) || cfg!(windows) && ENDS.contains(&n);
         let names = env.iter().map(|(name, _)| name);
-        let unknown = names.filter(|n| n.starts_with("CODEX") && !FINE.contains(&n.as_str()));
+        let unknown = names.filter(|n| n.starts_with("CODEX") && !fine(n));
         self.unknown.extend(unknown.cloned());
     }
     fn opencode(&mut self, dir: &Path, env: &[(String, String)]) {
@@ -537,88 +541,14 @@ fn digest(path: &Path) -> Option<Id> {
     Some(seat::short(&digest))
 }
 
-/// The arguments and the environment with which a process of this user was started. It may have
-/// changed neither, because no system tells that.
-pub fn process(pid: u32) -> Option<(Vec<String>, Env)> {
-    let (args, env) = raw(pid)?;
-    let text = |part: &[u8]| String::from_utf8_lossy(part).into_owned();
-    let pair = |part: &[u8]| {
-        let part = text(part);
-        let (name, value) = part.split_once('=')?;
-        Some((name.to_owned(), value.to_owned()))
-    };
-    Some((
-        args.iter().map(|a| text(a)).collect(),
-        env.iter().filter_map(|e| pair(e)).collect(),
-    ))
-}
-/// Names and values.
-type Env = Vec<(String, String)>;
-type Parts = Vec<Vec<u8>>;
-#[cfg(not(target_os = "macos"))]
-fn raw(pid: u32) -> Option<(Parts, Parts)> {
-    let parts = |name: &str| -> Option<Parts> {
-        let bytes = std::fs::read(format!("/proc/{pid}/{name}")).ok()?;
-        let bytes = bytes.strip_suffix(b"\0").unwrap_or(&bytes);
-        let parts = bytes.split(|b| *b == 0).map(<[u8]>::to_vec);
-        Some(if bytes.is_empty() {
-            vec![]
-        } else {
-            parts.collect()
-        })
-    };
-    Some((parts("cmdline")?, parts("environ").unwrap_or_default()))
-}
-#[cfg(target_os = "macos")]
-fn raw(pid: u32) -> Option<(Parts, Parts)> {
-    use std::ffi::{c_int, c_void};
-    unsafe extern "C" {
-        fn sysctl(
-            name: *mut c_int,
-            count: u32,
-            old: *mut c_void,
-            old_len: *mut usize,
-            new: *mut c_void,
-            new_len: usize,
-        ) -> c_int;
-    }
-    const CTL_KERN: c_int = 1;
-    const KERN_PROCARGS2: c_int = 49;
-    let mut name = [CTL_KERN, KERN_PROCARGS2, c_int::try_from(pid).ok()?];
-    // The most that the system lets a process start with.
-    let mut bytes = vec![0_u8; 1024 * 1024];
-    let mut len = bytes.len();
-    // SAFETY: `name` has three parts, and `len` is the size of `bytes`.
-    let failed = unsafe {
-        sysctl(
-            name.as_mut_ptr(),
-            3,
-            bytes.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if failed != 0 {
-        return None;
-    }
-    bytes.truncate(len);
-    // How many arguments, the path of the program, zeros, the arguments, the environment.
-    let (count, rest) = bytes.split_first_chunk::<4>()?;
-    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
-    let path = rest.iter().position(|b| *b == 0)?;
-    let rest = &rest[path..];
-    let rest = &rest[rest.iter().position(|b| *b != 0)?..];
-    let mut parts = rest.split(|b| *b == 0).map(<[u8]>::to_vec);
-    let args: Parts = parts.by_ref().take(count).collect();
-    let env = parts.take_while(|part| !part.is_empty()).collect();
-    (args.len() == count).then_some((args, env))
-}
 /// Without the program, and without the one that runs it if it is a script.
 pub fn own_args(args: &[String]) -> &[String] {
     let name = |arg: &String| {
         let name = Path::new(arg).file_name().and_then(OsStr::to_str);
-        name.unwrap_or_default().to_owned()
+        let name = name.unwrap_or_default();
+        name.strip_suffix(std::env::consts::EXE_SUFFIX)
+            .unwrap_or(name)
+            .to_owned()
     };
     let script = args.first().map(name);
     let script = script.is_some_and(|n| ["node", "bun", "deno"].contains(&n.as_str()));
@@ -631,7 +561,7 @@ mod tests {
 
     fn claude(line: &str, more: &[(&str, &str)]) -> Terms {
         let args: Vec<String> = line.split(' ').map(String::from).collect();
-        let mut env = vec![("HOME".to_owned(), "/home/ada".to_owned())];
+        let mut env = vec![(os::HOME.to_owned(), "/home/ada".to_owned())];
         env.extend(more.iter().map(|(n, v)| ((*n).into(), (*v).into())));
         Terms::new(Host::Claude, Path::new("/work"), &args, &env)
     }
@@ -643,7 +573,9 @@ mod tests {
             &[],
         );
         assert_eq!(terms.trouble(), None);
-        let kept = "--disallowedTools Bash Edit --tools  --add-dir /work/../b --model opus";
+        let dir = Path::new("/work").join("../b");
+        let dir = dir.display();
+        let kept = format!("--disallowedTools Bash Edit --tools  --add-dir {dir} --model opus");
         assert_eq!(terms.args.join(" "), kept);
         // The first words of the person are none of its limits.
         assert_eq!(
@@ -685,7 +617,7 @@ mod tests {
     fn codex_goes_on_only_after_a_plain_start() {
         let codex = |line: &str, more: &[(&str, &str)]| {
             let args: Vec<String> = line.split(' ').map(String::from).collect();
-            let mut env = vec![("HOME".to_owned(), "/home/ada".to_owned())];
+            let mut env = vec![(os::HOME.to_owned(), "/home/ada".to_owned())];
             env.extend(more.iter().map(|(n, v)| ((*n).into(), (*v).into())));
             Terms::new(Host::Codex, Path::new("/work"), &args, &env).trouble()
         };
@@ -719,6 +651,10 @@ mod tests {
         for name in ["CODEX_SANDBOX", "CODEX_API_KEY", "CODEX_SOMETHING_NEW"] {
             assert!(codex("Hello", &[(name, "1")]).is_some(), "{name}");
         }
+        for name in ["CODEX_DAEMON_SHUTDOWN_FILE", "CODEX_DAEMON_SHUTDOWN_SOCKET"] {
+            let known = codex("Hello", &[(name, "1")]).is_none();
+            assert_eq!(known, cfg!(windows), "{name}");
+        }
     }
     #[test]
     fn every_file_in_an_opencode_folder_counts() {
@@ -727,7 +663,7 @@ mod tests {
         let terms = |line: &str| {
             let args: Vec<String> = line.split(' ').map(String::from).collect();
             let env = [
-                ("HOME", "/home/ada"),
+                (os::HOME, "/home/ada"),
                 ("OPENCODE_CONFIG_DIR", dir.to_str().unwrap()),
             ];
             let env = env.map(|(n, v)| (n.to_owned(), v.to_owned()));
@@ -755,7 +691,7 @@ mod tests {
         let terms = claude(&format!("--settings {path}"), &[]);
         assert_eq!((terms.trouble(), terms.args.len()), (None, 2));
         let env = [
-            ("HOME".into(), "/home/ada".into()),
+            (os::HOME.into(), "/home/ada".into()),
             ("OPENCODE_CONFIG".into(), path.into()),
             ("OPENCODE_PASSWORD".into(), "hunter2".into()),
         ];
@@ -797,9 +733,10 @@ mod tests {
             .get_envs()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        assert!(names.contains(&"PATH".into()));
+        assert!(names.iter().any(|n| os::same_name(n, "PATH")));
         let fine = |n: &String| {
-            HANDED_ON.contains(&n.as_str()) || n.starts_with("LC_") || n.starts_with("XDG_")
+            let mut known = HANDED_ON.iter().chain(os::HANDED_ON);
+            known.any(|k| os::same_name(k, n)) || n.starts_with("LC_") || n.starts_with("XDG_")
         };
         assert!(names.iter().all(fine), "{names:?}");
     }

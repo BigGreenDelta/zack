@@ -32,6 +32,8 @@ pub struct Kept {
     /// The page the edit started from.
     pub base: Text,
     pub mine: Text,
+    /// It was a private page. If it becomes one of its own, that is private too.
+    pub private: bool,
     /// Why the server said no. `None` when somebody else changed the same place.
     pub why: Option<String>,
     /// The note and the source somebody typed as evidence for it. They stay with the edit whatever
@@ -60,11 +62,10 @@ pub(super) fn is_save(p: &Pending) -> bool {
 }
 
 /// Give the base of an edit every field the edit has, so an untouched one never looks changed.
-pub(super) fn complete_base(p: &mut Pending, before: &Value, rows: &[Row]) {
+pub(super) fn complete_base(p: &mut Pending, before: &Value, old: Option<&Row>) {
     if !p.input["base"].is_object() {
         return;
     }
-    let old = rows.iter().find(|r| p.input["id"] == r.id.as_str());
     for f in FIELDS {
         if p.input["base"].get(f).is_none() {
             let v = match (before.get(f), old) {
@@ -366,6 +367,7 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
         page: input["id"].as_str()?.into(),
         base,
         mine,
+        private: input["scope"] == "private",
         why,
         proof: Some(&input["evidence"])
             .filter(|e| e.is_object())
@@ -531,10 +533,15 @@ impl Worker {
             }
             let mut sent = p.clone();
             sent.input = p.request();
-            match self
-                .call(&sent, &attempt.key, attempt.restores.as_deref())
-                .await
-            {
+            // Nobody knows here who may read the page. What the server has of it comes first.
+            let reply = match p.input["scope"].is_null() {
+                true => Err(stale()),
+                false => {
+                    let restores = attempt.restores.as_deref();
+                    self.call(&sent, &attempt.key, restores).await
+                }
+            };
+            match reply {
                 Err(Fail::No(e))
                     if e["code"] == "stale_revision" && p.input["base"].is_object() =>
                 {
@@ -829,6 +836,9 @@ impl Worker {
         let news = self.store.work(&k.page, |w| {
             let mut input = text(&k.mine);
             (input["id"], input["base"]) = (json!(k.page), text(&k.base));
+            if k.private {
+                input["scope"] = json!("private");
+            }
             let proof = k.proof.as_ref();
             let proof = proof.map(|[note, source]| json!({"note": note, "source_ref": source}));
             if let Some(e) = &proof {
@@ -924,8 +934,8 @@ impl Worker {
     }
 }
 
-/// A page nobody but this machine knows yet, as a row of the replica.
-pub(super) fn row(p: &Pending, id: &str) -> Row {
+/// A page nobody but this machine knows yet, as the replica would have it.
+pub(super) fn row(p: &Pending) -> Value {
     let mut data = p.input.clone();
     if let Some(o) = data.as_object_mut() {
         for k in ["base", "own", "from", "expected", "archived"] {
@@ -933,10 +943,5 @@ pub(super) fn row(p: &Pending, id: &str) -> Row {
         }
     }
     data["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
-    Row {
-        kind: "page".into(),
-        id: id.into(),
-        rev: "0".into(),
-        data,
-    }
+    data
 }

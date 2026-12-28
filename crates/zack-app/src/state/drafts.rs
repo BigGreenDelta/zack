@@ -146,7 +146,7 @@ impl State {
         if let Some(i) = self.db.issue(id) {
             return (i.number().into(), i.title.clone());
         }
-        let here = |p: &&Page| p.remote.as_ref().is_some_and(|r| r.id == id);
+        let here = |p: &&Arc<Page>| p.remote.as_ref().is_some_and(|r| r.id == id);
         let page = self.db.pages.iter().find(here);
         (
             String::new(),
@@ -217,7 +217,7 @@ impl State {
                 };
                 all.add(kind, &[&d.to_string()]);
             }
-            for p in list("proofs") {
+            for p in list("proofs").into_iter().chain(list("fields")) {
                 all.add("change", &[&p.to_string()]);
             }
             for p in list("refused") {
@@ -874,7 +874,7 @@ mod tests {
             Act::OpenProject("import".into()),
             Act::OpenPage("payments".into()),
             Act::OpenPage("import".into()),
-            Act::Wiki(Do::New(None)),
+            Act::Wiki(Do::New(None, false)),
             Act::Wiki(Do::Archive("import".into())),
             Act::Wiki(Do::History),
             Act::Wiki(Do::More),
