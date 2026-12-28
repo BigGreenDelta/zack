@@ -359,7 +359,7 @@ pub(crate) fn not_json() -> Response {
     let mut problem = Problem::new(ErrorCode::InvalidInput, "This address takes JSON only.");
     problem.0.next_step = "Send it with Content-Type: application/json.".into();
     let mut reply = problem.into_response();
-    *reply.status_mut() = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    *reply.status_mut() = axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE;
     reply
 }
 /// JSON or a form post, by content type. Errors never repeat a submitted value.

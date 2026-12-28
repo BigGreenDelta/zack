@@ -2235,7 +2235,7 @@ mod tests {
             context: vec![],
             requester: String::new(),
             receiver: None,
-            machine: None,
+            gets: None,
             issue: None,
             keys: vec!["pay/KEY".into()],
             minutes: Some(60),
@@ -2246,6 +2246,7 @@ mod tests {
             unseen: false,
             stale: false,
             said: None,
+            by: None,
             expires: None,
         };
         let press = |d: &Decision, action: &str, minutes| {

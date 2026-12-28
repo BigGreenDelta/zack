@@ -713,6 +713,8 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "key.list",
     "key.get",
     "connector.list",
+    "contact.list",
+    "contact.save",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user

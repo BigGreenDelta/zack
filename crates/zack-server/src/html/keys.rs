@@ -461,7 +461,7 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
             let mut ids: Vec<Id> = kept.filter(|id| !shown.contains(id)).collect();
             let ticked = typed
                 .keys()
-                .filter_map(|k| k.strip_prefix(right)?.parse().ok());
+                .filter_map(|k| k.strip_prefix(right)?.parse::<Id>().ok());
             ids.extend(ticked);
             ids.sort_unstable();
             ids.dedup();
