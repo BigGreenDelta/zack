@@ -661,7 +661,7 @@ async fn durable_tap_recovery() {
     l.ask().await;
     let msg = l.last().await;
     l.fake.lock().unwrap().fail_member = true;
-    assert_eq!(l.press(&msg, "UA", "1").await.0, 503);
+    assert_eq!(l.press(&msg, "UA", "1").await.1["status"], "accepted");
     l.sql("UPDATE connector_deliveries SET received_at=now()-interval '1 minute' WHERE workspace_id=$1").await;
     let (a, b) = tokio::join!(
         crate::webhooks::recover_answer(&l.app, l.ws),

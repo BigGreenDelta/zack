@@ -954,12 +954,7 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
         .as_str()
         .is_some_and(|s| s.starts_with("zack.answer."))
     {
-        return tokio::time::timeout(
-            Duration::from_millis(2500),
-            answer_button(&app, team, nonce, &body, &payload),
-        )
-        .await
-        .map_err(|_| ErrorCode::Unavailable)?;
+        return answer_button(&app, team, nonce, &body, &payload).await;
     }
     let subject: Option<Id> = action["value"].as_str().and_then(|v| v.parse().ok());
     let safe = object!({ "type": "action", "subject": subject });
@@ -1121,6 +1116,14 @@ struct Tap {
     channel: String,
     ts: String,
 }
+fn tap_notice(status: &str, text: &str) -> Response {
+    json(
+        200,
+        object!({"status":status,"response_type":"ephemeral","replace_original":false,"text":text})
+            .to_string(),
+    )
+}
+
 async fn answer_button(
     app: &Arc<App>,
     team: &str,
@@ -1128,6 +1131,44 @@ async fn answer_button(
     body: &[u8],
     payload: &Value,
 ) -> Result<Response, Problem> {
+    // A timeout before confirmation must never be reported as a stored
+    // press. After commit, recovery owns it even if verification is slow.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+    let intake =
+        tokio::time::timeout_at(deadline, store_button(app, team, nonce, body, payload)).await;
+    let (ws, delivery) = match intake {
+        Ok(Ok((ws, Intake::New(id)))) => (ws, id),
+        Ok(Ok((_, Intake::Duplicate))) => {
+            return Ok(tap_notice("duplicate", "Zack already received this press."));
+        }
+        Ok(Err(err)) if err.0.code != ErrorCode::Unavailable => return Err(err),
+        _ => {
+            return Ok(tap_notice(
+                "retry",
+                "Zack could not confirm your answer. Please press again.",
+            ));
+        }
+    };
+    let app = app.clone();
+    let task = tokio::spawn(async move { process_answer(&app, ws, delivery).await });
+    let until = deadline.min(tokio::time::Instant::now() + Duration::from_millis(1200));
+    match tokio::time::timeout_at(until, task).await {
+        Ok(Ok(Ok(reply))) => Ok(reply),
+        Ok(Ok(Err(err))) if err.0.code != ErrorCode::Unavailable => Err(err),
+        _ => Ok(tap_notice(
+            "accepted",
+            "Zack saved your press. Your answer is being checked.",
+        )),
+    }
+}
+
+async fn store_button(
+    app: &Arc<App>,
+    team: &str,
+    nonce: &str,
+    body: &[u8],
+    payload: &Value,
+) -> Result<(Id, Intake), Problem> {
     use zack_proto::ErrorCode::*;
     let action = &payload["actions"][0];
     let (outbox, expected, digest, index) =
@@ -1168,7 +1209,7 @@ async fn answer_button(
         ts: ts.into(),
     };
     let safe = object!({"type":"answer","tap":tap});
-    let Intake::New(delivery) = intake(
+    let delivery = intake(
         &mut tx,
         ws,
         connector,
@@ -1176,17 +1217,9 @@ async fn answer_button(
         body,
         &safe,
     )
-    .await?
-    else {
-        return Ok(status("duplicate"));
-    };
+    .await?;
     tx.commit().await.map_err(db)?;
-    let app = app.clone();
-    let task = tokio::spawn(async move { process_answer(&app, ws, delivery).await });
-    match tokio::time::timeout(Duration::from_millis(1200), task).await {
-        Ok(v) => v.map_err(|_| Unavailable)?,
-        Err(_) => Ok(status("accepted")),
-    }
+    Ok((ws, delivery))
 }
 
 pub(crate) async fn recover_answer(app: &App, ws: Id) -> Result<(), ErrorCode> {

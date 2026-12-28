@@ -7,7 +7,7 @@ async fn stored_press_survives_an_outage_or_explains_why_it_closed() {
         l.ask().await;
         let msg = l.last().await;
         l.fake.lock().unwrap().fail_member = true;
-        assert_eq!(l.press(&msg, "UA", "1").await.0, 503);
+        assert_eq!(l.press(&msg, "UA", "1").await.1["status"], "accepted");
         for _ in 0..12 {
             l.sql("UPDATE connector_deliveries SET slack_next_attempt=now() WHERE workspace_id=$1")
                 .await;
@@ -136,7 +136,7 @@ async fn narrower_replica_leaves_new_pilot_work_and_presses_for_its_peer() {
     l.ask().await;
     let msg = l.last().await;
     l.fake.lock().unwrap().fail_member = true;
-    assert_eq!(l.press(&msg, "UA", "1").await.0, 503);
+    assert_eq!(l.press(&msg, "UA", "1").await.1["status"], "accepted");
     l.sql("UPDATE connector_deliveries SET slack_next_attempt=now() WHERE workspace_id=$1")
         .await;
     l.ask().await;
@@ -574,4 +574,38 @@ async fn health_and_settings_report_different_lists_without_overwriting_them() {
         let after: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
         assert_eq!(after["meta"]["slack"]["audience_mismatch"], mismatch);
     }
+}
+
+#[tokio::test]
+async fn ephemeral_response_distinguishes_unconfirmed_and_saved_presses() {
+    let l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    let mut tx = l.db.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(l.ws)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let (status, retry) = l.press(&msg, "UA", "1").await;
+    assert_eq!(status, 200);
+    assert_eq!(retry["status"], "retry");
+    assert_eq!(retry["response_type"], "ephemeral");
+    assert!(retry["text"].as_str().unwrap().contains("press again"));
+    tx.rollback().await.unwrap();
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM connector_deliveries WHERE workspace_id=$1")
+            .bind(l.ws)
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0);
+    l.fake.lock().unwrap().fail_member = true;
+    let (status, saved) = l.press(&msg, "UA", "2").await;
+    assert_eq!(status, 200);
+    assert_eq!(saved["status"], "accepted");
+    assert_eq!(saved["response_type"], "ephemeral");
+    assert!(saved["text"].as_str().unwrap().contains("saved your press"));
+    assert_eq!(saved["replace_original"], false);
+    assert!(!saved.to_string().contains("Proceed"));
 }
