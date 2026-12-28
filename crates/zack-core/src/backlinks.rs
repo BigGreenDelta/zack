@@ -112,9 +112,22 @@ impl Around {
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        let names: Vec<String> = names.iter().map(|name| literal(name)).collect();
         around.links = naming(tx, workspace, &names, Some(id)).await?;
         Ok(around)
+    }
+    /// The page is about to be put away or brought back, and with it everything that cites it.
+    pub async fn whole(
+        mut self,
+        tx: &mut Tx<'_>,
+        workspace: Id,
+        id: Id,
+        slug: &str,
+    ) -> Result<Self, ErrorCode> {
+        self.citing = true;
+        self.strands = strands(tx, workspace, &self.ids, true).await?;
+        self.links
+            .extend(naming(tx, workspace, &[slug.to_string()], Some(id)).await?);
+        Ok(self)
     }
     /// Around a project that is about to be saved and its pages, which texts name by its slug.
     /// `[[project:slug]]` can also mean a page, so pages with one of the names count as well. Unless
@@ -137,11 +150,7 @@ impl Around {
         .map_err(db)?;
         let mut around = Self::read(tx, workspace, ids, false).await?;
         if !matches!(slugs, [before, after] if before == after) {
-            let names: Vec<String> = slugs
-                .iter()
-                .map(|slug| literal(slug))
-                .flat_map(|slug| [format!("{slug}:"), format!("project:{slug}")])
-                .collect();
+            let names: Vec<_> = slugs.iter().map(|slug| slug.to_string()).collect();
             around.links = naming(tx, workspace, &names, None).await?;
         }
         Ok(around)
@@ -243,7 +252,7 @@ impl Around {
     }
 }
 
-/// Bring the search document and the links of a written issue or comment up to date.
+/// Bring the search document and the links of a written issue, comment or contact up to date.
 pub(crate) async fn refresh(
     tx: &mut Tx<'_>,
     origin: Origin,
@@ -270,17 +279,6 @@ pub(crate) async fn ends(
     name(tx, workspace, frame, told).await
 }
 
-/// A name as a pattern that matches only itself.
-fn literal(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        if c.is_ascii() && !c.is_ascii_alphanumeric() {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
 /// Pages other than `except` with one of these patterns inside a link, and where they lead. It may
 /// find too many of them: whether anything changed is compared.
 async fn naming(
@@ -293,11 +291,11 @@ async fn naming(
         return Ok(HashMap::new());
     }
     let ids: Vec<Id> = sqlx::query_scalar(
-        "SELECT id FROM pages WHERE workspace_id=$1 AND archived_at IS NULL AND id IS DISTINCT FROM $3
-           AND strpos(markdown,'[[')>0 AND markdown ~ $2",
+        "SELECT DISTINCT p.id FROM link_mentions m JOIN pages p ON p.workspace_id=m.workspace_id AND p.id=m.object_id
+         WHERE m.workspace_id=$1 AND m.kind='page' AND m.name=ANY($2) AND p.archived_at IS NULL AND p.id IS DISTINCT FROM $3",
     )
     .bind(workspace)
-    .bind(format!(r"\[\[[^][|]*({})", names.join("|")))
+    .bind(names)
     .bind(except)
     .fetch_all(&mut **tx)
     .await
@@ -384,7 +382,7 @@ async fn strands(
 ) -> Result<HashMap<Id, Strand>, ErrorCode> {
     let rows = sqlx::query(
         "WITH n AS MATERIALIZED (SELECT id,canonical_ref FROM memory_entities WHERE workspace_id=$1
-             AND kind IN ('page','issue','comment','project') AND object_id=ANY($2)),
+             AND kind IN ('page','issue','comment','project','contact') AND object_id=ANY($2)),
          near AS (SELECT id FROM memory_edges WHERE workspace_id=$1 AND from_id IN (SELECT id FROM n)
              UNION SELECT id FROM memory_edges WHERE workspace_id=$1 AND to_id IN (SELECT id FROM n)
              UNION SELECT id FROM memory_edges WHERE $3 AND workspace_id=$1

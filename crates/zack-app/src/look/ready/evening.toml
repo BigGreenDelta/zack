@@ -4,5 +4,3 @@ ground = "#0c0806"
 tint = "#d0a07a"
 accent = "#8f5a56"
 glass = 0
-contrast = 45
-corners = 120

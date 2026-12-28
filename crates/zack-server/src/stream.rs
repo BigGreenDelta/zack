@@ -2,7 +2,7 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller, allowed_origin},
-    db, text,
+    text,
 };
 use axum::{
     Router,
@@ -73,24 +73,15 @@ impl Feed {
             stale: true,
         }
     }
-    async fn head(&self) -> Result<(i64, i64), ErrorCode> {
-        let p = self.caller.principal;
-        let mut tx = self.app.scoped(p.workspace, p.actor).await?;
-        sqlx::query_as("SELECT sync_seq,access_epoch FROM workspaces WHERE id=$1")
-            .bind(p.workspace)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)
-    }
     /// `None` when the head did not move for this listener.
     async fn moved(&mut self) -> Result<Option<Hint>, ErrorCode> {
         // Access is checked on every wake, not only on a timer. A revocation is itself
         // a change, so it closes the stream it concerns at once.
-        auth::recheck(&self.app, &self.caller).await?;
+        let fresh = auth::recheck(&self.app, &self.caller).await?;
         if !self.changes {
             return Ok(None);
         }
-        let head = self.head().await?;
+        let head = (fresh.head, fresh.epoch);
         if self.last == Some(head) {
             return Ok(None);
         }
@@ -243,7 +234,8 @@ async fn stream(State(app): AppRef, request: Request) -> Result<Response, Proble
         None => query.since,
     };
     if parts.headers.contains_key(header::UPGRADE) {
-        // Browsers do not apply CORS to WebSockets, so the origin is checked here.
+        // Browsers do not apply CORS to WebSockets, so the origin is checked here. A session
+        // cookie had to name it already.
         if text(&parts.headers, "origin").is_some_and(|o| !allowed_origin(&app, o)) {
             return Err(ErrorCode::Forbidden.into());
         }

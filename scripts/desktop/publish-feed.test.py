@@ -16,7 +16,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 FILES = {
     "darwin-aarch64": "Zack-macos.zip",
     "darwin-x86_64": "Zack-macos.zip",
-    "windows-x86_64": "Zack-windows-x64.zip",
     "linux-x86_64-zst": "Zack-linux-x64.tar.zst",
     "linux-x86_64-appimage": "Zack-linux-x64.AppImage",
 }
@@ -152,7 +151,7 @@ def main():
     expect("a draft is not published", False, None, publish("0.2.0"), "not published")
     (d / ".draft").unlink()
     expect("the files of the release are checked before it is out", True, None,
-           run("publish-feed.py", "--verify", d, "v2-desktop-0.2.0"), "5 targets")
+           run("publish-feed.py", "--verify", d, "v2-desktop-0.2.0"), "4 targets")
     expect("the first release makes the channel", True, "0.2.0", publish("0.2.0"))
     asked = (hub / "asked").read_text()
     assert "release create app-updates --prerelease --latest=false" in asked
@@ -175,10 +174,10 @@ def main():
     # What must not get in.
     release("0.3.0", 10, seed=other)
     expect("a feed signed with another key", False, "0.2.1", publish("0.3.0"), "Installed apps refuse it")
-    release("0.3.1", 10, change=lambda f: f["release"]["targets"].pop("windows-x86_64"))
-    expect("a feed without Windows", False, "0.2.1", publish("0.3.1"), "Expected")
+    release("0.3.1", 10, change=lambda f: f["release"]["targets"].pop("darwin-x86_64"))
+    expect("a feed without one of the systems", False, "0.2.1", publish("0.3.1"), "Expected")
     d = release("0.3.2", 10)
-    (d / "Zack-windows-x64.zip").write_text("replaced later")
+    (d / "Zack-linux-x64.tar.zst").write_text("replaced later")
     expect("a file that was replaced", False, "0.2.1", publish("0.3.2"), "not the file that was signed")
     d = release("0.3.3", 10)
     (d / "Zack-linux-x64.AppImage").unlink()

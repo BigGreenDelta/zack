@@ -183,6 +183,9 @@ impl World {
             .await
             .unwrap();
         for table in [
+            "search_postings",
+            "search_sources",
+            "link_mentions",
             "search_documents",
             "memory_edges",
             "memory_entities",
@@ -223,6 +226,7 @@ fn draft(slug: &str, title: &str, markdown: &str) -> PageSaveInput {
         purpose: Purpose::Knowledge,
         scope: Scope::Workspace,
         evidence: None,
+        archived: None,
     }
 }
 /// The text of a page whose author lets this version leave the workspace.
@@ -240,6 +244,7 @@ fn edit(page: &Page) -> PageSaveInput {
         purpose: page.purpose,
         scope: page.scope,
         evidence: None,
+        archived: None,
     }
 }
 fn private(slug: &str, title: &str, markdown: &str) -> PageSaveInput {
@@ -877,7 +882,13 @@ async fn agents_stage_suggestions_instead_of_publishing() {
         )
     );
     assert_eq!((value.author, value.reviewer), (w.agent, w.bob));
-    assert_eq!(*value.input, TypedInput::PageSave(change.clone()));
+    // The proof keeps the page, not its name, which can mean another one tomorrow.
+    let source = format!("page:{}", page.id).parse().unwrap();
+    let kept = PageSaveInput {
+        evidence: Some(proof(source, Some("Restart the worker."))),
+        ..change.clone()
+    };
+    assert_eq!(*value.input, TypedInput::PageSave(kept.clone()));
     let left = value.expires_at - Utc::now();
     assert!(left > Duration::hours(167) && left <= Duration::hours(168));
     let (target, base, frozen): (Id, i64, serde_json::Value) =
@@ -889,7 +900,7 @@ async fn agents_stage_suggestions_instead_of_publishing() {
     assert_eq!((target, base), (page.id, 1));
     // The reviewer applies exactly what was frozen.
     let frozen: PageSaveInput = serde_json::from_value(frozen).unwrap();
-    assert_eq!(frozen, change);
+    assert_eq!(frozen, kept);
     assert!(w.find(w.bob, "Pinguin").await.is_empty());
     assert_eq!(
         read!(w, w.bob, pages::get, get(wiki("runbook"))).unwrap(),
@@ -1180,6 +1191,20 @@ async fn graph_links_are_versioned_and_directional() {
         (revived.id, revived.rev.get(), revived.removed),
         (edge.id, 3, false)
     );
+    w.done().await;
+}
+
+#[tokio::test]
+async fn search_keeps_revisions_without_a_current_document() {
+    let w = World::new().await;
+    let page = w.page(w.ada, "compass", "Navigation", "Norden").await;
+    w.sql(&format!(
+        "UPDATE pages SET rev=rev+1,markdown='Süden' WHERE workspace_id=$1 AND id='{}'",
+        page.id
+    ))
+    .await;
+    assert_eq!(sources(&w.find(w.bob, "Süden").await), [page_ref(&page)]);
+    assert!(w.find(w.bob, "Norden").await.is_empty());
     w.done().await;
 }
 
@@ -2771,6 +2796,21 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     old_edge(by_old, plan, "wikilink").await;
     old_edge(by_new, plan, "wikilink").await;
     migrate(7).await;
+    // The code of today also reads contacts. Their tables touch nothing that is tested here.
+    let contacts = std::fs::read_to_string(directory.join("0015_contacts.sql")).unwrap();
+    sqlx::raw_sql(&contacts).execute(&pool).await.unwrap();
+    // Exercise today's writer on both sides of 0008. Install only its derived
+    // indexes here so the pre-0008 audience still comes from 0007.
+    for file in [
+        "0020_link_mentions.sql",
+        "0021_search_candidates.sql",
+        "0022_search_backfill.sql",
+    ] {
+        sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 
     let rev = |n: i64| PageGetInput {
         r#ref: object("page", plan),
@@ -2905,7 +2945,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
             .total_count,
         2
     );
-    assert_eq!(tables(&pool).await, (43, 43));
+    assert_eq!(tables(&pool).await, (48, 48));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();

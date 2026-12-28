@@ -49,7 +49,7 @@ pub enum Accent {
     Cobalt,
     Emerald,
     Indigo,
-    /// Any colour a person chose. The shades a button or a link needs are worked out from it.
+    /// Any colour a look brings. Its shades are worked out.
     Own([u8; 3]),
 }
 impl Accent {
@@ -67,28 +67,27 @@ impl Accent {
             Accent::Cobalt => "Cobalt",
             Accent::Emerald => "Emerald",
             Accent::Indigo => "Indigo",
-            Accent::Own(_) => "Own color",
+            Accent::Own(_) => "",
         }
     }
-    /// One of the five by name, or any colour like `#6b84a8`.
+    /// `steel` or `#8f5a56`.
     pub fn parse(s: &str) -> Option<Self> {
-        if let Some(c) = crate::look::file::color(s) {
-            return Some(Self::of(c));
-        }
-        Self::ALL
-            .into_iter()
-            .find(|t| t.name().eq_ignore_ascii_case(s))
+        let named = |t: &Self| t.name().eq_ignore_ascii_case(s);
+        let own = || rune::hex(s).map(Self::of);
+        Self::ALL.into_iter().find(named).or_else(own)
     }
-    /// What [`Accent::parse`] reads back.
     pub fn text(self) -> String {
         match self {
-            Accent::Own(_) => crate::look::file::hex(self.reference()),
+            Accent::Own(_) => self.reference().hex()[..7].into(),
             named => named.name().to_lowercase(),
         }
     }
     pub fn of(color: Color) -> Self {
-        let ch = |x: f32| (crate::look::color::encode(x) * 255.0).round() as u8;
-        Accent::Own([color.r, color.g, color.b].map(ch))
+        let named = Self::ALL.into_iter().find(|a| a.reference() == color);
+        named.unwrap_or_else(|| {
+            let ch = |x: f32| (crate::look::encode(x) * 255.0).round() as u8;
+            Accent::Own([ch(color.r), ch(color.g), ch(color.b)])
+        })
     }
     /// The reference hue, shown only in the picker swatch.
     pub fn reference(self) -> Color {
@@ -212,8 +211,6 @@ pub struct Tokens {
     pub clear: Color,
     /// The surfaces are tints over a material of the system (`look.rs`).
     pub real: bool,
-    /// How round corners are, 1 as designed.
-    pub round: f32,
 }
 impl std::ops::Deref for Tokens {
     type Target = Base;
@@ -242,12 +239,7 @@ impl Tokens {
             on_line: a(0xFFFFFF, 0.5),
             clear: a(0x000000, 0.0),
             real: false,
-            round: 1.0,
         }
-    }
-    /// The radius of a row, a button, a card or a pane. Circles and marks keep theirs.
-    pub fn r(&self, points: f32) -> f32 {
-        points * self.round
     }
     pub fn bead(&self, b: Bead) -> Color {
         self.beads[b as usize]
@@ -625,36 +617,9 @@ fn base(t: Theme) -> Base {
     }
 }
 
-/// The shades of any colour: dark enough under white text, and never lost in the panel.
-fn own_accent(t: Theme, own: Color) -> AccentColors {
-    use crate::look::color::{blend, contrast, over, readable};
-    let b = base(t);
-    let below = [
-        b.panel_solid,
-        b.elevated_solid,
-        over(b.overlay, b.panel_solid),
-    ];
-    // White at 0.94, the second line of a filled button, needs 4.5:1 too.
-    let holds = |x: &Color| contrast(over(a(0xFFFFFF, 0.94), *x), *x) >= 4.55;
-    let steps = |to: Color| (0..=50).map(move |n| blend(own, to, n as f32 / 50.0));
-    let solid = if !holds(&own) {
-        steps(Color::BLACK).find(holds)
-    } else {
-        steps(Color::WHITE).find(|x| contrast(*x, b.panel_solid) >= 1.6)
-    };
-    let solid = solid.unwrap_or(own);
-    AccentColors {
-        solid,
-        hover: blend(solid, Color::BLACK, 0.1),
-        mark: readable(own, &below, 3.05, t.is_dark()),
-        ink: readable(own, &below, 4.55, t.is_dark()),
-        tint: own.alpha(if t.is_dark() { 0.18 } else { 0.1 }),
-    }
-}
-
 fn accent_colors(t: Theme, n: Accent) -> AccentColors {
     match (t, n) {
-        (_, Accent::Own(_)) => own_accent(t, n.reference()),
+        (_, Accent::Own(_)) => crate::look::accent(&base(t), t.is_dark(), n.reference()),
         (Theme::Light, Accent::Steel) => AccentColors {
             solid: c(0x4C658C),
             hover: c(0x435A7E),

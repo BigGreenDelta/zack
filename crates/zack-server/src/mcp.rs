@@ -4,8 +4,9 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    json,
+    is_json, json,
     keys::sha256,
+    not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -21,14 +22,15 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, task::JoinSet};
 use zack_core::{
     Deadline, Output, Tx,
-    access::{self, Viewer},
+    access::{self, Standing, Viewer, wrong_field},
+    rights::{self, Outline},
 };
 use zack_proto::{
     ApiError, ErrorCode, Id, Input, Kind, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON,
@@ -87,8 +89,10 @@ pub(crate) struct Hub {
 /// readable whenever a part of the text is served.
 struct Offload {
     text: String,
-    sources: Vec<(String, Id)>,
+    sources: Vec<Source>,
 }
+/// A record that a stored result rests on, and how much of it was open to the caller then.
+type Source = (String, Id, Standing);
 impl Default for Hub {
     fn default() -> Self {
         Self {
@@ -278,6 +282,9 @@ fn framed(id: &Value, outcome: Result<String, RpcError>) -> String {
 }
 
 async fn post(State(app): AppRef, surface: Surface, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     let peer = peer(&app, surface, &parts, &body).await?;
     let batch = body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[');
@@ -505,6 +512,8 @@ impl Named {
                 "issue.list" | "issue.get" | "issue.create" | "issue.update"
                 | "issue.transition" => Some("issue"),
                 "issue.comment" => Some("comment"),
+                "contact.list" | "contact.save" => Some("contact"),
+                "note.save" => Some("contact_note"),
                 "proposal.list" | "proposal.resolve" => Some("proposal"),
                 "page.get" | "page.save" => Some("page"),
                 "fact.list" | "fact.record" => Some("fact"),
@@ -525,8 +534,10 @@ impl Named {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
                         ("page", _) => self.rows.insert(access::object("page", id)),
-                        // Relations carry bare issue IDs.
-                        ("issue" | "children" | "parent" | "from" | "to", _) => {
+                        // A note quotes what was said to its contact.
+                        ("contact", _) => self.rows.insert(access::object("contact", id)),
+                        // Relations carry bare issue IDs, and so does the next step of a contact.
+                        ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
                         }
                         _ => false,
@@ -570,7 +581,8 @@ impl Named {
                         "items" | "id" | "current" | "outcome" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
-                        "value" | "proposal" => row,
+                        "value" | "proposal" | "contact" => row,
+                        "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
                         _ => None,
                     };
@@ -586,24 +598,35 @@ impl Named {
         self,
         tx: &mut Tx<'_>,
         viewer: &Viewer,
-    ) -> Result<Option<Vec<(String, Id)>>, ErrorCode> {
-        let mut found = BTreeSet::new();
-        let rows = self.rows.iter().map(|r| (r, true));
-        for (reference, quoted) in rows.chain(self.others.iter().map(|r| (r, false))) {
-            match access::resolve(tx, viewer, reference).await {
-                Ok(source) => {
-                    found.insert(source);
-                }
-                Err(ErrorCode::NotFound) => {
-                    let content = matches!(reference, Ref::Object { kind, .. }
-                        if kind == "issue" || kind == "page");
-                    if quoted && content {
-                        return Ok(None);
-                    }
-                }
-                Err(code) => return Err(code),
-            }
+    ) -> Result<Option<Vec<Source>>, ErrorCode> {
+        let references = self.rows.union(&self.others).cloned().collect();
+        let resolved = access::resolve_many(tx, viewer, &references).await?;
+        if self.rows.iter().any(|r| {
+            matches!(r, Ref::Object {kind,..} if matches!(&**kind, "issue" | "page" | "contact"))
+                && !resolved.contains_key(r)
+        }) {
+            return Ok(None);
         }
+        // A history names what was taken away. That can still become private.
+        let gone: Vec<(String, Id)> = references
+            .iter()
+            .filter(|r| !resolved.contains_key(r))
+            .filter_map(|r| match r {
+                Ref::Object { kind, id } => Some((kind.clone(), *id)),
+                _ => None,
+            })
+            .collect();
+        let standings = access::standings(tx, viewer, &gone).await?;
+        let gone = gone.into_iter().zip(standings);
+        let found: HashSet<Source> = gone
+            .filter(|(_, standing)| *standing == Standing::Archived)
+            .map(|((kind, id), standing)| (kind, id, standing))
+            .chain(
+                resolved
+                    .into_values()
+                    .map(|(kind, id)| (kind, id, Standing::Open)),
+            )
+            .collect();
         Ok(Some(found.into_iter().collect()))
     }
 }
@@ -617,12 +640,27 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 /// Whether the caller may still read everything a stored result quotes.
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
-    for (kind, id) in &offload.sources {
-        if !access::visible(&mut tx, &viewer, kind, *id).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let (open, gone): (Vec<_>, Vec<_>) = offload
+        .sources
+        .iter()
+        .partition(|(.., then)| *then == Standing::Open);
+    let references = open
+        .into_iter()
+        .map(|(kind, id, _)| Ref::Object {
+            kind: kind.clone(),
+            id: *id,
+        })
+        .collect();
+    let gone: Vec<_> = gone
+        .into_iter()
+        .map(|(k, id, _)| (k.clone(), *id))
+        .collect();
+    let now = access::standings(&mut tx, &viewer, &gone).await?;
+    Ok(!now.contains(&Standing::Hidden)
+        && access::resolve_many(&mut tx, &viewer, &references)
+            .await?
+            .len()
+            == references.len())
 }
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
@@ -850,7 +888,7 @@ fn typed(
         error.next_step = format!("Call {group} with op {name}.");
         return Err(error);
     }
-    let input = op
+    let mut input = op
         .parse(input.as_bytes(), false)
         .map_err(|code| match code {
             ErrorCode::InvalidInput => api::explain(op, input.as_bytes()),
@@ -865,6 +903,10 @@ fn typed(
             }
             code => problem(code, None),
         })?;
+    // A model reads this one, not a program.
+    if let Input::Prime(prime) = &mut input {
+        prime.lines.get_or_insert(true);
+    }
     Ok((op, input))
 }
 fn entry(reply: Reply) -> Result<Value, ErrorCode> {
@@ -902,12 +944,24 @@ async fn grouped(
     }
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());
-    match api::run(app, caller, op, input, args.idempotency_key, deadline, true).await {
+    let wanted = rights::outline(&input);
+    let needs = auth::needs(&input);
+    match api::run(
+        app,
+        caller,
+        op,
+        input,
+        args.idempotency_key,
+        deadline,
+        api::Source::Mcp,
+    )
+    .await
+    {
         Ok(reply) => Ok(Answer {
             value: entry(reply)?,
             ops: vec![op.name],
         }),
-        Err(code) => Err(api::failure(app, caller, op, code, id).await),
+        Err(code) => Err(api::failure(app, caller, (op, needs), code, id, wanted.as_ref()).await),
     }
 }
 fn check_key(key: Option<&str>) -> Result<(), ApiError> {
@@ -958,7 +1012,7 @@ async fn execute(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Ans
     for (n, (op, input)) in parsed.into_iter().enumerate() {
         let (app, caller) = (app.clone(), caller.clone());
         running.spawn(zack_core::READ_BATCH.scope(gate.clone(), async move {
-            let reply = api::run(&app, &caller, op, input, None, deadline, true).await;
+            let reply = api::run(&app, &caller, op, input, None, deadline, api::Source::Mcp).await;
             (n, reply.and_then(entry))
         }));
     }
@@ -1027,29 +1081,26 @@ async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, Ap
             error.next_step = "Send reads through execute.".into();
             return Err(error);
         }
-        if !caller.permits(op) || !caller.may_send(&input) {
-            return Err(at(api::failure(
-                app,
-                caller,
-                op,
-                ErrorCode::Forbidden,
-                None,
-            )
-            .await));
+        let id = api::object_id(item.input.get().as_bytes());
+        let needs = auth::needs(&input);
+        if !caller.permits(op) || !caller.meets(needs) {
+            let code = ErrorCode::Forbidden;
+            return Err(at(
+                api::failure(app, caller, (op, needs), code, id, None).await
+            ));
         }
         if total > 1 && alone(op, &input) {
             let mut error = at(invalid(format!("{} needs its own call.", op.name)));
             error.next_step = "Send this item alone with its own idempotency_key.".into();
             return Err(error);
         }
-        let id = api::object_id(item.input.get().as_bytes());
         if id.is_some_and(|id| !touched.insert(id)) {
             return Err(at(invalid("Two items change the same object.")));
         }
-        parsed.push((op, input, id));
+        let about = (id, rights::outline(&input));
+        parsed.push(((op, needs), input, about));
     }
     let ops: Vec<_> = parsed.iter().map(|(op, ..)| *op).collect();
-    let ids: Vec<_> = parsed.iter().map(|(.., id)| *id).collect();
     // A single item keeps the outer key, so it is the same write on every transport.
     let key = |n| {
         if total == 1 {
@@ -1058,11 +1109,11 @@ async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, Ap
             item_key(&args.idempotency_key, n)
         }
     };
-    let items = parsed
-        .into_iter()
-        .enumerate()
-        .map(|(n, (_, input, _))| (input, key(n)))
-        .collect();
+    let (mut items, mut about) = (vec![], vec![]);
+    for (n, (_, input, what)) in parsed.into_iter().enumerate() {
+        items.push((input, key(n)));
+        about.push(what);
+    }
     let mut principal = caller.principal;
     principal.private = false;
     let deadline = Deadline::now() + DEADLINE;
@@ -1072,9 +1123,11 @@ async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, Ap
         .await;
     let outputs = match done {
         Ok(outputs) => outputs,
-        Err((n, code)) => return Err(rejected(app, caller, (n, total), ops[n], code, ids[n]).await),
+        Err((n, code)) => {
+            return Err(rejected(app, caller, (n, total), ops[n], code, &about[n]).await);
+        }
     };
-    let names = ops.iter().map(|op| op.name).collect();
+    let names = ops.iter().map(|(op, _)| op.name).collect();
     let mut results = Vec::with_capacity(total);
     for (n, output) in outputs.into_iter().enumerate() {
         let reply = api::written(app, caller, output, &key(n)).await?;
@@ -1099,11 +1152,11 @@ async fn rejected(
     app: &App,
     caller: &Caller,
     (n, total): (usize, usize),
-    op: &Operation,
+    (op, needs): (&Operation, auth::Needs),
     code: ErrorCode,
-    id: Option<Id>,
+    (id, wanted): &(Option<Id>, Option<Outline>),
 ) -> ApiError {
-    let mut error = api::failure(app, caller, op, code, id).await;
+    let mut error = api::failure(app, caller, (op, needs), code, *id, wanted.as_ref()).await;
     let mut saved = "Nothing was applied.";
     match code {
         // The answer to a commit can get lost, so only a retry tells.
@@ -1111,8 +1164,8 @@ async fn rejected(
             saved = "It is not known whether the batch was applied.";
             error.next_step = "Repeat the same call with the same idempotency_key.".into();
         }
-        // The fields were already checked, so what is left is a write that opens a review.
-        ErrorCode::InvalidInput if total > 1 => {
+        // No field is wrong, so what is left is a write that opens a review.
+        ErrorCode::InvalidInput if total > 1 && wrong_field().is_none() => {
             error.message = "This item was refused. It may need a review of its own.".into();
             error.next_step = "Send this item alone with its own idempotency_key.".into();
         }
@@ -1134,7 +1187,7 @@ mod tests {
     #[test]
     fn catalog_bytes_survive_framing() {
         for (catalog, bytes) in [
-            (MCP_GROUPED_TOOLS_LIST_JSON, 2866),
+            (MCP_GROUPED_TOOLS_LIST_JSON, 2918),
             (MCP_CODE_TOOLS_LIST_JSON, 830),
         ] {
             let frame = framed(&json!(7), Ok(catalog.into()));

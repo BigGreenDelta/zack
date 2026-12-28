@@ -65,6 +65,9 @@ pub struct ServerConfig {
     pub release_base_url: Option<String>,
     /// PEM of the pinned Ed25519 release key.
     pub release_public_key: Option<String>,
+    /// Apple has notarized the disk image, so a browser download opens without a dead end.
+    /// The download page then leads with it.
+    pub release_notarized: bool,
     pub commit: Option<String>,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
@@ -86,6 +89,8 @@ impl ServerConfig {
             slack_client_id: get("ZACK_SLACK_CLIENT_ID"),
             release_base_url: get("ZACK_RELEASE_BASE_URL"),
             release_public_key: get("ZACK_RELEASE_PUBLIC_KEY"),
+            release_notarized: get("ZACK_RELEASE_NOTARIZED")
+                .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
         }
@@ -97,6 +102,7 @@ pub struct App {
     pub config: ServerConfig,
     pub(crate) keys: keys::KeyRing,
     pub(crate) limiter: private::Limiter,
+    pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     slack: slack::Api,
     home: OnceLock<Id>,
@@ -194,6 +200,7 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     let line = headers.get_all(name).iter().next_back()?.to_str().ok()?;
     line.rsplit(',').next().map(str::trim)
 }
+pub(crate) use zack_proto::card::{deceives, deceiving, hides, spelled};
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())
@@ -313,6 +320,20 @@ pub(crate) async fn read(request: Request) -> Result<(Parts, Bytes), Problem> {
         .map_err(|_| Problem::new(ErrorCode::TooLarge, "The request body exceeds 4 MiB."))?;
     Ok((parts, bytes))
 }
+/// A page of another site can send text without asking first, and text reads as JSON.
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
+    let kind = text(headers, "content-type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    kind.eq_ignore_ascii_case("application/json")
+}
+/// The answer of a door for JSON to everything else.
+pub(crate) fn not_json() -> Response {
+    let mut problem = Problem::new(ErrorCode::InvalidInput, "This address takes JSON only.");
+    problem.0.next_step = "Send it with Content-Type: application/json.".into();
+    let mut reply = problem.into_response();
+    *reply.status_mut() = axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    reply
+}
 /// JSON or a form post, by content type. Errors never repeat a submitted value.
 pub(crate) async fn fields<T: DeserializeOwned>(
     headers: &HeaderMap,
@@ -330,6 +351,9 @@ pub(crate) async fn fields<T: DeserializeOwned>(
             .map(|form| form.0)
             .map_err(|_| ErrorCode::InvalidInput);
     }
+    if !is_json(headers) {
+        return Err(ErrorCode::InvalidInput);
+    }
     serde_json::from_slice(body).map_err(|_| ErrorCode::InvalidInput)
 }
 pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -343,6 +367,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let app = Arc::new(App {
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
+        taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         slack: slack::Api::new(),
         home: OnceLock::new(),
@@ -365,7 +390,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
             webhooks::routes()
                 .route_layer(middleware::from_fn_with_state(app.clone(), retry_github)),
         )
-        .fallback(async || Problem::new(ErrorCode::NotFound, "No such route."))
+        .fallback(html::unknown)
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)
@@ -410,7 +435,7 @@ async fn access_log(request: Request, next: Next) -> Response {
     let started = std::time::Instant::now();
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
-    let mut reply = next.run(request).await;
+    let mut reply = zack_core::access::explained(next.run(request)).await;
     let headers = reply.headers_mut();
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
