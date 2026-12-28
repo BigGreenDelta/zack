@@ -1146,7 +1146,7 @@ async fn an_outdated_suggestion_offers_no_approval() {
     for page in [old, now] {
         assert!(!page.body.contains(">Approve<"), "{}", page.body);
         assert!(
-            page.body.contains(">Reject<") && page.body.contains("ask for a fresh suggestion"),
+            page.body.contains(">Reject<") && page.body.contains("ask for a new one"),
             "{}",
             page.body
         );

@@ -903,6 +903,7 @@ async fn told_work_is_reopened_instead_of_undone() {
     let post = async |name: &str, input: Value| {
         let request = Request::post(format!("/api/v1/op/{name}"))
             .header("cookie", &l.cookie)
+            .header("sec-fetch-site", "same-origin")
             .header("content-type", "application/json")
             .header("idempotency-key", Id::new_v4().to_string())
             .body(Body::from(input.to_string()));

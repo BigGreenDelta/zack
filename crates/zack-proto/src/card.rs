@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const VALUE: usize = 600;
 const LINES: usize = 20;
 
-pub const OUTDATED: &str = "This was suggested for an older version, so it cannot be approved any more. Reject it and ask for a fresh suggestion.";
+pub const OUTDATED: &str = "This was suggested for an older version, so it cannot be approved any more. Reject it and ask for a new one.";
 pub const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
 pub const TOO_LARGE: &str =
