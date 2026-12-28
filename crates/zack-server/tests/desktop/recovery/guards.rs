@@ -546,8 +546,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
             s.db.contact(&contact).is_some_and(|c| !c.notes.is_empty())
         })
         .await;
-        proxy.abort();
-        assert!(proxy.await.unwrap_err().is_cancelled());
+        disconnect(&mut ui, proxy, &login, &file).await;
         ui.state
             .apply(Act::Contact(ContactAct::Open(contact.clone())));
         ui.state
