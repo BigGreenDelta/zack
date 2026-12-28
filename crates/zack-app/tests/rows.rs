@@ -202,7 +202,7 @@ fn five_thousand_issues_cost_what_fifty_do() {
     assert!(slow.is_empty(), "{slow:?}\n{table}");
 }
 
-/// The limits of the app, with room for a tenth more than it needs.
+/// The limits every change has to keep.
 #[test]
 fn an_arrow_key_among_five_thousand_issues_stays_cheap() {
     let mut ui = Ui::new(5000);
