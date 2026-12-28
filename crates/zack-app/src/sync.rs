@@ -1730,7 +1730,7 @@ async fn find(
             continue;
         };
         let body = json!({"query": query, "kinds": ["issue", "page"], "limit": 8});
-        let asked = login.post(&http, "search", None, body.to_string().into_bytes());
+        let asked = login.post(&http, "search", None, None, body.to_string().into_bytes());
         let answer = tokio::select! {
             answer = asked => answer,
             // The text has changed. An answer to the old one is of no use.
