@@ -399,10 +399,11 @@ fn roadmap(s: &State, width: f32) -> El {
                     .label(&*words)
                     .help(words)
             });
-            let bar = bar
-                .children(holes)
-                .role("button")
-                .label(format!("{}, {}", p.name, share(d, total)));
+            let bar = bar.children(holes).role("button").label(format!(
+                "{}, {}",
+                p.name,
+                share(d, total)
+            ));
             chart = chart.child(focusable(
                 bar.on_press(on(Act::OpenProject(p.id.clone()))),
                 t,
@@ -545,7 +546,10 @@ fn roadmap(s: &State, width: f32) -> El {
                 .gap(16.0)
                 .child(key(diamond(t, true, 10.0), "Milestone reached"))
                 .child(key(diamond(t, false, 10.0), "Open milestone"))
-                .child(key(el().size(6.0, 6.0).radius(3.0).fill(t.ink2), "Issue due")),
+                .child(key(
+                    el().size(6.0, 6.0).radius(3.0).fill(t.ink2),
+                    "Issue due",
+                )),
         )
 }
 

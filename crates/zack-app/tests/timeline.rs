@@ -312,7 +312,10 @@ fn the_roadmap_says_what_its_marks_are() {
         }
         // What a gap says is never cut, and a hole too small for it only has its help.
         let mut said = 0;
-        for w in all.iter().filter(|e| e.text.as_deref() == Some("Nothing due")) {
+        for w in all
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Nothing due"))
+        {
             let [x, y, width, _] = w.rect;
             let hole = all.iter().any(|e| {
                 let [l, t, r, h] = e.rect;
