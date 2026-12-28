@@ -3,7 +3,7 @@
 //! Needs `DATABASE_URL`, and `ZACK_SEARCH_MODEL_DIR` with the pinned files, as in CI.
 #![cfg(feature = "search-model")]
 mod search;
-use search::{CITIES, Long, OFFICE, World, long_pages, model, questions};
+use search::{CITIES, Long, OFFICE, World, long_pages, model, questions, say};
 use serde_json::Value;
 use std::sync::Arc;
 use zack_core::meaning::fill;
@@ -86,19 +86,19 @@ async fn people_find_the_right_page() {
             score.add(question, page, number, &hits);
             audit.add(question, page, number, &hits);
         }
-        println!("{name}: {score:?}");
+        say(format!("{name}: {score:?}"));
     }
-    println!("the 30 questions of the audit: {audit:?}");
+    say(format!("the 30 questions of the audit: {audit:?}"));
     let mut titles = Score::default();
     for (_, title, page, number) in &office {
         titles.add(title, page, number, &w.ask(title).await);
     }
-    println!("exact titles: {titles:?}");
+    say(format!("exact titles: {titles:?}"));
     let mut long = Score::default();
     for Long { q, page, answer } in &questions.long {
         long.add(q, &pages[page], answer, &w.ask(q).await);
     }
-    println!("20 new questions about long pages: {long:?}");
+    say(format!("20 new questions about long pages: {long:?}"));
     let mut silent = [0, 0];
     for (n, set) in [&questions.nothing, &questions.missing]
         .into_iter()
@@ -112,12 +112,15 @@ async fn people_find_the_right_page() {
             }
         }
     }
-    println!(
+    say(format!(
         "found nothing: foreign topics {}/10, right city but no page {}/10",
         silent[0], silent[1]
-    );
+    ));
     w.teardown().await;
 
     assert!(audit.first >= 24 && audit.five >= 29, "{audit:?}");
     assert_eq!(titles.first, 30, "{titles:?}");
+    // Written before any tuning. Measured 16 and 20, and 9 foreign topics without a hit.
+    assert!(long.first >= 15 && long.five >= 19, "{long:?}");
+    assert!(silent[0] >= 8, "{silent:?}");
 }

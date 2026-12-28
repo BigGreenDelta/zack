@@ -179,11 +179,13 @@ impl World {
     }
 }
 
-const QUESTIONS: [&str; 4] = [
+const QUESTIONS: [&str; 5] = [
     "Abfindung Teamleitung",
     "Wie hoch ist die Abfindung für die Teamleitung?",
     "Kantine",
     "Welche Regeln gelten am Standort?",
+    // Misspelled, so letters are compared as well.
+    "Abfindnug Kantne",
 ];
 fn question(text: &str, limit: u32) -> SearchInput {
     serde_json::from_value(serde_json::json!({"query": text, "limit": limit})).unwrap()
@@ -207,6 +209,19 @@ async fn private_content_changes_nothing_for_others() {
         w.page(w.bob, "workspace", "Vorstand", near).await,
     ));
     w.settle(&open).await;
+    // Written without a search document. Its words are found all the same.
+    let unread = Uuid::new_v4();
+    w.sql(&format!(
+        "INSERT INTO issues(workspace_id,id,number,title,body,creator_id)
+         VALUES ($1,'{unread}',2,'Schrankwand','Regeln am Standort','{}')",
+        w.bob
+    ))
+    .await;
+    let found = w.ask(w.bob, question("Schrankwand", 5)).await;
+    assert_eq!(
+        found.items[0].source.r#ref.to_string(),
+        format!("issue:{unread}")
+    );
     let (bob, agent) = (w.view(w.bob).await, w.view(w.agent).await);
     assert!(bob[0].contains("Vorstand"), "{}", bob[0]);
 
@@ -246,6 +261,14 @@ async fn private_content_changes_nothing_for_others() {
         hidden.push((EntityKind::Fact, id));
     }
     w.settle(&hidden).await;
+    // A private issue without a search document yet.
+    w.sql(&format!(
+        "INSERT INTO issues(workspace_id,id,number,title,body,scope,creator_id)
+         VALUES ($1,'{}',3,'Kantine','Abfindung Teamleitung, Regeln am Standort','private','{}')",
+        Uuid::new_v4(),
+        w.ada
+    ))
+    .await;
 
     // The trap is real: the owner finds the private pages first.
     let own = w.ask(w.ada, question(QUESTIONS[0], 5)).await;

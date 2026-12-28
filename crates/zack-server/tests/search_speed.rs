@@ -2,7 +2,7 @@
 //! The limit counts in CI. A busy laptop says nothing.
 #![cfg(feature = "search-model")]
 mod search;
-use search::{CITIES, OFFICE, World, long_pages, model, questions};
+use search::{CITIES, OFFICE, World, long_pages, model, questions, say};
 use sqlx::{Postgres, Transaction};
 use std::{
     sync::Arc,
@@ -43,11 +43,11 @@ async fn copies(
     let target = match kind {
         "page" => {
             "INSERT INTO pages(workspace_id,id,slug,owner_id,author_id,scope,purpose,title,markdown)
-             SELECT $1,id,'speed-'||n,$2,$2,CASE WHEN n%10=0 THEN 'private' ELSE 'workspace' END,'knowledge',title,body FROM made"
+             SELECT $1,id,'speed-'||n,$2,$2,CASE WHEN n%7=0 THEN 'private' ELSE 'workspace' END,'knowledge',title,body FROM made"
         }
         _ => {
             "INSERT INTO issues(workspace_id,id,number,creator_id,scope,title,body)
-             SELECT $1,id,100000+n,$2,CASE WHEN n%10=0 THEN 'private' ELSE 'workspace' END,title,body FROM made"
+             SELECT $1,id,100000+n,$2,CASE WHEN n%7=0 THEN 'private' ELSE 'workspace' END,title,body FROM made"
         }
     };
     sqlx::query(&format!(
@@ -98,12 +98,12 @@ async fn times(w: &World, asked: &[String]) -> Vec<Duration> {
 }
 fn p95(name: &str, times: &[Duration]) -> Duration {
     let at = |part: usize| times[times.len() * part / 100];
-    println!(
+    say(format!(
         "{name}: median {:?}, p95 {:?}, slowest {:?}",
         at(50),
         at(95),
         times[times.len() - 1]
-    );
+    ));
     at(95)
 }
 
@@ -132,8 +132,24 @@ async fn search_stays_fast_in_a_large_workspace() {
         .unwrap();
     copies(&mut tx, &w, &model, "issue", &issues, ISSUES).await;
     copies(&mut tx, &w, &model, "page", &pages, PAGES).await;
+    // Without triggers, the lookup tables are filled as migration 0022 does.
+    for sql in [
+        "INSERT INTO search_sources(workspace_id,kind,object_id,rev,document_rev)
+            SELECT workspace_id,kind,object_id,1,1 FROM memory_entities WHERE workspace_id=$1
+            ON CONFLICT DO NOTHING",
+        "INSERT INTO search_postings SELECT d.workspace_id,d.id,zack_search_terms(d)
+            FROM search_documents d WHERE d.workspace_id=$1",
+    ] {
+        sqlx::query(sql)
+            .bind(w.ada.workspace)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
     tx.commit().await.unwrap();
     for table in [
+        "search_sources",
+        "search_postings",
         "issues",
         "pages",
         "memory_entities",
@@ -151,7 +167,9 @@ async fn search_stays_fast_in_a_large_workspace() {
             .fetch_one(&w.admin)
             .await
             .unwrap();
-    println!("{ISSUES} issues, {PAGES} pages, {passages} passages");
+    say(format!(
+        "{ISSUES} issues, {PAGES} pages, {passages} passages"
+    ));
 
     let words = times(&w, &asked).await;
     p95("by words", &words);

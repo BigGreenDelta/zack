@@ -3,6 +3,7 @@
 //! and search stays a word search.
 use crate::{
     Tx,
+    index::FOLDED,
     scope::{HIDDEN, OBJECTS, Viewer},
     search::{split_query, vector_literal},
     wire::db,
@@ -185,47 +186,108 @@ pub async fn store(
 
 pub(crate) type Row = (String, Id, i64, String, Time, Option<String>, Vec<i64>);
 
-/// The 100 objects with the nearest passage, best first, ranked only among what the
-/// viewer may see. Everything hidden is gone before a distance is computed, so it can
+/// An object without ranks, its rank by exact words and its rank by meaning.
+pub(crate) type Found = (Row, Option<i64>, Option<i64>);
+
+/// The 100 best objects by exact words and the 100 best by meaning. A rank is given only after everything hidden is gone, so what is hidden can
 /// neither take a place nor push another object out of the list.
-pub(crate) async fn nearest(
+///
+/// Row security keeps Postgres from using a text index here. `search_postings` finds the
+/// words, and only what matched is looked up. A page stands before a fact with the same text.
+pub(crate) async fn found(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     question: &Question,
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
-    excluded: &str,
-) -> Result<Vec<Row>, ErrorCode> {
-    sqlx::query_as(&format!(
-        "WITH RECURSIVE {HIDDEN}, {OBJECTS}, visible AS MATERIALIZED (
-            SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,d.id AS doc FROM objects o
-            JOIN memory_entities e ON e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id
-            JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
-            WHERE NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
+) -> Result<Vec<Found>, ErrorCode> {
+    let (_, excluded) = split_query(&input.query);
+    // A match has all words of the query as one of the dictionaries reads them. So it has the
+    // longest, which few texts share. With an operator a text can match without it.
+    let operator = |w: &str| w.eq_ignore_ascii_case("or");
+    let known = |c: char| c.is_alphanumeric() || c.is_whitespace() || "?!.,:;".contains(c);
+    let plain = input.query.chars().all(known)
+        && !input
+            .query
+            .split(|c: char| !c.is_alphanumeric())
+            .any(operator);
+    let sharing = if plain {
+        "d.id=ANY(ARRAY(SELECT document_id FROM search_postings WHERE workspace_id=$1 AND term=ANY(ARRAY(
+            SELECT DISTINCT ON (n) 'w'||word FROM (VALUES (1,to_tsvector('german',$6)),(2,to_tsvector('english',$6)),(3,to_tsvector('simple',$6))) t(n,ts),
+                unnest(tsvector_to_array(ts)) word ORDER BY n,length(word) DESC,word)))) AND"
+    } else {
+        ""
+    };
+    type Columns = (
+        String,
+        Id,
+        i64,
+        String,
+        Time,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let rows: Vec<Columns> = sqlx::query_as(&format!(
+        "WITH RECURSIVE {HIDDEN}, {OBJECTS}, q AS MATERIALIZED (
+            SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
+                websearch_to_tsquery('simple',$6) AS plain,
+                websearch_to_tsquery('german',$10)||websearch_to_tsquery('english',$10)||websearch_to_tsquery('simple',$10) AS excluded
+         ), texts AS MATERIALIZED (
+            SELECT doc,max(words) AS words,max(near) AS near FROM (
+                SELECT d.id AS doc,ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain) AS words,NULL::float8 AS near
+                    FROM q,search_documents d WHERE d.workspace_id=$1 AND {sharing} d.ts_multi @@ q.multi
+                UNION ALL
+                SELECT document_id,NULL,near FROM (SELECT document_id,-(embedding <#> $8::vector) AS near
+                    FROM search_passages WHERE workspace_id=$1 AND model=$7 AND embedding IS NOT NULL) p WHERE near>=$9
+            ) x GROUP BY doc
+         ), known AS MATERIALIZED (
+            SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.words,t.near FROM q,texts t
+                JOIN search_documents d ON d.workspace_id=$1 AND d.id=t.doc
+                JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+                WHERE $10='' OR NOT d.ts_multi @@ q.excluded
+            UNION ALL
+            SELECT kind,object_id,NULL,NULL,NULL FROM search_sources
+                WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
+         ), visible AS (
+            SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,coalesce(k.words,unread.words) AS words,k.near
+            FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
+            LEFT JOIN LATERAL (
+                SELECT ts_rank_cd(ts,q.multi) AS words FROM (SELECT to_tsvector('german',f.title||' '||f.body)
+                    ||to_tsvector('english',f.title||' '||f.body)||to_tsvector('simple',f.title||' '||f.body) AS ts
+                    FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) f) t
+                WHERE k.rev IS NULL AND ts @@ q.multi
+            ) unread ON true
+            WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR unread.words IS NOT NULL)
+            AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
-            AND NOT EXISTS (SELECT FROM hidden h WHERE h.kind=o.kind AND h.id=o.id)
-            AND ($6='' OR NOT d.ts_multi @@ (websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6)))
-         ), closest AS (
-            SELECT v.doc,min(p.embedding <=> $8::vector) AS distance
-            FROM visible v JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=v.doc
-            WHERE p.model=$7 AND p.embedding IS NOT NULL GROUP BY v.doc
-         ) SELECT v.kind,v.id,v.rev,v.title,v.at,v.source_ref,
-                ARRAY[row_number() OVER (ORDER BY c.distance,v.kind='fact',v.id)] AS rank
-            FROM closest c JOIN visible v USING (doc) WHERE c.distance<=1-$9::float8 ORDER BY rank LIMIT 100"
+            AND (o.kind,o.id) NOT IN (SELECT kind,id FROM hidden)
+         ), ranked AS (
+            SELECT kind,id,rev,title,at,source_ref,
+                CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY words DESC NULLS LAST,kind='fact',kind,id) END AS words,
+                CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
+            FROM visible
+         ) SELECT kind,id,rev,title,at,source_ref,CASE WHEN words<=100 THEN words END,CASE WHEN near<=100 THEN near END
+            FROM ranked WHERE words<=100 OR near<=100"
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)
     .bind(input.project)
     .bind(kinds)
     .bind(at)
-    .bind(excluded)
+    .bind(&input.query)
     .bind(&question.model)
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
+    .bind(&excluded)
     .fetch_all(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    let split = |(kind, id, rev, title, at, source, words, near)| {
+        ((kind, id, rev, title, at, source, vec![]), words, near)
+    };
+    Ok(rows.into_iter().map(split).collect())
 }
 
 #[derive(Debug, PartialEq)]

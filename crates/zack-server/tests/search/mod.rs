@@ -33,6 +33,11 @@ pub struct Long {
     pub answer: String,
 }
 
+/// Shown in the log of a passing run too, where the numbers are read.
+pub fn say(line: String) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "search: {line}");
+}
 pub fn questions() -> Questions {
     serde_json::from_str(include_str!("questions.json")).unwrap()
 }
