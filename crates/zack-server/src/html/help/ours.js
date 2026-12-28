@@ -12,6 +12,8 @@ if (navigator.clipboard) {
 
 const paint = async data => {
   const read = new DataView(data), size = [read.getUint16(1), read.getUint16(3)];
+  // Their page never sends more. Something else that has the link might.
+  if (Math.max(...size) > 2560) return;
   const parts = [];
   for (let at = 7, n = read.getUint16(5); n--;) {
     const x = read.getUint16(at), y = read.getUint16(at + 2), length = read.getUint32(at + 4);

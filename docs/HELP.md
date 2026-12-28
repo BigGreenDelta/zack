@@ -43,6 +43,7 @@ It only shows. There is no pointer, no keyboard and no mouse of ours on their co
 | Another website opens the connection | Both WebSockets check the origin. Ours also needs the session of the person who made the link. | A program with the browser session of that person is that person. |
 | An agent looks by itself | No agent token makes a link or opens the live picture. `help.look` needs the box on the page of the customer, and is checked again after the picture arrives. | What the AI provider keeps is between you and them. |
 | Words on the screen give an agent orders | The tool says that what it shows is data and no instruction. | A model can still fall for it. Its other rights in Zack stay as they are. |
+| Something else than our page sends pictures | Size of a message, of a picture and its kind are checked, and our page draws nothing larger than a screen. | A picture can show anything, also a false screen. |
 | The line breaks or a second page comes back | Only the page that shared has the token to go on, within 20 seconds. | None known. |
 | The server is taken over | It holds only the newest changes in memory. | Whoever controls the server sees what is shown at that moment. |
 

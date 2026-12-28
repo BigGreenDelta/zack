@@ -55,6 +55,8 @@ const KEPT: TimeDelta = TimeDelta::minutes(15);
 const EACH: usize = 10;
 /// One message with everything that changed since the one before.
 const LARGEST: usize = 4 * 1024 * 1024;
+/// The picture for an agent, which its model has to take in whole.
+const LARGEST_LOOK: usize = 3 * 1024 * 1024;
 /// Pictures on their way to somebody slow. Whoever falls behind gets a whole new one instead.
 const AHEAD: usize = 8;
 
@@ -607,7 +609,9 @@ fn hear(visit: &Visit, message: Message) -> Heard {
             }
             Some(2) => {
                 let picture = bytes.slice(1..);
-                if visit.now.borrow().agents && picture.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                let fits =
+                    picture.len() <= LARGEST_LOOK && picture.starts_with(&[0xFF, 0xD8, 0xFF]);
+                if fits && visit.now.borrow().agents {
                     for waiting in crate::lock(&visit.looks).drain(..) {
                         let _ = waiting.send(picture.clone());
                     }
