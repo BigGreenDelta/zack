@@ -3,6 +3,7 @@
 //!
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
 mod alone;
+pub mod anywhere;
 mod bench;
 pub mod context;
 mod desk;
@@ -126,6 +127,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     if still() {
         return app;
     }
+    app = anywhere::add(app);
     let place = window::Place::load(dir.clone());
     if let Some(p) = place.placement() {
         app = app.window_placement(p);
@@ -155,12 +157,15 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
             w.set_position(at);
         }
         let (place, updates, here) = (place.clone(), shell.clone(), here.clone());
-        shell.update(move |s: &mut State, _: &mut Tx| {
+        // Rune has asked for the key before the window opens.
+        let refused = shell.take_shortcut_errors();
+        shell.update(move |s: &mut State, tx: &mut Tx| {
             s.shell.leave = here;
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
             s.shell.update.start(updates);
+            anywhere::refused(s, &refused, tx);
         });
     })
     .on_ready(|_| rune::handoff::signal_ready())
