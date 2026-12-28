@@ -1,0 +1,72 @@
+<!doctype html><meta charset="utf-8"><title>README pictures. make.py opens this page once for every picture</title>
+<style>
+@font-face{font-family:Inter;src:url(../../crates/zack-app/assets/fonts/Inter-Regular.ttf);font-weight:400}@font-face{font-family:Inter;src:url(../../crates/zack-app/assets/fonts/Inter-Medium.ttf);font-weight:500}@font-face{font-family:Inter;src:url(../../crates/zack-app/assets/fonts/Inter-SemiBold.ttf);font-weight:600}@font-face{font-family:Geist Mono;src:url(../../crates/zack-app/assets/fonts/GeistMono.ttf);font-weight:100 900}
+:root{--app:#0B0C0F;--list:#0F1115;--ink:#F2F3F5;--ink2:#B4B8C0;--ink3:#9A9FA9;--panel:#0F1115;--line:rgba(255,255,255,.10);--ember:#FF6A2B;--steel:#7993B7;--edge:rgba(255,255,255,.12);
+ --ground:radial-gradient(120% 130% at 6% -10%,#46587A 0%,rgba(52,66,92,.75) 26%,rgba(28,35,50,.25) 58%,transparent 78%),linear-gradient(180deg,#1D2432,#0E1118 70%,#0A0C11)}
+.light{--app:#FAFAFB;--list:#FFF;--ink:#111215;--ink2:#4A4D55;--ink3:#5C606A;--panel:#FFFFFF;--line:rgba(17,18,21,.10);--steel:#546C8F;--edge:rgba(17,18,21,.10);
+ --ground:linear-gradient(180deg,#E9EDF4,#D9DFEA)}
+*{margin:0;box-sizing:border-box}html,body{background:transparent}body{font:400 13px/20px Inter;color:var(--ink);-webkit-font-smoothing:antialiased;letter-spacing:-.006em}
+#s{position:relative;overflow:hidden;border-radius:12px;background:var(--ground)}#s:after{content:"";position:absolute;inset:0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);pointer-events:none}#s.flat{background:#141924}#s.flat:after{display:none}
+.win{position:absolute;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px rgba(255,255,255,.10),0 1px 2px rgba(0,0,0,.4),0 18px 50px rgba(0,0,0,.45)}.light .win{box-shadow:0 0 0 1px rgba(17,18,21,.09),0 1px 2px rgba(30,40,60,.08),0 18px 44px rgba(40,55,85,.20)}.win img{display:block;width:100%}
+.g{position:absolute;opacity:.8;background:radial-gradient(closest-side,rgba(255,106,43,.50),rgba(255,106,43,.20) 32%,rgba(255,106,43,.06) 62%,transparent)}.light .g{display:none}
+.pan{position:absolute;border-radius:12px;background:var(--panel);box-shadow:0 0 0 1px var(--line),0 12px 34px rgba(0,0,0,.35)}.light .pan{box-shadow:0 0 0 1px var(--line),0 12px 30px rgba(40,55,85,.14)}
+.pan h6{font:500 12px/18px Inter;color:var(--ink3);padding:12px 16px 0;display:flex;align-items:center;gap:7px}.pan h6 i{width:14px;height:14px;background:currentColor;-webkit-mask:var(--m) center/contain no-repeat}
+pre{font:400 12px/19px "Geist Mono";padding:8px 16px 14px;white-space:pre-wrap;color:var(--ink);letter-spacing:0;font-feature-settings:"liga" 0}pre s{text-decoration:none;color:var(--ink3)}pre u{text-decoration:none;color:var(--steel)}pre em{font-style:normal;color:var(--ink)}pre q{quotes:none;color:#F0683A}.light pre q{color:#C23E00}
+.held{position:absolute;background:rgba(6,14,34,.24);box-shadow:0 0 0 3px rgba(121,147,183,.55),inset 0 2px 5px rgba(0,0,0,.4)}
+.say{position:absolute;display:flex;align-items:center;gap:9px;font:600 17px/24px Inter;letter-spacing:-.012em;white-space:nowrap}.say i{flex:none;width:18px;height:18px;background:currentColor;-webkit-mask:url(marks/codex.svg) center/contain no-repeat}.say b{font:400 14px/24px Inter;color:var(--ink2);margin-left:3px}
+.bar{height:34px;display:flex;align-items:center;justify-content:center;gap:6px;font:400 12px/1 Inter;color:var(--ink3);background:var(--panel);box-shadow:inset 0 -1px 0 var(--line)}
+.wire{position:absolute;height:2px;background:var(--c)}.wire:after{content:"";position:absolute;right:-1px;top:-4px;border:5px solid transparent;border-left:8px solid var(--c);border-right:0}.wire.back:after{right:auto;left:-1px;transform:scaleX(-1)}.wire.down{width:2px;height:20px}.wire.down:after{right:-4px;top:auto;bottom:-1px;border:5px solid transparent;border-top:8px solid var(--c);border-bottom:0}
+.word{position:absolute}
+</style><div id="s"></div><script>
+const q=new URLSearchParams(location.search),th=q.get('t')||'dark',n=q.get('n'),st=+(q.get('i')||0),ph=q.has('phone'),s=document.getElementById('s'),d=document.body;d.className=th
+const size=(w,h)=>{s.style.width=w+'px';s.style.height=h+'px'},box=(x,y,w,h)=>`left:${x}px;top:${y}px;width:${w}px;${h?`height:${h}px`:''}`
+const win=(img,x,y,w,r)=>`<div class="win" style="${box(x,y,w)};${r?`border-radius:${r}px`:''}"><img src="../../target/media/${img}-${th}.png"></div>`
+// option 1 while somebody holds it down, and the line above the window that says what the agent does
+const held=(x,y,w,h,r)=>st===1?`<div class="held" style="${box(x,y,w,h)};border-radius:${r}px"></div>`:''
+const say=(x,y)=>`<div class="say" style="left:0;right:0;justify-content:center;top:${y}px"><i></i>${st<2?'codex-mini waits for your answer':'codex-mini continues'}${st>1&&!ph?'<b>Merge and keep the newest value</b>':''}</div>`
+const pan=(x,y,w,m,t,b,h)=>`<div class="pan" style="${box(x,y,w,h)}"><h6><i style="--m:url(marks/${m}.svg)"></i>${t}</h6><pre>${b}</pre></div>`
+const wire=(x,y,w,c,back)=>`<div class="wire ${back?'back':''}" style="left:${x}px;top:${y}px;width:${w}px;--c:${c}"></div>`
+const down=(y,c)=>`<div class="wire down" style="left:170px;top:${y}px;--c:${c}"></div>`
+const page=(x,y,w)=>`<div class="win" style="${box(x,y,w)};border-radius:${ph?10:12}px;background:var(--app)"><div class="bar"><svg width="10" height="12" viewBox="0 0 10 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.6 5V3.4a2.4 2.4 0 0 1 4.8 0V5"/><rect x="1" y="5" width="8" height="6" rx="1.4"/></svg>zack.example.com</div><img src="parts/release${ph?'-phone':''}-${th}.png"></div>`
+const PAGE=553,EX={
+ ask:{ch:472,a:['codex','What codex-mini sends',`<s>request.ask</s>
+<u>question</u>
+What should happen to contacts that already exist?
+<u>options</u>
+Merge and keep the newest value
+Skip rows that already exist
+Import them as separate contacts
+<u>recommended</u>
+Merge and keep the newest value
+<u>fallback</u>
+Skip rows that already exist
+<u>deadline</u>
+2026-12-29T09:00:00Z`],b:['codex','What it gets back',`<s>request.wait</s>
+<u>state</u>  answered
+<u>text</u>   Merge and keep the newest value`],ah:320,opt:215},
+ key:{ch:PAGE,a:['hermesagent','What hermes-fra runs',`<s>$</s> zack keys run \\
+    deploy/CLOUDFLARE_API_TOKEN \\
+    -- ./preview
+<s>This installation has no active access to the current version of deploy/CLOUDFLARE_API_TOKEN.</s>
+<s>$</s> zack keys request --minutes 60 \\
+    --reason "First preview deploy" \\
+    deploy/CLOUDFLARE_API_TOKEN`],b:['hermesagent','After you approve',`<s>$</s> zack keys run \\
+    deploy/CLOUDFLARE_API_TOKEN \\
+    -- ./preview
+signing in with <q>[REDACTED]</q>
+preview is up`],ah:211}}
+if(n==='loop'){const shot=st>1?1:0
+ if(!ph){const z=794/980;size(838,516);s.innerHTML=win('hero'+shot,22,48,794)+held(22+433*z,48+150*z,499*z,40*z,6)+say(0,12)}
+ // on a phone the card stands above the list. Both are cut from one capture of the app
+ else{const l=.88,c=.755,top=392,src=`../../target/media/phero${shot}-${th}.png`,cut=(x,y,w,h,sx,sy,z)=>`<div style="position:absolute;overflow:hidden;${box(x,y,w,h)}"><img src="${src}" style="position:absolute;width:${860*z}px;left:${-sx*z}px;top:${-sy*z}px"></div>`
+ size(343,776);s.innerHTML=`<div class="win" style="${box(12,46,319,718)};background:var(--app)"><div style="position:absolute;inset:${top}px 0 0;background:var(--list);box-shadow:0 -1px 0 var(--line)"></div>${cut(14,top+4,293,304,56,11,l)}${cut(8,8,303,376,422,37,c)}${held(8+27*c,8+177*c,347*c,54*c,6)}</div>`+say(0,11)}}
+if(n==='win'&&ph&&q.get('img')==='pissues'){const z=.82,H=+q.get('h'),part=(x,w,sx)=>`<div style="position:absolute;overflow:hidden;${box(x,0,w,H-24)}"><img src="../../target/media/pissues-${th}.png" style="position:absolute;width:${860*z}px;left:${-sx*z}px;top:${-52*z}px"></div>`
+ size(343,H);s.innerHTML=`<div class="win" style="${box(12,12,319,H-24)};background:var(--list)">${part(0,282,85)}${part(282,37,763.5)}</div>`}
+else if(n==='win'){size(ph?343:838,+q.get('h'));s.innerHTML=ph?win(q.get('img'),12,12,319,10):win(q.get('img'),22,22,794)}
+if(n==='ex'){const k=q.get('e')==='key',e=EX[q.get('e')],show=(x,y,w)=>k?page(x,y,w):win((ph?'p':'')+'card',x,y,w,ph?10:12)
+ if(!ph){const H=Math.max(e.ch,430)+48,y0=(H-e.ch)/2;size(838,H);const ah=e.ah,bh=k?149:112,ay=y0,by=k?ay+ah+16:Math.max(ah+48,y0+e.opt-10,y0+ah+16),back=k?by+34:Math.max(by+34,y0+e.opt+18)
+ s.innerHTML=`<div class="g" style="${box(20+371+8-130,ay+36-152,304,304)}"></div>`+wire(391,ay+36,28,'#FF6A2B')+wire(391,back,28,th==='dark'?'#7993B7':'#546C8F',1)+pan(20,ay,371,...e.a,ah)+pan(20,by,371,...e.b)+show(419,y0,395)}
+ else{const w=319,ch=k?34+577*319/338:e.ch*319/395,ah=e.ah+(k?19:0),bh=k?149:112;size(343,12+ah+20+ch+20+bh+12);s.innerHTML=`<div class="g" style="${box(20,ah-128,304,304)}"></div>`+pan(12,12,w,...e.a,ah)+down(12+ah,'#FF6A2B')+show(12,12+ah+20,w)+down(12+ah+20+ch,'var(--steel)')+pan(12,12+ah+20+ch+20,w,...e.b,bh)}}
+// the picture a shared link shows, 1280 x 640
+if(n==='social'){size(1280,640);s.style.borderRadius=0;s.className='flat';s.innerHTML=`<img src="parts/plate.webp" style="position:absolute;width:800px;left:534px;top:-80px;-webkit-mask:linear-gradient(90deg,transparent,#000 17%)"><img src="../../docs/brand/wordmark.svg" style="position:absolute;left:80px;top:150px;width:330px"><div style="position:absolute;left:78px;top:292px;font:600 60px/68px Inter;letter-spacing:-.025em;color:#F2F3F5">One inbox<br>for all your<br>coding agents</div>`}
+</script>
