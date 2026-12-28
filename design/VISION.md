@@ -16,7 +16,7 @@ You open Zack, see who is stopped because of you, press one key, and they go on.
 Sidebar, Inbox, Issues, Projects, Wiki & Memory, Agents & Vault. `⌘K` and `Shift+V` lie on top. My Issues, Views and Cycles are Issues or Projects with a filter, not new layouts.
 
 ## Four themes, five accents, one layout
-Pure Light, Obsidian Dark, True Black, Subtle Glass. Steel, Ember, Cobalt, Emerald, Indigo. A theme changes values, never positions or sizes. Glass is a material on the same frame: a graphite ground, one tinted pane, one line of light on the top edge.
+Pure Light, Obsidian Dark, True Black, Subtle Glass. Steel, Ember, Cobalt, Emerald, Indigo. A theme changes values, never positions or sizes. Glass is a material on the same frame: a graphite ground, one tinted pane, one line of light on the top edge. Every theme can let the desktop through, from solid to clear, as far as text stays readable. Six more looks are ready, and anybody can write, copy and paste one as a small file.
 
 ## Not in the product
 Ideen, Asse, Clockify, time tracking, a Classic mode, a start dashboard, banners, badges for background events, gradients as decoration, figures or avatars that move.
