@@ -81,18 +81,24 @@ fn the_whole_left_edge_of_a_row_picks_and_never_opens() {
 #[test]
 fn a_press_without_a_moment_of_rest_counts_on_everything_in_a_row() {
     let mut ui = Ui::new();
-    let [x, y, w, h] = ui.rect("pick-Z-53");
-    ui.tap(x + w / 2.0, y + h / 2.0);
+    let [x, y, _, _] = ui.rect("row-Z-53");
+    ui.0.pointer_move(x + 15.0, y + 18.0);
+    ui.frame();
+    ui.tap(x + 15.0, y + 18.0);
     assert_eq!(ui.picked(), ["Z-53"]);
-    ui.tap(x + w / 2.0, y + h / 2.0);
-    assert!(ui.picked().is_empty(), "the second press takes it back");
+    // Every row shows its box now. The cursor comes to this one between press and release.
+    let [x, y, _, _] = ui.rect("row-Z-45");
+    ui.tap(x + 15.0, y + 18.0);
+    assert_eq!(ui.picked(), ["Z-45", "Z-53"], "a lost press");
+    ui.tap(x + 15.0, y + 18.0);
+    assert_eq!(ui.picked(), ["Z-53"], "the second press takes it back");
 
     let draft = ui.0.state.db.issues.iter().find(|i| i.draft);
     let draft = draft.expect("a draft").id.clone();
     let [x, y, w, h] = ui.rect(&format!("approve-{draft}"));
     ui.tap(x + w / 2.0, y + h / 2.0);
-    let still = ui.0.state.db.issue(&draft).is_some_and(|i| i.draft);
-    assert!(!still, "Approve counts");
+    let waits = ui.0.state.db.issue(&draft).is_some_and(|i| i.draft);
+    assert!(!waits, "Approve counts");
     assert_eq!(ui.0.state.open, None);
 
     let [x, y, _, h] = ui.rect("row-Z-45");
