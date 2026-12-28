@@ -311,7 +311,7 @@ pub struct State {
     pub comment: TextEdit,
     pub query: TextEdit,
     /// The server's answer to one text of the palette: kind and id, best first.
-    found: (String, Vec<(String, String)>),
+    pub(crate) found: (String, Vec<(String, String)>),
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
     pub title_edit: TextEdit,
