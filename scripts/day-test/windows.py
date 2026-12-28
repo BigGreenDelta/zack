@@ -6,7 +6,7 @@
 run.py needs a lab, which is made for Unix. Here a few lines stand in for the server. OUT gets the logs, TOOLS is where
 npm put the clients. Exits with 1 if a case fails.
 """
-import contextlib, json, os, pathlib, re, subprocess, sys, threading, time, uuid
+import contextlib, ctypes, json, os, pathlib, re, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from winpty import PtyProcess
 
@@ -21,6 +21,10 @@ NO_WINDOW, OWN_GROUP = 0x08000000, 0x200
 
 
 class Wrong(Exception):
+    pass
+
+
+class Skipped(Exception):
     pass
 
 
@@ -74,6 +78,8 @@ class Server:
                 self.wfile.write(data)
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # A client that ends in the middle of a call is part of the test.
+        self.http.handle_error = lambda *_: None
         self.origin = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
@@ -148,10 +154,10 @@ class Server:
 
 # ---- The person's computer ----
 class Window:
-    def __init__(self, name, command):
+    def __init__(self, name, command, **more):
         self.file = OUT / f"{CLIENT}-{name}.screen"
         self.screen = open(self.file, "w", encoding="utf8", errors="replace")
-        self.pty = PtyProcess.spawn(command, cwd=str(WORK), env=ENV, dimensions=(50, 140))
+        self.pty = PtyProcess.spawn(command, cwd=str(WORK), env={**ENV, **more}, dimensions=(50, 140))
         self.over = False
         threading.Thread(target=self.pump, daemon=True).start()
 
@@ -224,10 +230,11 @@ def asked(id, window=None):
     return turn["session"]
 
 
-def once(id, *states, session=None, all=False):
-    """Exactly one turn in the session that asked, it reads the answer, and the card says how it got there."""
-    wakes = lambda: [l for l in log() if l["wake"] and (l["call"] or {}).get("op") == "request.list"
-                     and (all or id in l["said"])]
+def once(id, *states, session=None, since=None):
+    """Exactly one turn in the session that asked, it reads the answer, and the card says how it got there.
+    `since`: any wake-up after that line of the log, because a text for many names none of them."""
+    wakes = lambda: [l for l in log()[since or 0:] if l["wake"] and (l["call"] or {}).get("op") == "request.list"
+                     and (since or id in l["said"])]
     first = until("the wake-up", wakes, 90)[0]
     until("the answer in the session", lambda: any(f"Yes to {id[:8]}" in (l["heard"] or "") for l in log()))
     card = until("the word on the card", lambda: [r["state"] for r in server.told(id) if r["state"] != "working"])
@@ -284,6 +291,8 @@ def case(work):
     try:
         said = work()
         print(f"pass  {CLIENT} {work.__name__}  {said or ''}  {time.monotonic() - began:.0f} s", flush=True)
+    except Skipped as e:
+        print(f"skip  {CLIENT} {work.__name__}  {e}", flush=True)
     except Exception as e:
         FAILED.append(work.__name__)
         print(f"FAIL  {CLIENT} {work.__name__}  {e if isinstance(e, Wrong) else repr(e)}", flush=True)
@@ -305,8 +314,8 @@ def claude_files():
 def claude():
     program = exe("@anthropic-ai")
 
-    def window(name, *args):
-        opened = Window(name, [program, *args])
+    def window(name, *args, **more):
+        opened = Window(name, [program, *args], **more)
         # It takes words before its tools are there.
         time.sleep(12)
         return opened
@@ -370,16 +379,36 @@ def claude():
             asked(id, state["third"])
             ids.append(id)
         state["third"].close()
+        before = len(log())
         server.answer(*ids)
-        said = once(ids[0], "resumed", session=state["session"], all=True)
+        said = once(ids[0], "resumed", session=state["session"], since=before)
         for id in ids:
             until("all answers", lambda: any(f"Yes to {id[:8]}" in (l["heard"] or "") for l in log()))
         return said
 
 
+    @case
+    def unknown_start():
+        """Somebody set something at the start that Zack does not know. That is a card and no start."""
+        id, text = words()
+        strange = window("strange", CLAUDE_CODE_OF_TOMORROW="1")
+        strange.say(text)
+        session = asked(id, strange)
+        strange.close()
+        before = len(log())
+        server.answer(id)
+        card = until("the card", lambda: server.told(id))
+        time.sleep(10)
+        if [l for l in log()[before:] if l["session"] == session] or [r["state"] for r in server.told(id)] != ["open_session"]:
+            raise Wrong(f"it was started, or the card says {card}")
+        return f"open_session, {card[0].get('why')}"
+
+
 # ---- Codex ----
 def codex_files():
     (HOME / ".codex").mkdir(exist_ok=True)
+    # It asks Windows for the folder of the person and does not look at USERPROFILE.
+    ENV["CODEX_HOME"] = str(HOME / ".codex")
     (HOME / ".codex/config.toml").write_text(f'''model = "gpt-5.5"
 model_provider = "mock"
 approval_policy = "never"
@@ -433,6 +462,35 @@ def codex():
         run(program, "app-server", "daemon", "stop", seconds=90)
         server.answer(id)
         return once(id, "resumed", session=state["session"])
+
+    @case
+    def with_its_server():
+        """Codex's own background server, as on the desktop of a person: open and closed. Codex refuses to start it below
+        a test runner, which ends all that it started. So Windows starts it, as it starts a program from its menu."""
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            raise Skipped("Codex has no such server for an administrator")
+        file = OUT / "codex-server.cmd"
+        names = ("CODEX_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PATH", *OFFLINE)
+        file.write_text("@chcp 65001 >nul\n" + "".join(f'@set "{n}={ENV[n]}"\n' for n in names)
+                        + f'@"{program}" app-server daemon start > "{OUT / "codex-server.log"}" 2>&1\n', encoding="utf8")
+        run("powershell", "-NoProfile", "-Command",
+            f"Invoke-CimMethod Win32_Process Create -Arguments @{{CommandLine='cmd.exe /c {file}'}}")
+        until("Codex's server", server_runs)
+        id, text = words()
+        window = Window("third", [program, "resume", state["session"], text])
+        asked(id, window)
+        server.answer(id)
+        once(id, "delivered", session=state["session"])
+        id, text = words()
+        window.say(text)
+        asked(id, window)
+        window.close()
+        if not server_runs():
+            raise Wrong("the server ended with the window")
+        server.answer(id)
+        said = once(id, "delivered", session=state["session"])
+        run(program, "app-server", "daemon", "stop", seconds=90)
+        return said
 
 
 # ---- OpenCode ----
