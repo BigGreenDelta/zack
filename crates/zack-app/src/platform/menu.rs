@@ -46,7 +46,7 @@ static COMMANDS: &[Command] = &[
         act(s, tx, Act::NewProject)
     }),
     line("File"),
-    item("File", "Connect a Workspace…", "", |s, tx| {
+    item("File", "Use Another Server…", "", |s, tx| {
         act(s, tx, Act::Connect)
     }),
     item("View", "Search or Run…", "k", |s, tx| {
@@ -105,6 +105,12 @@ static COMMANDS: &[Command] = &[
 
 /// Commands never animate. The next frame shows the result.
 fn act(s: &mut State, tx: &mut Tx, a: Act) {
+    // The first screen has no workspace to do anything in.
+    let anywhere = matches!(a, Act::Connect | Act::ThemePicker | Act::OpenUrl(_));
+    if s.welcome.is_some() && !anywhere {
+        s.say("Sign in first", crate::state::ToastAct::None);
+        return s.arm(tx);
+    }
     s.pointer = false;
     tx.instant();
     s.run(a, tx);
@@ -209,5 +215,15 @@ mod tests {
             assert_eq!(s.shell.zoom(), zoom, "{key}");
         }
         assert!(!press(&mut s, 'j', false));
+    }
+    #[test]
+    fn the_first_screen_opens_nothing_of_a_workspace() {
+        for c in COMMANDS.iter().filter(|c| matches!(c.menu, "File" | "Go")) {
+            let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+            (c.run)(&mut s, &mut tx);
+            assert!(s.welcome.is_some() && !s.holding(), "{}", c.title);
+            assert!(matches!(s.ov, None | Some(Overlay::Connect)), "{}", c.title);
+            assert_eq!(s.screen, Screen::Inbox, "{}", c.title);
+        }
     }
 }

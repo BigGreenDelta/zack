@@ -178,7 +178,19 @@ mod tests {
         s.shell.update.pretend(offer.clone());
         s.lock("Somebody else signed in".into());
         assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
-        s.apply(crate::state::Act::ResetDemo);
+        // Nothing listens there, so the workspace never arrives.
+        let login = crate::sync::Login {
+            origin: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+            key: None,
+            profile: None,
+        };
+        s.signed_in(|| crate::sync::start(login, None, || {}), &[], None);
+        assert!(s.live.is_some());
         assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
+        for act in [crate::state::Act::Sample, crate::state::Act::ResetDemo] {
+            s.apply(act);
+            assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
+        }
     }
 }

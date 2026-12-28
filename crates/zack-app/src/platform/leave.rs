@@ -164,7 +164,9 @@ pub(super) fn save(s: &mut State) -> Result<(), String> {
     s.hear();
     let done = s.keep_text();
     // What the store or the server refused is typed text again, and may still fit on the disk.
-    if s.hear() { s.keep_text() } else { done }
+    let done = if s.hear() { s.keep_text() } else { done };
+    // An undo is no text and does not come back. So whoever leaves right after it hears that.
+    s.refused.take().map_or(done, Err)
 }
 
 /// The window stays and says why.

@@ -99,6 +99,9 @@ jobs:
           pack old
           sed -i.bak "s/^version = \"$old\"/version = \"$new\"/" Cargo.toml
           pack new
+      - name: The install line puts the app in its place and takes it back
+        if: runner.os == 'Linux'
+        run: scripts/desktop/prove-install.sh old/Zack-linux-x64.tar.gz new/Zack-linux-x64.tar.gz
       - name: Update
         run: |
           run=$([ "$RUNNER_OS" = Linux ] && echo "xvfb-run -a" || true)

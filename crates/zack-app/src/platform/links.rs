@@ -80,6 +80,7 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
     let later = match &s.shell.link {
         None => return,
         Some(_) if s.holding() => "The link opens once you finish or close this dialog",
+        Some(_) if s.welcome.is_some() => "The link opens once you are signed in",
         Some(_) if s.offline => "The link opens once Zack is connected",
         Some(_) => return,
     };
@@ -89,7 +90,8 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
 
 /// Follows a link that waited. True if the screen changed.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    if s.live.is_some() && s.db.who.is_empty() {
+    // Behind the sign-in is no workspace yet, or one that nobody sees.
+    if s.welcome.is_some() || s.live.is_some() && s.db.who.is_empty() {
         return false;
     }
     if s.holding() {
@@ -252,9 +254,9 @@ mod tests {
     #[test]
     fn unsent_text_survives_every_way_to_navigate() {
         use crate::state::Overlay;
-        use rune::{SecretInput, TextEdit};
+        use rune::TextEdit;
         type Fill = fn(&mut State);
-        let dialogs: [(Act, Fill, &str); 5] = [
+        let dialogs: [(Act, Fill, &str); 4] = [
             (
                 Act::New(String::new()),
                 |s| s.draft.title = TextEdit::new("Mine"),
@@ -269,11 +271,6 @@ mod tests {
                 Act::Status(vec!["Z-42".into()], crate::model::St::Needs),
                 |s| s.question = TextEdit::new("Mine"),
                 "question",
-            ),
-            (
-                Act::AddKey,
-                |s| s.key_value = SecretInput::new("canary-1".to_string()),
-                "key",
             ),
             (Act::Connect, |s| s.server = TextEdit::new("mine"), ""),
         ];

@@ -59,7 +59,8 @@ fn nothing_lies_under_the_window_buttons() {
     for platform in ["macos", "windows", "gnome"] {
         for size in SIZES {
             let zooms = (-2..=4).map(|z| (z, "issues-dark"));
-            for (zoom, scene) in zooms.chain([(-2, "inbox-dark"), (4, "inbox-dark")]) {
+            let others = ["inbox-dark", "welcome-address"].map(|s| [(-2, s), (4, s)]);
+            for (zoom, scene) in zooms.chain(others.into_iter().flatten()) {
                 for mini in [false, true] {
                     let rt = open(platform, size, scene, |s, tx| {
                         for _ in 0..i32::abs(zoom) {
@@ -316,6 +317,11 @@ fn the_band_drags_the_window_and_never_swallows_a_click() {
     let mut rt = open("macos", SIZES[0], "inbox-dark", |_, _| {});
     let [px, py, _, _] = rect(&rt, "panel");
     assert!(drag(&mut rt, px + 200.0, py + 20.0), "the inbox does not");
+    // Before the first sign-in there is neither a sidebar nor a panel.
+    let mut rt = open("macos", SIZES[0], "welcome-address", |_, _| {});
+    for x in [150.0, 720.0, 1400.0] {
+        assert!(drag(&mut rt, x, 14.0), "{x}: the first screen does not");
+    }
     // Every button in the band takes a press at its very edge.
     let mut rt = open("macos", SIZES[0], "issues-dark", |_, _| {});
     let all = rt.elements();
