@@ -304,6 +304,9 @@ impl Bench {
             .args(args)
             .env("ZACK_HOME", self.store.root())
             .env("ZACK_TEST_HOME", &self.home.0)
+            // The tests can run below an agent client. They are not one of its sessions.
+            .env("CLAUDE_CONFIG_DIR", self.home.0.join("claude"))
+            .env("CLAUDE_CODE_ENTRYPOINT", "cli")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1863,58 +1866,31 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
     assert!(result(&lines, 2).0.contains("zack connect --url"));
 }
 
-/// A session starts with what waits, and without it when the server is slow, away or has nothing.
+/// Clients keep the first text they saw, so it holds nothing that can change, asks the server
+/// nothing, and promises to wake only the clients that Zack can wake.
 #[tokio::test]
-async fn a_session_starts_with_what_waits() {
-    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}});
-    let ids: Vec<String> = (1..=5).map(|n| Id::from_u128(n).to_string()).collect();
-    let instructions = |lines: Vec<String>| {
-        let hello: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(hello["result"]["serverInfo"]["name"], "zack");
-        hello["result"]["instructions"].clone()
-    };
-    for (open, unread, slow, expected) in [
-        (0, 0, false, Value::Null),
-        (4, 1, true, Value::Null),
-        (
-            4,
-            1,
-            false,
-            json!(format!(
-                "Waiting in Zack: 1 unread request (request.list): {}. 4 open issues assigned to you (issue.get): {}, {}, {}.",
-                ids[0], ids[0], ids[1], ids[2]
-            )),
-        ),
-    ] {
-        let bench = Bench::new();
-        let (open, unread) = (ids[..open].to_vec(), ids[..unread].to_vec());
-        let mock = bench
-            .mock(move |_| {
-                if slow {
-                    return Answer::Hangup;
-                }
-                ok(
-                    json!({"actor":Id::from_u128(2),"through":"9","open":open,"unread":unread,
-                    "changes":[],"more":false}),
-                )
-            })
-            .await;
-        bench.sign_in(&mock.origin, 900);
-        let start = Instant::now();
-        let lines = rpc(&bench, &["mcp"], std::slice::from_ref(&init)).await;
-        assert_eq!(instructions(lines), expected);
-        assert!(start.elapsed() < Duration::from_secs(8));
-        // Reading what waits is no acknowledgement and moves no cursor.
-        assert!(
-            mock.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|c| c.target.ends_with("/prime"))
-        );
-        assert_eq!(bench.store.load(PROFILE).unwrap().briefing_seq, Seq::ZERO);
+async fn a_session_starts_with_one_fixed_text() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| Answer::Hangup).await;
+    let mut texts = vec![];
+    for signed_in in [false, true] {
+        if signed_in {
+            bench.sign_in(&mock.origin, 900);
+        }
+        for client in ["claude-code", "somebody-else"] {
+            let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},
+                "clientInfo":{"name":client,"version":"1"}}});
+            let lines = rpc(&bench, &["mcp"], &[init]).await;
+            let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+            let text = hello["result"]["instructions"].as_str().unwrap().to_owned();
+            assert_eq!(text.contains("wakes this session"), client == "claude-code");
+            assert!(text.contains("prime") && text.len() < 400, "{text}");
+            texts.push(text);
+        }
     }
+    assert_eq!(texts[..2], texts[2..]);
+    assert!(mock.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

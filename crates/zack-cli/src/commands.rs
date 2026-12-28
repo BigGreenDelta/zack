@@ -735,6 +735,7 @@ mod tests {
             unread: vec![id; 40],
             changes: vec!["Z-123456".parse().unwrap(); changes],
             more: false,
+            lines: vec![],
         };
         let (text, through) = fit_brief(brief(10), Seq::from(4));
         assert!(text.len() < BRIEF_LIMIT && text.contains("\"more\":true"));

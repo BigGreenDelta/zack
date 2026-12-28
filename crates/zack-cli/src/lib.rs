@@ -3,6 +3,8 @@ compile_error!("zack-cli relies on Unix file modes, file locks and domain socket
 
 pub mod adapters;
 pub mod argv;
+pub mod asks;
+pub mod bridge;
 pub mod client;
 pub mod commands;
 pub mod connect;
@@ -18,7 +20,9 @@ pub mod mcp_stdio;
 mod migrate;
 pub mod profile;
 pub mod proof;
+pub mod seat;
 pub mod toml_section;
+pub mod wake;
 pub mod yaml_entry;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
