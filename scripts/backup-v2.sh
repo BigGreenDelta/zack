@@ -8,4 +8,4 @@ file=${1:?Usage: backup-v2.sh NEW-DUMP}
 set -C
 pg_dump --format=custom > "$file"
 pg_restore --list "$file" >/dev/null
-sha256sum -- "$file" > "$file.sha256"
+sha256sum < "$file" | cut -d' ' -f1 > "$file.sha256"

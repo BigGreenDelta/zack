@@ -6,27 +6,30 @@ Zack v2 is live. The production import has run. The [v1 cutover](#cutover) below
 
 ## V2 backup and recovery
 
-Use matching PostgreSQL tools (18 for production), an owner login with BYPASSRLS and libpq environment variables or a service file. Keep passwords out of command arguments. Run from the repository root.
+Use matching PostgreSQL tools (18 for production), an owner login with BYPASSRLS and libpq environment variables or a service file. Keep passwords out of command arguments. Set `REPO` to the absolute path of this checkout and `BACKUP_DIR` to an existing private directory. Set `SOURCE` and `EMPTY_TARGET` to the database names. These commands work from any directory.
 
 1. Schedule a daily backup to a private directory. Copy the dump and checksum off-host together. Keep the matching vault roots and key epochs separately for the lifetime of each backup.
 
    ```sh
-   PGDATABASE="$SOURCE" scripts/backup-v2.sh "zack-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   DUMP="$BACKUP_DIR/zack-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   PGDATABASE="$SOURCE" "$REPO/scripts/backup-v2.sh" "$DUMP"
    ```
 
-2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Run from the directory used for the backup, with the original dump filename.
+2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Set `DUMP` to the absolute path of the copied dump. Its `.sha256` file must be next to it. The restore refuses user tables in any schema.
 
    ```sh
-   PGDATABASE="$EMPTY_TARGET" scripts/restore-v2.sh "$DUMP"
+   PGDATABASE="$EMPTY_TARGET" "$REPO/scripts/restore-v2.sh" "$DUMP"
    ```
 
-   The command verifies the checksum and restores data, grants and a fresh access epoch together. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f scripts/restore-epoch.sql` before allowing any client to reconnect. Never reuse the old epoch. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
+   The command verifies the checksum and restores data, grants and a fresh access epoch together. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f "$REPO/scripts/restore-epoch.sql"` before allowing any client to reconnect. Never reuse the old epoch. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
 
-3. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server, verify its startup key check and health response, then verify an old checkpoint gets 410 and a fresh sync completes before reopening traffic. Rehearse regularly.
+3. A restore also rolls back sign-ins and revocations. Before reopening traffic, revoke again any API tokens, sessions and device grants revoked since the backup. A token you revoked can work again. Devices that renewed since the backup can see `invalid_grant`. Have everyone reconnect and check for unsent edits before replaying them.
+
+4. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server, verify its startup key check and health response, then verify an old checkpoint gets 410 and a fresh sync completes before reopening traffic. Rehearse regularly.
 
 ## Runtime database limits
 
-The request pool waits up to 3 seconds for a slot. PostgreSQL limits lock waits to 2 seconds and individual statements to 14 seconds, inside the usual 15-second operation deadline. Sync keeps its 30-second budget across statements. A dropped query has 150 ms to drain before its connection closes. PostgreSQL checks for disconnected clients every 100 ms on supported systems. Migrations and offline root maintenance run separately.
+Slot waits, lock waits and individual statements each have a 14-second limit. The usual operation deadline is 15 seconds across the work. Health uses one extra runtime connection with a three-second probe deadline. Sync keeps its 30-second budget across statements. A dropped query has 150 ms to drain before its connection closes. PostgreSQL checks for disconnected clients every 100 ms on supported systems. Migrations and offline root maintenance run separately.
 
 ## Variables
 

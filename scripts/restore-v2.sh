@@ -3,11 +3,27 @@
 set -euo pipefail
 : "${PGDATABASE:?Set PGDATABASE to a fresh, empty database}"
 file=${1:?Usage: restore-v2.sh DUMP}
-[[ $(sha256sum -- "$file") == "$(cat -- "$file.sha256")" ]] || { echo "Checksum mismatch" >&2; exit 1; }
+# Earlier backups also stored the original path after the digest.
+read -r expected _ < "$file.sha256"
+actual=$(sha256sum < "$file")
+[[ $expected =~ ^[[:xdigit:]]{64}$ && ${actual%% *} == "$expected" ]] || { echo "Checksum mismatch" >&2; exit 1; }
 # Feed the complete archive and the epoch change to one transaction. If dump
 # conversion fails, psql sees EOF without COMMIT and rolls everything back.
 {
-    echo BEGIN\;
+    cat <<'SQL'
+BEGIN;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'p', 'f', 'm')
+          AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+    ) THEN
+        RAISE EXCEPTION 'Restore requires an empty database. User tables already exist.';
+    END IF;
+END $$;
+SQL
     pg_restore --no-owner --file=- "$file" || exit 1
     cat "$(dirname "$0")/restore-epoch.sql" || exit 1
     echo COMMIT\;
