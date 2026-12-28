@@ -688,7 +688,7 @@ async fn end_listener(
     id: &str,
     homes: &Homes,
 ) -> Result<Vec<String>> {
-    let files = service::service_files(id, homes);
+    let files = service::service_files(store, id, homes);
     let theirs = files.iter().filter(|f| receipt.state(f) == State::Theirs);
     let theirs = theirs.map(|file| {
         format!(
@@ -699,7 +699,7 @@ async fn end_listener(
     let mut stays: Vec<String> = theirs.collect();
     if stays.is_empty() {
         let there = files.iter().any(|file| file.exists());
-        match service::end_service(id, homes) {
+        match service::end_service(store, id, homes) {
             Err(why) => stays.push(format!("The listener is still set up. {why}")),
             Ok(()) => {
                 let say = &mut |_, text| stays.push(text);
@@ -1008,7 +1008,8 @@ fn wants_app(store: &Store, options: &Options) -> bool {
         .flatten()
         .filter_map(|exe| exe.parent())
         .any(|bin| {
-            ["zack-app", "../../MacOS/zack-app"]
+            let app = format!("zack-app{}", std::env::consts::EXE_SUFFIX);
+            [app.as_str(), "../../MacOS/zack-app"]
                 .iter()
                 .any(|app| bin.join(app).is_file())
         });

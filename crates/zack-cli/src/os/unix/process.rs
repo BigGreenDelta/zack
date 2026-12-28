@@ -16,6 +16,11 @@ pub fn parent_id() -> u32 {
 pub fn own_group(command: &mut Command) -> &mut Command {
     std::os::unix::process::CommandExt::process_group(command, 0)
 }
+/// Nothing here. `pass_on` tells a child what this process hears before it ends.
+pub struct Tied(());
+pub fn tie(_child: &Child) -> Tied {
+    Tied(())
+}
 /// A line of shell that `Paused` needs before the program, if this system has no other way.
 pub const GATE: Option<&str> = Some("read -r go && exec \"$@\" </dev/null");
 /// A program that was started and does nothing yet. It ends when this process dies before `go`.

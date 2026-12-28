@@ -123,7 +123,7 @@ pub fn put(
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(Error::invalid(format!("{} is no file.", path.display())));
     };
-    let dir = Dir::open(&fs::canonicalize(dir).at(dir.display())?)?;
+    let dir = Dir::open(&os::canonicalize(dir).at(dir.display())?)?;
     let unique = format!(".{}.{}.tmp", name.display(), uuid::Uuid::new_v4().simple());
     // Whoever is stopped before the last step leaves this one behind.
     let unfinished = dir.path().join(&unique);
@@ -208,7 +208,7 @@ pub struct Spot {
 }
 impl Spot {
     pub fn of(name: &Path) -> Result<Self> {
-        let place = match (fs::canonicalize(name), name.parent(), name.file_name()) {
+        let place = match (os::canonicalize(name), name.parent(), name.file_name()) {
             (Ok(place), ..) => place,
             (Err(e), ..) if name.is_symlink() => {
                 return Err(Error::invalid(match e.kind() {
@@ -218,7 +218,7 @@ impl Spot {
             }
             (Err(e), Some(dir), Some(file)) if e.kind() == io::ErrorKind::NotFound => {
                 // For one that is not there yet its folder counts.
-                fs::canonicalize(dir).map_or_else(|_| name.into(), |dir| dir.join(file))
+                os::canonicalize(dir).map_or_else(|_| name.into(), |dir| dir.join(file))
             }
             (Err(e), ..) => return Err(e).at("cannot read"),
         };

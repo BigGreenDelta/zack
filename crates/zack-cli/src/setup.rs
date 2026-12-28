@@ -654,7 +654,7 @@ struct Own {
 impl Own {
     /// A copy of it somewhere else says nothing.
     fn of(program: &Path) -> Option<Self> {
-        let root = fs::canonicalize(program.ancestors().nth(2)?).ok()?;
+        let root = os::canonicalize(program.ancestors().nth(2)?).ok()?;
         let own: Self = serde_json::from_slice(&fs::read(root.join(APP_LIST)).ok()?).ok()?;
         (own.product == ID && own.root == root).then_some(own)
     }

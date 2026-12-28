@@ -420,10 +420,5 @@ async fn put(mut stream: os::Line, text: &str) -> std::io::Result<()> {
     let message = json!({"type":"user","message":{"role":"user","content":text}});
     lines.push_str(&format!("{message}\n"));
     stream.write_all(lines.as_bytes()).await?;
-    stream.shutdown().await?;
-    // It says nothing back. The end of the stream means that it has read everything.
-    let mut rest = [0; 256];
-    let ended = async { while stream.read(&mut rest).await.is_ok_and(|n| n > 0) {} };
-    let _ = tokio::time::timeout(Duration::from_secs(3), ended).await;
-    Ok(())
+    os::finish(stream).await
 }

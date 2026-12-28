@@ -24,9 +24,13 @@ mod clients;
 mod process;
 pub mod service;
 mod terminal;
-pub use channel::{Line, Listener, accept, answers, bind, connect, listener_at, same_user, unbind};
+pub use channel::{
+    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+};
 pub use clients::{WRAPPERS, lived, machine_id, program_in};
-pub use process::{GATE, Paused, born, end, group, own_group, parent, parent_id, process, started};
+pub use process::{
+    GATE, Paused, Tied, born, end, group, own_group, parent, parent_id, process, started, tie,
+};
 pub use terminal::Terminal;
 
 use super::Stop;
@@ -50,6 +54,10 @@ pub const DANGEROUS: &[&str] = &[];
 pub fn same_name(one: &str, other: &str) -> bool {
     one == other
 }
+/// Whether the name of a variable begins like this.
+pub fn name_begins(name: &str, start: &str) -> bool {
+    name.starts_with(start)
+}
 
 // ---- Files ----
 
@@ -68,6 +76,10 @@ pub fn is_mine(meta: &Metadata) -> bool {
 pub fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
+}
+/// Where a path leads behind all links.
+pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
 }
 pub fn runnable(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)

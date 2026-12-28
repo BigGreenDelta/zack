@@ -46,7 +46,10 @@ pub fn clean(command: &mut Command) -> &mut Command {
     command.env_clear();
     command.envs(std::env::vars_os().filter(|(name, _)| {
         name.to_str().is_some_and(|name| {
-            HANDED_ON.contains(&name) || name.starts_with("LC_") || name.starts_with("XDG_")
+            let is = |known: &&str| os::same_name(known, name);
+            HANDED_ON.iter().any(is)
+                || os::HANDED_ON.iter().any(is)
+                || ["LC_", "XDG_"].iter().any(|p| os::name_begins(name, p))
         })
     }))
 }
@@ -160,11 +163,11 @@ impl Terms {
         let mut terms = Self::default();
         // Where the client finds its own files.
         for (name, value) in env {
-            if name == "HOME" || name.starts_with("XDG_") {
+            if os::same_name(name, os::HOME) || name.starts_with("XDG_") {
                 terms.env.insert(name.clone(), value.clone());
             }
         }
-        if !terms.env.contains_key("HOME") {
+        if !terms.env.keys().any(|name| os::same_name(name, os::HOME)) {
             terms.unknown.push("its environment".into());
         }
         match host {

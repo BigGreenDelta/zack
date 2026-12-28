@@ -101,6 +101,10 @@ pub enum Command {
         /// A sign-in that has ended is a success, or launchd would start this again and again.
         #[arg(long, hide = true, requires = "foreground")]
         launchd: bool,
+        /// Runs the listener of this folder as a process of its own and starts it again after a
+        /// crash, for systems whose service manager does not.
+        #[arg(long, hide = true, requires = "foreground", conflicts_with = "socket")]
+        keep: Option<PathBuf>,
         #[arg(long)]
         socket: Option<PathBuf>,
         /// Install and start the listener as a service of this user.
@@ -471,9 +475,14 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Daemon {
             foreground,
             launchd,
+            keep,
             socket,
             install_service,
         } => {
+            if let (Some(root), Some(id)) = (keep, &profile) {
+                os::service::keep(&root, id).await?;
+                return Ok(0);
+            }
             let store = Store::from_env()?;
             let id = store.select(profile.as_deref())?;
             if install_service {

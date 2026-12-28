@@ -76,11 +76,13 @@ pub fn dangerous_env(name: &str) -> bool {
         "LESSCLOSE",
         "BROWSER",
     ];
-    EXACT.contains(&name)
+    let is = |known: &&str| os::same_name(known, name);
+    EXACT.iter().any(is)
+        || os::DANGEROUS.iter().any(is)
         // GIT_CONFIG itself, its _GLOBAL, _SYSTEM and _PARAMETERS forms, and numbered pairs.
         || ["LD_", "DYLD_", "ZACK_", "GIT_CONFIG"]
             .iter()
-            .any(|p| name.starts_with(p))
+            .any(|p| os::name_begins(name, p))
 }
 fn check_names(keys: &[KeyName]) -> Result<()> {
     let mut seen = BTreeMap::new();
@@ -315,6 +317,7 @@ pub async fn run_child(command: &[String], values: SecretMap) -> Result<u8> {
     let child = cmd.spawn();
     drop(cmd);
     let mut child = child.at(program)?;
+    let _tied = os::tie(&child);
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Error::invalid("child output is unavailable"));
     };
@@ -342,7 +345,7 @@ pub async fn run_child(command: &[String], values: SecretMap) -> Result<u8> {
 /// Children never inherit Zack's own settings or credentials.
 pub fn strip_credentials(cmd: &mut tokio::process::Command) {
     for (name, _) in std::env::vars_os() {
-        if name.as_encoded_bytes().starts_with(b"ZACK_") {
+        if os::name_begins(&name.to_string_lossy(), "ZACK_") {
             cmd.env_remove(name);
         }
     }
