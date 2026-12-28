@@ -30,6 +30,8 @@ use zack_server::{
 };
 use zack_vault::VaultRoot;
 
+#[path = "flows/key_doors.rs"]
+mod key_doors;
 #[path = "flows/visibility.rs"]
 mod visibility;
 

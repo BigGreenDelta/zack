@@ -3977,3 +3977,34 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     let output = bench.zack(&["doctor"], "").await;
     assert!(!output.status.success() && err(&output).contains("zack connect"));
 }
+
+/// Without a refresh token the access token still works for minutes, so it ends as well.
+#[tokio::test]
+async fn disconnect_ends_an_access_token_that_is_left_alone() {
+    let bench = Bench::new();
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => tokens(1),
+        "/oauth/revoke" => Answer::Json(200, json!({})),
+        "/api/v1/op/prime" => ok(brief(41)),
+        "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let output = bench.zack(&args, "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    // The page names the computer that asks.
+    assert!(!mock.to("/oauth/device/code")[0].form()["host"].is_empty());
+
+    let id = bench.store.list().unwrap().remove(0);
+    let file = bench.store.dir(&id).unwrap().join("profile.json");
+    let mut profile: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    profile["refresh_token"] = json!("");
+    fs::write(&file, profile.to_string()).unwrap();
+    let output = bench.zack(&["disconnect"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let ended = mock.to("/oauth/revoke");
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].form()["token"], "at-1");
+}
