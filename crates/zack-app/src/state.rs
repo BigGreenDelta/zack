@@ -1239,11 +1239,28 @@ impl State {
     fn renew(&mut self, ask: &Ask, keep: bool) {
         let next = self.next_item(&ask.id);
         if keep {
-            self.settled("Kept for another week", |_| {});
+            let gone = |db: &mut Db| db.inbox.retain(|a| a.id != ask.id);
+            self.settled("Kept for another week", gone);
             let patch = json!({"patch": {"renew_backlog": true}});
             self.send("issue.update", ask.remote.clone(), patch);
         } else {
-            self.set_status(vec![ask.issue.clone()], St::Canceled);
+            let ids = [ask.issue.clone()];
+            let gone = |i: &mut Issue| i.stored = Stored::Canceled;
+            let done = self.set(
+                &ids,
+                "canceled".into(),
+                Issue::canceled,
+                |_, _| "let it go".into(),
+                gone,
+            );
+            for id in done {
+                let r = self.remote(&id);
+                self.send(
+                    "issue.transition",
+                    r,
+                    json!({"status": Stored::Canceled.wire()}),
+                );
+            }
         }
         self.db.inbox.retain(|a| a.id != ask.id);
         self.item = next;

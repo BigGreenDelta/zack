@@ -187,7 +187,11 @@ async fn signing_in_again_finds_the_same_persons_work() {
             })
             .await;
             rules.lock().unwrap().block = Some("/event.undo");
-            ui.state.live.as_mut().unwrap().undo(vec![key]);
+            ui.state
+                .live
+                .as_mut()
+                .unwrap()
+                .undo(vec![key], String::new());
             until(&mut ui, "unknown undo", |s| s.unconfirmed && s.queued == 1).await;
             revoke(&stack, &second, &mut ui).await;
         }

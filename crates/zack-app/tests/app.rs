@@ -1760,10 +1760,6 @@ impl Ui {
     fn said(&self) -> &str {
         self.s().toast.as_ref().map_or("", |t| &t.text)
     }
-    fn shows(&self, text: &str) -> bool {
-        let all = self.0.elements();
-        all.iter().any(|e| e.text.as_deref() == Some(text))
-    }
 }
 
 #[test]
