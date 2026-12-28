@@ -1,0 +1,603 @@
+use super::*;
+use zack_app::{
+    state::{Act, Overlay, Screen, State, ToastAct},
+    sync, views,
+};
+
+type Window = rune::Runtime<State>;
+
+fn window(login: &sync::Login, file: &Path) -> Window {
+    let handle = sync::start(login.clone(), Some(file.into()), || {}).unwrap();
+    Window::new(
+        State::live(handle),
+        views::view,
+        (1440., 900.),
+        rune::Env::new(true, 1.),
+    )
+}
+
+async fn until(ui: &mut Window, what: &str, ready: impl Fn(&State) -> bool) {
+    let end = Instant::now() + Duration::from_secs(25);
+    loop {
+        ui.update(|s, tx| {
+            s.poll(0., tx);
+        });
+        if ready(&ui.state) {
+            return;
+        }
+        let toast = ui.state.toast.as_ref();
+        assert!(
+            Instant::now() < end && !toast.is_some_and(|t| matches!(t.act, ToastAct::Retry(_))),
+            "{what}: {toast:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn desktop_writes() {
+    let stack = Stack::new().await;
+    let (key, tokens) = stack.desktop().await;
+    let (port, proxy) = relay(&stack.origin, 0).await;
+    let login = sync::Login {
+        origin: format!("http://127.0.0.1:{port}"),
+        token: text(&tokens["access_token"]).into(),
+        key: Some(key),
+        profile: None,
+    };
+    let home = Temp::new();
+    let file = home.0.join("replica.sqlite3");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "sign-in", |s| !s.db.me.is_empty()).await;
+    ui.state.apply(Act::Go(Screen::Issues));
+    ui.state.apply(Act::New(String::new()));
+    ui.state.draft.title.text = "Check the invoice".into();
+    macro_rules! act {
+        ($a:expr) => {{
+            let action = $a;
+            write(&stack, &mut ui, &file, action).await
+        }};
+    }
+    let title = ui.state.draft.title.text.clone();
+    ui.state.draft.title.text = "x".repeat(181);
+    ui.state.draft.desc.text = "Keep my notes".into();
+    ui.state.apply(Act::Create);
+    until(&mut ui, "edit refused issue", |s| {
+        matches!(s.ov, Some(zack_app::state::Overlay::NewIssue))
+    })
+    .await;
+    assert_eq!(ui.state.draft.desc.text, "Keep my notes");
+    assert_eq!(ui.state.draft.title.text.len(), 181);
+    assert!(ui.state.toast.as_ref().unwrap().text.contains("180"));
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM issues WHERE workspace_id=$1")
+            .await,
+        0
+    );
+    ui.state.draft.title.text = title;
+    act!(Act::Create);
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Check the invoice"))
+    );
+    let issue = stack.op("issue.get", json!({"ref":"Z-1"})).await;
+    assert_eq!(issue["title"], ui.state.db.issue("Z-1").unwrap().title);
+    let id = String::from("Z-1");
+    ui.state.apply(Act::Open(id.clone()));
+    ui.state.title_edit.text = "Review invoice".into();
+    ui.state.desc_edit.text = "Check tax".into();
+    act!(Act::Close);
+    assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Check tax");
+    ui.state.apply(Act::Open(id.clone()));
+    ui.state.title_edit.text = "First writer".into();
+    let base = ui.state.db.issue(&id).unwrap().remote.clone().unwrap();
+    stack
+        .op(
+            "issue.update",
+            json!({"id":base.id,"expected":base.rev,"patch":{"title":"Second writer"}}),
+        )
+        .await;
+    until(&mut ui, "concurrent change", |s| {
+        s.db.issue(&id).unwrap().title == "Second writer"
+    })
+    .await;
+    ui.state.apply(Act::Close);
+    until(&mut ui, "compare both titles", |s| {
+        matches!(s.ov, Some(Overlay::Conflict(_)))
+    })
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":id})).await["title"],
+        "Second writer"
+    );
+    ui.frame(0.);
+    for label in ["First writer", "Second writer", "Use mine", "Keep current"] {
+        assert!(
+            ui.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(label)),
+            "missing {label}"
+        );
+    }
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    act!(Act::Retry(p.key.clone()));
+    assert_eq!(ui.state.db.issue(&id).unwrap().title, "First writer");
+    act!(Act::Undo { sure: false });
+    assert_eq!(ui.state.db.issue(&id).unwrap().title, "Second writer");
+    let original = ui.state.db.issue(&id).unwrap().prio;
+    act!(Act::Priority(vec![id.clone()], 4));
+    assert_eq!(ui.state.db.issue(&id).unwrap().prio, 4);
+    act!(Act::Undo { sure: false });
+    assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
+    // Sync carries comments, not the audit trail. Supply the selected activity
+    // with an actual event from the server and exercise the separate row action.
+    act!(Act::Priority(vec![id.clone()], 3));
+    let events = stack
+        .op("event.list", json!({"subject":id,"limit":1}))
+        .await;
+    let event = &events["items"][0];
+    assert_eq!(event["op"], "issue.update");
+    ui.state.db.issue_mut(&id).unwrap().act.insert(
+        0,
+        zack_app::model::Activity {
+            event: Some(text(&event["id"]).into()),
+            ..Default::default()
+        },
+    );
+    act!(Act::UndoActivity(id.clone(), 0));
+    ui.state.apply(Act::Undo { sure: false });
+    until(&mut ui, "no undo of undo", |s| {
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("no further undo"))
+    })
+    .await;
+    assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
+    act!(Act::Assign(vec![id.clone()], String::new()));
+    assert!(ui.state.db.issue(&id).unwrap().who.is_empty());
+    act!(Act::Status(vec![id.clone()], St::Working));
+    assert_eq!(ui.state.db.issue(&id).unwrap().st, St::Working);
+    ui.state.apply(Act::Open(id.clone()));
+    ui.state.comment.text = "Looks good".into();
+    act!(Act::Comment);
+    assert_eq!(ui.state.db.issue(&id).unwrap().act[0].text, "Looks good");
+    // The second comment must never leave the device, even though the
+    // preceding comment has already been acknowledged and is undoable.
+    proxy.abort();
+    assert!(proxy.await.unwrap_err().is_cancelled());
+    ui.state.comment.text = "Cancelled".into();
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "offline comment", |s| s.offline && s.queued == 1).await;
+    ui.state.apply(Act::Undo { sure: false });
+    until(&mut ui, "offline undo", |s| s.offline && s.queued != 1).await;
+    assert!(store::unsent(&file).unwrap().is_empty());
+    ui.state.comment.text = "Replay me".into();
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "offline replay", |s| s.offline && s.queued == 1).await;
+    let pending = store::unsent(&file).unwrap().pop().unwrap();
+    ui.state.title_edit.text = "First offline title".into();
+    ui.state.commit_inspector();
+    ui.state.title_edit.text = "Offline title".into();
+    ui.state.commit_inspector();
+    ui.state.desc_edit.text = "Offline description".into();
+    ui.state.apply(Act::Close);
+    until(&mut ui, "separate offline edits", |s| {
+        s.offline && s.queued == 4
+    })
+    .await;
+    let base = ui.state.db.issue(&id).unwrap().remote.clone().unwrap();
+    drop(ui);
+    // All three queued edits must survive a change to an unrelated field.
+    stack
+        .op(
+            "issue.update",
+            json!({"id":base.id,"expected":base.rev,"patch":{"priority":"high"}}),
+        )
+        .await;
+    let (_, proxy) = relay(&stack.origin, port).await;
+    ui = window(&login, &file);
+    until(&mut ui, "restart", |s| {
+        s.db.issue(&id).is_some_and(|i| i.act.len() == 2)
+            && store::unsent(&file).unwrap().is_empty()
+    })
+    .await;
+    check(&stack, &mut ui, "replay").await;
+    assert!(ui.state.ov.is_none());
+    assert_eq!(ui.state.db.issue(&id).unwrap().title, "Offline title");
+    assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Offline description");
+    let comments = stack.op("issue.get", json!({"ref":id})).await;
+    assert_eq!(comments["priority"], "high");
+    let bodies: Vec<_> = comments["comments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| text(&c["body"]))
+        .collect();
+    assert_eq!(bodies, ["Looks good", "Replay me"]);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1 AND idempotency_key=$2",
+    )
+    .bind(stack.ws)
+    .bind(pending.key)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    ui.state.apply(Act::Close);
+
+    ui.state.apply(Act::NewProject);
+    ui.state.draft.title.text = "Billing".into();
+    ui.state
+        .apply(Act::DraftMenu(zack_app::state::Prop::Target));
+    ui.state.apply(Act::MenuRun(2));
+    let target = ui.state.draft.target.clone();
+    let date = chrono::NaiveDate::parse_from_str(&target, "%b %d %Y").unwrap();
+    act!(Act::CreateProject);
+    assert_eq!(ui.state.db.project("billing").unwrap().target, target);
+    let stored: String = sqlx::query_scalar(
+        "SELECT target_date::text FROM projects WHERE workspace_id=$1 AND slug='billing'",
+    )
+    .bind(stack.ws)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, date.to_string());
+    ui.state.apply(Act::OpenProject("billing".into()));
+    act!(Act::Health(Health::Risk));
+    assert_eq!(ui.state.db.project("billing").unwrap().health, Health::Risk);
+    act!(Act::Move(vec![id.clone()], "billing".into()));
+    assert_eq!(ui.state.db.issue(&id).unwrap().project, "billing");
+    for status in [St::Needs, St::Blocked] {
+        ui.state.filter.st = Some(status);
+        assert!(!ui.state.can_save_view());
+        ui.state.apply(Act::SaveView);
+        assert!(ui.state.db.views.is_empty());
+    }
+    stack
+        .op(
+            "label.save",
+            json!({"id":Id::new_v4(),"expected":"0","name":"Tax","color":"#6B84A8"}),
+        )
+        .await;
+    until(&mut ui, "label", |s| s.db.label_ids.contains_key("Tax")).await;
+    let filter = zack_app::model::Filter {
+        st: Some(St::Todo),
+        project: Some("billing".into()),
+        label: Some("Tax".into()),
+        agent: Some(true),
+        draft: true,
+        high: true,
+    };
+    ui.state.apply(Act::SetFilter(filter.clone()));
+    ui.state.apply(Act::Board(true));
+    act!(Act::SaveView);
+    assert_eq!(ui.state.db.views.len(), 1);
+    let name = ui.state.db.views[0].name.clone();
+    ui.state.apply(Act::ClearFilter);
+    ui.state.apply(Act::Board(false));
+    ui.state.apply(Act::View(name));
+    assert!(ui.state.board);
+    assert_eq!(ui.state.filter, filter);
+
+    ui.state.apply(Act::NewPage);
+    ui.state.apply(Act::Edit(usize::MAX));
+    ui.state.block_edit.text = "Notes".into();
+    act!(Act::EndEdit);
+    ui.state.apply(Act::OpenPage("notes".into()));
+    ui.state.apply(Act::Edit(0));
+    ui.state.block_edit.text = "Check tax".into();
+    act!(Act::EndEdit);
+    assert_eq!(
+        ui.state.db.page("notes").unwrap().body[0].source(),
+        "Check tax"
+    );
+
+    ui.state.question.text = "Which invoice?".into();
+    act!(Act::Ask(id.clone()));
+    let q = ui.state.db.inbox[0].id.clone();
+    // Navigating away from a dirty inspector commits exactly that edit.
+    for action in [
+        Act::Go(Screen::Issues),
+        Act::Open(id.clone()),
+        Act::OpenPage("notes".into()),
+        Act::OpenProject("billing".into()),
+        Act::Item(q.clone()),
+        Act::View("All".into()),
+    ] {
+        ui.state.apply(Act::Open(id.clone()));
+        let title = format!("Leaving via {action:?}");
+        ui.state.title_edit.text = title.clone();
+        act!(action);
+        assert_eq!(ui.state.db.issue(&id).unwrap().title, title);
+    }
+    ui.state.apply(Act::Go(Screen::Issues));
+    ui.hooks.on_key_capture = Some(zack_app::keys::capture);
+    for key in [rune::Key::Escape, rune::Key::Enter] {
+        ui.state.apply(Act::Open(id.clone()));
+        ui.frame(0.);
+        ui.frame(0.3);
+        ui.update(|_, tx| tx.focus("issue-title", false));
+        ui.frame(0.5);
+        ui.update(|_, tx| assert!(tx.text_focused(), "{key:?}"));
+        let rev = ui
+            .state
+            .db
+            .issue(&id)
+            .unwrap()
+            .remote
+            .as_ref()
+            .unwrap()
+            .rev
+            .clone();
+        let title = format!("Leaving via {key:?}");
+        ui.state.title_edit = rune::TextEdit::new(&title);
+        ui.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        ui.frame(1. / 60.);
+        assert_eq!(ui.state.db.issue(&id).unwrap().title, title);
+        until(&mut ui, "keyboard commit", |s| {
+            s.db.issue(&id).unwrap().remote.as_ref().unwrap().rev != rev
+        })
+        .await;
+        assert_eq!(
+            stack.op("issue.get", json!({"ref":id})).await["title"],
+            title
+        );
+    }
+    ui.state.apply(Act::Close);
+    act!(Act::Snooze(q.clone(), Snooze::Hour));
+    assert_eq!(ui.state.db.snoozed[0].id, q);
+    ui.state.question.text = "Which month?".into();
+    act!(Act::Ask(id.clone()));
+    let q = ui.state.db.inbox[0].id.clone();
+    ui.state
+        .reply
+        .insert(q.clone(), rune::TextEdit::new("July"));
+    act!(Act::Reply(q.clone()));
+    assert!(ui.state.ask(&q).is_none());
+    ui.state.question.text = "Still needed?".into();
+    act!(Act::Ask(id.clone()));
+    let q = ui.state.db.inbox[0].id.clone();
+    act!(Act::Dismiss(q.clone()));
+    assert!(ui.state.ask(&q).is_none());
+    // Review two drafts. Only the accepted one gets a number.
+    let (a, b) = tokio::join!(stack.cli("Writer"), stack.cli("Runner"));
+    let owner = &tokens["actor_id"];
+    let mut agent = window(
+        &sync::Login::from_profile(&a.profile_path()).unwrap(),
+        &home.0.join("agent"),
+    );
+    until(&mut agent, "agent identity", |s| !s.db.me.is_empty()).await;
+    let me = agent
+        .state
+        .db
+        .who
+        .iter()
+        .find(|w| w.id == agent.state.db.me)
+        .unwrap();
+    assert_eq!(me.remote.as_ref().unwrap().id, a.field("actor_id"));
+    agent.state.apply(Act::New(String::new()));
+    assert_eq!(agent.state.draft.who, agent.state.db.me);
+    for approve in [false, true] {
+        agent.state.apply(Act::New(String::new()));
+        agent.state.draft.title.text = "Follow up".into();
+        agent.state.apply(Act::Create);
+        if !approve {
+            agent.state.source_ref.text = "Z-999999".into();
+            agent.state.evidence.text = "Check invoice details".into();
+            agent.state.apply(Act::SubmitEvidence);
+            until(&mut agent, "invalid source", |s| {
+                matches!(s.ov, Some(Overlay::Evidence))
+            })
+            .await;
+            assert_eq!(agent.state.evidence.text, "Check invoice details");
+            assert_eq!(agent.state.draft.title.text, "Follow up");
+        }
+        send_proof(&mut agent, "Sent for review").await;
+        until(&mut ui, "draft", |s| s.db.issues.iter().any(|i| i.draft)).await;
+        let draft_id = ui
+            .state
+            .db
+            .issues
+            .iter()
+            .find(|i| i.draft)
+            .unwrap()
+            .id
+            .clone();
+        act!(if approve {
+            Act::Approve(draft_id)
+        } else {
+            Act::Discard(draft_id)
+        });
+        assert_eq!(ui.state.db.issue("Z-2").is_some(), approve);
+    }
+    agent.state.apply(Act::Priority(vec![id.clone()], 1));
+    send_proof(&mut agent, "Saved").await;
+    until(&mut agent, "priority", |s| {
+        s.db.issue(&id).unwrap().prio == 1
+    })
+    .await;
+    until(&mut ui, "agent priority", |s| {
+        s.db.issue(&id).unwrap().prio == 1
+    })
+    .await;
+    agent.state.apply(Act::OpenPage("notes".into()));
+    agent.state.apply(Act::Edit(usize::MAX));
+    agent.state.block_edit.text = "Invoice notes".into();
+    agent.state.apply(Act::EndEdit);
+    send_proof(&mut agent, "Sent for review").await;
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM proposals WHERE workspace_id=$1 AND state='pending'")
+            .await,
+        1
+    );
+    assert_eq!(agent.state.db.page("notes").unwrap().name, "Notes");
+    act!(Act::Block("Z-2".into(), id.clone()));
+    assert_eq!(ui.state.db.issue("Z-2").unwrap().st, St::Blocked);
+
+    let agents = [a.field("actor_id"), b.field("actor_id")];
+    let collection = json!({"id":Id::new_v4(),"expected":"0","slug":"ci","purpose":"Builds",
+        "visible_to":agents,"writers":[agents[0]],"approvers":[owner]});
+    stack.op("key.collection", collection).await;
+    let beat = json!({"session_id":Id::new_v4(),"listener":true,"state":"working"});
+    b.data(&["op", "session.beat"], &beat.to_string()).await;
+    until(&mut ui, "collection and destination", |s| {
+        !s.db.vault.is_empty() && !s.db.agents.is_empty()
+    })
+    .await;
+    ui.state.apply(Act::AddKey);
+    ui.state.key_name.text = "BUILD".into();
+    ui.state.key_value.insert(CANARY);
+    act!(Act::SaveKey);
+    assert_eq!(ui.state.db.vault[0].keys[0].0, "BUILD");
+    let key = json!({"ref":"ci/BUILD","version":"1"});
+    let request = json!({"refs":[key],"target":{"actor":agents[0],"connection":a.field("connection_id")},"minutes":30,"reason":"Build"});
+    let batch = a.data(&["op", "key.request"], &request.to_string()).await;
+    let batch = text(&batch["id"]).to_string();
+    until(&mut ui, "approval", |s| s.ask(&batch).is_some()).await;
+    let ask = ui.state.ask(&batch).unwrap();
+    assert_eq!(ask.keys.len(), 1);
+    assert_eq!(ui.state.access_of(ask), 30);
+    act!(Act::Choose(batch, 0));
+    let root = ui.state.db.leases[0].id.clone();
+    let runner = ui
+        .state
+        .db
+        .agents
+        .iter()
+        .find(|x| x.target.as_ref().unwrap()["actor"] == agents[1])
+        .unwrap()
+        .id
+        .clone();
+    act!(Act::ExtendTo(root.clone(), runner.clone()));
+    assert_eq!(ui.state.db.leases.len(), 2);
+    act!(Act::RevokeAgent(runner));
+    assert_eq!(ui.state.db.leases.len(), 1);
+    act!(Act::Revoke(root));
+    assert!(ui.state.db.leases.is_empty());
+    for with_key in [false, true] {
+        let request_id = Id::new_v4().to_string();
+        let mut handoff = json!({"id":request_id,"target":agents[1],"domain":"ci","need":"Check invoice",
+            "reason":"Review","success":"Checked","form":"text","deadline":Utc::now()+TimeDelta::hours(1)});
+        if with_key {
+            handoff["key_batch"] = json!({"refs":[key],"minutes":60});
+        }
+        a.data(&["op", "request.handoff"], &handoff.to_string())
+            .await;
+        b.data(&["request", "claim", &request_id, "--expected", "1"], "")
+            .await;
+        until(&mut ui, "handoff", |s| s.ask(&request_id).is_some()).await;
+        let ask = ui.state.ask(&request_id).unwrap();
+        assert_eq!(!ask.key.is_empty(), with_key);
+        if with_key {
+            assert_eq!(ui.state.access_of(ask), 60);
+        }
+        act!(Act::Choose(request_id.clone(), 0));
+        assert!(ui.state.ask(&request_id).is_none());
+        assert_eq!(ui.state.db.leases.len(), usize::from(with_key));
+    }
+    proxy.abort();
+}
+use zack_app::{
+    model::{Health, St},
+    state::Snooze,
+    store::{self, Store},
+};
+
+/// Wait for a new committed frame, then compare the desktop's delta projection to
+/// a fresh, independent snapshot. Optimistic changes alone cannot pass this check.
+async fn write(stack: &Stack, ui: &mut Window, file: &Path, act: Act) {
+    let seq = stack
+        .count("SELECT sync_seq FROM workspaces WHERE id=$1")
+        .await;
+    let cache = Store::open(Some(file)).unwrap();
+    let what = format!("{act:?}");
+    ui.state.apply(act);
+    until(ui, &what, |_| {
+        cache
+            .checkpoint(store::MAIN)
+            .unwrap()
+            .is_some_and(|(at, _)| at.parse::<i64>().unwrap() > seq)
+            && cache.pending().unwrap().is_empty()
+    })
+    .await;
+    check(stack, ui, &what).await;
+}
+
+async fn check(stack: &Stack, ui: &mut Window, what: &str) {
+    let snapshot = stack
+        .get("/api/v1/sync?since=0&limit=500")
+        .await
+        .is(200)
+        .json();
+    serde_json::from_value::<zack_proto::SyncPage>(snapshot.clone()).unwrap();
+    assert_eq!(snapshot["more"], false);
+    let mut rows: Vec<_> = snapshot["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| store::Row::parse(v).unwrap())
+        .collect();
+    rows.sort_by(|a, b| (&a.kind, &a.id).cmp(&(&b.kind, &b.id)));
+    if rows.iter().any(|r| r.kind == "key_collection") {
+        let live = stack.op("key.list", json!({})).await;
+        for r in rows.iter_mut().filter(|r| r.kind == "key_collection") {
+            let item = live["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == r.id)
+                .unwrap();
+            r.data["leases"] = item["leases"].clone();
+        }
+    }
+    let actor = stack.op("prime", json!({})).await;
+    let expected = sync::project(
+        rows,
+        chrono::Local::now().date_naive(),
+        Some(text(&actor["actor"]).parse().unwrap()),
+    );
+    until(ui, what, |s| s.db == expected).await;
+}
+
+/// Only forwards bytes. Dropping this task cuts existing TCP connections too.
+async fn relay(origin: &str, port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::net::{TcpListener, TcpStream};
+    let address = origin.trim_start_matches("http://").to_owned();
+    let socket = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (
+        port,
+        tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                let (mut client, _) = socket.accept().await.unwrap();
+                let server = address.clone();
+                connections.spawn(async move {
+                    let mut stream = TcpStream::connect(server).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+                });
+            }
+        }),
+    )
+}
+
+async fn send_proof(ui: &mut Window, outcome: &str) {
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
+    ui.state.source_ref.text = "Z-1".into();
+    ui.state.evidence.text = "Check invoice details".into();
+    ui.state.apply(Act::SubmitEvidence);
+    until(ui, "proposal", |s| {
+        s.toast.as_ref().is_some_and(|t| t.text == outcome)
+    })
+    .await;
+}
+mod recovery;
