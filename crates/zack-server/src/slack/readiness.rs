@@ -111,6 +111,7 @@ async fn complete_negative_history_retries_an_open_question_only() {
     let l = setup().await;
     l.ask().await;
     l.issue(l.b.actor).await;
+    l.finish_assignment_window().await;
     for _ in 0..2 {
         let job = claim(&l.app, l.ws).await.unwrap().unwrap();
         let mut tx = l.app.scoped(l.ws, job.person).await.unwrap();

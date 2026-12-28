@@ -32,12 +32,13 @@ async fn enqueue(
 ) -> Result<(), ErrorCode> {
     sqlx::query(
         "INSERT INTO notification_outbox(workspace_id,event_id,connector_id,destination,template_args,
-                                        recipient,item,commit_seq,status,reason)
+                                        recipient,item,commit_seq,status,reason,available_at)
          SELECT c.workspace_id,e.id,c.id,a.id::text||':'||$3,jsonb_build_object('event',$4::text),
                 a.id,$3,e.sync_seq,CASE WHEN w.slack_active AND a.id=ANY(w.slack_people)
                   THEN 'pending' ELSE 'skipped' END,
                 CASE WHEN NOT w.slack_active THEN 'disabled'
-                  WHEN NOT a.id=ANY(w.slack_people) THEN 'not_enabled' END
+                  WHEN NOT a.id=ANY(w.slack_people) THEN 'not_enabled' END,
+                CASE WHEN $4='issue.assigned' THEN clock_timestamp()+interval '3 seconds' ELSE now() END
          FROM connectors c JOIN workspaces w ON w.id=c.workspace_id
          JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
          JOIN actors a ON a.workspace_id=w.id AND a.kind='human' AND a.enabled AND a.archived_at IS NULL

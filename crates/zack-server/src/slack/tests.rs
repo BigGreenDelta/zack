@@ -348,7 +348,12 @@ impl Lab {
             serde_json::from_slice(&to_bytes(result.into_body(), 8192).await.unwrap()).unwrap(),
         )
     }
+    async fn finish_assignment_window(&self) {
+        self.sql("UPDATE notification_outbox SET available_at=now() WHERE workspace_id=$1 AND status='pending'
+            AND template_args->>'event'='issue.assigned' AND attempts=0 AND reason IS NULL").await;
+    }
     async fn drain(&self) {
+        self.finish_assignment_window().await;
         for _ in 0..15 {
             if !tick(&self.app, self.ws).await.unwrap() {
                 return;
@@ -405,6 +410,7 @@ async fn oauth_cutover_blocker_and_one_tap_answer() {
     )
     .await;
     l.op(l.agent,"session.beat",json!({"session_id":Id::new_v4(),"state":"waiting_for_human","listener":true,"issue":blocked})).await;
+    l.finish_assignment_window().await;
     let (one, two) = tokio::join!(tick(&l.app, l.ws), tick(&l.app, l.ws));
     assert_ne!(one.unwrap(), two.unwrap());
     assert_eq!(l.fake.lock().unwrap().posts[0].1["channel"], "DB");

@@ -257,3 +257,19 @@ async fn summary_tracks_earliest_deadline_until_every_question_closes() {
     assert_eq!(f.edits[2]["text"], "Nothing left to review.");
     assert!(f.edits.iter().all(|e| e["ts"] == m["ts"]));
 }
+
+#[tokio::test]
+async fn assignment_burst_uses_one_card_and_leaves_questions_alone() {
+    let l = setup().await;
+    for _ in 0..25 {
+        l.issue(l.b.actor).await;
+        assert!(!tick(&l.app, l.ws).await.unwrap());
+    }
+    l.op(l.a,"request.ask",json!({"id":Id::new_v4(),"to":l.b.actor,"question":"Proceed?","options":["Yes"],"deadline":soon()})).await;
+    assert!(tick(&l.app, l.ws).await.unwrap());
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 2);
+    assert!(f.posts[0].1.to_string().contains("zack.answer"));
+    assert_eq!(f.posts[1].1["text"], "25 work updates");
+}

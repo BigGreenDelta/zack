@@ -203,6 +203,11 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
            (o.slack_batch IS NULL OR o.slack_batch=o.id) AND
            NOT EXISTS(SELECT FROM connectors c WHERE c.workspace_id=$1 AND c.id=o.connector_id AND c.slack_retry_at>now()) AND
            ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
+           AND (o.template_args->>'event'<>'issue.assigned' OR o.attempts>0 OR o.created_at<=now()-interval '30 seconds'
+             OR NOT EXISTS(SELECT FROM notification_outbox burst WHERE burst.workspace_id=o.workspace_id
+                 AND burst.connector_id=o.connector_id AND burst.recipient=o.recipient AND burst.status='pending'
+                 AND burst.template_args->>'event'='issue.assigned' AND burst.attempts=0 AND burst.available_at>now()
+                 AND burst.reason IS NULL))
            AND NOT EXISTS (SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
              AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
              AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id)
@@ -244,7 +249,11 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
         oldest: r.get("oldest"),
         dm: r.get("dm"),
     };
-    if job.batch || (job.event != "edit" && !job.uncertain && r.get::<bool, _>("delayed")) {
+    if job.batch
+        || (job.event != "edit"
+            && !job.uncertain
+            && (job.event == "issue.assigned" || r.get::<bool, _>("delayed")))
+    {
         job.batch = summary::group(&mut tx, &job).await?;
     }
     tx.commit().await.map_err(db)?;

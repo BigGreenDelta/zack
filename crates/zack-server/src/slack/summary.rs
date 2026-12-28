@@ -13,12 +13,13 @@ pub(super) async fn group(tx: &mut Tx<'_>, j: &Job) -> Result<bool, ErrorCode> {
         "SELECT o.id FROM notification_outbox o WHERE o.workspace_id=$1 AND o.connector_id=$2 AND o.recipient=$3
           AND o.status='pending' AND o.available_at<=now() AND o.slack_batch IS NULL AND NOT o.uncertain
           AND o.template_args->>'event'<>'edit' AND o.reason IS DISTINCT FROM 'quiet_hours'
-          AND (o.attempts>0 OR o.created_at<=now()-interval '5 minutes')
+          AND (o.attempts>0 OR o.created_at<=now()-interval '5 minutes'
+               OR ($4 AND o.template_args->>'event'='issue.assigned'))
           AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
              AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
              AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id))
           ORDER BY o.id FOR UPDATE OF o SKIP LOCKED")
-        .bind(j.ws).bind(j.connector).bind(j.person).fetch_all(&mut **tx).await.map_err(db)?;
+        .bind(j.ws).bind(j.connector).bind(j.person).bind(j.event=="issue.assigned").fetch_all(&mut **tx).await.map_err(db)?;
     if ids.len() < 2 {
         return Ok(false);
     }
