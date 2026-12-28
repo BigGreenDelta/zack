@@ -885,6 +885,20 @@ fn no_step_in_a_dialog_speaks_for_the_list_below() {
     stays_held(&[Comes, Pause, Step::Key(Key::Tab), Settled]);
 }
 #[test]
+fn a_new_number_under_a_dialog_is_no_lost_field() {
+    let mut d = go_through(&[]);
+    dialog_comes(&mut d);
+    stage_news(&mut d, "won", |db| issue(db, "Z-203").id = "Z-900".into());
+    dialog_goes(&mut d);
+    d.rest();
+    d.sent();
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-900"));
+    assert!(!d.toast().contains("Press Esc"), "{}", d.toast());
+    d.keys("p3");
+    assert_eq!(d.ui.state.title_edit.text, "p3");
+    assert_eq!(d.writes(), []);
+}
+#[test]
 fn whoever_closes_the_dialog_has_the_keys_again() {
     for close in [Esc, Button] {
         // Under the dialog, or before it came. Later there is no dialog left to close.

@@ -110,9 +110,22 @@ struct Frame {
 pub(crate) struct Seen {
     row: Option<Arc<Row>>,
     restores: Option<String>,
+    /// The change waited in a closed dialog, so our own writes since then are not part of it.
+    waited: bool,
 }
 
 impl Seen {
+    /// For a change that waits on the disk.
+    pub(crate) fn written(&self) -> Value {
+        json!({"row": self.row.as_deref(), "restores": self.restores})
+    }
+    pub(crate) fn waited(v: &Value) -> Self {
+        Self {
+            row: serde_json::from_value(v["row"].clone()).ok().map(Arc::new),
+            restores: v["restores"].as_str().map(String::from),
+            waited: true,
+        }
+    }
     /// Keep the revision from the start of typing, but follow every other
     /// field the editor has just displayed. A later edit may touch both.
     pub(crate) fn follow<const N: usize>(
@@ -246,6 +259,7 @@ impl Handle {
         Seen {
             row: self.frame.rows.get(id).cloned(),
             restores: self.frame.restores.clone(),
+            waited: false,
         }
     }
     pub(crate) fn send_seen(
@@ -1344,7 +1358,9 @@ impl Worker {
             }
             return queued.is_ok();
         }
-        if let Some(id) = p.input["id"].as_str()
+        // Moved to our newest revision, a change that waited would undo what we sent since then.
+        if !seen.waited
+            && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(id)
             && from.iter().any(|rev| p.input["expected"] == *rev)
         {
@@ -2386,18 +2402,13 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
             "page.save" if p.input["archived"] == true => rows.retain(|r| r.id != id),
-            "contact.save" | "note.save" if at.is_none() => {
+            "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
                 rows.push(Row {
-                    kind: if p.op == "note.save" {
-                        "contact_note"
-                    } else {
-                        "contact"
-                    }
-                    .into(),
+                    kind: store::replacement(&p.op).unwrap_or_default().into(),
                     id: id.into(),
                     rev: "0".into(),
                     data,
@@ -2738,7 +2749,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         .enumerate()
     {
         let d = &r.data;
-        let id = s(&d["slug"]);
+        // A new one has no short name before the server gave it one.
+        let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
         projects.insert(r.id.clone(), id.clone());
         let target = d["target_date"].as_str().and_then(date);
         let mut ms: Vec<(NaiveDate, String)> = all("milestone")
@@ -2843,7 +2855,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let d = &r.data;
         let id = d["number"]
             .as_u64()
-            .map_or_else(|| "New".to_string(), |n| format!("Z-{n}"));
+            .map_or_else(|| r.id.clone(), |n| format!("Z-{n}"));
         ids.insert(r.id.clone(), id.clone());
         let mut i = Issue::new(
             &id,
@@ -2882,6 +2894,11 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         );
         fill(fields, &mut i);
         i.draft = true;
+        i.becomes = [&input["input"]["id"], &input["id"]]
+            .into_iter()
+            .find_map(Value::as_str)
+            .unwrap_or_default()
+            .into();
         i.who = person(&r.data["author"]);
         i.remote = remote(r);
         db.issues.push(i);

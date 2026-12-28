@@ -62,13 +62,15 @@ impl State {
     fn fields(&self) -> Vec<(&'static str, &str, bool)> {
         let mut all = vec![];
         if let Some(id) = &self.open {
+            // The number may come later, and it is the same issue.
+            let id = self.db.issue(id).map_or(&**id, |i| i.lasting());
             let edits = [&self.title_edit, &self.desc_edit, &self.comment];
             let names = ["title", "description", "comment"];
             all.extend(
                 names
                     .into_iter()
                     .zip(edits)
-                    .map(|(n, e)| (n, &**id, e.focused)),
+                    .map(|(n, e)| (n, id, e.focused)),
             );
         }
         let c = &self.contacts;

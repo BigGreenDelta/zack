@@ -4,6 +4,7 @@
 //! one that was only unpacked, looks too and offers the page of the new version in the same place.
 //!
 //! A build without a public key never checks. That is every build outside the release workflow.
+use super::bench;
 use crate::state::{State, ToastAct};
 use rune::{AppHandle, QuitReason, Tx};
 use rune_update::apply::ApplyHostConfig;
@@ -21,7 +22,6 @@ use rune_update::store::{FileUpdateStore, StoreData, UpdateStore};
 use rune_update::transport::UreqTransport;
 use rune_update::trust::{TrustPolicy, check_monotonic_sequence};
 use std::cmp::Ordering;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -204,7 +204,7 @@ impl Seen {
     fn alone<T>(&self, act: impl FnOnce() -> Result<T, UpdateError>) -> Result<T, UpdateError> {
         let held = || {
             std::fs::create_dir_all(self.lock.parent().unwrap_or(Path::new("")))?;
-            let file = File::create(&self.lock)?;
+            let file = super::owned::lock_file(&self.lock)?;
             file.lock()?;
             Ok(Held::new(file))
         };
@@ -259,6 +259,10 @@ impl Feed for Named {
         self.0.id()
     }
     fn check(&self, ctx: &CheckCtx<'_>) -> Result<FeedOutcome, UpdateError> {
+        // A download comes next, and the updater clears its folder with it.
+        if let Some(what) = bench::since() {
+            return Err(UpdateError::io(format!("{} is in the way", what.display())));
+        }
         let found = self.0.check(ctx)?;
         let named = match &found {
             FeedOutcome::Available(c) => {
@@ -349,17 +353,23 @@ fn platform(exe: &Path, config: &UpdaterConfig) -> Option<Arc<dyn Platform>> {
     let dir = config.updates_dir.as_ref()?;
     let feed = StaticJsonFeed::new(feed()).with_expected_identity(APP, ARTIFACT, CHANNEL);
     let seen = Arc::new(Seen::new(dir));
+    // Before there is an updater, because it clears its folder as soon as there is one.
+    let work = match super::install::app(exe).filter(|_| may_replace(exe)) {
+        // Zack for Windows comes later.
+        Some(_) if cfg!(windows) => Some(dir.clone()),
+        Some(app) => bench::set_up(dir, &app),
+        None => None,
+    };
+    let mut config = config.clone();
+    config.updates_dir = work.clone();
     let engine = Arc::new(UpdateEngine::new(
         config.clone(),
         Arc::new(Named(feed, seen.clone())),
         Arc::new(UreqTransport::new()),
         seen,
     ));
-    let in_place = if may_replace(exe) {
-        in_place(exe, config, engine.clone())
-    } else {
-        None
-    };
+    bench::runs(&engine);
+    let in_place = work.and_then(|_| in_place(exe, &config, engine.clone()));
     Some(in_place.unwrap_or_else(|| Arc::new(ByHand(engine))))
 }
 /// Only a copy that was installed is replaced, and only where the updater finds nothing that it would
@@ -438,8 +448,10 @@ fn look(version: &str) -> Verdict {
     if !dir().is_some_and(|d| Seen::new(&d).still(version)) {
         return Verdict::Old;
     }
+    bench::unpacked();
     let whole = std::env::current_exe().map_err(|e| e.to_string());
-    match whole.and_then(|exe| super::install::whole(&exe)) {
+    let whole = whole.and_then(|exe| super::install::whole(&exe));
+    match whole.and_then(|()| bench::why().map_or(Ok(()), Err)) {
         Ok(()) => Verdict::Good,
         Err(why) => Verdict::ByHand(why),
     }
@@ -520,6 +532,7 @@ impl Update {
     pub(super) fn quitting(&mut self) {
         if let Some(u) = &mut self.service {
             u.quitting();
+            bench::stop();
         }
     }
 }

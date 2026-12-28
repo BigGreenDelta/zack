@@ -174,6 +174,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
             tx.blur();
             s.commit_inspector();
+            s.refresh_drafts();
             return true;
         }
         return false;

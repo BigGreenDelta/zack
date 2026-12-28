@@ -11,6 +11,7 @@ const GONE: &str = "This page is no longer there";
 /// Seconds after the last letter until a page is saved.
 const PAUSE: f64 = 0.8;
 pub const TITLE: &str = "wiki-title";
+const PROVE: &str = "An agent has to say what supports it";
 
 /// Everything a person can do to a page besides typing.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,6 +265,10 @@ impl Wiki {
             w.base = k.mine;
         }
         Some(k.key)
+    }
+    /// The page has an edit that is not sent.
+    pub(super) fn has_kept(&self, page: &str) -> bool {
+        self.kept.contains_key(page)
     }
     /// What this window has of a page, on screen or put aside.
     fn editor_of(&mut self, page: &str) -> Option<&mut Self> {
@@ -537,8 +542,7 @@ impl State {
         };
         if kept.is_none() && self.needs_proof() {
             // Nobody is asked for evidence in the middle of a word. The edit waits on this disk.
-            let why = "An agent has to say what supports it";
-            kept = Some(kept_now(new(), Some(why.into())));
+            kept = Some(kept_now(new(), Some(PROVE.into())));
         }
         if self.disputed() || kept.as_ref().is_some_and(|k| k.why.is_some()) {
             // It waits for a decision. Remember the letters and send nothing.
@@ -717,6 +721,9 @@ impl State {
             self.wiki_dirty();
         }
         let page = k.page.clone();
+        if let Some((_, _, refused)) = self.page_proof.as_mut().filter(|p| p.0 == page) {
+            *refused |= k.why.as_deref() != Some(PROVE);
+        }
         if self.wiki.kept.insert(page.clone(), k).is_some() {
             return;
         }
@@ -988,7 +995,8 @@ impl State {
                 let slug = self.new_page(parent.as_deref(), "", String::new());
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
-                self.apply(Act::OpenPage(slug));
+                // Not a whole action of its own: the page may just have asked for evidence.
+                self.act(Act::OpenPage(slug));
                 self.wiki_sync();
                 self.wiki.title = TextEdit::new(String::new());
                 self.wiki.want = Some(TITLE.into());
@@ -1129,7 +1137,7 @@ impl State {
                 if !k.saving {
                     self.wiki.kept.remove(&key);
                 }
-                self.apply(Act::OpenPage(slug));
+                self.act(Act::OpenPage(slug));
                 self.say(
                     format!("{} is a new page now", k.mine.title),
                     ToastAct::None,
@@ -1787,7 +1795,8 @@ impl State {
                 .db
                 .issues
                 .iter()
-                .filter(|i| !i.draft)
+                // A link is a number, and a new issue gets its own from the server.
+                .filter(|i| !i.draft && i.number() == i.id)
                 .filter_map(|i| {
                     let short = i.id.trim_start_matches("Z-") == query;
                     let s = if short {

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 mod pages;
 
+mod kept;
 mod shown;
 mod target;
 
@@ -898,6 +899,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// Issues somebody deletes with the next commit.
+    deleted: Vec<String>,
     /// Full objects for follow-up partial writes in the transport tests.
     written: HashMap<String, Value>,
     seen: Vec<Seen>,
@@ -972,9 +975,13 @@ impl Fake {
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
+            "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
+                "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
+                    "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
+                "body":{"type":"ask","question":input["question"],"options":[]}}), &Value::Null),
             _ => panic!("missing reply fixture for {op}"),
         };
-        for (k, v) in fields.as_object().unwrap() {
+        for (k, v) in fields.as_object().into_iter().flatten() {
             if matches!(k.as_str(), "expected" | "link_pr" | "renew_backlog")
                 || (k == "evidence" && op != "issue.comment")
             {
@@ -1140,6 +1147,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             "changes": [{"type": "upsert", "row": issue(&f)}]});
         for r in &f.more {
             let change = json!({"type": "upsert", "row": wire(r)});
+            frame["changes"].as_array_mut().unwrap().push(change);
+        }
+        for id in &f.deleted {
+            let change = json!({"type": "remove", "kind": "issue", "id": id, "rev": "9"});
             frame["changes"].as_array_mut().unwrap().push(change);
         }
         if f.quiet {
@@ -3710,7 +3721,7 @@ fn evidence_the_disk_refuses_waits_for_the_open_dialog() {
     wait(&mut ui, "the issue", |s| {
         s.holding() && s.draft.title.text == "Something else"
     });
-    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    ui.update(|s, tx| s.run(Act::DropDraft, tx));
     wait(&mut ui, "the evidence", |s| {
         s.evidence.text == "Because of this" && s.source_ref.text == "Z-1"
     });

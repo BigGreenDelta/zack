@@ -88,17 +88,20 @@ pub(super) fn whole(exe: &Path) -> Result<(), String> {
 }
 /// The first thing beside this copy that the updater would take for its own.
 pub(super) fn alone(exe: &Path) -> Option<String> {
-    let app = if cfg!(target_os = "macos") {
-        exe.ancestors().nth(3).map(Path::to_path_buf)
-    } else {
-        let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
-        image.or_else(|| root(exe))
-    };
-    let other = owned::beside(&app?)?;
+    let other = owned::beside(&app(exe)?)?;
     let name = other.file_name().unwrap_or_default().to_string_lossy();
     Some(format!(
         "{name} is in the way beside Zack, so Zack does not replace itself"
     ))
+}
+
+/// What the updater replaces: the bundle, the AppImage or the folder.
+pub(super) fn app(exe: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return exe.ancestors().nth(3).map(Path::to_path_buf);
+    }
+    let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    image.or_else(|| root(exe))
 }
 
 /// The folder this program is installed in, if [`super::owned`] has a receipt for it.

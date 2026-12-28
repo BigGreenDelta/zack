@@ -187,6 +187,8 @@ pub struct Issue {
     pub unmet: bool,
     pub act: Vec<Activity>,
     pub remote: Option<Remote>,
+    /// Of a draft: the ID the issue has once somebody approves it.
+    pub becomes: String,
 }
 impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
@@ -211,15 +213,55 @@ impl Issue {
             unmet: false,
             act: vec![],
             remote: None,
+            becomes: String::new(),
         }
     }
     pub fn canceled(&self) -> bool {
         self.stored == Stored::Canceled
     }
-    /// What stands where the number goes.
-    pub fn number(&self) -> &str {
-        if self.draft { "Draft" } else { &self.id }
+    /// The server has not given it a number yet, so it goes by its lasting ID.
+    fn unnumbered(&self) -> bool {
+        let known = self.remote.as_ref().filter(|r| !r.id.is_empty());
+        !self.id.starts_with("Z-") && known.is_some_and(|r| self.id.ends_with(&r.id))
     }
+    /// What stands where the number goes. Only for people: two new issues are both "New".
+    pub fn number(&self) -> &str {
+        match self.draft {
+            true => "Draft",
+            false if self.unnumbered() => "New",
+            false => &self.id,
+        }
+    }
+    /// How a sentence names it.
+    pub fn called(&self) -> String {
+        if !self.unnumbered() {
+            return self.number().into();
+        }
+        let mut title: String = self.title.chars().take(60).collect();
+        if title.len() < self.title.len() {
+            title.push('…');
+        }
+        format!("“{title}”")
+    }
+    /// What it is called for good, on every device. A number comes later, and a draft becomes an
+    /// issue. The sample knows only its own IDs.
+    pub fn lasting(&self) -> &str {
+        match &self.remote {
+            _ if self.draft && !self.becomes.is_empty() => &self.becomes,
+            r => lasting(r.as_ref(), &self.id),
+        }
+    }
+    fn is(&self, id: &str) -> bool {
+        self.id == id
+            || is(self.remote.as_ref(), id)
+            || self.draft && !id.is_empty() && self.becomes == id
+    }
+}
+fn lasting<'a>(remote: Option<&'a Remote>, id: &'a str) -> &'a str {
+    remote.map_or(id, |r| &r.id)
+}
+fn is(remote: Option<&Remote>, id: &str) -> bool {
+    remote.is_some_and(|r| r.id == id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -675,14 +717,33 @@ impl Db {
             in_cycle: HashSet::new(),
         }
     }
+    /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
+    /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
     pub fn issue(&self, id: &str) -> Option<&Issue> {
-        self.issues.iter().find(|i| i.id == id)
+        self.issues.iter().find(|i| i.is(id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.iter_mut().find(|i| i.id == id)
+        self.issues.iter_mut().find(|i| i.is(id))
+    }
+    /// How a sentence names an issue.
+    pub fn called(&self, id: &str) -> String {
+        self.issue(id).map_or_else(|| id.into(), Issue::called)
     }
     pub fn project(&self, id: &str) -> Option<&Project> {
-        self.projects.iter().find(|p| p.id == id)
+        let mut all = self.projects.iter();
+        all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    /// The lasting IDs of an issue, a project and a person. One that is unknown stays as it is.
+    pub fn lasting_issue(&self, id: &str) -> String {
+        self.issue(id).map_or(id, Issue::lasting).into()
+    }
+    pub fn lasting_project(&self, id: &str) -> String {
+        let p = self.project(id);
+        p.map_or(id, |p| lasting(p.remote.as_ref(), &p.id)).into()
+    }
+    pub fn lasting_person(&self, id: &str) -> String {
+        let w = self.person(id);
+        w.map_or(id, |w| lasting(w.remote.as_ref(), &w.id)).into()
     }
     /// Whether it is you or an agent of yours.
     pub fn is_mine(&self, id: &str) -> bool {
@@ -705,7 +766,8 @@ impl Db {
         self.agents.iter_mut().find(|a| a.id == id)
     }
     pub fn person(&self, id: &str) -> Option<&Who> {
-        self.who.iter().find(|w| w.id == id)
+        let mut all = self.who.iter();
+        all.find(|w| w.id == id || is(w.remote.as_ref(), id))
     }
     pub fn name<'a>(&'a self, id: &'a str) -> &'a str {
         self.person(id).map_or(id, |w| &w.name)

@@ -241,6 +241,19 @@ fn foot(s: &State) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], s.t.line)
 }
 
+/// Closes the dialog and keeps what is in it, so it does not say "Cancel".
+fn leave(t: &Tokens) -> El {
+    button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay)
+}
+/// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
+fn discard(s: &State) -> Vec<El> {
+    if !s.brought {
+        return vec![];
+    }
+    let throw = button(&s.t, Kind::Quiet, None, "Discard draft", "", Act::DropDraft);
+    vec![throw, gap()]
+}
+
 fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
     let t = &s.t;
     let mut top = row()
@@ -553,6 +566,13 @@ fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El 
         .mt(8.0)
         .on_edit(|s: &mut State| &mut s.draft.desc)
 }
+/// Somebody who left the workspace while the draft waited has no name here.
+fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
+    match s.db.person(id) {
+        None if !id.is_empty() => "Choose a person",
+        _ => s.db.name(id),
+    }
+}
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
@@ -564,7 +584,11 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             s,
             Prop::Project,
             project_bead(s, &d.project),
-            project.map_or("No project", |p| &p.name),
+            match project {
+                Some(p) => &p.name,
+                None if d.project.is_empty() => "No project",
+                None => "Choose a project",
+            },
         ))
         .child(prop(
             s,
@@ -572,7 +596,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             prio(t, d.prio),
             PRIORITY[d.prio as usize],
         ))
-        .child(prop(s, Prop::Who, badge(s, &d.who), s.db.name(&d.who)));
+        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -586,23 +610,14 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Details", "Details", 3.0))
         .child(props);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Create issue",
-            "ret",
-            Act::Create,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Create issue",
+        "ret",
+        Act::Create,
+    ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {
@@ -616,7 +631,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
     let props = row()
         .mt(8.0)
         .gap(6.0)
-        .child(prop(s, Prop::Lead, badge(s, &d.lead), s.db.name(&d.lead)))
+        .child(prop(s, Prop::Lead, badge(s, &d.lead), person(s, &d.lead)))
         .child(prop(
             s,
             Prop::Target,
@@ -636,23 +651,14 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Goal", "What is true when it is done?", 2.0))
         .child(props);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Create project",
-            "ret",
-            Act::CreateProject,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Create project",
+        "ret",
+        Act::CreateProject,
+    ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
 fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
@@ -860,7 +866,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 .map(String::from)
             })
             .or_else(|| current.map(|i| i.title.clone())),
-        _ => current.map(|i| format!("{}  {}", i.id, i.title)),
+        _ => current.map(|i| format!("{}  {}", i.number(), i.title)),
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
     let archived = p.archived(s);
@@ -1148,23 +1154,14 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
             BODY,
             t.ink3,
         ));
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Send",
-            "ret",
-            Act::SubmitEvidence,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Send",
+        "ret",
+        Act::SubmitEvidence,
+    ));
     dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
 }
 
@@ -1180,22 +1177,19 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
-    let note = para(
-        format!("{issue} waits in your inbox until you answer."),
-        BODY,
-        t.ink3,
-    )
-    .mt(6.0);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(t, Kind::Primary, None, "Ask", "ret", Act::Ask(id)));
+    let note = match s.db.issue(issue) {
+        Some(i) => format!("{} waits in your inbox until you answer.", i.called()),
+        None => format!("{GONE} Your question is kept."),
+    };
+    let note = para(note, BODY, t.ink3).mt(6.0);
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Ask",
+        "ret",
+        Act::Ask(id),
+    ));
     let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
     dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
 }
@@ -1370,6 +1364,10 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         ToastAct::Undo => e
             .pr(6.0)
             .child(quiet("Undo", "Z", Act::Undo { sure: true })),
+        ToastAct::Continue => {
+            let act = Act::Resume(usize::MAX);
+            e.pr(6.0).child(quiet("Continue", "", act))
+        }
         ToastAct::Vault => {
             let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
             e.pr(11.0).gap(12.0).child(open)
