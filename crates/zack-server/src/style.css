@@ -30,11 +30,11 @@ legend{padding:0;font-size:14px;color:var(--ink3);margin-bottom:8px}
 .seg span{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--field);border-radius:8px;font-weight:500;font-size:14px;color:var(--ink2)}
 .seg input:checked+span{border-color:var(--mark);background:var(--sel);color:var(--ink)}
 .seg input:disabled+span{opacity:.45}
-.seg input:focus-visible+span,button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+.seg input:focus-visible+span,button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
 label.f{display:block;margin-top:16px;font-size:14px;color:var(--ink2)}
 label.c{display:flex;gap:10px;align-items:flex-start;margin-top:16px;font-size:14px;line-height:22px;color:var(--ink2)}
 label.c input{width:20px;height:20px;flex:none;margin:1px 0 0}
-input.t,textarea.t{display:block;width:100%;min-height:48px;margin-top:6px;padding:0 12px;border:1px solid var(--field);border-radius:8px;background:transparent;color:var(--ink);font:inherit;font-size:16px}
+input.t,select.t,textarea.t{display:block;width:100%;min-height:48px;margin-top:6px;padding:0 12px;border:1px solid var(--field);border-radius:8px;background:transparent;color:var(--ink);font:inherit;font-size:16px}
 textarea.t{padding:12px;line-height:24px;resize:vertical;field-sizing:content;max-height:50dvh}
 input.code{font-size:20px;letter-spacing:.2em;font-variant-numeric:tabular-nums}
 button,a.p{display:block;width:100%;min-height:48px;margin-top:10px;padding:10px 16px;border:1px solid var(--field);border-radius:8px;background:transparent;color:var(--ink);font:inherit;font-weight:500;text-align:center;text-decoration:none;cursor:pointer;overflow-wrap:anywhere;touch-action:manipulation;-webkit-user-select:none;user-select:none}

@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod home;
+mod keys;
 
 use crate::{
     App, AppRef, Problem,
@@ -86,6 +87,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/connect", routing::get(connect_front))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
+        .route("/keys", routing::get(keys::get).post(keys::post))
         // Cards from the vault carry this path.
         .route(
             "/requests/{id}",
@@ -277,6 +279,9 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    collection: String,
+    name: String,
+    value: Option<zack_proto::Secret>,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -761,8 +766,10 @@ async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCo
     if !form {
         return Err(ErrorCode::InvalidInput);
     }
-    let form = fields(&parts.headers, &body).await?;
-    Ok((parts, form))
+    let form = fields(&parts.headers, &body).await;
+    // It may hold a key value or a sign-in code.
+    api::clear(body);
+    Ok((parts, form?))
 }
 
 // Decisions
@@ -1797,6 +1804,10 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         let base = base.as_deref().unwrap_or_default();
         format!("<a class=\"p\" href=\"{base}/{file}\">{label}</a>")
     };
+    // These files know no server. `install.sh` writes down the one it came from.
+    let address = format!(
+        "<p>Zack asks for the address of your server. Enter this one and press Sign in.</p><pre class=\"line\">{origin}</pre>"
+    );
     let main = match (machine, &base) {
         (Machine::Phone, _) => format!(
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
@@ -1805,14 +1816,14 @@ async fn download(State(app): AppRef, request: Request) -> Response {
             "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre>cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
         ),
         (Machine::Mac, _) if app.config.release_notarized => format!(
-            "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications, open it and press Sign in.</p>{}<details><summary>Install with one command</summary>{line}{signs}</details>",
+            "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications and open it.</p>{}{address}<details><summary>Install with one command</summary>{line}{signs}</details>",
             button("Zack.dmg", "Download for Mac")
         ),
         (Machine::Mac, _) => format!(
             "<h1>Get Zack for Mac</h1><p>Open Terminal, paste this line and press Return. Zack installs itself and opens.</p>{line}{signs}"
         ),
         (Machine::Windows, _) => format!(
-            "<h1>Get Zack for Windows</h1><p>Run the installer, open Zack and press Sign in.</p>{}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
+            "<h1>Get Zack for Windows</h1><p>Run the installer and open Zack.</p>{}{address}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
             button("Zack-windows-x64-setup.exe", "Download for Windows")
         ),
         (Machine::Linux, _) => format!(
@@ -1870,7 +1881,7 @@ async fn setup(State(app): AppRef) -> Response {
     plain(
         "text/markdown; charset=utf-8",
         format!(
-            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. Store a key with `zack keys set collection/NAME`, which reads it\nwithout echo.\n"
+            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n"
         ),
     )
 }

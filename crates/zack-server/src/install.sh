@@ -130,15 +130,14 @@ take_line() {
       }
       if (n && (end || last < NR)) printf "\n"
     }' "$real" >"$next"; } 2>/dev/null || return 1
-  # Another program compares both. Only our lines and empty ones may be missing, and none is new.
+  # Other programs compare both. Only our lines and empty ones may be missing, and none is new.
   changes=0
   diff "$real" "$next" >"$tmp/changes" 2>/dev/null || changes=$?
   [ "$changes" -eq 1 ] || return 1
-  awk -v mark="$MARK" '
-    /^[0-9,]+d[0-9]+$/ || $0 == "< " { next }
-    index($0, "< export PATH=") == 1 && substr($0, length($0) - length(mark) + 1) == mark { found = 1; next }
-    { bad = 1 }
-    END { exit bad || !found }' "$tmp/changes" || return 1
+  ours="^< export PATH=.*$MARK\$" others=0
+  grep -q "$ours" "$tmp/changes" || return 1
+  grep -v -e "$ours" -e '^< $' -e '^[0-9,]*d[0-9]*$' "$tmp/changes" >/dev/null || others=$?
+  [ "$others" -eq 1 ] || return 1
   if [ -s "$next" ] || [ -h "$profile" ]; then mv -f "$next" "$real" 2>/dev/null; else
     # Nothing but our line was in it.
     rm -f "$next" "$real" 2>/dev/null

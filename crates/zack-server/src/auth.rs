@@ -30,7 +30,7 @@ use std::{
     time::Duration,
 };
 use zack_core::{Principal, Tx};
-use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Time};
+use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
 
 pub(crate) const ACCESS: &str = "zack_at_";
 pub(crate) const REFRESH: &str = "zack_rt_";
@@ -87,20 +87,39 @@ pub enum Assurance {
     /// A v1 token. Agents hold copies of them, whoever they were issued to.
     LegacyApiToken,
 }
-/// What only a person may decide. An answer counts, since it speaks for them.
-/// Progress is the claimant's own report.
-fn decision(input: &Input) -> bool {
+/// Who has to stand behind an input.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Needs {
+    /// Whoever has the rights.
+    Rights,
+    /// Not a person's token out of a file. An agent may, for what is its own.
+    NotSaved,
+    /// A person, in the browser or in their own app.
+    Person,
+    /// A person who decides in the browser. The app keeps its sign-in in a file that every agent
+    /// of the same user can read, so that sign-in proves nobody who decides about keys.
+    Browser,
+}
+/// An answer needs a person, since it speaks for them. Progress is the claimant's own report.
+/// Everything that hands out a key, or says who may, needs the browser. Ending access does not.
+pub fn needs(input: &Input) -> Needs {
     match input {
-        Input::KeyGrant(_)
-        | Input::KeyExtend(_)
-        | Input::KeyRevoke(_)
-        | Input::ProposalResolve(_) => true,
-        Input::KeySsh(v) => v.verified,
-        Input::RequestAnswer(v) => !matches!(v.reply, Reply::Progress { .. }),
-        _ => false,
+        Input::KeyGrant(v) if v.decision == Review::Approve => Needs::Browser,
+        Input::KeyExtend(_) => Needs::Browser,
+        Input::KeySsh(v) if v.verified => Needs::Browser,
+        Input::RequestAnswer(v) => match v.reply {
+            Reply::Progress { .. } => Needs::Rights,
+            Reply::ReleaseWithKey { .. } => Needs::Browser,
+            _ => Needs::Person,
+        },
+        Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
+        // One names who approves, the other is the key.
+        Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
+        _ => Needs::Rights,
     }
 }
-/// A verified identity. `principal.private` is set by a bound proof only.
+/// A verified identity. `principal.private` is set by a bound proof, and by the page that takes
+/// a key value from a browser session.
 #[derive(Clone)]
 pub struct Caller {
     pub principal: Principal,
@@ -135,13 +154,17 @@ impl Caller {
     }
     /// Core checks the person's rights. This checks that it is the person.
     pub fn may_send(&self, input: &Input) -> bool {
-        !decision(input) || self.is_person()
+        self.meets(needs(input))
     }
-    pub fn is_person(&self) -> bool {
-        matches!(
-            self.assurance(),
-            Assurance::BrowserSession | Assurance::ProvenHumanInstallation
-        )
+    pub fn meets(&self, needs: Needs) -> bool {
+        use Assurance::*;
+        match needs {
+            Needs::Rights => true,
+            // Without its proof, or as a v1 token, it is still the person's name.
+            Needs::NotSaved => !self.human || self.via == Via::Cookie,
+            Needs::Person => matches!(self.assurance(), BrowserSession | ProvenHumanInstallation),
+            Needs::Browser => self.assurance() == BrowserSession,
+        }
     }
     pub fn reads(&self) -> bool {
         self.via != Via::Bearer || self.scopes.iter().any(|s| s == "read")
@@ -437,8 +460,9 @@ async fn api_token(app: &App, token: &str) -> Result<Caller, ErrorCode> {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        tx.commit().await.map_err(db)?;
     }
+    // Release even a fresh token lookup before session opens its transaction.
+    tx.commit().await.map_err(db)?;
     Ok(session(app, workspace, id, None, Via::ApiToken)
         .await?
         .caller)

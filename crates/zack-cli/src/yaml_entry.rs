@@ -101,19 +101,21 @@ fn find(lines: &[Line]) -> Parsed<Option<Found>> {
     let top: Vec<usize> = (0..lines.len())
         .filter(|&i| !lines[i].silent() && lines[i].indent() == 0)
         .collect();
-    if top
-        .iter()
-        .any(|&i| lines[i].text.starts_with(['{', '[']) || lines[i].text.starts_with("- "))
+    let item = |i: usize| lines[i].text.starts_with("- ") || lines[i].text.trim_end() == "-";
+    // The items of a list may stand as far left as its key, but not without one.
+    if top.iter().any(|&i| lines[i].text.starts_with(['{', '[']))
+        || top.first().is_some_and(|&i| item(i))
     {
         return Err("the file is not written as plain lines".into());
     }
+    let next = |i: usize| (i + 1..lines.len()).find(|&n| !lines[n].silent());
     let top: Vec<usize> = top
         .into_iter()
         .filter(|&i| names(lines[i].text, KEY))
         .collect();
     let header = match top[..] {
         [] => return Ok(None),
-        [i] if opens(lines[i].text, KEY) => i,
+        [i] if opens(lines[i].text, KEY) && !next(i).is_some_and(item) => i,
         _ => return Err(format!("{KEY} is not written as a plain block")),
     };
     let body: Vec<usize> = (header + 1..lines.len())
@@ -307,6 +309,8 @@ mod tests {
             "mcp_servers:\n  \"zack\":\n    url: u\n",
             "{mcp_servers: {}}\n",
             "- a\n",
+            "-\n  a: 1\n",
+            "mcp_servers:\n# mine\n- a\n",
         ] {
             assert!(write(text, &launch("/z")).is_err(), "{text}");
         }
@@ -321,6 +325,7 @@ mod tests {
             "note: see mcp_servers below\n",
             "\"my mcp_servers: x\": 1\n",
             "tools: [mcp_servers] # mcp_servers: none\n",
+            "list:\n- a\n- zack: 1\n- mcp_servers: 1\n",
         ] {
             let added = write(text, &launch("/z")).unwrap();
             assert!(

@@ -168,6 +168,17 @@ impl Lab {
         self.send(request.body(Body::from(input.to_string())).unwrap())
             .await
     }
+    /// An operation as a page of our own origin would send it.
+    async fn browser_op(&self, cookie: &str, name: &str, input: &Value) -> Res {
+        let request = Request::post(format!("/api/v1/op/{name}"))
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, "null")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", format!("page-{}", Id::new_v4()));
+        self.send(request.body(Body::from(input.to_string())).unwrap())
+            .await
+    }
     async fn exec(&self, sql: &str) {
         sqlx::query(sql)
             .bind(self.ws)
@@ -203,6 +214,19 @@ impl Lab {
             .header("sec-fetch-site", "same-origin");
         self.send(request.body(Body::from(form(fields))).unwrap())
             .await
+    }
+    /// Fills in the page where a person adds a key.
+    async fn add_key(&self, cookie: &str, key: &str, value: &str) -> Res {
+        let csrf = self.get("/keys", cookie).await.is(200).hidden("csrf");
+        let (collection, name) = key.split_once('/').unwrap();
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("action", "save"),
+            ("collection", collection),
+            ("name", name),
+            ("value", value),
+        ];
+        self.submit("/keys", cookie, &fields).await
     }
     async fn human(&self, name: &str, role: &str) -> (Id, String) {
         let email = format!("{name}@example.test");
@@ -497,6 +521,33 @@ async fn health_tells_the_truth() {
         "slack":{"running":false,"oldest_due_seconds":null} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
+    // A queued write can occupy every request slot. Readiness still checks the database.
+    let mut held = Vec::new();
+    for _ in 0..lab.core.pool.options().get_max_connections() {
+        held.push(lab.core.pool.acquire().await.unwrap());
+    }
+    lab.get("/api/health", "").await.is(200);
+    drop(held);
+
+    // Shadow the migrated table on every probe connection without disturbing other tests.
+    let old = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("CREATE TEMP TABLE page_versions(id uuid)")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    lab.restarted(Core::new(old, None), ServerConfig::default())
+        .get("/api/health", "")
+        .await
+        .is(503);
+
     let dead = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(300))
         .connect_lazy("postgres://nobody:x@127.0.0.1:1/none")
@@ -531,26 +582,16 @@ async fn only_a_person_decides() {
     let answer = |reply: Value| json!({ "id": id, "expected": "1", "reply": reply });
     let grant = json!({ "id": p.batch["id"], "expected": p.batch["rev"], "decision": "approve",
         "target": target, "minutes": 60 });
+    let mut refuse = grant.clone();
+    refuse["decision"] = json!("reject");
     let decisions = [
-        ("key.grant", grant.clone()),
-        (
-            "key.extend",
-            json!({ "id": id, "expected": "1", "target": target, "minutes": 60 }),
-        ),
+        ("key.grant", refuse),
         ("key.revoke", json!({ "id": id, "expected": "1" })),
         (
             "proposal.resolve",
             json!({ "id": id, "expected": "1", "decision": "approve" }),
         ),
-        (
-            "key.ssh",
-            json!({ "id": id, "expected": "0", "actor": p.owner, "public_key": "ssh-ed25519 AAAA", "verified": true }),
-        ),
         ("request.answer", answer(json!({ "type": "approve" }))),
-        (
-            "request.answer",
-            answer(json!({ "type": "release_with_key", "minutes": 60 })),
-        ),
         (
             "request.answer",
             answer(json!({ "type": "answer", "text": "Yes" })),
@@ -587,14 +628,337 @@ async fn only_a_person_decides() {
     let leases = "SELECT count(*) FROM key_leases WHERE workspace_id=$1";
     assert_eq!(lab.count(leases).await, 0);
 
-    // Ordinary work still goes through, and so does the person's signed decision.
+    // Ordinary work still goes through, and so does the person's signed decision to say no.
     let label = json!({ "id": id, "expected": "0", "name": "Bug", "color": "#6B84A8" });
     lab.bare_op(&legacy, "label.save", &label).await.is(200);
-    p.app
-        .op(&lab, "key.grant", grant, "person-decides-01")
+    let (name, refuse) = decisions[0].clone();
+    let refused = p.app.op(&lab, name, refuse, "person-decides-01").await;
+    assert_eq!(refused.is(200).json()["data"]["state"], "rejected");
+    assert_eq!(lab.count(leases).await, 0);
+}
+
+/// Every operation that leaves keys alone, and why the ones that look like it are fine for the
+/// sign-in that the app saves. A new operation has to be put here or into the test below.
+const NOTHING_ABOUT_KEYS: &[&str] = &[
+    // These end access.
+    "key.revoke",
+    "request.stop",
+    // These ask. Somebody still has to release it in the browser.
+    "key.request",
+    "request.handoff",
+    "request.claim",
+    // These take only what was released or sent to this very connection.
+    "key.redeem",
+    "key.receive",
+    // It sends a value that the sender has already.
+    "request.deliver",
+    // A proposal holds an issue or a page, and only their events can be undone.
+    "proposal.resolve",
+    "event.undo",
+    // GitHub and Slack. A button in Slack answers questions, nothing else.
+    "connector.save",
+    "prime",
+    "ops",
+    "search",
+    "directory",
+    "session.beat",
+    "inbox.list",
+    "event.list",
+    "project.list",
+    "project.save",
+    "milestone.save",
+    "cycle.save",
+    "label.save",
+    "view.save",
+    "issue.list",
+    "issue.get",
+    "issue.create",
+    "issue.update",
+    "issue.transition",
+    "issue.relate",
+    "issue.comment",
+    "proposal.list",
+    "page.get",
+    "page.save",
+    "page.history",
+    "fact.list",
+    "fact.record",
+    "graph.get",
+    "graph.link",
+    "memory.embed",
+    "skill.export",
+    "request.list",
+    "request.ask",
+    "request.takeover",
+    "request.wait",
+    "request.ack",
+    "key.list",
+    "key.get",
+    "connector.list",
+];
+
+/// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user
+/// can read it, so it decides nothing about keys. The browser session does.
+#[tokio::test]
+async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let worker = lab.connect(&p.cookie, "Claude", "zack-cli").await;
+    let agents = [&p.agent, &worker].map(|d| d.text("actor_id").to_owned());
+    let data = |reply: Res| reply.is(200).json()["data"].clone();
+
+    // A handoff that waits for its key, and an SSH key that waits for an admin.
+    let collection =
+        data(lab.browser_op(&p.cookie, "key.list", &json!({})).await)["items"][0].clone();
+    let sharing = json!({ "id": collection["id"], "expected": collection["rev"], "slug": "payments",
+        "purpose": "Card payments", "visible_to": agents, "writers": [], "approvers": [p.owner] });
+    let grant = json!({ "id": p.batch["id"], "expected": p.batch["rev"], "decision": "approve",
+        "target": p.batch["target"], "minutes": 60 });
+    let ssh_id = Id::new_v4();
+    let wire = [
+        b"\0\0\0\x0bssh-ed25519\0\0\0\x20".as_slice(),
+        keypair().public_key().as_ref(),
+    ]
+    .concat();
+    let public_key = {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        format!("ssh-ed25519 {}", STANDARD.encode(wire))
+    };
+    let ssh = |expected: &str, verified: bool| {
+        json!({ "id": ssh_id, "expected": expected, "actor": agents[0], "public_key": public_key,
+            "verified": verified })
+    };
+    let upload = p
+        .agent
+        .op(&lab, "key.ssh", ssh("0", false), "ssh-upload-000001");
+    upload.await.is(200);
+
+    let leases = "SELECT count(*) FROM key_leases WHERE workspace_id=$1";
+    let mut decided = HashSet::new();
+    let mut n = 0;
+    // Refuses the app and MCP with the app's sign-in, then lets the browser do the same.
+    let mut check = async |name: &'static str, input: Value, says: &str, next: String| {
+        n += 1;
+        decided.insert(name);
+        let before = lab.count(leases).await;
+        let key = format!("app-decides-{n:06}");
+        let app = p.app.op(&lab, name, input.clone(), &key).await;
+        let error = app.is(403).json()["error"].clone();
+        assert_eq!(error["code"], "forbidden", "{name}");
+        assert_eq!(error["message"], says, "{name}");
+        assert_eq!(error["next_step"], next, "{name}");
+        // Over MCP nobody proves an installation.
+        let write = json!({ "op": name, "input": input });
+        let call = json!({ "writes": [write], "idempotency_key": format!("mcp-decides-{n:06}") });
+        let (reply, failed) = p.app.tool(&lab, "/mcp/code", "apply", call).await;
+        assert!(failed, "{name}: {reply}");
+        assert_eq!(reply["error"]["code"], "forbidden", "{name}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains(says), "{name}: {message}");
+        assert_eq!(reply["error"]["next_step"], next, "{name}");
+        assert_eq!(lab.count(leases).await, before, "{name}");
+        let done = lab.browser_op(&p.cookie, name, &input).await;
+        data(done)
+    };
+    let released = "Keys are released in the browser, by a signed-in person.";
+    let page = |id: &Value| {
+        let id = id.as_str().unwrap();
+        format!("Release keys in the browser: {ORIGIN}/approve/{id}")
+    };
+
+    // Making a collection names who approves, just like changing it.
+    let next = format!(
+        "Decide it with a browser session at {ORIGIN}, or let an agent make a collection that names you as writer and approver."
+    );
+    let says = "A saved sign-in cannot decide who releases a key.";
+    let mut fresh = sharing.clone();
+    (fresh["id"], fresh["expected"]) = (json!(Id::new_v4()), json!("0"));
+    fresh["slug"] = json!("mail");
+    let legacy = lab.v1_token(p.owner).await;
+    for input in [&fresh, &sharing] {
+        let old = lab.bare_op(&legacy, "key.collection", input).await.is(403);
+        assert_eq!(old.json()["error"]["message"], says);
+    }
+    check("key.collection", fresh, says, next.clone()).await;
+    check("key.collection", sharing, says, next).await;
+
+    let next = page(&p.batch["id"]);
+    let batch = check("key.grant", grant, released, next).await;
+    let lease = &batch["leases"][0];
+    assert_eq!(lease["state"], "active", "{batch}");
+
+    let extend = json!({ "id": lease["id"], "expected": lease["rev"], "target": lease["target"],
+        "minutes": 30 });
+    let next =
+        "Ask for the key with key.request. The answer names the page where a person releases it.";
+    let longer = check("key.extend", extend, released, next.into()).await;
+    assert_ne!(longer["expires_at"], lease["expires_at"]);
+
+    let next = format!("Ask a person to decide it with a browser session at {ORIGIN}.");
+    let says = "Only a person who is signed in in the browser can decide this about keys.";
+    let verified = check("key.ssh", ssh("1", true), says, next).await;
+    assert_eq!(verified["verified"], true);
+
+    let id = json!(Id::new_v4());
+    let handoff = json!({ "id": id, "target": agents[1], "domain": "payments", "need": "Refund it",
+        "reason": "The key is there", "success": "It is refunded", "form": "text",
+        "deadline": Utc::now() + TimeDelta::hours(1),
+        "key_batch": { "refs": p.batch["refs"], "minutes": 60 } });
+    let sent = p
+        .agent
+        .op(&lab, "request.handoff", handoff, "handoff-00000001");
+    sent.await.is(200);
+    let claim = json!({ "id": id, "expected": "1" });
+    let claimed = data(
+        worker
+            .op(&lab, "request.claim", claim, "claim-0000000001")
+            .await,
+    );
+    assert_eq!(claimed["state"], "pending_release");
+    let release = json!({ "id": id, "expected": claimed["rev"],
+        "reply": { "type": "release_with_key", "minutes": 60 } });
+    let next = page(&id);
+    check("request.answer", release, released, next).await;
+    assert_eq!(lab.count(leases).await, 2);
+
+    // A key is stored on a page, since no other operation takes a value from a browser.
+    let versions = "SELECT count(*) FROM secret_versions WHERE workspace_id=$1";
+    let stored = lab.count(versions).await;
+    for (key, expected) in [
+        ("payments/NEW_KEY", "0"),
+        ("payments/STRIPE_RESTRICTED_KEY", "1"),
+    ] {
+        let input = json!({ "ref": key, "expected": expected, "value": CANARY });
+        let refused = p
+            .app
+            .op(&lab, "key.set", input.clone(), "app-stores-00001")
+            .await;
+        let error = refused.is(403).json()["error"].clone();
+        assert_eq!(error["code"], "forbidden");
+        let says = "A person stores keys in the browser, not with a saved sign-in.";
+        assert_eq!(error["message"], says);
+        let next = format!("Store the key in the browser: {ORIGIN}/keys");
+        assert_eq!(error["next_step"], next);
+        for token in [&legacy, p.app.text("access_token")] {
+            lab.bare_op(token, "key.set", &input).await.is(403);
+        }
+        let write = json!({ "op": "key.set", "input": input });
+        let call = json!({ "writes": [write], "idempotency_key": "mcp-stores-000001" });
+        let (reply, failed) = p.app.tool(&lab, "/mcp/code", "apply", call).await;
+        assert!(failed && !reply.to_string().contains(CANARY));
+    }
+    assert_eq!(lab.count(versions).await, stored);
+    lab.add_key(&p.cookie, "payments/NEW_KEY", CANARY)
         .await
         .is(200);
-    assert_eq!(lab.count(leases).await, 1);
+    assert_eq!(lab.count(versions).await, stored + 1);
+    decided.insert("key.set");
+
+    // Nothing is left out.
+    let all: HashSet<&str> = zack_proto::OPERATIONS.iter().map(|op| op.name).collect();
+    let mut known: HashSet<&str> = NOTHING_ABOUT_KEYS.iter().copied().collect();
+    assert!(known.is_disjoint(&decided));
+    known.extend(&decided);
+    assert_eq!(known, all);
+
+    // The app still ends access.
+    let (id, rev) = (&longer["id"], &longer["rev"]);
+    let end = json!({ "id": id, "expected": rev });
+    let ended = data(p.app.op(&lab, "key.revoke", end, "app-revokes-0001").await);
+    assert_eq!(ended["state"], "revoked");
+
+    // It opens no page that decides, so it neither presses a button nor lets another device in.
+    let key = keypair();
+    let asked = lab.request_device(&key, "Another app", "zack-app").await;
+    let connect = asked["verification_uri_complete"].as_str().unwrap();
+    let connect = connect.strip_prefix(ORIGIN).unwrap();
+    for path in [
+        connect.to_owned(),
+        "/keys".into(),
+        format!("/approve/{}", p.batch["id"].as_str().unwrap()),
+    ] {
+        let shown = p.app.read(&lab, &path).await;
+        assert!(
+            shown.body.contains("Your email<input"),
+            "{path}: {}",
+            shown.body
+        );
+        assert!(
+            !shown.body.contains("name=\"action\" value=\"approve\""),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_person_stores_a_key_in_the_browser() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let (_, email) = lab.human("noor", "member").await;
+    let noor = lab.sign_in(&email).await;
+    let version = async |name: &str| -> Option<i64> {
+        let sql = "SELECT current_version FROM secrets WHERE workspace_id=$1 AND name=$2";
+        let row = sqlx::query_scalar(sql).bind(lab.ws).bind(name);
+        row.fetch_optional(&lab.pool).await.unwrap()
+    };
+    check_page("keys, sign in", &lab.get("/keys", "").await.is(200));
+    let page = lab.get("/keys", &p.cookie).await.is(200);
+    check_page("keys", &page);
+    assert!(page.body.contains("<option>payments</option>"));
+
+    // The same form twice stores one version, and the name is written the way agents ask for it.
+    let csrf = page.hidden("csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "save"),
+        ("collection", "payments"),
+        ("name", "mail api-key"),
+        ("value", CANARY),
+    ];
+    for _ in 0..2 {
+        let done = lab.submit("/keys", &p.cookie, &fields).await.is(200);
+        check_page("keys, saved", &done);
+        assert!(done.body.contains("payments/MAIL_API_KEY"));
+        assert!(!done.body.contains(CANARY));
+    }
+    assert_eq!(version("MAIL_API_KEY").await, Some(1));
+
+    // An existing key is replaced only when the person says so.
+    let key = "payments/MAIL_API_KEY";
+    let again = lab.add_key(&p.cookie, key, CANARY).await.is(409);
+    check_page("keys, exists", &again);
+    assert!(again.body.contains("exists already"), "{}", again.body);
+    assert!(!again.body.contains(CANARY));
+    assert_eq!(version("MAIL_API_KEY").await, Some(1));
+    let (csrf, rev) = (again.hidden("csrf"), again.hidden("rev"));
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "save"),
+        ("collection", "payments"),
+        ("name", "MAIL_API_KEY"),
+        ("value", CANARY),
+        ("rev", &rev),
+    ];
+    lab.submit("/keys", &p.cookie, &fields).await.is(200);
+    assert_eq!(version("MAIL_API_KEY").await, Some(2));
+
+    // No value, an old page, somebody else's collection.
+    let refused = [
+        (lab.add_key(&p.cookie, "payments/EMPTY", "").await, 400),
+        (lab.add_key(&p.cookie, "payments/--", CANARY).await, 400),
+        (lab.add_key(&noor, "payments/FOREIGN", CANARY).await, 403),
+    ];
+    for (reply, status) in refused {
+        assert!(!reply.is(status).body.contains(CANARY));
+    }
+    let mut fields = fields;
+    (fields[0].1, fields[3].1) = ("old", "OLD_PAGE");
+    lab.submit("/keys", &p.cookie, &fields).await.is(403);
+    for name in ["EMPTY", "FOREIGN", "OLD_PAGE"] {
+        assert_eq!(version(name).await, None, "{name}");
+    }
+    let page = lab.get("/keys", &noor).await.is(200);
+    assert!(page.body.contains("no key collection yet"));
 }
 
 #[tokio::test]
@@ -709,8 +1073,8 @@ async fn a_new_server_key_keeps_everybody_signed_in() {
     // The key itself still opens.
     let grant = json!({ "id": p.batch["id"], "expected": p.batch["rev"], "decision": "approve",
         "target": p.batch["target"], "minutes": 60 });
-    p.app
-        .op(&rotated, "key.grant", grant, "rotated-grant-0001")
+    rotated
+        .browser_op(&p.cookie, "key.grant", &grant)
         .await
         .is(200);
     let lease: Id = sqlx::query_scalar("SELECT id FROM key_leases WHERE workspace_id=$1")
@@ -1079,6 +1443,53 @@ async fn mcp_grouped_checks_group_and_privacy() {
     for name in ["key.set", "key.redeem", "key.receive"] {
         assert!(!all.contains(name), "{name}");
     }
+}
+
+#[tokio::test]
+async fn execute_shares_slots_without_serializing_its_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Codex", "zack-cli").await;
+
+    // Hold each checkout briefly, including the head lookup of each read.
+    // The pool itself has room for all eight reads at once.
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let observed = peak.clone();
+    let pool = PgPoolOptions::new()
+        .min_connections(8)
+        .max_connections(8)
+        .before_acquire(move |_, _| {
+            let (active, peak) = (active.clone(), observed.clone());
+            Box::pin(async move {
+                peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                active.fetch_sub(1, SeqCst);
+                Ok(true)
+            })
+        })
+        .connect_with((*lab.core.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut core = Core::new(pool, Some(root()));
+    core.public_origin = ORIGIN.into();
+    core.dev_mode = true;
+    let lab = lab.restarted(core, ServerConfig::default());
+    let reads = vec![json!({"op":"ops","input":{"name":"issue.get"}}); 8];
+    let (out, error) = device
+        .tool_full(&lab, "/mcp/code", "execute", json!({"reads":reads}))
+        .await;
+    assert!(!error, "{out}");
+    assert!(
+        out["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v.get("data").is_some()),
+        "{out}"
+    );
+    assert_eq!(peak.load(SeqCst), 4);
 }
 
 #[tokio::test]
@@ -1977,6 +2388,26 @@ async fn proofs_are_fresh_exact_and_single_use() {
 }
 
 #[tokio::test]
+async fn fresh_and_cached_tokens_need_only_one_slot() {
+    let lab = Lab::new().await;
+    let (owner, _) = lab.owner().await;
+    let token = lab.v1_token(owner).await;
+    let pool = zack_server::pool::runtime()
+        .max_connections(1)
+        .connect_with((*lab.core.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut core = Core::new(pool, Some(root()));
+    core.dev_mode = true;
+    let one = lab.restarted(core, ServerConfig::default());
+    for _ in 0..2 {
+        one.bare_op(&token, "project.list", &json!({}))
+            .await
+            .is(200);
+    }
+}
+
+#[tokio::test]
 async fn v1_api_tokens_still_work() {
     let lab = Lab::new().await;
     let (owner, _) = lab.owner().await;
@@ -2298,6 +2729,23 @@ async fn sync_serves_a_snapshot_then_deltas() {
     let stale = format!("/api/v1/sync?since={through}&epoch=999");
     let stale = device.read(&lab, &stale).await.is(410).json();
     assert_eq!(stale["error"]["code"], "cursor_expired");
+    // The restored sequence can catch up to a client's old position. Exercise
+    // the operator's epoch step against a copy isolated from concurrent labs.
+    let mut tx = lab.pool.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE restored ON COMMIT DROP AS SELECT id,access_epoch FROM workspaces WHERE id=$1")
+        .bind(lab.ws).execute(&mut *tx).await.unwrap();
+    let reset = include_str!("../../../scripts/restore-epoch.sql")
+        .replace("public.workspaces", "pg_temp.restored");
+    sqlx::raw_sql(&reset).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE workspaces w SET access_epoch=r.access_epoch FROM pg_temp.restored r WHERE w.id=r.id")
+        .execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let expired = device.read(&lab, &path).await.is(410).json();
+    assert_eq!(expired["error"]["code"], "cursor_expired");
+    let fresh = device.read(&lab, "/api/v1/sync").await.is(200).json();
+    assert_ne!(fresh["epoch"], epoch);
+    assert_eq!(fresh["mode"], "snapshot");
+    assert!(fresh.to_string().contains(label["id"].as_str().unwrap()));
     device.read(&lab, "/api/v1/sync?surprise=1").await.is(400);
     lab.get("/api/v1/sync", "").await.is(401);
 }
@@ -3076,15 +3524,11 @@ async fn key_request(lab: &Lab) -> Pending {
         "id": Id::new_v4(), "expected": "0", "slug": "payments", "purpose": "Card payments",
         "visible_to": [agent.text("actor_id")], "writers": [], "approvers": [owner],
     });
-    app.op(lab, "key.collection", collection, "key-collection-001")
+    lab.browser_op(&cookie, "key.collection", &collection)
         .await
         .is(200);
-    let value =
-        json!({ "ref": "payments/STRIPE_RESTRICTED_KEY", "expected": "0", "value": CANARY });
-    let stored = app
-        .op(lab, "key.set", value, "key-set-0000000001")
-        .await
-        .is(200);
+    let key = "payments/STRIPE_RESTRICTED_KEY";
+    let stored = lab.add_key(&cookie, key, CANARY).await.is(200);
     assert!(!stored.body.contains(CANARY));
     let issue = Id::new_v4();
     sqlx::query(
@@ -3098,7 +3542,7 @@ async fn key_request(lab: &Lab) -> Pending {
     .await
     .unwrap();
     let request = json!({
-        "refs": [stored.json()["data"]], "minutes": 60, "reason": "Deploy the refund webhook", "issue": issue,
+        "refs": [{ "ref": key, "version": "1" }], "minutes": 60, "reason": "Deploy the refund webhook", "issue": issue,
         "target": { "actor": agent.text("actor_id"), "connection": agent.text("connection_id") },
     });
     let batch = agent
@@ -3442,18 +3886,14 @@ async fn cards_hide_what_belongs_to_a_private_issue() {
     lab.exec("UPDATE requests SET state='pending_release',claimed_by=target_id WHERE workspace_id=$1 AND kind='handoff'")
         .await;
     // Noor also approves a key for the same work.
-    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
     let collection = json!({ "id": Id::new_v4(), "expected": "0", "slug": "payments", "purpose": "Cards",
         "visible_to": [agent.text("actor_id"), noor], "writers": [], "approvers": [noor] });
-    app.op(&lab, "key.collection", collection, "private-coll-0001")
+    lab.browser_op(&cookie, "key.collection", &collection)
         .await
         .is(200);
-    let value = json!({ "ref": "payments/STRIPE", "expected": "0", "value": CANARY });
-    let stored = app
-        .op(&lab, "key.set", value, "private-key-00001")
-        .await
-        .is(200);
-    let request = json!({ "refs": [stored.json()["data"]], "minutes": 60, "reason": "KEYREASON", "issue": issue,
+    let key = "payments/STRIPE";
+    lab.add_key(&cookie, key, CANARY).await.is(200);
+    let request = json!({ "refs": [{ "ref": key, "version": "1" }], "minutes": 60, "reason": "KEYREASON", "issue": issue,
         "target": { "actor": agent.text("actor_id"), "connection": agent.text("connection_id") } });
     let batch = agent
         .op(&lab, "key.request", request, "private-batch-001")
@@ -3773,6 +4213,7 @@ async fn the_download_page_offers_one_way_per_computer() {
     };
     // Until the first fold ends, a page has either the line to paste or one button.
     let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
+    let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
     let first = |body: &str| body.split("<details").next().unwrap().to_owned();
     // One press selects all of it, without a script.
     let body = page(&released, "(X11; Linux x86_64)").await;
@@ -3801,12 +4242,15 @@ async fn the_download_page_offers_one_way_per_computer() {
             "{agent}"
         );
         assert!(command || fold.contains(&format!("{button}\">")), "{agent}");
+        // The app from a file knows no server, so the page shows what to enter.
+        assert_eq!(fold.contains(&address), agent == windows, "{agent}");
         assert!(body.contains("og:title") && !body.contains("Get zack"));
     }
     // A disk image from a browser is a dead end until Apple knows it.
     assert!(!first(&page(&released, mac).await).contains("Zack.dmg"));
     let notarized = first(&page(&with_release(&lab, base, true), mac).await);
     assert!(notarized.contains("Zack.dmg\">Download for Mac</a>") && !notarized.contains("curl"));
+    assert!(notarized.contains(&address));
 }
 
 // Webhooks
@@ -3895,8 +4339,36 @@ async fn github_deliveries_are_signed_and_counted_once() {
     let seq = lab
         .count("SELECT sync_seq FROM workspaces WHERE id=$1")
         .await;
+    // Lose the first database lookup. No second delivery from GitHub is needed.
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let flaky = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let fail = first.swap(false, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if fail {
+                    sqlx::query("SET search_path=nowhere").execute(conn).await?;
+                }
+                Ok(())
+            })
+        })
+        .after_release(|_, _| Box::pin(async { Ok(false) }))
+        .connect_lazy_with((*lab.core.pool.connect_options()).clone());
+    let mut core = Core::new(flaky, Some(root()));
+    core.dev_mode = lab.core.dev_mode;
+    let retry = lab.restarted(
+        core,
+        ServerConfig {
+            github_webhook_secret: Some(GITHUB.into()),
+            ..ServerConfig::default()
+        },
+    );
     assert_eq!(
-        lab.github("d-1", &body, &sign(&body)).await.is(200).json()["status"],
+        retry
+            .github("d-1", &body, &sign(&body))
+            .await
+            .is(200)
+            .json()["status"],
         "accepted"
     );
     assert_eq!(

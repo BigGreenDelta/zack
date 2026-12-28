@@ -100,7 +100,7 @@ impl Default for Hub {
 }
 impl Hub {
     fn open(&self, binding: Binding, version: &'static str) -> Id {
-        let mut sessions = self.sessions.lock().expect("MCP sessions");
+        let mut sessions = crate::lock(&self.sessions);
         sessions.retain(|_, s| s.seen.elapsed() < SESSION_TTL);
         let mut own: Vec<_> = sessions
             .iter()
@@ -124,7 +124,7 @@ impl Hub {
     }
     /// The protocol version of a live session that belongs to this caller.
     fn check(&self, id: Id, binding: &Binding) -> Option<&'static str> {
-        let mut sessions = self.sessions.lock().expect("MCP sessions");
+        let mut sessions = crate::lock(&self.sessions);
         match sessions.get_mut(&id) {
             Some(s) if s.binding == *binding && s.seen.elapsed() < SESSION_TTL => {
                 s.seen = Instant::now();
@@ -134,14 +134,11 @@ impl Hub {
         }
     }
     fn close(&self, id: Id) {
-        self.sessions.lock().expect("MCP sessions").remove(&id);
+        crate::lock(&self.sessions).remove(&id);
         self.results.forget_session(id);
     }
     pub fn forget_connection(&self, connection: Id) {
-        self.sessions
-            .lock()
-            .expect("MCP sessions")
-            .retain(|_, s| s.binding.connection != connection);
+        crate::lock(&self.sessions).retain(|_, s| s.binding.connection != connection);
         self.results.forget_connection(connection);
     }
 }
@@ -422,7 +419,7 @@ fn cancel(app: &App, peer: &Peer, params: Option<&RawValue>) {
         peer.session,
         params.request_id.to_string(),
     );
-    if let Some(running) = app.mcp.running.lock().expect("MCP calls").get(&key) {
+    if let Some(running) = crate::lock(&app.mcp.running).get(&key) {
         running.notify_one();
     }
 }
@@ -434,7 +431,7 @@ struct Guard<'a> {
 }
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
-        let mut running = self.app.mcp.running.lock().expect("MCP calls");
+        let mut running = crate::lock(&self.app.mcp.running);
         if running
             .get(&self.key)
             .is_some_and(|stop| Arc::ptr_eq(stop, &self.stop))
@@ -459,11 +456,7 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
         key: (peer.binding.connection, peer.session, id.to_string()),
         stop: Arc::new(Notify::new()),
     };
-    app.mcp
-        .running
-        .lock()
-        .expect("MCP calls")
-        .insert(guard.key.clone(), guard.stop.clone());
+    crate::lock(&app.mcp.running).insert(guard.key.clone(), guard.stop.clone());
     let work = async {
         match (peer.surface, params.name.as_str()) {
             (Surface::Code, "execute") => Some(execute(app, &peer.caller, arguments).await),
@@ -913,12 +906,13 @@ async fn grouped(
     }
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());
+    let needs = auth::needs(&input);
     match api::run(app, caller, op, input, args.idempotency_key, deadline, true).await {
         Ok(reply) => Ok(Answer {
             value: entry(reply)?,
             ops: vec![op.name],
         }),
-        Err(code) => Err(api::failure(app, caller, op, code, id).await),
+        Err(code) => Err(api::failure(app, caller, (op, needs), code, id).await),
     }
 }
 fn check_key(key: Option<&str>) -> Result<(), ApiError> {
@@ -965,12 +959,13 @@ async fn execute(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Ans
     let ops = parsed.iter().map(|(op, _)| op.name).collect();
     // Dropping the set aborts every read that is still running.
     let mut running = JoinSet::new();
+    let gate = Arc::new(tokio::sync::Semaphore::new(4));
     for (n, (op, input)) in parsed.into_iter().enumerate() {
         let (app, caller) = (app.clone(), caller.clone());
-        running.spawn(async move {
+        running.spawn(zack_core::READ_BATCH.scope(gate.clone(), async move {
             let reply = api::run(&app, &caller, op, input, None, deadline, true).await;
             (n, reply.and_then(entry))
-        });
+        }));
     }
     let mut results: Vec<Value> = (0..total)
         .map(|_| json!({ "error": problem(ErrorCode::Unavailable, Some("This read hit the 10 s limit.".into())) }))
@@ -1037,26 +1032,21 @@ async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, Ap
             error.next_step = "Send reads through execute.".into();
             return Err(error);
         }
-        if !caller.permits(op) || !caller.may_send(&input) {
-            return Err(at(api::failure(
-                app,
-                caller,
-                op,
-                ErrorCode::Forbidden,
-                None,
-            )
-            .await));
+        let id = api::object_id(item.input.get().as_bytes());
+        let needs = auth::needs(&input);
+        if !caller.permits(op) || !caller.meets(needs) {
+            let code = ErrorCode::Forbidden;
+            return Err(at(api::failure(app, caller, (op, needs), code, id).await));
         }
         if total > 1 && alone(op, &input) {
             let mut error = at(invalid(format!("{} needs its own call.", op.name)));
             error.next_step = "Send this item alone with its own idempotency_key.".into();
             return Err(error);
         }
-        let id = api::object_id(item.input.get().as_bytes());
         if id.is_some_and(|id| !touched.insert(id)) {
             return Err(at(invalid("Two items change the same object.")));
         }
-        parsed.push((op, input, id));
+        parsed.push(((op, needs), input, id));
     }
     let ops: Vec<_> = parsed.iter().map(|(op, ..)| *op).collect();
     let ids: Vec<_> = parsed.iter().map(|(.., id)| *id).collect();
@@ -1084,7 +1074,7 @@ async fn apply(app: &App, caller: &Caller, arguments: &str) -> Result<Answer, Ap
         Ok(outputs) => outputs,
         Err((n, code)) => return Err(rejected(app, caller, (n, total), ops[n], code, ids[n]).await),
     };
-    let names = ops.iter().map(|op| op.name).collect();
+    let names = ops.iter().map(|(op, _)| op.name).collect();
     let mut results = Vec::with_capacity(total);
     for (n, output) in outputs.into_iter().enumerate() {
         let reply = api::written(app, caller, output, &key(n)).await?;
@@ -1109,11 +1099,11 @@ async fn rejected(
     app: &App,
     caller: &Caller,
     (n, total): (usize, usize),
-    op: &Operation,
+    (op, needs): (&Operation, auth::Needs),
     code: ErrorCode,
     id: Option<Id>,
 ) -> ApiError {
-    let mut error = api::failure(app, caller, op, code, id).await;
+    let mut error = api::failure(app, caller, (op, needs), code, id).await;
     let mut saved = "Nothing was applied.";
     match code {
         // The answer to a commit can get lost, so only a retry tells.

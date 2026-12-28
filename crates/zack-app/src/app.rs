@@ -324,17 +324,17 @@ mod tests {
             ("person", true)
         );
         let s = State::live(sync::start(login, None, || {}).unwrap());
-        assert!(s.live.is_some() && s.bound && !s.demo && s.welcome.is_none());
+        assert!(s.live.is_some() && !s.demo && s.welcome.is_none());
     }
     #[test]
-    fn a_named_profile_opens_and_no_installation_key_means_unbound() {
+    fn a_named_profile_opens_without_an_installation_key() {
         let home = Home::new();
         home.profile("profiles/work.json", "flat", "");
         let file = home.0.join("profiles/work.json");
         let login = live(home.start(&format!("--profile {}", file.display())));
         assert_eq!(login.token, "flat");
         let s = State::live(sync::start(login, None, || {}).unwrap());
-        assert!(s.live.is_some() && !s.bound);
+        assert!(s.live.is_some());
     }
     #[test]
     fn the_first_start_asks_for_a_sign_in_and_invents_nothing() {

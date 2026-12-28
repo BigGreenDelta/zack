@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc;
 use tokio::sync::{mpsc as chan, watch};
-use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
+use zack_proto::{Id, Seq};
 
 /// Worker to UI.
 pub enum News {
@@ -36,8 +36,6 @@ pub enum News {
 enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>),
-    /// Never queued: a key value goes to the server now or not at all.
-    Key(KeyName, Secret),
     Retry(String, String),
     Keep(String, bool),
     Undo(Vec<String>),
@@ -46,8 +44,6 @@ enum Cmd {
 /// The UI's end of the worker.
 pub struct Handle {
     pub origin: String,
-    /// Requests carry an installation proof, so the server takes key values from us.
-    pub bound: bool,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
     /// What the last sign-in left open about the agents on this computer.
@@ -87,9 +83,6 @@ impl Handle {
             replaces,
         ));
         key
-    }
-    pub fn save_key(&mut self, name: KeyName, value: Secret) {
-        self.submit(Cmd::Key(name, value));
     }
     pub fn retry(&mut self, key: String) -> String {
         let new_key = uuid::Uuid::new_v4().to_string();
@@ -415,7 +408,6 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
-    let bound = login.key.is_some();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -429,7 +421,6 @@ pub fn start(
         .map_err(|e| e.to_string())?;
     Ok(Handle {
         origin,
-        bound,
         legacy: legacy.unwrap_or_default(),
         agents,
         tx,
@@ -837,38 +828,21 @@ impl Worker {
     async fn take(&mut self, c: Cmd) {
         self.seen += 1;
         // A write only joins the queue here, and the next round asks the server before it sends. A
-        // key value leaves at once, and a locked window first needs the right login back.
-        let now = self.locked || matches!(c, Cmd::Key(..));
-        let admitted = if now {
+        // locked window first needs the right login back.
+        let admitted = if self.locked {
             self.admit().await
         } else {
             Ok(self.login.reload().is_some())
         };
-        match (&admitted, &c) {
-            (Ok(true), _) => {}
-            (Err(Fail::Later(_) | Fail::Reset), Cmd::Key(name, _)) if !self.locked => {
-                let why = refusal(&admitted);
-                return self.tell(News::Say(format!("{name} was not saved. {why}")));
-            }
-            _ => {
-                self.lock(format!("Not saved. {}", refusal(&admitted)));
-                self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
-                return;
-            }
+        if !matches!(admitted, Ok(true)) {
+            self.lock(format!("Not saved. {}", refusal(&admitted)));
+            self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
+            return;
         }
         let write = match c {
             Cmd::Vault(open) => {
                 self.vault_open = open;
                 return;
-            }
-            Cmd::Key(name, value) => {
-                return match self.save_key(name, value).await {
-                    Ok(text) => self.tell(News::Say(text)),
-                    Err(text) => {
-                        self.disprove(&self.login.clone());
-                        self.lock(text);
-                    }
-                };
             }
             Cmd::Write(mut p, replaces) => {
                 if matches!(p.op.as_str(), "page.save" | "project.save") {
@@ -938,8 +912,7 @@ impl Worker {
                     self.stale = true;
                     let rev = find_rev(&v["data"], id);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
-                    self.leases_dirty |=
-                        p.op.starts_with("key.") || p.input["reply"]["type"] == "release_with_key";
+                    self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(p.key.clone(), e.into());
@@ -1054,7 +1027,6 @@ impl Worker {
         let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
-        // Private key.set has its own typed, memory-only path.
         if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
             let message = if fields["title"]
@@ -1073,48 +1045,6 @@ impl Worker {
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
         self.post(&p.op, attempt, body).await
-    }
-
-    /// One try, held in memory only. Returns what to tell the person, as an error when the server
-    /// refused the login itself.
-    async fn save_key(&self, name: KeyName, value: Secret) -> Result<String, String> {
-        let what = name.to_string();
-        // Checked before the value is written into a request at all, and again for its address.
-        if let Err(e) = canonical_origin(&self.login.origin) {
-            return Ok(format!("{what} was not saved. {e}"));
-        }
-        // Revision 0 only ever adds. Replacing a key would end the access of every agent using it.
-        let input = KeySetInput {
-            r#ref: name,
-            expected: Rev::from(0),
-            value,
-        };
-        // Room for the longest value with every byte escaped, so growing leaves no copy behind.
-        let mut body = Vec::with_capacity(64 * 1024);
-        if serde_json::to_writer(&mut body, &input).is_err() {
-            return Ok(format!("{what} was not saved"));
-        }
-        drop(input);
-        let key = uuid::Uuid::new_v4().to_string();
-        Ok(match self.post("key.set", &key, body).await {
-            Ok(_) => format!("{what} is in the vault"),
-            Err(Fail::No(e)) => match e["code"].as_str() {
-                Some("stale_revision") => format!("{what} already exists. Nothing was changed."),
-                Some("forbidden") => match self.recheck().await {
-                    Ok(()) => format!("{what} was not saved, you may not write there."),
-                    Err(Fail::Lost(why)) => return Err(format!("{what} was not saved. {why}")),
-                    Err(_) => format!("{what} was not saved. {UNCONFIRMED}"),
-                },
-                Some("unauthenticated") => {
-                    return Err(format!("{what} was not saved. {SIGNED_OUT}"));
-                }
-                _ => format!(
-                    "{what} was not saved: {}",
-                    e["message"].as_str().unwrap_or("the server refused it")
-                ),
-            },
-            Err(_) => format!("No answer for {what}. Look in the vault before you try again."),
-        })
     }
 
     async fn post(&self, op: &str, key: &str, body: Vec<u8>) -> Res<Value> {
@@ -1201,7 +1131,11 @@ impl Worker {
                         return Err(invalid());
                     }
                     self.leases_dirty |= deltas.iter().any(|d| match d {
-                        Delta::Upsert(row) => row.kind == "key_collection",
+                        // A release in the browser changes the request only.
+                        Delta::Upsert(row) => {
+                            row.kind == "key_collection"
+                                || row.kind == "request" && row.data["kind"] == "key"
+                        }
                         Delta::Remove { kind, .. } => kind == "key_collection",
                     });
                     changed |= !deltas.is_empty();
