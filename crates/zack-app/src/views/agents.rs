@@ -94,7 +94,7 @@ fn agents(s: &State) -> El {
         ("Access", 0.17),
         ("", 126.0),
     ];
-    let rows = s.db.agents.iter().map(|a| {
+    let rows = s.agents().into_iter().map(|a| {
         let mut state = row()
             .child(state_dot(s, a.state))
             .child(cut(a.state.name(), BODY, t.ink));
