@@ -312,8 +312,14 @@ impl Draw<'_> {
         let (t, x) = (self.t, self.plan.x);
         let mut shape = Shape::new();
         let lit = self.s.lit();
-        for f in &self.plan.fibres {
-            let mine = lit.is_some_and(|l| f.from == l || f.to == l);
+        // The lit ones go last, or the others would cut through them.
+        let (over, under): (Vec<_>, Vec<_>) = self
+            .plan
+            .fibres
+            .iter()
+            .partition(|f| lit.is_some_and(|l| f.from == l || f.to == l));
+        let all = under.iter().map(|f| (f, false));
+        for (f, mine) in all.chain(over.iter().map(|f| (f, true))) {
             let ink = match (&self.near, mine) {
                 (_, true) => t.ink2,
                 (None, _) => faint(t, 0.13),

@@ -5283,4 +5283,6 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     // It is no longer on its way once the receiver rests, and not yet while nobody released it.
     assert!(all("released", false).handed.is_empty());
     assert!(all("pending_release", true).handed.is_empty());
+    // Delivered is done, even while the receiver goes on with something else there.
+    assert!(all("delivered", true).handed.is_empty());
 }

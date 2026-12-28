@@ -3539,10 +3539,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     db.handed = all("request")
         .filter(|r| {
             r.data["kind"] == "handoff"
-                && matches!(
-                    r.data["state"].as_str(),
-                    Some("released" | "approved" | "delivered")
-                )
+                && matches!(r.data["state"].as_str(), Some("released" | "approved"))
         })
         .filter_map(|r| {
             let to = [&r.data["to"], &r.data["body"]["target"]];
