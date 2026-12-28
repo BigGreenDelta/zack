@@ -373,6 +373,12 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.denied.extend(more);
         let data = if line.ends_with("/key.set") {
             json!({"ref": input["ref"],"version":"1"})
+        } else if line.ends_with("/contact.save") {
+            // Object revisions are independent of the global stream sequence.
+            let mut contact = input.clone();
+            let rev = input["expected"].as_str().unwrap().parse::<u64>().unwrap() + 1;
+            contact["rev"] = json!(rev.to_string());
+            contact
         } else if input["id"].is_string() && !line.contains("/issue.") {
             json!({"id": input["id"], "rev": f.rev.to_string()})
         } else {
@@ -2837,4 +2843,42 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
     assert_eq!(notes[0].contact.unwrap().to_string(), C1);
     assert_eq!((last.contact, last.at), (None, None), "only the words");
     assert_ne!(last.expected.to_string(), "0");
+}
+
+#[test]
+fn a_merge_or_a_revision_gap_cannot_advance_an_unseen_edit() {
+    for (op, field) in [
+        ("page.save", "markdown"),
+        ("project.save", "goal"),
+        ("contact.save", "company"),
+    ] {
+        let p = Pending {
+            key: "test".into(),
+            op: op.into(),
+            input: json!({"id":I1, "expected":"4", field:"My text"}),
+            base_rev: "4".into(),
+        };
+        let row = json!({"id":I1, "rev":"5", field:"My text"});
+        let reply = |row: Value| {
+            if op == "page.save" {
+                json!({"data":{"type":"page","value":row}})
+            } else {
+                json!({"data":row})
+            }
+        };
+        assert_eq!(
+            own_revision(&p, &reply(row.clone())).as_deref(),
+            Some("5"),
+            "{op}"
+        );
+        for (name, value) in [
+            ("rev", json!("6")),
+            ("merged", json!(true)),
+            (field, json!("Theirs + mine")),
+        ] {
+            let mut merged = row.clone();
+            merged[name] = value;
+            assert_eq!(own_revision(&p, &reply(merged)), None, "{op}");
+        }
+    }
 }

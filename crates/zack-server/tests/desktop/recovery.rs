@@ -17,6 +17,8 @@ struct Faults {
     legacy_pages: bool,
     block: Option<&'static str>,
     lose_titles: bool,
+    pause: Option<(&'static str, Arc<tokio::sync::Notify>)>,
+    page_posts: usize,
     hold_updates: Option<Arc<tokio::sync::Notify>>,
     hold_pull: Option<Arc<tokio::sync::Notify>>,
     waiting: usize,
@@ -57,6 +59,9 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 }
                 let hold = {
                     let mut r = rules.lock().unwrap();
+                    if path.ends_with("/page.save") {
+                        r.page_posts += 1;
+                    }
                     if r.block.is_some_and(|op| path.ends_with(op)) {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
@@ -67,7 +72,14 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                         r.snapshot_cuts += 1;
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
-                    if path.ends_with("/sync") && r.hold_pull.is_some() {
+                    if let Some((point, gate)) = r.pause.clone()
+                        && uri
+                            .path_and_query()
+                            .is_some_and(|s| s.as_str().contains(point))
+                    {
+                        r.waiting += 1;
+                        Some(gate)
+                    } else if path.ends_with("/sync") && r.hold_pull.is_some() {
                         r.waiting += 1;
                         r.hold_pull.clone()
                     } else if path.ends_with("/issue.update") && r.hold_updates.is_some() {
@@ -79,6 +91,15 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 };
                 if let Some(hold) = hold {
                     hold.notified().await;
+                    if path.ends_with("/key.set")
+                        || rules
+                            .lock()
+                            .unwrap()
+                            .block
+                            .is_some_and(|op| path.ends_with(op))
+                    {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
                 }
                 let response = client
                     .request(method, format!("{origin}{uri}"))
@@ -117,6 +138,20 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                         (zack_proto::operation(name).unwrap().accepts_reply)(&value),
                         "{name}"
                     );
+                }
+                if path.ends_with("/page.save") {
+                    let pause = {
+                        let mut r = rules.lock().unwrap();
+                        if let Some(("answer", gate)) = r.pause.clone() {
+                            r.waiting += 1;
+                            Some(gate)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(gate) = pause {
+                        gate.notified().await;
+                    }
                 }
                 if path.ends_with("/issue.comment")
                     && std::mem::take(&mut rules.lock().unwrap().cut_comment)

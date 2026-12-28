@@ -832,6 +832,34 @@ impl Store {
                 params![id, from, to, key],
             )?;
         }
+        // The receipt is about exactly the row this write was based on. Keep its result, so that
+        // nothing shows or saves the old value until the next pull.
+        if let Some((id, from, to)) = advance
+            && let Some(p) = tx
+                .query_row(
+                    "SELECT key,op,input,base_rev FROM pending WHERE key=?1",
+                    [key],
+                    pending_row,
+                )
+                .optional()?
+            && let (Some(kind), Some(fields)) = (replacement(&p.op), p.patch())
+            && let Some(mut row) = tx
+                .query_row(
+                    "SELECT json FROM replica WHERE kind=?1 AND id=?2 AND rev=?3",
+                    params![kind, id, from],
+                    |r| r.get(0).map(json),
+                )
+                .optional()?
+        {
+            for (k, v) in fields {
+                row[k] = v;
+            }
+            row["rev"] = Value::String(to.into());
+            tx.execute(
+                "UPDATE replica SET json=?4,rev=?5 WHERE kind=?1 AND id=?2 AND rev=?3",
+                params![kind, id, from, row.to_string(), to],
+            )?;
+        }
         // Another window may have settled this same idempotent receipt.
         let (inverse, position): (bool, i64) = tx
             .query_row(
@@ -1010,7 +1038,7 @@ mod tests {
             let (field, first, last) = match op {
                 "issue.update" => ("title", "First", "Last"),
                 "issue.transition" => ("status", "todo", "done"),
-                "project.save" => ("health", "on_track", "at_risk"),
+                "project.save" => ("name", "First", "Last"),
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
                 "note.save" => ("text", "First", "Last"),
@@ -1036,7 +1064,22 @@ mod tests {
                     base_rev: rev.into(),
                 }
             };
-            s.push(&edit(first, "1")).unwrap();
+            let write = edit(first, "1");
+            assert_eq!(
+                write.draft_text().as_deref(),
+                (op != "issue.transition").then_some(first),
+                "{op}"
+            );
+            s.push(&write).unwrap();
+            s.settle(first, None, Some((A, "1", "2"))).unwrap();
+            let saved = s.rows().unwrap().pop().unwrap();
+            assert_eq!(saved.rev, "2", "{op}");
+            assert_eq!(saved.data[field], first, "{op}");
+            assert!(s.pending().unwrap().is_empty());
+
+            s.replace_from(MAIN, std::slice::from_ref(&original), "1", "1", Some("0"))
+                .unwrap();
+            s.push(&write).unwrap();
             original.rev = "2".into();
             original.data[field] = json!("Theirs");
             s.replace_from(MAIN, &[original], "2", "1", Some("1"))

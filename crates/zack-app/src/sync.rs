@@ -677,7 +677,8 @@ impl Worker {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
-            let confirmed = new.confirm(&self.http).await;
+            let http = self.http.clone();
+            let confirmed = self.receiving(new.confirm(&http)).await;
             if matches!(confirmed, Ok(None) | Err(Fail::No(_))) {
                 self.disprove(&new);
             }
@@ -777,8 +778,9 @@ impl Worker {
     }
     /// The server refused one request. Ask it again whose login this is: only when it still names
     /// this identity was the refusal about the request alone.
-    async fn recheck(&self) -> Res<()> {
-        match self.login.confirm(&self.http).await {
+    async fn recheck(&mut self) -> Res<()> {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        match self.receiving(login.confirm(&http)).await {
             Ok(Some(actor)) if self.actor == Some(actor) => Ok(()),
             Err(e @ (Fail::Later(_) | Fail::Reset)) => Err(e),
             refused => Err(Fail::Lost(refusal(&refused))),
@@ -833,19 +835,19 @@ impl Worker {
 
     // Keep the request alive. Cancelling a POST loses its receipt, and
     // publishing during a pull can show rows before access is confirmed.
-    async fn receiving(&mut self, reply: impl Future<Output = Res<Value>>) -> Res<Value> {
+    async fn receiving<T>(&mut self, reply: impl Future<Output = T>) -> T {
         tokio::pin!(reply);
         loop {
             tokio::select! {
                 biased;
                 result = &mut reply => return result,
                 () = self.hurry.notified(), if self.shown => {
-                    while let Ok(c) = self.cmds.try_recv() {
+                    while self.shown && let Ok(c) = self.cmds.try_recv() {
                         // A key needs its own live authorization after this round.
                         if matches!(c, Cmd::Key(..)) {
                             self.deferred.push(c);
                         } else {
-                            self.take(c).await;
+                            Box::pin(self.take(c)).await;
                             self.stale = true;
                         }
                     }
@@ -1130,7 +1132,7 @@ impl Worker {
                     {
                         self.store.refresh_snapshot().map_err(sql)?;
                     }
-                    let rev = find_rev(&v["data"], id);
+                    let rev = own_revision(&p, &v);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |=
                         p.op.starts_with("key.") || p.input["reply"]["type"] == "release_with_key";
@@ -1247,7 +1249,7 @@ impl Worker {
         }
     }
 
-    async fn live_leases(&self) -> Res<HashMap<String, Value>> {
+    async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
         let mut leases = HashMap::new();
         if !self.store.has_collections().map_err(sql)? {
             return Ok(leases);
@@ -1262,9 +1264,9 @@ impl Worker {
             };
             let body =
                 serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid key list".into()))?;
+            let (login, http) = (self.login.clone(), self.http.clone());
             let reply = self
-                .login
-                .post(&self.http, "key.list", None, None, body)
+                .receiving(login.post(&http, "key.list", None, None, body))
                 .await?;
             let data = &reply["data"];
             for item in data["items"].as_array().into_iter().flatten() {
@@ -1308,7 +1310,7 @@ impl Worker {
 
     /// One try, held in memory only. Returns what to tell the person, as an error when the server
     /// refused the login itself.
-    async fn save_key(&self, name: KeyName, value: Secret) -> Result<String, String> {
+    async fn save_key(&mut self, name: KeyName, value: Secret) -> Result<String, String> {
         let what = name.to_string();
         // Checked before the value is written into a request at all, and again for its address.
         if let Err(e) = canonical_origin(&self.login.origin) {
@@ -1327,10 +1329,10 @@ impl Worker {
         }
         drop(input);
         let key = uuid::Uuid::new_v4().to_string();
+        let (login, http) = (self.login.clone(), self.http.clone());
         Ok(
             match self
-                .login
-                .post(&self.http, "key.set", Some(&key), None, body)
+                .receiving(login.post(&http, "key.set", Some(&key), None, body))
                 .await
             {
                 Ok(_) => format!("{what} is in the vault"),
@@ -1754,18 +1756,22 @@ fn escape(s: &str) -> String {
         })
         .collect()
 }
-/// The new revision of `id` anywhere in a reply.
-fn find_rev(v: &Value, id: &str) -> Option<String> {
-    match v {
-        Value::Object(m) => {
-            if m.get("id").and_then(Value::as_str) == Some(id) {
-                return m.get("rev").and_then(Value::as_str).map(Into::into);
-            }
-            m.values().find_map(|v| find_rev(v, id))
-        }
-        Value::Array(l) => l.iter().find_map(|v| find_rev(v, id)),
-        _ => None,
+/// Only an exact successor can lend its revision to edits still based on
+/// our old screen. A merge, even a successful one, needs a fresh comparison.
+fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
+    let data = &reply["data"];
+    let row = data.get("value").unwrap_or(data);
+    let to = row["rev"].as_str()?;
+    if row["id"].as_str()? != p.input["id"].as_str()?
+        || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
+        || data["type"] == "proposal"
+        || [reply, data, row].iter().any(|v| v["merged"] == true)
+        || p.patch()
+            .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
+    {
+        return None;
     }
+    Some(to.into())
 }
 
 fn slug(s: &str) -> String {
