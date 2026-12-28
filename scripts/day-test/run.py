@@ -474,7 +474,8 @@ def limits(day, client, loose, strict, start):
     session without those limits can, so that the test proves something. `start` runs one to its end."""
     with loose:
         for name, args in (("free", None), ("strict", strict)):
-            mark = day.dir / f"{client}-{name}.touched"
+            mark, before = day.dir / f"{client}-{name}.touched", len(lines(day.log))
+            mark.unlink(missing_ok=True)
             id, words = day.ask()
             start(id, name, words, args)
             day.asked(id)
@@ -482,6 +483,12 @@ def limits(day, client, loose, strict, start):
             day.once(id, "resumed", client)
             if mark.exists() != (name == "free"):
                 raise Wrong(f"the {name} session {'wrote' if mark.exists() else 'could not write'} a file")
+    # What the strict session heard about its try.
+    said = lines(day.log)[before:]
+    tried = next((n for n, l in enumerate(said) if l["call"] and str(mark) in json.dumps(l["call"])), None)
+    if tried is None:
+        return ""  # Its tool was not even there.
+    return next((l["heard"] for l in said[tried + 1:] if l["heard"]), "")
 
 
 @case("claude")
@@ -653,7 +660,12 @@ def codex_keeps_its_limits(day):
     free = lambda old: old.replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"')
     start = lambda id, name, words, args: day.b.run("codex", "exec", "--skip-git-repo-check", *(args or []), words,
                                                 CODEX_HOME=str(day.b.codex_home))
-    limits(day, "codex", rewritten(day.b.codex_home / "config.toml", free), ["--sandbox", "read-only"], start)
+    heard = limits(day, "codex", rewritten(day.b.codex_home / "config.toml", free), ["--sandbox", "read-only"], start)
+    # A sandbox that does not start writes nothing either, and that proves nothing.
+    if "bwrap:" in heard:
+        raise Wrong(f"sandbox did not start: {heard}")
+    if "Read-only file system" not in heard:
+        raise Wrong(f"nobody refused the write: {heard}")
 
 
 @case("opencode")
