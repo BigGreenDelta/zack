@@ -4011,7 +4011,7 @@ impl Desk {
         bench.sign_in(&mock.origin, 900);
         // The text is the fourth argument. A client needs a moment before it writes anything down.
         bench.home.write("bin/claude", &format!(
-            "#!/bin/sh\necho \"$3 $4\" >> '{}/starts'\nenv | grep '^ZACK_' >> '{0}/env'\nsleep 0.2\nprintf '{}\\n' \"$4\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\n",
+            "#!/bin/sh\necho \"$3 $4\" >> '{}/starts'\nenv | grep '^ZACK_' >> '{0}/env'\nsleep 0.2\nprintf '{}\\n' \"$4\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\n",
             bench.home.0.display(), record
         ));
         let claude = bench.home.0.join("bin/claude");
@@ -4098,6 +4098,28 @@ async fn answers_wake_the_closed_session_that_asked_once() {
     assert!(!desk.told(&synced, "resumed") && !desk.told(&synced, "open_session"));
     let env = fs::read_to_string(desk.bench.home.0.join("env")).unwrap();
     assert_eq!(env, "ZACK_WOKEN=1\n");
+}
+
+/// A session that was started again still works when the next answer comes. It is no failure, and
+/// the same session is not started a second time beside itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_answer_waits_for_the_session_to_finish() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    desk.bench.home.write("busy", "");
+    let first = desk.answered(111, true, desk.seat(1));
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the receipt", || desk.told(&first, "resumed")).await;
+    child.kill().await.unwrap();
+
+    let second = desk.answered(112, true, desk.seat(1));
+    let (mut child, _) = listener(&desk.bench).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(desk.starts().len(), 1);
+    assert!(!desk.told(&second, "open_session"));
+    fs::remove_file(desk.bench.home.0.join("busy")).unwrap();
+    until("the receipt", || desk.told(&second, "resumed")).await;
+    child.kill().await.unwrap();
+    assert_eq!(desk.starts().len(), 2);
 }
 
 /// The listener dies somewhere on the way, again and again. ZACK_SEED repeats a run.

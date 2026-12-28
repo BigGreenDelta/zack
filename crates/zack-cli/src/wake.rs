@@ -663,10 +663,15 @@ impl Waker {
         if desk.failed >= TRIES {
             return self.leave(desk, asks);
         }
-        let place = self.place(&desk.seat);
-        let route = match (desk.seat.host, place) {
-            // The program that runs it would not know about the new turn.
-            _ if desk.seat.hosted => return self.leave(desk, asks),
+        // The program that runs it would not know about the new turn.
+        if desk.seat.hosted {
+            return self.leave(desk, asks);
+        }
+        // Started by us and still at work. It ends when it is done, and then takes the next answer.
+        if !self.free(&desk.seat)? {
+            return Ok(5 * CHECK);
+        }
+        let route = match (desk.seat.host, self.place(&desk.seat)) {
             (Host::Claude, Place::Here(_)) => Route::Inbox,
             // It may be about to find this listener again.
             (Host::Claude, Place::Elsewhere) if self.started.elapsed() < GATHER => {
