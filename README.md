@@ -39,7 +39,7 @@ zack keys set mail/MAIL_API_KEY         # hidden prompt, never an argument
 zack keys run mail/MAIL_API_KEY -- ./send   # runs with the key, output is scrubbed
 ```
 
-Each of the 55 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
+Each of the 58 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
 
 ## MCP and Code Mode
 
@@ -76,6 +76,7 @@ This runs the formatter, Clippy without warnings, every test and the frozen MCP 
 
 ```sh
 cargo test -p zack-cli --features migration    # needs DATABASE_URL
+cargo test -p zack-core --test migrate_v1 --test migrate_v1_rest
 ```
 
 [full_stack_e2e.rs](crates/zack-server/tests/full_stack_e2e.rs) starts the real server and the real `zack` binary and follows one handoff with a key from the request to the waiting agent.

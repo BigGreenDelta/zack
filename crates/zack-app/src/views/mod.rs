@@ -1,5 +1,6 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
+pub mod contacts;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
@@ -397,7 +398,9 @@ fn sidebar(s: &State) -> El {
                 format!("{n} changes queued")
             };
             o = o.child(cut(
-                if n == 0 {
+                if s.unconfirmed && n > 0 {
+                    format!("{n} unconfirmed · retrying")
+                } else if n == 0 {
                     "Offline".into()
                 } else {
                     format!("Offline, {queue}")

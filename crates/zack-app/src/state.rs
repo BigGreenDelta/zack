@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::{KeyName, Secret};
 
+pub mod contacts;
+use contacts::{ContactAct, Contacts};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
@@ -47,6 +50,7 @@ pub enum Glyph {
     None,
     Icon(&'static Icon),
     Ring(St),
+    Stage(Stage),
     Prio(u8),
     Badge(String),
     Bead(Bead),
@@ -180,6 +184,7 @@ pub enum Act {
     NewProject,
     CreateProject,
     CopyLink(String),
+    CopyDraft,
     Shortcuts,
     ToggleOffline,
     ToggleBound,
@@ -190,6 +195,7 @@ pub enum Act {
     CopyConnect,
     Retry(String),
     OpenUrl(String),
+    Contact(ContactAct),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +224,7 @@ enum Timer {
 /// Fields of the New issue and New project dialogs.
 #[derive(Clone, Debug)]
 pub struct Draft {
+    replaces: Option<String>,
     pub title: TextEdit,
     pub desc: TextEdit,
     pub project: String,
@@ -291,6 +298,7 @@ pub struct State {
     pub mini: bool,
     pub offline: bool,
     pub queued: usize,
+    pub unconfirmed: bool,
     /// 0 nothing copied, 1 prompt copied, 2 agent connected.
     pub conn: u8,
     /// Element a scene scrolls to on its first frame.
@@ -306,19 +314,23 @@ pub struct State {
     /// The last change came from the pointer, so motion is allowed.
     pub pointer: bool,
     pub drop_on: Option<St>,
+    pub contacts: Contacts,
 
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
     pub query: TextEdit,
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
+    inspector_seen: Option<sync::Seen>,
+    block_base: Option<(Page, Option<sync::Seen>)>,
     pub title_edit: TextEdit,
     pub desc_edit: TextEdit,
     pub block_edit: TextEdit,
     pub question: TextEdit,
     pub source_ref: TextEdit,
     pub evidence: TextEdit,
-    awaiting_proof: Vec<(String, String, Value)>,
+    awaiting_proof: Vec<(String, String, Value, Option<sync::Seen>)>,
+    refused_proof: Option<String>,
     pub draft: Draft,
     refused_drafts: Vec<Draft>,
     conflicts: VecDeque<Pending>,
@@ -361,6 +373,7 @@ pub struct PalItem {
 
 fn draft() -> Draft {
     Draft {
+        replaces: None,
         title: TextEdit::default(),
         desc: TextEdit::default(),
         project: String::new(),
@@ -407,6 +420,7 @@ impl State {
             mini: false,
             offline: false,
             queued: 0,
+            unconfirmed: false,
             conn: 0,
             scene_scroll: None,
             accent_over: None,
@@ -415,10 +429,13 @@ impl State {
             toast: None,
             pointer: false,
             drop_on: None,
+            contacts: Contacts::default(),
             reply: HashMap::new(),
             comment: TextEdit::default(),
             query: TextEdit::default(),
             inspector_base: None,
+            inspector_seen: None,
+            block_base: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
             block_edit: TextEdit::default(),
@@ -426,6 +443,7 @@ impl State {
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
             awaiting_proof: vec![],
+            refused_proof: None,
             draft: draft(),
             refused_drafts: vec![],
             conflicts: VecDeque::new(),
@@ -537,6 +555,7 @@ impl State {
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
             || (self.screen == Screen::Projects
+                && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
     }
     pub fn ask(&self, id: &str) -> Option<&Ask> {
@@ -613,7 +632,16 @@ impl State {
         self.sure = None;
     }
     /// Queue the matching server operation. Does nothing in the demo.
-    fn send(&mut self, op: &str, remote: Option<Remote>, mut input: Value) {
+    fn send(&mut self, op: &str, remote: Option<Remote>, input: Value) {
+        self.send_seen(op, remote, input, None);
+    }
+    fn send_seen(
+        &mut self,
+        op: &str,
+        remote: Option<Remote>,
+        mut input: Value,
+        seen: Option<sync::Seen>,
+    ) {
         let Some(live) = &mut self.live else { return };
         let mut base = "0".to_string();
         if let Some(r) = remote {
@@ -625,6 +653,7 @@ impl State {
             || (op == "issue.transition" && input["status"] == "done"))
             && self.db.person(&self.db.me).is_some_and(|p| !p.human)
         {
+            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(id)));
             if self.awaiting_proof.is_empty() {
                 // A proposal cannot change the underlying object before review.
                 self.undo(true);
@@ -633,16 +662,19 @@ impl State {
             }
             if op == "issue.create" {
                 input["mode"] = json!(zack_proto::Mode::Draft);
+                self.refused_proof = self.draft.replaces.take();
             }
-            self.awaiting_proof.push((op.into(), base, input));
+            self.awaiting_proof.push((op.into(), base, input, seen));
             self.ov = Some(Overlay::Evidence);
             self.toast = None;
             return;
         }
         let key = if op == "issue.comment" {
             live.send_replacing(op, base, input, self.editing_comment.clone())
+        } else if op == "issue.create" {
+            live.send_replacing(op, base, input, self.draft.replaces.take())
         } else {
-            live.send(op, base, input)
+            live.send_seen(op, base, input, None, seen)
         };
         if !self.guard
             && let Some(step) = self.undo.last_mut()
@@ -921,6 +953,7 @@ impl State {
 
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
+        self.commit_contact();
         let Some(id) = self.open.clone() else { return };
         let Some(i) = self.db.issue(&id) else { return };
         let title = self.title_edit.text.trim().to_string();
@@ -939,15 +972,7 @@ impl State {
             return;
         }
         let number = i.number().to_string();
-        // A revision changing under the inspector is harmless when the
-        // fields this edit actually changes are still the ones we showed.
-        let remote = if (patch.get("title").is_none() || i.title == *old_title)
-            && (patch.get("body").is_none() || i.desc == *old_desc)
-        {
-            i.remote.clone()
-        } else {
-            remote.clone()
-        };
+        let remote = remote.clone();
         self.change(format!("{number} edited"), |db| {
             if let Some(i) = db.issue_mut(&id) {
                 if patch.get("title").is_some() {
@@ -958,8 +983,9 @@ impl State {
                 }
             }
         });
+        let seen = self.inspector_seen.take();
+        self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
         self.load_inspector();
-        self.send("issue.update", remote, json!({"patch": patch}));
     }
     pub fn load_inspector(&mut self) {
         self.inspector_base = self
@@ -967,7 +993,8 @@ impl State {
             .as_ref()
             .and_then(|id| self.db.issue(id))
             .map(|i| (i.title.clone(), i.desc.clone(), i.remote.clone()));
-        let (t, d, _) = self.inspector_base.clone().unwrap_or_default();
+        let (t, d, remote) = self.inspector_base.clone().unwrap_or_default();
+        self.inspector_seen = remote.and_then(|r| self.live.as_ref().map(|h| h.seen(&r.id)));
         self.title_edit = TextEdit::new(t);
         self.desc_edit = TextEdit::new(d);
     }
@@ -976,7 +1003,14 @@ impl State {
         let Some(n) = self.editing.take() else { return };
         let text = self.block_edit.text.clone();
         let page = self.page.clone();
-        let Some(p) = self.db.page(&page) else { return };
+        let Some(current) = self.db.page(&page) else {
+            return;
+        };
+        let (p, seen) = self
+            .block_base
+            .take()
+            .filter(|(p, _)| p.id == page)
+            .unwrap_or_else(|| (current.clone(), None));
         let old = if n == usize::MAX {
             p.name.clone()
         } else {
@@ -986,9 +1020,11 @@ impl State {
             return;
         }
         let remote = p.remote.clone();
+        let original = p;
         self.change("", |db| {
             let links: Vec<String> = wiki_links(&text);
             if let Some(p) = db.page_mut(&page) {
+                *p = original;
                 if n == usize::MAX {
                     p.name = if text.trim().is_empty() {
                         "Untitled".into()
@@ -1011,7 +1047,7 @@ impl State {
         });
         let Some(p) = self.db.page(&page) else { return };
         let input = json!({"title": p.name, "markdown": markdown(p)});
-        self.send("page.save", remote, input);
+        self.send_seen("page.save", remote, input, seen);
     }
 
     fn close_key_sheet(&mut self) {
@@ -1022,12 +1058,41 @@ impl State {
     pub(crate) fn can_restore_conflict(&self) -> bool {
         self.kept.is_some()
     }
+    fn forget_write(&mut self, key: &str) {
+        self.undo.retain_mut(|step| {
+            let count = step.2.len();
+            step.2.retain(|k| k != key);
+            count == 0 || !step.2.is_empty()
+        });
+    }
+
     fn offer_conflict(&mut self) {
         if self.ov.is_none()
             && let Some(p) = self.conflicts.pop_front()
         {
             self.ov = Some(Overlay::Conflict(Box::new(p)));
         }
+    }
+
+    fn leave_comment(&mut self) {
+        if let Some(key) = self.editing_comment.take() {
+            if self.comment.text.trim().is_empty() {
+                self.refused_comments.retain(|p| p.key != key);
+                if let Some(live) = &mut self.live {
+                    live.keep(key, true);
+                }
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.act, ToastAct::Comment(_)))
+                {
+                    self.toast = None;
+                }
+            } else if let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key) {
+                p.input["body"] = json!(self.comment.text);
+            }
+        }
+        self.comment.clear();
     }
 
     fn offer_comment(&mut self) {
@@ -1134,6 +1199,7 @@ impl State {
             self.cur = self.first();
         }
         self.load_inspector();
+        self.repair_contacts();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, db: Db) {
@@ -1144,15 +1210,18 @@ impl State {
                 step.0 = None;
             }
         }
-        let typing = self
-            .inspector_base
-            .as_ref()
-            .is_some_and(|(t, d, _)| self.title_edit.text != *t || self.desc_edit.text != *d);
-        let edits = (
-            self.title_edit.clone(),
-            self.desc_edit.clone(),
-            self.inspector_base.take(),
-        );
+        let edits = self.inspector_base.take().map(|(title, desc, remote)| {
+            let typing = [self.title_edit.text != title, self.desc_edit.text != desc];
+            (
+                typing,
+                title,
+                desc,
+                remote,
+                self.inspector_seen.take(),
+                std::mem::take(&mut self.title_edit),
+                std::mem::take(&mut self.desc_edit),
+            )
+        });
         self.db = db;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1165,8 +1234,23 @@ impl State {
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
         self.repair();
-        if typing && self.open.is_some() {
-            (self.title_edit, self.desc_edit, self.inspector_base) = edits;
+        if let Some((typing, title, desc, remote, mut seen, title_edit, desc_edit)) = edits
+            && typing.contains(&true)
+            && let Some(base) = &mut self.inspector_base
+        {
+            if typing[0] {
+                self.title_edit = title_edit;
+                base.0 = title;
+            }
+            if typing[1] {
+                self.desc_edit = desc_edit;
+                base.1 = desc;
+            }
+            base.2 = remote;
+            if let (Some(old), Some(latest)) = (&mut seen, &self.inspector_seen) {
+                old.follow(latest, ["title", "body"], typing);
+            }
+            self.inspector_seen = seen;
         }
     }
 
@@ -1201,6 +1285,12 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
+        if let Act::CopyDraft = act
+            && let Some(Overlay::Conflict(p)) = &self.ov
+            && let Some(text) = p.draft_text()
+        {
+            tx.copy(text);
+        }
         if let Act::CopyLink(id) = &act {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
@@ -1237,7 +1327,9 @@ impl State {
         };
         self.apply(act);
         let field = self.field();
-        if confirm {
+        if let Some(key) = self.contacts.focus.take() {
+            tx.focus_when_shown(key, false);
+        } else if confirm {
             tx.focus_when_shown("keep", true);
         } else if comment {
             tx.focus_when_shown("comment", false);
@@ -1304,22 +1396,30 @@ impl State {
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => self.lock(text),
-                sync::News::Link { offline, queued } => {
+                sync::News::Link {
+                    offline,
+                    queued,
+                    unconfirmed,
+                } => {
+                    self.unconfirmed = unconfirmed;
                     (self.offline, self.queued) = (offline, queued)
                 }
-                sync::News::Rejected { write, text, stale } => {
-                    self.undo.retain_mut(|step| {
-                        if !step.2.contains(&write.key) {
-                            return true;
-                        }
-                        step.2.retain(|k| k != &write.key);
-                        !step.2.is_empty()
-                    });
-                    if stale
-                        && write.op == "issue.update"
-                        && (write.input["patch"].get("title").is_some()
-                            || write.input["patch"].get("body").is_some())
+                sync::News::Retired(key) => self.forget_write(&key),
+                sync::News::Rejected {
+                    write,
+                    text,
+                    stale,
+                    restored,
+                } => {
+                    self.forget_write(&write.key);
+                    if write.op != "issue.create"
+                        && write.op != "issue.comment"
+                        && (stale || write.input.get("evidence").is_none() || self.ov.is_some())
+                        && (restored || write.draft_text().is_some())
                     {
+                        if !stale {
+                            self.say(text, ToastAct::None);
+                        }
                         self.conflicts.push_back(write);
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
                             && self.kept.is_none()
@@ -1327,9 +1427,25 @@ impl State {
                             self.toast = None;
                         }
                     } else if write.op == "issue.comment" {
-                        self.refused_comments.push_back(write);
-                        self.offer_comment();
+                        if self.db.issues.iter().any(|i| {
+                            i.remote
+                                .as_ref()
+                                .is_some_and(|r| write.input["issue"] == r.id)
+                        }) {
+                            self.refused_comments.push_back(write);
+                            self.offer_comment();
+                        } else {
+                            self.conflicts.push_back(write);
+                        }
                     } else if write.input.get("evidence").is_some() && self.ov.is_none() {
+                        if write.op == "issue.create" {
+                            let fields = &write.input["fields"];
+                            self.draft.title =
+                                TextEdit::new(fields["title"].as_str().unwrap_or_default());
+                            self.draft.desc =
+                                TextEdit::new(fields["body"].as_str().unwrap_or_default());
+                        }
+                        self.refused_proof = Some(write.key);
                         self.source_ref = TextEdit::new(
                             write.input["evidence"]["source_ref"]
                                 .as_str()
@@ -1339,12 +1455,13 @@ impl State {
                             write.input["evidence"]["note"].as_str().unwrap_or_default(),
                         );
                         self.awaiting_proof
-                            .push((write.op, write.base_rev, write.input));
+                            .push((write.op, write.base_rev, write.input, None));
                         self.ov = Some(Overlay::Evidence);
                         self.say(text, ToastAct::None);
                     } else if write.op == "issue.create" {
                         let f = &write.input["fields"];
                         let mut d = draft();
+                        d.replaces = Some(write.key);
                         d.title = TextEdit::new(f["title"].as_str().unwrap_or_default());
                         d.desc = TextEdit::new(f["body"].as_str().unwrap_or_default());
                         d.prio = PRIORITY_WIRE
@@ -1454,6 +1571,7 @@ impl State {
                     id: ID.into(),
                     name: ID.into(),
                     human: false,
+                    boss: db.me.clone(),
                     short: "cs".into(),
                     remote: None,
                 });
@@ -1532,6 +1650,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = v;
                 self.proj = None;
+                self.contacts.leave();
                 self.open = None;
                 self.ov = None;
                 self.team = false;
@@ -1542,6 +1661,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
+                self.contacts.leave();
                 self.open = None;
                 self.ov = None;
                 self.team = false;
@@ -1699,12 +1819,7 @@ impl State {
                 }
                 self.commit_inspector();
                 if self.open.as_ref() != Some(&id) {
-                    if let Some(key) = self.editing_comment.take()
-                        && let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key)
-                    {
-                        p.input["body"] = json!(self.comment.text);
-                    }
-                    self.comment.clear();
+                    self.leave_comment();
                 }
                 self.cur = id.clone();
                 self.open = Some(id);
@@ -1715,6 +1830,9 @@ impl State {
             }
             Act::Close => {
                 self.commit_inspector();
+                if self.editing_comment.is_some() {
+                    self.leave_comment();
+                }
                 self.open = None;
             }
             Act::Pick(id) => {
@@ -1960,6 +2078,7 @@ impl State {
                 self.view = name;
                 self.screen = Screen::Issues;
                 self.proj = None;
+                self.contacts.leave();
                 self.open = None;
                 self.ov = None;
                 self.sel.clear();
@@ -2075,6 +2194,11 @@ impl State {
                     p.body.get(n).map(Block::source)
                 };
                 if let Some(t) = text {
+                    let seen = p
+                        .remote
+                        .as_ref()
+                        .and_then(|r| self.live.as_ref().map(|h| h.seen(&r.id)));
+                    self.block_base = Some((p.clone(), seen));
                     self.block_edit = TextEdit::new(t);
                     self.editing = Some(n);
                 }
@@ -2271,9 +2395,9 @@ impl State {
                     return self.say("Enter a source like Z-1 and a short note.", ToastAct::None);
                 }
                 if let Some(live) = &mut self.live {
-                    for (op, base, mut input) in self.awaiting_proof.drain(..) {
+                    for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
                         input["evidence"] = proof.clone();
-                        live.send(&op, base, input);
+                        live.send_seen(&op, base, input, self.refused_proof.take(), seen);
                     }
                 }
                 self.ov = None;
@@ -2291,12 +2415,25 @@ impl State {
                         self.kept = Some(p);
                         None
                     }
+                    Some(Overlay::NewIssue) => {
+                        if self.draft.replaces.is_some() {
+                            self.refused_drafts
+                                .push(std::mem::replace(&mut self.draft, draft()));
+                            self.say("Draft kept. Open New issue to continue.", ToastAct::None);
+                        }
+                        None
+                    }
                     Some(Overlay::Evidence) => {
                         let create = self
                             .awaiting_proof
                             .iter()
-                            .any(|(op, _, _)| op == "issue.create");
+                            .any(|(op, ..)| op == "issue.create");
                         self.awaiting_proof.clear();
+                        if create {
+                            self.draft.replaces = self.refused_proof.take();
+                        } else {
+                            self.refused_proof = None;
+                        }
                         create.then_some(Overlay::NewIssue)
                     }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
@@ -2399,6 +2536,7 @@ impl State {
                 self.ov = Some(Overlay::NewProject);
             }
             Act::CreateProject => self.create_project(),
+            Act::CopyDraft => self.say("Draft copied", ToastAct::None),
             Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
@@ -2433,6 +2571,7 @@ impl State {
                 self.toast = None;
             }
             Act::OpenUrl(_) => {}
+            Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault
@@ -2747,6 +2886,16 @@ impl State {
                 "",
             ),
             c("New project", &icons::PROJECT, Act::NewProject, ""),
+        ];
+        if self.proj.is_some() {
+            v.push(c(
+                "Add contact",
+                &icons::USERS,
+                Act::Contact(ContactAct::Start),
+                if self.on_contacts() { "N" } else { "" },
+            ));
+        }
+        v.extend([
             c("Copy connect prompt", &icons::COPY, Act::CopyPrompt, ""),
             c(
                 "Theme and accent",
@@ -2754,7 +2903,7 @@ impl State {
                 Act::ThemePicker,
                 "Shift V",
             ),
-        ];
+        ]);
         v.extend(Theme::ALL.map(|t| {
             c(
                 &format!("Theme: {}", t.name()),
@@ -2851,16 +3000,24 @@ impl State {
             .take(6)
             .map(|i| row(i, Act::Open(i.id.clone())))
             .collect();
-        if cmds
-            .first()
-            .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
-        {
+        let mut contacts = self.contact_results(&q, &hit);
+        let named = |items: &[PalItem]| {
+            items
+                .first()
+                .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
+        };
+        if named(&cmds) {
             group("Commands", cmds);
             group("Issues", issues);
         } else {
+            // Who types a name means the person, not the issues that mention them.
+            if named(&contacts) {
+                group("Contacts", std::mem::take(&mut contacts));
+            }
             group("Issues", issues);
             group("Commands", cmds);
         }
+        group("Contacts", contacts);
         let projects = self.db.projects.iter().filter(|p| hit(&p.name));
         group(
             "Projects",
