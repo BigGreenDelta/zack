@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::{KeyName, Secret};
 
+mod shown;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
@@ -348,6 +350,7 @@ pub struct State {
     ids: u64,
     pending: Vec<(f64, Timer)>,
     timers: Vec<(f64, Timer)>,
+    sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
     /// The switch in the theme popover.
@@ -464,6 +467,7 @@ impl State {
             ids: 0,
             pending: vec![],
             timers: vec![],
+            sight: Default::default(),
             chord: None,
             prefs: None,
             sounds: true,
@@ -724,10 +728,10 @@ impl State {
             );
         }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return;
+            return self.say("Pick at least one answer first.", ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return;
+            return self.say("Select a key first.", ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
             return;
@@ -1165,7 +1169,8 @@ impl State {
         self.load_inspector();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
-    pub fn replace_db(&mut self, db: Db) {
+    pub fn replace_db(&mut self, mut db: Db) {
+        shown::keep_ticks(&self.db, &mut db);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -1242,6 +1247,9 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
+        if self.stops(&act, tx) {
+            return;
+        }
         if let Act::CopyLink(id) = &act {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
@@ -1349,6 +1357,7 @@ impl State {
         changed |= !news.is_empty();
         self.receive(news, now);
         self.offer_conflict();
+        self.close_stale_menu(tx);
         self.arm(tx);
         changed
     }
@@ -1729,7 +1738,9 @@ impl State {
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
-                let remote = self.ask(&id).and_then(|a| a.remote.clone());
+                let Some(remote) = self.ask(&id).map(|a| a.remote.clone()) else {
+                    return;
+                };
                 let msg = match z {
                     Snooze::Hour => "Snoozed for 1 hour",
                     Snooze::Tomorrow => "Snoozed until tomorrow",

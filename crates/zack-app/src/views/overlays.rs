@@ -61,7 +61,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
 /// A press outside. Esc goes through `keys.rs`.
 fn close(s: &mut State, tx: &mut rune::Tx) {
     tx.instant();
-    s.apply(Act::CloseOverlay);
+    s.run(Act::CloseOverlay, tx);
 }
 fn layer(size: (f32, f32), e: El) -> El {
     el().key("layer")
@@ -1062,7 +1062,9 @@ pub fn team(s: &State) -> El {
     }
     let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
         tx.instant();
-        s.team = false;
+        if s.team {
+            s.run(Act::Team, tx);
+        }
     });
     motion::pop(
         s.pointer,

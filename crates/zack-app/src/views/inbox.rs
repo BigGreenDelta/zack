@@ -63,7 +63,8 @@ pub fn view(s: &State, width: f32) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(title)
         .child(motion::still(list));
-    row().grow(1.0).min_h(0.0).child(list).child(
+    let page = row().grow(1.0).min_h(0.0).children(s.watch());
+    page.child(list).child(
         scroll(&format!("card-{key}"))
             .fill(t.recess)
             .px(32.0)
@@ -256,18 +257,21 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
     };
     let none = TextEdit::default();
     let edit = s.reply.get(&a.id).unwrap_or(&none);
-    let (id, sent) = (a.id.clone(), a.id.clone());
+    let (card, sent) = (s.card(a), a.id.clone());
     let input = text_input(edit, BODY)
         .key("reply")
         .label("Answer in your own words")
         .placeholder("Or answer in your own words", t.ink3)
         .color(t.ink)
-        .on_edit(move |s: &mut State| s.reply.entry(id.clone()).or_default())
+        .on_edit(move |s: &mut State| s.write(&card))
         .on_submit(move |s: &mut State, tx| {
             tx.instant();
             s.pointer = false;
             s.run(Act::Reply(sent.clone()), tx);
-            tx.blur();
+            // What did not go out stays under the cursor.
+            if s.reply.get(&sent).is_none_or(|t| t.text.trim().is_empty()) {
+                tx.blur();
+            }
         });
     let focused = edit.focused;
     body = body.child(

@@ -1,0 +1,46 @@
+# Throwaway, removed before review: steps every interaction of the app at 60 fps and keeps the frames.
+name: Frames
+on:
+  push:
+    branches: [dc/motion]
+concurrency:
+  group: frames-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+jobs:
+  frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 \
+            libxkbcommon-dev libwayland-dev ffmpeg python3-pil fonts-liberation
+      - run: cargo build --locked -p zack-app --features tooling
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tooling
+          path: target/debug/zack-app
+          retention-days: 1
+      - run: |
+          mkdir -p "$W"
+          python3 .capture/run.py .capture/scenarios.json | tee "$W/out.txt"
+          rm -rf "$W/raw"
+        env:
+          W: ${{ runner.temp }}/frames
+          BIN: target/debug/zack-app
+          J: "4"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: frames
+          path: ${{ runner.temp }}/frames
+          retention-days: 1

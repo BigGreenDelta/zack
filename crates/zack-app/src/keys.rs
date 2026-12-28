@@ -43,9 +43,40 @@ fn digit(k: &K) -> Option<usize> {
     }
 }
 
+/// Fields in which Enter starts a new line.
+const LINES: [&str; 3] = ["new-details", "issue-desc", "block-edit"];
+/// Whether this key runs a command here. A held key may type and move, but it runs nothing twice:
+/// Enter would answer one question after the other.
+fn commands(s: &State, k: &K, e: &KeyEvent, tx: &Tx) -> bool {
+    // These layers take the keys themselves, whatever field lies behind them.
+    let layer = matches!(
+        s.ov,
+        Some(Overlay::Menu(_) | Overlay::Peek { .. } | Overlay::Theme | Overlay::Keys)
+    );
+    if e.is_command('k') {
+        true
+    } else if tx.text_focused() && !layer {
+        let line = tx.focused().is_some_and(|f| LINES.contains(&f));
+        matches!(k, K::Esc) || (matches!(k, K::Enter) && (e.mods.cmd || !line))
+    } else {
+        step(k) == 0 && !matches!(k, K::Left | K::Right | K::Tab | K::Other)
+    }
+}
+/// A layer uses up every key. One that was meant for the question behind it says so.
+fn behind(s: &mut State, k: &K, tx: &mut Tx) -> bool {
+    let answers = digit(k).is_some() || matches!(k, K::Enter | K::Char("e" | "E" | "h" | "H"));
+    if answers && s.screen == Screen::Inbox && s.open.is_none() {
+        s.tell_covered(tx);
+    }
+    true
+}
+
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let k = key(e);
+    if tx.key_repeat() && commands(s, &k, e, tx) {
+        return true;
+    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -83,6 +114,9 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if step(&k) == 0 {
+        s.typed(tx.clock());
+    }
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
     }
@@ -90,6 +124,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let on_button = tx.focused().is_some() && matches!(k, K::Enter | K::Char(" "));
     if on_button {
         return false;
+    }
+    // The team sheet is a layer like the others: what lies behind it takes no keys.
+    if s.team && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
+        return behind(s, &k, tx);
     }
     let now = tx.clock();
     if s.chord_take(now)
@@ -209,8 +247,9 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                         tx.instant();
                         tx.scroll_into_view(format!("row-{next}"));
                     }
+                    return true;
                 }
-                true
+                behind(s, k, tx)
             }
         },
         Overlay::Theme => {
@@ -233,7 +272,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             if matches!(k, K::Char("?")) {
                 return go(s, Act::CloseOverlay);
             }
-            true
+            behind(s, k, tx)
         }
         Overlay::Conflict(_) if matches!(k, K::Char("z" | "Z")) && s.can_restore_conflict() => {
             go(s, Act::Undo { sure: true })

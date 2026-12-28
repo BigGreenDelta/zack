@@ -1,0 +1,588 @@
+//! A decision counts only for exactly what the person has had in front of them for a moment. A real
+//! window, real keys, news from sync at the worst moment, and every write that leaves the app.
+use super::*;
+use crate::model::{AskKind, Remote};
+use crate::state::Overlay;
+use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
+
+struct Desk {
+    ui: Window,
+    news: mpsc::Sender<(u64, News)>,
+    cmds: chan::UnboundedReceiver<Cmd>,
+    db: Db,
+}
+impl Desk {
+    /// The questions of the demo from `first` on, answered by a server.
+    fn new(first: &str) -> Self {
+        let (tx, cmds) = chan::unbounded_channel();
+        let (news, rx) = mpsc::channel();
+        let state = State::live(Handle {
+            origin: "https://zack.test".into(),
+            bound: false,
+            legacy: vec![],
+            tx,
+            rx,
+            sent: 0,
+            reported_stop: false,
+        });
+        let env = rune::Env::new(true, 1.0);
+        let mut ui = rune::Runtime::new(state, crate::views::view, (1440.0, 900.0), env);
+        ui.hooks.on_key_capture = Some(crate::keys::capture);
+        let mut db = crate::demo::db();
+        while db.inbox[0].id != first {
+            db.inbox.remove(0);
+        }
+        for a in &mut db.inbox {
+            a.remote = Some(Remote {
+                id: a.id.clone(),
+                rev: "1".into(),
+            });
+        }
+        let mut d = Self { ui, news, cmds, db };
+        d.sync(|_| {});
+        d.wait(0.0);
+        d.wait(0.5);
+        d
+    }
+    /// News arrive. Nothing is drawn yet.
+    fn sync(&mut self, f: impl FnOnce(&mut Db)) {
+        f(&mut self.db);
+        let news = News::Db(Box::new(self.db.clone()));
+        self.news.send((u64::MAX, news)).unwrap();
+        self.ui.update(|s, tx| {
+            s.poll(tx.clock(), tx);
+        });
+    }
+    fn wait(&mut self, secs: f64) {
+        self.ui.frame(secs);
+    }
+    /// A key goes down. The next frame takes it.
+    fn down(&mut self, key: Key) {
+        let mods = Mods::default();
+        self.ui.key(KeyEvent { key, mods });
+    }
+    fn key(&mut self, key: Key) {
+        self.down(key);
+        self.wait(1.0 / 60.0);
+    }
+    fn enter(&mut self) {
+        self.key(Key::Enter);
+    }
+    fn keys(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(Key::Text(c.to_string()));
+        }
+    }
+    /// A key held for two seconds.
+    fn hold(&mut self, code: PhysicalKeyCode, key: Key) {
+        for n in 0..60 {
+            let mods = Mods::default();
+            self.ui.physical_key_input(
+                PhysicalInput::Key {
+                    key: code,
+                    mods,
+                    pressed: true,
+                    repeat: n > 0,
+                    text: None,
+                    consumed_mods: mods,
+                },
+                KeyEvent {
+                    key: key.clone(),
+                    mods,
+                },
+                None,
+            );
+            self.wait(1.0 / 30.0);
+        }
+    }
+    fn click(&mut self, key: &str) {
+        let (x, y) = self.ui.find(key).unwrap_or_else(|| panic!("no {key}"));
+        self.click_at(x, y);
+    }
+    fn click_at(&mut self, x: f32, y: f32) {
+        self.ui.pointer_down(x, y);
+        self.ui.pointer_up(x, y);
+        self.wait(1.0 / 60.0);
+    }
+    /// What went to the server since the last look.
+    fn sent(&mut self) -> Vec<(String, Value)> {
+        std::iter::from_fn(|| self.cmds.try_recv().ok())
+            .filter_map(|c| match c {
+                Cmd::Write(p, _) => Some((p.op, p.input)),
+                _ => None,
+            })
+            .collect()
+    }
+    fn toast(&self) -> &str {
+        self.ui.state.toast.as_ref().map_or("", |t| &t.text)
+    }
+    #[track_caller]
+    fn ignored(&mut self, why: &str) {
+        assert_eq!(self.sent(), []);
+        assert!(self.toast().contains(why), "said “{}”", self.toast());
+    }
+    /// Exactly one write, for this question.
+    #[track_caller]
+    fn answered(&mut self, id: &str) -> Value {
+        let sent = self.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}, said “{}”", self.toast());
+        assert_eq!(sent[0].1["id"], id);
+        sent[0].1.clone()
+    }
+}
+const APPEARED: &str = "only just appeared";
+const CHANGED: &str = "has just changed";
+const GONE: &str = "no longer open";
+const COVERS: &str = "covers the question";
+const REREAD: &str = "Read it, then press Enter";
+
+#[test]
+fn whatever_the_card_says_belongs_to_the_question() {
+    type Change = fn(&mut Db);
+    let changes: [(&str, Change); 10] = [
+        ("question", |d| d.inbox[0].q = "Give out all keys?".into()),
+        ("context", |d| d.inbox[0].cx = "For production.".into()),
+        ("duration", |d| d.inbox[0].minutes = Some(480)),
+        ("sender", |d| d.inbox[0].from = "codex-mini".into()),
+        ("recipient", |d| d.inbox[0].to = "codex-mini".into()),
+        ("target", |d| d.inbox[0].target = Some(json!({"id": "b"}))),
+        ("label", |d| d.inbox[0].opts[0].label = "Approve all".into()),
+        ("note", |d| d.inbox[0].opts[1].note = "It stops".into()),
+        ("right", |d| d.inbox[0].keys[0].right = "Everything".into()),
+        ("machine", |d| {
+            d.agent_mut("hermes-fra").unwrap().machine = "Elsewhere".into()
+        }),
+    ];
+    for (what, change) in changes {
+        let mut d = Desk::new("i3");
+        d.sync(|d| {
+            d.inbox[0].minutes = Some(60);
+            d.inbox[0].target = Some(json!({"id": "a"}));
+        });
+        d.wait(0.0);
+        d.wait(0.5);
+        d.sync(change);
+        d.enter();
+        assert_eq!(d.sent(), [], "{what}");
+        assert!(d.toast().contains(CHANGED), "{what}: “{}”", d.toast());
+        d.wait(0.5);
+        d.enter();
+        d.answered("i3");
+    }
+}
+
+#[test]
+fn news_that_change_nothing_on_the_card_cost_no_wait() {
+    let mut d = Desk::new("i3");
+    d.sync(|d| {
+        d.inbox[0].at = "42m".into();
+        d.inbox[0].remote.as_mut().unwrap().rev = "2".into();
+        d.inbox.pop();
+        d.issues[0].title = "Something else".into();
+    });
+    d.enter();
+    let write = d.answered("i3");
+    assert_eq!(write["expected"], "2");
+}
+
+#[test]
+fn own_ticks_are_no_new_version_and_survive_other_news() {
+    let mut d = Desk::new("i4");
+    d.keys("3");
+    d.sync(|d| d.inbox[0].at = "3h".into());
+    d.enter();
+    let write = d.answered("i4");
+    assert_eq!(write["reply"]["text"], "Germany, Austria, Switzerland");
+
+    // Another choice is another question, and its ticks are the server's.
+    let mut d = Desk::new("i4");
+    d.keys("3");
+    d.sync(|d| d.inbox[0].opts[3].label = "France".into());
+    d.enter();
+    d.ignored(CHANGED);
+    d.wait(0.5);
+    d.enter();
+    assert_eq!(d.answered("i4")["reply"]["text"], "Germany, Austria");
+}
+
+#[test]
+fn a_reply_belongs_to_the_version_it_was_written_for() {
+    let mut d = Desk::new("i2");
+    d.keys("ryes");
+    d.wait(1.0);
+    d.sync(|d| d.inbox[0].opts[0].label = "Delete them".into());
+    d.enter();
+    d.ignored(REREAD);
+    assert_eq!(d.ui.state.reply["i2"].text, "yes");
+    let said = d.toast().to_owned();
+    assert!(words(&mut d.ui).contains(&said), "the reason is cut");
+    d.enter();
+    d.ignored(REREAD);
+    // The key still down from before sends nothing either, however long it is held.
+    d.hold(PhysicalKeyCode::Enter, Key::Enter);
+    d.ignored(REREAD);
+    // The cursor is still in the field.
+    d.keys("!");
+    d.wait(0.5);
+    d.enter();
+    assert_eq!(d.answered("i2")["reply"]["text"], "yes!");
+
+    // It changed long ago, but nobody has said so to the one who wrote the text.
+    let mut d = Desk::new("i2");
+    d.keys("ryes");
+    d.sync(|d| d.inbox[0].q = "Delete the contacts?".into());
+    d.wait(0.0);
+    d.wait(5.0);
+    d.enter();
+    d.ignored(REREAD);
+    d.wait(0.5);
+    d.enter();
+    assert_eq!(d.answered("i2")["reply"]["text"], "yes");
+
+    // Whoever starts to write at once and keeps writing need not pause before Enter.
+    let mut d = Desk::new("i1");
+    d.enter();
+    d.answered("i1");
+    d.keys("rmerge them and keep the newest one");
+    d.enter();
+    d.answered("i2");
+
+    // A text begun after the change was written for the new version.
+    let mut d = Desk::new("i2");
+    d.sync(|d| d.inbox[0].q = "Delete the contacts?".into());
+    d.wait(0.0);
+    d.keys("ryes");
+    d.wait(0.5);
+    d.enter();
+    d.answered("i2");
+}
+
+#[test]
+fn a_covered_question_has_not_been_seen() {
+    let withdraw = |d: &mut Db| {
+        d.inbox.remove(0);
+    };
+    // Peek, closed by Esc.
+    let mut d = Desk::new("i2");
+    d.keys(" ");
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Peek { .. })));
+    d.sync(withdraw);
+    d.wait(0.5);
+    d.key(Key::Escape);
+    d.enter();
+    d.ignored(APPEARED);
+    d.wait(0.5);
+    d.enter();
+    d.answered("i3");
+
+    // Shortcuts, closed by a click beside them.
+    let mut d = Desk::new("i2");
+    d.keys("?");
+    d.sync(withdraw);
+    d.wait(0.5);
+    d.click_at(700.0, 20.0);
+    assert!(d.ui.state.ov.is_none());
+    d.enter();
+    d.ignored(APPEARED);
+
+    // The team sheet, closed by a click beside it.
+    let mut d = Desk::new("i2");
+    d.click("presence");
+    assert!(d.ui.state.team);
+    d.sync(withdraw);
+    d.wait(0.5);
+    d.click_at(1400.0, 20.0);
+    assert!(!d.ui.state.team);
+    d.enter();
+    d.ignored(APPEARED);
+
+    // An issue beside it.
+    let mut d = Desk::new("i2");
+    d.ui.update(|s, tx| s.run(Act::Open("Z-38".into()), tx));
+    d.wait(0.5);
+    d.ui.update(|s, tx| s.run(Act::Choose("i2".into(), 0), tx));
+    d.ignored(COVERS);
+    d.key(Key::Escape);
+    d.enter();
+    d.ignored(APPEARED);
+}
+
+#[test]
+fn an_open_layer_keeps_the_keys_from_the_question_behind_it() {
+    for open in ["team", "keys", "peek"] {
+        let mut d = Desk::new("i2");
+        match open {
+            "team" => d.click("presence"),
+            "keys" => d.keys("?"),
+            _ => d.keys(" "),
+        }
+        d.wait(0.5);
+        for key in ["1", "2", "e", "h"] {
+            d.ui.state.toast = None;
+            d.keys(key);
+            d.ignored(COVERS);
+        }
+        d.keys("j");
+        assert_eq!(d.ui.state.item.as_deref(), Some("i2"), "{open}");
+        d.key(Key::Escape);
+        d.wait(0.5);
+        d.keys("1");
+        d.answered("i2");
+    }
+}
+
+#[test]
+fn the_moment_starts_with_the_first_frame() {
+    // Two seconds pass before the new question is drawn. The key was down before that.
+    let mut d = Desk::new("i1");
+    d.sync(|d| {
+        d.inbox.remove(0);
+    });
+    d.down(Key::Enter);
+    d.wait(2.0);
+    d.ignored(APPEARED);
+    d.wait(0.5);
+    d.enter();
+    d.answered("i2");
+
+    // Two answers and a step between them, all before anything is drawn.
+    let mut d = Desk::new("i1");
+    d.down(Key::Enter);
+    d.down(Key::Text("j".into()));
+    d.down(Key::Enter);
+    d.wait(1.0 / 60.0);
+    d.answered("i1");
+    assert!(d.toast().contains(APPEARED));
+
+    // One frame is enough for whoever walks there.
+    for _ in 0..2 {
+        d.keys("k");
+        d.keys("j");
+    }
+    let here = d.ui.state.item.clone().unwrap();
+    d.enter();
+    d.answered(&here);
+}
+
+#[test]
+fn a_walk_is_no_ticket_for_a_later_version() {
+    let mut d = Desk::new("i2");
+    d.keys("j");
+    d.sync(|d| d.inbox[1].cx = "For production.".into());
+    d.wait(0.0);
+    d.enter();
+    d.ignored(CHANGED);
+
+    // The step at the end of the list leads nowhere and chooses nothing.
+    let mut d = Desk::new("i4");
+    d.keys("j");
+    d.sync(|d| d.inbox[0].cx = "For production.".into());
+    d.wait(0.0);
+    d.enter();
+    d.ignored(CHANGED);
+}
+
+#[test]
+fn ignored_input_is_said_at_once() {
+    let mut d = Desk::new("i1");
+    d.enter();
+    d.answered("i1");
+    let before = d.toast().to_owned();
+    d.wait(0.3);
+    d.keys("2");
+    assert_ne!(d.toast(), before);
+    d.ignored(APPEARED);
+
+    // On a question with several answers a lost tick would send the wrong ones.
+    let mut d = Desk::new("i3");
+    d.enter();
+    d.answered("i3");
+    d.wait(0.3);
+    d.keys("3");
+    d.ignored(APPEARED);
+
+    // Nothing ticked is nothing to send, and that is said too.
+    let mut d = Desk::new("i4");
+    d.keys("12");
+    d.enter();
+    d.ignored("Pick at least one");
+
+    // A click that was aimed at a question somebody else has answered.
+    let mut d = Desk::new("i1");
+    let (x, y) = d.ui.find("option-1").unwrap();
+    d.ui.pointer_down(x, y);
+    d.ui.pointer_up(x, y);
+    d.sync(|d| {
+        d.inbox.remove(0);
+    });
+    d.wait(1.0 / 60.0);
+    let sent = d.sent();
+    assert!(sent.iter().all(|w| w.1["id"] == "i1"), "{sent:?}");
+}
+
+#[test]
+fn a_menu_goes_with_its_question() {
+    let mut d = Desk::new("i1");
+    d.keys("h");
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Menu(_))));
+    d.sync(|d| {
+        d.inbox.remove(0);
+    });
+    assert!(d.ui.state.ov.is_none());
+    d.ignored(GONE);
+    d.enter();
+    d.ignored(APPEARED);
+    assert_eq!(d.ui.state.db.inbox.len(), 3);
+
+    // Another version is another question.
+    let mut d = Desk::new("i1");
+    d.keys("h");
+    d.sync(|d| d.inbox[0].cx = "For production.".into());
+    assert!(d.ui.state.ov.is_none());
+    d.ignored(CHANGED);
+
+    // Other news leave it open, and it works.
+    let mut d = Desk::new("i1");
+    d.keys("h");
+    d.sync(|d| {
+        d.inbox.pop();
+    });
+    d.keys("1");
+    assert_eq!(d.answered("i1")["reply"]["type"], "snooze");
+
+    // It opens for nothing unseen.
+    let mut d = Desk::new("i1");
+    d.enter();
+    d.answered("i1");
+    d.keys("h1");
+    assert!(d.ui.state.ov.is_none());
+    d.ignored(APPEARED);
+}
+
+#[test]
+fn a_held_key_types_and_moves_but_runs_nothing_twice() {
+    // Out of the palette into a dialog that Enter would send off.
+    let mut d = Desk::new("i1");
+    d.ui.update(|s, tx| s.run(Act::Palette, tx));
+    d.wait(0.0);
+    d.keys("Buy milk");
+    d.wait(0.0);
+    let issues = d.ui.state.db.issues.len();
+    d.hold(PhysicalKeyCode::Enter, Key::Enter);
+    assert!(matches!(d.ui.state.ov, Some(Overlay::NewIssue)));
+    assert_eq!(d.ui.state.db.issues.len(), issues);
+
+    // A key held since before the palette opened does not run its selection.
+    let mut d = Desk::new("i1");
+    d.ui.update(|s, tx| s.run(Act::Palette, tx));
+    d.wait(0.0);
+    let mods = Mods::default();
+    for _ in 0..5 {
+        d.ui.physical_key_input(
+            PhysicalInput::Key {
+                key: PhysicalKeyCode::Enter,
+                mods,
+                pressed: true,
+                repeat: true,
+                text: None,
+                consumed_mods: mods,
+            },
+            KeyEvent {
+                key: Key::Enter,
+                mods,
+            },
+            None,
+        );
+        d.wait(1.0 / 30.0);
+    }
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel: 0 })));
+    // Moving and typing go on. The list starts over at its end.
+    let rows = d.ui.state.result_count();
+    d.hold(PhysicalKeyCode::ArrowDown, Key::Down);
+    assert!(rows > 1 && rows < 60);
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel }) if sel == 60 % rows));
+    d.hold(PhysicalKeyCode::KeyA, Key::Text("a".into()));
+    assert!(d.ui.state.query.text.len() > 20);
+}
+
+#[test]
+fn typing_that_loses_its_question_decides_nothing() {
+    let mut d = Desk::new("i1");
+    d.keys("ryes");
+    d.sync(|d| {
+        d.inbox.remove(0);
+    });
+    d.wait(0.0);
+    // The field is gone. E and 1 would dismiss and answer, H would open a menu.
+    for _ in 0..4 {
+        for c in ["t", "e", "1", "h"] {
+            d.keys(c);
+            d.wait(0.15);
+        }
+    }
+    d.ignored(APPEARED);
+    assert_eq!(d.ui.state.db.inbox.len(), 3);
+    d.wait(0.5);
+    d.keys("1");
+    d.answered("i2");
+}
+
+#[test]
+fn every_way_to_a_decision_waits_for_the_question_it_hits() {
+    type Way = (&'static str, fn(&mut Desk));
+    let decide: [Way; 6] = [
+        ("dismiss", |d| d.keys("e")),
+        ("snooze", |d| d.keys("h")),
+        ("answer", |d| d.keys("1")),
+        ("button", |d| d.click("option-1")),
+        ("snooze button", |d| d.click("snooze")),
+        ("key tick", |d| {
+            d.ui.update(|s, tx| s.run(Act::TickKey("i3".into(), 0), tx))
+        }),
+    ];
+    // What brings the question into sight: an answer, a snooze, another screen.
+    let arrive: [Way; 4] = [
+        ("answer", |d| d.enter()),
+        ("snooze", |d| d.keys("h1")),
+        ("screen", |d| {
+            d.sync(|d| {
+                d.inbox.remove(0);
+            });
+            d.keys("ga");
+            d.wait(1.0);
+            d.keys("gi");
+        }),
+        ("dismiss", |d| d.keys("e")),
+    ];
+    for (from, arrive) in arrive {
+        for (way, decide) in decide {
+            let mut d = Desk::new("i2");
+            arrive(&mut d);
+            d.sent();
+            assert_eq!(d.ui.state.item.as_deref(), Some("i3"), "{from}");
+            decide(&mut d);
+            assert_eq!(d.sent(), [], "{way} after {from}");
+            assert!(d.toast().contains(APPEARED), "{way} after {from}");
+            assert!(d.ui.state.ov.is_none(), "{way} after {from}");
+            d.wait(0.5);
+            d.enter();
+            d.answered("i3");
+        }
+    }
+}
+
+#[test]
+fn a_replaced_workspace_starts_unseen_and_works_again() {
+    let mut d = Desk::new("i1");
+    d.ui.update(|s, _| {
+        let live = s.live.take();
+        *s = State::mock();
+        s.live = live;
+    });
+    d.enter();
+    d.ignored(APPEARED);
+    d.wait(0.5);
+    d.enter();
+    assert_eq!(d.sent().len(), 1);
+    assert_eq!(d.ui.state.db.inbox[0].kind, AskKind::Single);
+}
