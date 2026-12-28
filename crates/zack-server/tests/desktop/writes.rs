@@ -501,7 +501,7 @@ async fn desktop_writes() {
         1
     );
     assert_eq!(agent.state.db.page("notes").unwrap().name, "Notes");
-    let (title, text): (String, String) = sqlx::query_as(
+    let (title, markdown): (String, String) = sqlx::query_as(
         "SELECT frozen_input->>'title',frozen_input->>'markdown' FROM proposals
          WHERE workspace_id=$1 AND state='pending'",
     )
@@ -509,7 +509,7 @@ async fn desktop_writes() {
     .fetch_one(&stack.pool)
     .await
     .unwrap();
-    assert_eq!((&*title, &*text), ("Invoice notes", written));
+    assert_eq!((&*title, &*markdown), ("Invoice notes", written));
     act!(Act::Block("Z-2".into(), id.clone()));
     assert_eq!(ui.state.db.issue("Z-2").unwrap().st, St::Blocked);
 
