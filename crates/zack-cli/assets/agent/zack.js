@@ -84,6 +84,15 @@ async function content(request, signal) {
 	return Buffer.concat(parts);
 }
 
+/** Pi knows this only for files of this computer. */
+function picture(bytes) {
+	const start = bytes.toString("latin1", 0, 12);
+	if (start.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+	if (start.startsWith("\xff\xd8\xff")) return "image/jpeg";
+	if (/^GIF8[79]a/.test(start)) return "image/gif";
+	if (/^RIFF[^]{4}WEBP/.test(start)) return "image/webp";
+}
+
 // --- the tools ---
 
 function work(pi) {
@@ -104,12 +113,17 @@ function work(pi) {
 	};
 
 	// The tools hand over a path as this computer would complete it, so each call brings its own.
-	const files = (file, signal) => ({
-		access: () => ask({ op: "lstat", path: file }, { signal }),
-		readFile: () => content({ op: "read", path: file }, signal),
-		writeFile: (_path, text) => ask({ op: "write", path: file }, { payload: Buffer.from(text), signal }),
-		mkdir: async () => {},
-	});
+	const files = (file, signal) => {
+		let bytes;
+		const readFile = () => (bytes ??= content({ op: "read", path: file }, signal));
+		return {
+			access: () => ask({ op: "lstat", path: file }, { signal }),
+			readFile,
+			detectImageMimeType: async () => picture(await readFile()),
+			writeFile: (_path, text) => ask({ op: "write", path: file }, { payload: Buffer.from(text), signal }),
+			mkdir: async () => {},
+		};
+	};
 	const shell = {
 		exec: async (command, _cwd, { onData, signal, timeout }) => {
 			const timeoutMs = timeout ? Math.ceil(timeout * 1000) : undefined;

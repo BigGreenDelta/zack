@@ -13,6 +13,7 @@ RUN = f"zack-hands-{uuid.uuid4().hex[:8]}"
 HOME, FAR = f"{RUN}-home", f"{RUN}-far"
 ROOT = "/root/.config/zack/agent"
 MARKS = {word: f"{word}-{uuid.uuid4().hex}" for word in ("KEY", "TALK", "SKILL", "HOMEFILE")}
+DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 IMAGE = "FROM debian:trixie-slim\nRUN apt-get update -qq && apt-get install -yqq python3 tmux ca-certificates procps >/dev/null\n"
 
 
@@ -139,6 +140,7 @@ def a_only_the_far_machine_changes():
     home, far = files(HOME), files(FAR)
     visit()
     true("the far file is read", "from far" in call("read", path="same.txt"))
+    true("and a picture as a picture", "[image/png]" in call("read", path="dot.png"))
     call("write", path="new/file.txt", content="written")
     call("edit", path="same.txt", edits=[{"oldText": "from far", "newText": "edited"}])
     true("the command runs there", FAR in call("bash", command="echo by-bash > bash.txt; cat /etc/hostname"))
@@ -264,6 +266,7 @@ def prepare(folder):
         sh(name, "ln -s /t/zack /usr/local/bin/zack")
     put(FAR, "/root/same.txt", "from far\n")
     put(FAR, "/root/far-only.txt", "x\n")
+    sh(FAR, f"echo {DOT} | base64 -d > /root/dot.png")
     put(HOME, "/root/same.txt", "from home\n")
     put(HOME, "/root/private/HOMEFILE.txt", MARKS["HOMEFILE"])
     put(HOME, "/root/.agents/skills/one/SKILL.md", f"---\nname: one\ndescription: A skill.\n---\n{MARKS['SKILL']}\n")

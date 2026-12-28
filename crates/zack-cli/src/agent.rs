@@ -242,13 +242,12 @@ async fn at_home(dir: &Dir, pi: &Path, client: Option<&Client>, exe: &Path) -> R
 /// The command that both ways have in common.
 fn agent(dir: &Dir, pi: &Path, zack: Option<(&Client, &Path)>) -> Result<tokio::process::Command> {
     let home = dir.private_child("home")?;
-    let servers = match zack {
-        Some((client, exe)) => json!({"zack":{"command":exe,"exposure":"direct",
-            "args":["--profile",client.id(),"mcp"],"env":{"ZACK_HOME":client.store().root()}}}),
-        None => json!({}),
-    };
-    let servers = json!({"mcpServers":servers});
-    own::write(&home, "mcp.json", servers.to_string().as_bytes())?;
+    // Without Zack's tools nothing reads this file, and it may belong to an agent that starts at this moment.
+    if let Some((client, exe)) = zack {
+        let servers = json!({"mcpServers":{"zack":{"command":exe,"exposure":"direct",
+            "args":["--profile",client.id(),"mcp"],"env":{"ZACK_HOME":client.store().root()}}}});
+        own::write(&home, "mcp.json", servers.to_string().as_bytes())?;
+    }
     own::write(&home, "zack.js", SCRIPT.as_bytes())?;
     // From here on it belongs to the person, `/settings` writes it.
     if home.entry("settings.json").is_err() {
@@ -325,7 +324,7 @@ async fn ask_for_home(dir: &Dir, client: &Client) -> Result<()> {
     let home = json!({"computer":names[chosen]});
     own::write(dir, "home.json", home.to_string().as_bytes())
 }
-/// The computers where this person or an agent of theirs is signed in.
+/// The computers where an agent of this person is signed in. Where the person is themselves, that is a browser.
 async fn computers(client: &Client) -> Result<BTreeSet<String>> {
     let me = client.profile().actor_id;
     let ask = |input: Value| async move { client.call_op("directory", &input, None).await };
@@ -337,8 +336,9 @@ async fn computers(client: &Client) -> Result<BTreeSet<String>> {
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     Ok(list(&everybody.data()["items"])
         .iter()
-        .filter(|actor| is(&actor["id"]) || is(&actor["owner"]))
+        .filter(|actor| is(&actor["owner"]))
         .flat_map(|actor| list(&actor["targets"]))
+        .filter(|target| target["enabled"] == true)
         .filter_map(|target| Some(target["device_label"].as_str()?.to_owned()))
         .collect())
 }
