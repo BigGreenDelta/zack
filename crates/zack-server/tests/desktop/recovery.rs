@@ -13,6 +13,7 @@ struct Faults {
     lose_comment: bool,
     cut_comment: bool,
     lose_priority: bool,
+    block_updates: bool,
     attempts: Vec<(String, Bytes)>,
     vault_reads: usize,
 }
@@ -41,6 +42,9 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 }
                 if path.ends_with("/key.list") {
                     rules.lock().unwrap().vault_reads += 1;
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                if path.ends_with("/issue.update") && rules.lock().unwrap().block_updates {
                     return StatusCode::FORBIDDEN.into_response();
                 }
                 let response = client
@@ -387,4 +391,156 @@ async fn disjoint_edits_follow_the_acknowledged_revision() {
     check(&stack, &mut ui, "merged description").await;
     write(&stack, &mut ui, &file, Act::Undo { sure: false }).await;
     assert_eq!(ui.state.db.issue("Z-1").unwrap().title, "Elsewhere");
+}
+
+fn edit_title(ui: &mut Window, id: &str, title: &str) {
+    ui.state.apply(Act::Open(id.into()));
+    ui.state.title_edit.text = title.into();
+    ui.state.apply(Act::Close);
+}
+
+#[tokio::test]
+async fn a_second_edit_cannot_accept_a_revision_hidden_by_the_first() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Alpha").await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let (login, rules) = intercept(&stack).await;
+    rules.lock().unwrap().block_updates = true;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    edit_title(&mut ui, "Z-1", "First");
+    until(&mut ui, "blocked", |s| s.queued == 1).await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":issue["id"],"expected":"1","patch":{"title":"Theirs"}}),
+        )
+        .await;
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "hidden foreign edit", |s| {
+        s.db.issue("Z-1").unwrap().remote.as_ref().unwrap().rev == "2"
+    })
+    .await;
+    assert_eq!(ui.state.db.issue("Z-1").unwrap().title, "First");
+    edit_title(&mut ui, "Z-1", "Last");
+    until(&mut ui, "both edits", |s| s.queued == 2).await;
+    rules.lock().unwrap().block_updates = false;
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "settled", |s| s.queued == 0).await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Theirs"
+    );
+    assert_eq!(ui.state.db.issue("Z-1").unwrap().title, "Theirs");
+    assert!(
+        matches!(&ui.state.ov, Some(Overlay::Conflict(p)) if p.input["patch"]["title"] == "Last")
+    );
+    assert_eq!(
+        Store::open(Some(&file)).unwrap().conflicts().unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unconfirmed_writes_do_not_block_other_issues() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    stack.issue("Beta").await;
+    let home = Temp::new();
+    let (login, rules) = intercept(&stack).await;
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-2").is_some()).await;
+    rules.lock().unwrap().block_updates = true;
+    edit_title(&mut ui, "Z-1", "First");
+    until(&mut ui, "blocked", |s| s.queued == 1).await;
+    ui.state.apply(Act::Open("Z-2".into()));
+    ui.state.comment.text = "Behind it".into();
+    ui.state.apply(Act::Comment);
+    let cache = Store::open(Some(&file)).unwrap();
+    until(&mut ui, "independent receipt", |s| {
+        s.queued == 1
+            && s.db.issue("Z-2").unwrap().act.len() == 1
+            && cache
+                .rows()
+                .unwrap()
+                .iter()
+                .any(|r| r.data["body"] == "Behind it")
+    })
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-2"})).await["comments"]["items"][0]["body"],
+        "Behind it"
+    );
+    rules.lock().unwrap().block_updates = false;
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "recovered", |s| s.queued == 0).await;
+    check(&stack, &mut ui, "all writes").await;
+}
+
+#[tokio::test]
+async fn a_restored_server_can_reuse_the_desktops_last_sequence() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    let other = stack.issue("Beta").await;
+    let (mut login, _) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
+    let head = stack
+        .count("SELECT sync_seq FROM workspaces WHERE id=$1")
+        .await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":other["id"],"expected":"1","patch":{"title":"After backup"}}),
+        )
+        .await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "later snapshot", |s| {
+        s.db.issue("Z-2").is_some_and(|i| i.title == "After backup")
+    })
+    .await;
+    proxy.abort();
+    assert!(proxy.await.unwrap_err().is_cancelled());
+    edit_title(&mut ui, "Z-1", "Offline");
+    until(&mut ui, "offline", |s| s.queued == 1 && s.offline).await;
+    drop(ui);
+
+    // Rewind the throwaway workspace by exactly one commit. The next POST
+    // will bring it back to the cached sequence with a different history.
+    let mut tx = stack.pool.begin().await.unwrap();
+    for sql in [
+        "DELETE FROM sync_log WHERE workspace_id=$1 AND sync_seq>$2",
+        "DELETE FROM operation_receipts WHERE workspace_id=$1 AND original_seq>$2",
+        "UPDATE workspaces SET sync_seq=$2 WHERE id=$1",
+    ] {
+        sqlx::query(sql)
+            .bind(stack.ws)
+            .bind(head)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE issues SET rev=1,title='Beta' WHERE workspace_id=$1 AND number=2")
+        .bind(stack.ws)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (_, proxy) = relay(&upstream, port).await;
+    let mut ui = window(&login, &file);
+    let cache = Store::open(Some(&file)).unwrap();
+    until(&mut ui, "receipt", |s| {
+        s.db.issue("Z-1").is_some() && cache.pending().unwrap().is_empty()
+    })
+    .await;
+    let current = stack.op("issue.get", json!({"ref":"Z-1"})).await;
+    assert_eq!(current["title"], "Offline");
+    check(&stack, &mut ui, "reused sequence").await;
+    assert_eq!(ui.state.db.issue("Z-2").unwrap().title, "Beta");
+    proxy.abort();
 }
