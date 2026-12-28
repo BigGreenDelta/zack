@@ -291,7 +291,7 @@ pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
         draft_badge(t)
     } else {
-        txt(&i.id, num(style), c)
+        txt(i.number(), num(style), c)
     }
 }
 
@@ -336,6 +336,8 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
         "" => vec![],
         "cmd" if cfg!(target_os = "macos") => vec![pair(&icons::CMD, "K")],
         "cmd" => vec![cap(t, Cap::T("Ctrl K"), false)],
+        "copy" if cfg!(target_os = "macos") => vec![pair(&icons::CMD, "C")],
+        "copy" => vec![cap(t, Cap::T("Ctrl C"), false)],
         "Shift V" if cfg!(target_os = "macos") => vec![pair(&icons::SHIFT, "V")],
         "Shift V" => vec![cap(t, Cap::T("Shift V"), false)],
         "ret" => vec![cap(t, Cap::I(&icons::REPLY), false)],
@@ -359,6 +361,17 @@ pub fn button(
     label: &str,
     keys: &str,
     act: Act,
+) -> El {
+    button_press(t, kind, icon_, label, keys, on(act))
+}
+
+pub(super) fn button_press(
+    t: &Tokens,
+    kind: Kind,
+    icon_: Option<&'static Icon>,
+    label: &str,
+    keys: &str,
+    press: impl Fn(&mut State, &mut rune::Tx) + 'static,
 ) -> El {
     let (ink, glyph) = match kind {
         Kind::Primary => (t.on, t.on),
@@ -386,7 +399,7 @@ pub fn button(
     } else {
         e = e.children(caps(t, keys));
     }
-    focusable(e.role("button").label(label).on_press(on(act)), t)
+    focusable(e.role("button").label(label).on_press(press), t)
 }
 /// 22 high, inside a row or card. Only "Approve" on drafts.
 pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
@@ -437,8 +450,26 @@ pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
 }
 /// 28 high segmented control. The active part is a raised thumb on a recessed track, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, true).h(28.0)
+}
+/// The same with icons only. Their names are read out and shown under the pointer.
+pub fn segment_icons(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, false).h(28.0)
+}
+/// The same where it may have less room than its parts need. They go on in a second line.
+pub fn segments(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, true)
+        .py(2.0)
+        .max_w_full()
+        .flex_wrap()
+}
+fn parts_of(
+    t: &Tokens,
+    name: &str,
+    parts: Vec<(Option<El>, String, bool, Act)>,
+    words: bool,
+) -> El {
     row()
-        .h(28.0)
         .px(2.0)
         .gap(2.0)
         .items_center()
@@ -458,9 +489,13 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
                 e = e.child(g);
             }
             let c = if active { t.ink } else { t.ink2 };
-            focusable(
+            e = if words {
                 e.child(txt(&label, num(MEDIUM), c))
-                    .role("radio")
+            } else {
+                e.help(&*label)
+            };
+            focusable(
+                e.role("radio")
                     .checked(active)
                     .label(label)
                     .on_press(on(act)),
@@ -488,7 +523,7 @@ pub fn tag(t: &Tokens, s: &str) -> El {
         .items_center()
         .radius(4.0)
         .border(1.0, t.line)
-        .child(txt(s, META, t.ink3))
+        .child(cut(s, META, t.ink3))
 }
 pub fn pr_chip(t: &Tokens, n: u32, st: PrState, words: bool) -> El {
     let i = if st == PrState::Merged {
@@ -538,6 +573,8 @@ pub fn issue_chip(s: &State, id: &str, title: bool) -> El {
 /// Border, focus halo and padding around a text input.
 pub fn field(t: &Tokens, input: El, focused: bool) -> El {
     let e = row()
+        // A click beside the text goes into the text too.
+        .role("textbox")
         .min_h(36.0)
         .pl(12.0)
         .pr(8.0)
@@ -578,46 +615,80 @@ pub fn overlay(t: &Tokens, e: El) -> El {
     }
     e
 }
+/// A surface that floats above others without being a dialog: a press, a wheel turn or the pointer
+/// on it reaches nothing below. Only its own buttons act.
+pub fn solid(e: El) -> El {
+    // With `hit` alone Rune still lets a press through.
+    e.hit().on_hover(|_: &mut State| {})
+}
 /// 44 high header: title, divider and tabs, tools on the right.
 pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Vec<El>) -> El {
+    header_in(t, title, tabs, tools, f32::MAX)
+}
+/// The same where people name the tabs. `room` is what is left for them, about.
+pub fn header_in(
+    t: &Tokens,
+    title: &str,
+    tabs: Vec<(String, bool, Act)>,
+    tools: Vec<El>,
+    room: f32,
+) -> El {
     let mut e = head(t).child(txt(title, BOLD, t.ink).role("heading"));
     if !tabs.is_empty() {
-        e = e.children(tab_strip(t, tabs));
+        e = e.children(tab_strip(t, tabs, room));
     }
     e.child(gap()).children(tools)
 }
-/// The divider and the tabs of a header.
-pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>) -> [El; 2] {
+/// The divider and the tabs of a header. Long names end with an ellipsis. With so many of them in
+/// `room` that nothing of a name would be left, they keep their width and are reached sideways.
+pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 2] {
+    // A name wider than `LONG` may shrink, and to be worth reading it needs `LEAST`.
+    const LONG: f32 = 80.0;
+    const LEAST: f32 = 64.0;
+    let wide = |l: &str| rune::text::measure(l, &[], MEDIUM, None).0.ceil() + 18.0;
+    let long = |l: &str| wide(l) > LONG;
+    let least = tabs.iter().map(|x| match &x.0 {
+        l if long(l) => LEAST + 2.0,
+        l => wide(l) + 2.0,
+    });
+    let many = least.sum::<f32>() > room;
+    let mut strip = row().gap(2.0).py(4.0);
+    if many || tabs.iter().any(|x| long(&x.0)) {
+        strip = strip.min_w(0.0).shrink();
+    }
+    let strip = if many {
+        strip.key("tabs").scroll_x()
+    } else {
+        strip.key("tabs").clip_x()
+    };
     [
         el().size(1.0, 16.0).ml(6.0).mr(2.0).fill(t.line2),
-        row()
-            .gap(2.0)
-            .min_w(0.0)
-            .shrink()
-            .clip_x()
-            .py(4.0)
-            .children(tabs.into_iter().map(|(l, active, act)| {
-                let x = row().h(26.0).px(9.0).items_center().radius(6.0);
-                let x = if active {
-                    x.fill(t.selected)
-                } else {
-                    x.hover_fill(t.hover)
-                };
-                let c = if active { t.ink } else { t.ink3 };
-                focusable(
-                    x.child(txt(&l, MEDIUM, c))
-                        .role("tab")
-                        .checked(active)
-                        .label(l)
-                        .on_press(on(act)),
-                    t,
-                )
-            })),
+        strip.children(tabs.into_iter().map(|(l, active, act)| {
+            let mut x = row().h(26.0).px(9.0).items_center().radius(6.0);
+            if !many && long(&l) {
+                x = x.min_w(0.0).shrink();
+            }
+            let x = if active {
+                x.fill(t.selected)
+            } else {
+                x.hover_fill(t.hover)
+            };
+            let c = if active { t.ink } else { t.ink3 };
+            focusable(
+                x.child(cut(&l, MEDIUM, c))
+                    .role("tab")
+                    .checked(active)
+                    .label(l)
+                    .on_press(on(act)),
+                t,
+            )
+        })),
     ]
 }
 pub fn head(t: &Tokens) -> El {
     row()
         .h(44.0)
+        .window_drag()
         .pl(16.0)
         .pr(10.0)
         .gap(8.0)
@@ -633,6 +704,40 @@ pub fn whole(s: &State, text: &str) -> String {
             t.replace(&w.name, &w.name.replace('-', "\u{2011}"))
         })
 }
+/// Agents write Markdown. A row in a list has room for a few words, so the signs around bold words and
+/// before a heading go. Only for a glance: whoever agrees to a text sees it as it is.
+pub fn glance(text: &str) -> String {
+    let marks = text.len() - text.trim_start_matches('#').len();
+    let heading = text[marks..].strip_prefix(' ');
+    let mut rest = heading.filter(|_| (1..=6).contains(&marks)).unwrap_or(text);
+    let mut out = String::new();
+    while let Some(at) = rest.find("**") {
+        let before = rest[..at].chars().next_back();
+        let before = before.or_else(|| out.chars().next_back());
+        let after = &rest[at + 2..];
+        // "2**10**2" is no bold word, and neither is a part of "src/**/*.rs and dist/**/*.js".
+        let end = after.find("**").filter(|end| {
+            let (word, next) = (&after[..*end], after[end + 2..].chars().next());
+            !word.is_empty()
+                && word.trim() == word
+                && before.is_none_or(|c| c.is_whitespace() || "(\"'„“‚‘".contains(c))
+                && next.is_none_or(|c| c.is_whitespace() || ".,:;!?)\"'“”‘’".contains(c))
+        });
+        out.push_str(&rest[..at]);
+        match end {
+            Some(end) => {
+                out.push_str(&after[..end]);
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str("**");
+                rest = after;
+            }
+        }
+    }
+    let all = out + rest;
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 /// Table screens: flush with the header's title, 8 beside the rows, which pad 8 themselves.
 pub fn tables(key: &str) -> (El, El) {
     (
@@ -643,7 +748,7 @@ pub fn tables(key: &str) -> (El, El) {
 /// Title line above a table, on the same left edge as its cells.
 pub fn table_title(t: &Tokens, title: &str) -> El {
     row()
-        .h(40.0)
+        .min_h(40.0)
         .px(8.0)
         .gap(8.0)
         .items_center()

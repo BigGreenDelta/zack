@@ -1,5 +1,6 @@
 //! Contacts of the open project: what is typed there, and every action on them.
 use super::*;
+use crate::store::CONTACT_FIELDS as WIRE;
 use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 #[derive(Clone, Debug)]
@@ -50,8 +51,12 @@ pub struct Contacts {
     pub phone: TextEdit,
     /// The four fields as they were before anybody typed in them.
     was: [String; 4],
+    seen: Option<sync::Seen>,
+    note_seen: Option<sync::Seen>,
     pub step: TextEdit,
     pub note: TextEdit,
+    /// How high the field for a note and its buttons are drawn. A message stands above them.
+    pub foot: f32,
     pub meeting: bool,
     pub with: TextEdit,
     /// Days since the meeting.
@@ -59,8 +64,12 @@ pub struct Contacts {
     /// The note whose words are being corrected, and those words.
     pub fix: Option<String>,
     pub words: TextEdit,
+    /// The note as it was before anybody typed in it.
+    words_was: String,
     /// The field to put the caret in after the current action.
     pub focus: Option<&'static str>,
+    /// Half-typed text about contacts that are not open, until they are.
+    pub half: Vec<Value>,
 }
 impl Default for Contacts {
     fn default() -> Self {
@@ -77,21 +86,76 @@ impl Default for Contacts {
             email: TextEdit::default(),
             phone: TextEdit::default(),
             was: Default::default(),
+            seen: None,
+            note_seen: None,
             step: TextEdit::default(),
             note: TextEdit::default(),
+            foot: 98.0,
             meeting: false,
             with: TextEdit::default(),
             day: 0,
             fix: None,
             words: TextEdit::default(),
+            words_was: String::new(),
             focus: None,
+            half: vec![],
         }
     }
 }
 impl Contacts {
+    /// What nobody saved yet about the open contact.
+    pub fn typed_half(&self) -> Option<Value> {
+        let id = self.open.as_ref()?;
+        let fix = self.fix.as_ref().map(|n| json!([n, self.words.text]));
+        let any = [&self.step, &self.note, &self.with].map(typed);
+        (any.contains(&true) || fix.is_some()).then(|| {
+            json!({"contact": id, "step": self.step.text, "note": self.note.text,
+                "with": self.with.text, "meeting": self.meeting, "day": self.day, "fix": fix})
+        })
+    }
+    /// Lays it aside. Every way to clear these fields, to leave the contact or to switch to another
+    /// one begins here.
+    fn park(&mut self) {
+        self.half.extend(self.typed_half());
+        for e in [&mut self.step, &mut self.note, &mut self.with] {
+            e.clear();
+        }
+        (self.meeting, self.day, self.fix) = (false, 0, None);
+    }
+    /// No contact is open.
+    fn shut(&mut self) {
+        self.park();
+        self.open = None;
+    }
+    /// Puts it back once that contact is open.
+    pub fn take_half(&mut self) {
+        if self.typed_half().is_some() {
+            return;
+        }
+        let of = |v: &Value| self.open.as_ref().is_some_and(|id| v["contact"] == **id);
+        let Some(at) = self.half.iter().position(of) else {
+            return;
+        };
+        let v = self.half.remove(at);
+        for (k, edit) in ["step", "note", "with"].into_iter().zip([
+            &mut self.step,
+            &mut self.note,
+            &mut self.with,
+        ]) {
+            caret::put(edit, v[k].as_str().unwrap_or_default());
+        }
+        self.meeting = v["meeting"] == true;
+        self.day = v["day"].as_u64().unwrap_or(0) as u32;
+        if let Some(id) = v["fix"][0].as_str() {
+            let words = v["fix"][1].as_str().unwrap_or_default();
+            (self.fix, self.words) = (Some(id.into()), TextEdit::new(words));
+            // Words that come back count as typed.
+            self.words_was.clear();
+        }
+    }
     pub fn leave(&mut self) {
         self.on = false;
-        self.open = None;
+        self.shut();
     }
     fn typed(&self) -> [String; 4] {
         [&self.name, &self.company, &self.email, &self.phone].map(|e| e.text.trim().to_string())
@@ -115,13 +179,21 @@ impl Contacts {
         std::array::from_fn(|n| typed[n] != self.was[n].trim())
     }
     /// The contact changed underneath. What is being typed stays, every other field shows the news.
-    fn follow(&mut self, c: &Contact) {
-        let touched = self.touched();
+    fn follow(&mut self, c: &Contact, latest: Option<sync::Seen>) {
+        let mut touched = self.touched();
+        for (on, edit) in touched.iter_mut().zip(self.edits()) {
+            *on |= edit.is_composing();
+        }
+        if let Some(latest) = latest {
+            self.seen
+                .get_or_insert_default()
+                .follow(&latest, WIRE, touched);
+        }
         for n in (0..4).filter(|n| !touched[*n]) {
             let new = fields(c)[n];
             if self.was[n] != new {
                 self.was[n] = new.into();
-                *self.edits()[n] = TextEdit::new(new);
+                caret::put(self.edits()[n], new);
             }
         }
     }
@@ -130,7 +202,6 @@ impl Contacts {
 fn fields(c: &Contact) -> [&str; 4] {
     [&c.name, &c.company, &c.email, &c.phone]
 }
-const WIRE: [&str; 4] = ["name", "company", "email", "phone"];
 /// What the server takes, in characters.
 const MOST: [usize; 4] = [180, 160, 254, 60];
 const NOTE: usize = 20_000;
@@ -528,39 +599,68 @@ impl State {
     /// fields they touched: a colleague may have changed the others meanwhile.
     pub(super) fn commit_contact(&mut self) {
         self.commit_note();
-        let open = self.contacts.open.clone();
-        let Some(c) = open.and_then(|id| self.db.contact(&id)).cloned() else {
+        let Some(edit) = self.edited_contact() else {
             return;
         };
-        let (touched, mut typed) = (self.contacts.touched(), self.contacts.typed());
-        let mut patch = json!({});
+        let touched = self.contacts.touched();
         for n in (0..4).filter(|n| touched[*n]) {
-            typed[n] = first(&typed[n], MOST[n]);
-            // A contact without a name cannot be found again.
-            if n == 0 && typed[0].is_empty() {
-                typed[0].clone_from(&c.name);
+            // The field shows what is kept, or the next save would bring the rest back.
+            let kept = edit["fields"][n].as_str().unwrap_or_default();
+            caret::put(self.contacts.edits()[n], kept);
+            self.contacts.was[n] = kept.into();
+        }
+        self.save_details(&edit);
+    }
+    /// The change that leaving the details of the open contact would make.
+    pub(super) fn edited_contact(&self) -> Option<Value> {
+        let c = self.db.contact(self.contacts.open.as_ref()?)?;
+        let touched = self.contacts.touched();
+        if touched == [false; 4] {
+            return None;
+        }
+        let mut fields: Vec<Value> = vec![Value::Null; 4];
+        for (n, typed) in self.contacts.typed().iter().enumerate() {
+            if touched[n] {
+                let kept = first(typed, MOST[n]);
+                // A contact without a name cannot be found again.
+                let none = n == 0 && kept.is_empty();
+                fields[n] = json!(if none { c.name.clone() } else { kept });
             }
-            // The field shows what was kept, or the next save would bring the rest back.
-            if self.contacts.edits()[n].text != typed[n] {
-                *self.contacts.edits()[n] = TextEdit::new(typed[n].clone());
-            }
-            self.contacts.was[n].clone_from(&typed[n]);
-            if fields(&c)[n] != typed[n] {
-                patch[WIRE[n]] = if typed[n].is_empty() {
+        }
+        let seen = self.contacts.seen.as_ref().map(sync::Seen::written);
+        Some(json!({"contact": c.id, "fields": fields, "seen": seen}))
+    }
+    /// The same for a change of the last window, which has seen its own version of the contact.
+    pub(super) fn finish_details(&mut self, edit: &Value, seen: Option<sync::Seen>) {
+        let own = std::mem::replace(&mut self.contacts.seen, seen);
+        self.save_details(edit);
+        self.contacts.seen = own;
+    }
+    fn save_details(&mut self, edit: &Value) {
+        let id = edit["contact"].as_str().unwrap_or_default();
+        let Some(c) = self.db.contact(id).cloned() else {
+            return;
+        };
+        let new: [Option<String>; 4] =
+            std::array::from_fn(|n| edit["fields"][n].as_str().map(String::from));
+        let mut patch = json!({});
+        for (n, new) in new.iter().enumerate() {
+            if let Some(new) = new.as_ref().filter(|new| fields(&c)[n] != **new) {
+                patch[WIRE[n]] = if new.is_empty() {
                     Value::Null
                 } else {
-                    json!(typed[n])
+                    json!(new)
                 };
             }
         }
-        if patch.as_object().is_none_or(|p| p.is_empty()) {
+        if patch == json!({}) {
             return;
         }
-        let name = if touched[0] { &typed[0] } else { &c.name };
-        self.save_contact(&c, format!("{} edited", brief(name)), patch, move |c| {
+        let name = brief(new[0].as_ref().unwrap_or(&c.name));
+        self.save_contact(&c, format!("{name} edited"), patch, |c| {
             let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone];
-            for (n, (old, new)) in all.into_iter().zip(typed).enumerate() {
-                if touched[n] {
+            for (old, new) in all.into_iter().zip(new) {
+                if let Some(new) = new {
                     *old = new;
                 }
             }
@@ -591,7 +691,7 @@ impl State {
         self.patch_note(&note, patch);
     }
     /// A note of the open contact, with the ID of that contact.
-    fn note(&self, id: &str) -> Option<(String, Note)> {
+    pub(super) fn note(&self, id: &str) -> Option<(String, Note)> {
         let c = self.db.contact(self.contacts.open.as_ref()?)?;
         let n = c.notes.iter().find(|n| n.id == id)?;
         Some((c.id.clone(), n.clone()))
@@ -600,11 +700,34 @@ impl State {
     pub(super) fn repair_contacts(&mut self) {
         match self.contacts.open.as_ref().map(|id| self.db.contact(id)) {
             Some(Some(c)) => {
-                self.contacts.follow(c);
+                let latest = self.live.as_ref().map(|h| h.seen(&c.id));
+                self.contacts.follow(c, latest);
                 let fix = self.contacts.fix.take();
+                let gone = fix.is_some();
                 self.contacts.fix = fix.filter(|id| c.notes.iter().any(|n| n.id == *id));
+                // Somebody removed the note while this person corrected it. The words become a new one.
+                if gone && self.contacts.fix.is_none() {
+                    let new = [&self.contacts.note, &self.contacts.words].map(|e| e.text.trim());
+                    let new = new.into_iter().filter(|t| !t.is_empty());
+                    let new = new.collect::<Vec<_>>().join("\n");
+                    let writing = std::mem::take(&mut self.contacts.words.focused);
+                    caret::put(&mut self.contacts.note, &new);
+                    self.contacts.note.focused |= writing;
+                    let end = self.contacts.note.text.len();
+                    (self.contacts.note.anchor, self.contacts.note.focus) = (end, end);
+                }
+                // Nobody typed in it yet: it shows what the note says now.
+                let on = self.contacts.fix.as_ref();
+                if let Some(n) = on.and_then(|id| c.notes.iter().find(|n| n.id == *id))
+                    && n.text != self.contacts.words_was
+                    && !caret::busy(&self.contacts.words, &self.contacts.words_was)
+                {
+                    caret::put(&mut self.contacts.words, &n.text);
+                    self.contacts.words_was.clone_from(&n.text);
+                    self.contacts.note_seen = self.live.as_ref().map(|h| h.seen(&n.id));
+                }
             }
-            _ => (self.contacts.open, self.contacts.fix) = (None, None),
+            _ => self.contacts.shut(),
         }
         if self.on_contacts() && self.db.contact(&self.contacts.cur).is_none() {
             self.contacts.cur = self.contact_order().into_iter().next().unwrap_or_default();
@@ -634,14 +757,21 @@ impl State {
             id: c.id.clone(),
             rev: "0".into(),
         });
-        self.send("contact.save", Some(known), patch);
+        let seen = patch
+            .as_object()
+            .filter(|p| WIRE.iter().any(|k| p.contains_key(*k)))
+            .and_then(|_| self.contacts.seen.clone());
+        self.send_seen("contact.save", Some(known), patch, seen);
     }
     fn patch_note(&mut self, n: &Note, patch: Value) {
         let known = Remote {
             id: n.id.clone(),
             rev: n.rev.clone(),
         };
-        self.send("note.save", Some(known), patch);
+        let seen = patch
+            .get("text")
+            .and_then(|_| self.contacts.note_seen.take());
+        self.send_seen("note.save", Some(known), patch, seen);
     }
     fn new_note(&self, at: String, text: String) -> Note {
         Note {
@@ -790,7 +920,7 @@ impl State {
         // Only a product tells sales work from product work. Everywhere else the server wants no side.
         let sales = self.db.project(&c.project).is_some_and(|p| p.product);
         self.seq += 1;
-        let id = format!("Z-{}", self.seq);
+        let (id, known) = self.new_issue_id();
         let issue = Issue {
             project: c.project.clone(),
             who: who.clone(),
@@ -801,9 +931,11 @@ impl State {
                 label: self.day_label(d),
                 day: self.db.timeline.today + (d - self.today()).num_days() as i32,
             }),
+            remote: known.clone(),
             ..Issue::new(&id, &title, Stored::Triage)
         };
-        let remote = uuid::Uuid::new_v4();
+        let name = issue.called();
+        let remote = known.map(|r| r.id);
         let mut input = json!({"title": title, "project": self.project_id(&c.project),
             "assignee": self.person_id(&who), "scope": if c.private { "private" } else { "workspace" }});
         if sales {
@@ -819,7 +951,7 @@ impl State {
             o.retain(|_, v| !v.is_null());
         }
         let on = c.id.clone();
-        self.change(format!("{id} created"), |db| {
+        self.change(format!("{name} created"), |db| {
             db.issues.insert(0, issue);
             if let Some(c) = db.contact_mut(&on) {
                 c.next = id;
@@ -899,7 +1031,7 @@ impl State {
         match act {
             ProjectMenu => {
                 let items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
-                self.menu("", "project-menu", items);
+                self.menu(About::Nothing, "", "project-menu", items);
             }
             Start => {
                 self.contact(Tab(true));
@@ -908,9 +1040,8 @@ impl State {
             Tab(on) => {
                 self.commit_inspector();
                 self.contacts.on = on;
-                self.contacts.open = None;
+                self.contacts.shut();
                 self.open = None;
-                self.sel.clear();
                 self.repair_contacts();
                 if !on {
                     self.cur = self.first();
@@ -933,23 +1064,22 @@ impl State {
                 self.commit_inspector();
                 // A half-typed note belongs to the contact it was typed for.
                 if self.contacts.open.as_ref() != Some(&id) {
-                    self.contacts.step.clear();
-                    self.contacts.note.clear();
-                    self.contacts.with.clear();
-                    (self.contacts.meeting, self.contacts.day) = (false, 0);
+                    self.contacts.shut();
                 }
                 let c = self.db.contact(&id).cloned().unwrap_or(c);
+                self.contacts.seen = self.live.as_ref().map(|h| h.seen(&id));
                 self.contacts.load(&c);
                 self.contacts.on = true;
                 self.contacts.cur = id.clone();
                 self.contacts.open = Some(id);
+                self.contacts.take_half();
                 self.open = None;
                 self.ov = None;
                 self.team = false;
             }
             Close => {
                 self.commit_contact();
-                self.contacts.open = None;
+                self.contacts.shut();
             }
             StageMenu(id) => {
                 let Some(now) = self.db.contact(&id).map(|c| c.stage) else {
@@ -958,7 +1088,8 @@ impl State {
                 let items = Stage::ALL
                     .map(|s| row(Glyph::Stage(s), s.name(), s == now, ToStage(id.clone(), s)))
                     .to_vec();
-                self.menu("Stage", &self.contact_anchor(&id, "stage"), items);
+                let (title, anchor) = self.contact_menu("Stage", &id);
+                self.menu(About::Stage(id), &title, &anchor, items);
             }
             ToStage(id, to) => {
                 let Some(c) = self.db.contact(&id).filter(|c| c.stage != to).cloned() else {
@@ -987,7 +1118,8 @@ impl State {
                         row(Glyph::Badge(w.id.clone()), &w.name, w.id == *now, act)
                     })
                     .collect();
-                self.menu("Owner", &self.contact_anchor(&id, "owner"), items);
+                let (title, anchor) = self.contact_menu("Owner", &id);
+                self.menu(About::Owner(id), &title, &anchor, items);
             }
             ToOwner(id, who) => {
                 let Some(c) = self.db.contact(&id).filter(|c| c.owner != who).cloned() else {
@@ -1001,7 +1133,7 @@ impl State {
                 let Some(c) = self.db.contact(&id) else {
                     return;
                 };
-                let private = c.private;
+                let (private, name) = (c.private, brief(&c.name));
                 let scope = if private {
                     "Share with everyone"
                 } else {
@@ -1019,9 +1151,9 @@ impl State {
                     Glyph::Icon(&icons::X),
                     "Remove from project",
                     false,
-                    Archive(id),
+                    Archive(id.clone()),
                 ));
-                self.menu("", "contact-more", items);
+                self.menu(About::Contact(id), &name, "contact-more", items);
             }
             Private(id, on) => {
                 let Some(c) = self.db.contact(&id).cloned() else {
@@ -1039,7 +1171,7 @@ impl State {
                     return;
                 };
                 self.commit_contact();
-                self.contacts.open = None;
+                self.contacts.shut();
                 self.change(format!("{} removed", brief(&c.name)), |db| {
                     db.contacts.retain(|x| x.id != id)
                 });
@@ -1078,7 +1210,7 @@ impl State {
                         }
                     })
                     .collect();
-                self.menu("When was it?", "contact-day", items);
+                self.menu(About::Nothing, "When was it?", "contact-day", items);
             }
             Day(n) => self.contacts.day = n,
             SaveNote => self.add_note(),
@@ -1093,14 +1225,17 @@ impl State {
                 }
                 let act = RemoveNote(id.clone());
                 items.push(row(Glyph::Icon(&icons::X), "Remove", false, act));
-                self.menu("", &format!("note-more-{id}"), items);
+                let anchor = format!("note-more-{id}");
+                self.menu(About::Note(id), "", &anchor, items);
             }
             FixNote(id) => {
                 self.commit_contact();
                 let Some((_, n)) = self.note(&id) else {
                     return;
                 };
-                self.contacts.words = TextEdit::new(n.text);
+                self.contacts.note_seen = self.live.as_ref().map(|h| h.seen(&id));
+                self.contacts.words = TextEdit::new(n.text.clone());
+                self.contacts.words_was = n.text;
                 self.contacts.fix = Some(id);
                 self.contacts.focus = Some("contact-fix");
             }
@@ -1108,7 +1243,8 @@ impl State {
                 let Some((on, n)) = self.note(&id) else {
                     return;
                 };
-                self.contacts.fix = None;
+                // The correction of another note goes on.
+                self.contacts.fix = self.contacts.fix.take().filter(|n| *n != id);
                 self.change("Note removed", |db| {
                     if let Some(c) = db.contact_mut(&on) {
                         c.notes.retain(|n| n.id != id);
@@ -1119,12 +1255,15 @@ impl State {
         }
     }
     /// Where a menu for a contact hangs: on its chip in the drawer, otherwise on its row.
-    fn contact_anchor(&self, id: &str, chip: &str) -> String {
-        if self.contacts.open.is_some() {
-            format!("contact-{chip}")
+    /// Title and anchor of a menu for one field of a contact.
+    fn contact_menu(&self, field: &str, id: &str) -> (String, String) {
+        let name = self.db.contact(id).map(|c| brief(&c.name));
+        let anchor = if self.contacts.open.as_deref() == Some(id) {
+            format!("contact-{}", field.to_lowercase())
         } else {
             format!("contact-{id}")
-        }
+        };
+        (format!("{field}, {}", name.unwrap_or_default()), anchor)
     }
 }
 

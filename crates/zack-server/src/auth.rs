@@ -6,9 +6,10 @@
 //! `[A-Za-z0-9._~=+/-]`, `X-Zack-Proof` the base64url Ed25519 signature over
 //! [`proof_message`]. A proof that is present but wrong rejects the request.
 use crate::{
-    App, AppRef, Problem, db, fields, is_loopback, json,
+    App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    nearest, peer_ip, people,
+    mail::{self, Mail},
+    nearest, not_json, peer_ip,
     private::Owner,
     read, text,
 };
@@ -24,12 +25,13 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
 use zack_core::{Principal, Tx};
-use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Time};
+use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
 
 pub(crate) const ACCESS: &str = "zack_at_";
 pub(crate) const REFRESH: &str = "zack_rt_";
@@ -59,22 +61,11 @@ async fn whoami(State(app): AppRef, request: Request) -> Result<Response, Proble
         connection,
         ..
     } = caller.principal;
-    let mut tx = app.scoped(workspace, actor).await?;
-    // Who may invite, so a client offers it to nobody else. The page itself asks again.
-    let owner: bool = sqlx::query_scalar(
-        "SELECT kind='human' AND role='owner' FROM actors WHERE workspace_id=$1 AND id=$2",
-    )
-    .bind(workspace)
-    .bind(actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db)?;
     let body = serde_json::json!({
         "workspace": workspace,
         "actor": actor,
         "connection": connection,
         "via": caller.via,
-        "owner": owner,
     });
     Ok(json(200, body.to_string()))
 }
@@ -97,20 +88,40 @@ pub enum Assurance {
     /// A v1 token. Agents hold copies of them, whoever they were issued to.
     LegacyApiToken,
 }
-/// What only a person may decide. An answer counts, since it speaks for them.
-/// Progress is the claimant's own report.
-fn decision(input: &Input) -> bool {
+/// Who has to stand behind an input.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Needs {
+    /// Whoever has the rights.
+    Rights,
+    /// Not a person's token out of a file. An agent may add for its person, and the vault keeps
+    /// it from changing anything that is there.
+    NotSaved,
+    /// A person, in the browser or in their own app.
+    Person,
+    /// A person who decides in the browser. The app keeps its sign-in in a file that every agent
+    /// of the same user can read, so that sign-in proves nobody who decides about keys.
+    Browser,
+}
+/// An answer needs a person, since it speaks for them. Progress is the claimant's own report.
+/// Everything that hands out a key, or says who may, needs the browser. Ending access does not.
+pub fn needs(input: &Input) -> Needs {
     match input {
-        Input::KeyGrant(_)
-        | Input::KeyExtend(_)
-        | Input::KeyRevoke(_)
-        | Input::ProposalResolve(_) => true,
-        Input::KeySsh(v) => v.verified,
-        Input::RequestAnswer(v) => !matches!(v.reply, Reply::Progress { .. }),
-        _ => false,
+        Input::KeyGrant(v) if v.decision == Review::Approve => Needs::Browser,
+        Input::KeyExtend(_) => Needs::Browser,
+        Input::KeySsh(v) if v.verified => Needs::Browser,
+        Input::RequestAnswer(v) => match v.reply {
+            Reply::Progress { .. } => Needs::Rights,
+            Reply::ReleaseWithKey { .. } => Needs::Browser,
+            _ => Needs::Person,
+        },
+        Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
+        // One names who approves, the other is the key.
+        Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
+        _ => Needs::Rights,
     }
 }
-/// A verified identity. `principal.private` is set by a bound proof only.
+/// A verified identity. `principal.private` is set by a bound proof, and by the page that takes
+/// a key value from a browser session.
 #[derive(Clone)]
 pub struct Caller {
     pub principal: Principal,
@@ -118,6 +129,8 @@ pub struct Caller {
     pub human: bool,
     pub admin: bool,
     pub name: String,
+    /// The person an agent works for.
+    pub(crate) of: Option<String>,
     pub epoch: i64,
     pub(crate) head: i64,
     pub family: Option<Id>,
@@ -146,13 +159,17 @@ impl Caller {
     }
     /// Core checks the person's rights. This checks that it is the person.
     pub fn may_send(&self, input: &Input) -> bool {
-        !decision(input) || self.is_person()
+        self.meets(needs(input))
     }
-    pub fn is_person(&self) -> bool {
-        matches!(
-            self.assurance(),
-            Assurance::BrowserSession | Assurance::ProvenHumanInstallation
-        )
+    pub fn meets(&self, needs: Needs) -> bool {
+        use Assurance::*;
+        match needs {
+            Needs::Rights => true,
+            // Without its proof, or as a v1 token, it is still the person's name.
+            Needs::NotSaved => !self.human || self.via == Via::Cookie,
+            Needs::Person => matches!(self.assurance(), BrowserSession | ProvenHumanInstallation),
+            Needs::Browser => self.assurance() == BrowserSession,
+        }
     }
     pub fn reads(&self) -> bool {
         self.via != Via::Bearer || self.scopes.iter().any(|s| s == "read")
@@ -198,8 +215,9 @@ async fn session(
 ) -> Result<Session, ErrorCode> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let row = sqlx::query(concat!(
-        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
-                f.expires_at,f.current_digest
+        "SELECT a.id,a.kind,a.role,a.name,o.name AS of,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
+                f.expires_at,f.current_digest,
+                coalesce(c.last_used_at<now()-interval '10 minutes',true) AS stale
          FROM connections c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
          JOIN workspaces w ON w.id=c.workspace_id
@@ -224,6 +242,21 @@ async fn session(
     .await
     .map_err(db)?
     .ok_or(ErrorCode::Unauthenticated)?;
+    if row.get("stale") {
+        // For the list of computers. It neither waits for anybody nor keeps a request from working.
+        let seen = sqlx::query(
+            "UPDATE connections SET last_used_at=now() WHERE workspace_id=$1 AND id IN (SELECT id
+               FROM connections WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE SKIP LOCKED)",
+        )
+        .bind(workspace)
+        .bind(connection)
+        .execute(&mut *tx)
+        .await;
+        match seen {
+            Ok(_) => tx.commit().await.map_err(db)?,
+            Err(e) => tracing::warn!("last use not saved: {e}"),
+        }
+    }
     Ok(Session {
         caller: Caller {
             principal: Principal {
@@ -236,6 +269,7 @@ async fn session(
             human: row.get::<&str, _>("kind") == "human",
             admin: matches!(row.get("role"), "owner" | "admin"),
             name: row.get("name"),
+            of: row.get("of"),
             epoch: row.get("access_epoch"),
             head: row.get("sync_seq"),
             family,
@@ -365,13 +399,13 @@ pub async fn authenticate(app: &App, parts: &Parts, body: &[u8]) -> Result<Calle
 
 /// The signed-in browser. State-changing requests must come from our origin.
 async fn browser(app: &App, parts: &Parts) -> Result<Caller, ErrorCode> {
+    let token = cookie(&parts.headers, session_cookie(app)).ok_or(ErrorCode::Unauthenticated)?;
     let upgrade = parts.headers.contains_key(header::UPGRADE);
     if (upgrade || !matches!(parts.method, Method::GET | Method::HEAD))
         && !same_origin(app, &parts.headers)
     {
-        return Err(ErrorCode::Unauthenticated);
+        return Err(ErrorCode::Forbidden);
     }
-    let token = cookie(&parts.headers, session_cookie(app)).ok_or(ErrorCode::Unauthenticated)?;
     let bytes = app
         .keys
         .open_token::<64>(SESSION, token)
@@ -541,6 +575,25 @@ pub(crate) async fn burn(
     Ok(stored == 1)
 }
 
+/// Whether `burn` has stored one of these digests.
+pub(crate) async fn burned(
+    app: &App,
+    workspace: Id,
+    digests: &[[u8; 32]],
+) -> Result<bool, ErrorCode> {
+    let digests: Vec<&[u8]> = digests.iter().map(<[u8; 32]>::as_slice).collect();
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM auth_challenges WHERE workspace_id=$1 AND purpose='replay'
+         AND lookup_digest=ANY($2))",
+    )
+    .bind(workspace)
+    .bind(digests)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)
+}
+
 /// Drops spent replay digests and challenges nobody can answer any more.
 pub(crate) async fn purge(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
     // Workspace before families, as everywhere. The inserts that follow take this
@@ -552,7 +605,8 @@ pub(crate) async fn purge(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCod
         .map_err(db)?;
     sqlx::query(
         "DELETE FROM auth_challenges WHERE workspace_id=$1 AND expires_at<now()
-         AND (purpose='replay' OR expires_at<now()-interval '1 hour')",
+         AND (purpose='replay' OR expires_at<now()-CASE kind WHEN 'device' THEN interval '1 day'
+           ELSE interval '1 hour' END)",
     )
     .bind(workspace)
     .execute(&mut **tx)
@@ -573,13 +627,14 @@ pub(crate) fn allowed_origin(app: &App, origin: &str) -> bool {
     origin == app.core.public_origin || app.core.dev_mode && is_loopback(origin)
 }
 /// Our pages send `no-referrer`, which makes browsers post `Origin: null`.
-/// `Sec-Fetch-Site` then carries the answer, and page scripts cannot set it.
+/// `Sec-Fetch-Site` then carries the answer, and page scripts cannot set it. Without either of
+/// them nobody knows where a request comes from, so it changes nothing.
 pub(crate) fn same_origin(app: &App, headers: &HeaderMap) -> bool {
-    let site = text(headers, "sec-fetch-site");
-    match text(headers, "origin") {
-        Some("null") => site == Some("same-origin"),
-        Some(origin) => allowed_origin(app, origin),
-        None => !headers.contains_key("origin") && site.is_none_or(|s| s == "same-origin"),
+    let ours = text(headers, "sec-fetch-site") == Some("same-origin");
+    match headers.get(header::ORIGIN).map(HeaderValue::to_str) {
+        None | Some(Ok("null")) => ours,
+        Some(Ok(origin)) => allowed_origin(app, origin),
+        Some(Err(_)) => false,
     }
 }
 pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -589,6 +644,10 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+}
+/// The prefix makes a browser refuse the cookie from anybody but this very host.
+pub(crate) fn cookie_name(app: &App, name: &str) -> String {
+    format!("{}{name}", if app.secure() { "__Host-" } else { "" })
 }
 pub(crate) fn session_cookie(app: &App) -> &'static str {
     if app.secure() {
@@ -639,55 +698,92 @@ pub(crate) fn address(email: &str) -> Result<String, ErrorCode> {
     valid.then_some(email).ok_or(ErrorCode::InvalidInput)
 }
 
+/// Seconds in which a second press of the same button counts as the first one.
+const SAME_TAP: u64 = 10;
+
 /// Issues a code when the address may sign in. Every caller gets an ID and the
-/// same answer, so the reply does not tell members from strangers.
+/// same answer, so the reply does not tell members from strangers. `once` names one
+/// submitted form.
 pub(crate) async fn start_login(
     app: &Arc<App>,
     parts: &Parts,
     email: &str,
     workspace: Option<Id>,
     next: Option<&str>,
+    once: Option<Id>,
 ) -> Result<Id, ErrorCode> {
     let email = address(email)?;
     throttle(app, parts, "email", 30)?;
-    app.limiter
-        .hit(format!("email/{email}"), 5, Duration::from_secs(600))?;
+    let tap = once.map(|id| format!("tap/{id}"));
+    if !tap.as_ref().is_some_and(|tap| app.limiter.knows(tap)) {
+        app.limiter
+            .hit(format!("email/{email}"), 5, Duration::from_secs(600))?;
+        // Only now. A press that the limit refused must not open the way for the next one.
+        if let Some(tap) = tap {
+            // Both of two simultaneous taps get here. The insert below tells them apart.
+            let _ = app.limiter.hit(tap, 1, Duration::from_secs(SAME_TAP));
+        }
+    }
     let console = app.core.dev_mode && is_loopback(&app.core.public_origin);
-    let mailer = app
-        .config
-        .resend_api_key
-        .clone()
-        .zip(app.config.mail_from.clone());
-    if !console && mailer.is_none() {
+    if !console && !mail::ready(app) {
         tracing::error!("sign-in mail needs RESEND_API_KEY and RESEND_FROM");
         return Err(ErrorCode::Unavailable);
     }
-    let id = Id::new_v4();
+    let mut id = once.unwrap_or_else(Id::new_v4);
     let Some((workspace, actor)) = login_target(app, &email, workspace).await? else {
         tracing::info!(target: "security", "sign-in requested for an unknown or removed login");
         return Ok(id);
     };
-    let code = six_digits();
+    let code = loop {
+        // Rejection sampling keeps every code equally likely.
+        let n = u32::from_be_bytes(random());
+        if n < 4_294_000_000 {
+            break format!("{:06}", n % 1_000_000);
+        }
+    };
     let magic = b64(&random::<32>());
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     purge(&mut tx, workspace).await?;
-    sqlx::query(
-        "INSERT INTO auth_challenges(workspace_id,id,actor_id,kind,purpose,lookup_digest,verifier_digest,expires_at)
-         VALUES($1,$2,$3,'otp',$4,$5,$6,now()+interval '10 minutes')",
-    )
-    .bind(workspace)
-    .bind(id)
-    .bind(actor)
-    .bind(format!("login:{email}"))
-    .bind(sha256(magic.as_bytes()).as_slice())
-    .bind(
-        app.keys
-            .mac("otp", &[id.as_bytes(), code.as_bytes()])
-            .as_slice(),
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
+    loop {
+        let stored = sqlx::query(
+            "INSERT INTO auth_challenges(workspace_id,id,actor_id,kind,purpose,lookup_digest,verifier_digest,expires_at)
+             VALUES($1,$2,$3,'otp',$4,$5,$6,now()+interval '10 minutes')
+             ON CONFLICT (workspace_id,id) DO NOTHING",
+        )
+        .bind(workspace)
+        .bind(id)
+        .bind(actor)
+        .bind(format!("login:{email}"))
+        .bind(sha256(magic.as_bytes()).as_slice())
+        .bind(
+            app.keys
+                .mac("otp", &[id.as_bytes(), code.as_bytes()])
+                .as_slice(),
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if stored == 1 {
+            break;
+        }
+        // Another tap on the same form was first. Its code is on the way.
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT created_at>now()-make_interval(secs=>$3) FROM auth_challenges
+             WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(workspace)
+        .bind(id)
+        .bind(SAME_TAP as f64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if fresh {
+            return Ok(id);
+        }
+        // The same page again after a while: the person wants another code.
+        id = Id::new_v4();
+    }
     tx.commit().await.map_err(db)?;
     let link = next.map(|path| format!("{}{path}?m={magic}", app.core.public_origin));
     if console {
@@ -697,54 +793,15 @@ pub(crate) async fn start_login(
         }
         return Ok(id);
     }
-    // Sent in the background. Waiting here would reveal who is a member.
-    if let Some((key, from)) = mailer {
-        let api = app.config.mail_api.clone();
-        tokio::spawn(send_code(api, key, from, email, code, link, id));
-    }
-    Ok(id)
-}
-pub(crate) fn six_digits() -> String {
-    loop {
-        // Rejection sampling keeps every code equally likely.
-        let n = u32::from_be_bytes(random());
-        if n < 4_294_000_000 {
-            return format!("{:06}", n % 1_000_000);
-        }
-    }
-}
-pub(crate) async fn send_code(
-    api: Option<String>,
-    key: String,
-    from: String,
-    to: String,
-    code: String,
-    link: Option<String>,
-    id: Id,
-) {
-    let link = link.map_or(String::new(), |l| {
-        format!("\n\nOr open this link once:\n{l}")
-    });
-    let body = serde_json::json!({
-        "from": from, "to": [to], "subject": format!("{code} is your Zack code"),
-        "text": format!("Your Zack sign-in code is {code}. It works once, for 10 minutes.{link}\n\nIf you did not ask for it, ignore this mail."),
-    });
-    let sent = async {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()?
-            .post(api.unwrap_or_else(|| "https://api.resend.com/emails".into()))
-            .bearer_auth(key)
-            .header("Idempotency-Key", id.to_string())
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()
+    let code_mail = Mail {
+        subject: &format!("{code} is your Zack code"),
+        title: &code,
+        line: "Your code for Zack. It works once, for 10 minutes. Not you? Ignore this mail.",
+        button: "Sign in",
+        link: link.as_deref().unwrap_or(&app.core.public_origin),
     };
-    if let Err(error) = sent.await {
-        let error = error.without_url();
-        tracing::error!(%error, challenge = %id, "sign-in mail failed");
-    }
+    mail::send(app, id, &email, &code_mail);
+    Ok(id)
 }
 
 /// The person behind an address, or the first person of an empty development
@@ -754,24 +811,26 @@ async fn login_target(
     email: &str,
     pinned: Option<Id>,
 ) -> Result<Option<(Id, Option<Id>)>, ErrorCode> {
-    // A server of one workspace never signs anybody into another.
-    let home = app.home().await?;
-    if pinned.is_some() && home.is_some() && pinned != home {
+    // A server set up for one workspace never signs anybody into another.
+    if app.config.workspace.is_some() && pinned.is_some_and(|id| Some(id) != app.config.workspace) {
         return Ok(None);
     }
-    let home = pinned.or(home);
+    let pinned = pinned.or(app.config.workspace);
+    let home = match pinned {
+        Some(id) => Some(id),
+        None => app.home().await?,
+    };
     let mut tx = app.scoped(home.unwrap_or_default(), Id::nil()).await?;
     let found: Option<(Id, Id)> = sqlx::query_as(
         "SELECT a.workspace_id,a.id FROM actors a
-         WHERE a.verified_email IS NOT NULL AND (lower(a.verified_email)=$1 OR EXISTS (SELECT FROM kept k
-             WHERE k.workspace_id=a.workspace_id AND k.actor_id=a.id AND k.email=$1 AND k.opened_at IS NULL))
-           AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+         WHERE lower(a.verified_email)=$1 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
            AND ($2::uuid IS NULL OR a.workspace_id=$2)
            AND NOT EXISTS (SELECT FROM removed_logins r
              WHERE r.workspace_id=a.workspace_id AND lower(r.email)=$1)
-         ORDER BY a.created_at LIMIT 1",
+         ORDER BY a.workspace_id=$3 DESC NULLS LAST,a.created_at LIMIT 1",
     )
     .bind(email)
+    .bind(pinned)
     .bind(home)
     .fetch_optional(&mut *tx)
     .await
@@ -782,17 +841,15 @@ async fn login_target(
     if !app.core.dev_mode {
         return Ok(None);
     }
-    let home = match home {
-        Some(home) => home,
-        // Without one, the first request makes it. Two at once make the same one.
-        None => {
-            drop(tx);
-            let Some(home) = people::home(&app.core.pool).await? else {
-                return Ok(None);
-            };
-            tx = app.scoped(home, Id::nil()).await?;
-            home
-        }
+    let Some(home) = home else {
+        let id: Id = sqlx::query_scalar(
+            "INSERT INTO workspaces(slug) VALUES('dev-'||gen_random_uuid()) RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        return Ok(Some((id, None)));
     };
     let empty: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM workspaces WHERE id=$1)
@@ -805,6 +862,65 @@ async fn login_target(
     .await
     .map_err(db)?;
     Ok(empty.then_some((home, None)))
+}
+
+type Tap = Arc<tokio::sync::Mutex<Option<HeaderValue>>>;
+/// Sign-ins of the last seconds, by browser, challenge and code. A browser drops the answer to the first of
+/// two presses, so the second one gets the same answer again. Nothing here opens a session.
+#[derive(Default)]
+pub(crate) struct Taps(std::sync::Mutex<HashMap<[u8; 32], Tap>>);
+impl Taps {
+    /// The place of one press. It is gone again after `SAME_TAP`, with the cookie in it.
+    fn of(app: &Arc<App>, key: [u8; 32]) -> Tap {
+        let mut open = app.taps.0.lock().expect("taps");
+        if let Some(tap) = open.get(&key) {
+            return tap.clone();
+        }
+        let tap = Tap::default();
+        // More than people can press. Whoever floods this only loses the second press.
+        if open.len() < 10_000 {
+            open.insert(key, tap.clone());
+            let app = Arc::downgrade(app);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(SAME_TAP)).await;
+                if let Some(app) = app.upgrade() {
+                    app.taps.0.lock().expect("taps").remove(&key);
+                }
+            });
+        }
+        tap
+    }
+}
+/// `finish_login` for a code that a page sent. `browser` is its cookie from before the sign-in. The
+/// same code from the same browser within `SAME_TAP` is one press and leads to its one session.
+pub(crate) async fn finish_code(
+    app: &Arc<App>,
+    parts: &Parts,
+    browser: &str,
+    challenge: Id,
+    code: &str,
+) -> Result<HeaderValue, ErrorCode> {
+    let code = code.trim().to_owned();
+    let key = [browser.as_bytes(), challenge.as_bytes(), code.as_bytes()];
+    let tap = Taps::of(app, app.keys.mac("tap", &key));
+    // Two presses at once: the second waits for the first.
+    let mut done = tap.lock_owned().await;
+    if let Some(cookie) = &*done {
+        return Ok(cookie.clone());
+    }
+    let (app, parts) = (app.clone(), parts.clone());
+    // A task of its own. The browser hangs up on the first of two presses, and that must not stop
+    // the sign-in between using the code and keeping the answer.
+    let sign_in = tokio::spawn(async move {
+        let secret = Secret::Code {
+            challenge,
+            code: &code,
+        };
+        let (_, cookie) = finish_login(&app, &parts, secret).await?;
+        *done = Some(cookie.clone());
+        Ok(cookie)
+    });
+    sign_in.await.map_err(|_| ErrorCode::Unavailable)?
 }
 
 pub(crate) enum Secret<'a> {
@@ -850,8 +966,6 @@ pub(crate) async fn finish_login(
         }
     }
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    // Whoever is being removed right now gets no session that a later invitation would revive.
-    crate::oauth::lock_workspace(&mut tx, workspace).await?;
     // The deadline holds here too, however long this waited for a connection.
     let consumed = sqlx::query(
         "UPDATE auth_challenges SET state='consumed',consumed_at=now()
@@ -877,9 +991,7 @@ pub(crate) async fn finish_login(
     };
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2 AND a.enabled
-           AND a.archived_at IS NULL AND a.verified_email IS NOT NULL
-           AND (lower(a.verified_email)=$3 OR EXISTS (SELECT FROM kept k WHERE k.workspace_id=$1
-             AND k.actor_id=$2 AND k.email=$3 AND k.opened_at IS NULL))
+           AND a.archived_at IS NULL AND lower(a.verified_email)=$3
            AND NOT EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=$1 AND lower(r.email)=$3))",
     )
     .bind(workspace)
@@ -891,15 +1003,8 @@ pub(crate) async fn finish_login(
     if !allowed {
         return Err(ErrorCode::Unauthenticated);
     }
-    let opened = people::proven(&mut tx, workspace, actor, &email).await?;
-    let cookie = open_browser_session(app, &mut tx, workspace, actor).await?;
+    let cookie = open_browser_session(app, parts, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
-    if let Some((ended, hint)) = opened {
-        for connection in ended {
-            app.forget(connection);
-        }
-        app.core.publish_hint(hint);
-    }
     tracing::info!(target: "security", %workspace, %actor, "signed in");
     Ok((actor, cookie))
 }
@@ -954,6 +1059,7 @@ pub(crate) fn handle(name: &str) -> String {
 
 pub(crate) async fn open_browser_session(
     app: &App,
+    parts: &Parts,
     tx: &mut Tx<'_>,
     workspace: Id,
     actor: Id,
@@ -961,13 +1067,14 @@ pub(crate) async fn open_browser_session(
     let (connection, family) = (Id::new_v4(), Id::new_v4());
     sqlx::query(
         "INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key,scopes)
-         VALUES($1,$2,$3,'Browser',$4,'',$5)",
+         VALUES($1,$2,$3,$6,$4,'',$5)",
     )
     .bind(workspace)
     .bind(connection)
     .bind(actor)
     .bind(WEB_CLIENT)
     .bind(SCOPES.map(str::to_owned).to_vec())
+    .bind(crate::html::browser_label(parts))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -1010,6 +1117,9 @@ struct EmailInput {
     next: Option<String>,
 }
 async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     let input: EmailInput = fields(&parts.headers, &body).await?;
     let next = input.next.as_deref().filter(|path| {
@@ -1022,7 +1132,7 @@ async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem
     if next.is_none() && input.next.is_some() {
         return Err(ErrorCode::InvalidInput.into());
     }
-    let id = start_login(&app, &parts, &input.email, input.workspace, next).await?;
+    let id = start_login(&app, &parts, &input.email, input.workspace, next, None).await?;
     let body = serde_json::json!({
         "challenge_id": id, "expires_in": 600,
         "message": "If this address has access, a code is on its way.",
@@ -1040,6 +1150,9 @@ struct VerifyInput {
     token: Option<String>,
 }
 async fn verify(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     // Keeps another site from signing this browser in as somebody else.
     if !same_origin(&app, &parts.headers) {

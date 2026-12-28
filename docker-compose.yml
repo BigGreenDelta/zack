@@ -1,8 +1,8 @@
 # Zack v2 and Postgres on this computer:
 #
 #   docker compose up --build -d --wait
-#   docker compose logs zack          # open the link in here: you are the owner
-#                                     # sign-in codes are printed here too
+#   open http://localhost:3000        # any email address, the first one becomes the owner
+#   docker compose logs zack          # sign-in codes are printed here
 #
 # ZACK_DEV_MODE uses a public vault key and prints sign-in codes. Never store
 # real secrets here, and keep both ports bound to 127.0.0.1.

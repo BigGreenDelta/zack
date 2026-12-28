@@ -1,8 +1,8 @@
 //! Questions, handoffs, takeovers and the inbox that carries them.
 
 use crate::access::{
-    Cursor, Get, Viewer, actor_sees_issue, check_proof, db, json, now, object, page_size, person,
-    redact, resolve, total, unjson, visible, wire, withheld,
+    Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
+    object, page_size, person, redact, resolve, total, unjson, visible, wire, withheld,
 };
 use crate::auth::{mac, process_key};
 use crate::sync::{Audience, Frame, batch_changed};
@@ -16,14 +16,18 @@ use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 /// Private keys inside the stored body. The public body never carries them.
 const WANTED: &str = "_key_batch";
 const RELEASED: &str = "_released";
+/// Inside the stored outcome. An `Outcome` cannot carry it, older listeners refuse new fields there.
+const LATE: &str = "late_at";
 
 /// A deadline that passed before the sweep ran already counts for every reader.
+/// `r` is the request.
 macro_rules! effective {
     () => {
         "CASE WHEN r.deadline<=clock_timestamp() AND r.state IN ('pending','open','pending_release','released')
               THEN CASE WHEN r.kind='ask' AND r.body->>'fallback' IS NOT NULL THEN 'fallback' ELSE 'expired' END ELSE r.state END"
     };
 }
+pub(crate) use effective;
 macro_rules! columns {
     () => {
         concat!(
@@ -469,6 +473,7 @@ async fn card(
                 options,
                 recommended,
                 fallback,
+                ..
             } => {
                 let mut changes = vec![];
                 if let Some(options) = options {
@@ -740,6 +745,7 @@ pub(crate) async fn versioned(
             body: RequestBody::Restricted { capability },
             card: None,
             outcome: None,
+            late_at: None,
             ..saved
         });
     }
@@ -819,6 +825,10 @@ async fn whole(
         } else {
             None
         },
+        late_at: match r.outcome.as_ref().and_then(|o| o.get(LATE)) {
+            Some(at) if full => Some(unjson(at.clone())?),
+            _ => None,
+        },
         url: format!("/requests/{}", r.id),
     })
 }
@@ -873,6 +883,51 @@ pub(crate) async fn unread(
         }
     }
     Ok(out)
+}
+
+/// Settled requests of this connection that nobody there has read, latest first: id,
+/// state, time, what it was about, and the number of the issue that waits.
+pub(crate) async fn answered(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    limit: i64,
+) -> Result<Vec<(Id, String, Time, String, Option<i64>)>, ErrorCode> {
+    // What the deadline decided counts from the deadline, also before the sweep notes it.
+    let found: Vec<(Id, Time, Option<i64>)> = sqlx::query_as(concat!(
+        "SELECT id,at,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=issue_id)
+         FROM (SELECT r.*,",
+        effective!(),
+        " AS effective,CASE WHEN r.state<>",
+        effective!(),
+        " THEN r.deadline ELSE r.updated_at END AS at FROM requests r
+             WHERE r.workspace_id=$1 AND r.archived_at IS NULL AND r.read_at IS NULL
+               AND (r.requester_connection_id=$2 OR r.claimant_connection_id=$2)
+               AND r.body->>'notice' IS DISTINCT FROM 'true') r
+         WHERE (requester_connection_id=$2 AND effective NOT IN ('pending','open','pending_release','released','withdrawn','expired')
+             OR claimant_connection_id=$2 AND effective='released')
+           AND at>clock_timestamp()-interval '7 days'
+         ORDER BY at DESC,id LIMIT $3",
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.connection)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let ids: Vec<Id> = found.iter().map(|(id, ..)| *id).collect();
+    let requests = requests(tx, viewer, &ids).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|(id, at, number)| {
+            let r = requests.iter().find(|r| r.id == id)?;
+            let state = crate::access::wire(&r.state);
+            let about = r
+                .card
+                .as_ref()
+                .map_or_else(String::new, |c| c.summary.clone());
+            Some((id, state, at, about, r.issue.and(number)))
+        })
+        .collect())
 }
 
 // ---- Lists ----
@@ -995,7 +1050,14 @@ fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
             "Suggested change".to_owned(),
             json(&v.patch)?,
         ),
+        TypedInput::IssueTransition(v) => (
+            object("issue", v.id),
+            "Suggested to cancel".to_owned(),
+            json(v)?,
+        ),
         TypedInput::PageSave(v) => (object("page", v.id), v.title.clone(), json(v)?),
+        TypedInput::ProjectSave(v) => (object("project", v.id), v.name.clone(), json(v)?),
+        TypedInput::LabelSave(v) => (object("label", v.id), v.name.clone(), json(v)?),
     };
     let bookkeeping = ["id", "expected", "evidence", "mode"];
     Ok(Card {
@@ -1311,6 +1373,7 @@ pub async fn request_ask(
             .as_ref()
             .is_some_and(|r| !options.contains(r))
         || input.fallback.as_ref().is_some_and(|f| f.trim().is_empty())
+        || input.notice && (!options.is_empty() || input.fallback.is_some())
     {
         return Err(InvalidInput);
     }
@@ -1338,6 +1401,7 @@ pub async fn request_ask(
         options: input.options,
         recommended: input.recommended,
         fallback: input.fallback,
+        notice: input.notice,
     };
     let new = New {
         id: input.id,
@@ -1648,8 +1712,8 @@ pub async fn request_answer(
         }
         Reply::Snooze { .. } => return Err(InvalidInput),
     };
-    // Only key.grant decides about keys.
-    if r.kind == RequestKind::Key {
+    // Only key.grant decides about keys, and a notice decides nothing.
+    if r.kind == RequestKind::Key || r.body["notice"] == true {
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
@@ -1660,7 +1724,11 @@ pub async fn request_answer(
         r.body[RELEASED] = true.into();
     }
     if let Reply::Answer { text } = &input.reply {
-        r.outcome = Some(serde_json::json!({ "text": text }));
+        let mut outcome = serde_json::json!({ "text": text });
+        if before == RequestState::Fallback {
+            outcome[LATE] = json(&time)?;
+        }
+        r.outcome = Some(outcome);
     }
 
     let mut frame = Frame::default();
@@ -1878,7 +1946,7 @@ pub async fn request_takeover(
 pub async fn request_deliver(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    input: RequestDeliverInput,
+    mut input: RequestDeliverInput,
 ) -> Result<RequestDeliverOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let mut r = lock(tx, &viewer, input.id).await?;
@@ -1893,7 +1961,22 @@ pub async fn request_deliver(
     };
     let mut ctx = r.context(&viewer, now(tx).await?, input.expected);
     ctx.pending_child = pending_child(tx, viewer.workspace, r.id).await?;
-    ctx.proof_valid = check_proof(tx, &viewer, Some(&input.evidence), private).await? == Some(true);
+    ctx.proof_valid =
+        check_proof(tx, &viewer, Some(&mut input.evidence), private).await? == Some(true);
+    // The proof is for whoever asked, or the person behind them. Another request they may not read
+    // tells them nothing.
+    if let Ref::Object { kind, id } = &input.evidence.source_ref
+        && kind == "request"
+        && *id != r.id
+    {
+        let asked = Viewer {
+            actor: r.requester,
+            owner: accountable(tx, viewer.workspace, r.requester).await?,
+            delegated: true,
+            ..viewer.clone()
+        };
+        ctx.proof_valid &= !concealed(tx, &asked, &input.evidence.source_ref).await?;
+    }
     let form = match input.result {
         Delivery::Text { .. } => Form::Text,
         Delivery::Credential { .. } => Form::Credential,
@@ -2009,77 +2092,6 @@ pub async fn request_stop(
     frame.signal(event, SignalKind::Outcome, r.subject(), None, told, None);
     frame.stage(tx, call.auth).await?;
     answer(tx, &viewer, r.id).await
-}
-
-/// Somebody was removed, with their agents: `gone`, who are switched off already. What waited for
-/// them goes back to whoever asked, with a word about why. Work they had taken from everybody is
-/// open again. The caller holds the workspace lock and takes the sequence number.
-pub async fn departed(
-    tx: &mut Tx<'_>,
-    origin: crate::sync::Origin,
-    name: &str,
-    gone: &[Id],
-) -> Result<(), ErrorCode> {
-    let workspace = origin.workspace;
-    let waiting: Vec<Id> = sqlx::query_scalar(
-        "SELECT id FROM requests WHERE workspace_id=$1 AND state IN ('pending','open','pending_release','released')
-           AND (target_id=ANY($2) OR claimed_by=ANY($2)) ORDER BY parent_id NULLS FIRST,created_at,id",
-    )
-    .bind(workspace)
-    .bind(gone)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let note = format!("{name} is no longer here.");
-    for id in waiting {
-        let mut r = one(tx, workspace, id).await?;
-        let before = r.stored;
-        // One that hung on another may have ended with it.
-        if !live(before) {
-            continue;
-        }
-        let mut frame = Frame::default();
-        let batch = r.key_batch;
-        let again = r.kind == RequestKind::Handoff && r.target.is_none();
-        r.snoozed_until = None;
-        r.state = if again {
-            r.claimant = None;
-            r.claimant_connection = None;
-            r.key_batch = None;
-            if let Some(body) = r.body.as_object_mut() {
-                body.remove(RELEASED);
-            }
-            RequestState::Open
-        } else {
-            r.outcome = Some(serde_json::json!({ "text": note }));
-            RequestState::Rejected
-        };
-        let mut r = save(tx, workspace, &r).await?;
-        if r.kind == RequestKind::Key {
-            // The revision of a key request stays in lockstep with its batch.
-            sqlx::query(
-                "UPDATE key_batches SET state='rejected',rev=rev+1,updated_at=clock_timestamp()
-                 WHERE workspace_id=$1 AND id=$2 AND state='pending'",
-            )
-            .bind(workspace)
-            .bind(r.id)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        }
-        let event = moved(&mut frame, "request.return", Some(before), &r, vec![])?;
-        let (kind, text, to) = if again {
-            let others = eligible(tx, workspace, &r).await?;
-            (SignalKind::Handoff, None, others)
-        } else {
-            (SignalKind::Outcome, Some(note.clone()), vec![r.requester])
-        };
-        frame.signal(event, kind, r.subject(), text, to, None);
-        r.key_batch = batch;
-        close(tx, workspace, &mut frame, event, &r, true).await?;
-        frame.stage(tx, origin).await?;
-    }
-    Ok(())
 }
 
 /// Close one overdue request under the workspace lock. Returns false when nothing was due.

@@ -61,7 +61,7 @@ pub fn normalize_origin(url: &str) -> Result<String> {
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map_or_else(|| "this".into(), |u| u.origin().ascii_serialization());
     let bad = |why: &str| Error::invalid(format!("Cannot use {shown} as the Zack URL. {why}"));
-    let parsed = parsed.ok_or_else(|| bad("Example: https://zack.artesiana.de"))?;
+    let parsed = parsed.ok_or_else(|| bad("Example: https://zack.example.com"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(bad("Leave out user name and password."));
     }
@@ -69,7 +69,7 @@ pub fn normalize_origin(url: &str) -> Result<String> {
         "https" if parsed.host_str().is_some() => {}
         "http" if is_loopback(&parsed) => {}
         "http" => return Err(bad("Use https outside this machine.")),
-        _ => return Err(bad("Example: https://zack.artesiana.de")),
+        _ => return Err(bad("Example: https://zack.example.com")),
     }
     Ok(parsed.origin().ascii_serialization())
 }
@@ -149,8 +149,6 @@ impl Drop for TokenReply {
 pub struct OauthError {
     pub status: u16,
     pub code: String,
-    /// The server that refused.
-    pub origin: String,
     pub retry_after: Option<Duration>,
 }
 impl OauthError {
@@ -161,9 +159,6 @@ impl OauthError {
             ("invalid_client", _) => "the server does not accept this installation".into(),
             ("invalid_request", _) => "the server did not accept the request".into(),
             ("invalid_scope", _) => "the requested access is not available".into(),
-            ("sign_in_first", _) => {
-                format!("nobody is here yet. Open {} and sign in first", self.origin)
-            }
             ("access_denied", _) => "the request was declined".into(),
             ("expired_token", _) => "the code expired".into(),
             ("slow_down", _) | (_, 429) => "the server is limiting sign-in requests".into(),
@@ -255,7 +250,6 @@ async fn post_form<T: DeserializeOwned>(
     let error = &value["error"];
     Ok(Posted::Refused(OauthError {
         status,
-        origin,
         code: error
             .as_str()
             .or_else(|| error["code"].as_str())
@@ -339,6 +333,15 @@ pub struct Reply {
     pub body: Value,
     /// HTTP 202: a card is waiting for review.
     pub staged: bool,
+}
+impl From<Value> for Reply {
+    /// What this program put together itself.
+    fn from(body: Value) -> Self {
+        Self {
+            body,
+            staged: false,
+        }
+    }
 }
 impl Reply {
     pub fn data(&self) -> &Value {

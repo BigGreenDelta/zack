@@ -66,12 +66,6 @@ impl Res {
         let at = self.body.find(&start).expect(name) + start.len();
         self.body[at..].split('"').next().unwrap().into()
     }
-    /// What the address field is filled with.
-    fn hidden_email(&self) -> String {
-        let field = self.body.split("name=\"email\"").nth(1).expect("a field");
-        let value = field.split("value=\"").nth(1).expect("a value");
-        value.split('"').next().unwrap().into()
-    }
     /// The path of the link that the page shows once.
     fn link(&self) -> String {
         let start = format!("{ORIGIN}/join/");
@@ -133,7 +127,7 @@ impl Lab {
             .await
             .unwrap();
         // The login that serves requests finds its workspace on its own.
-        let ws = people::home(&runtime).await.unwrap().expect("a workspace");
+        let ws = people::home(&runtime).await.unwrap();
         let mut core = Core::new(runtime, Some(VaultRoot::new(1, [42; 32])));
         core.public_origin = ORIGIN.into();
         core.dev_mode = dev;
@@ -277,6 +271,11 @@ impl Lab {
             .await
             .unwrap()
     }
+    /// The owner opens the page of this person and removes them.
+    async fn remove(&self, id: Id, by: &str) {
+        let path = format!("/people/{id}");
+        self.act(&path, by, &[("action", "remove")]).await.is(303);
+    }
     async fn count(&self, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
     }
@@ -302,8 +301,9 @@ impl Lab {
         let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
         let asked = self.ask_device(&key).await.is(200).json();
-        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
-        self.act(&path, cookie, &[("action", "approve")])
+        let path = card_of(&asked);
+        let typed = asked["user_code"].as_str().unwrap();
+        self.act(&path, cookie, &[("action", "approve"), ("code", typed)])
             .await
             .is(303);
         let code = asked["device_code"].as_str().unwrap();
@@ -394,6 +394,11 @@ impl Agent {
     }
 }
 
+/// The path of the page where this request is approved, as the asking computer shows it.
+fn card_of(asked: &Value) -> String {
+    let link = asked["verification_uri_complete"].as_str().unwrap();
+    link.strip_prefix(ORIGIN).unwrap().into()
+}
 fn form(fields: &[(&str, &str)]) -> String {
     let escape = |text: &str| -> String {
         text.bytes()
@@ -421,6 +426,8 @@ fn check_page(name: &str, page: &Res) {
     assert_eq!(page.header("referrer-policy"), "no-referrer", "{name}");
     assert_eq!(page.header("x-frame-options"), "DENY", "{name}");
 }
+/// People who have joined.
+const JOINED: &str = "SELECT count(*) FROM actors WHERE verified_email IS NOT NULL";
 const GONE: &str = "This link does not work";
 const ME: [(&str, &str); 2] = [("name", "Mara"), ("email", "mara@example.test")];
 
@@ -433,7 +440,7 @@ async fn whoever_opens_the_start_link_is_the_owner() {
     let page = lab.get(&path, "").await.is(200);
     check_page("start", &page);
     let done = lab.join_from(&page, &path, &ME).await.is(303);
-    assert_eq!(done.header("location"), "/download");
+    assert_eq!(done.header("location"), "/");
     let set = done.header("set-cookie");
     assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"));
     let cookie = done.cookie("zack_session");
@@ -504,17 +511,17 @@ async fn a_start_link_ends_after_an_hour_and_with_the_next_start() {
 
     let page = lab.get(&path, "").await.is(200);
     let hour: bool = sqlx::query_scalar(
-        "SELECT expires_at BETWEEN now()+interval '59 minutes' AND now()+interval '1 hour' FROM invites",
+        "SELECT expires_at BETWEEN now()+interval '59 minutes' AND now()+interval '1 hour' FROM invites WHERE revoked_at IS NULL",
     )
     .fetch_one(&lab.pool)
     .await
     .unwrap();
     assert!(hour);
-    lab.exec("UPDATE invites SET expires_at=now()-interval '1 second'")
+    lab.exec("UPDATE invites SET expires_at=now()-interval '1 second' WHERE revoked_at IS NULL")
         .await;
     lab.get(&path, "").await.is(404).says(GONE);
     lab.join_from(&page, &path, &ME).await.is(404).says(GONE);
-    assert_eq!(lab.count("SELECT count(*) FROM actors").await, 0);
+    assert_eq!(lab.count(JOINED).await, 0);
     lab.done().await;
 }
 
@@ -531,7 +538,7 @@ async fn guessing_and_scanning_use_nothing_up() {
     lab.submit(&path, "", &[("action", "join"), ME[0], ME[1]])
         .await
         .is(403);
-    assert_eq!(lab.count("SELECT count(*) FROM actors").await, 0);
+    assert_eq!(lab.count(JOINED).await, 0);
     let digest: Vec<u8> = sqlx::query_scalar("SELECT lookup_digest FROM invites")
         .fetch_one(&lab.pool)
         .await
@@ -596,75 +603,15 @@ async fn an_empty_server_says_where_its_link_is() {
     let front = lab.get("/", "").await.is(200).says("log");
     assert!(!front.body.contains("name=\"email\""));
     check_page("front, nobody yet", &front);
-    // The command gets the way out, not a fault of the server.
-    let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
-    let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
-    let refused = lab.ask_device(&key).await.is(400).json();
-    assert_eq!(refused["error"], "sign_in_first");
-    assert_eq!(
-        refused["error_description"],
-        format!("Open {ORIGIN} and sign in first.")
-    );
     lab.owner().await;
-    lab.ask_device(&key).await.is(200);
+    let front = lab.get("/", "").await.is(200);
+    assert!(front.body.contains("name=\"email\""));
     lab.done().await;
 }
 
-/// Two quick presses on "Send code" made two workspaces.
+/// Managed databases hand out a login that owns the tables and is bound by row security.
 #[tokio::test]
-async fn two_first_requests_make_one_workspace() {
-    let (admin, database, pool) = database().await;
-    let options = admin
-        .parse::<PgConnectOptions>()
-        .unwrap()
-        .database(&database);
-    for role in [None, Some("zack_runtime")] {
-        let options = match role {
-            Some(role) => options.clone().options([("role", role)]),
-            None => options.clone(),
-        };
-        let shared = PgPoolOptions::new()
-            .max_connections(8)
-            .connect_with(options)
-            .await
-            .unwrap();
-        let mut core = Core::new(shared.clone(), Some(VaultRoot::new(1, [42; 32])));
-        core.public_origin = ORIGIN.into();
-        core.dev_mode = true;
-        let router = build_router_with(Arc::new(core), ServerConfig::default());
-        let press = || async {
-            let request = Request::post("/api/auth/email")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "email": "mara@example.test" }).to_string(),
-                ));
-            router.clone().oneshot(request.unwrap()).await.unwrap()
-        };
-        let all = tokio::join!(press(), press(), press(), press());
-        for reply in [all.0, all.1, all.2, all.3] {
-            assert_eq!(reply.status(), 200);
-        }
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(n, 1);
-        shared.close().await;
-        sqlx::query("TRUNCATE workspaces CASCADE")
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    pool.close().await;
-    let root = PgPool::connect(&admin).await.unwrap();
-    sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
-        .execute(&root)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn the_server_knows_its_only_workspace() {
+async fn the_server_finds_the_workspace_with_people() {
     let (admin, name, pool) = database().await;
     let runtime = admin
         .parse::<PgConnectOptions>()
@@ -672,39 +619,53 @@ async fn the_server_knows_its_only_workspace() {
         .database(&name)
         .options([("role", "zack_runtime")]);
     let runtime = PgPool::connect_with(runtime).await.unwrap();
-    let made = people::home(&pool).await.unwrap().unwrap();
-    assert_eq!(people::home(&pool).await.unwrap(), Some(made));
-    assert_eq!(people::home(&runtime).await.unwrap(), Some(made));
-    // An import fills another one while the first is still empty: that one is meant.
-    let person = "INSERT INTO actors(workspace_id,name,handle,kind) VALUES($1,'a','a','human')";
-    let add = |slug: &'static str| {
-        let pool = pool.clone();
-        async move {
-            let id: Id = sqlx::query_scalar("INSERT INTO workspaces(slug) VALUES($1) RETURNING id")
-                .bind(slug)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            sqlx::query(person).bind(id).execute(&pool).await.unwrap();
-            id
-        }
+    let (a, b) = tokio::join!(people::home(&runtime), people::home(&runtime));
+    let made = a.unwrap();
+    assert_eq!(b.unwrap(), made, "two starts at once make one");
+    assert!(
+        people::start_link(&runtime, ORIGIN, made)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let add = async |slug: &str| {
+        let id: Id = sqlx::query_scalar("INSERT INTO workspaces(slug) VALUES($1) RETURNING id")
+            .bind(slug)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO actors(workspace_id,name,handle,kind) VALUES($1,'a','a','human')")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        id
     };
+    // An import fills another one while the first still waits for its owner: that one is meant, and
+    // it never gets an owner by a link.
     let imported = add("imported").await;
-    assert_eq!(people::home(&pool).await.unwrap(), Some(imported));
-    assert_eq!(people::home(&runtime).await.unwrap(), Some(imported));
+    for login in [&pool, &runtime] {
+        assert_eq!(people::home(login).await.unwrap(), imported);
+        assert!(
+            people::start_link(login, ORIGIN, imported)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            people::start_link(login, ORIGIN, Id::new_v4())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
     // With two in use nobody can tell, so the server does not pick one.
     add("second").await;
-    assert_eq!(people::home(&pool).await.unwrap(), None);
-    assert_eq!(people::home(&runtime).await.unwrap(), None);
-    // It has people, so it does not send anybody to its log.
-    let mut core = Core::new(runtime.clone(), Some(VaultRoot::new(1, [42; 32])));
-    core.public_origin = ORIGIN.into();
-    let front = build_router_with(Arc::new(core), ServerConfig::default())
-        .oneshot(Request::get("/").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let front = to_bytes(front.into_body(), usize::MAX).await.unwrap();
-    assert!(!String::from_utf8_lossy(&front).contains("Nobody is here yet"));
+    for login in [&pool, &runtime] {
+        let error = people::home(login).await.unwrap_err();
+        assert!(error.contains("ZACK_WORKSPACE_ID"), "{error}");
+    }
+    runtime.close().await;
     pool.close().await;
     let root = PgPool::connect(&admin).await.unwrap();
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
@@ -741,8 +702,7 @@ async fn a_colleague_joins_with_one_link() {
         .join_from(&page, &path, &[("email", "noor@example.test")])
         .await
         .is(303);
-    // Everybody gets the same page with the one command to install.
-    assert_eq!(done.header("location"), "/download");
+    assert_eq!(done.header("location"), "/");
     let cookie = done.cookie("zack_session");
     lab.get("/", &cookie).await.is(200).says("Call the bakery");
     lab.get(&path, "").await.is(404).says(GONE);
@@ -774,13 +734,14 @@ async fn one_form_is_one_invitation() {
     ];
     let first = lab.submit("/people", &owner, &fields).await.is(200).link();
     let second = lab.submit("/people", &owner, &fields).await.is(200).link();
-    assert_eq!(first, second);
+    // Only the newer link works, and both are the same person.
+    lab.get(&first, "").await.is(404).says(GONE);
     let humans = "SELECT count(*) FROM actors WHERE kind='human'";
     assert_eq!(lab.count(humans).await, 2);
-    lab.join(&first, &[("email", "noor@example.test")])
+    lab.join(&second, &[("email", "noor@example.test")])
         .await
         .is(303);
-    lab.submit("/people", &owner, &fields).await.is(409);
+    lab.submit("/people", &owner, &fields).await.is(404);
     // Another colleague of the same name is another person.
     let other = lab.invite(&owner, "Noor", "member", "").await;
     assert_ne!(first, other);
@@ -839,9 +800,7 @@ async fn used_expired_and_revoked_links_answer_alike() {
     );
     // Taking the person off the list ends the link too.
     let page = lab.get(&second, "").await.is(200);
-    lab.act(&own, &owner, &[("action", "remove_now")])
-        .await
-        .is(303);
+    lab.act(&own, &owner, &[("action", "remove")]).await.is(303);
     assert_eq!(
         lab.join_from(&page, &second, &email).await.is(404).body,
         unknown
@@ -909,6 +868,16 @@ async fn a_link_never_opens_somebody_elses_account() {
         ];
         lab.act("/people", &owner, &fields).await.is(409);
     }
+    // Nor can it be promised to one person and used by another.
+    lab.invite(&owner, "Bob", "member", "bob@example.test")
+        .await;
+    lab.join(&path, &[("email", "bob@example.test")])
+        .await
+        .is(409);
+    // An owner gets no link that signs in as somebody who has joined.
+    lab.act(&format!("/people/{finn}"), &owner, &[("action", "link")])
+        .await
+        .is(404);
     // Before they join, nobody can sign in as an invited person.
     assert_eq!(
         lab.count("SELECT count(*) FROM actors WHERE name='Noor' AND verified_email IS NULL")
@@ -918,106 +887,61 @@ async fn a_link_never_opens_somebody_elses_account() {
     lab.done().await;
 }
 
-fn mail() -> ServerConfig {
-    ServerConfig {
-        resend_api_key: Some("not-a-key".into()),
-        mail_from: Some("zack@example.test".into()),
-        // Nothing listens there, and nothing leaves this machine.
-        mail_api: Some("http://127.0.0.1:9".into()),
-        ..ServerConfig::default()
-    }
-}
-/// With mail set up, holding the link is not enough: the address has to be theirs.
+/// Signed in, a link for somebody else is only passed on.
 #[tokio::test]
-async fn with_mail_a_forwarded_link_needs_the_address() {
-    let lab = Lab::with(mail(), false).await;
-    // The first owner needs no mail even then, however often they press.
-    let start = lab.start_link().await;
-    let page = lab.get(&start, "").await.is(200);
-    lab.join_from(&page, &start, &ME).await.is(303);
-    let owner = lab
-        .join_from(&page, &start, &ME)
-        .await
-        .is(303)
-        .cookie("zack_session");
-    let path = lab
-        .invite(&owner, "Noor", "member", "noor@example.test")
-        .await;
-    let page = lab.get(&path, "").await.is(200);
-    let code = lab
-        .join_from(&page, &path, &[("email", "thief@example.test")])
-        .await
-        .is(200)
-        .says("Six-digit code")
-        .says("noor@example.test");
-    assert!(!code.body.contains("thief"));
-    let challenge = code.hidden("challenge");
-    let csrf = code.hidden("csrf");
-    let cookie = page.cookie("zack_pre");
-    let answer = |code: String| {
-        let (lab, path, cookie, challenge, csrf) = (&lab, &path, &cookie, &challenge, &csrf);
-        async move {
-            let fields = [
-                ("csrf", csrf.as_str()),
-                ("action", "verify"),
-                ("challenge", challenge.as_str()),
-                ("otp", code.as_str()),
-            ];
-            lab.submit(path, cookie, &fields).await
-        }
-    };
-    answer("00000x".into()).await.is(401);
-    let digest: Vec<u8> = sqlx::query_scalar("SELECT verifier_digest FROM auth_challenges")
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
-    let id: Id = challenge.parse().unwrap();
-    let right = mailed_code(id, &digest);
-    // It is a code for this link, not a sign-in of its own.
-    let body = json!({ "challenge_id": id, "code": right });
-    let other = Request::post("/api/auth/verify").header(header::CONTENT_TYPE, "application/json");
-    lab.send(other.body(Body::from(body.to_string())).unwrap())
-        .await
-        .is(401);
-    lab.exec("UPDATE auth_challenges SET state='pending',consumed_at=NULL,attempts=0")
-        .await;
-    // Nor for another link.
-    let elsewhere = lab.invite(&owner, "Finn", "owner", "").await;
-    let page = lab.get(&elsewhere, "").await;
-    let fields = [
-        ("csrf", page.hidden("csrf")),
-        ("action", "verify".into()),
-        ("challenge", challenge.clone()),
-        ("otp", right.clone()),
-    ];
-    let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    lab.submit(&elsewhere, &page.cookie("zack_pre"), &fields)
-        .await
-        .is(401);
-    answer(right).await.is(303).cookie("zack_session");
-    // Five wrong tries end a code.
-    let page = lab.get(&elsewhere, "").await;
-    let sent = lab
-        .join_from(&page, &elsewhere, &[("email", "finn@example.test")])
-        .await
-        .is(200);
-    for _ in 0..7 {
-        let fields = [
-            ("csrf", sent.hidden("csrf")),
-            ("action", "verify".into()),
-            ("challenge", sent.hidden("challenge")),
-            ("otp", "nope".into()),
-        ];
-        let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        lab.submit(&elsewhere, &page.cookie("zack_pre"), &fields)
-            .await
-            .is(401);
-    }
-    assert_eq!(
-        lab.count("SELECT max(attempts)::bigint FROM auth_challenges")
-            .await,
-        5
+async fn the_owner_does_not_become_the_colleague() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let path = lab.invite(&owner, "Noor", "member", "").await;
+    let page = lab.get(&path, &owner).await.is(200);
+    check_page("for somebody else", &page);
+    assert!(
+        !page
+            .says("This link is for Noor")
+            .body
+            .contains("value=\"join\"")
     );
+    lab.join(&path, &[("email", "noor@example.test")])
+        .await
+        .is(303);
+    lab.done().await;
+}
+
+/// The server of a company has a certificate, and its cookies have other names than a local one.
+#[tokio::test]
+async fn joining_works_over_https() {
+    let mut lab = Lab::new().await;
+    let start = lab.start_link().await;
+    let mut core = Core::new(lab.runtime().await, Some(VaultRoot::new(1, [42; 32])));
+    core.public_origin = "https://zack.example.test".into();
+    let config = ServerConfig {
+        workspace: Some(lab.ws),
+        ..ServerConfig::default()
+    };
+    lab.router = build_router_with(Arc::new(core), config);
+    let join = async |path: &str, fields: &[(&str, &str)]| {
+        let page = lab.get(path, "").await.is(200);
+        let csrf = page.hidden("csrf");
+        let mut all = vec![("csrf", csrf.as_str()), ("action", "join")];
+        all.extend_from_slice(fields);
+        let done = lab
+            .submit(path, &page.cookie("__Host-zack_pre"), &all)
+            .await;
+        done.is(303).cookie("__Host-zack_session")
+    };
+    let owner = join(&start, &ME).await;
+    let fields = [
+        ("action", "invite"),
+        ("name", "Noor"),
+        ("role", "member"),
+        ("email", ""),
+    ];
+    let page = lab.act("/people", &owner, &fields).await.is(200);
+    let link = "https://zack.example.test/join/";
+    let at = page.body.find(link).expect("a link") + link.len();
+    let token = page.body[at..].split(['<', '"']).next().unwrap();
+    let noor = join(&format!("/join/{token}"), &[("email", "noor@example.test")]).await;
+    lab.get("/people", &noor).await.is(200);
     lab.done().await;
 }
 
@@ -1041,7 +965,7 @@ async fn only_an_owner_changes_who_is_here() {
             // Their own valid token, and the one of the owner.
             let own = lab.get("/", cookie).await.hidden("csrf");
             for csrf in [&own, &owners_form] {
-                for action in ["role", "remove", "remove_now", "link"] {
+                for action in ["role", "remove", "link"] {
                     let fields = [
                         ("csrf", csrf.as_str()),
                         ("action", action),
@@ -1095,7 +1019,7 @@ async fn an_agent_never_changes_who_is_here() {
                 let page = lab.send(request.body(Body::empty()).unwrap()).await;
                 // The list of people is for people.
                 assert!(!page.body.contains("mara@example.test"), "{path}");
-                for action in ["invite", "role", "link", "remove", "remove_now"] {
+                for action in ["invite", "role", "link", "remove"] {
                     let fields = [
                         ("csrf", csrf.as_str()),
                         ("action", action),
@@ -1150,7 +1074,7 @@ async fn forged_forms_change_nothing() {
     lab.submit(&start, "zack_pre=AAAAAAAAAAAAAAAAAAAAAA", &fields)
         .await
         .is(403);
-    assert_eq!(lab.count("SELECT count(*) FROM actors").await, 0);
+    assert_eq!(lab.count(JOINED).await, 0);
 
     let owner = lab.owner().await;
     let (noor, noors) = lab.colleague(&owner, "Noor", "member").await;
@@ -1161,7 +1085,7 @@ async fn forged_forms_change_nothing() {
     assert!(!foreign.body.contains("name=\"csrf\""));
     let before = lab.roster().await;
     for (path, csrf) in [("/people", &list), (own.as_str(), &person)] {
-        for action in ["invite", "role", "link", "remove", "remove_now"] {
+        for action in ["invite", "role", "link", "remove"] {
             let fields = |csrf| {
                 [
                     ("csrf", csrf),
@@ -1207,7 +1131,7 @@ async fn the_last_owner_stays() {
         .is(303);
     let before = lab.roster().await;
     for fields in [
-        &[("csrf", old.as_str()), ("action", "remove_now")][..],
+        &[("csrf", old.as_str()), ("action", "remove")][..],
         &[
             ("csrf", old.as_str()),
             ("action", "role"),
@@ -1226,10 +1150,7 @@ async fn the_last_owner_stays() {
         lab.get(&mara, &noors).await.hidden("csrf"),
     );
     let (a, b) = ([("csrf", a.as_str())], [("csrf", b.as_str())]);
-    let (a, b) = (
-        [a[0], ("action", "remove_now")],
-        [b[0], ("action", "remove_now")],
-    );
+    let (a, b) = ([a[0], ("action", "remove")], [b[0], ("action", "remove")]);
     let (a, b) = tokio::join!(lab.submit(&noor, &owner, &a), lab.submit(&mara, &noors, &b));
     let mut both = [a.status.as_u16(), b.status.as_u16()];
     both.sort();
@@ -1266,7 +1187,7 @@ async fn a_role_changes_at_once() {
     for (path, csrf) in [("/people", &list), (own.as_str(), &single)] {
         let actions: &[&str] = match path {
             "/people" => &["invite"],
-            _ => &["role", "link", "remove", "remove_now"],
+            _ => &["role", "link", "remove"],
         };
         for action in actions {
             let fields = [
@@ -1288,13 +1209,72 @@ async fn a_role_changes_at_once() {
             .await
             .is(400);
     }
-    let roles: Value = sqlx::query_scalar(
-        "SELECT jsonb_agg(safe_changes->0->>'after' ORDER BY sync_seq) FROM audit_events WHERE op='person.role'",
+    // A name that reads as another one.
+    for name in ["No\u{200B}or", "\u{202E}rooN", "Noor\nMara"] {
+        let fields = [("action", "invite"), ("name", name), ("role", "member")];
+        lab.act("/people", &owner, &fields).await.is(409);
+    }
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT op FROM audit_events WHERE op LIKE 'person.role%' ORDER BY sync_seq",
     )
-    .fetch_one(&lab.pool)
+    .fetch_all(&lab.pool)
     .await
     .unwrap();
-    assert_eq!(roles, json!(["owner", "member"]));
+    assert_eq!(roles, ["person.role.owner", "person.role.member"]);
+    lab.done().await;
+}
+
+/// One press agrees to the computer the browser is on. The program there comes for its answer a
+/// moment later, and in between that person can be removed.
+#[tokio::test]
+async fn a_press_from_before_a_removal_connects_nothing() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let (noor, session) = lab.colleague(&owner, "Noor", "member").await;
+    let state = "s".repeat(43);
+    let mut tries = vec![];
+    for _ in 0..2 {
+        let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+        let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
+        let public = keys::b64(key.public_key().as_ref());
+        let fields = [
+            ("client_id", "zack-cli"),
+            ("label", "laptop"),
+            ("proof_public_key", public.as_str()),
+            ("code_challenge", &challenge),
+            ("redirect_uri", "http://127.0.0.1:41000/zack"),
+            ("state", &state),
+        ];
+        let request = Request::post("/oauth/device/code").header(header::CONTENT_TYPE, FORM);
+        let request = request.body(Body::from(form(&fields))).unwrap();
+        let asked = lab.send(request).await.is(200).json();
+        let page = lab
+            .act(&card_of(&asked), &session, &[("action", "approve")])
+            .await
+            .is(200);
+        let code = page.body.split("?code=").nth(1).expect("a way back");
+        let code = code.split('&').next().unwrap().to_owned();
+        tries.push((key, asked, code));
+    }
+    let redeem = async |(key, asked, code): &(Ed25519KeyPair, Value, String)| {
+        let body = form(&[
+            ("grant_type", DEVICE),
+            ("client_id", "zack-cli"),
+            ("device_code", asked["device_code"].as_str().unwrap()),
+            ("code_verifier", VERIFIER),
+            ("code", code),
+        ]);
+        lab.proven(key, "/oauth/token", FORM, body, "", "").await
+    };
+    // It works while nothing happens to her.
+    redeem(&tries[0]).await.is(200);
+    lab.remove(noor, &owner).await;
+    let back = lab
+        .invite(&owner, "Noor", "member", "noor@example.test")
+        .await;
+    lab.join(&back, &[]).await.is(303);
+    redeem(&tries[1]).await.is(400);
     lab.done().await;
 }
 
@@ -1311,8 +1291,9 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
     let waiting = lab.ask_device(&key).await.is(200).json();
-    let path = format!("/connect/{}", waiting["user_code"].as_str().unwrap());
-    lab.act(&path, &session, &[("action", "approve")])
+    let path = card_of(&waiting);
+    let typed = waiting["user_code"].as_str().unwrap();
+    lab.act(&path, &session, &[("action", "approve"), ("code", typed)])
         .await
         .is(303);
     // A way back in that she prepared, and a form she still has open.
@@ -1334,35 +1315,10 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
         assert_eq!(reply.status(), 200);
         reply.into_body()
     };
-    // Keys: one collection the team uses, one that nobody else ever saw.
-    let mara = lab.person("Mara").await;
-    for (slug, others) in [("team", vec![mara]), ("own", vec![])] {
-        sqlx::query("INSERT INTO key_collections(workspace_id,slug,owner_id,purpose,visible_to,approvers) VALUES($1,$2,$3,'x',$4,$5)")
-            .bind(lab.ws)
-            .bind(slug)
-            .bind(noor)
-            .bind(&others)
-            .bind([others.clone(), vec![noor]].concat())
-            .execute(&lab.pool)
-            .await
-            .unwrap();
-    }
-
     lab.exec("UPDATE actors SET slack_user_id='U1' WHERE name='Noor'")
         .await;
-    let epoch = "SELECT access_epoch FROM workspaces";
-    let before = lab.count(epoch).await;
-    let own = format!("/people/{noor}");
-    let ask = lab
-        .act(&own, &owner, &[("action", "remove")])
-        .await
-        .is(200)
-        .says("Remove Noor?");
-    check_page("remove", &ask);
     lab.get("/api/v1/ops", &session).await.is(200);
-    lab.act(&own, &owner, &[("action", "remove_now")])
-        .await
-        .is(303);
+    lab.remove(noor, &owner).await;
 
     // Browser, agent, refresh, the open stream, the approved device and the prepared link.
     lab.get("/api/v1/ops", &session).await.is(401);
@@ -1408,707 +1364,192 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
         0
     );
 
-    // The work stays, and so do the keys the team used. The private ones stay closed.
+    // The work stays. An old button in Slack does not answer for her.
     let kept = "SELECT count(*) FROM issues WHERE title='Written by Noor' AND archived_at IS NULL";
     assert_eq!(lab.count(kept).await, 1);
-    let owner_of = |slug: &'static str| {
-        let pool = lab.pool.clone();
-        async move {
-            sqlx::query_as::<_, (Id, bool)>(
-                "SELECT owner_id,$2=ANY(visible_to||writers||approvers) FROM key_collections WHERE slug=$1",
-            )
-            .bind(slug)
-            .bind(noor)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
-    assert_eq!(owner_of("team").await, (mara, false));
-    assert_eq!(owner_of("own").await.0, noor);
-    assert!(lab.count(epoch).await > before, "every replica loads again");
-
-    // Invited again, she is the same person as before, as a plain member and only by the new link.
-    let path = lab
-        .act(&own, &owner, &[("action", "link")])
-        .await
-        .is(200)
-        .link();
-    // Not back yet, so an old Slack button does not answer for her.
-    let ready = "SELECT count(*) FROM actors WHERE name='Noor' AND (slack_user_id IS NOT NULL OR verified_email IS NOT NULL)";
+    let ready = "SELECT count(*) FROM actors WHERE name='Noor' AND (enabled OR slack_user_id IS NOT NULL OR verified_email IS NOT NULL)";
     assert_eq!(lab.count(ready).await, 0);
-    lab.get("/api/v1/ops", &session).await.is(401);
-    lab.op(&agent, "directory", json!({})).await.is(401);
-    let again = lab
-        .join(&path, &[("email", "other@example.test")])
-        .await
-        .is(303)
-        .cookie("zack_session");
-    lab.get("/api/v1/ops", &again).await.is(200);
-    lab.op(&agent, "directory", json!({})).await.is(401);
-    let row: (String, String) =
-        sqlx::query_as("SELECT role,verified_email FROM actors WHERE id=$1")
-            .bind(noor)
-            .fetch_one(&lab.pool)
-            .await
-            .unwrap();
-    assert_eq!(row, ("member".into(), "noor@example.test".into()));
+    lab.get(&format!("/people/{noor}"), &owner).await.is(404);
+    let list = lab.get("/people", &owner).await.is(200);
+    assert!(!list.body.contains("Noor"));
     lab.done().await;
 }
 
-/// Without mail, or with a dead address, no code reaches anybody. The machine of the server helps.
+/// What only the old one could see stays closed, for the new one and for everybody.
+#[tokio::test]
+async fn the_same_address_is_a_new_person_who_sees_nothing_old() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let (noor, session) = lab.colleague(&owner, "Noor", "admin").await;
+    let agent = lab.agent(&session).await;
+    let (issue, page) = (Id::new_v4(), Id::new_v4());
+    for (op, input) in [
+        (
+            "issue.create",
+            json!({ "id": issue, "mode": "commit",
+            "fields": { "title": "Medical note", "body": "diagnosis", "scope": "private" } }),
+        ),
+        (
+            "page.save",
+            json!({ "id": page, "expected": "0", "slug": "noor-diary", "title": "Diary",
+            "markdown": "diagnosis", "purpose": "knowledge", "scope": "private" }),
+        ),
+        (
+            "key.collection",
+            json!({ "id": Id::new_v4(), "expected": "0", "slug": "noor-personal",
+            "purpose": "own", "visible_to": [], "writers": [noor], "approvers": [noor] }),
+        ),
+        (
+            "view.save",
+            json!({ "id": Id::new_v4(), "expected": "0", "name": "Doctors", "filter": {},
+            "layout": "list", "visibility": "private" }),
+        ),
+    ] {
+        let done = lab.own_op(&session, op, input).await;
+        assert_eq!(done.status, 200, "{op}: {}", done.body);
+    }
+    // Every way a person reads, each with its own answer.
+    let seen = async |cookie: &str| {
+        let mut all = vec![
+            ("home", lab.get("/", cookie).await.body),
+            (
+                "sync",
+                lab.get("/api/v1/sync?since=0&limit=500", cookie).await.body,
+            ),
+        ];
+        for (op, input) in [
+            ("issue.get", json!({ "ref": format!("issue:{issue}") })),
+            ("page.get", json!({ "ref": format!("page:{page}") })),
+            ("key.list", json!({})),
+            ("search", json!({ "query": "diagnosis" })),
+        ] {
+            let found = lab.own_op(cookie, op, input).await.body;
+            all.push((op, found));
+        }
+        all
+    };
+    let old = ["Medical note", "Diary", "noor-personal", "Doctors"];
+    for (way, found) in seen(&session).await {
+        assert!(
+            old.iter().any(|word| found.contains(word)),
+            "{way}: {found}"
+        );
+    }
+    lab.get(&format!("/people/{noor}"), &owner)
+        .await
+        .is(200)
+        .says("1 key collection that only they can open stays closed.");
+    lab.remove(noor, &owner).await;
+
+    let path = lab
+        .invite(&owner, "Noor", "admin", "noor@example.test")
+        .await;
+    let again = lab.join(&path, &[]).await.is(303).cookie("zack_session");
+    lab.get("/", &again)
+        .await
+        .is(200)
+        .says("Signed in as <b>Noor</b>");
+    let new = "SELECT count(*) FROM actors WHERE verified_email='noor@example.test' AND enabled";
+    assert_eq!(lab.count(new).await, 1);
+    for cookie in [&again, &owner] {
+        for (way, found) in seen(cookie).await {
+            for word in old {
+                assert!(!found.contains(word), "{way} shows {word}: {found}");
+            }
+        }
+    }
+    // Neither the old browser nor the old agent wakes up with the address.
+    lab.get("/api/v1/ops", &session).await.is(401);
+    lab.op(&agent, "directory", json!({})).await.is(401);
+    lab.done().await;
+}
+
+/// The import knows people who were removed in version 1. Their old sessions stay closed too.
+#[tokio::test]
+async fn an_address_removed_before_the_import_comes_back_as_somebody_new() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let (old, session) = lab.colleague(&owner, "Gone", "owner").await;
+    lab.exec("INSERT INTO removed_logins(workspace_id,email) SELECT id,'Gone@example.test' FROM workspaces")
+        .await;
+    lab.exec("UPDATE actors SET verified_email='Gone@Example.test' WHERE name='Gone'")
+        .await;
+    lab.get("/api/v1/ops", &session).await.is(401);
+    lab.get(&format!("/people/{old}"), &owner).await.is(404);
+    let path = lab.invite(&owner, "New", "member", "").await;
+    let cookie = lab
+        .join(&path, &[("email", "gone@example.test")])
+        .await
+        .is(303)
+        .cookie("zack_session");
+    lab.get("/api/v1/ops", &cookie).await.is(200);
+    lab.get("/api/v1/ops", &session).await.is(401);
+    lab.done().await;
+}
+
+/// Without mail no code reaches anybody. The machine of the server helps.
 #[tokio::test]
 async fn whoever_runs_the_server_lets_a_locked_out_person_back_in() {
     let lab = Lab::new().await;
     let pool = lab.runtime().await;
-    let link = async |who: Option<&str>| {
+    let link = async |who: &str| {
         let link = people::sign_in_link(&pool, ORIGIN, lab.ws, who).await;
-        link.map(|link| link.strip_prefix(ORIGIN).unwrap().to_owned())
+        Some(link.unwrap()?.strip_prefix(ORIGIN).unwrap().to_owned())
     };
-    assert!(link(None).await.unwrap_err().contains("nobody is here yet"));
     let owner = lab.owner().await;
     let (noor, _) = lab.colleague(&owner, "Noor", "member").await;
     lab.exec("UPDATE token_families SET expires_at=now()-interval '1 second'")
         .await;
     // The page where they get stuck names the way out.
     let front = lab.get("/", &owner).await.is(200);
+    let csrf = front.hidden("csrf");
     let fields = [
-        ("csrf", front.hidden("csrf")),
-        ("action", "email".into()),
-        ("email", "mara@example.test".into()),
+        ("csrf", csrf.as_str()),
+        ("action", "email"),
+        ("email", "mara@example.test"),
     ];
-    let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let stuck = lab.submit("/", &front.cookie("zack_pre"), &fields).await;
     check_page("locked out", &stuck);
     stuck.is(503).says("zack-server --sign-in-link");
 
     // A newer link ends the one before, and an hour ends any.
-    let old = link(None).await.unwrap();
-    let path = link(None).await.unwrap();
+    let old = link("mara@example.test").await.unwrap();
+    let path = link(" Mara@example.test ").await.unwrap();
     lab.get(&old, "").await.is(404).says(GONE);
-    let hour: bool = sqlx::query_scalar(
-        "SELECT expires_at<=now()+interval '1 hour' FROM invites WHERE accepted_at IS NULL AND revoked_at IS NULL",
-    )
-    .fetch_one(&lab.pool)
-    .await
-    .unwrap();
-    assert!(hour);
+    let hour = "SELECT count(*) FROM invites WHERE expires_at<=now()+interval '1 hour' AND accepted_at IS NULL AND revoked_at IS NULL";
+    assert_eq!(lab.count(hour).await, 1);
     let page = lab.get(&path, "").await.is(200).says("Sign in as Mara");
     check_page("sign in again", &page);
-    assert_eq!(page.hidden_email(), "mara@example.test");
-    // Not with the address of somebody else, but with a new one of their own.
-    lab.join_from(&page, &path, &[("email", "noor@example.test")])
-        .await
-        .is(409);
-    let back = lab
-        .join_from(&page, &path, &[("email", "new@example.test")])
-        .await
-        .is(303);
-    assert_eq!(back.header("location"), "/");
+    // The form cannot change who they are.
+    let other = [("name", "Evil"), ("email", "evil@example.test")];
+    let back = lab.join_from(&page, &path, &other).await.is(303);
     let owner = back.cookie("zack_session");
     lab.get("/", &owner)
         .await
         .is(200)
         .says("Signed in as <b>Mara</b>");
     lab.get(&path, "").await.is(404).says(GONE);
-    let row: (String, String) =
-        sqlx::query_as("SELECT role,verified_email FROM actors WHERE name='Mara'")
-            .fetch_one(&lab.pool)
-            .await
-            .unwrap();
-    assert_eq!(row, ("owner".into(), "new@example.test".into()));
-    let history = "SELECT count(*) FROM audit_events WHERE op=";
-    let made = lab.count(&format!("{history}'person.sign_in_link'")).await;
-    let used = lab.count(&format!("{history}'person.sign_in'")).await;
-    assert_eq!((made, used), (2, 1));
-
-    // Colleagues get stuck the same way. They stay who they are.
-    let path = link(Some(" Noor@example.test ")).await.unwrap();
-    let noors = lab
-        .join(&path, &[("email", "noor@example.test")])
-        .await
-        .is(303)
-        .cookie("zack_session");
-    let own = format!("/people/{noor}");
-    lab.get(&own, &noors).await.is(403);
-    assert!(link(Some("stranger@example.test")).await.is_err());
-    // With two owners somebody has to say which one. A role or a removal ends an open link.
-    lab.act(&own, &owner, &[("action", "role"), ("role", "owner")])
-        .await
-        .is(303);
-    let which = link(None).await.unwrap_err();
-    assert!(which.contains("noor@example.test") && which.contains("new@example.test"));
-    let path = link(Some("noor@example.test")).await.unwrap();
-    lab.act(&own, &owner, &[("action", "role"), ("role", "member")])
-        .await
-        .is(303);
-    lab.get(&path, "").await.is(404).says(GONE);
-    let path = link(Some("noor@example.test")).await.unwrap();
-    lab.act(&own, &owner, &[("action", "remove_now")])
-        .await
-        .is(303);
-    lab.get(&path, "").await.is(404).says(GONE);
-    assert!(link(Some("noor@example.test")).await.is_err());
-    lab.done().await;
-}
-
-/// The code of a mailed challenge, found with the root key that only the tests hold.
-fn mailed_code(challenge: Id, digest: &[u8]) -> String {
-    let ring = keys::KeyRing::new(Some(&VaultRoot::new(1, [42; 32])));
-    (0..1_000_000)
-        .map(|n| format!("{n:06}"))
-        .find(|code| ring.mac("otp", &[challenge.as_bytes(), code.as_bytes()]) == digest[..])
-        .unwrap()
-}
-/// A sign-in that ends while its person is being removed would wait for a later invitation.
-#[tokio::test]
-async fn a_sign_in_during_the_removal_leaves_no_session() {
-    let lab = Lab::with(mail(), false).await;
-    lab.owner().await;
-    let front = lab.get("/", "").await.is(200);
-    let (csrf, pre) = (front.hidden("csrf"), front.cookie("zack_pre"));
-    let fields = [
-        ("csrf", csrf.as_str()),
-        ("action", "email"),
-        ("email", "mara@example.test"),
-    ];
-    let sent = lab
-        .submit("/", &pre, &fields)
-        .await
-        .is(200)
-        .says("zack-server --sign-in-link");
-    check_page("code", &sent);
-    let challenge = sent.hidden("challenge");
-    let digest: Vec<u8> = sqlx::query_scalar("SELECT verifier_digest FROM auth_challenges")
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
-    let code = mailed_code(challenge.parse().unwrap(), &digest);
-    let csrf = sent.hidden("csrf");
-    let fields = [
-        ("csrf", csrf.as_str()),
-        ("action", "verify"),
-        ("challenge", challenge.as_str()),
-        ("otp", code.as_str()),
-    ];
-    let before = lab.count("SELECT count(*) FROM connections").await;
-    // The removal holds the workspace. The sign-in has to wait and then see what it did.
-    let mut removal = lab.pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM workspaces FOR UPDATE")
-        .execute(&mut *removal)
-        .await
-        .unwrap();
-    let (late, ()) = tokio::join!(lab.submit("/", &pre, &fields), async {
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        sqlx::query("UPDATE actors SET enabled=false")
-            .execute(&mut *removal)
-            .await
-            .unwrap();
-        removal.commit().await.unwrap();
-    });
-    late.is(401);
-    assert_eq!(lab.count("SELECT count(*) FROM connections").await, before);
-    lab.done().await;
-}
-
-#[tokio::test]
-async fn removed_addresses_come_back_only_by_name() {
-    let lab = Lab::new().await;
-    let owner = lab.owner().await;
-    lab.exec(
-        "INSERT INTO removed_logins(workspace_id,email) SELECT id,'gone@example.test' FROM workspaces",
-    )
-    .await;
-    let open = lab.invite(&owner, "Somebody", "member", "").await;
-    lab.join(&open, &[("email", "gone@example.test")])
-        .await
-        .is(409);
-    let named = lab
-        .invite(&owner, "Gone", "member", "gone@example.test")
-        .await;
-    let cookie = lab.join(&named, &[]).await.is(303).cookie("zack_session");
-    lab.get("/api/v1/ops", &cookie).await.is(200);
-    lab.done().await;
-}
-
-// Coming back after a removal
-
-/// What Noor keeps to herself, one of every kind.
-struct Kept {
-    issue: Id,
-    contact: Id,
-    view: Id,
-    question: Id,
-    talk: Id,
-}
-impl Lab {
-    /// The same database behind a server with other settings.
-    async fn again(&self, config: ServerConfig) -> Router {
-        let mut core = Core::new(self.runtime().await, Some(VaultRoot::new(1, [42; 32])));
-        core.public_origin = ORIGIN.into();
-        let config = ServerConfig {
-            workspace: Some(self.ws),
-            ..config
-        };
-        build_router_with(Arc::new(core), config)
-    }
-    async fn keep(&self, noor: Id, cookie: &str, finn: &str) -> Kept {
-        let kept = Kept {
-            issue: Id::new_v4(),
-            contact: Id::new_v4(),
-            view: Id::new_v4(),
-            question: Id::new_v4(),
-            talk: Id::new_v4(),
-        };
-        let project = Id::new_v4();
-        let agent = self.agent(cookie).await;
-        for (op, input) in [
-            (
-                "issue.create",
-                json!({ "id": kept.issue, "mode": "commit",
-                "fields": { "title": "Medical note", "body": "diagnosis", "scope": "private" } }),
-            ),
-            (
-                "issue.create",
-                json!({ "id": Id::new_v4(), "mode": "commit", "fields": { "title": "For everybody" } }),
-            ),
-            (
-                "page.save",
-                json!({ "id": Id::new_v4(), "expected": "0", "slug": "noor-diary", "title": "Diary",
-                "markdown": "diagnosis", "purpose": "knowledge", "scope": "private" }),
-            ),
-            (
-                "key.collection",
-                json!({ "id": Id::new_v4(), "expected": "0", "slug": "noor-personal",
-                "purpose": "own", "visible_to": [], "writers": [noor], "approvers": [noor] }),
-            ),
-            (
-                "project.save",
-                json!({ "id": project, "expected": "0", "name": "Shop", "slug": "shop", "tier": "firma", "health": "on_track", "archived": false }),
-            ),
-            (
-                "contact.save",
-                json!({ "id": kept.contact, "expected": "0", "project": project,
-                "name": "Doctor", "scope": "private" }),
-            ),
-            (
-                "view.save",
-                json!({ "id": kept.view, "expected": "0", "name": "Doctors", "filter": {},
-                "layout": "list", "visibility": "private" }),
-            ),
-        ] {
-            let done = self.own_op(cookie, op, input).await;
-            assert_eq!(done.status, 200, "{op}: {}", done.body);
-        }
-        let ask = |id: Id| json!({ "id": id, "to": noor, "question": "What did the doctor say?", "deadline": "2099-01-01T00:00:00Z" });
-        self.op(&agent, "request.ask", ask(kept.question))
-            .await
-            .is(200);
-        self.own_op(finn, "request.ask", ask(kept.talk))
-            .await
-            .is(200);
-        kept
-    }
-    /// Everything of it that this browser gets to see.
-    async fn sees(&self, cookie: &str, kept: &Kept) -> Vec<&'static str> {
-        let mut seen = vec![];
-        let issue = self.get(&format!("/issues/{}", kept.issue), cookie).await;
-        if issue.status == 200 {
-            seen.push("issue");
-        }
-        if self.get("/wiki/noor-diary", cookie).await.status == 200 {
-            seen.push("page");
-        }
-        for (name, op, input, word) in [
-            (
-                "issues",
-                "issue.list",
-                json!({ "limit": 100 }),
-                "Medical note",
-            ),
-            (
-                "search",
-                "search",
-                json!({ "query": "diagnosis" }),
-                "noor-diary",
-            ),
-            ("keys", "key.list", json!({}), "noor-personal"),
-            (
-                "contacts",
-                "contact.list",
-                json!({ "limit": 100 }),
-                "Doctor",
-            ),
-            ("history", "event.list", json!({ "limit": 100 }), "Medical"),
-        ] {
-            let found = self.own_op(cookie, op, input).await.is(200);
-            if found.body.contains(word) {
-                seen.push(name);
-            }
-        }
-        let asked = self
-            .own_op(cookie, "request.list", json!({ "limit": 100 }))
-            .await
-            .is(200);
-        if asked.body.contains(&kept.question.to_string()) {
-            seen.push("question");
-        }
-        if asked.body.contains(&kept.talk.to_string()) {
-            seen.push("talk");
-        }
-        let all = self.get("/api/v1/sync?since=0&limit=500", cookie).await;
-        let all = all.is(200).body;
-        for (name, id) in [
-            ("replica issue", kept.issue),
-            ("replica contact", kept.contact),
-            ("replica view", kept.view),
-            ("replica question", kept.question),
-        ] {
-            if all.contains(&id.to_string()) {
-                seen.push(name);
-            }
-        }
-        seen
-    }
-    async fn relink(&self, who: Id, owner: &str, fields: &[(&str, &str)]) -> String {
-        let mut all = vec![("action", "link")];
-        all.extend_from_slice(fields);
-        let shown = self.act(&format!("/people/{who}"), owner, &all).await;
-        shown.is(200).link()
-    }
-    async fn remove(&self, who: Id, cookie: &str) {
-        self.act(
-            &format!("/people/{who}"),
-            cookie,
-            &[("action", "remove_now")],
-        )
-        .await
-        .is(303);
-    }
-    /// Signs in on the front page of this server with the code that the mail would carry.
-    async fn by_code(&self, email: &str) -> Res {
-        let front = self.get("/", "").await.is(200);
-        let (csrf, pre) = (front.hidden("csrf"), front.cookie("zack_pre"));
-        let fields = [
-            ("csrf", csrf.as_str()),
-            ("action", "email"),
-            ("email", email),
-        ];
-        let sent = self.submit("/", &pre, &fields).await.is(200);
-        self.code("/", &pre, &sent).await
-    }
-    async fn code(&self, path: &str, pre: &str, sent: &Res) -> Res {
-        let challenge = sent.hidden("challenge");
-        let digest: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT verifier_digest FROM auth_challenges WHERE id=$1")
-                .bind(challenge.parse::<Id>().unwrap())
-                .fetch_optional(&self.pool)
-                .await
-                .unwrap();
-        let code = digest.map_or("000000".into(), |digest| {
-            mailed_code(challenge.parse().unwrap(), &digest)
-        });
-        let csrf = sent.hidden("csrf");
-        let fields = [
-            ("csrf", csrf.as_str()),
-            ("action", "verify"),
-            ("challenge", challenge.as_str()),
-            ("otp", code.as_str()),
-        ];
-        self.submit(path, pre, &fields).await
-    }
-}
-const ALL: [&str; 13] = [
-    "issue",
-    "page",
-    "issues",
-    "search",
-    "keys",
-    "contacts",
-    "history",
-    "question",
-    "talk",
-    "replica issue",
-    "replica contact",
-    "replica view",
-    "replica question",
-];
-
-/// An owner can remove somebody and open the new invitation themselves. That makes them a member by
-/// that name, and shows them nothing the person kept to themselves.
-#[tokio::test]
-async fn a_link_never_opens_what_a_removed_person_kept() {
-    let lab = Lab::new().await;
-    let owner = lab.owner().await;
-    let (noor, session) = lab.colleague(&owner, "Noor", "member").await;
-    let (_, finn) = lab.colleague(&owner, "Finn", "member").await;
-    let kept = lab.keep(noor, &session, &finn).await;
-    assert_eq!(lab.sees(&session, &kept).await, ALL);
-    let before = lab.sees(&owner, &kept).await;
-    assert_eq!(before, [""; 0], "what the owner sees");
-    lab.remove(noor, &owner).await;
-    let path = lab.relink(noor, &owner, &[]).await;
-    let thief = lab.join(&path, &[]).await.is(303).cookie("zack_session");
-    assert_eq!(lab.sees(&thief, &kept).await, [""; 0]);
-    // The same person for everybody else: the shared work is there, under the same name.
-    lab.get("/", &thief)
-        .await
-        .is(200)
-        .says("For everybody")
-        .says("stay closed until the address you had then is confirmed");
-    let mine = "SELECT count(*) FROM issues i JOIN actors a ON a.id=i.creator_id WHERE a.name='Noor' AND title='For everybody'";
-    assert_eq!(lab.count(mine).await, 1);
-    let own = format!("/people/{noor}");
-    let page =
-        lab.get(&own, &owner).await.is(200).says(
-            "Private things of before stay closed until <b>noor@example.test</b> is confirmed.",
-        );
-    check_page("person, closed", &page);
-    // They can keep new things to themselves, even under a name that was taken.
-    let page = |id: Id, text: &str| {
-        json!({ "id": id, "expected": "0", "slug": "noor-diary", "title": "Diary",
-        "markdown": text, "purpose": "knowledge", "scope": "private" })
-    };
-    lab.own_op(&thief, "page.save", page(Id::new_v4(), "a new start"))
-        .await
-        .is(200);
-    // Removing and inviting once more changes nothing about it.
-    lab.remove(noor, &owner).await;
-    let path = lab.relink(noor, &owner, &[]).await;
-    let thief = lab.join(&path, &[]).await.is(303).cookie("zack_session");
-    let agent = lab.agent(&thief).await;
-    assert_eq!(lab.sees(&thief, &kept).await, [""; 0]);
-
-    // Whoever runs the server can let the person in. Everybody who came by a link is out then.
-    let pool = lab.runtime().await;
-    let link = people::sign_in_link(&pool, ORIGIN, lab.ws, Some("noor@example.test"))
-        .await
-        .unwrap();
-    // Also while they are signed in already.
-    let path = link.strip_prefix(ORIGIN).unwrap();
-    let page = lab.get(path, &thief).await.is(200).says("Sign in as Noor");
-    let real = lab
-        .join_from(&page, path, &[("email", "noor@example.test")])
-        .await
-        .is(303)
-        .cookie("zack_session");
-    assert_eq!(lab.sees(&real, &kept).await, ALL);
-    lab.get("/api/v1/ops", &thief).await.is(401);
-    lab.op(&agent, "directory", json!({})).await.is(401);
-    // Both diaries are there, and the page about the person has nothing more to say.
-    let diaries = "SELECT count(DISTINCT p.slug) FROM pages p JOIN actors a ON a.id=p.owner_id WHERE a.name='Noor' AND p.title='Diary'";
-    assert_eq!(lab.count(diaries).await, 2);
-    let page = lab.get(&own, &owner).await.is(200);
-    assert!(!page.body.contains("Private things of before"));
-    assert_eq!(lab.sees(&owner, &kept).await, [""; 0]);
-    lab.done().await;
-}
-
-/// The mailbox is the proof: at once where the server mails codes, later where it learns to.
-#[tokio::test]
-async fn the_mailbox_opens_what_a_link_does_not() {
-    let mut lab = Lab::new().await;
-    let owner = lab.owner().await;
-    let (noor, session) = lab.colleague(&owner, "Noor", "member").await;
-    let (_, finn) = lab.colleague(&owner, "Finn", "member").await;
-    let kept = lab.keep(noor, &session, &finn).await;
-    lab.remove(noor, &owner).await;
-    let path = lab.relink(noor, &owner, &[]).await;
-    let thief = lab.join(&path, &[]).await.is(303).cookie("zack_session");
-    assert_eq!(lab.sees(&thief, &kept).await, [""; 0]);
-    lab.router = lab.again(mail()).await;
-    let real = lab.by_code("noor@example.test").await.is(303);
-    let real = real.cookie("zack_session");
-    assert_eq!(lab.sees(&real, &kept).await, ALL);
-    lab.get("/api/v1/ops", &thief).await.is(401);
-
-    // Invited once more, the code for the link is that proof.
-    lab.remove(noor, &owner).await;
-    let path = lab.relink(noor, &owner, &[]).await;
-    let page = lab.get(&path, "").await.is(200);
-    let sent = lab.join_from(&page, &path, &[]).await.is(200);
-    let pre = page.cookie("zack_pre");
-    let real = lab.code(&path, &pre, &sent).await.is(303);
-    assert_eq!(lab.sees(&real.cookie("zack_session"), &kept).await, ALL);
-
-    // With another address they are back, and only the old one opens the rest.
-    lab.remove(noor, &owner).await;
-    let path = lab
-        .relink(noor, &owner, &[("email", "New@Example.test")])
-        .await;
-    let page = lab.get(&path, "").await.is(200).says("new@example.test");
-    let sent = lab.join_from(&page, &path, &[]).await.is(200);
-    let pre = page.cookie("zack_pre");
-    let other = lab.code(&path, &pre, &sent).await.is(303);
-    let other = other.cookie("zack_session");
-    assert_eq!(lab.sees(&other, &kept).await, [""; 0]);
-    let again = lab.by_code("new@example.test").await.is(303);
-    let seen = lab.sees(&again.cookie("zack_session"), &kept).await;
-    assert_eq!(seen, [""; 0]);
-    // Nobody else gets the address that opens it.
-    let open = lab.invite(&owner, "Zoe", "member", "").await;
-    lab.join(&open, &[("email", "noor@example.test")])
-        .await
-        .is(409);
-    let real = lab.by_code("noor@example.test").await.is(303);
-    assert_eq!(lab.sees(&real.cookie("zack_session"), &kept).await, ALL);
-    lab.get("/api/v1/ops", &other).await.is(401);
-    lab.done().await;
-}
-
-// Keys of a removed person
-
-/// Collections go to somebody who could already open them, never to whoever removes, and the page
-/// says so before.
-#[tokio::test]
-async fn keys_go_to_somebody_who_had_them() {
-    let lab = Lab::new().await;
-    let owner = lab.owner().await;
-    let mara = lab.person("Mara").await;
-    let (finn, finns) = lab.colleague(&owner, "Finn", "member").await;
-    let (zoe, _) = lab.colleague(&owner, "Zoe", "member").await;
-    let (noor, session) = lab.colleague(&owner, "Noor", "owner").await;
-    let collection = |slug: &str, see: &[Id], write: &[Id], approve: &[Id]| {
-        json!({ "id": Id::new_v4(), "expected": "0", "slug": slug, "purpose": "x",
-            "visible_to": see, "writers": write, "approvers": approve })
-    };
-    for input in [
-        collection("between", &[finn], &[noor], &[noor, finn]),
-        // Zoe writes, Finn approves, and Mara has only seen the names.
-        collection("team", &[mara], &[noor, zoe], &[noor, finn]),
-        // Finn has been here longer than Zoe.
-        collection("writers", &[mara], &[noor, zoe, finn], &[noor]),
-        collection("deploy", &[mara], &[noor], &[noor]),
-        collection("alone", &[], &[noor], &[noor]),
-        collection("hers", &[], &[noor], &[noor, mara]),
-    ] {
-        lab.own_op(&session, "key.collection", input).await.is(200);
-    }
-    let listed = async |cookie: &str| {
-        let list = lab.own_op(cookie, "key.list", json!({})).await.is(200);
-        let mut slugs: Vec<String> = list.json()["data"]["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["slug"].as_str().unwrap().to_owned())
-            .collect();
-        slugs.sort();
-        slugs
-    };
-    let before = listed(&owner).await;
-    assert_eq!(before, ["deploy", "hers", "team", "writers"]);
-    let own = format!("/people/{noor}");
-    let page = lab.act(&own, &owner, &[("action", "remove")]).await;
-    check_page("remove with keys", &page);
-    let page = page
-        .is(200)
-        .says("3 collections go to Finn.")
-        .says("<b>hers</b> goes to you.")
-        .says("Only Noor can open <b>deploy</b> and 1 more. Ask them to add somebody first, or they stay closed.");
-    // Names the owner never saw stay unsaid.
-    assert!(!page.body.contains("between") && !page.body.contains("alone"));
-    let page = lab.act(&own, &session, &[("action", "remove")]).await;
-    page.is(200).says(
-        "Only you can open <b>alone</b> and <b>deploy</b>. Add somebody first, or they stay closed.",
-    );
-
-    // She goes by herself. The result is the same as if somebody had removed her.
-    lab.remove(noor, &session).await;
-    let after: Vec<(String, Id, bool)> = sqlx::query_as(
-        "SELECT slug,owner_id,$1=ANY(visible_to||writers||approvers) FROM key_collections ORDER BY slug",
-    )
-    .bind(noor)
-    .fetch_all(&lab.pool)
-    .await
-    .unwrap();
-    let expect = [
-        ("alone", noor, true),
-        ("between", finn, false),
-        ("deploy", noor, true),
-        ("hers", mara, false),
-        ("team", finn, false),
-        ("writers", finn, false),
-    ];
-    let expect: Vec<_> = expect.map(|(s, o, m)| (s.to_owned(), o, m)).into();
-    assert_eq!(after, expect);
-    assert_eq!(listed(&owner).await, before, "nobody sees more than before");
     assert_eq!(
-        listed(&finns).await,
-        ["between", "team", "writers"],
-        "nor does whoever owns them now"
+        lab.count(
+            "SELECT count(*) FROM actors WHERE verified_email='mara@example.test' AND role='owner'"
+        )
+        .await,
+        1
     );
-    let team = lab.own_op(&finns, "key.list", json!({})).await.json();
-    let team = team["data"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["slug"] == "team")
-        .unwrap()
-        .clone();
-    let input = json!({ "id": team["id"], "expected": team["rev"], "slug": "team", "purpose": "y",
-        "visible_to": [mara], "writers": [zoe], "approvers": [finn] });
-    lab.own_op(&finns, "key.collection", input).await.is(200);
-    // Whoever comes back by a link has no say over the closed ones either.
-    let path = lab.relink(noor, &owner, &[]).await;
-    let back = lab.join(&path, &[]).await.is(303).cookie("zack_session");
-    assert_eq!(listed(&back).await, [""; 0]);
+
+    assert!(link("stranger@example.test").await.is_none());
+    let path = link("noor@example.test").await.unwrap();
+    lab.remove(noor, &owner).await;
+    lab.get(&path, "").await.is(404).says(GONE);
+    assert!(link("noor@example.test").await.is_none());
     lab.done().await;
 }
 
-// Addresses
-
 #[tokio::test]
-async fn an_address_belongs_to_one_person() {
-    let lab = Lab::new().await;
-    let owner = lab.owner().await;
-    let open = lab.invite(&owner, "Open", "member", "").await;
-    // One that was entered by hand in another spelling, before links existed.
-    let (case, _) = lab.colleague(&owner, "Case", "member").await;
-    lab.exec("UPDATE actors SET verified_email='Case@Example.test' WHERE name='Case'")
-        .await;
-    lab.remove(case, &owner).await;
-    let back = lab.relink(case, &owner, &[]).await;
-    let taken = async |email: &str| {
-        let refused = lab.join(&open, &[("email", email)]).await;
-        assert_eq!(refused.status, 409, "{email}: {}", refused.body);
-    };
-    taken("case@example.test").await;
-    lab.join(&back, &[]).await.is(303);
-    let email =
-        "SELECT count(*) FROM actors WHERE name='Case' AND verified_email='case@example.test'";
-    assert_eq!(lab.count(email).await, 1);
-    // Promised to somebody whose link is still open.
-    let bob = lab
-        .invite(&owner, "Bob", "member", "Bob@example.test")
-        .await;
-    taken("bob@example.test").await;
-    // Of somebody who was removed, before and after they are invited again.
-    let (noor, _) = lab.colleague(&owner, "Noor", "member").await;
-    lab.remove(noor, &owner).await;
-    taken("noor@example.test").await;
-    let path = lab.relink(noor, &owner, &[]).await;
-    taken("noor@example.test").await;
-    lab.join(&path, &[]).await.is(303);
-    lab.join(&bob, &[]).await.is(303);
-    // An owner cannot give one away twice either.
-    lab.remove(noor, &owner).await;
-    let own = format!("/people/{noor}");
-    let fields = [("action", "link"), ("email", "bob@example.test")];
-    lab.act(&own, &owner, &fields).await.is(409);
-    lab.join(&open, &[("email", "open@example.test")])
-        .await
-        .is(303);
-    lab.done().await;
-}
-
-// What waited for a removed person
-
-#[tokio::test]
-async fn what_waited_for_a_removed_person_goes_back() {
+async fn what_waited_for_a_removed_person_ends() {
     let lab = Lab::new().await;
     let owner = lab.owner().await;
     let (noor, session) = lab.colleague(&owner, "Noor", "member").await;
-    let (_, finn) = lab.colleague(&owner, "Finn", "member").await;
     lab.exec("UPDATE actors SET capabilities='{print}'").await;
     let (question, work, named) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
     let until = "2099-01-01T00:00:00Z";
@@ -2154,261 +1595,9 @@ async fn what_waited_for_a_removed_person_goes_back() {
             .unwrap_or_else(|| panic!("{id} in {list}"))
             .clone()
     };
-    for id in [question, named] {
-        let ended = find(id);
-        assert_eq!(ended["state"], "rejected");
-        assert_eq!(ended["outcome"]["text"], "Noor is no longer here.");
+    for id in [question, named, work] {
+        assert_eq!(find(id)["state"], "expired");
     }
-    assert_eq!(find(work)["state"], "open");
-    // Somebody else takes it now, and the client of the owner hears of all of it.
-    let input = json!({ "id": work, "expected": find(work)["rev"] });
-    lab.own_op(&finn, "request.claim", input).await.is(200);
-    lab.get("/api/v1/sync?since=0&limit=500", &owner)
-        .await
-        .is(200)
-        .says("Noor is no longer here.");
-    lab.done().await;
-}
-
-// Links and codes, once more
-
-#[tokio::test]
-async fn an_expired_link_is_not_shown_again() {
-    let lab = Lab::new().await;
-    let owner = lab.owner().await;
-    let page = lab.get("/people", &owner).await.is(200);
-    let (csrf, number) = (page.hidden("csrf"), page.hidden("challenge"));
-    let fields = [
-        ("csrf", csrf.as_str()),
-        ("challenge", number.as_str()),
-        ("action", "invite"),
-        ("name", "Noor"),
-        ("role", "member"),
-    ];
-    lab.submit("/people", &owner, &fields).await.is(200).link();
-    lab.exec("UPDATE invites SET expires_at=now()-interval '1 second' WHERE accepted_at IS NULL")
-        .await;
-    let late = lab.submit("/people", &owner, &fields).await.is(409);
-    assert!(!late.body.contains("/join/"));
-    lab.done().await;
-}
-
-#[tokio::test]
-async fn a_code_counts_once_and_joining_leads_on() {
-    let lab = Lab::with(mail(), false).await;
-    let start = lab.start_link().await;
-    // The two kinds of links do not open each other's page.
-    let swapped = start.replacen("/start/", "/join/", 1);
-    lab.get(&swapped, "").await.is(404).says(GONE);
-    let owner = lab.join(&start, &ME).await.is(303).cookie("zack_session");
-    let path = lab.invite(&owner, "Noor", "member", "").await;
-    let page = lab.get(&path, "").await.is(200);
-    let pre = page.cookie("zack_pre");
-    let email = [("email", "noor@example.test")];
-    let sent = lab.join_from(&page, &path, &email).await.is(200);
-    let done = lab.code(&path, &pre, &sent).await.is(303);
-    let state: String = sqlx::query_scalar("SELECT state FROM auth_challenges WHERE id=$1")
-        .bind(sent.hidden("challenge").parse::<Id>().unwrap())
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
-    assert_eq!(state, "consumed");
-    // A second press of the same button is still the first.
-    lab.code(&path, &pre, &sent).await.is(303);
-    // Where they land there is a way into Zack, not only to a program.
-    let next = done.header("location").to_owned();
-    let cookie = done.cookie("zack_session");
-    let next = lab.get(&next, &cookie).await.is(200);
-    check_page("joined", &next);
-    next.says("href=\"/\"").says("zack connect --url");
-    lab.done().await;
-}
-
-// Which workspace
-
-/// A login that owns the tables and is bound by row security, as managed databases hand out.
-struct Managed {
-    admin: String,
-    name: String,
-    role: String,
-    pool: PgPool,
-}
-impl Managed {
-    async fn new() -> Self {
-        let admin = std::env::var("DATABASE_URL").expect("live DATABASE_URL");
-        let id = Id::new_v4().simple().to_string();
-        let (name, role) = (format!("zack_managed_{id}"), format!("zack_own_{id}"));
-        let root = PgPool::connect(&admin).await.unwrap();
-        // The role that serves requests is the same for every database of a cluster.
-        drop(database().await);
-        for sql in [
-            format!("CREATE ROLE {role} LOGIN PASSWORD 'own' NOSUPERUSER NOBYPASSRLS"),
-            format!("GRANT zack_runtime TO {role}"),
-            format!("CREATE DATABASE {name} OWNER {role}"),
-        ] {
-            sqlx::query(&sql).execute(&root).await.unwrap();
-        }
-        let options = admin.parse::<PgConnectOptions>().unwrap().database(&name);
-        let pool = PgPool::connect_with(options).await.unwrap();
-        Self {
-            admin,
-            name,
-            role,
-            pool,
-        }
-    }
-    /// The server as `docs/DEPLOY.md` sets it up, with one login for the tables and its role for
-    /// requests.
-    fn program(&self) -> tokio::process::Command {
-        let mut program = program(&self.admin, &self.name);
-        let (_, rest) = self.admin.split_once("://").unwrap();
-        let at = rest.split_once('@').unwrap().1;
-        let old = self.admin.parse::<PgConnectOptions>().unwrap();
-        let old = old.get_database().unwrap().to_owned();
-        let at = at.replacen(&format!("/{old}"), &format!("/{}", self.name), 1);
-        let url = format!("postgres://{}:own@{at}", self.role);
-        let mark = if url.contains('?') { '&' } else { '?' };
-        program
-            .env(
-                "DATABASE_URL",
-                format!("{url}{mark}options[role]=zack_runtime"),
-            )
-            .env("MIGRATION_DATABASE_URL", &url);
-        program
-    }
-    /// What an import leaves behind: a workspace with people that no link made.
-    async fn import(&self, slug: &str) -> Id {
-        let id: Id = sqlx::query_scalar("INSERT INTO workspaces(slug) VALUES($1) RETURNING id")
-            .bind(slug)
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO actors(workspace_id,name,handle,kind,role,verified_email) VALUES($1,'Alice','alice','human','owner','alice@'||$2||'.test')")
-            .bind(id)
-            .bind(slug)
-            .execute(&self.pool)
-            .await
-            .unwrap();
-        id
-    }
-    async fn done(self) {
-        self.pool.close().await;
-        let root = PgPool::connect(&self.admin).await.unwrap();
-        for sql in [
-            format!("DROP DATABASE {} WITH (FORCE)", self.name),
-            format!("DROP ROLE {}", self.role),
-        ] {
-            sqlx::query(&sql).execute(&root).await.unwrap();
-        }
-    }
-}
-async fn front(origin: &str) -> String {
-    let page = reqwest::get(format!("{origin}/")).await.unwrap();
-    page.text().await.unwrap()
-}
-const NOBODY: &str = "Nobody is here yet";
-
-#[tokio::test]
-async fn an_imported_server_never_prints_an_owners_link() {
-    let lab = Managed::new().await;
-    // The first start comes before the import.
-    let server = start(lab.program()).await;
-    let link = server.link.clone().expect("a link in the log");
-    assert!(front(&server.origin).await.contains(NOBODY));
-    let imported = lab.import("shop").await;
-    // The running server notices by itself, and the link it printed is worth nothing now.
-    assert!(!front(&server.origin).await.contains(NOBODY));
-    let status = reqwest::get(&link).await.unwrap().status();
-    assert_eq!(status, 404);
-    drop(server);
-    let home = "SELECT workspace_id FROM installation";
-    for _ in 0..2 {
-        let server = start(lab.program()).await;
-        assert_eq!(server.link, None, "the start after the import");
-        let found: Option<Id> = sqlx::query_scalar(home).fetch_one(&lab.pool).await.unwrap();
-        assert_eq!(found, Some(imported));
-        assert!(!front(&server.origin).await.contains(NOBODY));
-        drop(server);
-        // The next round starts from a copy that says something older, as a restored backup may.
-        sqlx::query(
-            "UPDATE installation SET workspace_id=(SELECT id FROM workspaces WHERE id<>$1)",
-        )
-        .bind(imported)
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    }
-    // The machine of the server finds the same one, without any start in between.
-    let said = lab.program().arg("--sign-in-link").output().await.unwrap();
-    let error = String::from_utf8_lossy(&said.stderr);
-    assert!(said.status.success(), "{error}");
-    lab.done().await;
-}
-
-#[tokio::test]
-async fn several_workspaces_with_people_are_never_guessed() {
-    let lab = Managed::new().await;
-    drop(start(lab.program()).await);
-    // The oldest is empty, and two others are in use.
-    let (one, _) = (lab.import("one").await, lab.import("two").await);
-    let whole = || program(&lab.admin, &lab.name);
-    let bypass = |mut program: tokio::process::Command| {
-        let url = program
-            .as_std()
-            .get_envs()
-            .find(|(name, _)| *name == "MIGRATION_DATABASE_URL")
-            .unwrap()
-            .1
-            .unwrap()
-            .to_owned();
-        program.env("DATABASE_URL", url);
-        program
-    };
-    for program in [lab.program(), bypass(whole())] {
-        let server = start(program).await;
-        assert_eq!(server.link, None);
-        assert!(
-            server.said.contains("Set ZACK_WORKSPACE_ID"),
-            "{}",
-            server.said
-        );
-        assert!(!front(&server.origin).await.contains(NOBODY));
-        let http = reqwest::Client::new();
-        let key = keys::b64(&[7; 32]);
-        let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
-        let body = form(&[
-            ("client_id", "zack-cli"),
-            ("label", "laptop"),
-            ("proof_public_key", &key),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-        ]);
-        let asked = http
-            .post(format!("{}/oauth/device/code", server.origin))
-            .header("content-type", FORM)
-            .body(body)
-            .send()
-            .await
-            .unwrap();
-        let asked = asked.text().await.unwrap();
-        assert!(!asked.contains("sign_in_first"), "{asked}");
-    }
-    // Named, it is that one. An empty one next to people gets no owner's link either.
-    let mut named = lab.program();
-    named.env("ZACK_WORKSPACE_ID", one.to_string());
-    let server = start(named).await;
-    assert_eq!(server.link, None);
-    assert!(!server.said.contains("Set ZACK_WORKSPACE_ID"));
-    drop(server);
-    let empty: Id = sqlx::query_scalar(
-        "SELECT id FROM workspaces w WHERE NOT EXISTS(SELECT FROM actors a WHERE a.workspace_id=w.id)",
-    )
-    .fetch_one(&lab.pool)
-    .await
-    .unwrap();
-    let mut wrong = lab.program();
-    wrong.env("ZACK_WORKSPACE_ID", empty.to_string());
-    assert_eq!(start(wrong).await.link, None);
     lab.done().await;
 }
 
@@ -2422,7 +1611,6 @@ struct Server {
         tokio::process::ChildStderr,
     ),
     link: Option<String>,
-    said: String,
     origin: String,
 }
 /// The program with the settings of a server, and nothing else from around it.
@@ -2453,10 +1641,7 @@ fn program(admin: &str, database: &str) -> tokio::process::Command {
     program
 }
 async fn boot(admin: &str, database: &str) -> Server {
-    start(program(admin, database)).await
-}
-async fn start(mut program: tokio::process::Command) -> Server {
-    let mut child = program.spawn().unwrap();
+    let mut child = program(admin, database).spawn().unwrap();
     let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut errors = child.stderr.take().unwrap();
     let origin = tokio::time::timeout(Duration::from_secs(60), async {
@@ -2485,7 +1670,6 @@ async fn start(mut program: tokio::process::Command) -> Server {
         child,
         _log: (said, errors),
         link,
-        said: text,
         origin,
     }
 }
@@ -2541,7 +1725,7 @@ async fn an_empty_database_becomes_a_server_with_an_owner() {
     assert_eq!(server.link, None);
     // The same program next to it lets the owner back in. The running server knows the link.
     let said = program(&admin, &database)
-        .arg("--sign-in-link")
+        .args(["--sign-in-link", "mara@example.test"])
         .output()
         .await
         .unwrap();

@@ -3,9 +3,7 @@ use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
 use zack_core::{Core, check_extensions, run_migrations};
 use zack_proto::Id;
 use zack_server::{
-    ServerConfig, bind_addr, build_router_with, is_loopback, keys,
-    people::{self, Found},
-    sweep, vault,
+    ServerConfig, bind_addr, build_router_with, is_loopback, keys, people, sweep, vault,
 };
 use zack_vault::VaultRoot;
 
@@ -63,24 +61,17 @@ async fn stop() {
     tracing::info!("shutting down");
 }
 
-fn port() -> Result<u16, String> {
-    setting("PORT")
-        .map_or(Ok(3000), |p| p.parse())
-        .map_err(|_| "PORT must be a number".into())
-}
-/// The address people use, without a slash at the end.
-fn origin(port: u16) -> String {
-    setting("ZACK_PUBLIC_ORIGIN")
-        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
-        .trim_end_matches('/')
-        .to_owned()
-}
-
 async fn serve() -> Result<(), String> {
     let dev = setting("ZACK_DEV_MODE").is_some_and(|v| v == "1" || v == "true");
-    let port = port()?;
+    let port: u16 = setting("PORT")
+        .map_or(Ok(3000), |p| p.parse())
+        .map_err(|_| "PORT must be a number")?;
     let named = setting("ZACK_PUBLIC_ORIGIN");
-    let mut origin = origin(port);
+    let mut origin = named
+        .clone()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
+        .trim_end_matches('/')
+        .to_owned();
     if !origin.starts_with("https://") && !is_loopback(&origin) {
         return Err("ZACK_PUBLIC_ORIGIN must use https outside loopback".into());
     }
@@ -93,7 +84,7 @@ async fn serve() -> Result<(), String> {
         is_loopback(&origin),
     )?;
     let root = root(dev)?;
-    let named_workspace = workspace()?;
+    let workspace = workspace()?;
     let url = setting("DATABASE_URL").ok_or("missing DATABASE_URL")?;
     // The runtime role should not own the schema. Without a separate URL the
     // same credentials migrate, which suits local development.
@@ -104,13 +95,11 @@ async fn serve() -> Result<(), String> {
     run_migrations(&pool, &migrations())
         .await
         .map_err(|error| format!("migration failed: {error}"))?;
-    let workspace = match named_workspace {
-        Some(id) => Some(id),
-        None => people::home(&pool)
-            .await
-            .map_err(|_| "the workspace could not be read")?,
-    };
     vault::check_root(&pool, &root, workspace).await?;
+    let workspace = match workspace {
+        Some(id) => id,
+        None => people::home(&pool).await?,
+    };
     pool.close().await;
     let pool = zack_server::pool::runtime()
         .connect(&url)
@@ -134,8 +123,7 @@ async fn serve() -> Result<(), String> {
     core.dev_mode = dev;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
     let config = ServerConfig {
-        // What was found can still change with an import, so the server asks again until then.
-        workspace: named_workspace,
+        workspace: Some(workspace),
         stopping: Some(stopped.clone()),
         ..ServerConfig::from_env()
     };
@@ -148,17 +136,14 @@ async fn serve() -> Result<(), String> {
             );
         }
     }
-    if let Some(id) = workspace {
-        let link = people::start_link(&pool, &core.public_origin, id).await;
-        if let Some(link) = link.map_err(|_| "the start link could not be stored")? {
-            // Not through the log filter: without this line nobody gets in.
-            eprintln!(
-                "\n[zack] Nobody is here yet. Whoever opens this link becomes the owner. It works once, for one hour:\n[zack] {link}\n"
-            );
-        }
-    } else {
+    if !dev
+        && let Some(link) = people::start_link(&pool, &core.public_origin, workspace)
+            .await
+            .map_err(|error| error.to_string())?
+    {
+        // Not through the log filter: without this line nobody gets in.
         eprintln!(
-            "\n[zack] Several workspaces have people. Set ZACK_WORKSPACE_ID to the one this server is for.\n"
+            "\n[zack] Nobody is here yet. Whoever opens this link becomes the owner. It works once, for one hour:\n[zack] {link}\n"
         );
     }
     let core = Arc::new(core);
@@ -202,44 +187,28 @@ async fn rewrap() -> Result<u64, String> {
     let pool = PgPool::connect(&url)
         .await
         .map_err(|_| "database unavailable")?;
-    let workspace = match workspace {
-        Some(id) => Some(id),
-        // A database from before 0040 does not say. Then the check asks for the variable.
-        None => match people::found(&pool).await {
-            Ok(Found::One(id) | Found::Nobody(Some(id))) => Some(id),
-            _ => None,
-        },
-    };
     let count = vault::rewrap(&pool, &root, workspace).await?;
     pool.close().await;
     Ok(count)
 }
 
-/// `--sign-in-link [ADDRESS]`: the way back in when no code can reach somebody. It needs the login of
-/// the database, so only whoever runs the server can use it.
-async fn sign_in_link(who: Option<&str>) -> Result<String, String> {
-    let origin = origin(port()?);
-    let named = workspace()?;
+/// `--sign-in-link ADDRESS`: the way back in for somebody whom no code by mail reaches.
+async fn sign_in_link(email: &str) -> Result<String, String> {
     let url = setting("DATABASE_URL").ok_or("missing DATABASE_URL")?;
     let pool = PgPool::connect(&url)
         .await
         .map_err(|_| "database unavailable")?;
-    let workspace = match named {
+    let workspace = match workspace()? {
         Some(id) => id,
-        None => match people::found(&pool)
-            .await
-            .map_err(|_| "this database is not ready. Start the server once first")?
-        {
-            Found::One(id) | Found::Nobody(Some(id)) => id,
-            Found::Nobody(None) => return Err("start the server once first".into()),
-            Found::Several => {
-                return Err("several workspaces have people. Set ZACK_WORKSPACE_ID".into());
-            }
-        },
+        None => people::home(&pool).await?,
     };
-    let link = people::sign_in_link(&pool, &origin, workspace, who).await?;
-    pool.close().await;
-    Ok(link)
+    let port = setting("PORT").unwrap_or_else(|| "3000".into());
+    let origin =
+        setting("ZACK_PUBLIC_ORIGIN").unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+    people::sign_in_link(&pool, origin.trim_end_matches('/'), workspace, email)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "nobody who has joined has this address".into())
 }
 
 #[tokio::main]
@@ -259,11 +228,9 @@ async fn main() -> ExitCode {
                 }
             };
         }
-        [arg, who @ ..] if arg == "--sign-in-link" && who.len() < 2 => {
-            let who = who.first().map(|who| who.to_string_lossy());
-            return match sign_in_link(who.as_deref()).await {
+        [arg, email] if arg == "--sign-in-link" => {
+            return match sign_in_link(&email.to_string_lossy()).await {
                 Ok(link) => {
-                    eprintln!("Open this link to sign in. It works once, for one hour:");
                     println!("{link}");
                     ExitCode::SUCCESS
                 }
@@ -274,7 +241,7 @@ async fn main() -> ExitCode {
             };
         }
         _ => {
-            eprintln!("usage: zack-server [--rewrap-root | --sign-in-link [ADDRESS]]");
+            eprintln!("usage: zack-server [--rewrap-root | --sign-in-link ADDRESS]");
             return ExitCode::from(2);
         }
     }
