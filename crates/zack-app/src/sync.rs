@@ -853,8 +853,9 @@ impl Worker {
                 result = &mut reply => return result,
                 () = self.hurry.notified(), if self.shown => {
                     while self.shown && let Ok(c) = self.cmds.try_recv() {
-                        // A key needs its own live authorization after this round.
-                        if matches!(c, Cmd::Key(..)) {
+                        // A key needs its own live authorization after this round, and a look asks
+                        // the server as well.
+                        if matches!(c, Cmd::Key(..) | Cmd::Look(..)) {
                             self.deferred.push(c);
                         } else {
                             Box::pin(self.take(c)).await;
@@ -1277,10 +1278,16 @@ impl Worker {
         }
     }
 
-    async fn proof(&self, issue: &str) -> Option<Option<Proof>> {
+    async fn proof(&mut self, issue: &str) -> Option<Option<Proof>> {
         let body = json!({"ref": format!("issue:{issue}"), "limit": 1});
         let body = body.to_string().into_bytes();
-        let reply = self.login.post(&self.http, "issue.get", None, body).await;
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.post(&http, "issue.get", None, None, body));
+        let reply = reply.await;
+        // A command that came in meanwhile can have locked the window.
+        if !self.shown {
+            return None;
+        }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
     }

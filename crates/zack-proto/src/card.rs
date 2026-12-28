@@ -871,7 +871,7 @@ mod tests {
                             for kept in KEPT {
                                 now[kept] = json!("i");
                             }
-                            let now = Some(&now).filter(|_| op != "issue.create");
+                            let now = (op != "issue.create").then_some(&now);
                             let card = suggestion(op, &sends(new), now, Base::Same, &names);
                             let set = |v: &Value| match v {
                                 Value::Null => json!([]),
