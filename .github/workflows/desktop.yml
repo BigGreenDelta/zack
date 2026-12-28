@@ -46,6 +46,16 @@ jobs:
           ditto -x -k dist/Zack-macos.zip /Applications
           scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
         timeout-minutes: 12
+      # For this pull request only, it goes again: what macOS makes of an Icon Composer file.
+      - name: Icon lab
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          git fetch --depth 1 origin dc/app-icon-lab
+          git worktree add "$RUNNER_TEMP/icon-lab" FETCH_HEAD
+          "$RUNNER_TEMP/icon-lab/lab/run.sh"
+          mkdir -p shots && cp -R "$RUNNER_TEMP/icon-lab/out" shots/icon-lab
       - uses: actions/upload-artifact@v7
         if: always()
         with:
