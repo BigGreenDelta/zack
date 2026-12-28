@@ -361,6 +361,8 @@ pub struct State {
     pub agents_open: Option<String>,
     pub live: Option<sync::Handle>,
     undo: Vec<(Option<Db>, Option<String>, Vec<String>)>,
+    /// Handled cards that were put away. Their receipts still arrive.
+    dismissed: HashSet<String>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -465,6 +467,7 @@ impl State {
             agents_open: None,
             live: None,
             undo: vec![],
+            dismissed: HashSet::new(),
             guard: false,
             seq: demo::LAST_NUMBER,
             ids: 0,
@@ -1173,7 +1176,8 @@ impl State {
         self.load_inspector();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
-    pub fn replace_db(&mut self, db: Db) {
+    pub fn replace_db(&mut self, mut db: Db) {
+        keep_handled(&mut db, &self.db, &self.dismissed);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -1825,6 +1829,7 @@ impl State {
                     }
                     self.item = next;
                 } else {
+                    self.dismissed.insert(id.clone());
                     self.change("Dismissed", |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
@@ -3303,8 +3308,24 @@ fn answer(
             at: "now".into(),
             q: a.q.clone(),
             text: result,
+            went: String::new(),
             receipt,
         },
     );
     msg
+}
+
+/// Handled cards that the replica does not have yet stay, and dismissed ones stay away.
+fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
+    for card in &old.quiet {
+        let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
+        let back = new.inbox.iter().chain(&new.snoozed).any(open);
+        if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            new.quiet.push(Quiet {
+                at: String::new(),
+                ..card.clone()
+            });
+        }
+    }
+    new.quiet.retain(|q| !dismissed.contains(&q.id));
 }

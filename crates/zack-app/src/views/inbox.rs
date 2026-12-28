@@ -180,7 +180,11 @@ fn receipt(s: &State, q: &Quiet) -> El {
         )
         .child(para(&q.q, QUESTION, t.ink).mt(14.0).mb(6.0))
         .child(para(&q.text, CONTEXT, t.ink2))
-        .child(row().mt(16.0).child(issue_chip(s, &q.issue, true)));
+        .children((!q.went.is_empty()).then(|| para(&q.went, CONTEXT, t.ink2).mt(6.0)))
+        .children((!q.issue.is_empty()).then(|| {
+            let chip = issue_chip(s, &q.issue, true);
+            row().mt(16.0).child(chip)
+        }));
     let b = |i, l: &str, k: &str, a| button(t, Kind::Quiet, Some(i), l, k, a);
     surface(s)
         .child(body)

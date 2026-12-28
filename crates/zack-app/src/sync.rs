@@ -1709,6 +1709,96 @@ fn ago(at: &str) -> String {
     }
 }
 
+/// The sessions worth a line: everything that is going on, and the last sign of each machine.
+/// A program starts a new session every time, so there are many old ones.
+fn present<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<&'a Row> {
+    let seen = |r: &Row| DateTime::parse_from_rfc3339(r.data["last_seen"].as_str()?).ok();
+    let mut rows: Vec<&Row> = rows.collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(seen(r)));
+    let mut machines = HashSet::new();
+    rows.retain(|r| {
+        let latest = machines.insert(r.data["connection"].to_string());
+        let fresh = seen(r).is_some_and(|t| Utc::now() - t.to_utc() < Duration::seconds(90));
+        latest || fresh && r.data["state"] != "idle"
+    });
+    rows
+}
+/// Silence is a fact. That somebody is stuck would be a guess.
+fn no_sign(seen: &str) -> String {
+    match seen {
+        "" | "now" => "At its next start".into(),
+        seen => format!("No sign for {seen}"),
+    }
+}
+/// An open request that somebody addressed: who waits, for whom, and its id.
+fn waiting_agent(r: &Row) -> Option<(&Value, &Value, &str)> {
+    let open = matches!(r.data["state"].as_str(), Some("pending" | "open"));
+    let to = [&r.data["to"], &r.data["body"]["target"]];
+    let to = to.into_iter().find(|v| v.is_string())?;
+    open.then_some((&r.data["from"], to, r.id.as_str()))
+}
+/// Answered requests of the last day whose sessions told what became of the answer.
+fn handled<'a>(
+    requests: impl Iterator<Item = &'a Row>,
+    sessions: impl Iterator<Item = &'a Row>,
+    names: impl Fn(&Value, &Value) -> (String, String, String),
+) -> Vec<Quiet> {
+    let requests: HashMap<&str, &Value> = requests.map(|r| (r.id.as_str(), &r.data)).collect();
+    let word = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let mut found: Vec<(DateTime<Utc>, Quiet)> = vec![];
+    for session in sessions {
+        for receipt in session.data["receipts"].as_array().into_iter().flatten() {
+            let request = receipt["request"].as_str().unwrap_or_default();
+            let at = word(&receipt["at"]);
+            let (Some(data), Ok(time)) = (requests.get(request), DateTime::parse_from_rfc3339(&at))
+            else {
+                continue;
+            };
+            if Utc::now() - time.to_utc() > Duration::days(1) {
+                continue;
+            }
+            let (from, machine, issue) = names(data, &session.data);
+            let first =
+                |a: &Value, b: &Value| Some(word(a)).filter(|a| !a.is_empty()).unwrap_or(word(b));
+            let quiet = Quiet {
+                id: format!("d-{request}"),
+                issue,
+                from,
+                at: ago(&at),
+                q: first(&data["body"]["question"], &data["card"]["summary"]),
+                text: first(&data["outcome"]["text"], &data["state"]),
+                went: went(receipt, &machine),
+                receipt: Receipt::None,
+            };
+            found.push((time.to_utc(), quiet));
+        }
+    }
+    found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    found.into_iter().map(|(_, quiet)| quiet).collect()
+}
+/// What the card says about the way of an answer. Only the session itself proves that it goes on.
+fn went(receipt: &Value, machine: &str) -> String {
+    let clock = |at: &Value| {
+        let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+        Some(at.with_timezone(&Local).format("%H:%M").to_string())
+    };
+    let client = receipt["client"].as_str().unwrap_or("The agent");
+    let place = match machine {
+        "" => client.to_owned(),
+        machine => format!("{client} on {machine}"),
+    };
+    let at = clock(&receipt["at"]).unwrap_or_default();
+    match (receipt["state"].as_str(), clock(&receipt["working_at"])) {
+        (Some("resumed"), Some(at)) => {
+            format!("{place} was started again and is working since {at}.")
+        }
+        (_, Some(at)) => format!("{place} read the answer and is working since {at}."),
+        (Some("delivered"), None) => format!("{place} was told at {at}."),
+        (Some("resumed"), None) => format!("{place} was started again at {at}."),
+        _ => format!("{place} reads the answer when you open that session."),
+    }
+}
+
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
     let mut db = Db::empty();
@@ -1971,7 +2061,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
         )
     });
 
-    for r in all("agent_session") {
+    for r in present(all("agent_session")) {
         let id = person(&r.data["actor"]);
         let state = match r.data["state"].as_str() {
             Some("working") => AgentState::Working,
@@ -2000,7 +2090,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             wake: if listener {
                 "Instantly".into()
             } else {
-                format!("Last seen {seen}")
+                no_sign(&seen)
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
@@ -2146,6 +2236,28 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
     }
 
     let mut seen_leases = HashSet::new();
+    // Whoever waits for an agent that waits for a person waits for that person.
+    for (from, to, id) in all("request").filter_map(waiting_agent) {
+        let (from, to) = (person(from), person(to));
+        let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
+        for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
+            let also = format!("{from} waits for {to}.");
+            if !card.cx.contains(&also) {
+                let gap = if card.cx.is_empty() { "" } else { " " };
+                card.cx = format!("{}{gap}{also}", card.cx);
+            }
+        }
+    }
+    let requests = all("request").filter(|r| r.data["outcome"].is_object());
+    db.quiet = handled(requests, all("agent_session"), |request, session| {
+        let actor = all("actor").find(|a| session["actor"] == a.id.as_str());
+        let targets = actor.and_then(|a| a.data["targets"].as_array());
+        let mut targets = targets.into_iter().flatten();
+        let target = targets.find(|t| t["connection"] == session["connection"]);
+        let machine = target.map(|t| s(&t["device_label"])).unwrap_or_default();
+        (person(&request["from"]), machine, number(&request["issue"]))
+    });
+
     for r in all("key_collection") {
         let keys: Vec<String> = r.data["keys"]
             .as_array()

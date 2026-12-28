@@ -60,6 +60,7 @@ fn quiet(id: &str, issue: &str, from: &str, at: &str, q: &str, text: &str) -> Qu
         at: s(at),
         q: s(q),
         text: s(text),
+        went: String::new(),
         receipt: Receipt::None,
     }
 }

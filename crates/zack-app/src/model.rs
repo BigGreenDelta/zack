@@ -350,6 +350,8 @@ pub struct Quiet {
     pub at: String,
     pub q: String,
     pub text: String,
+    /// What became of the answer in the session that waited for it.
+    pub went: String,
     pub receipt: Receipt,
 }
 

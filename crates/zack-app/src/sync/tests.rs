@@ -102,6 +102,82 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// The person who answered sees that the work goes on, but only when the session itself said so.
+#[test]
+fn an_answered_card_tells_what_became_of_the_answer() {
+    let card = |receipt: Value| {
+        let mut rows = rows();
+        for r in &mut rows {
+            match r.kind.as_str() {
+                "request" => {
+                    r.data["state"] = json!("answered");
+                    r.data["outcome"] = json!({"id": Q1, "state": "answered", "text": "Austria"});
+                }
+                "agent_session" => r.data["receipts"] = json!([receipt]),
+                _ => {}
+            }
+        }
+        project(rows, today(), Some(U1.parse().unwrap())).quiet
+    };
+    let now = Utc::now().to_rfc3339();
+    let receipt =
+        |state: &str| json!({"request": Q1, "state": state, "at": now, "client": "Codex"});
+    let told = card(receipt("delivered")).remove(0);
+    assert_eq!(
+        (
+            told.id,
+            told.q.as_str(),
+            told.text.as_str(),
+            told.issue.as_str()
+        ),
+        (format!("d-{Q1}"), "Which region?", "Austria", "Z-42")
+    );
+    assert!(
+        told.went.starts_with("Codex on hetzner-01 was told at "),
+        "{}",
+        told.went
+    );
+    let mut read = receipt("resumed");
+    read["working_at"] = json!(now);
+    let went = card(read).remove(0).went;
+    assert!(
+        went.contains("was started again and is working since"),
+        "{went}"
+    );
+    let went = card(receipt("open_session")).remove(0).went;
+    assert!(went.contains("when you open that session"), "{went}");
+    // Yesterday's answers are history, and a request nobody can read has no card.
+    let mut old = receipt("delivered");
+    old["at"] = json!("2026-01-01T00:00:00Z");
+    assert!(card(old).is_empty());
+    let mut other = receipt("delivered");
+    other["request"] = json!(I9);
+    assert!(card(other).is_empty());
+}
+
+/// Every session of a program is a row. The roster shows a machine once, and says what it knows.
+#[test]
+fn old_sessions_do_not_fill_the_roster() {
+    let mut all = rows();
+    let session = all
+        .iter()
+        .find(|r| r.kind == "agent_session")
+        .unwrap()
+        .clone();
+    for (id, at) in [(I9, "2026-12-01T00:00:00Z"), (G1, "2026-12-02T00:00:00Z")] {
+        let mut old = session.clone();
+        old.id = id.into();
+        old.data["id"] = json!(id);
+        old.data["last_seen"] = json!(at);
+        old.data["listener"] = json!(false);
+        all.push(old);
+    }
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.agents.len(), 1);
+    assert_eq!(db.agents[0].wake, "Instantly", "the newest one counts");
+    assert_eq!(no_sign("12m"), "No sign for 12m");
+}
+
 /// These bytes are shared with the server and the CLI. Changing them locks out every installation.
 #[test]
 fn the_installation_proof_is_the_frozen_contract() {
