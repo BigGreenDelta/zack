@@ -1158,7 +1158,8 @@ impl State {
                 let Some((on, n)) = self.note(&id) else {
                     return;
                 };
-                self.contacts.fix = None;
+                // The correction of another note goes on.
+                self.contacts.fix = self.contacts.fix.take().filter(|n| *n != id);
                 self.change("Note removed", |db| {
                     if let Some(c) = db.contact_mut(&on) {
                         c.notes.retain(|n| n.id != id);

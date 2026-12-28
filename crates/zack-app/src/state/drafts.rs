@@ -289,3 +289,207 @@ impl State {
         self.live.as_ref().is_some_and(|l| l.gone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::contacts::ContactAct;
+
+    /// Every place to type in that is about the workspace: its name, how to get there, the word, and
+    /// typing it. Left out: the search and the address of a server, which are nobody's work, and the
+    /// value of a key, which never leaves its field.
+    type Field = (&'static str, Vec<Act>, &'static str, fn(&mut State, TextEdit));
+    fn fields() -> Vec<Field> {
+        let contact = |more: Option<ContactAct>| {
+            let open = Act::Contact(ContactAct::Open("lena".into()));
+            [open].into_iter().chain(more.map(Act::Contact)).collect()
+        };
+        let issue = || vec![Act::Open("Z-58".into())];
+        let page = |n| vec![Act::OpenPage("payments".into()), Act::Edit(n)];
+        let new = || vec![Act::New(String::new())];
+        const W: &str = "TypedWord";
+        vec![
+            ("comment", issue(), W, |s, e| s.comment = e),
+            ("title of an issue", issue(), W, |s, e| s.title_edit = e),
+            ("text of an issue", issue(), W, |s, e| s.desc_edit = e),
+            ("answer", vec![Act::Go(Screen::Inbox)], W, |s, e| {
+                let ask = s.db.inbox[0].id.clone();
+                s.reply.insert(ask, e);
+            }),
+            ("name of a contact", contact(None), W, |s, e| s.contacts.name = e),
+            ("company", contact(None), W, |s, e| s.contacts.company = e),
+            ("email", contact(None), "typed@example.com", |s, e| {
+                s.contacts.email = e;
+            }),
+            ("phone", contact(None), "+49 30 5550 199", |s, e| {
+                s.contacts.phone = e;
+            }),
+            ("step", contact(None), W, |s, e| s.contacts.step = e),
+            ("note", contact(None), W, |s, e| s.contacts.note = e),
+            ("who was there", contact(Some(ContactAct::Meeting(true))), W, |s, e| {
+                s.contacts.with = e;
+            }),
+            (
+                "correction of a note",
+                contact(Some(ContactAct::FixNote("mara Dec 9".into()))),
+                W,
+                |s, e| {
+                    s.contacts.fix = Some("mara Dec 9".into());
+                    s.contacts.words = e;
+                },
+            ),
+            (
+                "line of a new contact",
+                vec![
+                    Act::OpenProject("checkout".into()),
+                    Act::Contact(ContactAct::Start),
+                ],
+                W,
+                |s, e| s.contacts.add = e,
+            ),
+            ("title of a page", page(usize::MAX), W, |s, e| s.block_edit = e),
+            ("part of a page", page(0), W, |s, e| s.block_edit = e),
+            ("title of a new issue", new(), W, |s, e| s.draft.title = e),
+            ("text of a new issue", new(), W, |s, e| s.draft.desc = e),
+            ("name of a new project", vec![Act::NewProject], W, |s, e| {
+                s.draft.title = e;
+            }),
+            ("question", vec![Act::Ask("Z-58".into())], W, |s, e| {
+                s.question = e;
+            }),
+        ]
+    }
+    /// Everything a click, a key or a link can do to a place somebody types in.
+    fn ways() -> Vec<Act> {
+        use ContactAct as C;
+        vec![
+            Act::Go(Screen::Inbox),
+            Act::Go(Screen::Issues),
+            Act::Go(Screen::Projects),
+            Act::Go(Screen::Vault),
+            Act::OpenProject("checkout".into()),
+            Act::OpenProject("import".into()),
+            Act::OpenPage("payments".into()),
+            Act::OpenPage("import".into()),
+            Act::Edit(1),
+            Act::EndEdit,
+            Act::Item("a2".into()),
+            Act::Open("Z-58".into()),
+            Act::Open("Z-59".into()),
+            Act::Close,
+            Act::View("All".into()),
+            Act::Answer("Z-58".into()),
+            Act::ProjectTab(PTab::Docs),
+            Act::Board(true),
+            Act::Team,
+            Act::Palette,
+            Act::Shortcuts,
+            Act::Connect,
+            Act::New(String::new()),
+            Act::NewProject,
+            Act::Ask("Z-59".into()),
+            Act::Contact(C::Open("tom".into())),
+            Act::Contact(C::Open("lena".into())),
+            Act::Contact(C::Tab(false)),
+            Act::Contact(C::Tab(true)),
+            Act::Contact(C::Board(true)),
+            Act::Contact(C::Start),
+            Act::Contact(C::Close),
+            Act::Contact(C::Meeting(false)),
+            Act::Contact(C::FixNote("claude-mara Dec 22".into())),
+            Act::Contact(C::RemoveNote("claude-mara Dec 22".into())),
+            Act::Contact(C::Archive("tom".into())),
+        ]
+    }
+    /// The word is in what goes to the disk, or it was saved.
+    fn has(s: &State, word: &str) -> bool {
+        s.drafts().to_string().contains(word) || format!("{:?}", s.db).contains(word)
+    }
+
+    /// Nothing a person typed is gone, wherever they go next and whatever goes before that.
+    #[test]
+    fn no_way_out_of_a_field_loses_what_is_in_it() {
+        let mut lost = vec![];
+        for (name, there, word, write) in fields() {
+            for way in ways() {
+                for quit in [false, true] {
+                    let mut s = State::mock();
+                    let mut tx = Tx::default();
+                    for act in there.clone() {
+                        s.run(act, &mut tx);
+                    }
+                    write(&mut s, TextEdit::new(word));
+                    s.run(way.clone(), &mut tx);
+                    if quit {
+                        for keep in KEEPERS {
+                            keep(&mut s);
+                        }
+                        // The next start knows what was saved and what was on the disk.
+                        let mut next = State::mock();
+                        next.db = s.db.clone();
+                        next.bring_back(Some(s.drafts()));
+                        s = next;
+                    }
+                    if !has(&s, word) {
+                        lost.push(format!("{name}, {way:?}, quit: {quit}"));
+                    }
+                }
+            }
+        }
+        assert!(lost.is_empty(), "{}:\n{}", lost.len(), lost.join("\n"));
+    }
+    /// And it is where it was typed, once.
+    #[test]
+    fn a_contact_gives_back_what_was_typed_about_it() {
+        let mut tx = Tx::default();
+        let open = |id: &str| Act::Contact(ContactAct::Open(id.into()));
+        let mut s = State::mock();
+        s.run(open("lena"), &mut tx);
+        s.run(Act::Contact(ContactAct::Meeting(true)), &mut tx);
+        s.contacts.day = 2;
+        s.contacts.with = TextEdit::new("Lena, Leo");
+        s.contacts.note = TextEdit::new("About Lena");
+        s.contacts.step = TextEdit::new("Call Lena");
+        s.run(open("tom"), &mut tx);
+        assert!(!typed(&s.contacts.note) && !s.contacts.meeting);
+        s.contacts.note = TextEdit::new("About Tom");
+        // Quit and start again.
+        let mut next = State::mock();
+        next.bring_back(Some(s.drafts()));
+        for _ in 0..2 {
+            next.run(open("lena"), &mut tx);
+            let c = &next.contacts;
+            let got = [&c.note, &c.step, &c.with].map(|e| e.text.as_str());
+            assert_eq!(got, ["About Lena", "Call Lena", "Lena, Leo"]);
+            assert_eq!((c.meeting, c.day), (true, 2));
+            next.run(open("tom"), &mut tx);
+            assert_eq!(next.contacts.note.text, "About Tom");
+            assert!(!next.contacts.meeting);
+        }
+        next.run(Act::Contact(ContactAct::SaveNote), &mut tx);
+        next.run(Act::Contact(ContactAct::Close), &mut tx);
+        next.run(open("tom"), &mut tx);
+        assert_eq!(next.contacts.note.text, "", "saved, and still offered");
+        assert_eq!(next.drafts()["contacts"].as_array().unwrap().len(), 1);
+    }
+    /// Somebody else removes what a person types about.
+    #[test]
+    fn what_goes_away_under_a_text_does_not_take_it_along() {
+        let mut tx = Tx::default();
+        let mut s = State::mock();
+        s.run(
+            Act::Contact(ContactAct::Open("lena".into())),
+            &mut tx,
+        );
+        s.contacts.fix = Some("mara Dec 9".into());
+        s.contacts.words = TextEdit::new("Corrected");
+        let mut db = s.db.clone();
+        let notes = &mut db.contact_mut("lena").unwrap().notes;
+        notes.retain(|n| n.id != "mara Dec 9");
+        s.replace_db(db.clone());
+        assert_eq!(s.contacts.note.text, "Corrected");
+        db.contacts.clear();
+        s.replace_db(db);
+        assert!(has(&s, "Corrected"));
+    }
+}

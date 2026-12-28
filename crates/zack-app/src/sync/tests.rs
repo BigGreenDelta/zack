@@ -3173,3 +3173,54 @@ fn what_was_typed_about_a_contact_comes_back() {
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     assert_eq!(kept(&device).1, 0);
 }
+
+/// A note nobody saved yet, on its way through everything that empties the field.
+#[test]
+fn a_half_typed_note_waits_on_the_disk_for_its_contact() {
+    const C2: &str = "00000000-0000-4000-8000-00000000000c";
+    let (origin, fake) = serve();
+    let mut tom = lena("3", "Keller Coffee");
+    tom.id = C2.into();
+    fake.lock().unwrap().more = vec![lena("3", "Vogt Flowers"), tom];
+    let device = Device::new(&origin);
+    let start = |old: Option<Window>| {
+        drop(old);
+        let mut ui = window(&device);
+        wait(&mut ui, "the contacts", |s| {
+            s.db.contact(C1).is_some() && s.db.contact(C2).is_some() && s.current
+        });
+        ui
+    };
+    let type_note = |ui: &mut Window, id: &str, text: &str| {
+        act(ui, ContactAct::Open(id.into()));
+        ui.update(|s, _| s.contacts.note = TextEdit::new(text));
+    };
+    // To another contact, and out.
+    let mut ui = start(None);
+    type_note(&mut ui, C1, "TypedLena");
+    act(&mut ui, ContactAct::Open(C2.into()));
+    assert_eq!(ui.state.contacts.note.text, "");
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    let mut ui = start(Some(ui));
+    act(&mut ui, ContactAct::Open(C2.into()));
+    assert_eq!(ui.state.contacts.note.text, "");
+    act(&mut ui, ContactAct::Open(C1.into()));
+    assert_eq!(ui.state.contacts.note.text, "TypedLena");
+
+    // Closed, and the login ends.
+    type_note(&mut ui, C2, "TypedTom");
+    act(&mut ui, ContactAct::Close);
+    sign_out_at_the_server(&fake, &mut ui);
+    wait(&mut ui, "the lock", |s| s.locked.is_some());
+    assert!(!on_screen(&mut ui, "Typed"));
+    fake.lock().unwrap().denied.clear();
+    let mut ui = start(Some(ui));
+    for (id, text) in [(C2, "TypedTom"), (C1, "TypedLena")] {
+        act(&mut ui, ContactAct::Open(id.into()));
+        assert_eq!(ui.state.contacts.note.text, text);
+        act(&mut ui, ContactAct::SaveNote);
+    }
+    // Saved is saved. Nobody offers it again.
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    assert_eq!(kept(&device).1, 0);
+}
