@@ -30,8 +30,7 @@ pub struct Mark {
 
 /// `Z-42`, also as `Z-42` in braces.
 fn issue(s: &str) -> bool {
-    let n = s.strip_prefix("Z-");
-    n.is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    zack_proto::Ref::is_issue_key(s)
 }
 
 /// The marks in a text, in order of their start.
@@ -147,9 +146,13 @@ pub fn marks(text: &str) -> Vec<Mark> {
         };
         add(at..body + len + 2, label, style);
     }
-    for (at, _) in text.match_indices("{Z-") {
-        let Some(len) = text[at..].find('}') else {
-            break;
+    for (at, _) in text.match_indices('{') {
+        let Some(len) = text.as_bytes()[at..]
+            .iter()
+            .take(23)
+            .position(|b| *b == b'}')
+        else {
+            continue;
         };
         if issue(&text[at + 1..at + len]) {
             let id = text[at + 1..at + len].to_string();

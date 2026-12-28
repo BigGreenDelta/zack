@@ -2998,6 +2998,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .unwrap_or(Stored::Triage),
         );
         i.up = s(&d["updated_at"]);
+        i.key = d["key"].as_str().map(str::to_owned);
+        i.aliases = d["aliases"].as_array().into_iter().flatten().map(s).collect();
         fill(d, &mut i);
         i.remote = remote(r);
         (i.subs, i.blocks) = (subs, blocks);

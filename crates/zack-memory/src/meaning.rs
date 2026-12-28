@@ -34,7 +34,7 @@ impl Question {
         let (words, _) = split_query(&input.query);
         let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 2;
         if input.query.contains(['"', '\0'])
-            || Ref::typed_issue(&input.query).is_some()
+            || Ref::typed_key(&input.query).is_some()
             || !words.split_whitespace().any(word)
         {
             return None;

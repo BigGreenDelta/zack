@@ -688,6 +688,11 @@ macro_rules! issues {
                 pub proof: Option<Vouched>,
             }
         }
+        impl Issue {
+            pub fn display_key(&self) -> String {
+                self.key.clone().unwrap_or_else(|| format!("Z-{}", self.number))
+            }
+        }
         impl IssueDetail {
             pub fn new(
                 issue: Issue,

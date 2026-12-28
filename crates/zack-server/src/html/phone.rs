@@ -96,6 +96,13 @@ async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) ->
 }
 /// The issue somebody means by `Z-12` or `12`.
 async fn numbered(tx: &mut Tx<'_>, viewer: &Viewer, q: &str) -> Result<Option<Id>, ErrorCode> {
+    if let Some(key) = Ref::typed_key(q) {
+        return match access::resolve(tx, viewer, &key).await {
+            Ok((_, id)) => Ok(Some(id)),
+            Err(ErrorCode::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        };
+    }
     let digits = q.trim_start_matches(['Z', 'z', '-', '#']);
     let Ok(number) = digits.parse::<i64>() else {
         return Ok(None);
@@ -365,6 +372,9 @@ fn refused(code: ErrorCode) -> &'static str {
 async fn issue_post(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
     let run = async {
         let path = issue_path(&id).ok_or(ErrorCode::NotFound)?;
+        if Ref::typed_key(&id).is_some() {
+            return Ok(enter(&app, &path, request).await);
+        }
         let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
         let (mut parts, form) = submitted(&app, request).await?;
         let text = form.text.replace("\r\n", "\n");

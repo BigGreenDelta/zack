@@ -1830,13 +1830,13 @@ impl State {
                 .iter()
                 .map(|i| &**i)
                 // A link is a number, and a new issue gets its own from the server.
-                .filter(|i| !i.draft && i.number() == i.id)
+                .filter(|i| !i.draft && i.id.starts_with("Z-"))
                 .filter_map(|i| {
                     let short = i.id.trim_start_matches("Z-") == query;
-                    let s = if short {
+                    let s = if short || i.numbered(&query) {
                         Some(0)
                     } else {
-                        score(&i.id).or(score(&i.title))
+                        score(i.number()).or(score(&i.title))
                     };
                     Some((s?, i))
                 })
@@ -1846,7 +1846,7 @@ impl State {
                 issues
                     .into_iter()
                     .take(5)
-                    .map(|(_, i)| (i.title.clone(), i.id.clone(), Choice::Issue(i.id.clone()))),
+                    .map(|(_, i)| (i.title.clone(), i.number().into(), Choice::Issue(i.number().into()))),
             );
             let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
             if !out.iter().any(exact) {

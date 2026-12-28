@@ -489,13 +489,18 @@ async fn follow_keys(
     let rows: Vec<(Id, i64, Option<Id>)> = sqlx::query_as(concat!(
         "SELECT i.id,i.rev,CASE WHEN i.scope='private' THEN ",
         crate::human_of!("i.workspace_id", "i.creator_id"),
-        " END FROM issues i WHERE i.workspace_id=$1 AND i.project_id=$2 AND NOT i.withdrawn ORDER BY i.id"
+        " END FROM issues i JOIN issue_keys k ON k.workspace_id=i.workspace_id AND k.issue_id=i.id
+          WHERE i.workspace_id=$1 AND k.project_id=$2 AND NOT i.withdrawn ORDER BY i.id"
     ))
     .bind(workspace)
     .bind(project)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    let ids = rows.iter().map(|(id, ..)| *id).collect();
+    let around = Around::read(tx, workspace, ids, false).await?;
+    zack_memory::index::revisit_project_keys(tx, workspace, project).await?;
+    around.touch(tx, workspace, frame, false).await?;
     for (id, rev, owner) in rows {
         let audience = owner.map_or_else(Audience::workspace, |id| Audience::private(id, id));
         frame.follow("issue", id, Rev::new(rev)?, audience);

@@ -4452,8 +4452,8 @@ impl State {
         here.splice(0..0, self.due_typed(&q));
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
-        let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
-        let numbered = |i: &Issue| number.as_ref() == Some(&i.id);
+        let number = zack_proto::Ref::typed_key(raw).map(|key| key.to_string());
+        let numbered = |i: &Issue| number.as_ref().is_some_and(|key| i.numbered(key));
         let mut issues: Vec<&Issue> = self
             .db
             .issues

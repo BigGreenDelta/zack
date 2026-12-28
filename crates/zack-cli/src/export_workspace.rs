@@ -140,7 +140,7 @@ async fn proof(client: &Client, data: &mut Data, id: Id) -> Result<Closing> {
     if let Status::Triage | Status::Backlog | Status::Todo | Status::InProgress = issue.status {
         return Ok(None);
     }
-    let input = json!({ "ref": format!("Z-{}", issue.number), "limit": 1 });
+    let input = json!({ "ref": issue.display_key(), "limit": 1 });
     let now: IssueDetail = read(client, "issue.get", &input).await?;
     if now.rev != issue.rev {
         return Ok(Some(None));
@@ -359,15 +359,17 @@ impl Book {
             let folder = folder.unwrap_or("issues/");
             // Numbers are unique, so these names are too.
             let number = issue.number;
-            let file = format!("Z-{number} {}", clean(&issue.title));
+            let key = issue.display_key();
+            let file = format!("{key} {}", clean(&issue.title));
             let place = format!("{folder}{}.md", file.trim_end());
-            let label = format!("Z-{number} {}", plain(&issue.title));
+            let label = format!("{key} {}", plain(&issue.title));
             let keys = [
                 format!("Z-{number}"),
                 format!("ZCK-{number}"),
                 format!("issue:{id}"),
             ];
-            self.refer(keys, &label, &place);
+            let aliases = issue.aliases.iter().flatten().cloned();
+            self.refer(keys.into_iter().chain(aliases), &label, &place);
             places.push((*id, place));
         }
         // Only now is every parent known by its place.
@@ -564,10 +566,11 @@ impl Book {
         let issue: Issue = data.get("issue", id)?;
         let name = |id| self.names.get(&id).cloned();
         let linked = |kind, id| self.to(from, &format!("{kind}:{id}"));
+        let key = issue.display_key();
         let labels = issue.labels.into_iter().flatten().filter_map(name);
         let mut labels: Vec<String> = labels.collect();
         labels.sort();
-        let mut text = format!("# Z-{} {}\n", issue.number, plain(&issue.title));
+        let mut text = format!("# {key} {}\n", plain(&issue.title));
         let status = word(&issue.status).replace("In progress", "Working");
         let priority = issue.priority.map(|p| word(&p)).filter(|p| p != "None");
         let private = issue.scope == Some(Scope::Private);
@@ -818,7 +821,7 @@ fn reference(text: &str) -> Option<(&str, usize)> {
         return (!inner.contains(['[', '\n'])).then_some((inner, inner.len() + 4));
     }
     let (inner, _) = text.strip_prefix('{')?.split_once('}')?;
-    inner.starts_with("Z-").then_some((inner, inner.len() + 2))
+    zack_proto::Ref::is_issue_key(inner).then_some((inner, inner.len() + 2))
 }
 
 // ---- File names ----
