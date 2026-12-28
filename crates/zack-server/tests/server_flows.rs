@@ -2913,15 +2913,14 @@ async fn rest_operations_answer_with_exact_codes() {
 
 /// The agent's record in a sync reply, whether it is a snapshot or a delta. The last one wins.
 fn record(reply: &Value, id: &str) -> Option<Value> {
-    let found = match reply {
+    match reply {
         Value::Object(fields) if reply["kind"] == "actor" && reply["id"] == id => {
-            return fields.get("data").cloned();
+            fields.get("data").cloned()
         }
-        Value::Object(fields) => fields.values().filter_map(|v| record(v, id)).last(),
-        Value::Array(items) => items.iter().filter_map(|v| record(v, id)).last(),
+        Value::Object(fields) => fields.values().rev().find_map(|v| record(v, id)),
+        Value::Array(items) => items.iter().rev().find_map(|v| record(v, id)),
         _ => None,
-    };
-    found
+    }
 }
 
 /// One machine, one agent, two programs: the record names the one last at work, so that every
