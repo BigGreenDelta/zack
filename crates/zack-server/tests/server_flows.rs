@@ -497,10 +497,27 @@ fn hmac_hex(secret: &str, parts: &[&[u8]]) -> String {
 /// Size, no script, no foreign resource, and the headers every page carries.
 #[track_caller]
 fn check_page(name: &str, page: &Res) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    let low = page.body.to_lowercase();
+    // The page for keys has one script of ours, and its policy lets no other one run.
+    let ours = page.body.split_once("<script>").map(|(_, rest)| {
+        let script = rest.split("</script>").next().unwrap();
+        let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
+        let policy = page.header("content-security-policy");
+        assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
+        format!("<script>{script}</script>")
+    });
+    assert_eq!(
+        ours.is_some(),
+        page.body.contains("<h1>Add key</h1>"),
+        "{name}"
+    );
+    let low = page
+        .body
+        .replacen(&ours.unwrap_or_default(), "", 1)
+        .to_lowercase();
     for bad in [
         "<script",
         "javascript:",

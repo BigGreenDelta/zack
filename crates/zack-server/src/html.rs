@@ -168,11 +168,6 @@ pub(crate) fn esc(text: &str) -> String {
     }
     out
 }
-/// Characters that change what a proposed text says, so nobody approves one that has them here.
-fn unprintable(c: char) -> bool {
-    c.is_control() && !matches!(c, '\n' | '\r' | '\t')
-        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
 /// Escaped and cut, so no stored text can push a page over its limit.
 fn cut(text: &str, max: usize) -> String {
     esc(&short(text, max))
@@ -1068,7 +1063,8 @@ const UNSEEN: &str =
 /// The app shows every request with all of its text.
 const MORE_WORDS: &str = "<p class=\"fine\">The rest of this text is in the Zack app.</p>";
 const TOO_MANY_KEYS: &str = "This asks for more than this page can show, so it cannot be approved here. Reject it and ask for fewer keys.";
-const LONG_WITH_KEYS: &str = "This text is longer than this page can show, so the keys cannot be released here. Reject it and ask for a shorter text.";
+const LONG_WITH_KEYS: &str = "This text is longer than this page can show, so nothing can be released here. Reject it and ask for a shorter text.";
+const HIDDEN: &str = "This change has characters that nobody can see, so it cannot be approved here. Reject it and ask for a clean text.";
 const LONG: &str = "This text is longer than this page can show, so you cannot agree to it here. Decide in the Zack app.";
 
 impl Decision {
@@ -1087,12 +1083,16 @@ impl Decision {
             }
             left -= size;
             whole &= name.chars().count() <= 40
-                && [before, after]
-                    .iter()
-                    .all(|v| v.chars().count() <= VALUE && !v.contains(unprintable));
+                && [before, after].iter().all(|v| v.chars().count() <= VALUE);
             rows.push(row);
         }
         (rows, whole)
+    }
+    /// Whether a change has characters that this page leaves out. They can turn what it says around.
+    fn hides(&self) -> bool {
+        let lines = |text: &str| crate::deceives(&text.replace(['\n', '\r', '\t'], " "));
+        let mut changes = self.changes.iter();
+        changes.any(|(_, before, after)| lines(before) || lines(after))
     }
     /// The names of all keys under their collections, and whether that is all of them.
     /// Nobody releases a key that the card does not name.
@@ -1148,8 +1148,8 @@ impl Decision {
         }
         out
     }
-    /// Why nobody can agree to this here: the card cuts something, or it is out of date. Saying no
-    /// still works, and so does a handoff without its keys.
+    /// Why nobody can agree to this here: the card cuts something, or it is out of date. Only saying
+    /// no still works.
     fn blocked(&self) -> Option<&'static str> {
         if !self.named().1 {
             Some(TOO_MANY_KEYS)
@@ -1157,6 +1157,8 @@ impl Decision {
             Some(UNSEEN)
         } else if self.stale {
             Some(STALE)
+        } else if self.hides() {
+            Some(HIDDEN)
         } else if !self.shown().1 {
             Some(TOO_LARGE)
         } else if self.fits() {
@@ -1166,10 +1168,6 @@ impl Decision {
         } else {
             Some(LONG_WITH_KEYS)
         }
-    }
-    /// Whether this button agrees to what the card says.
-    fn agrees(&self, action: &str) -> bool {
-        action != "reject" && !(action == "without_key" && !self.keys.is_empty())
     }
     fn open(&self) -> bool {
         let live = match self.kind {
@@ -1843,18 +1841,14 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     };
     match d.kind {
         Kind::Handoff => {
-            if !d.keys.is_empty() {
-                if blocked.is_none() {
-                    let label = if d.keys.len() == 1 {
-                        "Release with key"
-                    } else {
-                        "Release with keys"
-                    };
-                    out.push_str(&button("p", "with_key", label));
+            match d.keys.len() {
+                _ if blocked.is_some() => {}
+                0 => out.push_str(&button("p", "without_key", "Release")),
+                n => {
+                    let keys = if n == 1 { "key" } else { "keys" };
+                    out.push_str(&button("p", "with_key", &format!("Release with {keys}")));
+                    out.push_str(&button("", "without_key", "Release without key"));
                 }
-                out.push_str(&button("", "without_key", "Release without key"));
-            } else if blocked.is_none() {
-                out.push_str(&button("p", "without_key", "Release"));
             }
             out.push_str(&button("", "reject", "Reject"));
         }
@@ -2036,7 +2030,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if !current.open() {
             return again(410, "This is already closed. Your tap changed nothing.");
         }
-        let agrees = current.agrees(&form.action);
+        let agrees = form.action != "reject";
         if let Some(reason) = current.blocked().filter(|_| agrees) {
             return again(413, reason);
         }
@@ -2378,6 +2372,9 @@ mod tests {
             (1, "x".repeat(VALUE), true),
             (1, "x".repeat(VALUE + 1), false),
             (1, "safe \u{202E}lave".into(), false),
+            (1, "Pay\u{200B} Alice".into(), false),
+            (1, "Pay \u{200F}Alice\u{61C}".into(), false),
+            (1, "two\r\n\tlines \u{1F468}\u{200D}\u{1F469}".into(), true),
             (FIELDS, "x".into(), true),
             (FIELDS + 1, "x".into(), false),
             (FIELDS, "<".repeat(VALUE), false),

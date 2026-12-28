@@ -1132,7 +1132,7 @@ async fn a_key_card_tells_a_stranger_nothing_about_its_handoff() {
 
 /// The largest handoff there can be still ends in a decision.
 #[tokio::test]
-async fn a_handoff_that_is_cut_keeps_its_keys() {
+async fn a_handoff_that_is_cut_is_not_released() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let long = "&".repeat(112);
@@ -1170,32 +1170,28 @@ async fn a_handoff_that_is_cut_keeps_its_keys() {
         worker.op(&lab, "request.claim", claim, &idem).await.is(200);
         format!("/approve/{id}")
     };
-    // Whatever is cut, a text or a name, the keys stay. The work can go on without them.
+    // Whatever is cut, a text or a name, nothing is released, with the keys or without them.
     for (slug, names, text, says) in [
-        ("fits", &some, "&".repeat(3_900), "ask for a shorter text"),
-        (
-            "fits",
-            &some,
-            "\u{1f511}".repeat(3_900),
-            "ask for a shorter text",
-        ),
-        ("wide", &many, "'x".repeat(1_900), "ask for fewer keys"),
+        ("fits", &some, "&".repeat(3_900), "a shorter text"),
+        ("fits", &some, "\u{1f511}".repeat(3_900), "a shorter text"),
+        ("wide", &many, "'x".repeat(1_900), "fewer keys"),
     ] {
-        for action in ["without_key", "reject"] {
-            let path = ask(slug, names, &text).await;
-            let page = lab.get(&path, &mara.cookie).await.is(200);
-            check_page("approve, the largest handoff", &page);
-            assert!(page.body.contains(CUT) && page.body.contains(says));
-            assert!(page.body.contains("NEED ") && !page.body.contains("value=\"with_key\""));
-            let named = |name: &&String| page.body.contains(&format!(">{name}<"));
-            assert_eq!(names.iter().all(|n| named(&n)), slug == "fits");
-            press(&lab, &path, &mara.cookie, &page, "with_key")
-                .await
-                .is(413);
+        let path = ask(slug, names, &text).await;
+        let page = lab.get(&path, &mara.cookie).await.is(200);
+        check_page("approve, the largest handoff", &page);
+        assert!(page.body.contains(CUT) && page.body.contains(says));
+        assert!(page.body.contains("NEED "));
+        let named = |name: &&String| page.body.contains(&format!(">{name}<"));
+        assert_eq!(names.iter().all(|n| named(&n)), slug == "fits");
+        for action in ["with_key", "without_key"] {
+            assert!(!page.body.contains(&format!("value=\"{action}\"")));
             press(&lab, &path, &mara.cookie, &page, action)
                 .await
-                .is(303);
+                .is(413);
         }
+        press(&lab, &path, &mara.cookie, &page, "reject")
+            .await
+            .is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
     for text in ["short".to_owned(), "x".repeat(1_500)] {
@@ -1318,6 +1314,38 @@ async fn cookies_of_a_secure_server_stay_on_it() {
     let cleared = back.header("set-cookie");
     assert!(cleared.starts_with("zack_slack_state=;"), "{cleared}");
     assert!(cleared.contains("; Secure"), "{cleared}");
+}
+
+#[tokio::test]
+async fn a_key_sent_again_after_a_lost_answer_is_stored_once() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    lab.shared(&mara, "deploy", &[], &[mara.id]).await;
+    let page = lab.get("/keys", &mara.cookie).await.is(200);
+    check_page("keys, before saving", &page);
+    let before = page.body.split(">Save key<").next().unwrap();
+    assert!(before.contains("If the connection breaks, send it again. The key is stored once."));
+    let csrf = page.hidden("csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("collection", "deploy"),
+        ("name", "TOKEN"),
+        ("value", CANARY),
+        ("action", "save"),
+    ];
+    for _ in 0..2 {
+        let done = lab.submit("/keys", &mara.cookie, &fields).await.is(303);
+        assert!(done.header("location").ends_with("saved=deploy/TOKEN"));
+    }
+    let versions = "SELECT count(*) FROM secret_versions WHERE workspace_id=$1";
+    assert_eq!(lab.count(versions).await, 1);
+    // From a new page it is a second key of the same name, and that is refused.
+    let page = lab.get("/keys", &mara.cookie).await.is(200);
+    let csrf = page.hidden("csrf");
+    let mut fresh = fields;
+    fresh[0].1 = &csrf;
+    lab.submit("/keys", &mara.cookie, &fresh).await.is(409);
+    assert_eq!(lab.count(versions).await, 1);
 }
 
 #[tokio::test]
