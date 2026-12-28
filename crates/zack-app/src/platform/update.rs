@@ -18,7 +18,7 @@ use rune_update::model::{
 };
 use rune_update::platform::{Platform, Report};
 use rune_update::service::{Answer, QuitDecision, QuitRequester, Ticket, UpdaterService};
-use rune_update::store::{FileUpdateStore, StoreData, UpdateStore};
+use rune_update::store::{ApplyFailureKind, FileUpdateStore, StoreData, UpdateStore};
 use rune_update::transport::UreqTransport;
 use rune_update::trust::{TrustPolicy, check_monotonic_sequence};
 use std::cmp::Ordering;
@@ -511,10 +511,12 @@ impl Update {
             });
         });
         let made = config.clone();
+        // So that the next start still knows which version did not run here.
+        let seen = dir().map(|d| Arc::new(Seen::new(&d)) as Arc<dyn UpdateStore>);
         self.service = Some(UpdaterService::start(
             &config,
             Box::new(move || platform(&std::env::current_exe().ok()?, &made)),
-            None,
+            seen,
             None,
             Some(quit),
             Some(Arc::new(move || {
@@ -619,6 +621,11 @@ fn say(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
     s.say(text, ToastAct::None);
     s.arm(tx);
 }
+/// The version that was here and did not start. It is not offered again, only a newer one.
+fn failed(u: &UpdaterService) -> Option<String> {
+    let last = u.failed_apply()?;
+    (last.kind == ApplyFailureKind::ReplacementCrashed).then(|| last.version.clone())
+}
 /// What a check somebody asked for ended with, in words.
 fn outcome(v: &View) -> Option<String> {
     Some(match v {
@@ -651,10 +658,18 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if proof() {
         println!("update: {:?}", u.snapshot().state);
     }
-    let mut words = None;
+    let failed = failed(u);
+    let back = |v: &String| {
+        let here = super::VERSION;
+        format!("Zack {v} did not start, so you still have {here}")
+    };
+    let mut words = u.take_apply_error().and(failed.as_ref()).map(back);
     if let Some(Answer::Checked(v)) = up.asked.and_then(|t| u.take_answer(t)) {
         up.asked = None;
-        words = outcome(&v);
+        words = match v {
+            View::Ready(v) if Some(&v) == failed.as_ref() => Some(back(&v)),
+            v => outcome(&v),
+        };
     }
     if let Some(Answer::Installed(done)) = up.install.and_then(|t| u.take_answer(t)) {
         up.install = None;
@@ -669,6 +684,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     let ready = match &u.snapshot().state {
+        View::Ready(v) if Some(v) == failed.as_ref() => None,
         View::Ready(v) | View::Installing(v) => Some((v.clone(), true)),
         View::DownloadRequired(v) => Some((v.clone(), false)),
         _ => None,
