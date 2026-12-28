@@ -1365,7 +1365,11 @@ pub fn team(s: &State) -> El {
             .label("Connect an agent")
             .hover_fill(t.hover)
             .child(txt("Connect an agent", MEDIUM, t.ink))
-            .on_press(on(Act::Go(Screen::Agents)));
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                // The other half of that screen shows keys.
+                on(Act::VaultTab(false))(s, tx);
+                on(Act::Go(Screen::Agents))(s, tx);
+            });
         e = e
             .child(
                 txt("No agent is connected yet.", BODY, t.ink3)

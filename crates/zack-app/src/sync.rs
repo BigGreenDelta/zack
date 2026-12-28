@@ -3067,7 +3067,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 r.data["state"].as_str(),
                 Some("pending" | "pending_release")
             );
-            open && r.data["from"] == a.id.as_str()
+            // Without a card nobody here can answer it.
+            open && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
         });
         let caps = a.data["capabilities"].as_array().into_iter().flatten();
         db.agents.push(Agent {
