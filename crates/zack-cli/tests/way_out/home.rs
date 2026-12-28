@@ -321,7 +321,7 @@ impl Life {
     pub fn read(&self, path: &str) -> String {
         fs::read_to_string(self.home.join(path)).unwrap_or_default()
     }
-    fn run(&mut self, command: &mut Command) -> bool {
+    pub fn run(&mut self, command: &mut Command) -> bool {
         let release = release();
         let path = format!("{}:/usr/bin:/bin", release.dir.join("bin").display());
         let (before, mut pieces) = (tree(&self.home), self.pieces());

@@ -4,7 +4,7 @@ use super::{
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
-use std::{fs, os::unix::fs::symlink};
+use std::{fs, os::unix::fs::symlink, process::Command};
 
 const APP: &str = "apps/Zack.app";
 impl Life {
@@ -257,6 +257,35 @@ fn two_installs_at_once_and_one_that_died_leave_one_whole_app() {
     assert_eq!(super::home::tree(&life.home), whole);
     life.ok(&["--uninstall"]);
     assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
+/// Stopped for real, in the middle of writing the command. No name is a guess: the list has it.
+#[test]
+fn half_of_a_file_is_on_the_list_before_it_is_on_the_disk() {
+    for again in [&[][..], &["--uninstall"]] {
+        let mut life = Life::new("Linux", &[]);
+        let big = life.home.with_extension("big");
+        fs::write(&big, vec![b'x'; 1 << 20]).unwrap();
+        // The system ends a program that writes a longer file than this.
+        let line = "ulimit -f 64; exec \"$0\" setup install \"$1\" --bin \"$HOME/.local/bin\" \
+                    --apps \"$HOME/apps\" --shell \"$HOME/.profile\" --origin http://127.0.0.1:1";
+        let zack = env!("CARGO_BIN_EXE_zack");
+        let ended = life.run(Command::new("sh").args(["-c", line, zack]).arg(&big));
+        fs::remove_file(&big).unwrap();
+        assert!(!ended);
+        let half = life.left().into_iter().find(|p| p.ends_with(".tmp"));
+        let half = half.unwrap_or_else(|| panic!("{}", life.story));
+        assert!(life.read(".config/zack/receipt.json").contains(&half));
+        if again.is_empty() {
+            life.ok(again);
+        } else {
+            assert!(life.no(again).contains("Run the install line once"));
+            life.ok(&[]);
+        }
+        assert!(!life.home.join(&half).exists(), "{}", life.story);
+        life.ok(&["--uninstall"]);
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
 }
 
 /// Some computers have the home folders on another disk, behind a link.
