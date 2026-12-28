@@ -833,10 +833,12 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
     let archived = p.archived(s);
-    let heading = subject.map_or_else(
-        || "Edit not saved".to_owned(),
-        |name| format!("{name} · Edit not saved"),
-    );
+    let title = if p.decision.is_some() {
+        "Check your decision"
+    } else {
+        "Edit not saved"
+    };
+    let heading = subject.map_or_else(|| title.to_owned(), |name| format!("{name} · {title}"));
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
@@ -854,6 +856,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         },
         Act::CloseOverlay,
     ));
+    if let Some(message) = &p.decision {
+        body = body.child(para(message.as_str(), BODY, t.ink3));
+    }
     if p.has_command() {
         body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
     }
@@ -938,8 +943,13 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 }
             }
         } else if let Some(text) = draft {
+            let label = if p.op == "request.answer" {
+                "Your answer"
+            } else {
+                "Your draft"
+            };
             body = body
-                .child(para("Your draft", BODY, t.ink3))
+                .child(para(label, BODY, t.ink3))
                 .child(para(text, SECTION, t.ink));
         } else {
             // Several writes can be refused by a single restore. Give each
@@ -959,17 +969,26 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
                 "issue.update" if p.has_command() => String::new(),
                 "issue.update" => "Change project".into(),
+                "issue.relate" if p.input["relation"] == "blocks" && p.input["remove"] != true => {
+                    let target = p.input["to"]
+                        .as_str()
+                        .and_then(|id| reference(&s.db, "next", id))
+                        .unwrap_or("another issue");
+                    format!("Block {target}")
+                }
                 "issue.relate" => "Link issues".into(),
                 "event.undo" => "Undo a change".into(),
                 "view.save" => "Save view".into(),
                 "proposal.resolve" => "Resolve proposal".into(),
+                "request.answer" if p.input["reply"]["type"] == "snooze" => "Snooze request".into(),
                 "request.answer" => "Answer request".into(),
+                "request.stop" => "Stop request".into(),
                 "key.grant" => "Review access request".into(),
                 "key.extend" => "Extend access".into(),
                 "key.revoke" => "Revoke access".into(),
                 _ => "Retry unsaved change".into(),
             };
-            if !p.has_command() {
+            if !p.has_command() && p.decision.is_none() {
                 body = body.child(para("Workspace restored", BODY, t.ink3));
             }
             if !action.is_empty() {

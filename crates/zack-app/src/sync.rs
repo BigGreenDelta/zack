@@ -16,6 +16,9 @@ use std::sync::{Arc, mpsc};
 use tokio::sync::{Notify, mpsc as chan, watch};
 use zack_proto::{Id, Seq};
 
+const CHANGED_DECISION: &str =
+    "This changed before your decision arrived. Check it and decide again if needed.";
+
 /// Worker to UI.
 pub enum News {
     Unreadable(Legacy),
@@ -855,13 +858,16 @@ impl Worker {
                 continue;
             }
             let restored = error["code"] == "cursor_expired";
-            if restored || write.reviewable() {
+            let decision = stale && write.is_decision();
+            if restored || write.reviewable(stale) {
                 self.tell(News::Rejected {
                     write,
                     before: local.get("before").filter(|b| b.is_object()).cloned(),
                     stale,
                     restored,
-                    text: if restored {
+                    text: if decision {
+                        CHANGED_DECISION
+                    } else if restored {
                         "Workspace changed. Review your unsaved edit before retrying."
                     } else {
                         "Not saved. Review your edit."
@@ -1474,9 +1480,7 @@ impl Worker {
                         Some("cursor_expired") => {
                             "Workspace changed. Review your unsaved edit before retrying.".into()
                         }
-                        Some("stale_revision") if p.is_decision() => {
-                            "This was already decided. Check the current state.".into()
-                        }
+                        Some("stale_revision") if p.is_decision() => CHANGED_DECISION.into(),
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
                         }
@@ -1487,7 +1491,7 @@ impl Worker {
                     };
                     let before = self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
-                    if self.shown || (e["code"] == "stale_revision" && p.is_decision()) {
+                    if self.shown {
                         self.rejected.push(News::Rejected {
                             write: p,
                             before,

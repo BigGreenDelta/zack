@@ -195,7 +195,7 @@ async fn signing_in_again_finds_the_same_persons_work() {
 
     rules.lock().unwrap().block = None;
     let third = approve(&stack, &relay.origin, &path).await;
-    let mut ui = launch(third);
+    let mut ui = launch(third.clone());
     until(
         &mut ui,
         "check undo",
@@ -242,29 +242,115 @@ async fn signing_in_again_finds_the_same_persons_work() {
         2
     );
 
-    // Repeating a decision under a different receipt key does not mean the
-    // earlier decision was rolled back. Check the message and the actual edge.
+    // The receipt belongs to the old connection. The full answer itself
+    // survives in the server snapshot and must not be sent or offered again.
+    let ask = Id::new_v4();
+    stack
+        .op(
+            "request.ask",
+            json!({
+                "id":ask,"to":third.identity().actor_id,
+                "question":"Ship today?", "deadline":Utc::now()+TimeDelta::hours(1)
+            }),
+        )
+        .await;
+    rules.lock().unwrap().lose_answer = true;
+    ui.state.live.as_mut().unwrap().send(
+        "request.answer",
+        "1".into(),
+        json!({"id":ask,"expected":"1","reply":{"type":"answer","text":"Tomorrow"}}),
+    );
+    until(&mut ui, "lost answer", |s| s.offline && s.queued == 1).await;
+    revoke(&stack, &third, &mut ui).await;
+    drop(ui);
+    let answered = "SELECT count(*) FROM requests WHERE workspace_id=$1
+                    AND state='answered' AND outcome->>'text'='Tomorrow'";
+    assert_eq!(stack.count(answered).await, 1);
+    rules.lock().unwrap().lose_answer = false;
+    let sent = rules.lock().unwrap().answer_posts;
+    let fourth = approve(&stack, &relay.origin, &path).await;
+    let mut ui = launch(fourth.clone());
+    until(&mut ui, "answer confirmed", |s| {
+        s.db.issue("Z-1").is_some() && !s.offline && s.queued == 0
+    })
+    .await;
+    assert!(!matches!(ui.state.ov, Some(Overlay::Conflict(_))));
+    assert_eq!(rules.lock().unwrap().answer_posts, sent);
+
+    // A rename also invalidates a decision. A newer revision alone cannot
+    // tell us whether this edge exists.
     let source = stack.issue("Blocker").await;
     let relation =
         json!({"id":source["id"], "expected":"1", "to":id, "relation":"blocks", "remove":false});
-    stack.op("issue.relate", relation.clone()).await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":source["id"],"expected":"1","patch":{"title":"Renamed"}}),
+        )
+        .await;
+    let edges = "SELECT count(*) FROM issue_relations WHERE workspace_id=$1";
+    ui.state
+        .live
+        .as_mut()
+        .unwrap()
+        .send("issue.relate", "1".into(), relation.clone());
+    for restart in [false, true] {
+        if restart {
+            drop(ui);
+            ui = launch(fourth.clone());
+        }
+        until(&mut ui, "check relation", |s| {
+            s.queued == 0 && matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op=="issue.relate")
+        })
+        .await;
+        ui.frame(0.);
+        for label in [
+            "This changed before your decision arrived. Check it and decide again if needed.",
+            "Retry",
+        ] {
+            assert!(
+                ui.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(label)),
+                "{label}"
+            );
+        }
+        assert_eq!(stack.count(edges).await, 0);
+    }
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    ui.state.apply(Act::Retry(p.key.clone()));
+    until(&mut ui, "relation saved", |s| {
+        s.queued == 0
+            && s.db
+                .issue("Z-2")
+                .is_some_and(|i| i.blocks.iter().any(|to| to == "Z-1"))
+    })
+    .await;
+    assert_eq!(stack.count(edges).await, 1);
+
+    // Repeating the same decision still cannot create a duplicate.
     ui.state
         .live
         .as_mut()
         .unwrap()
         .send("issue.relate", "1".into(), relation);
-    until(&mut ui, "already decided", |s| {
-        s.queued == 0
-            && s.toast.as_ref().is_some_and(|t| {
-                t.text == "This was already decided. Check the current state."
-                    && t.act == ToastAct::None
-            })
+    until(
+        &mut ui,
+        "check existing relation",
+        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op=="issue.relate"),
+    )
+    .await;
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    ui.state.apply(Act::Retry(p.key.clone()));
+    until(&mut ui, "duplicate refused", |s| {
+        s.toast
+            .as_ref()
+            .is_some_and(|t| matches!(t.act, ToastAct::Retry(_)))
     })
     .await;
-    assert_eq!(
-        stack
-            .count("SELECT count(*) FROM issue_relations WHERE workspace_id=$1")
-            .await,
-        1
-    );
+    assert_eq!(stack.count(edges).await, 1);
 }
