@@ -542,7 +542,10 @@ fn digest(path: &Path) -> Option<Id> {
 pub fn own_args(args: &[String]) -> &[String] {
     let name = |arg: &String| {
         let name = Path::new(arg).file_name().and_then(OsStr::to_str);
-        name.unwrap_or_default().to_owned()
+        let name = name.unwrap_or_default();
+        name.strip_suffix(std::env::consts::EXE_SUFFIX)
+            .unwrap_or(name)
+            .to_owned()
     };
     let script = args.first().map(name);
     let script = script.is_some_and(|n| ["node", "bun", "deno"].contains(&n.as_str()));
