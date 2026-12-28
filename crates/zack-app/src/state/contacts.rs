@@ -10,8 +10,6 @@ pub enum ContactAct {
     /// Go to the contacts of the open project and start typing.
     Start,
     Tab(bool),
-    /// The contacts of this project, from anywhere.
-    Of(String),
     Board(bool),
     Fold(Stage),
     Add,
@@ -1004,8 +1002,7 @@ impl State {
         self.contacts.with.clear();
         (self.contacts.meeting, self.contacts.day) = (false, 0);
         let (on, new) = (c.id.clone(), note.clone());
-        let kind = if meeting { "Meeting" } else { "Note" };
-        self.change_silently(format!("{kind} on {}", brief(&c.name)), |db| {
+        self.change("", |db| {
             if let Some(c) = db.contact_mut(&on) {
                 c.up = if ago == 0 {
                     "now".into()
@@ -1049,12 +1046,6 @@ impl State {
                 if !on {
                     self.cur = self.first();
                 }
-            }
-            Of(project) => {
-                if self.proj.as_ref() != Some(&project) || self.screen != Screen::Projects {
-                    self.apply(Act::OpenProject(project));
-                }
-                self.contact(Tab(true));
             }
             Board(b) => self.contacts.board = b,
             Fold(s) => {

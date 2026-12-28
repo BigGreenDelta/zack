@@ -84,7 +84,7 @@ fn agents(s: &State) -> El {
         ("", 126.0),
     ];
     let rows = s.db.agents.iter().map(|a| {
-        let quiet = a.quiet();
+        let quiet = a.quiet(&s.db);
         let dot = quiet.as_ref().map_or(a.state, |_| AgentState::Idle);
         let mut state = row().child(state_dot(s, dot)).child(cut(
             quiet.as_deref().unwrap_or(a.state.name()),

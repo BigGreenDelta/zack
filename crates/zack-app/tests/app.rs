@@ -2,7 +2,6 @@
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use zack_app::model::*;
 use zack_app::signin::Step;
-use zack_app::state::wiki::Do;
 use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
@@ -1763,33 +1762,6 @@ impl Ui {
 }
 
 #[test]
-fn an_undo_says_what_it_took_back() {
-    let one = |id: &str| vec![id.to_string()];
-    let step = |act: Act| {
-        let mut ui = Ui::new();
-        ui.run(act);
-        let did = ui.said().trim_end_matches('.').to_string();
-        assert!(!did.is_empty());
-        ui.run(Act::Undo { sure: false });
-        assert_eq!(ui.said(), format!("Undone: {did}"));
-    };
-    step(Act::Priority(one("Z-40"), 4));
-    step(Act::Status(one("Z-40"), St::Done));
-    step(Act::Wiki(zack_app::state::wiki::Do::New(None)));
-
-    // What needs no message of its own is named all the same.
-    let mut ui = scene("contacts-list");
-    ui.keys("s");
-    ui.keys("3");
-    ui.key(Key::Enter);
-    ui.type_into("contact-note", "Wants a call.");
-    ui.run(Act::Undo { sure: false });
-    assert_eq!(ui.said(), "Undone: Note on Sofia Marin");
-    ui.run(Act::Undo { sure: false });
-    assert_eq!(ui.said(), "Undone: Sofia Marin moved to Offer");
-}
-
-#[test]
 fn the_value_a_thing_already_has_is_no_change() {
     use zack_app::state::contacts::ContactAct;
     let mut ui = Ui::new();
@@ -1800,8 +1772,9 @@ fn the_value_a_thing_already_has_is_no_change() {
     let page = ui.s().db.pages[0].clone();
     ui.run(Act::OpenProject(p.id.clone()));
     ui.run(Act::Block("Z-40".into(), "Z-38".into()));
+    let prio = |ui: &Ui| ui.s().db.issue("Z-38").unwrap().prio;
+    let was = prio(&ui);
     ui.run(Act::Priority(vec!["Z-38".into()], 0));
-    let last = "Undone: Z-38 set to No priority";
     for act in [
         Act::Priority(id.clone(), i.prio),
         Act::Status(id.clone(), st),
@@ -1821,7 +1794,7 @@ fn the_value_a_thing_already_has_is_no_change() {
         let toast = ui.s().toast.as_ref();
         assert!(toast.is_none_or(|t| t.act == ToastAct::None), "{what}");
         ui.run(Act::Undo { sure: false });
-        assert_eq!(ui.said(), last, "{what}");
+        assert!(was != 0 && prio(&ui) == was, "{what}");
         ui.run(Act::Priority(vec!["Z-38".into()], 0));
     }
     // Of several, only those that change are counted.
@@ -1863,15 +1836,7 @@ fn the_button_shows_the_key_that_works_where_you_type() {
 }
 
 #[test]
-fn search_finds_contacts_by_their_word_and_by_name() {
-    for word in ["contact", "contacts"] {
-        let mut ui = Ui::new();
-        ui.run(Act::Palette);
-        ui.keys(word);
-        assert!(ui.first_result().starts_with("Contacts in "), "{word}");
-        ui.key(Key::Enter);
-        assert!(ui.s().on_contacts(), "{word}");
-    }
+fn search_finds_contacts_by_name() {
     let mut ui = Ui::new();
     ui.run(Act::Palette);
     ui.keys("sofia");
@@ -2025,31 +1990,6 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
     ui.words("2 active");
 }
 
-/// Collapsed, the mark is the way back, and under the pointer it looks like it.
-#[test]
-fn the_collapsed_mark_turns_into_the_panel_icon_under_the_pointer() {
-    let seen = |ui: &Ui| {
-        let all = ui.0.elements();
-        let icon = all.iter().find(|e| e.key.as_deref() == Some("expand-icon"));
-        icon.map(|e| e.layer_opacity.min(e.opacity))
-    };
-    let mut ui = Ui::new();
-    ui.0.update(|s, _| s.mini = true);
-    ui.rest();
-    assert_eq!(seen(&ui), Some(0.0));
-    let (x, y) = ui.0.find("expand").unwrap();
-    ui.0.pointer_move(x, y);
-    ui.rest();
-    assert!(seen(&ui).unwrap() > 0.99);
-    ui.click("expand");
-    assert!(!ui.s().mini);
-    // In a narrow window there is nothing to expand into, so nothing promises it.
-    let mut ui = Ui::sized(700.0, 600.0);
-    ui.0.update(|s, _| s.mini = true);
-    ui.rest();
-    assert_eq!(seen(&ui), None);
-}
-
 fn cmd(cmd: bool) -> Mods {
     Mods {
         cmd,
@@ -2105,12 +2045,24 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     let other = other.unwrap().id.clone();
     ui.run(Act::DraftSet(Prop::Who, other));
     ui.click("private");
-    let s = ui.s();
-    assert!(s.draft.private && s.db.is_mine(&s.draft.who));
+    assert!(ui.s().draft.private && ui.s().draft.who == ui.s().db.me);
+    // An agent may not be allowed to read it, and only the server knows.
+    let only_me = |ui: &Ui| {
+        let Some(Overlay::Menu(m)) = &ui.s().ov else {
+            panic!("no menu")
+        };
+        m.items.len() == 1 && m.items[0].text == ui.s().db.name(&ui.s().db.me)
+    };
+    ui.run(Act::DraftMenu(Prop::Who));
+    assert!(only_me(&ui));
+    ui.run(Act::CloseOverlay);
     ui.run(Act::Create);
     let issue = ui.s().db.issues.iter().find(|i| i.private);
     let id = issue.unwrap().id.clone();
     ui.run(Act::Open(id));
+    ui.keys("a");
+    assert!(only_me(&ui));
+    ui.run(Act::CloseOverlay);
     assert!(
         ui.0.elements()
             .iter()
@@ -2126,20 +2078,4 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     ui.words("Product");
     ui.run(Act::CreateProject);
     assert!(ui.s().db.projects.last().unwrap().product);
-}
-
-#[test]
-fn a_new_page_can_be_private() {
-    let mut ui = Ui::new();
-    ui.run(Act::Go(Screen::Wiki));
-    assert!(!ui.has("private"), "only a new one asks");
-    ui.run(Act::Wiki(Do::New(None)));
-    ui.0.frame(0.0);
-    ui.click("private");
-    let page = |ui: &Ui| ui.s().db.page(&ui.s().page).unwrap().clone();
-    assert!(page(&ui).private);
-    ui.click("private");
-    assert!(!page(&ui).private);
-    ui.keys("Salaries");
-    assert_eq!(ui.s().wiki.title.text, "Salaries", "the caret stays");
 }

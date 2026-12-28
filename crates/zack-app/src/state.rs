@@ -352,8 +352,6 @@ pub enum Act {
     SignInCancel,
     /// Look around in the sample workspace.
     Sample,
-    /// From the sample back to the own workspace.
-    SampleDone,
     Retry(String),
     OpenUrl(String),
     Contact(ContactAct),
@@ -415,6 +413,8 @@ enum Timer {
     LiveEvents,
     AgentConnects,
     Lease,
+    /// A minute more that an agent on screen is quiet.
+    Quiet,
     SavePage,
     /// What was typed since the last action goes to the disk.
     Drafts,
@@ -479,26 +479,8 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// One step that Z takes back.
-#[derive(Default)]
-struct Undo {
-    /// What the person read when they did it. Only shown, never looked at.
-    what: String,
-    /// The state before and the item, unless a live update has made them old.
-    db: Option<Db>,
-    item: Option<String>,
-    /// The writes it sent.
-    sent: Vec<String>,
-    /// What was done to whole wiki pages instead.
-    pages: Vec<wiki::Did>,
-}
-/// How an undo says that it worked.
-pub(crate) fn undone(what: &str) -> String {
-    match what.trim_end_matches('.') {
-        "" => "Undone".into(),
-        what => format!("Undone: {what}"),
-    }
-}
+/// The state before, the item, the writes it sent, or what was done to whole wiki pages instead.
+type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
@@ -607,8 +589,6 @@ pub struct State {
     pub(crate) current: bool,
     /// Sample data because nothing is connected yet, which the sidebar says.
     pub demo: bool,
-    /// The own workspace while somebody looks at the sample. It stays signed in.
-    pub(crate) behind: Option<Box<State>>,
     /// The first screen, until a workspace is open.
     pub welcome: Option<Welcome>,
     /// Why the workspace was closed: the credentials are somebody else's.
@@ -760,7 +740,6 @@ impl State {
             server: TextEdit::default(),
             current: false,
             demo: false,
-            behind: None,
             welcome: None,
             locked: None,
             legacy: vec![],
@@ -950,41 +929,23 @@ impl State {
     }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
-        let msg = msg.into();
-        self.change_silently(msg.clone(), f);
-        self.say(msg, ToastAct::Undo);
-    }
-    /// The same where the person sees what happened. Only an undo says `what` it was.
-    fn change_silently(&mut self, what: impl Into<String>, f: impl FnOnce(&mut Db)) {
         self.kept = None;
-        self.step(Undo {
-            what: what.into(),
-            db: Some(self.db.clone()),
-            item: self.item.clone(),
-            ..Undo::default()
-        });
-        f(&mut self.db);
-        self.db.derive();
-    }
-    fn step(&mut self, step: Undo) {
-        self.undo.push(step);
+        self.undo
+            .push((Some(self.db.clone()), self.item.clone(), vec![], vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = None;
-    }
-    /// Another workspace in the same window, which keeps its looks. Returns the one before.
-    fn become_other(&mut self, other: Self) -> Self {
-        let mut old = std::mem::replace(self, other);
-        self.t = old.t;
-        self.prefs = old.prefs.take();
-        self.shell = std::mem::take(&mut old.shell);
-        old
+        f(&mut self.db);
+        self.db.derive();
+        let msg = msg.into();
+        if !msg.is_empty() {
+            self.say(msg, ToastAct::Undo);
+        }
     }
     /// Something new is there.
     fn create(&mut self, what: &str, f: impl FnOnce(&mut Db)) {
-        self.change_silently(format!("{what} created"), f);
-        self.say(self.created(what), ToastAct::Undo);
+        self.change(self.created(what), f);
     }
     /// How that is said. Without a connection nobody else has it yet.
     fn created(&self, what: &str) -> String {
@@ -1012,7 +973,7 @@ impl State {
         for db in self
             .undo
             .iter_mut()
-            .filter_map(|u| u.db.as_mut())
+            .filter_map(|u| u.0.as_mut())
             .chain([&mut self.db])
         {
             f(db);
@@ -1094,7 +1055,7 @@ impl State {
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
-            step.sent.push(key);
+            step.2.push(key);
         }
         self.refresh_drafts();
     }
@@ -1376,6 +1337,10 @@ impl State {
         }));
     }
 
+    /// Who can have a private issue. Whether an agent of yours may read it, only the server knows.
+    fn only_me(&self, people: &mut Vec<MenuItem>) {
+        people.retain(|i| matches!(&i.glyph, Glyph::Badge(w) if *w == self.db.me));
+    }
     fn pick_items(
         &self,
         p: Prop,
@@ -1484,7 +1449,7 @@ impl State {
         });
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
         if p == Prop::Who && ids.iter().any(hidden) {
-            items.retain(|i| matches!(&i.glyph, Glyph::Badge(w) if self.db.is_mine(w)));
+            self.only_me(&mut items);
         }
         let what = match &ids[..] {
             [one] => self.db.called(one),
@@ -1658,9 +1623,9 @@ impl State {
     }
     fn forget_write(&mut self, key: &str) {
         self.undo.retain_mut(|step| {
-            let count = step.sent.len();
-            step.sent.retain(|k| k != key);
-            count == 0 || !step.sent.is_empty()
+            let count = step.2.len();
+            step.2.retain(|k| k != key);
+            count == 0 || !step.2.is_empty()
         });
     }
 
@@ -1673,7 +1638,7 @@ impl State {
             return;
         }
         let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
-        let old = self.undo.iter_mut().filter_map(|step| step.db.as_mut());
+        let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
         for db in old.chain([&mut self.db]) {
             db.quiet.retain(|q| q.id != card || q.made.is_none());
         }
@@ -1861,26 +1826,26 @@ impl State {
                 Final::Decision => self.warn("This is final and has no undo.", ToastAct::None),
             };
         }
-        let Some(step) = self.undo.pop() else {
+        let Some((db, item, keys, pages)) = self.undo.pop() else {
             return;
         };
-        if !step.pages.is_empty() {
-            return match self.undo_pages(step.pages) {
-                Ok(()) => self.say(undone(&step.what), ToastAct::None),
+        if !pages.is_empty() {
+            return match self.undo_pages(pages) {
+                Ok(()) => self.say("Undone", ToastAct::None),
                 Err(why) => self.warn(why, ToastAct::None),
             };
         }
         if let Some(live) = &mut self.live
-            && !step.sent.is_empty()
+            && !keys.is_empty()
         {
-            live.undo(step.sent, step.what);
+            live.undo(keys);
             return self.say("Undo requested", ToastAct::None);
         }
-        if let Some(db) = step.db {
+        if let Some(db) = db {
             let pages = std::mem::replace(&mut self.db, db).pages;
             self.keep_pages(pages);
         }
-        self.item = step.item;
+        self.item = item;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
         };
@@ -1888,7 +1853,7 @@ impl State {
             self.item = self.db.inbox.first().map(|a| a.id.clone());
         }
         self.repair();
-        self.say(undone(&step.what), ToastAct::None);
+        self.say("Undone", ToastAct::None);
     }
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
@@ -1923,7 +1888,7 @@ impl State {
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
             for step in &mut self.undo {
-                step.db = None;
+                step.0 = None;
             }
         }
         // What somebody types in goes away. The words are sent while Zack still knows where they
@@ -2137,11 +2102,21 @@ impl State {
     pub(crate) fn arm(&mut self, tx: &mut Tx) {
         crate::platform::frame::dress(self, tx);
         let now = tx.clock();
+        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Quiet));
+        if !ticks && self.shows_quiet() {
+            self.after(60.0, Timer::Quiet);
+        }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
         if let Some(due) = self.timers.iter().map(|t| t.0).min_by(f64::total_cmp) {
             tx.wake_at(due);
         }
+    }
+    /// Whether an agent is on screen that is quiet or may become it.
+    fn shows_quiet(&self) -> bool {
+        let table = self.screen == Screen::Agents && !self.vault_tab;
+        let works = |a: &Agent| a.state == AgentState::Working && a.heard.is_some();
+        (table || self.team) && self.db.agents.iter().any(works)
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -2338,6 +2313,7 @@ impl State {
                         d.replaces = Some(write.key);
                         d.title = TextEdit::new(f["title"].as_str().unwrap_or_default());
                         d.desc = TextEdit::new(f["body"].as_str().unwrap_or_default());
+                        d.private = f["scope"] == "private";
                         d.prio = PRIORITY_WIRE
                             .iter()
                             .position(|v| f["priority"] == *v)
@@ -2450,11 +2426,12 @@ impl State {
                 self.connect_studio();
                 true
             }
+            Timer::Quiet => self.shows_quiet(),
             Timer::Lease => {
                 for db in self
                     .undo
                     .iter_mut()
-                    .filter_map(|u| u.db.as_mut())
+                    .filter_map(|u| u.0.as_mut())
                     .chain([&mut self.db])
                 {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
@@ -3092,28 +3069,24 @@ impl State {
                 if self.live.is_some() && event.is_none() {
                     return self.warn("This change has no undo event.", ToastAct::None);
                 }
-                let a = self.db.issue(&id).and_then(|i| i.act.get(n));
-                let what = a.map(|a| format!("{} {}", self.db.name(&a.who), a.text));
-                let what = what.unwrap_or_default();
-                self.change_silently("Undo of an agent change", |db| {
-                    let Some(i) = db.issue_mut(&id) else { return };
-                    let Some(a) = i.act.get_mut(n) else { return };
-                    a.undone = true;
-                    match a.undo.clone() {
-                        Some(Change::Status(s)) => i.stored = s,
-                        Some(Change::Priority(p)) => i.prio = p,
-                        None => {}
-                    }
-                });
-                let said = match self.live.is_some() {
-                    true => "Undo requested".into(),
-                    false => undone(&what),
-                };
-                self.say(said, ToastAct::Undo);
+                self.change(
+                    if self.live.is_some() {
+                        "Undo requested"
+                    } else {
+                        "Agent change undone"
+                    },
+                    |db| {
+                        let Some(i) = db.issue_mut(&id) else { return };
+                        let Some(a) = i.act.get_mut(n) else { return };
+                        a.undone = true;
+                        match a.undo.clone() {
+                            Some(Change::Status(s)) => i.stored = s,
+                            Some(Change::Priority(p)) => i.prio = p,
+                            None => {}
+                        }
+                    },
+                );
                 if let Some(e) = event {
-                    if let Some(live) = &mut self.live {
-                        live.undoes(e.clone(), what);
-                    }
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }
@@ -3137,8 +3110,7 @@ impl State {
                 }
                 self.comment.clear();
                 let me = self.db.me.clone();
-                let what = format!("Comment on {}", self.db.called(&id));
-                self.change_silently(what, |db| {
+                self.change("", |db| {
                     if let Some(i) = db.issue_mut(&id) {
                         log(i, &me, &text);
                         i.act[0].say = true;
@@ -3433,8 +3405,7 @@ impl State {
             }
             Act::DraftMenu(Prop::Private) => {
                 self.draft.private = !self.draft.private;
-                // Nobody else can see it, so nobody else can have it.
-                if self.draft.private && !self.db.is_mine(&self.draft.who) {
+                if self.draft.private {
                     self.draft.who.clone_from(&self.db.me);
                 }
             }
@@ -3450,7 +3421,7 @@ impl State {
                 };
                 let (title, mut items) = self.pick_items(p, Some(now), |v| Act::DraftSet(p, v));
                 if p == Prop::Who && d.private {
-                    items.retain(|i| matches!(&i.glyph, Glyph::Badge(w) if self.db.is_mine(w)));
+                    self.only_me(&mut items);
                 }
                 self.menu(About::Nothing, title, &format!("new-{p:?}"), items);
             }
@@ -3541,9 +3512,7 @@ impl State {
             Act::ResetDemo => {
                 let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
                 let shell = std::mem::take(&mut self.shell);
-                let behind = self.behind.take();
                 *self = Self::mock();
-                self.behind = behind;
                 (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
             }
             Act::Connect => {
@@ -3561,19 +3530,10 @@ impl State {
                 }
             }
             Act::Sample => {
-                // Nothing typed may depend on somebody coming back from the sample.
-                if self.live.is_some()
-                    && let Err(why) = self.keep_text()
-                {
-                    return self.warn(why, ToastAct::None);
-                }
-                let own = self.become_other(Self::demo());
-                self.behind = own.live.is_some().then(|| Box::new(own));
-            }
-            Act::SampleDone => {
-                if let Some(own) = self.behind.take() {
-                    self.become_other(*own);
-                }
+                let (t, prefs) = (self.t, self.prefs.take());
+                let shell = std::mem::take(&mut self.shell);
+                *self = Self::demo();
+                (self.t, self.prefs, self.shell) = (t, prefs, shell);
             }
             Act::Retry(key) => {
                 let mut reviewed = None;
@@ -3596,11 +3556,8 @@ impl State {
                 }
                 if let Some(live) = &mut self.live {
                     let sent = live.retry_reviewed(key, reviewed);
-                    self.step(Undo {
-                        what: "Change sent again".into(),
-                        sent: vec![sent],
-                        ..Undo::default()
-                    });
+                    self.change("", |_| {});
+                    self.undo.last_mut().unwrap().2.push(sent);
                 }
                 self.toast = None;
             }
@@ -3967,16 +3924,6 @@ impl State {
             ),
             c("New project", &icons::PROJECT, Act::NewProject, ""),
         ];
-        // Contacts belong to a project. The open one comes first, then those that have some.
-        let mut of: Vec<&Project> = self.db.projects.iter().collect();
-        of.sort_by_key(|p| {
-            let some = self.db.contacts.iter().any(|c| c.project == p.id);
-            (self.proj.as_ref() != Some(&p.id), !some)
-        });
-        v.extend(of.into_iter().map(|p| {
-            let act = Act::Contact(ContactAct::Of(p.id.clone()));
-            c(&format!("Contacts in {}", p.name), &icons::USERS, act, "")
-        }));
         if self.proj.is_some() {
             v.push(c(
                 "Add contact",
@@ -4010,14 +3957,7 @@ impl State {
                 "",
             )
         }));
-        if self.behind.is_some() {
-            v.push(c(
-                "Leave the sample data",
-                &icons::CHEVL,
-                Act::SampleDone,
-                "",
-            ));
-        } else if self.demo {
+        if self.demo {
             v.push(c("Sign in", &icons::PLUG, Act::SignIn, ""));
         }
         v.push(c("Keyboard shortcuts", &icons::CMD, Act::Shortcuts, "?"));

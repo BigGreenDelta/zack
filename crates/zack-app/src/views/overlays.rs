@@ -574,18 +574,17 @@ fn title_input(
         .on_edit(|s: &mut State| &mut s.draft.title)
         .on_submit(on(done))
 }
-fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El {
+fn details(s: &State, name: &'static str, hint: &'static str, high: f32) -> El {
     let t = &s.t;
-    typed_in(t, text_input(&s.draft.desc, CONTEXT))
+    let input = typed_in(t, text_input(&s.draft.desc, CONTEXT))
         .key("new-details")
         .label(name)
         .placeholder(clear(hint), t.ink3)
         .color(t.ink)
-        .wrap()
-        .return_inserts_newline(true)
-        .min_h(22.0 * lines)
-        .mt(8.0)
-        .on_edit(|s: &mut State| &mut s.draft.desc)
+        .min_h(22.0 * high)
+        .on_edit(|s: &mut State| &mut s.draft.desc);
+    // The ring around it needs the room.
+    lines(input, 240.0).padding(5.0).mx(-5.0).mt(3.0)
 }
 /// Somebody who left the workspace while the draft waited has no name here.
 fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
@@ -1185,8 +1184,6 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .label("Evidence")
         .placeholder("What supports this change?", t.ink3)
         .color(t.ink)
-        .wrap()
-        .return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.evidence)
         .on_submit(on(Act::SubmitEvidence));
     let body = col()
@@ -1195,7 +1192,7 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .pb(14.)
         .gap(14.)
         .child(source)
-        .child(note)
+        .child(lines(note, 240.0))
         .child(para(
             "This profile is an agent. Changes may need human review.",
             BODY,
@@ -1220,8 +1217,6 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         .label("Question")
         .placeholder("What do you need to decide?", t.ink3)
         .color(t.ink)
-        .wrap()
-        .return_inserts_newline(true)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
@@ -1238,7 +1233,8 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         "cmd ret",
         Act::Ask(id),
     ));
-    let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
+    let body = col().px(20.0).pt(18.0).pb(14.0);
+    let body = body.child(lines(input, 240.0)).child(note);
     dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
 }
 
@@ -1357,7 +1353,7 @@ pub fn team(s: &State) -> El {
                     AgentState::Waiting if mine => Some(Act::Answer(a.on.clone())),
                     _ => Some(Act::Open(a.on.clone())),
                 };
-                let quiet = a.quiet().map(|q| txt(q, META, t.ink3));
+                let quiet = a.quiet(d).map(|q| txt(q, META, t.ink3));
                 line(&a.id, &a.on, act).children(quiet)
             })
             .collect::<Vec<_>>()

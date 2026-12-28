@@ -367,7 +367,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .radius(6.0)
             .items_center()
             .justify_center()
-            .child(wordmark(t, 18.0, true).group_opacity(1.0, 0.0));
+            .child(wordmark(t, 18.0, true));
         row()
             .h(52.0)
             .window_drag()
@@ -377,19 +377,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .child(if width < NARROW {
                 mark
             } else {
-                // Under the pointer the mark says what a press on it does.
-                let panel = row()
-                    .key("expand-icon")
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .items_center()
-                    .justify_center()
-                    .group_opacity(0.0, 1.0)
-                    .inert()
-                    .child(ic(&icons::PANEL, 16.0, t.ink));
                 focusable(
-                    mark.child(panel)
-                        .hover_group()
-                        .key("expand")
+                    mark.key("expand")
                         .hover_fill(t.hover)
                         .role("button")
                         .label("Expand sidebar")
@@ -585,20 +574,6 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         e = e.child(focusable(o, t));
     }
     if s.demo {
-        let (words, label, help, act) = match s.behind {
-            Some(_) => (
-                "Sample data · Go back",
-                "Sample data. Go back",
-                "Everything here is invented. Go back to your own workspace",
-                Act::SampleDone,
-            ),
-            None => (
-                "Sample data · Sign in",
-                "Sample data. Sign in",
-                "Everything here is invented. Sign in to see your own workspace",
-                Act::SignIn,
-            ),
-        };
         let mut o = row()
             .key("demo")
             .h(28.0)
@@ -613,9 +588,13 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         o = if mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut(words, META, t.ink2))
+            o.child(cut("Sample data · Sign in", META, t.ink2))
         };
-        let o = o.role("button").label(label).help(help).on_press(on(act));
+        let o = o
+            .role("button")
+            .label("Sample data. Sign in")
+            .help("Everything here is invented. Sign in to see your own workspace")
+            .on_press(on(Act::SignIn));
         e = e.child(focusable(o, t));
     }
     if s.offline {

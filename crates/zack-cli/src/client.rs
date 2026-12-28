@@ -49,23 +49,12 @@ pub fn is_loopback(url: &Url) -> bool {
 /// Scheme, host and port only. Plain HTTP is accepted for loopback development.
 pub fn normalize_origin(url: &str) -> Result<String> {
     let url = url.trim();
-    let begins = |s: &str| {
-        url.get(..s.len())
-            .is_some_and(|u| u.eq_ignore_ascii_case(s))
-    };
-    let parsed = if url.contains("://") || begins("https:") || begins("http:") {
-        Url::parse(url).ok()
+    let parsed = if url.contains("://") {
+        Url::parse(url)
     } else {
-        // Typed without a scheme. `localhost:8080` alone would be read as one, called "localhost".
-        let with = |scheme: &str| Url::parse(&format!("{scheme}://{url}")).ok();
-        with("https").and_then(|u| {
-            if is_loopback(&u) {
-                with("http")
-            } else {
-                Some(u)
-            }
-        })
-    };
+        Url::parse(url).or_else(|_| Url::parse(&format!("https://{url}")))
+    }
+    .ok();
     // Only scheme and host are repeated. Anything else in the input may be a password.
     let shown = parsed
         .as_ref()

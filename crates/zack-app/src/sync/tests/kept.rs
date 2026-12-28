@@ -1110,6 +1110,53 @@ fn a_new_issue_keeps_its_project_or_says_that_it_is_gone() {
         assert_eq!(sent[0]["fields"]["project"], id, "restarted: {restarted}");
     }
 }
+/// A new issue that the server refuses comes back as a form. What was private still is, wherever the
+/// form waited.
+#[test]
+fn a_refused_private_issue_comes_back_private() {
+    for way in ["at once", "behind a dialog", "after a restart"] {
+        let (origin, fake) = serve();
+        let no = ("old-token".into(), "issue.create", 422, "invalid_input");
+        fake.lock().unwrap().denied.push(no);
+        let device = Device::new(&origin);
+        let mut ui = desk(&device);
+        run(&mut ui, Act::New("Salaries".into()));
+        run(&mut ui, Act::DraftMenu(crate::state::Prop::Private));
+        run(&mut ui, Act::Create);
+        if way != "at once" {
+            run(&mut ui, needs("Z-42"));
+        }
+        wait(&mut ui, way, |s| {
+            s.toast.as_ref().is_some_and(|t| t.warning)
+        });
+        if way != "at once" {
+            run(&mut ui, Act::CloseOverlay);
+        }
+        if way == "after a restart" {
+            lands(&device, way, |d| d.contains("Salaries"));
+            ui = died(&device, ui);
+        }
+        if way != "at once" {
+            run(&mut ui, Act::New(String::new()));
+        }
+        assert_eq!(ui.state.draft.title.text, "Salaries", "{way}");
+        assert!(ui.state.draft.private, "{way}");
+        {
+            let mut f = fake.lock().unwrap();
+            f.denied.clear();
+            f.seen.clear();
+        }
+        run(&mut ui, Act::Create);
+        let sent = arrived(&mut ui, &fake, "issue.create", 1);
+        assert_eq!(sent[0]["fields"]["scope"], "private", "{way}");
+        let stored = |s: &State| {
+            s.db.issues
+                .iter()
+                .any(|i| i.title == "Salaries" && i.private)
+        };
+        wait(&mut ui, way, stored);
+    }
+}
 /// What somebody types about the draft of an agent belongs to the issue it becomes.
 #[test]
 fn a_comment_on_a_draft_waits_for_its_issue() {

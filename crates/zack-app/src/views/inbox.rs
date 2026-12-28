@@ -181,7 +181,18 @@ pub fn view(s: &State, room: Room) -> El {
                     "{n} agents are working. A question shows up here the moment one of them stops."
                 ),
             };
-            let line = interrupted_alone(s).or_else(|| first_steps(s));
+            let first = s.live.is_some() && d.agents.is_empty();
+            let first = first.then(|| {
+                button(
+                    t,
+                    Kind::Primary,
+                    None,
+                    "Connect an agent",
+                    "",
+                    Act::Go(Screen::Agents),
+                )
+            });
+            let line = interrupted_alone(s).or(first.map(|b| b.mt(8.0)));
             empty(t, "Nobody is waiting for you", &body, line)
         }
     };
@@ -216,57 +227,6 @@ pub fn view(s: &State, room: Room) -> El {
         return page.child(side);
     }
     page.child(list).child(side)
-}
-
-/// What somebody can do in a workspace where nothing happened yet. Each line goes once it is done, and
-/// all of them with the first issue or question.
-fn first_steps(s: &State) -> Option<El> {
-    let (t, d) = (&s.t, &s.db);
-    if s.live.is_none() || !d.issues.is_empty() || !d.quiet.is_empty() {
-        return None;
-    }
-    let step = |key: &str, icon, text: &str, act| {
-        let e = row()
-            .key(format!("first-{key}"))
-            .h(32.0)
-            .px(10.0)
-            .gap(10.0)
-            .items_center()
-            .radius(6.0)
-            .hover_fill(t.hover)
-            .child(ic(icon, 14.0, t.ink3))
-            .child(txt(text, BODY, t.ink2));
-        focusable(e.role("button").label(text).on_press(on(act)), t)
-    };
-    let project = (d.projects.is_empty()).then(|| {
-        step(
-            "project",
-            &icons::PROJECT,
-            "Create a project",
-            Act::NewProject,
-        )
-    });
-    let agent = (d.agents.is_empty()).then(|| {
-        step(
-            "agent",
-            &icons::PLUG,
-            "Connect an agent",
-            Act::Go(Screen::Agents),
-        )
-    });
-    let sample = step(
-        "sample",
-        &icons::ISSUES,
-        "Look at the sample data",
-        Act::Sample,
-    );
-    Some(
-        col()
-            .mt(14.0)
-            .children(project)
-            .children(agent)
-            .child(sample),
-    )
 }
 
 /// Where only one pane fits: the way from the question to the others.

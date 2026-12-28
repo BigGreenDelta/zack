@@ -382,7 +382,6 @@ fn tree(s: &State, width: f32) -> El {
         let e = e
             .child(ic(&icons::PAGE, 14.0, if cur { t.ink } else { t.ink3 }))
             .child(cut(name(s, p), BODY, c).grow(1.0));
-        let e = e.children(lock(t, p.private));
         let e = if s.wiki.kept.contains_key(p.key()) {
             e.child(dot(6.0, t.needs.glyph).role("image").label("Not saved"))
         } else {
@@ -593,11 +592,7 @@ fn title(s: &State) -> El {
             .cursor(rune::Cursor::Pointer)
             .on_press(on(Act::Jump("facts")))
     };
-    let new = |p: &&Page| p.private || s.wiki.made.as_deref() == Some(p.key());
-    let switch = s.db.page(&s.page).filter(new);
-    let switch = switch.map(|p| private(t, p.private, act(Do::Private)));
-    let note = row().mt(4.0).gap(10.0).items_center().child(note);
-    column(e.child(note.children(switch)))
+    column(e.child(row().mt(4.0).child(note)))
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.

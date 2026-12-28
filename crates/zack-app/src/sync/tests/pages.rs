@@ -720,7 +720,7 @@ fn saves_from_an_old_queue_follow_each_other() {
 async fn a_page_that_never_left_is_taken_back_here() {
     for elsewhere in [false, true] {
         let (device, fake, mut worker, other) = recovery_worker().await;
-        worker.undo(vec![other.key], "");
+        worker.undo(vec![other.key]);
         // The other change is far enough away to be merged without a question.
         let base = "first\n\nmiddle\n\nlast";
         let mine = "first one\n\nmiddle\n\nlast";
@@ -756,7 +756,7 @@ async fn a_page_that_never_left_is_taken_back_here() {
         assert_eq!(sent(&fake), [text]);
         let marked = |w: &mut Worker| w.store.work(p.subject(), |w| w.queue[0].sent).unwrap();
         assert_eq!(marked(&mut worker), elsewhere);
-        worker.undo(vec!["a".into()], "");
+        worker.undo(vec!["a".into()]);
         let left = second.pending().unwrap().len();
         assert_eq!(left, usize::from(elsewhere), "only what may have arrived");
         fake.lock().unwrap().denied.clear();
@@ -811,7 +811,7 @@ fn whole(key: &str, from: &str, to: &str, rev: &str, now: &str) -> (Pending, Row
 async fn what_was_put_away_before_a_restore_is_no_base_for_anything() {
     for heard in ["snapshot", "cursor", "refusal"] {
         let (_device, fake, mut worker, other) = recovery_worker().await;
-        worker.undo(vec![other.key.clone()], "");
+        worker.undo(vec![other.key.clone()]);
         let (mut p, row) = whole("away", "Old words", "Old words", "2", "Theirs");
         p.input["archived"] = json!(true);
         worker.store.push(&p).unwrap();
@@ -853,7 +853,7 @@ async fn what_was_put_away_before_a_restore_is_no_base_for_anything() {
 #[tokio::test]
 async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
     let (_device, fake, mut worker, other) = recovery_worker().await;
-    worker.undo(vec![other.key], "");
+    worker.undo(vec![other.key]);
     let (out, news) = mpsc::channel();
     worker.out = out;
     // In order: which restore the rows are from, and every question about a page.

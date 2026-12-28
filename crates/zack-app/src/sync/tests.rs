@@ -941,6 +941,8 @@ struct Fake {
     hung: Vec<String>,
     /// Pulls bring nothing new.
     quiet: bool,
+    /// So much is the clock of the server ahead of ours.
+    ahead: Duration,
     /// Workspace, actor and connection behind a token. Every other token is [1, 2, 3].
     who: HashMap<String, [u128; 3]>,
     /// Answer one write with a newer revision.
@@ -1262,6 +1264,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         head,
         body: serde_json::from_slice(&body).unwrap_or_default(),
     });
+    let ahead = f.ahead;
     drop(f);
     if status == 0 {
         return;
@@ -1270,9 +1273,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         Some((_, bare @ (EMPTY | PAGE))) => bare.to_string(),
         _ => reply.to_string(),
     };
+    let date = (Utc::now() + ahead).to_rfc2822();
     let _ = write!(
         c,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        "HTTP/1.1 {status} X\r\nDate: {date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
         text.len()
     );
 }
@@ -1468,7 +1472,7 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
 
         // Nothing was lost: signed in as before, both writes go out.
         device.sign_in(&origin, "old-token-2");
-        h.undo(vec![], String::new());
+        h.undo(vec![]);
         until(&mut h, &mut rest, |n| queued(n, 0));
         let sent = ("Bearer old-token-2", "POST /api/v1/op/issue.update");
         assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into()); 2]);
@@ -1832,7 +1836,7 @@ fn a_token_of_another_actor_under_the_same_ids_closes_the_open_window() {
         }
         // With the right login back, the window opens again and both edits go out.
         device.sign_in(&origin, "old-token-2");
-        ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![], String::new()));
+        ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![]));
         wait(&mut ui, "the rows again", |s| {
             s.locked.is_none() && s.db.issue("Z-42").is_some() && s.queued == 0
         });
@@ -1874,7 +1878,7 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     // It says why it is closed once, not again for every round. The first round to end may have begun
     // before the file changed, the second one has read it.
     for _ in 0..2 {
-        h.undo(vec![], String::new());
+        h.undo(vec![]);
         until(&mut h, &mut rest, |n| {
             assert!(!matches!(n, News::Db(_)), "it opened again");
             matches!(n, News::Link { .. })
@@ -1885,7 +1889,7 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     old.retain(|line| line != "GET /api/v1/stream");
     assert!(old.is_empty(), "{old:?}");
     device.sign_in(&origin, "old-token-2");
-    h.undo(vec![], String::new());
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| titled(n, "Mine"));
     let sent = posts(&fake);
     assert_eq!(sent.len(), 1);
@@ -1930,7 +1934,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
     let mut rest = VecDeque::new();
     locked_unseen(&mut h, &mut rest);
     // Neither does a later round.
-    h.undo(vec![], String::new());
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| {
         assert!(!matches!(n, News::Db(_)));
         matches!(n, News::Locked(t) if t == MISMATCH)
@@ -1943,7 +1947,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
 
     // The token of this installation opens the window and sends the write.
     device.sign_in(&origin, a);
-    h.undo(vec![], String::new());
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| queued(n, 0));
     let sent = (format!("Bearer {a}"), "POST /api/v1/op/issue.update".into());
     assert_eq!(posts(&fake), vec![sent]);
@@ -3329,7 +3333,7 @@ fn what_is_done_during_a_failing_pull_is_on_screen() {
             !fake.lock().unwrap().hung.is_empty()
         });
         match key {
-            Some(key) => ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![key], String::new())),
+            Some(key) => ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![key])),
             None => write_to(&mut ui),
         }
         let left = usize::from(!undone);
@@ -3365,7 +3369,7 @@ fn another_window_shows_an_edit_and_that_it_was_taken_back() {
     wait(&mut one, "both pulls", |_| {
         fake.lock().unwrap().hung.len() == 2
     });
-    one.update(|s, _| s.live.as_mut().unwrap().undo(vec![key], String::new()));
+    one.update(|s, _| s.live.as_mut().unwrap().undo(vec![key]));
     wait(&mut one, "the disk", |_| kept(&device) == (0, 0));
     fake.lock().unwrap().hold = None;
     wait(&mut one, "the old title", |s| titled(s, "Verify webhooks"));
@@ -3454,7 +3458,7 @@ type Change = (&'static str, fn(&mut Handle, [String; 2]), &'static str);
 const CHANGES: [Change; 3] = [
     (
         "undo",
-        |h, [queued, _]| h.undo(vec![queued], String::new()),
+        |h, [queued, _]| h.undo(vec![queued]),
         // One that is on its way is undone after its answer.
         "SELECT NOT EXISTS(SELECT 1 FROM pending WHERE key=?1 AND NOT undo_after) AND ?2=?2",
     ),
@@ -4192,6 +4196,19 @@ fn said(s: &State) -> &str {
     s.toast.as_ref().map_or("", |t| &t.text)
 }
 
+#[test]
+fn an_empty_workspace_offers_to_connect_an_agent() {
+    let (_fake, _device, mut ui) = with_lena();
+    ui.update(|s, tx| {
+        (s.db.inbox, s.db.quiet) = (vec![], vec![]);
+        s.run(Act::Go(Screen::Inbox), tx);
+    });
+    let offered = |ui: &mut Window| words(ui).iter().any(|w| w == "Connect an agent");
+    assert!(!offered(&mut ui), "one is there");
+    ui.update(|s, _| s.db.agents.clear());
+    assert!(offered(&mut ui));
+}
+
 /// Before the server gave it a number, nothing says one, and who is online hears nothing of "local".
 #[test]
 fn something_new_says_so_in_the_same_words_and_without_a_number() {
@@ -4237,88 +4254,6 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
             assert_eq!(said(s), format!("{what} {words}"));
         });
     }
-}
-
-#[test]
-fn an_undo_at_the_server_says_what_it_took_back() {
-    let (fake, _device, mut ui) = with_lena();
-    let arrived = |ui: &mut Window, n: usize| {
-        wait(ui, "sent", |s| s.queued == 0 && posts(&fake).len() == n);
-    };
-    let undo = |ui: &mut Window| ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
-    let id = ui.state.db.issues[0].id.clone();
-    let prio = (ui.state.db.issues[0].prio + 1) % 5;
-    ui.update(|s, tx| s.run(Act::Priority(vec![id.clone()], prio), tx));
-    arrived(&mut ui, 1);
-    let did = said(&ui.state).to_string();
-    undo(&mut ui);
-    wait(&mut ui, "the first one", |s| {
-        said(s) == format!("Undone: {did}")
-    });
-    // Two writes, one step, one name.
-    act(&mut ui, ContactAct::Open(C1.into()));
-    ui.update(|s, tx| {
-        s.contacts.step = TextEdit::new("Call back");
-        s.run(Act::Contact(ContactAct::SaveStep), tx);
-    });
-    // Behind the first change and its undo.
-    arrived(&mut ui, 4);
-    undo(&mut ui);
-    wait(&mut ui, "both", |s| {
-        s.queued == 0 && said(s) == "Undone: Next step created"
-    });
-}
-
-/// Three lines that do something, each until it is done, and none once there is work.
-#[test]
-fn an_empty_workspace_says_how_to_begin() {
-    let (_fake, _device, mut ui) = with_lena();
-    let full = ui.state.db.clone();
-    ui.update(|s, tx| {
-        s.db.issues.clear();
-        s.db.projects.clear();
-        s.db.agents.clear();
-        s.db.inbox.clear();
-        s.db.quiet.clear();
-        s.item = None;
-        s.run(Act::Go(Screen::Inbox), tx);
-    });
-    let lines = [
-        "Create a project",
-        "Connect an agent",
-        "Look at the sample data",
-    ];
-    let shown = |ui: &mut Window| {
-        ui.frame(1.0);
-        let all = words(ui);
-        lines.map(|l| all.iter().any(|w| w == l))
-    };
-    assert_eq!(shown(&mut ui), [true; 3]);
-    ui.update(|s, _| s.db.projects = full.projects.clone());
-    assert_eq!(
-        shown(&mut ui),
-        [false, true, true],
-        "{}",
-        ui.state.db.projects.len()
-    );
-    ui.update(|s, _| s.db.issues = full.issues.clone());
-    assert_eq!(shown(&mut ui), [false; 3]);
-}
-
-/// Whoever looks at the sample stays signed in and comes back to the same workspace.
-#[test]
-fn the_sample_leads_back_to_the_own_workspace() {
-    let (_fake, _device, mut ui) = with_lena();
-    let mine = |s: &State| s.db.contact(C1).is_some();
-    ui.update(|s, tx| s.run(Act::Sample, tx));
-    assert!(ui.state.demo && ui.state.live.is_none() && !mine(&ui.state));
-    ui.update(|s, tx| s.run(Act::ResetDemo, tx));
-    assert!(words(&mut ui).iter().any(|w| w == "Sample data · Go back"));
-    ui.update(|s, tx| s.run(Act::SampleDone, tx));
-    assert!(!ui.state.demo && ui.state.live.is_some() && mine(&ui.state));
-    // And it still hears the server.
-    round_now(&mut ui);
-    wait(&mut ui, "news", |s| s.live.as_ref().unwrap().confirmed());
 }
 
 #[test]
@@ -4722,7 +4657,7 @@ async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
         worker.store.pending().unwrap().as_slice(),
         std::slice::from_ref(&write)
     );
-    worker.undo(vec![write.key], "");
+    worker.undo(vec![write.key]);
     assert!(worker.store.pending().unwrap().is_empty());
     fake.lock().unwrap().denied.clear();
     assert!(worker.round().await);
@@ -4783,33 +4718,84 @@ fn an_issue_asks_before_it_leaves_the_backlog() {
 }
 
 #[test]
-fn an_agent_that_says_nothing_is_quiet_and_not_working() {
-    let state = |min: i64| {
-        let mut all = rows();
-        let at = json!((Utc::now() - Duration::minutes(min)).to_rfc3339());
-        for r in &mut all {
-            match r.kind.as_str() {
-                "agent_session" => {
-                    // The computer sends signs all the time.
-                    r.data["last_seen"] = json!(Utc::now().to_rfc3339());
-                    (r.data["state"], r.data["since"]) = (json!("working"), at.clone());
-                }
-                "issue" => r.data["updated_at"] = at.clone(),
-                _ => {}
-            }
-        }
-        project(all, today(), None).agents[0].quiet()
-    };
-    assert_eq!(state(2), None);
-    assert_eq!(state(6).as_deref(), Some("Quiet for 6 min"));
-    assert_eq!(state(130).as_deref(), Some("Quiet for 2 h"));
-}
-
-#[test]
 fn a_question_for_several_answers_is_drawn_with_ticks() {
     let mut all = rows();
     let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
     ask.data["body"]["several"] = json!(true);
     let db = project(all, today(), Some(U1.parse().unwrap()));
     assert_eq!(db.inbox[0].kind, AskKind::Multi);
+}
+
+/// An agent at work whose computer sends signs all the time, but which said nothing since then.
+fn silent(since: DateTime<Utc>) -> Vec<Row> {
+    let mut all = rows();
+    for r in &mut all {
+        match r.kind.as_str() {
+            "agent_session" => {
+                r.data["last_seen"] = json!(Utc::now().to_rfc3339());
+                (r.data["state"], r.data["since"]) = (json!("working"), json!(since.to_rfc3339()));
+            }
+            // Somebody edits what it works on.
+            "issue" => r.data["updated_at"] = json!(Utc::now().to_rfc3339()),
+            _ => {}
+        }
+    }
+    all
+}
+#[test]
+fn an_agent_that_says_nothing_is_quiet_and_not_working() {
+    let now = Utc::now();
+    let quiet = |min: i64| {
+        let mut db = project(silent(now - Duration::minutes(min)), today(), None);
+        db.clock = Some((now, Instant::now()));
+        db.agents[0].quiet(&db)
+    };
+    assert_eq!(quiet(2), None);
+    assert_eq!(quiet(6).as_deref(), Some("Quiet for 6 min"));
+    assert_eq!(quiet(130).as_deref(), Some("Quiet for 2 h"));
+}
+/// The clock of this computer is an hour behind the one of the server.
+#[test]
+fn quiet_is_measured_with_the_clock_of_the_server() {
+    let (origin, fake) = serve();
+    let then = Utc::now() + Duration::minutes(60 - 6);
+    let session = silent(then).into_iter().find(|r| r.kind == "agent_session");
+    let mut f = fake.lock().unwrap();
+    (f.ahead, f.more) = (Duration::hours(1), session.into_iter().collect());
+    drop(f);
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the clock", |s| {
+        s.db.agents
+            .iter()
+            .any(|a| a.quiet(&s.db).as_deref() == Some("Quiet for 6 min"))
+    });
+}
+/// Nobody touches anything, and the words on screen still become true.
+#[test]
+fn quiet_goes_on_while_somebody_looks() {
+    for team in [false, true] {
+        let mut s = State::mock();
+        s.db = project(silent(Utc::now() - Duration::minutes(4)), today(), None);
+        s.db.clock = Some((Utc::now(), Instant::now()));
+        let env = rune::Env::new(true, 1.0);
+        let mut ui = rune::Runtime::new(s, crate::views::view, (1440.0, 900.0), env);
+        ui.poll = Some(State::poll);
+        let act = if team {
+            Act::Team
+        } else {
+            Act::Go(Screen::Agents)
+        };
+        ui.update(|s, tx| s.run(act, tx));
+        let says = |ui: &mut Window, what: &str| words(ui).iter().any(|w| w == what);
+        assert!(!says(&mut ui, "Quiet for 5 min"));
+        for min in 5..7 {
+            ui.state.db.clock.as_mut().unwrap().0 += Duration::seconds(61);
+            ui.frame(61.0);
+            assert!(
+                says(&mut ui, &format!("Quiet for {min} min")),
+                "{team} {min}"
+            );
+        }
+    }
 }

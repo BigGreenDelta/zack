@@ -359,8 +359,10 @@ pub struct Agent {
 }
 impl Agent {
     /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
-    pub fn quiet(&self) -> Option<String> {
-        let min = (chrono::Utc::now() - self.heard?).num_minutes();
+    pub fn quiet(&self, db: &Db) -> Option<String> {
+        let (then, since) = db.clock?;
+        let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
+        let min = (now - self.heard?).num_minutes();
         let time = match min {
             ..5 => return None,
             5..60 => format!("{min} min"),
@@ -583,8 +585,6 @@ pub struct Fact {
 pub struct Page {
     pub id: String,
     pub name: String,
-    /// Only its owner and their agents see it.
-    pub private: bool,
     pub parent: Option<String>,
     pub editor: String,
     /// The exact Markdown. What nobody edits is saved back byte for byte.
@@ -711,6 +711,8 @@ pub struct Db {
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
+    /// What the server's clock said, and when. The one of this computer may be wrong.
+    pub clock: Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>,
 }
 
 const MONTHS: [&str; 12] = [
@@ -752,6 +754,7 @@ impl Db {
             cycle: None,
             earlier: vec![],
             in_cycle: HashSet::new(),
+            clock: None,
         }
     }
     /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as

@@ -20,8 +20,6 @@ pub enum Do {
     New(Option<String>),
     Menu(String),
     Rename(String),
-    /// Keep the open page from everybody else, or show it to them.
-    Private,
     Move(String, Option<String>),
     Archive(String),
     /// Close or open the list of versions.
@@ -134,8 +132,6 @@ pub enum Did {
 pub struct Wiki {
     /// The page in the editor, by its key: names and addresses may go to another page.
     pub page: String,
-    /// The page that was made here last, by its key.
-    pub made: Option<String>,
     /// Counts the pages opened.
     pub opened: u64,
     pub ed: Editor,
@@ -219,9 +215,6 @@ fn address(id: &str) -> &str {
     id.split('~').next().unwrap_or(id)
 }
 
-fn scope(private: bool) -> &'static str {
-    if private { "private" } else { "workspace" }
-}
 /// "Renamed, 3 lines added, 1 removed".
 fn changes(old: &Version, new: &Version) -> String {
     let mut lines: HashMap<&str, i64> = HashMap::new();
@@ -352,7 +345,6 @@ impl State {
         let kept = std::mem::take(&mut old.kept);
         let mut asleep = std::mem::take(&mut old.asleep);
         let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
-        let made = old.made.take();
         let untold = std::mem::take(&mut old.untold);
         let stranded = std::mem::take(&mut old.stranded);
         let changed = std::mem::take(&mut old.changed);
@@ -385,7 +377,6 @@ impl State {
         );
         self.wiki = Wiki {
             page: key,
-            made,
             opened,
             kept,
             asleep,
@@ -623,7 +614,7 @@ impl State {
             && i.rev == "0"
         {
             input["purpose"] = json!("knowledge");
-            input["scope"] = json!(scope(self.db.page(page).is_some_and(|p| p.private)));
+            input["scope"] = json!("workspace");
         }
         if let Some(k) = self.wiki.from.take() {
             input["from"] = json!({"page": k.page, "key": k.key});
@@ -640,20 +631,6 @@ impl State {
                 q.back.push(to.clone());
             }
         }
-        self.send("page.save", remote, input);
-    }
-    /// The switch below the title of a new page.
-    fn flip_page(&mut self) {
-        self.wiki_save();
-        let page = self.page.clone();
-        let Some(p) = self.db.page_mut(&page) else {
-            return;
-        };
-        p.private = !p.private;
-        let slug = address(&page);
-        let input = json!({"title": p.name, "markdown": p.md, "slug": slug,
-            "scope": scope(p.private), "base": {"title": p.name, "markdown": p.md, "slug": slug}});
-        let remote = p.remote.clone();
         self.send("page.save", remote, input);
     }
     /// The page has another address now. Everything on screen that names it follows.
@@ -676,7 +653,7 @@ impl State {
             for page in self
                 .undo
                 .iter_mut()
-                .flat_map(|u| &mut u.pages)
+                .flat_map(|u| &mut u.3)
                 .filter_map(|d| match d {
                     Did::Made(p) | Did::Moved { page: p, .. } | Did::Restored { page: p, .. } => {
                         Some(p)
@@ -737,7 +714,7 @@ impl State {
     /// The page was to be archived, but not like this. It is back, and somebody has to say.
     pub(super) fn wiki_changed_page(&mut self, page: String, seen: Text) {
         self.undo
-            .retain(|step| !matches!(&*step.pages, [Did::Archived(p, _)] if p.key() == page));
+            .retain(|step| !matches!(&*step.3, [Did::Archived(p, _)] if p.key() == page));
         let text = format!("{} is not archived. Somebody changed it", seen.title);
         self.wiki.changed.insert(page.clone(), seen);
         self.warn(text, ToastAct::Lost(page));
@@ -814,11 +791,11 @@ impl State {
         if !self.awaiting_proof.is_empty() {
             return;
         }
-        self.step(Undo {
-            what: text.clone(),
-            pages: vec![did],
-            ..Undo::default()
-        });
+        self.undo.push((None, None, vec![], vec![did]));
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.guard = None;
         self.say(text, ToastAct::Undo);
     }
     /// Take back what was done to whole pages, or say why something of it stays.
@@ -1023,9 +1000,6 @@ impl State {
         self.db.pages.push(Page {
             id: slug.clone(),
             name: title.into(),
-            private: parent
-                .and_then(|p| self.db.page(p))
-                .is_some_and(|p| p.private),
             parent: parent.map(Into::into),
             editor: "you, now".into(),
             md: md.clone(),
@@ -1051,7 +1025,6 @@ impl State {
                 self.wiki_save();
                 let slug = self.new_page(parent.as_deref(), "", String::new());
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
-                self.wiki.made.clone_from(&key);
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
                 if self.awaiting_proof.is_empty() {
                     self.say(self.created("Page"), ToastAct::Undo);
@@ -1062,7 +1035,6 @@ impl State {
                 self.wiki.title = TextEdit::new(String::new());
                 self.wiki.want = Some(TITLE.into());
             }
-            Do::Private => self.flip_page(),
             Do::Menu(page) => {
                 let Some(p) = self.db.page(&page) else { return };
                 let item = |icon, text: &str, act| MenuItem {

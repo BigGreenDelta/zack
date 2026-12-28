@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, mpsc};
+use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
@@ -78,10 +79,7 @@ enum Cmd {
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
     Keep(String, bool),
-    /// Takes these writes back, and says then what they did.
-    Undo(Vec<String>, String),
-    /// What the event of a write that takes it back was about.
-    Undoes(String, String),
+    Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
     Page(PageCmd),
@@ -333,12 +331,8 @@ impl Handle {
     pub fn refresh(&mut self) {
         self.page(PageCmd::Refresh);
     }
-    pub fn undo(&mut self, keys: Vec<String>, what: String) {
-        self.submit(Cmd::Undo(keys, what));
-    }
-    /// For an undo that is sent as a write of its own.
-    pub(crate) fn undoes(&mut self, event: String, what: String) {
-        self.submit(Cmd::Undoes(event, what));
+    pub fn undo(&mut self, keys: Vec<String>) {
+        self.submit(Cmd::Undo(keys));
     }
     pub fn drain(&mut self) -> Vec<News> {
         if self.tx.is_closed() {
@@ -396,23 +390,12 @@ fn is_loopback(url: &Url) -> bool {
 /// HTTP on this machine.
 pub fn canonical_origin(url: &str) -> Result<String, String> {
     let url = url.trim();
-    let begins = |s: &str| {
-        url.get(..s.len())
-            .is_some_and(|u| u.eq_ignore_ascii_case(s))
-    };
-    let parsed = if url.contains("://") || begins("https:") || begins("http:") {
-        Url::parse(url).ok()
+    let parsed = if url.contains("://") {
+        Url::parse(url)
     } else {
-        // Typed without a scheme. `localhost:8080` alone would be read as one, called "localhost".
-        let with = |scheme: &str| Url::parse(&format!("{scheme}://{url}")).ok();
-        with("https").and_then(|u| {
-            if is_loopback(&u) {
-                with("http")
-            } else {
-                Some(u)
-            }
-        })
-    };
+        Url::parse(url).or_else(|_| Url::parse(&format!("https://{url}")))
+    }
+    .ok();
     // Only scheme and host are repeated. Anything else in the input may be a password.
     let shown = parsed
         .as_ref()
@@ -607,7 +590,7 @@ impl Login {
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
         }
-        response(r.body(body), Some(op)).await
+        response(r.body(body), Some(op), &mut None).await
     }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
@@ -739,9 +722,8 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
-    /// What an undo is about, by the event it takes back, or by the write as long as that has none.
-    /// Only for the message at the end, so a restart may lose it.
-    undoing: HashMap<String, String>,
+    /// See [`Db::clock`].
+    clock: Option<(DateTime<Utc>, Instant)>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -837,7 +819,7 @@ impl Worker {
             told: Default::default(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
-            undoing: HashMap::new(),
+            clock: None,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -1097,7 +1079,8 @@ impl Worker {
             }
         }
         let rows = overlay(rows, &pending);
-        let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        let mut db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        db.clock = self.clock;
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         let mut editable: HashMap<_, _> = rows
@@ -1487,10 +1470,7 @@ impl Worker {
             Cmd::Vault(open) => self.vault_open = open,
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
-            Cmd::Undo(keys, what) => self.undo(keys, &what),
-            Cmd::Undoes(event, what) => {
-                self.undoing.insert(event, what);
-            }
+            Cmd::Undo(keys) => self.undo(keys),
             Cmd::Retry(key, new_key, reviewed) => {
                 let done = self.store.retry_reviewed(&key, &new_key, reviewed.as_ref());
                 if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
@@ -1526,7 +1506,7 @@ impl Worker {
         self.unsaved = Some(why.into());
         self.tell(News::Refused(why.into()));
     }
-    fn undo(&mut self, mut keys: Vec<String>, what: &str) {
+    fn undo(&mut self, mut keys: Vec<String>) {
         if keys.is_empty() {
             return;
         }
@@ -1538,13 +1518,7 @@ impl Worker {
             return self.tell(News::Say("Unsent changes cancelled".into()));
         }
         let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-            Ok(true) => {
-                for key in keys {
-                    let event = self.done.get(&key).map(|e| e.event.clone());
-                    self.undoing.insert(event.unwrap_or(key), what.into());
-                }
-                "Undo queued"
-            }
+            Ok(true) => "Undo queued",
             Ok(false) => "Unsent changes cancelled",
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 let why = "This action has no further undo.";
@@ -1643,9 +1617,6 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        if let Some(what) = self.undoing.remove(&p.key) {
-                            self.undoing.insert(e.into(), what);
-                        }
                         self.done.insert(
                             p.key.clone(),
                             store::UndoReceipt {
@@ -1683,9 +1654,7 @@ impl Worker {
                         self.tell(News::Say("Saved".into()));
                     }
                     if p.op == "event.undo" {
-                        let event = p.input["event_id"].as_str().unwrap_or_default();
-                        let what = self.undoing.remove(event).unwrap_or_default();
-                        self.tell(News::Say(crate::state::undone(&what)));
+                        self.tell(News::Say("Undone".into()));
                     }
                 }
                 // Not about this write. It stays queued until somebody signs in again.
@@ -1951,7 +1920,17 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let v = match self.receiving(reply(r)).await {
+            let mut clock = None;
+            let v = self.receiving(response(r, None, &mut clock)).await;
+            // The header has whole seconds, so only more than that is news.
+            let news = clock.filter(|(at, now)| {
+                let old = self.clock.map(|(at, then)| at + (*now - then));
+                old.is_none_or(|old| (*at - old).num_seconds().abs() > 1)
+            });
+            if news.is_some() {
+                (self.clock, self.stale) = (news, true);
+            }
+            let v = match v {
                 Err(Fail::No(e))
                     if e["code"] == "cursor_expired"
                         && (since != Seq::ZERO || cursor.is_some()) =>
@@ -2131,9 +2110,13 @@ impl SyncPage {
 
 /// The status decides first. A proxy may refuse us with an empty body or a page of its own.
 async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
-    response(r, None).await
+    response(r, None, &mut None).await
 }
-async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
+async fn response(
+    r: reqwest::RequestBuilder,
+    op: Option<&str>,
+    clock: &mut Option<(DateTime<Utc>, Instant)>,
+) -> Res<Value> {
     let res = r.send().await.map_err(|e| {
         if op.is_some() && !e.is_connect() {
             Fail::Uncertain
@@ -2141,6 +2124,9 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
             Fail::Later(e.without_url().to_string())
         }
     })?;
+    let date = res.headers().get("date").and_then(|d| d.to_str().ok());
+    let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
+    *clock = date.map(|d| (d.to_utc(), Instant::now()));
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3089,9 +3075,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .collect();
         let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
         let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
-        let work = all("issue").filter(|i| r.data["issue"] == i.id.as_str());
-        let words = words.map(|c| &c.data["at"]);
-        let words = words.chain(work.map(|i| &i.data["updated_at"]));
+        let words = words.filter_map(|c| when(&c.data["at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
@@ -3108,7 +3092,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
-            heard: when(&r.data["since"]).map(|t| words.filter_map(when).fold(t, Ord::max)),
+            heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3500,7 +3484,6 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .filter(|p| slugs.values().any(|x| x == p)),
             id: slug,
             name: s(&d["title"]),
-            private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),
