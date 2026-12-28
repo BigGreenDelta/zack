@@ -3036,6 +3036,32 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
         });
     }
+    // `zack connect` is enough to stand here and to be given an issue. The first session may start
+    // much later.
+    for a in all("actor").filter(|a| a.data["kind"] == "agent" && a.data["enabled"] == true) {
+        let id = person(&json!(a.id));
+        let newest = a.data["targets"].as_array().and_then(|t| t.last());
+        let Some(target) = newest.filter(|_| db.agent(&id).is_none()) else {
+            continue;
+        };
+        let asks = all("request").find(|r| {
+            let open = matches!(
+                r.data["state"].as_str(),
+                Some("pending" | "pending_release")
+            );
+            open && r.data["from"] == a.id.as_str()
+        });
+        let caps = a.data["capabilities"].as_array().into_iter().flatten();
+        db.agents.push(Agent {
+            id,
+            state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
+            on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
+            machine: target["device_label"].as_str().unwrap_or("Unknown").into(),
+            wake: no_sign(""),
+            access: caps.map(&s).collect::<Vec<_>>().join(", "),
+            target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+        });
+    }
 
     // A card can be addressed to somebody other than the authenticated actor.
     let open: Vec<&Row> = all("request")

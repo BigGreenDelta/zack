@@ -255,6 +255,52 @@ fn shift_v_changes_theme_and_accent_live() {
 }
 
 #[test]
+fn the_team_of_a_new_workspace_says_how_to_connect_an_agent() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, tx| {
+        s.db.agents.clear();
+        s.run(Act::Team, tx);
+    });
+    ui.rest();
+    assert_eq!(ui.label("team-connect"), "Connect an agent");
+    ui.click("team-connect");
+    ui.rest();
+    assert!(!ui.s().team);
+    assert_eq!(ui.s().screen, Screen::Agents);
+}
+
+#[test]
+fn a_long_question_leaves_room_for_the_others_in_the_list() {
+    let mut ui = Ui::new();
+    let part = "**What I found**\n1. Friday costs orders.\n2. Monday is safe.\n\n";
+    ui.0.update(|s, _| s.db.inbox[0].q = part.repeat(12));
+    ui.rest();
+    let all = ui.0.elements();
+    let rows: Vec<[f32; 4]> = all
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("item-")))
+        .map(|e| e.rect)
+        .collect();
+    assert_eq!(rows.len(), ui.s().db.inbox.len());
+    assert!(rows.iter().all(|r| r[3] < 120.0), "{rows:?}");
+}
+
+#[test]
+fn a_card_shows_words_and_not_the_signs_around_them() {
+    use zack_app::views::widgets::spoken;
+    assert_eq!(spoken("## Costs\n**Friday:** none"), "Costs\nFriday: none");
+    for same in [
+        "2**10**2",
+        "a ** b ** c",
+        "#318 is red",
+        "**open",
+        "a\n\nb ",
+    ] {
+        assert_eq!(spoken(same), same);
+    }
+}
+
+#[test]
 fn space_peeks_and_v_toggles_the_board() {
     let mut ui = Ui::new();
     ui.keys("ga");

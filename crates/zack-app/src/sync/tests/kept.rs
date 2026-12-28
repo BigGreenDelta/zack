@@ -372,7 +372,7 @@ fn evidence_waits_with_its_change() {
         d.contains(WORDS) && d.contains("Retitled")
     });
     let mut ui = died(&device, ui);
-    assert!(ui.state.ov.is_none());
+    assert!(ui.state.ov.is_none(), "{:?}", ui.state.ov);
     run(&mut ui, Act::Palette);
     assert!(on_screen(
         &mut ui,
