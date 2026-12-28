@@ -1,9 +1,12 @@
 //! `legacy_records`: what v1 held and v2 has no place for, as it was, for the people who could read
 //! it. Sessions, tokens and everything about stored keys stay in v1.
+//!
+//! What concerns a page is for the owner of the page, whole and alone: its history carries texts and
+//! names from before it was published. A record never goes to somebody else because its reader is
+//! gone. Then it is left out and counted.
 
-use super::history::Shown;
 use super::rest::{Archived, RestReport};
-use super::{Mapper, Source, derived, digest, fail, time, uuid};
+use super::{Mapper, Source, derived, digest, fail, list, time, uuid};
 use serde_json::{Map, Value, json};
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -14,7 +17,7 @@ use zack_proto::{Id, Time};
 enum Rule {
     /// The owners of the workspace.
     Owners,
-    /// Whoever may read the page this column names.
+    /// The owner of the page this column names.
     Page(&'static str),
     /// The accountable human behind this column.
     Person(&'static str),
@@ -270,6 +273,10 @@ fn says(value: &Value) -> bool {
 
 /// `None` is everybody who owns the workspace.
 type Reader = Option<Id>;
+/// Why a record has no reader.
+type Nobody = &'static str;
+const GONE: Nobody = "nobody who may read it is left";
+const SEVERAL: Nobody = "it holds private things of more than one person";
 struct Record {
     table: &'static str,
     id: String,
@@ -280,64 +287,53 @@ struct Record {
     data: Value,
 }
 
-struct Page {
-    draft: bool,
-    owner: Id,
-}
 pub(super) struct Plan<'a> {
     source: &'a Source,
     owners: HashMap<Id, Id>,
     /// Who decides about each task that is still a draft.
     drafts: HashMap<Id, Id>,
-    pages: HashMap<Id, Page>,
-    lead: Id,
+    /// The owner of each page, as v2 has them.
+    pages: HashMap<Id, Id>,
+    /// The people who are still there.
+    people: HashSet<Id>,
     fields: Vec<Record>,
+    /// Records without a reader, by table and reason.
+    unread: BTreeMap<(&'static str, Nobody), u64>,
 }
 pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let pages = source.rows("doc").iter().filter_map(|d| {
-        let owner = mapper
-            .human(uuid(d, "owner_id").or(uuid(d, "created_by")))
-            .unwrap_or(mapper.lead);
-        let draft = d["draft"] == true;
-        Some((uuid(d, "id")?, Page { draft, owner }))
+        let owner = mapper.human(uuid(d, "owner_id").or(uuid(d, "created_by")));
+        Some((uuid(d, "id")?, owner.unwrap_or(mapper.lead)))
     });
+    let people = source.rows("actor").iter();
+    let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
     let mut plan = Plan {
         source,
         owners: mapper.owners.clone(),
         drafts: mapper.drafts.clone(),
         pages: pages.collect(),
-        lead: mapper.lead,
+        people: people.filter_map(|a| uuid(a, "id")).collect(),
         fields: vec![],
+        unread: BTreeMap::new(),
     };
-    plan.fields = plan.leftovers();
+    plan.leftovers();
     plan
 }
 
 impl Plan<'_> {
-    fn person(&self, id: Option<Id>) -> Reader {
-        Some(
-            id.and_then(|a| self.owners.get(&a))
-                .copied()
-                .unwrap_or(self.lead),
-        )
+    /// The accountable human, while they are still there.
+    fn person(&self, id: Option<Id>) -> Result<Id, Nobody> {
+        let human = id.and_then(|a| self.owners.get(&a)).copied();
+        human.filter(|h| self.people.contains(h)).ok_or(GONE)
     }
-    /// A page that was a draft at that time, or still is one, belongs to its owner.
-    fn page(&self, id: Option<Id>, at: Option<Time>) -> Reader {
-        let id = id?;
-        let page = self.pages.get(&id);
-        let was = at.map(|at| self.source.history.at(id, at)) == Some(Shown::Draft);
-        match page {
-            Some(p) if p.draft || was => Some(p.owner),
-            // The page is gone, and with it the name of its owner.
-            None if was => Some(self.lead),
-            _ => None,
-        }
+    fn page(&self, id: Option<Id>) -> Result<Id, Nobody> {
+        self.person(id.and_then(|p| self.pages.get(&p)).copied())
     }
     fn task(&self, id: Option<Id>) -> Reader {
         id.and_then(|t| self.drafts.get(&t)).copied()
     }
 
-    fn leftovers(&self) -> Vec<Record> {
+    fn leftovers(&mut self) {
         let mut out = vec![];
         for (table, fields) in FIELDS {
             for row in self.source.rows(table) {
@@ -359,14 +355,21 @@ impl Plan<'_> {
                 }
                 let at = time(row, "at").or(time(row, "created_at"));
                 let reader = match *table {
-                    "doc" => self.page(own, None),
-                    "doc_entry" => self.page(uuid(row, "doc_id"), time(row, "created_at")),
-                    "task" => self.task(own),
-                    "task_link" => self
+                    "doc" => self.page(own).map(Some),
+                    "doc_entry" => self.page(uuid(row, "doc_id")).map(Some),
+                    "task" => Ok(self.task(own)),
+                    "task_link" => Ok(self
                         .task(uuid(row, "from_id"))
-                        .or(self.task(uuid(row, "to_id"))),
-                    "comment" => self.task(uuid(row, "task_id")),
-                    _ => None,
+                        .or(self.task(uuid(row, "to_id")))),
+                    "comment" => Ok(self.task(uuid(row, "task_id"))),
+                    _ => Ok(None),
+                };
+                let reader = match reader {
+                    Ok(reader) => reader,
+                    Err(why) => {
+                        *self.unread.entry((table, why)).or_default() += 1;
+                        continue;
+                    }
                 };
                 out.push(Record {
                     table,
@@ -381,7 +384,7 @@ impl Plan<'_> {
                 });
             }
         }
-        out
+        self.fields = out;
     }
     /// How many rows say something in each column that only the archive keeps.
     pub fn columns(&self) -> BTreeMap<String, u64> {
@@ -437,6 +440,9 @@ pub(super) async fn write(
                 out.report.impossible(reason, table, rows.unsigned_abs());
             }
         }
+    }
+    for ((table, why), rows) in std::mem::take(&mut plan.unread) {
+        out.report.impossible(why, table, rows);
     }
     for record in std::mem::take(&mut plan.fields) {
         out.push(tx, record).await?;
@@ -524,10 +530,20 @@ async fn whole(
                 .iter()
                 .find_map(|f| time(&row, f));
             let reader = match rule {
-                Owners => None,
-                Page(column) => plan.page(uuid(&row, column), time(&row, "created_at")),
-                Person(column) => plan.person(uuid(&row, column)),
-                Meeting => uuid(&found, "meeting").and_then(|m| plan.person(Some(m))),
+                Owners => Ok(None),
+                Page(column) => plan.page(uuid(&row, column)).map(Some),
+                Person(column) => plan.person(uuid(&row, column)).map(Some),
+                Meeting => match uuid(&found, "meeting") {
+                    Some(owner) => plan.person(Some(owner)).map(Some),
+                    None => Ok(None),
+                },
+            };
+            let reader = match reader {
+                Ok(reader) => reader,
+                Err(why) => {
+                    out.report.impossible(why, table, 1);
+                    continue;
+                }
             };
             let actor = [
                 "actor_id",
@@ -562,8 +578,8 @@ async fn whole(
     blocks.close().await
 }
 
-/// The history, one record per event. Changes that only one person may read go into a record of
-/// their own for that person, together with the summary, which may quote them.
+/// The history, one record per event and reader. An event is never split: if one of its changes is
+/// for one person, all of it is.
 async fn events(
     tx: &mut crate::Tx<'_>,
     snapshot: &mut PgConnection,
@@ -588,7 +604,7 @@ async fn events(
         out.report.impossible(reason, &name, rows.unsigned_abs());
     }
     let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
-            'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'reverts_id',e.reverts_id,'proposed',e.proposed,
+            'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'open',e.audience IS NULL,'reverts_id',e.reverts_id,'proposed',e.proposed,
             'changes',(SELECT coalesce(jsonb_agg(c.value),'[]') FROM jsonb_array_elements(e.changes) c WHERE c.value->>'entity'=ANY($1)))
         FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
     let mut blocks = Blocks::open(snapshot, "event", sql, TOLD).await?;
@@ -598,93 +614,129 @@ async fn events(
             break;
         }
         for event in rows {
-            for record in told(plan, event) {
-                out.push(tx, record).await?;
+            match told(plan, event) {
+                Ok(records) => {
+                    for record in records {
+                        out.push(tx, record).await?;
+                    }
+                }
+                Err(why) => out.report.impossible(why, "event", 1),
             }
         }
     }
     blocks.close().await
 }
 
-fn told(plan: &Plan<'_>, mut event: Value) -> Vec<Record> {
+fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
+    let id = event["id"].as_str().unwrap_or_default().to_owned();
     let (at, actor) = (time(&event, "at"), uuid(&event, "actor_id"));
-    let Some(id) = event["id"].as_str().map(str::to_owned) else {
-        return vec![];
-    };
-    let about = event["entity"]
-        .as_str()
-        .zip(event["entity_id"].as_str())
-        .map(|(entity, id)| subject(entity, id));
-    let changes = match event["changes"].take() {
-        Value::Array(changes) => changes,
-        _ => vec![],
-    };
-    let audience: BTreeSet<Id> = event["audience"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| plan.person(a.as_str()?.parse().ok()))
-        .collect();
-    let mut parts: BTreeMap<Reader, Vec<Value>> = BTreeMap::new();
-    if audience.is_empty() {
-        for change in changes {
-            parts
-                .entry(reader(plan, &change, at))
-                .or_default()
-                .push(change);
-        }
-        // Who did what and when is no secret, even where the content is.
-        parts.entry(None).or_default();
+    let entity = event["entity"].as_str().unwrap_or_default();
+    let about = event["entity_id"].as_str().map(|id| subject(entity, id));
+
+    let mut private = BTreeSet::new();
+    let changes = event["changes"].as_array().into_iter().flatten();
+    for change in changes {
+        concerns(plan, change, &mut private)?;
+    }
+    if entity == "doc" && private.is_empty() {
+        private.insert(plan.page(uuid(&event, "entity_id"))?);
+    }
+    // Without a snapshot nobody knows whose page this was about.
+    if PAGES.iter().any(|(e, _)| *e == entity) && private.is_empty() {
+        return Err(GONE);
+    }
+    if private.len() > 1 {
+        return Err(SEVERAL);
+    }
+    // v1 told everybody only where it kept no list. An empty list named nobody.
+    let readers: Vec<Reader> = if event["open"] == true {
+        vec![private.pop_first()]
     } else {
-        for person in audience {
-            parts.insert(Some(person), changes.clone());
-        }
+        let named: BTreeSet<Id> = list(&event, "audience")
+            .filter_map(|a| a.parse().ok())
+            .filter(|a| plan.people.contains(a))
+            .filter(|a| private.is_empty() || private.contains(a))
+            .collect();
+        named.into_iter().map(Some).collect()
+    };
+    if readers.is_empty() {
+        return Err(GONE);
     }
-    let whole = parts.len() == 1;
-    parts
+    if let Some(fields) = event.as_object_mut() {
+        fields.remove("open");
+    }
+    Ok(readers
         .into_iter()
-        .map(|(reader, changes)| {
-            let mut data = event.clone();
-            if reader.is_none() && !whole {
-                data["summary"] = Value::Null;
-            }
-            data["changes"] = changes.into();
-            Record {
-                table: "event",
-                id: id.clone(),
-                reader,
-                at,
-                actor,
-                subject: about.clone(),
-                data,
-            }
+        .map(|reader| Record {
+            table: "event",
+            id: id.clone(),
+            reader,
+            at,
+            actor,
+            subject: about.clone(),
+            data: event.clone(),
         })
-        .collect()
+        .collect())
 }
-/// Snapshots in the history use the names of the v1 code, `docId` instead of `doc_id`.
-fn reader(plan: &Plan<'_>, change: &Value, at: Option<Time>) -> Reader {
-    let sides = [&change["after"], &change["before"]];
-    let named = |field: &str| sides.iter().find_map(|s| uuid(s, field));
-    match change["entity"].as_str().unwrap_or_default() {
-        "doc" => {
-            let id = uuid(change, "id");
-            // A log that starts late may not know the page as a draft, the snapshot does.
-            let draft = sides[0]["draft"] == true;
-            plan.page(id, at).or_else(|| {
-                let owner = named("ownerId").or(named("createdBy"));
-                draft.then(|| plan.person(owner)).flatten()
-            })
+
+/// Snapshots that belong to a page, and where they name it. Snapshots use the names of the v1 code,
+/// `docId` instead of `doc_id`.
+const PAGES: &[(&str, &str)] = &[
+    ("doc_version", "docId"),
+    ("doc_entry", "docId"),
+    ("doc_suggestion", "docId"),
+    ("doc_link", "fromDocId"),
+];
+
+/// Everybody whose private things a change holds, before or after it.
+fn concerns(plan: &Plan<'_>, change: &Value, out: &mut BTreeSet<Id>) -> Result<(), Nobody> {
+    let sides = [&change["before"], &change["after"]];
+    let named = |field: &str| -> BTreeSet<Id> {
+        sides.iter().filter_map(|side| uuid(side, field)).collect()
+    };
+    let entity = change["entity"].as_str().unwrap_or_default();
+    if entity == "doc" {
+        let id = uuid(change, "id");
+        // A page that is gone is only known by what its history says.
+        let owners = named("ownerId");
+        if id.is_some_and(|id| plan.pages.contains_key(&id)) || owners.is_empty() {
+            out.insert(plan.page(id)?);
+        } else {
+            for owner in owners {
+                out.insert(plan.person(Some(owner))?);
+            }
         }
-        "doc_version" | "doc_entry" | "doc_suggestion" => plan.page(named("docId"), at),
-        "doc_link" => plan.page(named("fromDocId"), at),
-        "request" => plan.person(named("ownerId")),
-        "portfolio_suggestion" => plan.person(named("recipientId")),
-        // Without an audience the meeting was shared when this was written.
-        "task" => plan.task(uuid(change, "id")),
-        "comment" => plan.task(named("taskId")),
-        "task_link" => plan.task(named("fromId")).or(plan.task(named("toId"))),
+    } else if let Some((_, field)) = PAGES.iter().find(|(e, _)| *e == entity) {
+        let pages = named(field);
+        if pages.is_empty() {
+            return Err(GONE);
+        }
+        for page in pages {
+            out.insert(plan.page(Some(page))?);
+        }
+    } else if let Some(field) = match entity {
+        "request" => Some("ownerId"),
+        "portfolio_suggestion" => Some("recipientId"),
         _ => None,
+    } {
+        let people = named(field);
+        if people.is_empty() {
+            return Err(GONE);
+        }
+        for person in people {
+            out.insert(plan.person(Some(person))?);
+        }
+    } else {
+        // Without an audience the meeting was shared when this was written.
+        let tasks = match entity {
+            "task" => uuid(change, "id").into_iter().collect(),
+            "comment" => named("taskId"),
+            "task_link" => &named("fromId") | &named("toId"),
+            _ => BTreeSet::new(),
+        };
+        out.extend(tasks.into_iter().filter_map(|t| plan.task(Some(t))));
     }
+    Ok(())
 }
 
 struct Writer<'a> {
