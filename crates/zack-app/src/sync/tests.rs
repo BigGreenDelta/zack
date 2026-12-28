@@ -2914,7 +2914,12 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
         notes.len() == 1 && notes[0].text == "Wants a call in May" && notes[0].who == s.db.me
     });
 
-    fake.lock().unwrap().down = false;
+    {
+        // Only what arrives from here on counts, not the tries it refused.
+        let mut f = fake.lock().unwrap();
+        f.down = false;
+        f.seen.clear();
+    }
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
     let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");
