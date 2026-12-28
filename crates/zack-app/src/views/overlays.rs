@@ -423,15 +423,19 @@ fn preview(t: &Tokens, p: &Tokens) -> El {
                 .inert(),
         )
 }
-/// Edge, name and press of one choice in the popover, for pointer and Tab.
+/// Tab stops here, Enter and Space press it.
+fn stop(t: &Tokens, e: El) -> El {
+    focusable(e.focusable(true).press_on_return(), t)
+}
+/// Edge, name and press of one choice in the popover.
 fn choice(t: &Tokens, e: El, on_: bool, name: &str, act: Act) -> El {
     let e = if on_ {
         e.fill(t.selected).border(1.5, t.accent.mark)
     } else {
         e.hover_fill(t.hover)
     };
-    let e = e.role("radio").checked(on_).label(name).focusable(true);
-    focusable(e.on_press(on(act)), t)
+    let e = e.role("radio").checked(on_).label(name);
+    stop(t, e.on_press(on(act)))
 }
 /// Every look besides the four themes, and the ways one gets here and to somebody else.
 fn looks(s: &State) -> El {
@@ -451,7 +455,7 @@ fn looks(s: &State) -> El {
         choice(t, x, on_, name, Act::Look(e.id.clone()))
     };
     let rows = t.shelf.looks.chunks(3);
-    let button = |l: &str, a| ghost(t, l, t.ink2, a).focusable(true);
+    let button = |l: &str, a| stop(t, ghost(t, l, t.ink2, a));
     col()
         .gap(5.0)
         .child(
@@ -524,7 +528,7 @@ fn theme(s: &State) -> El {
                     s.accent_over = None;
                 }
             });
-        focusable(e.focusable(true).on_press(on(Act::Accent(a))), t)
+        stop(t, e.on_press(on(Act::Accent(a))))
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
     let e = col()
