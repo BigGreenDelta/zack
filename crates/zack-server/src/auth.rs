@@ -30,7 +30,7 @@ use std::{
     time::Duration,
 };
 use zack_core::{Principal, Tx};
-use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Rev, Review, Time};
+use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
 
 pub(crate) const ACCESS: &str = "zack_at_";
 pub(crate) const REFRESH: &str = "zack_rt_";
@@ -92,7 +92,7 @@ pub enum Assurance {
 pub enum Needs {
     /// Whoever has the rights.
     Rights,
-    /// Not the sign-in that the app saved for a person. An agent may, for what is its own.
+    /// Not a person's token out of a file. An agent may, for what is its own.
     NotSaved,
     /// A person, in the browser or in their own app.
     Person,
@@ -113,12 +113,13 @@ pub fn needs(input: &Input) -> Needs {
             _ => Needs::Person,
         },
         Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
-        // It names who approves. A new collection has no key yet.
-        Input::KeyCollection(v) if v.expected != Rev::ZERO => Needs::NotSaved,
+        // One names who approves, the other is the key.
+        Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
         _ => Needs::Rights,
     }
 }
-/// A verified identity. `principal.private` is set by a bound proof only.
+/// A verified identity. `principal.private` is set by a bound proof, and by the page that takes
+/// a key value from a browser session.
 #[derive(Clone)]
 pub struct Caller {
     pub principal: Principal,
@@ -159,8 +160,8 @@ impl Caller {
         use Assurance::*;
         match needs {
             Needs::Rights => true,
-            // Without its proof it is still the person's name.
-            Needs::NotSaved => !(self.human && self.via == Via::Bearer),
+            // Without its proof, or as a v1 token, it is still the person's name.
+            Needs::NotSaved => !self.human || self.via == Via::Cookie,
             Needs::Person => matches!(self.assurance(), BrowserSession | ProvenHumanInstallation),
             Needs::Browser => self.assurance() == BrowserSession,
         }

@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod home;
+mod keys;
 
 use crate::{
     App, AppRef, Problem,
@@ -86,6 +87,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/connect", routing::get(connect_front))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
+        .route("/keys", routing::get(keys::get).post(keys::post))
         // Cards from the vault carry this path.
         .route(
             "/requests/{id}",
@@ -277,6 +279,9 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    collection: String,
+    name: String,
+    value: Option<zack_proto::Secret>,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -761,8 +766,10 @@ async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCo
     if !form {
         return Err(ErrorCode::InvalidInput);
     }
-    let form = fields(&parts.headers, &body).await?;
-    Ok((parts, form))
+    let form = fields(&parts.headers, &body).await;
+    // It may hold a key value or a sign-in code.
+    api::clear(body);
+    Ok((parts, form?))
 }
 
 // Decisions

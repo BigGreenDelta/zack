@@ -283,7 +283,7 @@ fn vault(s: &State) -> El {
                     t,
                     Kind::Secondary,
                     Some(&icons::PLUS),
-                    "Add key",
+                    "Add key in browser",
                     "",
                     Act::AddKey,
                 )
