@@ -1080,8 +1080,11 @@ async fn end_access(tx: &mut Tx<'_>, workspace: Id, all: &[Id]) -> Result<Vec<Id
     for sql in [
         "UPDATE api_tokens SET revoked_at=clock_timestamp()
          WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
+        // Also a computer they agreed to that has not come for its answer. That is only in the
+        // request until then.
         "UPDATE auth_challenges SET state='expired'
-         WHERE workspace_id=$1 AND actor_id=ANY($2) AND state IN ('pending','authorized')",
+         WHERE workspace_id=$1 AND state IN ('pending','authorized') AND (actor_id=ANY($2)
+           OR CASE WHEN kind='device' THEN (purpose::jsonb#>>'{pressed,actor}')::uuid END=ANY($2))",
     ] {
         sqlx::query(sql)
             .bind(workspace)

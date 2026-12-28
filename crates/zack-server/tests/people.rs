@@ -303,7 +303,8 @@ impl Lab {
         let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
         let asked = self.ask_device(&key).await.is(200).json();
         let path = card_of(&asked);
-        self.act(&path, cookie, &[("action", "approve")])
+        let typed = asked["user_code"].as_str().unwrap();
+        self.act(&path, cookie, &[("action", "approve"), ("code", typed)])
             .await
             .is(303);
         let code = asked["device_code"].as_str().unwrap();
@@ -1308,6 +1309,58 @@ async fn a_role_changes_at_once() {
     lab.done().await;
 }
 
+/// One press agrees to the computer the browser is on. The program there comes for its answer a
+/// moment later, and in between that person can be removed and let in again.
+#[tokio::test]
+async fn a_press_from_before_a_removal_connects_nothing() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let (noor, session) = lab.colleague(&owner, "Noor", "member").await;
+    let state = "s".repeat(43);
+    let mut tries = vec![];
+    for _ in 0..2 {
+        let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+        let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
+        let public = keys::b64(key.public_key().as_ref());
+        let fields = [
+            ("client_id", "zack-cli"),
+            ("label", "laptop"),
+            ("proof_public_key", public.as_str()),
+            ("code_challenge", &challenge),
+            ("redirect_uri", "http://127.0.0.1:41000/zack"),
+            ("state", &state),
+        ];
+        let request = Request::post("/oauth/device/code").header(header::CONTENT_TYPE, FORM);
+        let request = request.body(Body::from(form(&fields))).unwrap();
+        let asked = lab.send(request).await.is(200).json();
+        let page = lab
+            .act(&card_of(&asked), &session, &[("action", "approve")])
+            .await
+            .is(200);
+        let code = page.body.split("?code=").nth(1).expect("a way back");
+        let code = code.split('&').next().unwrap().to_owned();
+        tries.push((key, asked, code));
+    }
+    let redeem = async |(key, asked, code): &(Ed25519KeyPair, Value, String)| {
+        let body = form(&[
+            ("grant_type", DEVICE),
+            ("client_id", "zack-cli"),
+            ("device_code", asked["device_code"].as_str().unwrap()),
+            ("code_verifier", VERIFIER),
+            ("code", code),
+        ]);
+        lab.proven(key, "/oauth/token", FORM, body, "", "").await
+    };
+    // It works while nothing happens to her.
+    redeem(&tries[0]).await.is(200);
+    lab.remove(noor, &owner).await;
+    let back = lab.relink(noor, &owner, &[]).await;
+    lab.join(&back, &[]).await.is(303);
+    redeem(&tries[1]).await.is(400);
+    lab.done().await;
+}
+
 #[tokio::test]
 async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     let lab = Lab::new().await;
@@ -1322,7 +1375,8 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
     let waiting = lab.ask_device(&key).await.is(200).json();
     let path = card_of(&waiting);
-    lab.act(&path, &session, &[("action", "approve")])
+    let typed = waiting["user_code"].as_str().unwrap();
+    lab.act(&path, &session, &[("action", "approve"), ("code", typed)])
         .await
         .is(303);
     // A way back in that she prepared, and a form she still has open.
