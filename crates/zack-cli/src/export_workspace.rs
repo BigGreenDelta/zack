@@ -342,7 +342,7 @@ fn folder(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 /// Gives the file at `from` a second name. Neither a copy nor a move.
-fn link(from: &Path, to: &Path) -> io::Result<()> {
+fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         folder(parent)?;
     }
@@ -378,7 +378,7 @@ fn carry(old: &Path, new: &Path, wrote: &Wrote) -> Result<Carried> {
             if listed(wrote, &path).is_some() {
                 to = beside(old, new, &path);
             }
-            let done = link(&from, &new.join(&to));
+            let done = hard_link(&from, &new.join(&to));
             files.insert(path, (to, meta.ino()));
             done
         };
@@ -444,7 +444,7 @@ fn settle(old: &Path, new: &Path, wrote: &Wrote, carried: Carried) -> Published 
                 if listed(wrote, &path).is_some() || inode(&new.join(&path)).is_some() {
                     to = beside(old, new, &path);
                 }
-                link(&at, &new.join(&to)).map(|()| {
+                hard_link(&at, &new.join(&to)).map(|()| {
                     if to != path {
                         kept.push(to.display().to_string());
                     }
