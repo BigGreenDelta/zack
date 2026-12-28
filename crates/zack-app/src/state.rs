@@ -348,7 +348,8 @@ pub struct State {
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
     pub live: Option<sync::Handle>,
-    undo: Vec<(Option<Db>, Option<String>, Vec<String>)>,
+    /// What a change touched, the question that was up, and the writes that went out for it.
+    undo: Vec<(Option<Before>, Option<String>, Vec<String>)>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -621,14 +622,12 @@ impl State {
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
         self.kept = None;
-        self.undo
-            .push((Some(self.db.clone()), self.item.clone(), vec![]));
+        let before = self.db.changed(f);
+        self.undo.push((Some(before), self.item.clone(), vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = false;
-        f(&mut self.db);
-        self.db.derive();
         let msg = msg.into();
         if !msg.is_empty() {
             self.say(msg, ToastAct::Undo);
@@ -637,14 +636,8 @@ impl State {
     /// Security effects are no undo steps. They are written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn secure(&mut self, f: impl Fn(&mut Db)) {
-        for db in self
-            .undo
-            .iter_mut()
-            .filter_map(|u| u.0.as_mut())
-            .chain([&mut self.db])
-        {
-            f(db);
-            db.derive();
+        for old in self.undo.iter_mut().filter_map(|u| u.0.as_mut()) {
+            f(&mut old.rows);
         }
         self.guard = true;
         self.sure = None;
@@ -676,6 +669,8 @@ impl State {
             self.toast = None;
             return;
         }
+        f(&mut self.db);
+        self.db.derive();
         let key = if op == "issue.comment" {
             live.send_replacing(op, base, input, self.editing_comment.clone())
         } else {
@@ -747,19 +742,15 @@ impl State {
         let tag = self.id("l");
         let me = self.db.me.clone();
         let effects = |db: &mut Db| answer(db, &ask, choice, text.as_deref(), min, &tag, &me);
-        let msg = {
-            let mut probe = self.db.clone();
-            effects(&mut probe)
-        };
         if grant {
-            self.secure(|db| {
-                effects(db);
-            });
-            self.say(msg, ToastAct::Vault);
+            // The workspace itself comes last, after the older steps.
+            let msg = std::cell::RefCell::default();
+            self.secure(|db| *msg.borrow_mut() = effects(db));
+            self.say(msg.take(), ToastAct::Vault);
         } else {
-            self.change(msg, |db| {
-                effects(db);
-            });
+            let mut msg = String::new();
+            self.change("", |db| msg = effects(db));
+            self.say(msg, ToastAct::Undo);
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
         self.sound(Sound::Answer);
@@ -1130,7 +1121,7 @@ impl State {
             );
         }
         self.guard = false;
-        let Some((db, item, keys)) = self.undo.pop() else {
+        let Some((before, item, keys)) = self.undo.pop() else {
             return;
         };
         if let Some(live) = &mut self.live
@@ -1139,8 +1130,8 @@ impl State {
             live.undo(keys);
             return self.say("Undo requested", ToastAct::None);
         }
-        if let Some(db) = db {
-            self.db = db;
+        if let Some(before) = before {
+            self.db.rewind(before);
         }
         self.item = item;
         let known = |id: &String| {
@@ -1545,12 +1536,8 @@ impl State {
                 true
             }
             Timer::Lease => {
-                for db in self
-                    .undo
-                    .iter_mut()
-                    .filter_map(|u| u.0.as_mut())
-                    .chain([&mut self.db])
-                {
+                let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+                for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 }
@@ -2156,10 +2143,9 @@ impl State {
                     return;
                 };
                 self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
-                    db.projects
-                        .iter_mut()
-                        .filter(|x| x.id == p.id)
-                        .for_each(|x| x.health = h);
+                    if let Some(x) = db.projects.row(&p.id) {
+                        x.health = h;
+                    }
                 });
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
             }
@@ -2351,7 +2337,7 @@ impl State {
                 self.close_key_sheet();
                 self.cols.insert(col.clone());
                 self.secure(|db| {
-                    if let Some(c) = db.vault.iter_mut().find(|c| c.name == col) {
+                    if let Some(c) = db.vault.row(&col) {
                         c.keys.push((name.clone(), "No agent has access".into()));
                     }
                 });

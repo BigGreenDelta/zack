@@ -127,7 +127,7 @@ impl Ui {
 #[test]
 fn a_thousand_issues_cost_what_fifty_do() {
     type Step = fn(&mut Ui);
-    let steps: [(&str, Step, Step); 9] = [
+    let steps: [(&str, Step, Step); 10] = [
         ("arrow key", |_| {}, |ui| ui.send(Key::Down, false)),
         (
             "arrow key, issue open",
@@ -163,6 +163,16 @@ fn a_thousand_issues_cost_what_fifty_do() {
             "arrow key on the board",
             |ui| ui.keys("v"),
             |ui| ui.send(Key::Down, false),
+        ),
+        // Undo keeps what the change touched, not the workspace.
+        (
+            "change a priority",
+            |_| {},
+            |ui| {
+                let id = ui.s().cur.clone();
+                let next = (ui.s().db.issue(&id).unwrap().prio + 1) % 5;
+                ui.0.update(|s, tx| s.run(Act::Priority(vec![id], next), tx));
+            },
         ),
         (
             "list from the inbox",

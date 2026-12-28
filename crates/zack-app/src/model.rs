@@ -1,4 +1,5 @@
 //! The normalized workspace the views read. Both the demo data and the live replica become a [`Db`].
+use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
 use std::collections::{HashMap, HashSet};
 
@@ -550,24 +551,113 @@ pub struct Cycle {
 pub struct Db {
     /// You.
     pub me: String,
-    pub who: Vec<Who>,
-    pub projects: Vec<Project>,
-    pub agents: Vec<Agent>,
-    pub issues: Vec<Issue>,
-    pub inbox: Vec<Ask>,
-    pub snoozed: Vec<Ask>,
-    pub quiet: Vec<Quiet>,
-    pub vault: Vec<Collection>,
-    pub leases: Vec<Lease>,
-    pub views: Vec<SavedView>,
+    pub who: Table<Who>,
+    pub projects: Table<Project>,
+    pub agents: Table<Agent>,
+    pub issues: Table<Issue>,
+    pub inbox: Table<Ask>,
+    pub snoozed: Table<Ask>,
+    pub quiet: Table<Quiet>,
+    pub vault: Table<Collection>,
+    pub leases: Table<Lease>,
+    pub views: Table<SavedView>,
     pub label_ids: HashMap<String, String>,
-    pub pages: Vec<Page>,
-    pub contacts: Vec<Contact>,
+    pub pages: Table<Page>,
+    pub contacts: Table<Contact>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
+}
+
+impl Row for Who {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Project {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Agent {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Issue {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Ask {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Quiet {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Collection {
+    fn id(&self) -> &str {
+        &self.name
+    }
+}
+impl Row for Lease {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for SavedView {
+    fn id(&self) -> &str {
+        &self.name
+    }
+}
+impl Row for Page {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Row for Contact {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The same step for every table of one or two workspaces.
+macro_rules! tables {
+    (@one $a:expr, $t:ident, $do:expr, $($f:ident)*) => {
+        $({ let $t = &mut $a.$f; $do; })*
+    };
+    (@two $a:expr, $b:expr, $t:ident, $o:ident, $do:expr, $($f:ident)*) => {
+        $({ let ($t, $o) = (&mut $a.$f, &mut $b.$f); $do; })*
+    };
+    ($a:expr, |$t:ident| $do:expr) => {
+        tables!(@one $a, $t, $do, who projects agents issues inbox snoozed quiet vault leases views pages contacts)
+    };
+    ($a:expr, $b:expr, |$t:ident, $o:ident| $do:expr) => {
+        tables!(@two $a, $b, $t, $o, $do, who projects agents issues inbox snoozed quiet vault leases views pages contacts)
+    };
+}
+/// What undo needs of the workspace before a change.
+#[derive(Clone, Debug)]
+pub struct Before {
+    /// The rows the change touched, as they were. In a workspace of their own, so what must never
+    /// come back can be taken out of them like out of the real one.
+    pub rows: Db,
+    /// One for each table.
+    marks: Vec<Marks>,
+}
+impl Before {
+    /// How many rows it holds.
+    pub fn kept(&mut self) -> usize {
+        let mut n = 0;
+        tables!(self.rows, |t| n += t.len());
+        n
+    }
 }
 
 const MONTHS: [&str; 12] = [
@@ -587,19 +677,19 @@ impl Db {
     pub fn empty() -> Self {
         Self {
             me: String::new(),
-            who: vec![],
-            projects: vec![],
-            agents: vec![],
-            issues: vec![],
-            inbox: vec![],
-            snoozed: vec![],
-            quiet: vec![],
-            vault: vec![],
-            leases: vec![],
-            views: vec![],
+            who: Table::default(),
+            projects: Table::default(),
+            agents: Table::default(),
+            issues: Table::default(),
+            inbox: Table::default(),
+            snoozed: Table::default(),
+            quiet: Table::default(),
+            vault: Table::default(),
+            leases: Table::default(),
+            views: Table::default(),
             label_ids: HashMap::new(),
-            pages: vec![],
-            contacts: vec![],
+            pages: Table::default(),
+            contacts: Table::default(),
             timeline: Timeline {
                 months: vec![],
                 span: 151,
@@ -611,11 +701,36 @@ impl Db {
             in_cycle: HashSet::new(),
         }
     }
+    /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
+    /// server alone, so no change touches them.
+    pub fn changed(&mut self, f: impl FnOnce(&mut Self)) -> Before {
+        let mut rows = Self::empty();
+        tables!(self, |t| t.watch());
+        f(self);
+        let mut marks = vec![];
+        tables!(self, rows, |t, old| {
+            let past = t.past();
+            *old = past.rows.into();
+            marks.push(past.marks);
+        });
+        self.derive();
+        Before { rows, marks }
+    }
+    /// Take that change back, and nothing else.
+    pub fn rewind(&mut self, before: Before) {
+        let Before { mut rows, marks } = before;
+        let mut marks = marks.into_iter();
+        tables!(self, rows, |t, old| t.rewind(Past {
+            marks: marks.next().unwrap_or_default(),
+            rows: old.take(),
+        }));
+        self.derive();
+    }
     pub fn issue(&self, id: &str) -> Option<&Issue> {
         self.issues.iter().find(|i| i.id == id)
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.iter_mut().find(|i| i.id == id)
+        self.issues.row(id)
     }
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
@@ -638,7 +753,7 @@ impl Db {
         self.agents.iter().find(|a| a.id == id)
     }
     pub fn agent_mut(&mut self, id: &str) -> Option<&mut Agent> {
-        self.agents.iter_mut().find(|a| a.id == id)
+        self.agents.row(id)
     }
     pub fn person(&self, id: &str) -> Option<&Who> {
         self.who.iter().find(|w| w.id == id)
@@ -653,13 +768,13 @@ impl Db {
         self.pages.iter().find(|p| p.id == id)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.pages.iter_mut().find(|p| p.id == id)
+        self.pages.row(id)
     }
     pub fn contact(&self, id: &str) -> Option<&Contact> {
         self.contacts.iter().find(|c| c.id == id)
     }
     pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.iter_mut().find(|c| c.id == id)
+        self.contacts.row(id)
     }
     /// The step that is still ahead. A finished one is history.
     pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
@@ -760,8 +875,24 @@ mod tests {
     fn db(list: Vec<Issue>) -> Db {
         let mut d = Db::empty();
         d.me = "leo".into();
-        d.issues = list;
+        d.issues = list.into();
         d
+    }
+
+    #[test]
+    fn undo_keeps_only_what_a_change_touched() {
+        let list = (0..5000).map(|n| Issue::new(&format!("Z-{n}"), "One of many", Stored::Todo));
+        let mut d = db(list.collect());
+        d.derive();
+        let was = d.clone();
+        let mut before = d.changed(|d| {
+            d.issue_mut("Z-42").unwrap().prio = 1;
+            d.issues.insert(0, Issue::new("Z-new", "New", Stored::Todo));
+        });
+        assert_ne!(d, was);
+        assert_eq!(before.kept(), 1);
+        d.rewind(before);
+        assert_eq!(d, was);
     }
 
     #[test]

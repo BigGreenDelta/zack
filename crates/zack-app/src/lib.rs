@@ -9,5 +9,6 @@ pub mod sound;
 pub mod state;
 pub mod store;
 pub mod sync;
+pub mod table;
 pub mod theme;
 pub mod views;
