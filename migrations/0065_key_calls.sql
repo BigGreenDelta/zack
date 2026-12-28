@@ -1,3 +1,7 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5s';
+-- Checked here, because 0064 still holds its lock on the table.
+ALTER TABLE secret_versions VALIDATE CONSTRAINT secret_versions_use_pair;
 -- Every request Zack makes with a key. Never its path, query, headers or body.
 CREATE TABLE key_calls (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
@@ -15,6 +19,7 @@ CREATE TABLE key_calls (
     idempotency_key text NOT NULL CHECK (idempotency_key ~ '^[ -~]{16,128}$'),
     started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     -- Empty when no answer arrived. The service may have acted all the same.
+    -- squawk-ignore prefer-bigint-over-smallint -- an HTTP status has three digits
     status smallint CHECK (status BETWEEN 100 AND 999),
     answered_at timestamptz,
     -- A second try with the same key must not reach the service again.

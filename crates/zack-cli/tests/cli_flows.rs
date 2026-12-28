@@ -1722,7 +1722,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
     ];
     for (args, bytes, catalog) in [
-        (&["mcp"][..], 2866, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
+        (&["mcp"][..], 2877, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
         (
             &["mcp", "--code"],
             830,

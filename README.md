@@ -47,7 +47,7 @@ Each of the 55 operations also works as words: `zack issue list`, `zack proposal
 
 | Endpoint | Tools | Catalog |
 |---|---|---|
-| `/mcp`, `zack mcp` | Operations grouped by area | 2,866 bytes |
+| `/mcp`, `zack mcp` | Operations grouped by area | 2,877 bytes |
 | `/mcp/code`, `zack mcp --code` | `execute` for up to 20 reads, `apply` for up to 20 writes | 830 bytes |
 
 `apply` is atomic: if one write fails, none is saved, and the error names the one that failed. Both catalogs are frozen and checked in CI, so an agent's prompt cache stays valid. Results above 8,000 bytes are stored and returned as a reference.

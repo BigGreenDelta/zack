@@ -547,4 +547,13 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn the_schema_of_a_call_fits_into_one_message() {
+        let page = serde_json::json!({ "items": [key_call_spec()] }).to_string();
+        // The limits that every operation keeps, plain and as escaped text.
+        assert!(page.len() < 7_500, "{}", page.len());
+        let escaped = serde_json::Value::from(page).to_string().len();
+        assert!(escaped < 7_700, "{escaped}");
+    }
 }

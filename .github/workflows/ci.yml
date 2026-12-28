@@ -29,7 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-      - name: Frozen MCP bytes (2866 / 830 / 847)
+      - name: Frozen MCP bytes (2877 / 830 / 847)
         run: scripts/verify-all.sh fixtures
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
