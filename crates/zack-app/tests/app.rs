@@ -249,7 +249,7 @@ fn a_new_issue_is_typed_and_created() {
 }
 
 #[test]
-fn revoking_asks_once_and_the_secret_never_stays() {
+fn revoking_asks_once_and_a_key_is_added_elsewhere() {
     let mut ui = Ui::new();
     ui.keys("gk");
     ui.0.update(|s, tx| s.run(Act::VaultTab(true), tx));
@@ -260,18 +260,12 @@ fn revoking_asks_once_and_the_secret_never_stays() {
     ui.click("revoke-now");
     assert_eq!(ui.s().db.leases.len(), n - 1);
 
+    // The app takes no key value. It says where the page is.
     ui.click("add-key");
-    ui.0.frame(0.0);
-    ui.keys("mail key");
-    ui.key(Key::Enter);
-    ui.0.frame(0.0);
-    ui.keys("hunter2");
-    assert!(!ui.s().key_value.is_empty());
-    assert!(!ui.0.accessibility_json().to_string().contains("hunter2"));
-    ui.key(Key::Escape);
-    assert!(
-        ui.s().key_value.is_empty(),
-        "closing the sheet forgets the value"
+    assert!(ui.s().ov.is_none());
+    assert_eq!(
+        ui.s().toast.as_ref().unwrap().text,
+        "Add it in your browser"
     );
 }
 

@@ -865,7 +865,7 @@ async fn wiki_page(
         as_of: None,
         history: None,
         limit: Some(FACTS),
-        cursor: Some(look.after.clone()).filter(|_| more),
+        cursor: more.then(|| look.after.clone()),
     };
     let known = fetch(app, caller, Input::FactList(Box::new(input))).await?;
     let known: List<Fact> = serde_json::from_value(known).map_err(|_| ErrorCode::Unavailable)?;
