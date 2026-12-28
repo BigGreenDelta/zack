@@ -551,6 +551,21 @@ fn what_went_wrong_before_is_asked() {
     }
 }
 
+/// A limit everybody should know: the same words typed into the same line are there once, also when it
+/// was still empty. A line both added can be meant twice, so that is asked.
+#[test]
+fn the_same_words_in_the_same_line_are_there_once() {
+    for (base, both) in [
+        ("One\n\nTwo", "One\n\nNew"),
+        ("- one\n- ", "- one\n- new"),
+        ("", "New"),
+    ] {
+        assert_eq!(merge(base, both, both), (both.into(), vec![]), "{base:?}");
+    }
+    let both = "One\n\nNew\n\nTwo";
+    assert_eq!(merge("One\n\nTwo", both, both).1.len(), 1);
+}
+
 /// Two people brought one line further up, past blocks that are there twice. One of them moved the line
 /// and the other one what is above it, and nobody can see that.
 #[test]
