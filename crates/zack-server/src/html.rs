@@ -1986,7 +1986,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if valid && form.action == "signout" {
             return Ok(sign_out(&app, &caller, &path).await);
         }
-        // One form decides once. A second tap shows what the first one did.
+        let handoff = deciding_handoff(&app, &caller, id).await?;
+        let current = decision(&app, &caller, id).await?;
+        // One form decides once. A second tap shows what the first one did. Asked after the card
+        // was read: whatever the first tap changed on it, its form was spent before that.
         let workspace = caller.principal.workspace;
         let spent = app
             .keys
@@ -1995,12 +1998,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             first_tap(&app, &caller, id, form.rev).await?;
             return Ok(redirect(&path));
         }
-        if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
+        if let Some(handoff) = handoff {
             return Ok(redirect(&format!("/approve/{handoff}")));
         }
-        let current = decision(&app, &caller, id)
-            .await?
-            .ok_or(ErrorCode::NotFound)?;
+        let current = current.ok_or(ErrorCode::NotFound)?;
         // Nobody decides about something that is hidden from them.
         if current.withheld {
             return Ok(withheld(403));
