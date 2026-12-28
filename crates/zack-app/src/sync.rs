@@ -109,8 +109,8 @@ struct Frame {
     restores: Option<String>,
 }
 impl Frame {
-    fn row(&self, id: &str) -> Option<&Arc<Row>> {
-        self.rows.iter().find(|r| r.id == id)
+    fn row(&self, kind: &str, id: &str) -> Option<&Arc<Row>> {
+        self.rows.iter().find(|r| r.is(kind, id))
     }
 }
 #[derive(Clone, Debug, Default)]
@@ -195,20 +195,20 @@ impl Handle {
         }
     }
     pub(crate) fn current(&self, p: &Pending) -> Option<&Value> {
-        let row = self.frame.row(p.subject())?;
-        (p.decision_kind().or_else(|| store::replacement(&p.op)) == Some(row.kind.as_str()))
-            .then_some(&row.data)
+        let kind = p.decision_kind().or_else(|| store::replacement(&p.op))?;
+        Some(&self.frame.row(kind, p.subject())?.data)
     }
 
     /// Approval applies the proposal as submitted. Retrying cannot change
     /// its frozen base if the issue or page has moved on.
     pub(crate) fn changed_target(&self, proposal: &Value) -> bool {
         let input = &proposal["input"];
+        let kind = proposal["op"].as_str().and_then(store::replacement);
         self.frame.confirmed
             && input["expected"].is_string()
-            && input["id"]
-                .as_str()
-                .and_then(|id| self.frame.row(id))
+            && kind
+                .zip(input["id"].as_str())
+                .and_then(|(kind, id)| self.frame.row(kind, id))
                 .is_some_and(|target| input["expected"] != target.rev)
     }
 
@@ -264,9 +264,11 @@ impl Handle {
     ) -> String {
         self.send_seen(op, base_rev, input, replaces, None)
     }
-    pub(crate) fn seen(&self, id: &str) -> Seen {
+    /// The row `op` would write.
+    pub(crate) fn seen(&self, op: &str, id: &str) -> Seen {
+        let row = store::replacement(op).and_then(|kind| self.frame.row(kind, id));
         Seen {
-            row: self.frame.row(id).cloned(),
+            row: row.cloned(),
             restores: self.frame.restores.clone(),
             waited: false,
         }
@@ -280,10 +282,9 @@ impl Handle {
         seen: Option<Seen>,
     ) -> String {
         let id = input["id"].as_str().unwrap_or_default();
-        let mut seen = seen.unwrap_or_else(|| self.seen(id));
-        seen.row = seen
-            .row
-            .filter(|r| r.id == id && Some(r.kind.as_str()) == store::replacement(op));
+        let mut seen = seen.unwrap_or_else(|| self.seen(op, id));
+        let mine = |r: &Arc<Row>| store::replacement(op).is_some_and(|kind| r.is(kind, id));
+        seen.row = seen.row.filter(mine);
         if let Some(row) = &seen.row
             && row.rev.parse::<u64>().ok() < base_rev.parse::<u64>().ok()
         {
@@ -300,7 +301,7 @@ impl Handle {
         // Another editor may open before the worker publishes the queued overlay.
         if let Some(fields) = write.patch()
             && let mut rows = self.frame.rows.iter_mut()
-            && let Some(row) = rows.find(|r| r.id == write.subject())
+            && let Some(row) = rows.find(|r| r.is(write.kind(), write.subject()))
         {
             let row = Arc::make_mut(row);
             for (name, value) in fields {
@@ -727,7 +728,7 @@ struct Worker {
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
     // A second command can arrive while the first is already in flight.
-    own_revs: HashMap<String, (Vec<String>, String)>,
+    own_revs: HashMap<(String, String), (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     vault_open: bool,
@@ -1096,7 +1097,7 @@ impl Worker {
         for p in &pending {
             if store::replacement(&p.op).is_some()
                 && p.input.get("evidence").is_none()
-                && let Some(row) = rows.iter_mut().find(|r| r.id == p.subject())
+                && let Some(row) = rows.iter_mut().find(|r| r.is(p.kind(), p.subject()))
                 && p.base_rev.parse::<u64>().ok() < row.rev.parse::<u64>().ok()
             {
                 Arc::make_mut(row).rev.clone_from(&p.base_rev);
@@ -1361,9 +1362,9 @@ impl Worker {
             let Ok(rows) = self.store.rows() else {
                 return false;
             };
-            old = rows.into_iter().find(|r| p.input["id"] == *r.id);
+            old = rows.into_iter().find(|r| r.is(p.kind(), p.subject()));
         }
-        let old = old.as_deref().filter(|r| p.input["id"] == *r.id);
+        let old = old.as_deref().filter(|r| r.is(p.kind(), p.subject()));
         complete(p, old);
         if pages::is_save(p) {
             pages::complete_base(p, &given, old);
@@ -1376,7 +1377,7 @@ impl Worker {
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
             && let Some(id) = p.input["id"].as_str()
-            && let Some((from, to)) = self.own_revs.get(id)
+            && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
             && from.iter().any(|rev| p.input["expected"] == *rev)
         {
             p.input["expected"] = json!(to);
@@ -1629,7 +1630,8 @@ impl Worker {
                     if let Some(to) = rev {
                         // A window can still show the start of several of our own
                         // writes. A gap means somebody else's change intervened.
-                        let own = self.own_revs.entry(id.into()).or_default();
+                        let own = (p.kind().into(), id.into());
+                        let own = self.own_revs.entry(own).or_default();
                         if own.1 != p.base_rev {
                             own.0.clear();
                         }
@@ -2323,8 +2325,16 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         .or(p.input["name"].as_str())
         .unwrap_or("untitled")
         .to_string();
-    let fresh = json!({"slug": slug(&name), "tier": "firma", "health": "unknown", "archived": false,
+    let mut fresh = json!({"slug": slug(&name), "tier": "firma", "health": "unknown", "archived": false,
         "purpose": "knowledge", "scope": "workspace"});
+    // Without its row only the server knows who may read an existing one. It also puts back what it
+    // has of a page from the archive.
+    if p.input.get("id").is_some() && p.input["expected"] != "0" {
+        fresh = json!({});
+        if p.input["archived"] == false {
+            fresh = json!({"purpose": "knowledge", "scope": "private"});
+        }
+    }
     for f in fields {
         if p.input.get(*f).is_none_or(Value::is_null) {
             let v = old
@@ -2404,14 +2414,14 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
         if p.input.get("evidence").is_some() {
             continue;
         }
-        let id = p.input["id"].as_str().unwrap_or_default();
-        let at = rows.iter().position(|r| r.id == id);
+        let (kind, id) = (p.kind(), p.input["id"].as_str().unwrap_or_default());
+        let at = rows.iter().position(|r| r.is(kind, id));
         let set = |rows: &mut Vec<Arc<Row>>, k: &str, v: Value| {
             if let Some(n) = at {
                 Arc::make_mut(&mut rows[n]).data[k] = v;
             }
         };
-        let add = |rows: &mut Vec<Arc<Row>>, kind: &str, data| {
+        let add = |rows: &mut Vec<Arc<Row>>, data| {
             rows.push(Arc::new(Row {
                 kind: kind.into(),
                 id: id.into(),
@@ -2426,14 +2436,13 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "page.save" if p.input["archived"] == true => rows.retain(|r| r.id != id),
+            "page.save" if p.input["archived"] == true => rows.retain(|r| !r.is(kind, id)),
             "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
-                let kind = store::replacement(&p.op).unwrap_or_default();
-                add(&mut rows, kind, data);
+                add(&mut rows, data);
             }
             "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
@@ -2442,17 +2451,17 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                     set(&mut rows, k, v.clone());
                 }
             }
-            "page.save" => add(&mut rows, "page", pages::row(p)),
+            "page.save" => add(&mut rows, pages::row(p)),
             // A pull can already contain the new row while the receipt is missing.
             "issue.create" if at.is_none() => {
                 let mut data = p.input["fields"].clone();
                 data["id"] = json!(id);
                 data["status"] = json!("triage");
-                add(&mut rows, "issue", data);
+                add(&mut rows, data);
             }
             "issue.comment" if at.is_none() => {
                 let data = json!({"id": id, "issue": p.input["issue"], "body": p.input["body"], "at": Utc::now().to_rfc3339()});
-                add(&mut rows, "comment", data);
+                add(&mut rows, data);
             }
             "request.answer" | "key.grant" => set(&mut rows, "state", json!("answered")),
             "proposal.resolve" => set(&mut rows, "state", json!("accepted")),

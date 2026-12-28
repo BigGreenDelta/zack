@@ -701,7 +701,7 @@ impl State {
     pub(super) fn repair_contacts(&mut self) {
         match self.contacts.open.as_ref().map(|id| self.db.contact(id)) {
             Some(Some(c)) => {
-                let latest = self.live.as_ref().map(|h| h.seen(&c.id));
+                let latest = self.live.as_ref().map(|h| h.seen("contact.save", &c.id));
                 self.contacts.follow(c, latest);
                 let fix = self.contacts.fix.take();
                 let gone = fix.is_some();
@@ -725,7 +725,8 @@ impl State {
                 {
                     caret::put(&mut self.contacts.words, &n.text);
                     self.contacts.words_was.clone_from(&n.text);
-                    self.contacts.note_seen = self.live.as_ref().map(|h| h.seen(&n.id));
+                    self.contacts.note_seen =
+                        self.live.as_ref().map(|h| h.seen("note.save", &n.id));
                 }
             }
             _ => self.contacts.shut(),
@@ -1069,7 +1070,7 @@ impl State {
                     self.contacts.shut();
                 }
                 let c = self.db.contact(&id).cloned().unwrap_or(c);
-                self.contacts.seen = self.live.as_ref().map(|h| h.seen(&id));
+                self.contacts.seen = self.live.as_ref().map(|h| h.seen("contact.save", &id));
                 self.contacts.load(&c);
                 self.contacts.on = true;
                 self.contacts.cur = id.clone();
@@ -1235,7 +1236,7 @@ impl State {
                 let Some((_, n)) = self.note(&id) else {
                     return;
                 };
-                self.contacts.note_seen = self.live.as_ref().map(|h| h.seen(&id));
+                self.contacts.note_seen = self.live.as_ref().map(|h| h.seen("note.save", &id));
                 self.contacts.words = TextEdit::new(n.text.clone());
                 self.contacts.words_was = n.text;
                 self.contacts.fix = Some(id);

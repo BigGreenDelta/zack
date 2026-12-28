@@ -65,8 +65,7 @@ fn comment(n: u64, on: u64) -> Row {
     row("comment", &id(2, n), "1", data)
 }
 fn blocks(n: u64, from: u64, to: u64) -> Row {
-    let data =
-        json!({"from": id(1, from), "to": id(1, to), "relation": "blocks", "removed": n % 7 == 0});
+    let data = json!({"from": id(1, from), "to": id(1, to), "relation": "blocks", "removed": n.is_multiple_of(7)});
     row("issue_relation", &id(3, n), "1", data)
 }
 fn filled(n: u64) -> Vec<Row> {

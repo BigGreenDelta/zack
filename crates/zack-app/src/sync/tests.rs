@@ -30,7 +30,7 @@ fn today() -> NaiveDate {
 impl Frame {
     /// What the server has of this row from now on.
     fn put(&mut self, row: &Row) {
-        self.rows.retain(|r| r.id != row.id);
+        self.rows.retain(|r| !r.is(&row.kind, &row.id));
         self.rows.push(Arc::new(row.clone()));
     }
 }

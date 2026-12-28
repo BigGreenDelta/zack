@@ -1881,6 +1881,7 @@ fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
         if kind == "proposal" {
             // Changing the target prevents approval of frozen changes, but
             // the reviewer can still reject the proposal.
+            current.data["op"] = json!("issue.update");
             current.data["input"] = json!({"id":I1,"expected":"1","patch":{"title":"Make tea"}});
             d.ui.update(|s, _| {
                 let frame = &mut s.live.as_mut().unwrap().frame;

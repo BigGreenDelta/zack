@@ -530,10 +530,15 @@ impl Worker {
             }
             let mut sent = p.clone();
             sent.input = p.request();
-            match self
-                .call(&sent, &attempt.key, attempt.restores.as_deref())
-                .await
-            {
+            // Nobody knows here who may read the page. What the server has of it comes first.
+            let reply = match p.input["scope"].is_null() {
+                true => Err(stale()),
+                false => {
+                    let restores = attempt.restores.as_deref();
+                    self.call(&sent, &attempt.key, restores).await
+                }
+            };
+            match reply {
                 Err(Fail::No(e))
                     if e["code"] == "stale_revision" && p.input["base"].is_object() =>
                 {

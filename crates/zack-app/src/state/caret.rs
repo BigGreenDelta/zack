@@ -274,7 +274,8 @@ impl State {
         let open = self.open.as_ref().and_then(|id| self.db.issue(id));
         self.inspector_base = open.map(|i| (i.title.clone(), i.desc.clone(), i.remote.clone()));
         let (title, desc, remote) = self.inspector_base.clone().unwrap_or_default();
-        self.inspector_seen = remote.and_then(|r| self.live.as_ref().map(|h| h.seen(&r.id)));
+        self.inspector_seen =
+            remote.and_then(|r| self.live.as_ref().map(|h| h.seen("issue.update", &r.id)));
         if same {
             put(&mut self.title_edit, &title);
             put(&mut self.desc_edit, &desc);
@@ -309,7 +310,7 @@ impl State {
             base.1.clone_from(&i.desc);
         }
         let latest = i.remote.as_ref();
-        let latest = latest.and_then(|r| self.live.as_ref().map(|h| h.seen(&r.id)));
+        let latest = latest.and_then(|r| self.live.as_ref().map(|h| h.seen("issue.update", &r.id)));
         if !typing.contains(&true) {
             base.2.clone_from(&i.remote);
             self.inspector_seen = latest;

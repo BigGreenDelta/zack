@@ -1009,7 +1009,7 @@ impl State {
             && matches!(input["status"].as_str(), Some("done" | "canceled"))))
             && self.db.person(&self.db.me).is_some_and(|p| !p.human)
         {
-            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(id)));
+            let seen = seen.or_else(|| input["id"].as_str().map(|id| live.seen(op, id)));
             // `page_step` makes no step while a page waits for evidence.
             if self.awaiting_proof.is_empty() {
                 if !page {

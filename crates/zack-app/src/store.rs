@@ -141,6 +141,9 @@ pub struct Row {
     pub data: Value,
 }
 impl Row {
+    pub(crate) fn is(&self, kind: &str, id: &str) -> bool {
+        (&*self.kind, &*self.id) == (kind, id)
+    }
     /// None unless every field is there and usable.
     pub fn parse(v: &Value) -> Option<Self> {
         Some(Self {
@@ -451,6 +454,17 @@ impl Pending {
             _ => {}
         }
         Some(fields)
+    }
+
+    /// What `id` names here. Rows of two kinds can have the same id.
+    pub(crate) fn kind(&self) -> &str {
+        let kind = replacement(&self.op).or_else(|| self.decision_kind());
+        kind.unwrap_or(match self.op.as_str() {
+            "issue.create" => "issue",
+            "issue.comment" => "comment",
+            "key.grant" => "request",
+            op => op,
+        })
     }
 
     pub fn subject(&self) -> &str {

@@ -565,6 +565,10 @@ impl Page {
     pub fn key(&self) -> &str {
         self.remote.as_ref().map_or(&self.id, |r| &r.id)
     }
+    /// Stands below `page` or is linked from it.
+    pub(crate) fn names(&self, page: &str) -> bool {
+        self.parent.iter().chain(&self.back).any(|x| x == page)
+    }
 }
 
 /// How far a contact is. The words are also the columns of the board.

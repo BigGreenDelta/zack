@@ -886,3 +886,22 @@ async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
     worker.tell_kept();
     assert_eq!(told(), ["Mine"]);
 }
+
+/// Nothing here says who may read the page: its row is gone, and an issue has the same id. The save
+/// asks the server before it sends a word, and never makes up an audience.
+#[tokio::test]
+async fn a_page_without_its_row_asks_before_it_is_sent() {
+    let (_device, fake, mut worker, other) = recovery_worker().await;
+    worker.undo(vec![other.key]);
+    deny(&fake, "page.get", 429, "rate_limited");
+    let mut p = edit("a", "eins", "zwei");
+    let issue = rows().into_iter().find(|r| r.kind == "issue").unwrap();
+    p.input["id"] = json!(issue.id);
+    let mut one = (p, None, crate::sync::Seen::default());
+    assert!(worker.enqueue(&mut one));
+    assert_eq!(one.0.input["scope"], Value::Null);
+    worker.round().await;
+    let f = fake.lock().unwrap();
+    let sent = |op| f.seen.iter().any(|s| s.line.contains(op));
+    assert!(sent("page.get") && !sent("page.save"));
+}

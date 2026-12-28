@@ -635,7 +635,8 @@ impl State {
     }
     /// The page has another address now. Everything on screen that names it follows.
     fn readdress(&mut self, from: &str, to: &str) {
-        for p in self.db.pages.iter_mut().map(Arc::make_mut) {
+        let named = self.db.pages.iter_mut().filter(|p| p.names(from));
+        for p in named.map(Arc::make_mut) {
             for x in p.back.iter_mut().chain(&mut p.parent) {
                 if x == from {
                     *x = to.into();
@@ -923,7 +924,8 @@ impl State {
             return;
         };
         self.db.pages.retain(|q| q.id != page);
-        for q in self.db.pages.iter_mut().map(Arc::make_mut) {
+        let named = self.db.pages.iter_mut().filter(|p| p.names(page));
+        for q in named.map(Arc::make_mut) {
             q.back.retain(|b| b != page);
             q.parent.take_if(|x| x == page);
         }
