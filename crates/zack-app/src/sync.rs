@@ -616,6 +616,8 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, String>,
     uncertain: HashSet<String>,
+    /// Events that were answers. The server takes none of them back.
+    answers: HashSet<String>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -704,6 +706,7 @@ impl Worker {
             rejected: Vec::new(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
+            answers: HashSet::new(),
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -1303,6 +1306,9 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
+                        if p.op == "request.answer" {
+                            self.answers.insert(e.into());
+                        }
                         self.done.insert(p.key.clone(), e.into());
                     }
                     self.uncertain.remove(&p.key);
@@ -1373,6 +1379,13 @@ impl Worker {
                         store::Resolution::Compare => {}
                     }
                     let why = match e["code"].as_str() {
+                        _ if p.op == "event.undo"
+                            && p.input["event_id"]
+                                .as_str()
+                                .is_some_and(|e| self.answers.contains(e)) =>
+                        {
+                            "An answer is final, because the agent may already work with it. Write a comment if something has changed.".to_string()
+                        }
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
                         }
@@ -2094,6 +2107,186 @@ fn ago(at: &str) -> String {
     }
 }
 
+/// The sessions worth a line: everything that is going on, and the last sign of each machine.
+/// A program starts a new session every time, so there are many old ones.
+fn present<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<&'a Row> {
+    let seen = |r: &Row| DateTime::parse_from_rfc3339(r.data["last_seen"].as_str()?).ok();
+    let mut rows: Vec<&Row> = rows.collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(seen(r)));
+    let mut machines = HashSet::new();
+    rows.retain(|r| {
+        let latest = machines.insert(r.data["connection"].to_string());
+        let fresh = seen(r).is_some_and(|t| Utc::now() - t.to_utc() < Duration::seconds(90));
+        latest || fresh && r.data["state"] != "idle"
+    });
+    rows
+}
+/// Silence is a fact. That somebody is stuck would be a guess.
+fn no_sign(seen: &str) -> String {
+    match seen {
+        "" | "now" => "At its next start".into(),
+        seen => format!("No sign for {seen}"),
+    }
+}
+/// An open request that somebody addressed: who waits, for whom, and its id.
+fn waiting_agent(r: &Row) -> Option<(&Value, &Value, &str)> {
+    let open = matches!(r.data["state"].as_str(), Some("pending" | "open"));
+    let to = [&r.data["to"], &r.data["body"]["target"]];
+    let to = to.into_iter().find(|v| v.is_string())?;
+    open.then_some((&r.data["from"], to, r.id.as_str()))
+}
+/// Answered requests of the last day whose sessions told what became of the answer.
+fn handled<'a>(
+    requests: impl Iterator<Item = &'a Row>,
+    sessions: impl Iterator<Item = &'a Row>,
+    names: impl Fn(&Value, &Value) -> (String, String, String),
+) -> Vec<Quiet> {
+    let requests: HashMap<&str, &Value> = requests.map(|r| (r.id.as_str(), &r.data)).collect();
+    let word = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let mut found: Vec<(DateTime<Utc>, Quiet)> = vec![];
+    for session in sessions {
+        for receipt in session.data["receipts"].as_array().into_iter().flatten() {
+            let request = receipt["request"].as_str().unwrap_or_default();
+            let Some(data) = requests.get(request) else {
+                continue;
+            };
+            // An answer after the fallback can come days after the receipt, and counts from then.
+            let late = receipt["fallback"] == true && data["state"] == "answered";
+            let answered = Some(word(&data["late_at"])).filter(|at| late && !at.is_empty());
+            let at = answered.unwrap_or_else(|| word(&receipt["at"]));
+            let Ok(time) = DateTime::parse_from_rfc3339(&at) else {
+                continue;
+            };
+            // The one who asked, or for released work the one who took it over. The server takes a
+            // receipt only from exactly that connection.
+            let theirs = session.data["actor"] == data["from"] || data["kind"] == "handoff";
+            let days = if late { 7 } else { 1 };
+            if !theirs || Utc::now() - time.to_utc() > Duration::days(days) {
+                continue;
+            }
+            let (from, machine, issue) = names(data, &session.data);
+            let first =
+                |a: &Value, b: &Value| Some(word(a)).filter(|a| !a.is_empty()).unwrap_or(word(b));
+            // Whoever dismisses the card about the fallback has not seen the one about the answer.
+            let kind = if data["state"] == "fallback" {
+                "f"
+            } else {
+                "d"
+            };
+            let quiet = Quiet {
+                id: format!("{kind}-{request}"),
+                from,
+                at: ago(&at),
+                q: first(&data["body"]["question"], &data["card"]["summary"]),
+                text: first(&data["outcome"]["text"], &data["state"]),
+                went: match late {
+                    true => too_late(receipt, &machine, &word(&data["body"]["fallback"])),
+                    false => went(receipt, &machine, &issue),
+                },
+                line: match (late, waits_for_a_person(receipt)) {
+                    (true, _) => format!(
+                        "Zack: request {request} was answered after you went on with its fallback. Read it with request.list, then change what the answer changes."
+                    ),
+                    (_, true) => format!(
+                        "Zack: request {request} changed. Read it with request.list, then continue the work that waited for it."
+                    ),
+                    _ => String::new(),
+                },
+                issue,
+                receipt: Receipt::None,
+                made: None,
+            };
+            found.push((time.to_utc(), quiet));
+        }
+    }
+    found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    found.into_iter().map(|(_, quiet)| quiet).collect()
+}
+/// The session did not read the answer, and nothing brings it there any more.
+fn waits_for_a_person(receipt: &Value) -> bool {
+    receipt["state"] == "open_session" && !receipt["working_at"].is_string()
+}
+fn clock(at: &Value) -> Option<String> {
+    let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+    let at = at.with_timezone(&Local);
+    let today = at.date_naive() == Local::now().date_naive();
+    let form = if today { "%H:%M" } else { "%H:%M on %b %-d" };
+    Some(at.format(form).to_string())
+}
+/// The words for the clients are ours.
+fn client(receipt: &Value) -> &'static str {
+    match receipt["client"].as_str() {
+        Some("claude") => "Claude Code",
+        Some("codex") => "Codex",
+        Some("opencode") => "OpenCode",
+        _ => "The agent",
+    }
+}
+/// The session of a receipt, as a person finds it among several windows.
+fn window(receipt: &Value, machine: &str) -> String {
+    let client = client(receipt);
+    let plain = |s: &&str| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let name = receipt["session"].as_str().filter(plain);
+    let session = match (receipt["client"].is_string(), name) {
+        (true, Some(name)) => format!("{client} session {name}"),
+        (true, None) => format!("{client} session"),
+        _ => "session".into(),
+    };
+    match machine {
+        "" => session,
+        machine => format!("{session} on {machine}"),
+    }
+}
+/// For an answer that came after the session had read the fallback. Nothing brings it there.
+fn too_late(receipt: &Value, machine: &str, fallback: &str) -> String {
+    let at = clock(&receipt["working_at"]).unwrap_or_default();
+    format!(
+        "This answer came too late. The {} went on with “{fallback}” at {at}, and Zack does not bring it the answer.",
+        window(receipt, machine)
+    )
+}
+/// What the card says about the way of an answer: only what happened, with its time, so that it
+/// stays true.
+fn went(receipt: &Value, machine: &str, issue: &str) -> String {
+    let client = client(receipt);
+    let who = match machine {
+        "" => client.to_owned(),
+        machine => format!("{client} on {machine}"),
+    };
+    if let Some(read) = clock(&receipt["working_at"]).filter(|_| receipt["fallback"] == true) {
+        return format!("{who} went on without an answer at {read}.");
+    }
+    let at = clock(&receipt["at"]).unwrap_or_default();
+    match (receipt["state"].as_str(), clock(&receipt["working_at"])) {
+        (Some("resumed"), Some(read)) => {
+            format!("{who} was started again at {at} and read the answer at {read}.")
+        }
+        (_, Some(read)) => format!("{who} read the answer at {read}."),
+        (Some("working"), None) => format!("{who} read the answer at {at}."),
+        (Some("delivered"), None) => format!("{who} was told at {at}."),
+        (Some("resumed"), None) => format!("{who} was started again at {at}."),
+        _ => {
+            let to = match issue {
+                "" => String::new(),
+                issue => format!(" to {issue}"),
+            };
+            let why = match receipt["why"].as_str() {
+                Some("settings") => {
+                    " Zack did not start it, because it ran with settings that Zack cannot repeat."
+                }
+                Some("hosted") => " Zack did not start it, because another app runs it.",
+                Some("stopped") => " Zack did not start it, because its owner said Stop.",
+                Some("unread") => " It was told and ended before it read the answer.",
+                _ => "",
+            };
+            format!(
+                "Open the {}. The answer{to} is waiting there.{why}",
+                window(receipt, machine)
+            )
+        }
+    }
+}
+
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
     project_rows(&rows, today, actor)
@@ -2438,7 +2631,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         });
     }
 
-    for r in all("agent_session") {
+    for r in present(all("agent_session")) {
         let id = person(&r.data["actor"]);
         let state = match r.data["state"].as_str() {
             Some("working") => AgentState::Working,
@@ -2467,7 +2660,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             wake: if listener {
                 "Instantly".into()
             } else {
-                format!("Last seen {seen}")
+                no_sign(&seen)
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
@@ -2497,12 +2690,19 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             who.clone_from(&db.me);
         }
     }
+    // Only the session itself knows that it read the fallback.
+    let went_on: HashMap<&str, String> = all("agent_session")
+        .flat_map(|s| s.data["receipts"].as_array().into_iter().flatten())
+        .filter(|receipt| receipt["fallback"] == true)
+        .filter_map(|r| Some((r["request"].as_str()?, clock(&r["working_at"])?)))
+        .collect();
     let mut asks: Vec<(String, Ask, bool)> = vec![];
     for r in open {
         let (d, b, card) = (&r.data, &r.data["body"], &r.data["card"]);
         let kind = match d["kind"].as_str() {
             Some("handoff" | "takeover") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
+            _ if b["notice"] == true => AskKind::Notice,
             _ => AskKind::Single,
         };
         let from = person(&d["from"]);
@@ -2589,7 +2789,15 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 }
                 let note = b["fallback"]
                     .as_str()
-                    .map(|f| format!("Without an answer it continues with: {f}"))
+                    .map(|f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {
+                        (true, Some(at)) => format!(
+                            "The agent already went on with “{f}” at {at}. An answer now does not reach it by itself. Handled then shows how to tell it."
+                        ),
+                        (true, None) => {
+                            format!("The deadline has passed, so the agent goes on with: {f}")
+                        }
+                        _ => format!("Without an answer it continues with: {f}"),
+                    })
                     .unwrap_or_default();
                 (s(&b["question"]), note, o, vec![])
             }
@@ -2631,6 +2839,28 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     }
 
     let mut seen_leases = HashSet::new();
+    // Whoever waits for an agent that waits for a person waits for that person.
+    for (from, to, id) in all("request").filter_map(waiting_agent) {
+        let (from, to) = (person(from), person(to));
+        let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
+        for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
+            let also = format!("{from} waits for {to}.");
+            if !card.cx.contains(&also) {
+                let gap = if card.cx.is_empty() { "" } else { " " };
+                card.cx = format!("{}{gap}{also}", card.cx);
+            }
+        }
+    }
+    let requests = all("request").filter(|r| r.data["outcome"].is_object());
+    db.quiet = handled(requests, all("agent_session"), |request, session| {
+        let actor = all("actor").find(|a| session["actor"] == a.id.as_str());
+        let targets = actor.and_then(|a| a.data["targets"].as_array());
+        let mut targets = targets.into_iter().flatten();
+        let target = targets.find(|t| t["connection"] == session["connection"]);
+        let machine = target.map(|t| s(&t["device_label"])).unwrap_or_default();
+        (person(&request["from"]), machine, number(&request["issue"]))
+    });
+
     for r in all("key_collection") {
         let keys: Vec<String> = r.data["keys"]
             .as_array()

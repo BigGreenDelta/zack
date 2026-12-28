@@ -98,9 +98,18 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     layer(size, scrim)
 }
 
-pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
-    Some(match s.ov.as_ref()? {
-        Overlay::Palette { sel } => palette(s, size, *sel),
+/// The open layer. A menu of a dialog hangs on a field of it, so the dialog stays behind the menu.
+pub fn view(s: &State, size: (f32, f32)) -> Vec<El> {
+    let behind = match &s.ov {
+        Some(Overlay::Menu(m)) => m.back.as_deref(),
+        _ => None,
+    };
+    let all = behind.into_iter().chain(&s.ov);
+    all.filter_map(|o| one(s, size, o)).collect()
+}
+fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
+    Some(match o {
+        Overlay::Palette { pick } => palette(s, size, pick),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
         Overlay::Theme => theme(s),
@@ -116,7 +125,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
 
 const LIST_PAD: f32 = 6.0;
 
-fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
+fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
     let t = &s.t;
     let input = text_input(&s.query, BODY.lh(22.0))
         .key("palette-input")
@@ -127,7 +136,7 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.query)
-        .on_input_change(|s: &mut State, _tx| s.ov = Some(Overlay::Palette { sel: 0 }));
+        .on_input_change(|s: &mut State, _tx| s.pick_first());
     let top = row()
         .h(48.0)
         .px(14.0)
@@ -137,7 +146,6 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
         .child(ic(&icons::SEARCH, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0))
         .children(caps(t, "Esc"));
-    let mut n = 0;
     let results = s.results();
     // The list ends after a whole row, never inside one.
     let room = (size.1 * 0.6).min(430.0);
@@ -152,10 +160,10 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
     let rows = results.into_iter().map(|r| match r {
         Err(title) => txt(title, META, t.ink3).px(10.0).pt(8.0).pb(4.0),
         Ok(i) => {
-            let at = n;
-            n += 1;
+            let id = i.id();
+            let on_ = id == pick;
             let mut e = row().h(36.0).px(10.0).gap(10.0).items_center().radius(6.0);
-            if at == sel {
+            if on_ {
                 e = e.fill(t.selected);
             }
             e = e.children(glyph(s, &i.glyph));
@@ -165,7 +173,7 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
                 e = e.child(txt(&i.number, num(BODY), t.ink3));
             }
             e = e.child(cut(&i.text, BODY, t.ink).grow(1.0));
-            if at == sel && i.keys.is_empty() {
+            if on_ && i.keys.is_empty() {
                 let verb = if i.number.is_empty() && !i.draft {
                     "Run"
                 } else {
@@ -176,20 +184,20 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
                     .child(txt(verb, META, t.ink2).ml(-4.0));
             }
             e.children(caps(t, i.keys))
-                .key(format!("pal-{at}"))
+                .key(format!("pal-{id}"))
                 .role("option")
-                .checked(at == sel)
+                .checked(on_)
                 .label(if i.number.is_empty() {
                     i.text.clone()
                 } else {
                     format!("{} {}", i.number, i.text)
                 })
-                .on_hover_change(move |s: &mut State, over, _| {
-                    if over {
-                        s.ov = Some(Overlay::Palette { sel: at });
-                    }
+                // Not on hover: news can put another row under a pointer that rests.
+                .on_pointer_move({
+                    let pick = id.clone();
+                    move |s: &mut State, _| s.ov = Some(Overlay::Palette { pick: pick.clone() })
                 })
-                .on_press(on(Act::PaletteRun(at)))
+                .on_press(on(Act::PaletteRun(id)))
         }
     });
     let list = col()
@@ -319,7 +327,7 @@ fn menu(s: &State, m: &Menu) -> El {
         .max_h(360.0)
         .scroll(ScrollSpec::default());
     if !m.title.is_empty() {
-        e = e.child(txt(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
+        e = e.child(cut(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
     }
     e = e.children(m.items.iter().enumerate().map(|(n, i)| {
         let mut r = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);

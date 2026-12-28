@@ -430,9 +430,10 @@ impl State {
         }
     }
     /// Closes a dialog. That is not discarding: what was typed waits, here and on the disk, until the
-    /// same dialog opens again. Returns the dialog behind it. `Err` if the disk does not take the text:
-    /// then the dialog has to stay, and that is said.
-    pub(super) fn lay_by(&mut self, open: Overlay) -> Result<Option<Overlay>, Overlay> {
+    /// same dialog opens again. What was behind it is on screen then. False if the disk does not take
+    /// the text: the dialog stays, and that is said.
+    pub(super) fn lay_by(&mut self, open: Overlay) -> bool {
+        self.ov = None;
         if matches!(open, Overlay::Evidence)
             && self.awaiting_proof.iter().any(|c| c.0 == "issue.create")
         {
@@ -440,7 +441,8 @@ impl State {
             self.draft.proof = [&self.evidence, &self.source_ref].map(|e| e.text.clone());
             self.draft.replaces = self.refused_proof.take();
             self.brought = true;
-            return Ok(Some(Overlay::NewIssue));
+            self.ov = Some(Overlay::NewIssue);
+            return true;
         }
         if let Some(d) = self.written(&open) {
             self.laid.push(laid(d));
@@ -449,7 +451,8 @@ impl State {
                 if let Err(why) = self.on_disk() {
                     self.laid.pop();
                     self.say(format!("{why} The dialog stays open."), ToastAct::None);
-                    return Err(open);
+                    self.ov = Some(open);
+                    return false;
                 }
             }
             let said = match &open {
@@ -461,7 +464,7 @@ impl State {
             self.say(said, ToastAct::Continue);
         }
         self.wipe(&open);
-        Ok(None)
+        true
     }
     fn wipe(&mut self, open: &Overlay) {
         self.brought = false;
@@ -481,15 +484,14 @@ impl State {
     /// stays. False if the disk does not take the text, so nothing else opens.
     pub(crate) fn lay_all(&mut self) -> bool {
         while self.holding() && !self.deciding() {
-            let behind = match self.ov.take() {
-                Some(Overlay::Menu(m)) => Ok(m.back.map(|b| *b)),
-                Some(o) => self.lay_by(o),
-                None => Ok(None),
-            };
-            let kept = behind.is_ok();
-            self.ov = behind.unwrap_or_else(Some);
-            if !kept {
-                return false;
+            match self.ov.take() {
+                Some(Overlay::Menu(m)) => self.ov = m.back.map(|b| *b),
+                Some(o) => {
+                    if !self.lay_by(o) {
+                        return false;
+                    }
+                }
+                None => {}
             }
         }
         true
@@ -579,7 +581,8 @@ impl State {
             Some(Overlay::Evidence)
                 if self.awaiting_proof.iter().any(|c| c.0 == "issue.create") =>
             {
-                self.lay_by(Overlay::Evidence).unwrap_or_else(Some)
+                self.lay_by(Overlay::Evidence);
+                self.ov.take()
             }
             o => o,
         };

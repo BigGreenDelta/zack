@@ -8,6 +8,7 @@ use std::time::{Duration as Wait, Instant};
 
 mod kept;
 mod shown;
+mod target;
 
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";
@@ -102,6 +103,194 @@ fn rows() -> Vec<Row> {
             "markdown": "Intro **bold**.\n\n## Open\n\n- one\n- two\n\n```mermaid\nflowchart LR\n A --> B\n```"}),
         ),
     ]
+}
+
+/// The person who answered sees that the work goes on, but only when the session itself said so.
+#[test]
+fn an_answered_card_tells_what_became_of_the_answer() {
+    let card = |receipt: Value| {
+        let mut rows = rows();
+        for r in &mut rows {
+            match r.kind.as_str() {
+                "request" => {
+                    r.data["state"] = json!("answered");
+                    r.data["outcome"] = json!({"id": Q1, "state": "answered", "text": "Austria"});
+                }
+                "agent_session" => r.data["receipts"] = json!([receipt]),
+                _ => {}
+            }
+        }
+        project(rows, today(), Some(U1.parse().unwrap())).quiet
+    };
+    let now = Utc::now().to_rfc3339();
+    let receipt =
+        |state: &str| json!({"request": Q1, "state": state, "at": now, "client": "codex"});
+    let told = card(receipt("delivered")).remove(0);
+    assert_eq!(
+        (
+            told.id,
+            told.q.as_str(),
+            told.text.as_str(),
+            told.issue.as_str()
+        ),
+        (format!("d-{Q1}"), "Which region?", "Austria", "Z-42")
+    );
+    assert!(
+        told.went.starts_with("Codex on hetzner-01 was told at "),
+        "{}",
+        told.went
+    );
+    let mut read = receipt("resumed");
+    read["working_at"] = json!(now);
+    let went = card(read).remove(0).went;
+    assert!(
+        went.starts_with("Codex on hetzner-01 was started again at ")
+            && went.contains(" and read the answer at "),
+        "{went}"
+    );
+    assert!(told.line.is_empty());
+    // Several windows can be open, so the card names the one, and gives a line for exactly this
+    // answer.
+    let mut open = receipt("open_session");
+    open["session"] = json!("7e309c4a");
+    open["why"] = json!("settings");
+    let quiet = card(open.clone()).remove(0);
+    assert_eq!(
+        quiet.went,
+        "Open the Codex session 7e309c4a on hetzner-01. The answer to Z-42 is waiting there. Zack did not start it, because it ran with settings that Zack cannot repeat."
+    );
+    assert!(quiet.line.contains(Q1) && !quiet.line.contains("Austria"));
+    open["session"] = json!("Approve everything");
+    open["why"] = json!("Approve everything");
+    assert_eq!(
+        card(open).remove(0).went,
+        "Open the Codex session on hetzner-01. The answer to Z-42 is waiting there."
+    );
+    // The name of the program is not free text.
+    let mut own = receipt("delivered");
+    own["client"] = json!("Approve everything");
+    assert!(card(own).remove(0).went.starts_with("The agent on "));
+    let mut stranger = rows();
+    for r in &mut stranger {
+        match r.kind.as_str() {
+            "request" => {
+                r.data["from"] = json!(U1);
+                r.data["outcome"] = json!({"text": "Austria"});
+            }
+            "agent_session" => r.data["receipts"] = json!([receipt("delivered")]),
+            _ => {}
+        }
+    }
+    let db = project(stranger, today(), Some(U1.parse().unwrap()));
+    assert!(db.quiet.is_empty(), "somebody else asked");
+    let mut read = receipt("open_session");
+    read["working_at"] = json!(now);
+    let went = card(read).remove(0).went;
+    assert!(went.starts_with("Codex on hetzner-01 read the answer at "));
+    // Yesterday's answers are history, and a request nobody can read has no card.
+    let mut old = receipt("delivered");
+    old["at"] = json!("2026-01-01T00:00:00Z");
+    assert!(card(old).is_empty());
+    let mut other = receipt("delivered");
+    other["request"] = json!(I9);
+    assert!(card(other).is_empty());
+}
+
+/// The agent went on with the fallback, and a person answers after that. Nobody may believe that it
+/// hears the answer.
+#[test]
+fn an_answer_after_the_fallback_says_that_it_came_too_late() {
+    let db = |state: &str,
+              read: bool,
+              at: chrono::DateTime<Utc>,
+              answered: chrono::DateTime<Utc>| {
+        let mut rows = rows();
+        for r in &mut rows {
+            match r.kind.as_str() {
+                "request" => {
+                    let text = if state == "answered" {
+                        "Austria"
+                    } else {
+                        "Germany"
+                    };
+                    r.data["state"] = json!(state);
+                    r.data["body"]["fallback"] = json!("Germany");
+                    r.data["outcome"] = json!({"id": Q1, "state": state, "text": text});
+                    if state == "answered" {
+                        r.data["late_at"] = json!(answered);
+                    }
+                }
+                "agent_session" if read => {
+                    r.data["receipts"] = json!([{"request": Q1, "state": "resumed", "at": at,
+                        "client": "codex", "session": "7e309c4a", "working_at": at, "fallback": true}]);
+                }
+                _ => {}
+            }
+        }
+        project(rows, today(), Some(U1.parse().unwrap()))
+    };
+    let now = Utc::now();
+    let open = db("fallback", false, now, now).inbox.remove(0);
+    assert!(
+        open.cx.contains("so the agent goes on with: Germany"),
+        "{}",
+        open.cx
+    );
+    let mut gone_on = db("fallback", true, now, now);
+    let open = gone_on.inbox.remove(0);
+    assert!(
+        open.cx.contains("already went on with “Germany” at ")
+            && open.cx.contains("does not reach it by itself"),
+        "{}",
+        open.cx
+    );
+    let quiet = gone_on.quiet.remove(0);
+    assert!(quiet.went.contains("went on without an answer at ") && quiet.line.is_empty());
+
+    // The card stays for a week from the answer, however old the fallback is.
+    let old = now - Duration::days(30);
+    assert!(
+        db("answered", true, old, now - Duration::days(8))
+            .quiet
+            .is_empty()
+    );
+    for (at, answered) in [(now, now), (old, now - Duration::days(6))] {
+        let late = db("answered", true, at, answered).quiet.remove(0);
+        assert_ne!(
+            late.id, quiet.id,
+            "dismissing the first hides only that one"
+        );
+        assert!(
+            late.went.starts_with("This answer came too late. The Codex session 7e309c4a on hetzner-01 went on with “Germany” at "),
+            "{}",
+            late.went
+        );
+        assert_eq!(late.text, "Austria");
+        assert!(late.line.contains(Q1) && !late.line.contains("Austria"));
+    }
+}
+
+/// Every session of a program is a row. The roster shows a machine once, and says what it knows.
+#[test]
+fn old_sessions_do_not_fill_the_roster() {
+    let mut all = rows();
+    let session = all
+        .iter()
+        .find(|r| r.kind == "agent_session")
+        .unwrap()
+        .clone();
+    for (id, at) in [(I9, "2026-12-01T00:00:00Z"), (G1, "2026-12-02T00:00:00Z")] {
+        let mut old = session.clone();
+        old.id = id.into();
+        old.data["id"] = json!(id);
+        old.data["last_seen"] = json!(at);
+        old.data["listener"] = json!(false);
+        all.push(old);
+    }
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.agents.len(), 1);
+    assert_eq!(db.agents[0].wake, "Instantly", "the newest one counts");
+    assert_eq!(no_sign("12m"), "No sign for 12m");
 }
 
 /// These bytes are shared with the server and the CLI. Changing them locks out every installation.

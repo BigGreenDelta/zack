@@ -413,10 +413,10 @@ fn evidence_waits_with_its_change() {
     run(&mut ui, Act::Create);
     assert!(open(&ui.state) && ui.state.evidence.text == WORDS);
 }
-fn first_of(s: &State, text: &str) -> usize {
+fn first_of(s: &State, text: &str) -> String {
     let rows = s.results();
     let mut items = rows.iter().flatten();
-    items.position(|i| i.text.starts_with(text)).unwrap()
+    items.find(|i| i.text.starts_with(text)).unwrap().id()
 }
 
 /// An edit of a page, `n` as in [`Act::Edit`], and the evidence dialog it opens.
@@ -559,7 +559,7 @@ fn numbered(ui: &mut Window, fake: &Mutex<Fake>, ids: &[String]) {
     for (n, id) in ids.iter().enumerate() {
         let title = &ui.state.db.issue(id).unwrap().title;
         let data = json!({"id": id, "rev": "1", "creator": U1, "updated_at": AT, "number": 7 + n,
-            "title": title, "status": "todo", "priority": "none", "scope": "workspace"});
+            "title": title, "status": "triage", "priority": "none", "scope": "workspace"});
         f.more.push(row("issue", id, "1", data));
     }
     f.rev += 1;
@@ -671,6 +671,7 @@ fn what_is_open_about_a_new_issue_follows_it_to_its_number() {
     let device = Device::new(&origin);
     let mut ui = desk(&device);
     let ids = added(&mut ui, &fake, &["Another", "Mine"]);
+    run(&mut ui, Act::Go(crate::state::Screen::Issues));
     run(&mut ui, Act::Open(ids[1].clone()));
     ui.update(|s, _| s.comment = TextEdit::new(WORDS));
     ui.update(|s, tx| {

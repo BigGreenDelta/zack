@@ -12,8 +12,10 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 pub mod contacts;
 mod drafts;
 mod shown;
+mod target;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
+use target::About;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -73,6 +75,9 @@ pub struct Menu {
     pub sel: usize,
     /// Key of the element the menu hangs on.
     pub anchor: String,
+    pub about: About,
+    /// What that was when the menu opened.
+    was: Option<u64>,
     /// The dialog that opened the menu and comes back after it.
     pub back: Option<Box<Overlay>>,
 }
@@ -136,8 +141,9 @@ impl Conflict {
 
 #[derive(Clone, Debug)]
 pub enum Overlay {
+    /// `pick`: the marked result, by its name. News may move it, never replace it.
     Palette {
-        sel: usize,
+        pick: String,
     },
     Peek {
         id: String,
@@ -219,7 +225,8 @@ pub enum Act {
     AddKey,
     OpenVault,
     Palette,
-    PaletteRun(usize),
+    /// Runs the result with this name, see `PalItem::id`.
+    PaletteRun(String),
     MenuRun(usize),
     SubmitEvidence,
     /// Closes what is open. Typed text stays, see [`State::lay_by`].
@@ -245,6 +252,8 @@ pub enum Act {
     CreateProject,
     CopyLink(String),
     CopyDraft,
+    /// The line for the session that has not read this answer.
+    CopyLine(String),
     Shortcuts,
     ToggleOffline,
     /// Hide the notice about an older cache until the next start. The file stays.
@@ -356,11 +365,17 @@ pub struct State {
     /// Selected inbox entry.
     pub item: Option<String>,
     /// Cursor in issue lists.
+    /// The row under the cursor. The pointer moves it too, so no change starts from here while
+    /// something is open: ask `meant`.
     pub cur: String,
+    /// Where a key or a press last put the cursor. A range starts there.
+    from: String,
     pub view: String,
     pub filter: Filter,
     pub board: bool,
     pub sel: BTreeSet<String>,
+    /// A menu or a dialog closed on its own. The next key was meant for it.
+    pub menu_lost: bool,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
@@ -458,6 +473,8 @@ pub struct State {
     /// The desktop around the views: window, notifications, updates.
     pub shell: crate::platform::Shell,
     undo: Vec<(Option<Db>, Option<String>, Vec<String>)>,
+    /// Handled cards that were put away. Their receipts still arrive.
+    dismissed: HashSet<String>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -478,6 +495,17 @@ pub struct PalItem {
     pub draft: bool,
     pub keys: &'static str,
     pub act: Act,
+}
+
+impl PalItem {
+    /// Tells one result from every other, wherever it stands in the list. All agents lead to the
+    /// same screen, so there the text decides.
+    pub fn id(&self) -> String {
+        match &self.act {
+            Act::Go(_) => self.text.clone(),
+            act => format!("{act:?}"),
+        }
+    }
 }
 
 fn draft() -> Draft {
@@ -514,10 +542,12 @@ impl State {
             t: Tokens::new(theme, accent),
             screen: Screen::Inbox,
             cur: String::new(),
+            from: String::new(),
             view: "All".into(),
             filter: Filter::default(),
             board: false,
             sel: BTreeSet::new(),
+            menu_lost: false,
             fold: HashSet::from([St::Done]),
             fold_quiet: true,
             listing: false,
@@ -584,6 +614,7 @@ impl State {
             live: None,
             shell: Default::default(),
             undo: vec![],
+            dismissed: HashSet::new(),
             guard: false,
             seq: demo::LAST_NUMBER,
             ids: 0,
@@ -877,6 +908,9 @@ impl State {
         let Some(ask) = self.ask(id).cloned() else {
             return;
         };
+        if ask.kind == AskKind::Notice {
+            return;
+        }
         if self.live.is_some()
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
@@ -959,6 +993,7 @@ impl State {
                 json!({"type": "answer", "text": on.join(", ")})
             }
             (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Notice, _) => return,
         };
         self.send(
             "request.answer",
@@ -1001,11 +1036,14 @@ impl State {
                 }
             }
         });
-        self.sel.clear();
+        // What was marked for this is done. An edit in the inspector leaves every mark.
+        if !matches!(&ids[..], [one] if self.open.as_ref() == Some(one)) {
+            self.sel.retain(|id| !ids.contains(id));
+        }
         ids
     }
 
-    fn menu(&mut self, title: &str, anchor: &str, items: Vec<MenuItem>) {
+    fn menu(&mut self, about: About, title: &str, anchor: &str, items: Vec<MenuItem>) {
         let back = match self.ov.take() {
             Some(o @ (Overlay::NewIssue | Overlay::NewProject)) => Some(Box::new(o)),
             _ => None,
@@ -1016,6 +1054,8 @@ impl State {
             items,
             sel,
             anchor: anchor.into(),
+            was: self.stand(&about),
+            about,
             back,
         }));
     }
@@ -1119,7 +1159,12 @@ impl State {
             Prop::Who => Act::Assign(ids.clone(), v),
             _ => Act::Move(ids.clone(), v),
         });
-        self.menu(title, anchor, items);
+        let what = match &ids[..] {
+            [one] => self.db.called(one),
+            _ => format!("{} issues", ids.len()),
+        };
+        let title = format!("{title}, {what}");
+        self.menu(About::Issues(p, ids), &title, anchor, items);
     }
 
     /// Write inspector text back once the person leaves the field.
@@ -1236,9 +1281,16 @@ impl State {
             *id = new.person(&lasting).map_or(lasting, |w| w.id.clone());
         };
         issue(&mut self.cur);
+        issue(&mut self.from);
         self.open.iter_mut().for_each(issue);
-        if let Some(Overlay::Peek { id }) = &mut self.ov {
-            issue(id);
+        match &mut self.ov {
+            Some(Overlay::Peek { id }) => issue(id),
+            Some(Overlay::Menu(m)) => match &mut m.about {
+                About::Issues(_, ids) => ids.iter_mut().for_each(issue),
+                About::Blocker(id) => issue(id),
+                _ => {}
+            },
+            _ => {}
         }
         self.sel = std::mem::take(&mut self.sel)
             .into_iter()
@@ -1322,6 +1374,7 @@ impl State {
         }
     }
     fn offer_conflict(&mut self) {
+        let mut read = matches!(self.ov, Some(Overlay::Conflict(_)));
         loop {
             if self.ov.is_none() {
                 self.ov = self
@@ -1343,6 +1396,11 @@ impl State {
                 live.keep(p.key.clone(), true);
             }
             self.ov = None;
+            // The next key was meant for the dialog, as with a menu that goes.
+            if std::mem::take(&mut read) {
+                self.say(target::SETTLED, ToastAct::None);
+                self.menu_lost = true;
+            }
         }
     }
 
@@ -1505,6 +1563,8 @@ impl State {
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
+        let place = self.place();
+        keep_handled(&mut db, &self.db, &self.dismissed);
         shown::keep_ticks(&self.db, &mut db);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
@@ -1546,6 +1606,7 @@ impl State {
             self.cols
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
+        self.tidy(place);
         self.repair();
         if let Some((typing, title, desc, remote, mut seen, title_edit, desc_edit)) = edits
             && typing.contains(&true)
@@ -1616,6 +1677,11 @@ impl State {
                 if draft { "proposal" } else { "issue" }
             ));
         }
+        if let Act::CopyLine(id) = &act
+            && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
+        {
+            tx.copy(q.line.clone());
+        }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
         }
@@ -1647,6 +1713,8 @@ impl State {
         {
             tracing::warn!("link not opened: {e:?}");
         }
+        self.menu_lost = false;
+        let rows = self.layout();
         let before = (
             self.screen,
             self.open.clone(),
@@ -1682,6 +1750,14 @@ impl State {
         }
         // What somebody left half-typed anywhere is on the disk from here on.
         self.refresh_drafts();
+        if let Some(Overlay::Menu(m)) = &self.ov {
+            tx.scroll_into_view(m.anchor.clone());
+        } else if !self.pointer
+            && rows != self.layout()
+            && let Some(row) = self.cursor_row()
+        {
+            tx.scroll_into_view(row);
+        }
         self.arm(tx);
         crate::platform::links::poll(self, tx);
     }
@@ -1723,11 +1799,12 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
-        changed |= self.hear();
+        let heard = self.hear();
+        changed |= heard;
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
-        self.close_stale_menu(tx);
+        self.follow_menu(heard, tx);
         self.arm(tx);
         changed
     }
@@ -1999,6 +2076,7 @@ impl State {
                     origin: origin.clone(),
                     root,
                     cli: signin::cli(),
+                    browser: zack_proto::loopback::browser().is_some(),
                     second: std::time::Duration::from_secs(1),
                 };
                 signin::start(options, crate::app::wake)
@@ -2105,6 +2183,7 @@ impl State {
                 | Act::CopyPrompt
                 | Act::CopyDraft
                 | Act::CopyLink(_)
+                | Act::CopyLine(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
@@ -2125,7 +2204,11 @@ impl State {
         if !stays && !self.lay_all() {
             return;
         }
-        let act = self.named(act);
+        let place = self.place();
+        self.act(self.named(act));
+        self.tidy(place);
+    }
+    fn act(&mut self, act: Act) {
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
             && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
@@ -2153,7 +2236,6 @@ impl State {
                 self.open = None;
                 self.ov = None;
                 self.team = false;
-                self.sel.clear();
                 self.cur = self.first();
             }
             Act::OpenProject(p) => {
@@ -2164,7 +2246,6 @@ impl State {
                 self.open = None;
                 self.ov = None;
                 self.team = false;
-                self.sel.clear();
                 self.cur = self.first();
             }
             Act::OpenPage(p) => {
@@ -2242,7 +2323,7 @@ impl State {
                     item("Tomorrow, 9:00", Snooze::Tomorrow),
                     item("Monday, 9:00", Snooze::Monday),
                 ];
-                self.menu("Snooze until", "snooze", items);
+                self.menu(About::Question(id), "Snooze until", "snooze", items);
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
@@ -2269,7 +2350,11 @@ impl State {
             }
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
-                if let Some(a) = self.ask(&id).cloned() {
+                if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
+                    self.change("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                    self.send("request.stop", a.remote, json!({"reason":"Seen"}));
+                    self.item = next;
+                } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.change(
                         format!(
@@ -2296,9 +2381,11 @@ impl State {
                             a.remote,
                             json!({"reply":{"type":"reject"}}),
                         ),
+                        AskKind::Notice => {}
                     }
                     self.item = next;
                 } else {
+                    self.dismissed.insert(id.clone());
                     self.change("Dismissed", |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
@@ -2322,7 +2409,7 @@ impl State {
                     }
                     self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
-                self.cur = id.clone();
+                self.go_to(id.clone());
                 self.open = Some(id);
                 self.ov = None;
                 self.team = false;
@@ -2338,18 +2425,17 @@ impl State {
                 if !self.sel.remove(&id) {
                     self.sel.insert(id.clone());
                 }
-                self.cur = id;
+                self.go_to(id);
             }
             Act::PickTo(id) => {
                 let o = self.order();
-                let at = |x: &String| o.iter().position(|y| y == x).unwrap_or(0);
-                let (a, b) = (at(&self.cur), at(&id));
-                self.sel.extend(
-                    o[a.min(b)..=a.max(b).min(o.len().saturating_sub(1))]
-                        .iter()
-                        .cloned(),
-                );
-                self.cur = id;
+                let at = |x: &String| o.iter().position(|y| y == x);
+                let Some(b) = at(&id) else {
+                    return;
+                };
+                let a = at(self.open.as_ref().unwrap_or(&self.from)).unwrap_or(b);
+                self.sel.extend(o[a.min(b)..=a.max(b)].iter().cloned());
+                self.go_to(id);
             }
             Act::Unselect => self.sel.clear(),
             Act::BulkMenu(p) => {
@@ -2357,17 +2443,17 @@ impl State {
                 self.issue_menu(p, ids, &format!("bulk-{p:?}"));
             }
             Act::PropMenu(p, id) => {
-                let ids = if self.sel.is_empty() {
-                    vec![id]
+                // The inspector shows one issue, and its menus stand at that one.
+                if self.open.is_none() && !self.sel.is_empty() {
+                    self.apply(Act::BulkMenu(p));
                 } else {
-                    self.sel.iter().cloned().collect()
-                };
-                let anchor = if self.open.is_some() {
-                    format!("prop-{p:?}")
-                } else {
-                    format!("row-{}", self.cur)
-                };
-                self.issue_menu(p, ids, &anchor);
+                    let anchor = if self.open.as_ref() == Some(&id) {
+                        format!("prop-{p:?}")
+                    } else {
+                        format!("row-{id}")
+                    };
+                    self.issue_menu(p, vec![id], &anchor);
+                }
             }
             Act::Status(ids, st) => self.set_status(ids, st),
             Act::Priority(ids, p) => {
@@ -2608,7 +2694,6 @@ impl State {
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
-                self.sel.clear();
                 self.cur = self.first();
             }
             Act::FilterMenu => {
@@ -2629,7 +2714,7 @@ impl State {
                     act: Act::FilterBy(n as u8),
                 })
                 .collect();
-                self.menu("Filter by", "filter", items);
+                self.menu(About::Nothing, "Filter by", "filter", items);
             }
             Act::FilterBy(n) => self.filter_by(n),
             Act::SetFilter(f) => {
@@ -2796,14 +2881,18 @@ impl State {
             Act::Palette => {
                 self.query.clear();
                 self.team = false;
-                self.ov = Some(Overlay::Palette { sel: 0 });
+                self.pick_first();
             }
-            Act::PaletteRun(n) => {
-                let act = self.results().into_iter().flatten().nth(n).map(|i| i.act);
+            Act::PaletteRun(id) => {
+                let found = self.results().into_iter().flatten().find(|i| i.id() == id);
+                let Some(found) = found else {
+                    let kept = self.kept.take();
+                    self.say(target::NO_RESULT, ToastAct::None);
+                    self.kept = kept;
+                    return;
+                };
                 self.ov = None;
-                if let Some(a) = act {
-                    self.apply(a);
-                }
+                self.apply(found.act);
             }
             Act::MenuRun(n) => {
                 let Some(Overlay::Menu(m)) = self.ov.take() else {
@@ -2844,7 +2933,10 @@ impl State {
                         None
                     }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
-                    Some(o) => self.lay_by(o).unwrap_or_else(Some),
+                    Some(o) => {
+                        self.lay_by(o);
+                        self.ov.take()
+                    }
                     None => None,
                 };
             }
@@ -2893,7 +2985,7 @@ impl State {
                     _ => d.target.clone(),
                 };
                 let (title, items) = self.pick_items(p, Some(now), |v| Act::DraftSet(p, v));
-                self.menu(title, &format!("new-{p:?}"), items);
+                self.menu(About::Nothing, title, &format!("new-{p:?}"), items);
             }
             Act::DraftSet(p, v) => match p {
                 Prop::Priority => self.draft.prio = v.parse().unwrap_or(0),
@@ -2942,7 +3034,7 @@ impl State {
                     format!("{id} created")
                 };
                 self.change(msg, |db| db.issues.insert(0, issue));
-                self.cur = id;
+                self.go_to(id);
                 let mut fields = json!({
                     "title": title, "body": desc, "project": project,
                     "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
@@ -2964,6 +3056,7 @@ impl State {
             Act::CreateProject => self.create_project(),
             Act::CopyDraft => self.say("Draft copied", ToastAct::None),
             Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
+            Act::CopyLine(_) => self.say("Copied. Paste it into that session.", ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
                 self.offline = !self.offline;
@@ -3069,7 +3162,13 @@ impl State {
                         act: Act::Block(id.clone(), i.id.clone()),
                     })
                     .collect();
-                self.menu("Blocked by", &format!("row-{id}"), items);
+                let title = format!("Blocked by, {}", self.db.called(&id));
+                self.menu(
+                    About::Blocker(id.clone()),
+                    &title,
+                    &format!("row-{id}"),
+                    items,
+                );
             }
             return;
         };
@@ -3140,8 +3239,10 @@ impl State {
         if let Some(text) = self.comments.remove(&was) {
             self.comments.insert(new.clone(), text);
         }
-        if self.cur == id {
-            self.cur = new.clone();
+        for at in [&mut self.cur, &mut self.from] {
+            if at == id {
+                *at = new.clone();
+            }
         }
         if self.sel.remove(id) {
             self.sel.insert(new);
@@ -3269,7 +3370,7 @@ impl State {
             4 => return self.apply(with(&|f| f.draft = true)),
             _ => return self.apply(with(&|f| f.high = true)),
         };
-        self.menu(title, "filter", items);
+        self.menu(About::Nothing, title, "filter", items);
     }
     pub fn can_save_view(&self) -> bool {
         self.live.is_none()
@@ -3470,10 +3571,15 @@ impl State {
         let laid = laid.take(4).collect();
         let cmds = self.commands().into_iter().filter(|c| hit(&c.text));
         if q.is_empty() {
+            // Two questions about one issue are one result.
+            let mut seen = HashSet::new();
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
+            let waiting = waiting.filter(|i| seen.insert(&i.id));
             group(
                 "Waiting for you",
-                waiting.map(|i| row(i, Act::Answer(i.id.clone()))).collect(),
+                waiting
+                    .map(|i| row(i, Act::Answer(i.lasting().into())))
+                    .collect(),
             );
             group("Drafts", laid);
             group("Commands", cmds.take(8).collect());
@@ -3490,7 +3596,7 @@ impl State {
         let issues = issues
             .into_iter()
             .take(6)
-            .map(|i| row(i, Act::Open(i.id.clone())))
+            .map(|i| row(i, Act::Open(i.lasting().into())))
             .collect();
         let mut contacts = self.contact_results(&q, &hit);
         let named = |items: &[PalItem]| {
@@ -3547,9 +3653,6 @@ impl State {
             )],
         );
         out
-    }
-    pub fn result_count(&self) -> usize {
-        self.results().iter().filter(|r| r.is_ok()).count()
     }
 
     // ── Chord ──────────────────────────────────────────────────────────────
@@ -3754,6 +3857,7 @@ fn answer(
                     stand = Some(Box::new(|s| s.needs.clear()));
                 }
             }
+            (AskKind::Notice, _) => return String::new(),
             (AskKind::Multi, _) => {
                 let on: Vec<&str> = a
                     .opts
@@ -3807,8 +3911,35 @@ fn answer(
             at: "now".into(),
             q: a.q.clone(),
             text: result,
+            went: String::new(),
+            line: String::new(),
             receipt,
+            made: Some(std::time::Instant::now()),
         },
     );
     msg
+}
+
+/// Cards that were handled here stay for a day like all others, although the replica does not have
+/// them yet. Dismissed ones stay away.
+fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    let young = |q: &&Quiet| q.made.is_some_and(|at| at.elapsed() < DAY);
+    for card in old.quiet.iter().filter(young) {
+        let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
+        let back = new.inbox.iter().chain(&new.snoozed).any(open);
+        if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            // Undo takes back the newest change, which by now can be another one.
+            let receipt = match card.receipt {
+                Receipt::Undo => Receipt::None,
+                other => other,
+            };
+            new.quiet.push(Quiet {
+                at: String::new(),
+                receipt,
+                ..card.clone()
+            });
+        }
+    }
+    new.quiet.retain(|q| !dismissed.contains(&q.id));
 }

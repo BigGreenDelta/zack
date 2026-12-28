@@ -220,8 +220,8 @@ impl Issue {
     }
     /// The server has not given it a number yet, so it goes by its lasting ID.
     fn unnumbered(&self) -> bool {
-        let known = self.remote.as_ref();
-        known.is_some_and(|r| !r.id.is_empty() && self.id.ends_with(&r.id))
+        let known = self.remote.as_ref().filter(|r| !r.id.is_empty());
+        !self.id.starts_with("Z-") && known.is_some_and(|r| self.id.ends_with(&r.id))
     }
     /// What stands where the number goes. Only for people: two new issues are both "New".
     pub fn number(&self) -> &str {
@@ -350,6 +350,8 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// Something to know that cannot be answered here.
+    Notice,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -403,7 +405,13 @@ pub struct Quiet {
     pub at: String,
     pub q: String,
     pub text: String,
+    /// What became of the answer in the session that waited for it.
+    pub went: String,
+    /// What a person can paste into that session, so that it reads exactly this answer.
+    pub line: String,
     pub receipt: Receipt,
+    /// When it was answered here. The server has no such card yet, or never will.
+    pub made: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
