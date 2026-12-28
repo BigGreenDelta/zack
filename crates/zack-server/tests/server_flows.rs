@@ -728,7 +728,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "fact.record",
     "graph.get",
     "graph.link",
-    "memory.embed",
     "skill.export",
     "request.list",
     "request.ask",
@@ -1335,7 +1334,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2918, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2903, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });

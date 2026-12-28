@@ -141,15 +141,27 @@ fn marked(answer: &Value) -> bool {
         && hits.is_empty() == answer.get("hint").is_none()
 }
 
-/// Asks for something by its title, name, number, a quoted phrase or with a typo. It has to be
-/// first and must not be called merely related.
+/// No text has these words, only almost.
+const SLIPS: [&str; 6] = [
+    "Reisekostenabrechung",
+    "freezer thermosat",
+    "Mara Lou van Bergne",
+    "Mara Lou van Berg",
+    "Bergne",
+    "Inspect line 3199 and count remaining cratse before closing.",
+];
+
+/// Asks for something by its title, name, number, a quoted phrase or with a slip. It has to be
+/// first, and only a slip may be called related.
 async fn exact(w: &World, when: &str, asked: &[(String, String)]) {
     for (query, target) in asked {
         let answer = w.answer(query).await;
         let first = &answer["items"][0];
         assert_eq!(first["source"]["ref"], *target, "{when}: {query}: {answer}");
-        assert_eq!(first["found_by"], "words", "{when}: {query}");
-        assert!(answer.get("hint").is_none(), "{when}: {query}");
+        let slip = SLIPS.contains(&query.as_str());
+        let by = if slip { "similarity" } else { "words" };
+        assert_eq!(first["found_by"], by, "{when}: {query}");
+        assert_eq!(marked(&answer), slip, "{when}: {query}");
     }
 }
 
@@ -343,6 +355,7 @@ async fn a_number_is_the_issue_before_anything_with_that_name() {
     let page = s.w.page("workspace", "Z-42", "Z-42 z42 Z 42").await;
     s.w.save("contact", Id::new_v4(), s.project, "Z-42", "Z-42")
         .await;
+    s.w.page("workspace", "ZCK-42", "ZCK-42").await;
     let known = ["Z-42", "z-42", "z42", "Z 42", "ZCK-42"].map(|q| (q.into(), issue.clone()));
     for when in STAGES {
         s.enter(when).await;
@@ -354,7 +367,7 @@ async fn a_number_is_the_issue_before_anything_with_that_name() {
     s.w.teardown().await;
 }
 
-/// Whatever lacks a word that matters is called related, with or without the model.
+/// Whatever lacks a word is called related, with or without the model.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_lacks_a_word_is_called_related() {
     let Some(model) = model() else { return };
@@ -373,6 +386,69 @@ async fn what_lacks_a_word_is_called_related() {
             let answer = s.w.answer(query).await;
             if !marked(&answer) {
                 wrong.push(format!("{when}: {query}: {}", answer["items"][0]["title"]));
+            }
+        }
+    }
+    s.w.teardown().await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// One small word turns a sentence around. The opposite is never called found.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opposite_is_called_related() {
+    let Some(model) = model() else { return };
+    let mut s = Stages::new(model).await;
+    let pairs = [
+        (
+            "Turn on notifications to receive updates.",
+            "Turn on notifications",
+            "Turn off notifications",
+        ),
+        (
+            "How to sign in to the dashboard.",
+            "How to sign in",
+            "How to sign out",
+        ),
+        (
+            "Candidates under 18 need written permission.",
+            "Candidates under 18",
+            "Candidates over 18",
+        ),
+        (
+            "Übernachtungskosten unter 100 Euro werden erstattet.",
+            "Übernachtungskosten unter 100 Euro",
+            "Übernachtungskosten über 100 Euro",
+        ),
+        (
+            "Schalte abends das Licht im Flur an.",
+            "Licht im Flur an",
+            "Licht im Flur aus",
+        ),
+        (
+            "Fahrten mit Helm sind versichert.",
+            "Fahrten mit Helm",
+            "Fahrten ohne Helm",
+        ),
+        ("Contact IT support by phone.", "IT support", "IT policy"),
+    ];
+    let support = "Support agents answer email. Contact our support team on weekdays.";
+    s.w.page("workspace", "Customer support", support).await;
+    let mut pages = vec![];
+    for (n, (text, ..)) in pairs.iter().enumerate() {
+        pages.push(s.w.page("workspace", &format!("Note {n}"), text).await);
+    }
+    let mut wrong = vec![];
+    for when in STAGES {
+        s.enter(when).await;
+        for ((_, same, opposite), page) in pairs.iter().zip(&pages) {
+            exact(&s.w, when, &[(same.to_string(), page.clone())]).await;
+            let quoted = opposite.rsplit_once(' ').unwrap();
+            let quoted = format!("\"{}\" {}", quoted.0, quoted.1);
+            for query in [*opposite, &quoted] {
+                let answer = s.w.answer(query).await;
+                if !marked(&answer) {
+                    wrong.push(format!("{when}: {query}: {}", answer["items"][0]));
+                }
             }
         }
     }
@@ -407,10 +483,10 @@ async fn the_model_takes_no_first_place_from_the_words() {
     for when in STAGES {
         s.enter(when).await;
         for (n, page) in &lines {
-            // No text has "midnight". The one with all the other words is the closest.
+            // No text has "cratse" or "midnight". The one with all the other words is the closest.
             for (query, related) in [
                 (line(n), false),
-                (line(n).replace("crates", "cratse"), false),
+                (line(n).replace("crates", "cratse"), true),
                 (line(n).replace("closing", "midnight"), true),
             ] {
                 let answer = s.w.answer(&query).await;

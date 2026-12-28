@@ -1525,22 +1525,6 @@ pub struct GraphEdge {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Vector {
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub model: String,
-    #[schemars(length(min = 1, max = 4096))]
-    pub values: Vec<f64>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EmbeddingReceipt {
-    pub source: VersionedRef,
-    pub model: String,
-    pub dimensions: u32,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub through: Seq,
     pub as_of: Time,
@@ -2422,13 +2406,6 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[schemars(with = "Vector")]
-    pub vector: Option<Vector>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
     #[schemars(range(min = 1, max = 100))]
     #[schemars(with = "u32")]
     pub limit: Option<u32>,
@@ -3256,13 +3233,6 @@ pub struct GraphLinkInput {
     pub expected: Rev,
 }
 pub type GraphLinkOutput = GraphEdge;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryEmbedInput {
-    pub source: VersionedRef,
-    pub vector: Vector,
-}
-pub type MemoryEmbedOutput = EmbeddingReceipt;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillExportInput {

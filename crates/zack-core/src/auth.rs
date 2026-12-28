@@ -442,7 +442,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
-        GraphGet GraphLink MemoryEmbed SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
+        GraphGet GraphLink SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestTakeover RequestDeliver RequestStop RequestWait RequestAck KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
     .map(Zeroizing::new)
@@ -747,13 +747,6 @@ async fn replayed(
                 return Err(NotFound);
             }
             json(&fact)
-        }
-        Input::MemoryEmbed(_) => {
-            let receipt: EmbeddingReceipt = unjson(result)?;
-            if concealed(tx, viewer, &receipt.source.r#ref).await? {
-                return Err(NotFound);
-            }
-            json(&receipt)
         }
         // These answer with the subject alone, which was checked, and with what everybody may know.
         Input::NoteSave(_)

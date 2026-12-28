@@ -3,10 +3,9 @@
 //! and search stays a word search.
 use crate::{
     Tx,
-    asked::Asked,
     index::FOLDED,
     scope::{OBJECTS, Viewer, open},
-    search::{Found, SCORE, named, query, split_query, vector_literal},
+    search::{ASKED, Found, QUERY, SCORE, named, split_query, vector_literal},
     wire::db,
 };
 use zack_proto::*;
@@ -224,16 +223,13 @@ pub(crate) async fn found(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     question: &Question,
-    asked: &Asked,
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
 ) -> Result<Vec<Found>, ErrorCode> {
     // The nearest few hundred are enough, unless the reader may not see most of them.
     for most in [600, 6_000, i64::MAX] {
-        if let Some(found) =
-            found_among(tx, viewer, question, asked, input, kinds, at, most).await?
-        {
+        if let Some(found) = found_among(tx, viewer, question, input, kinds, at, most).await? {
             return Ok(found);
         }
     }
@@ -248,21 +244,12 @@ async fn found_among(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     question: &Question,
-    asked: &Asked,
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
     most: i64,
 ) -> Result<Option<Vec<Found>>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
-    let [typed, alike] = asked.all();
-    // With the terms of every word the index alone says which texts have them all. With an operator
-    // every text is read.
-    let matching = if asked.many > 0 {
-        "counted c JOIN search_documents d ON c.has=$16 AND d.workspace_id=$1 AND d.id=c.doc"
-    } else {
-        "search_documents d WHERE d.workspace_id=$1 AND d.ts_multi @@ q.multi"
-    };
     let only = if kinds.is_some() {
         "AND document_id IN (SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
             WHERE e.workspace_id=$1 AND e.kind=ANY($4))"
@@ -290,7 +277,7 @@ async fn found_among(
     // have most of the words, wherever their meaning is. So the closest spelling is found when no text
     // has all of them. What the model has not read, or never reads, is compared as a whole.
     let rows: Vec<Columns> = sqlx::query_as(&format!(
-        "WITH {OBJECTS}, {query}, taken AS MATERIALIZED (
+        "WITH {OBJECTS}, {QUERY}, {ASKED}, taken AS MATERIALIZED (
             SELECT * FROM (SELECT document_id,ordinal,digest,-(embedding <#> (SELECT $10::vector)) AS near
                 FROM search_passages WHERE workspace_id=$1 AND model=$9 AND embedding IS NOT NULL {only}) p
             ORDER BY near DESC,document_id,ordinal LIMIT $12
@@ -303,21 +290,23 @@ async fn found_among(
             UNION SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
                 WHERE e.workspace_id=$1 AND e.kind='actor'
          ), counted AS MATERIALIZED (
-            SELECT p.document_id AS doc,count(DISTINCT t.n) AS has FROM unnest($13::int[],$14::text[]) t(n,term)
-                JOIN search_postings p ON p.workspace_id=$1 AND p.term=t.term
-                GROUP BY p.document_id HAVING count(DISTINCT t.n)*2>=$16
+            SELECT p.document_id AS doc,count(DISTINCT a.w) AS has FROM asked a JOIN search_postings p ON p.workspace_id=$1 AND p.term=a.term
+                GROUP BY p.document_id HAVING count(DISTINCT a.w)*2>=(SELECT count(DISTINCT w) FROM asked)
+            UNION ALL SELECT id,0 FROM search_documents WHERE workspace_id=$1 AND NOT EXISTS (SELECT FROM asked)
          ), partly AS MATERIALIZED (
-            SELECT doc,has FROM counted WHERE has<$16 ORDER BY has DESC,doc LIMIT $12/4
+            SELECT doc,has FROM counted WHERE has<(SELECT count(DISTINCT w) FROM asked) ORDER BY has DESC,doc LIMIT $12/4
          ), texts AS MATERIALIZED (
             SELECT doc,max(words) AS words,bool_or(whole) AS whole,max(has) AS has FROM (
-                SELECT d.id AS doc,{SCORE} AS words,false AS whole,NULL::bigint AS has FROM q,{matching}
+                SELECT d.id AS doc,{SCORE} AS words,false AS whole,NULL::bigint AS has FROM q,counted c
+                    JOIN search_documents d ON d.workspace_id=$1 AND d.id=c.doc
+                    WHERE c.has=(SELECT count(DISTINCT w) FROM asked) AND d.ts_multi @@ q.multi
                 UNION ALL SELECT document_id,NULL,false,NULL FROM nearest
                 UNION ALL SELECT doc,NULL,true,NULL FROM unread
                 UNION ALL SELECT doc,NULL,false,has FROM partly
             ) x GROUP BY doc
          ), known AS MATERIALIZED (
             SELECT e.kind,e.object_id AS id,d.source_rev AS rev,t.doc,t.words,t.whole,t.has,n.near,n.ordinal,n.digest,
-                    t.words IS NOT NULL AND d.ts_multi @@ q.multi AS exact
+                    d.search @@ q.plain AS said
                 FROM q,texts t LEFT JOIN nearest n ON n.document_id=t.doc
                 JOIN LATERAL (SELECT * FROM search_documents WHERE workspace_id=$1 AND id=t.doc LIMIT 1) d ON true
                 JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
@@ -328,12 +317,13 @@ async fn found_among(
          ), visible AS MATERIALIZED (
             SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,k.doc,k.ordinal,k.whole,k.has,f.body AS folded,k.near AS close,
                 CASE WHEN k.near>=$11 AND k.digest={READ} THEN k.near END AS near,
-                coalesce(k.words,CASE WHEN f.ts @@ q.alike THEN ts_rank_cd(f.ts,q.alike) END) AS words,
-                coalesce(k.exact,f.ts @@ q.multi) AS exact,
+                coalesce(k.words,CASE WHEN f.ts @@ q.multi THEN ts_rank_cd(f.ts,q.multi) END) AS words,
+                coalesce(k.said,f.plain @@ q.plain) AS said,
                 {named} AS named
             FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
             LEFT JOIN LATERAL (
-                SELECT body,to_tsvector('german',title||' '||body)||to_tsvector('english',title||' '||body)||to_tsvector('simple',title||' '||body) AS ts
+                SELECT body,to_tsvector('german',title||' '||body)||to_tsvector('english',title||' '||body)||to_tsvector('simple',title||' '||body) AS ts,
+                    to_tsvector('simple',title||' '||body) AS plain
                     FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL OFFSET 0
             ) f ON true
             WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8='' OR NOT f.ts @@ q.excluded)
@@ -341,7 +331,7 @@ async fn found_among(
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
             AND {open}
          ), spelled AS (
-            SELECT v.*,l.alike FROM (SELECT *,bool_or(words IS NOT NULL) OVER () AS said,bool_or(exact) OVER () AS typed,
+            SELECT v.*,l.alike FROM (SELECT *,bool_or(words IS NOT NULL) OVER () AS worded,
                 row_number() OVER (ORDER BY close DESC NULLS LAST,kind,id) AS turn,
                 row_number() OVER (ORDER BY has DESC NULLS LAST,doc) AS most FROM visible) v
             CROSS JOIN q LEFT JOIN LATERAL (
@@ -349,18 +339,17 @@ async fn found_among(
                     similarity(t.title,q.fuzzy) AS title FROM (
                     SELECT CASE WHEN v.kind IN ('fact','comment') THEN '' ELSE lower(v.title) END AS title,
                         CASE WHEN v.folded IS NOT NULL THEN v.folded
-                            WHEN v.whole OR v.has IS NOT NULL AND v.most<=10 AND NOT v.said THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
+                            WHEN v.whole OR v.has IS NOT NULL AND v.most<=10 AND NOT v.worded THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
                         END AS body) t
-                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=50 OR v.has IS NOT NULL AND v.most<=10 AND NOT v.said OFFSET 0
+                WHERE v.whole OR v.close IS NOT NULL AND v.turn<=50 OR v.has IS NOT NULL AND v.most<=10 AND NOT v.worded OFFSET 0
             ) l ON l.alike>=0.35::float8 OR l.title>=0.3::float8
          ), ranked AS (
-            SELECT kind,id,rev,title,at,source_ref,named,words IS NOT NULL AS said,alike,
-                CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY words DESC NULLS LAST,kind='fact',kind,id) END AS words,
+            SELECT kind,id,rev,title,at,source_ref,named,said,alike,
+                CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY said DESC,words DESC NULLS LAST,kind='fact',kind,id) END AS words,
                 CASE WHEN alike IS NOT NULL THEN row_number() OVER (ORDER BY alike DESC NULLS LAST,kind='fact',kind,id) END AS letters,
                 CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
-            FROM (SELECT kind,id,rev,title,at,source_ref,named,alike,near,
-                    CASE WHEN exact OR NOT coalesce(typed,false) THEN words END AS words FROM spelled) s
+            FROM spelled
          ) SELECT ((SELECT count(*) FROM taken)<$12 AND (SELECT count(*) FROM nearest)<$12/4
                     OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM nearest))>=100)
                 AND ((SELECT count(*) FROM partly)<$12/4 OR EXISTS (SELECT FROM visible WHERE words IS NOT NULL)
@@ -368,7 +357,6 @@ async fn found_among(
                 kind,id,rev,title,at,source_ref,named,said,CASE WHEN words<=100 THEN words END,
                 CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
             FROM (SELECT) one LEFT JOIN ranked ON named OR words<=100 OR letters<=100 OR near<=100",
-        query = query(15, 17),
         named = named(),
         open = open("o.kind", "o.id"),
     ))
@@ -384,11 +372,6 @@ async fn found_among(
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
     .bind(most)
-    .bind(&asked.number)
-    .bind(&asked.term)
-    .bind(typed)
-    .bind(asked.many)
-    .bind(alike)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

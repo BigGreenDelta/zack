@@ -3132,7 +3132,7 @@ async fn a_reserved_batch_key_accepts_only_its_own_payload() {
 #[tokio::test]
 async fn every_operation_describes_itself_in_one_message() {
     let w = World::new().await;
-    assert_eq!(OPERATIONS.len(), 58);
+    assert_eq!(OPERATIONS.len(), 57);
     for op in OPERATIONS {
         let page = w.ok(w.ada, "ops", json!({"name":op.name})).await;
         assert_eq!(page["items"][0]["name"], op.name);

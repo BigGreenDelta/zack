@@ -743,7 +743,7 @@ mod tests {
 
     #[test]
     fn ops_pages_cover_the_registry_once() {
-        for (mcp, total) in [(false, 58), (true, 55)] {
+        for (mcp, total) in [(false, 57), (true, 54)] {
             let mut input = OpsInput {
                 name: None,
                 kind: None,

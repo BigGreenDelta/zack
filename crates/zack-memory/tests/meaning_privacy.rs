@@ -149,7 +149,7 @@ impl World {
         };
         let question = Question::new(&Triples, &input).expect("a question with words");
         let mut tx = self.begin(actor, true).await;
-        search::search_with(&mut tx, auth, true, input, Some(&question))
+        search::search(&mut tx, auth, input, Some(&question))
             .await
             .unwrap()
     }

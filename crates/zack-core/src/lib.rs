@@ -414,10 +414,9 @@ impl Core {
         let value = match input {
             Input::Prime(v) => serde_json::to_value(sync::prime(tx, call, *v).await?),
             Input::Ops(v) => serde_json::to_value(sync::ops(tx, call, *v).await?),
-            Input::Search(v) => serde_json::to_value(
-                zack_memory::search::search_with(tx, auth, self.pgvector_enabled, *v, question)
-                    .await?,
-            ),
+            Input::Search(v) => {
+                serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
+            }
             Input::Directory(v) => serde_json::to_value(auth::directory(tx, call, *v).await?),
             Input::SessionBeat(v) => serde_json::to_value(auth::session_beat(tx, call, *v).await?),
             Input::InboxList(v) => serde_json::to_value(requests::inbox_list(tx, call, *v).await?),
@@ -484,9 +483,6 @@ impl Core {
             Input::GraphLink(v) => {
                 serde_json::to_value(zack_memory::graph::link(tx, auth, *v).await?)
             }
-            Input::MemoryEmbed(v) => serde_json::to_value(
-                zack_memory::search::embed(tx, auth, self.pgvector_enabled, *v).await?,
-            ),
             Input::SkillExport(v) => {
                 serde_json::to_value(zack_memory::export::export(tx, auth, *v).await?)
             }

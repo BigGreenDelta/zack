@@ -899,18 +899,6 @@ pub async fn after(
             let pages = [&edge.from, &edge.to];
             backlinks::ends(tx, auth.workspace, &mut frame, pages, &audience).await?;
         }
-        "memory.embed" => {
-            let receipt: EmbeddingReceipt = unjson(value)?;
-            let viewer = Viewer::load(tx, auth).await?;
-            let (kind, id) = canonical(tx, &viewer, &receipt.source.r#ref).await?;
-            frame.event(
-                op,
-                vec![object(&kind, id)],
-                vec![],
-                false,
-                Audience::actors([auth.actor]),
-            );
-        }
         "key.collection" => {
             let c: Collection = unjson(value)?;
             let subject = object("key_collection", c.id);
