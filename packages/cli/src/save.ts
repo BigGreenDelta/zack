@@ -7,11 +7,14 @@ import { operationPath } from "@zack/client/source";
 import {
   getConfig,
   getCredentials,
+  NetworkError,
   readJson,
   request,
   saveJson,
+  TokenExpired,
   withOwnedLock,
 } from "./client.ts";
+import { profile } from "./profile.ts";
 import { readChat, type Speech } from "./save-log.ts";
 import { redactor } from "./save-scrub.ts";
 
@@ -186,7 +189,32 @@ function saved(
   return { data: { id, url, urgent, already, remembered }, text };
 }
 
+// A fresh sign-in needs no writes, even in its last minute. Renew only
+// after expiry, with a bounded wait for the profile lock and token exchange.
+async function signIn(signal: AbortSignal) {
+  try {
+    return await getCredentials(signal);
+  } catch (error) {
+    if (!(error instanceof TokenExpired)) throw error;
+    try {
+      return await getCredentials(signal, undefined, Date.now() + 25_000);
+    } catch (renewal) {
+      if (
+        ["EROFS", "EPERM", "EACCES"].includes(
+          (renewal as NodeJS.ErrnoException).code ?? "",
+        )
+      )
+        throw new Error(
+          `Sign-in expired and the Zack config folder is read-only. Run zack --profile ${profile()} me outside the sandbox to renew it, then retry.`,
+        );
+      throw renewal;
+    }
+  }
+}
+
 export async function saveChat(args: string[], stdin: () => Promise<string>) {
+  // Leave time to report a failure before the harness's 120 second limit.
+  const signal = AbortSignal.timeout(90_000);
   try {
     const { values, positionals } = parseArgs({
       args,
@@ -248,15 +276,23 @@ export async function saveChat(args: string[], stdin: () => Promise<string>) {
           text: `Dry run, nothing sent. ${messages.length} messages, ${data.characters} characters, ${removed} secrets removed, urgent: ${urgent}`,
         };
       }
-      const credentials = await getCredentials();
+      signal.throwIfAborted();
+      const credentials = await signIn(signal);
       if (!credentials) throw new Error("Sign in with zack login first.");
-      const source = await request<{ id: string; url?: string }>(
-        { ...credentials, skipUpdate: true },
-        operationPath("source.ingest"),
-        input,
-        "cli",
-        input.idempotencyKey,
-      );
+      const send = () =>
+        request<{ id: string; url?: string }>(
+          { ...credentials, skipUpdate: true, signal },
+          operationPath("source.ingest"),
+          input,
+          "cli",
+          input.idempotencyKey,
+        );
+      // This operation accepts an idempotency key. Retrying it does not
+      // require fetching or caching the operation catalog.
+      const source = await send().catch((error) => {
+        if (signal.aborted || !(error instanceof NetworkError)) throw error;
+        return send();
+      });
       if (typeof source?.id !== "string" || !uuid.test(source.id))
         throw new Error("Zack returned no valid source id.");
       const next: State = {
@@ -306,8 +342,11 @@ export async function saveChat(args: string[], stdin: () => Promise<string>) {
       throw error;
     }
   } catch (error) {
-    const reason =
-      error instanceof Error ? error.message : "Could not save the chat.";
+    const reason = signal.aborted
+      ? "No confirmation within 90 seconds. Retry the same save."
+      : error instanceof Error
+        ? error.message
+        : "Could not save the chat.";
     throw new Error(
       `NOT SAVED: ${flat(redactor().clean(reason)).slice(0, 400)}`,
     );

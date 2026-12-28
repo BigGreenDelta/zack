@@ -869,7 +869,7 @@ async function noteVersion(url: string, version: string | null) {
 }
 
 export class NetworkError extends Error {}
-class TokenExpired extends NetworkError {}
+export class TokenExpired extends NetworkError {}
 /** The server asked to be left alone for a while; nothing was sent. */
 export class RetryLater extends NetworkError {
   constructor(readonly at: number) {

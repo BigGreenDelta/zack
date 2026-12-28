@@ -27,6 +27,19 @@ const value =
 const word = "[^\\s\"'`,;|]";
 const mixed = `(?=${word}*\\d)(?=${word}*[a-z])`;
 
+// After a password label punctuation belongs to the password. Only a
+// complete placeholder is public. Check before replacing individual tokens.
+const passwordValue = new RegExp(
+  "((?:(?<!1)password|passwd|passcode|passwort|pwd|access[_ -]?code|парол[а-я]*|" +
+    short +
+    "(?![a-z]))" +
+    words +
+    "(?:=>|->|\\u2192|[:=|]|(?<=\\s)[-\\u2013\\u2014](?=\\s))(?:[*_]+(?=\\s))?\\s*)" +
+    "(\\[secret removed\\]|([\\x60'\"])[^\\n]{1,300}?\\3(?=\\s|$)|\\S+)",
+  "gi",
+);
+const placeholder = /^(?:\$(?:[A-Z_][A-Z_0-9]*|\{\w+\})|<[\w-]+>|op:\/\/\S+)$/;
+
 // Keep group one (the label), redact the rest.
 const labelled = [
   /((?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|discord(?:app)?\.com\/api\/webhooks\/))[\w/-]{12,}/gi,
@@ -49,10 +62,6 @@ const labelled = [
       ")" +
       value +
       '[^\\s"\'`*_\\\\][^\\n"`]{3,300}',
-    "gi",
-  ),
-  new RegExp(
-    `((?:${password}${words}|${short}${quotes})${separator})${value}${word}{4,}`,
     "gi",
   ),
   new RegExp(
@@ -161,6 +170,15 @@ export function redactor() {
         .toString("utf8")
         // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control bytes before storage
         .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "");
+      text = text.replace(passwordValue, (match, label, token) => {
+        if (
+          token === mark ||
+          placeholder.test(token) ||
+          (/^PWD=$/.test(label) && token.startsWith("/"))
+        )
+          return match;
+        return label + hide();
+      });
       for (const secret of known) text = text.replaceAll(secret, hide);
       for (const shape of shapes) text = text.replace(shape, hide);
       for (const pattern of labelled)
