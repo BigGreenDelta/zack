@@ -224,9 +224,12 @@ async fn an_agent_changes_neither_rights_nor_a_saved_key() {
         let reply = lab.bare_op(&legacy, "key.collection", input).await;
         refused("v1 token", reply.status.as_u16(), &reply.body);
         let write = json!({ "op": "key.collection", "input": input });
+        // The harmless half of a batch does not carry the other half through.
+        let label = json!({ "op": "label.save", "input": { "id": Id::new_v4(), "expected": "0",
+            "name": format!("Deploy {n}"), "color": "#6B84A8" } });
         for (writes, door) in [
             (json!([write]), "one write"),
-            (json!([write, write]), "a batch"),
+            (json!([label, write]), "a batch"),
         ] {
             let call = json!({ "writes": writes, "idempotency_key": format!("mcp-changes-{}", Id::new_v4()) });
             let (reply, failed) = agent.tool(&lab, "/mcp/code", "apply", call).await;

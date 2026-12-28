@@ -942,7 +942,7 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
             match news {
                 signin::News::Step(signin::Step::Approve { link, code }) => {
                     let path = link.strip_prefix(&stack.origin).unwrap();
-                    assert!(path.ends_with(&code), "{link} {code}");
+                    assert!(!code.is_empty() && !path.contains(&code), "{link} {code}");
                     stack.approve_connection(path).await;
                     approved += 1;
                 }
