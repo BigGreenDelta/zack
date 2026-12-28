@@ -41,6 +41,11 @@ if ($round -ge 2) {
     # The one console is the one of this script.
     $consoles = @($windows | Where-Object { $_ -match '^(ConsoleWindowClass|CASCADIA)' })
     check "no window of Zack: $($consoles -join '; ')" (-not ($consoles | Where-Object { $_ -match 'zack|conhost' }) -and $consoles.Count -le 1)
+    if (Test-Path C:\probe\zack-app.exe) {
+        $app = @($windows | Where-Object { $_ -match '\| Zack' })
+        check "the app starts it and shows nothing: $($app -join '; ')" (-not $app -and -not (Get-Process zack-app -ErrorAction SilentlyContinue))
+        say "the line: $((Get-ItemProperty $run)."Zack listener $id")"
+    }
 }
 if ($round -eq 2) {
     say "a line of more than 260 characters runs at login: $(Test-Path "$env:USERPROFILE\long.txt")"
@@ -62,7 +67,8 @@ if ($round -eq 3) {
     say (& $zack setup uninstall --data C:\probe\none 2>&1 | Out-String)
     check 'uninstall went well' ($LASTEXITCODE -eq 0)
     Start-Sleep 3
-    check 'no process is left' (@(Get-Process zack -ErrorAction SilentlyContinue).Count -eq 0)
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='zack.exe'")
+    check "no process is left: $($left.CommandLine -join '; ')" ($left.Count -eq 0)
     check 'nothing starts at login' (-not (Get-ItemProperty $run)."Zack listener $id")
     check 'the folder is gone' (-not (Test-Path "$env:APPDATA\zack"))
 }

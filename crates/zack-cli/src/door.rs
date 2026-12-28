@@ -93,21 +93,25 @@ pub fn take(path: &Path, ours: Ours) -> io::Result<bool> {
         false => fs::read(path),
     };
     match ours {
-        Ours::File(is) if kind.is_file() && is(&read()?) => fs::remove_file(path)?,
-        Ours::Link(to) if kind.is_symlink() && fs::read_link(path)? == to => fs::remove_file(path)?,
-        Ours::Socket if os::is_socket(kind) => fs::remove_file(path)?,
+        Ours::File(is) if kind.is_file() && is(&read()?) => {
+            os::patiently(|| fs::remove_file(path))?
+        }
+        Ours::Link(to) if kind.is_symlink() && fs::read_link(path)? == to => {
+            os::patiently(|| fs::remove_file(path))?
+        }
+        Ours::Socket if os::is_socket(kind) => os::patiently(|| fs::remove_file(path))?,
         Ours::Tree if kind.is_dir() => {
             // Or everything in it would be gone before the folder itself cannot go.
             if !path.parent().is_some_and(writable) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            fs::remove_dir_all(path)?;
+            os::patiently(|| fs::remove_dir_all(path))?;
         }
         Ours::Empty if kind.is_dir() => {
             if fs::read_dir(path)?.next().is_some() {
                 return Ok(false);
             }
-            fs::remove_dir(path)?;
+            os::patiently(|| fs::remove_dir(path))?;
         }
         _ => return Ok(false),
     }

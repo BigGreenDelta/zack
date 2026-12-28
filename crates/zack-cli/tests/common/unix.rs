@@ -123,31 +123,6 @@ pub fn says_bye(ready: &Path) -> Vec<String> {
         ready.display()
     ))
 }
-/// Reads nothing and ends with this number.
-pub fn deaf(code: u8) -> Vec<String> {
-    sh(&format!("exec <&-; exit {code}"))
-}
-/// Writes what it reads into a file.
-pub fn copies(to: &Path) -> Vec<String> {
-    sh(&format!("cat > '{}'", to.display()))
-}
-
-/// A hook that writes down what it was given. With a gate it fails until that file exists, and
-/// counts its variables of Zack in `<log>.env`.
-pub fn hook(at: &Path, log: &Path, gate: Option<&Path>) -> PathBuf {
-    let log_of_env = log.with_extension("env");
-    let text = match gate {
-        Some(gate) => format!(
-            "#!/bin/sh\n[ -e '{}' ] || exit 1\ncat >> '{}'\nenv | grep -c '^ZACK_' >> '{}'\nexit 0\n",
-            gate.display(),
-            log.display(),
-            log_of_env.display()
-        ),
-        None => format!("#!/bin/sh\ncat >> '{}'\n", log.display()),
-    };
-    program(at, &text);
-    at.into()
-}
 /// A `claude` that notes in `home` how it was started. It needs a moment before it writes the text,
 /// its last argument, down as `record` says, and it is on the list of open sessions while it runs.
 pub fn claude(home: &Path, record: &str) {

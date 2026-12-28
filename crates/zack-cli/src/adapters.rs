@@ -568,6 +568,7 @@ fn install_client(
 /// unless an earlier `zack connect` wrote exactly that content.
 pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
     let gemini = homes.home.join(".gemini");
+    let opencode = homes.config.join("opencode");
     let mut seen = BTreeSet::new();
     let mut reports = vec![];
     for (name, marker, root) in [
@@ -578,6 +579,7 @@ pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
         ),
         ("Codex skill", &homes.codex, homes.codex.join("skills")),
         ("Antigravity skill", &gemini, gemini.join("config/skills")),
+        ("OpenCode skill", &opencode, opencode.join("skills")),
     ] {
         if !marker.is_dir() {
             continue;

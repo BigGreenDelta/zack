@@ -72,7 +72,6 @@ fn main() {
                 fs::write(exe.with_extension("started"), "").unwrap();
                 wait(5000);
             }
-            "hook" => hook(part[1], part.get(2).unwrap_or(&"")),
             "claude" => claude(part[1], part[2], &args),
             other => panic!("{other}"),
         }
@@ -98,12 +97,6 @@ fn main() {
             }
             say("bye\n");
             exit(3);
-        }
-        "deaf" => exit(args[1].parse().unwrap()),
-        "copy" => {
-            let mut text = vec![];
-            io::stdin().read_to_end(&mut text).unwrap();
-            fs::write(&args[1], text).unwrap();
         }
         "type" => type_to(&args[1], &args[2..]),
         "alone" => without_a_console(&args[1..]),
@@ -179,18 +172,6 @@ fn type_to(text: &str, program: &[String]) {
     let shown = String::from_utf16_lossy(&shown[..done as usize]);
     let words: Vec<&str> = shown.split_whitespace().collect();
     say(&format!("{status}, {}, {}\n", mode() == before, words.join(" ")));
-}
-fn hook(log: &str, gate: &str) {
-    if !gate.is_empty() && !Path::new(gate).exists() {
-        exit(1);
-    }
-    let mut text = String::new();
-    io::stdin().read_to_string(&mut text).unwrap();
-    append(log, &text);
-    if !gate.is_empty() {
-        let env = Path::new(log).with_extension("env");
-        append(env.to_str().unwrap(), &format!("{}\n", of_zack()));
-    }
 }
 fn claude(home: &str, record: &str, args: &[String]) {
     let text = args.last().unwrap().replace('"', "\\\"");

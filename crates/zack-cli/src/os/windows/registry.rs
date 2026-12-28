@@ -1,9 +1,10 @@
 //! What starts when this user signs in.
 use std::{io, os::windows::ffi::OsStrExt, ptr::null_mut};
 use windows_sys::Win32::{
-    Foundation::ERROR_FILE_NOT_FOUND,
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE},
     System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+        HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+        RegSetKeyValueW,
     },
 };
 
@@ -19,8 +20,14 @@ fn done(error: u32) -> io::Result<()> {
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
 }
-/// The line of this name.
-pub fn at_login(name: &str) -> Option<String> {
+pub enum Entry {
+    Missing,
+    Line(String),
+    /// Of another kind or longer than any that Zack writes.
+    Other,
+}
+/// What this name starts. An error says that nobody can tell.
+pub fn at_login(name: &str) -> io::Result<Entry> {
     let (key, name) = (wide(RUN), wide(name));
     let mut text = vec![0_u16; 32 * 1024];
     let mut size = size_of_val(&text[..]) as u32;
@@ -30,15 +37,20 @@ pub fn at_login(name: &str) -> Option<String> {
             HKEY_CURRENT_USER,
             key.as_ptr(),
             name.as_ptr(),
-            RRF_RT_REG_SZ,
+            // Or one with variables in it would look like a plain one.
+            RRF_RT_REG_SZ | RRF_NOEXPAND,
             null_mut(),
             text.as_mut_ptr().cast(),
             &mut size,
         )
     };
-    done(error).ok()?;
-    let end = text.iter().position(|unit| *unit == 0)?;
-    String::from_utf16(&text[..end]).ok()
+    match error {
+        ERROR_FILE_NOT_FOUND => return Ok(Entry::Missing),
+        ERROR_UNSUPPORTED_TYPE | ERROR_MORE_DATA => return Ok(Entry::Other),
+        error => done(error)?,
+    }
+    let line = text.split(|unit| *unit == 0).next().unwrap_or_default();
+    Ok(String::from_utf16(line).map_or(Entry::Other, Entry::Line))
 }
 pub fn set_at_login(name: &str, line: &str) -> io::Result<()> {
     let (key, name, line) = (wide(RUN), wide(name), wide(line));

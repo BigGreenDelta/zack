@@ -146,7 +146,7 @@ pub fn open_in(
 pub fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     const REFUSED: i32 = 5;
     const SHARED: i32 = 32;
-    for _ in 0..25 {
+    for _ in 0..75 {
         match act() {
             Err(e) if matches!(e.raw_os_error(), Some(REFUSED | SHARED)) => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -268,4 +268,38 @@ pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(plain.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::door::{Ours, dir::Dir, export, take};
+    use std::{fs, os::windows::fs::OpenOptionsExt, thread};
+    /// A scanner lets others read, and nobody can move or remove the file until it is done.
+    #[test]
+    fn a_file_that_somebody_reads_for_a_second_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("zack-held-{}", zack_proto::Id::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("a.txt");
+        fs::write(&file, "old").unwrap();
+        let hold = || {
+            let mut open = fs::OpenOptions::new();
+            let held = open.read(true).share_mode(FILE_SHARE_READ).open(&file);
+            let held = held.unwrap();
+            assert!(fs::remove_file(&file).is_err());
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(1));
+                drop(held);
+            })
+        };
+        let scanner = hold();
+        export(&Dir::open(&dir).unwrap(), "a.txt", b"new").unwrap();
+        scanner.join().unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        let scanner = hold();
+        assert!(take(&file, Ours::File(&|bytes| bytes == b"new")).unwrap());
+        scanner.join().unwrap();
+        assert!(!file.exists());
+        fs::remove_dir(&dir).unwrap();
+    }
 }

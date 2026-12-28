@@ -81,6 +81,10 @@ pub fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
 }
+/// Only Windows keeps others from a file that somebody reads.
+pub fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    act()
+}
 pub fn runnable(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }

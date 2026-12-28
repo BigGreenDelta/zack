@@ -322,11 +322,8 @@ impl Terms {
     }
     /// Its sandbox and its approvals are in the session's own record.
     fn codex_env(&mut self, env: &[(String, String)]) {
-        /// Where it lives, and what it says about itself to its children. On Windows it tells its own
-        /// background server with the two `SHUTDOWN` ones how it will be asked to end.
+        /// Where it lives, and what it says about itself to its children.
         const FINE: &[&str] = &[
-            "CODEX_DAEMON_SHUTDOWN_FILE",
-            "CODEX_DAEMON_SHUTDOWN_SOCKET",
             "CODEX_HOME",
             "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED",
             "CODEX_MANAGED_BY_BUN",
@@ -334,8 +331,11 @@ impl Terms {
             "CODEX_MANAGED_PACKAGE_ROOT",
             "CODEX_THREAD_ID",
         ];
+        /// Only on Windows: how its own background server will be asked to end.
+        const ENDS: &[&str] = &["CODEX_DAEMON_SHUTDOWN_FILE", "CODEX_DAEMON_SHUTDOWN_SOCKET"];
+        let fine = |n: &str| FINE.contains(&n) || cfg!(windows) && ENDS.contains(&n);
         let names = env.iter().map(|(name, _)| name);
-        let unknown = names.filter(|n| n.starts_with("CODEX") && !FINE.contains(&n.as_str()));
+        let unknown = names.filter(|n| n.starts_with("CODEX") && !fine(n));
         self.unknown.extend(unknown.cloned());
     }
     fn opencode(&mut self, dir: &Path, env: &[(String, String)]) {
@@ -627,12 +627,7 @@ mod tests {
             "resume --last --sandbox=read-only --no-daemon",
             "app-server --listen unix:// --analytics-default-enabled --managed-daemon",
         ] {
-            let env = [
-                ("CODEX_HOME", "/x"),
-                ("CODEX_MANAGED_BY_NPM", "1"),
-                ("CODEX_DAEMON_SHUTDOWN_SOCKET", "1"),
-                ("CODEX_DAEMON_SHUTDOWN_FILE", "/x/server.shutdown"),
-            ];
+            let env = [("CODEX_HOME", "/x"), ("CODEX_MANAGED_BY_NPM", "1")];
             assert_eq!(codex(line, &env), None, "{line}");
         }
         for line in [
@@ -655,6 +650,10 @@ mod tests {
         }
         for name in ["CODEX_SANDBOX", "CODEX_API_KEY", "CODEX_SOMETHING_NEW"] {
             assert!(codex("Hello", &[(name, "1")]).is_some(), "{name}");
+        }
+        for name in ["CODEX_DAEMON_SHUTDOWN_FILE", "CODEX_DAEMON_SHUTDOWN_SOCKET"] {
+            let known = codex("Hello", &[(name, "1")]).is_none();
+            assert_eq!(known, cfg!(windows), "{name}");
         }
     }
     #[test]

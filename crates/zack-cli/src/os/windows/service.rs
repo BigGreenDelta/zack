@@ -8,7 +8,8 @@
 use super::{
     own_group,
     process::{away, is_bound},
-    registry, tie,
+    registry::{self, Entry},
+    tie,
 };
 use crate::{
     adapters::Homes,
@@ -44,9 +45,8 @@ pub async fn start(
         return Ok(());
     }
     let known = known(store, id).at("the listener")?;
-    let name = name(id);
-    if registry::at_login(&name).as_deref() != Some(&known.line) {
-        registry::set_at_login(&name, &known.line).at("the Run key")?;
+    if at_login(store, id)?.as_ref() != Some(&known.line) {
+        registry::set_at_login(&name(id), &known.line).at("the Run key")?;
     }
     if changed || restart {
         // One that runs already would keep the new one from starting.
@@ -62,6 +62,23 @@ pub async fn start(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Err(Error::invalid("Windows does not start the listener."))
+}
+/// The line of Zack in the Run key. An error if the person or another program put something else
+/// there under this name.
+fn at_login(store: &Store, id: &str) -> Result<Option<String>> {
+    let name = name(id);
+    match registry::at_login(&name).at("the Run key")? {
+        Entry::Missing => Ok(None),
+        Entry::Line(line)
+            if known(store, id).is_ok_and(|known| known.line == line)
+                || is_ours(&line, store.root(), id) =>
+        {
+            Ok(Some(line))
+        }
+        _ => Err(Error::invalid(format!(
+            "“{name}” in the Run key of Windows is not as Zack left it. Remove that entry, then run this again"
+        ))),
+    }
 }
 /// Starts the listener again, also if the person does not want it at sign-in. It lives on when
 /// whoever asked for it ends. `None`: it is not set up here.
@@ -90,7 +107,10 @@ async fn launch(store: &Store, id: &str, known: &Known) -> Result<()> {
     if status.is_ok_and(|status| status.success()) {
         return Ok(());
     }
-    const ASK: &str = "$r = Invoke-CimMethod Win32_Process Create -Arguments @{ CommandLine = $env:ZACK_LINE }; exit $r.ReturnValue";
+    // `Invoke-CimMethod` takes up to 25 seconds below Codex, which hands on few variables: its
+    // module loads that long. This needs none and takes 0.3.
+    const ASK: &str =
+        "$r = ([wmiclass]'Win32_Process').Create($env:ZACK_LINE); exit $r.ReturnValue";
     let mut command = std::process::Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
     command.args(["-NoProfile", "-NonInteractive", "-Command", ASK]);
     terms::clean(&mut command).env("ZACK_LINE", &known.line);
@@ -98,7 +118,7 @@ async fn launch(store: &Store, id: &str, known: &Known) -> Result<()> {
     match tokio::time::timeout(Duration::from_secs(20), asked).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         _ => Err(Error::invalid(
-            "This agent ends everything that it starts, and Windows starts nothing for it.",
+            "The listener ends together with this agent, because Windows did not start it. Run zack daemon in a terminal",
         )),
     }
 }
@@ -158,6 +178,9 @@ pub fn service_file(
 ) -> Result<(PathBuf, String)> {
     let [file] = service_files(store, id, homes);
     let line = login_line(store.root(), id, exe)?;
+    if !homes.isolated {
+        at_login(store, id)?;
+    }
     Ok((file, format!("{line}\r\n{}\r\n", exe.display())))
 }
 pub fn service_files(store: &Store, id: &str, _homes: &Homes) -> [PathBuf; 1] {
@@ -190,10 +213,27 @@ fn login_line(root: &Path, id: &str, exe: &Path) -> Result<String> {
             format!("{console} --headless {}", quoted(exe))
         }
     };
+    Ok(quiet + &rest(root, id))
+}
+fn rest(root: &str, id: &str) -> String {
     let root = quoted(root);
-    Ok(format!(
-        "{quiet} --profile {id} daemon --foreground --keep {root}"
-    ))
+    format!(" --profile {id} daemon --foreground --keep {root}")
+}
+/// Whether `login_line` made this for the same listener, also if the command was in another place
+/// then or the file that knows the line is lost. Nothing else may be replaced or removed.
+fn is_ours(line: &str, root: &Path, id: &str) -> bool {
+    let start = root
+        .to_str()
+        .and_then(|root| line.strip_suffix(&rest(root, id)));
+    let is = |path: &str, name| Path::new(path).is_absolute() && Path::new(path).ends_with(name);
+    let parts: Vec<&str> = start.into_iter().flat_map(|s| s.split('"')).collect();
+    match parts[..] {
+        ["", app, " --listener"] => is(app, "zack-app.exe"),
+        ["", console, " --headless ", exe, ""] => {
+            Path::new(console) == system("conhost.exe") && is(exe, "zack.exe")
+        }
+        _ => false,
+    }
 }
 /// Runs the listener and starts it again after a crash. Its sign-in has ended, somebody stopped it
 /// or another process looks after it: then this ends as well.
@@ -238,11 +278,14 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
 /// Takes the line at sign-in away. The listener itself still runs. An error says why the system
 /// would still start it.
 pub fn end_service(store: &Store, id: &str, homes: &Homes) -> std::result::Result<(), String> {
-    let [file] = service_files(store, id, homes);
-    if homes.isolated || !file.exists() {
+    if homes.isolated {
         return Ok(());
     }
-    registry::remove_at_login(&name(id)).map_err(|e| format!("The Run key: {e}"))
+    // The file may be lost, and the line is there all the same.
+    match at_login(store, id).map_err(|e| e.to_string())? {
+        None => Ok(()),
+        Some(_) => registry::remove_at_login(&name(id)).map_err(|e| format!("The Run key: {e}")),
+    }
 }
 /// Version 1 had none on this system.
 pub fn end_earlier(_service: &str) -> Result<()> {
@@ -260,11 +303,24 @@ mod tests {
         let line = login_line(root, "p-0a1b2c3d", exe).unwrap();
         let end = r#"conhost.exe" --headless "C:\Jörg & Co\zack.exe" --profile p-0a1b2c3d daemon --foreground --keep "D:\\""#;
         assert!(line.ends_with(end), "{line}");
+        let ours = |line: &str| is_ours(line, root, "p-0a1b2c3d");
+        assert!(ours(&line));
+        assert!(!is_ours(&line, root, "p-0a1b2c3e"));
+        assert!(!is_ours(&line, Path::new(r"C:\"), "p-0a1b2c3d"));
+        for (from, to) in [
+            (r"Co\zack.exe", r"Co\my.exe"),
+            ("conhost", "launcher"),
+            ("--foreground", "--foreground --more"),
+        ] {
+            assert!(!ours(&line.replace(from, to)), "{to}");
+        }
+        assert!(!ours(&format!("cmd /c {line}")) && !ours(&format!("{line} & x")));
         let dir = std::env::temp_dir().join(format!("zack-line-{}", zack_proto::Id::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("zack-app.exe"), "").unwrap();
         let line = login_line(root, "p-0a1b2c3d", &dir.join("zack.exe")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+        assert!(ours(&line));
         let end =
             r#"zack-app.exe" --listener --profile p-0a1b2c3d daemon --foreground --keep "D:\\""#;
         assert!(line.ends_with(end), "{line}");

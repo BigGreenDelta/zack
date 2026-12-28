@@ -342,9 +342,11 @@ pub async fn start_detached(
         Err(e) => return Err(e),
     }
     // Where a listener would end together with whoever starts it here, only the system can do it.
-    if socket.is_none()
-        && let Some(asked) = service::wake(store, id).await
-        && asked.is_ok()
+    let asked = match socket {
+        None => service::wake(store, id).await,
+        Some(_) => None,
+    };
+    if let Some(Ok(())) = asked
         && let Some(status) = wait_ready(store, id, &path).await
     {
         return Ok(status);
@@ -361,11 +363,16 @@ pub async fn start_detached(
         .stderr(Stdio::null());
     os::own_group(&mut command);
     fork::patiently(|| command.spawn()).at(exe.display())?;
-    wait_ready(store, id, &path).await.ok_or_else(|| {
+    let ready = wait_ready(store, id, &path).await.ok_or_else(|| {
         Error::invalid(format!(
             "The listener did not start. To see why, run zack daemon --foreground --profile {id}"
         ))
-    })
+    });
+    match asked {
+        // It works, but only as long as the agent does, and nobody else would say so.
+        Some(Err(why)) if cfg!(windows) => ready.and(Err(why)),
+        _ => ready,
+    }
 }
 
 /// An error says what is missing, for the connect report. A listener that starts on its own is

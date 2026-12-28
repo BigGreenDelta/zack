@@ -125,7 +125,8 @@ pub async fn read_secret(prompt: &str) -> Result<Secret> {
 }
 /// Drops the line break that `echo` adds to a single line. Multi-line values keep theirs.
 pub fn read_pipe(input: impl Read) -> Result<Zeroizing<Vec<u8>>> {
-    let limit = MAX_SECRET + 3;
+    // Room for all that goes again below, and for one byte that says that it is too long.
+    let limit = MAX_SECRET + "\u{feff}\r\n".len() + 1;
     let mut bytes = Zeroizing::new(Vec::with_capacity(limit + 1));
     input
         .take(limit as u64)

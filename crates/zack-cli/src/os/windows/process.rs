@@ -359,12 +359,20 @@ impl Paused {
     }
     /// An error means that nobody knows whether it began.
     pub async fn go(&mut self) -> io::Result<()> {
+        let thread = only_thread(self.pid)?;
         self.job.release()?;
-        resume(self.pid)
+        // SAFETY: the handle is open.
+        if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+            let why = io::Error::last_os_error();
+            // One that never begins would look busy for ever.
+            self.job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+            return Err(why);
+        }
+        Ok(())
     }
 }
 /// It has one thread, because it has not begun yet.
-fn resume(pid: u32) -> io::Result<()> {
+fn only_thread(pid: u32) -> io::Result<OwnedHandle> {
     // SAFETY: this takes numbers and gives a new handle or none.
     let list = unsafe { owned(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) }?;
     let mut entry = THREADENTRY32 {
@@ -376,13 +384,7 @@ fn resume(pid: u32) -> io::Result<()> {
     while more != 0 {
         if entry.th32OwnerProcessID == pid {
             // SAFETY: this takes numbers and gives a new handle or none.
-            let thread =
-                unsafe { owned(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)) }?;
-            // SAFETY: the handle is open.
-            return match unsafe { ResumeThread(thread.as_raw_handle()) } {
-                u32::MAX => Err(io::Error::last_os_error()),
-                _ => Ok(()),
-            };
+            return unsafe { owned(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)) };
         }
         // SAFETY: the same.
         more = unsafe { Thread32Next(list.as_raw_handle(), &mut entry) };
