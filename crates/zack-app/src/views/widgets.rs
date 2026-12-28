@@ -661,41 +661,39 @@ pub fn whole(s: &State, text: &str) -> String {
             t.replace(&w.name, &w.name.replace('-', "\u{2011}"))
         })
 }
-/// Agents write Markdown. On a card its words count, so the signs around bold words and before a
-/// heading go.
-pub fn spoken(text: &str) -> String {
-    let line = |line: &str| {
-        let marks = line.len() - line.trim_start_matches('#').len();
-        let heading = line[marks..].strip_prefix(' ');
-        let line = heading.filter(|_| (1..=6).contains(&marks)).unwrap_or(line);
-        let (mut out, mut rest) = (String::new(), line);
-        while let Some(at) = rest.find("**") {
-            let before = rest[..at].chars().next_back();
-            let before = before.or_else(|| out.chars().next_back());
-            let after = &rest[at + 2..];
-            // "2**10**2" is no bold word.
-            let end = after.find("**").filter(|end| {
-                let (word, next) = (&after[..*end], after[end + 2..].chars().next());
-                !word.is_empty()
-                    && word.trim() == word
-                    && !before.is_some_and(char::is_alphanumeric)
-                    && !next.is_some_and(char::is_alphanumeric)
-            });
-            out.push_str(&rest[..at]);
-            match end {
-                Some(end) => {
-                    out.push_str(&after[..end]);
-                    rest = &after[end + 2..];
-                }
-                None => {
-                    out.push_str("**");
-                    rest = after;
-                }
+/// Agents write Markdown. A row in a list has room for a few words, so the signs around bold words and
+/// before a heading go. Only for a glance: whoever agrees to a text sees it as it is.
+pub fn glance(text: &str) -> String {
+    let marks = text.len() - text.trim_start_matches('#').len();
+    let heading = text[marks..].strip_prefix(' ');
+    let mut rest = heading.filter(|_| (1..=6).contains(&marks)).unwrap_or(text);
+    let mut out = String::new();
+    while let Some(at) = rest.find("**") {
+        let before = rest[..at].chars().next_back();
+        let before = before.or_else(|| out.chars().next_back());
+        let after = &rest[at + 2..];
+        // "2**10**2" is no bold word, and neither is a part of "src/**/*.rs and dist/**/*.js".
+        let end = after.find("**").filter(|end| {
+            let (word, next) = (&after[..*end], after[end + 2..].chars().next());
+            !word.is_empty()
+                && word.trim() == word
+                && before.is_none_or(|c| c.is_whitespace() || "(\"'„“‚‘".contains(c))
+                && next.is_none_or(|c| c.is_whitespace() || ".,:;!?)\"'“”‘’".contains(c))
+        });
+        out.push_str(&rest[..at]);
+        match end {
+            Some(end) => {
+                out.push_str(&after[..end]);
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str("**");
+                rest = after;
             }
         }
-        out + rest
-    };
-    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+    }
+    let all = out + rest;
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 /// Table screens: flush with the header's title, 8 beside the rows, which pad 8 themselves.
 pub fn tables(key: &str) -> (El, El) {

@@ -238,7 +238,9 @@ impl Handle {
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
-        let _ = self.tx.send(Cmd::Drafts(drafts));
+        if self.tx.send(Cmd::Drafts(drafts)).is_ok() {
+            self.hurry.notify_one();
+        }
     }
     /// The worker ended, so waiting any longer saves nothing.
     pub fn gone(&self) -> bool {
@@ -1382,6 +1384,9 @@ impl Worker {
         if let Err(e) = &push {
             tracing::warn!("local queue: {e}");
             return false;
+        }
+        if let Some(d) = &mut self.seen_drafts {
+            store::left_field(d, p);
         }
         self.unsent.insert(p.key.clone())
     }
@@ -3071,7 +3076,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 r.data["state"].as_str(),
                 Some("pending" | "pending_release")
             );
-            open && r.data["from"] == a.id.as_str()
+            // Without a card nobody here can answer it.
+            open && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
         });
         let caps = a.data["capabilities"].as_array().into_iter().flatten();
         db.agents.push(Agent {

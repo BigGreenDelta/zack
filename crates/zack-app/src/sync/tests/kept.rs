@@ -870,6 +870,10 @@ fn added(ui: &mut Window, fake: &Mutex<Fake>, titles: &[&str]) -> Vec<String> {
     let add = |title: &&str| {
         run(ui, Act::New((*title).into()));
         run(ui, Act::Create);
+        // At once where it stays, and with nothing that nobody wrote.
+        let new = ui.state.db.issues.iter().find(|i| i.title == **title);
+        let new = new.map(|i| (i.stored, i.desc.as_str()));
+        assert_eq!(new, Some((Stored::Triage, "")), "{title}");
         wait(ui, title, |s| {
             s.db.issues.iter().any(|i| i.title == **title)
         });
@@ -1191,4 +1195,204 @@ fn a_field_on_a_screen_is_on_the_disk_after_the_next_action() {
     lands(&device, "the contact", |d| {
         ["TypedComment", "TypedAnswer", "TypedContact"].map(|w| d.contains(w)) == [true; 3]
     });
+}
+/// The caret stands in this field, at the end, and a person types. Then they pause, and no action of
+/// any kind follows. The app hears every handler, as the real one does.
+fn types_and_pauses(ui: &mut Window, key: &'static str, words: &str) {
+    ui.poll = Some(State::poll);
+    ui.frame(0.0);
+    ui.update(|_, tx| tx.focus(key, false));
+    ui.frame(1.0 / 60.0);
+    types(ui, words);
+    for _ in 0..90 {
+        ui.frame(1.0 / 60.0);
+    }
+    ui.poll = None;
+}
+/// The app can end at any moment. What somebody typed is there again, although nothing happened after
+/// the last letter: no click, no Esc and no other screen.
+#[test]
+fn what_somebody_types_outlives_a_crash_without_another_action() {
+    let answer = |s: &State| s.reply.values().next().map(|e| e.text.clone());
+    for (n, (name, open, field)) in DIALOGS.into_iter().enumerate() {
+        let (_fake, device, mut ui) = open_window();
+        ui.hooks.on_key_capture = Some(crate::keys::capture);
+        wait(&mut ui, "a list", |s| s.current);
+        run(&mut ui, open());
+        let key = ["new-title", "newp-title", "question-input"][n];
+        types_and_pauses(&mut ui, key, WORDS);
+        assert_eq!(field(&mut ui.state).text, WORDS, "{name}");
+        lands(&device, name, |d| d.contains(WORDS));
+        let mut ui = died(&device, ui);
+        wait(&mut ui, name, |s| s.ov.is_some());
+        assert_eq!(field(&mut ui.state).text, WORDS, "{name}");
+    }
+
+    let (_fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
+    types_and_pauses(&mut ui, "contact-note", "TypedNote");
+    lands(&device, "the note", |d| d.contains("TypedNote"));
+    run(&mut ui, Act::Open("Z-42".into()));
+    types_and_pauses(&mut ui, "comment", "TypedComment");
+    lands(&device, "the comment", |d| d.contains("TypedComment"));
+    run(&mut ui, Act::Go(crate::state::Screen::Inbox));
+    types_and_pauses(&mut ui, "reply", "TypedAnswer");
+    lands(&device, "the answer", |d| d.contains("TypedAnswer"));
+    let mut ui = died(&device, ui);
+    assert_eq!(answer(&ui.state).as_deref(), Some("TypedAnswer"));
+    run(&mut ui, Act::Open("Z-42".into()));
+    assert_eq!(ui.state.comment.text, "TypedComment");
+    run(&mut ui, Act::OpenProject("checkout".into()));
+    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
+    assert_eq!(ui.state.contacts.note.text, "TypedNote");
+}
+/// A title, a description and the details of a contact are saved once their field is left. A crash
+/// leaves it too: the next start saves the words, once, and says so.
+#[test]
+fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Open("Z-42".into()));
+    types_and_pauses(&mut ui, "issue-title", " TypedTitle");
+    types_and_pauses(&mut ui, "issue-desc", " TypedText");
+    lands(&device, "the issue", |d| {
+        d.contains("TypedTitle") && d.contains("TypedText")
+    });
+    assert!(sent::<Value>(&fake, "issue.update").is_empty(), "too early");
+    let mut ui = died(&device, ui);
+    wait(&mut ui, "the issue", |s| {
+        s.queued == 0 && !sent::<Value>(&fake, "issue.update").is_empty()
+    });
+    assert!(toasted(&ui.state, "Z-42 edited"));
+    lands(&device, "nothing twice", str::is_empty);
+    let all: Vec<Value> = sent(&fake, "issue.update");
+    assert_eq!(all.len(), 1, "{all:?}");
+    let [title, body] = ["title", "body"].map(|k| all[0]["patch"][k].as_str().unwrap());
+    assert!(title.ends_with(" TypedTitle") && title.starts_with(|c: char| c != ' '));
+    assert!(body.contains("TypedText"), "{body}");
+    assert_eq!(all[0]["expected"], "4", "the version it was typed on");
+
+    run(&mut ui, Act::OpenProject("checkout".into()));
+    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
+    types_and_pauses(&mut ui, "contact-name", " TypedName");
+    lands(&device, "the contact", |d| d.contains("TypedName"));
+    assert!(sent::<Value>(&fake, "contact.save").is_empty(), "too early");
+    let mut ui = died(&device, ui);
+    wait(&mut ui, "the contact", |s| {
+        s.queued == 0 && !sent::<Value>(&fake, "contact.save").is_empty()
+    });
+    lands(&device, "nothing twice", str::is_empty);
+    let all: Vec<Value> = sent(&fake, "contact.save");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["name"], "Lena Vogt TypedName");
+    assert!(
+        all[0].get("company").is_none(),
+        "only what was typed: {all:?}"
+    );
+    // The next start has nothing left to do.
+    let ui = died(&device, ui);
+    assert_eq!(sent::<Value>(&fake, "contact.save").len(), 1);
+    drop(ui);
+}
+/// The answer to the last save is still on its way, for up to half a minute, and the person types on
+/// in the same field. The disk does not wait for the network.
+#[test]
+fn what_is_typed_after_a_save_is_on_the_disk_before_its_answer() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Open("Z-42".into()));
+    fake.lock().unwrap().hold = Some("issue.update");
+    types_and_pauses(&mut ui, "issue-desc", " SecondLastWord");
+    ui.update(|s, _| s.commit_inspector());
+    wait(&mut ui, "the first save on its way", |_| {
+        !fake.lock().unwrap().hung.is_empty()
+    });
+    types_and_pauses(&mut ui, "issue-desc", " NowAfter");
+    lands(&device, "the words after the save", |d| {
+        d.contains("SecondLastWord NowAfter")
+    });
+    fake.lock().unwrap().hold = None;
+    let mut ui = died(&device, ui);
+    let last = |f: &Mutex<Fake>| sent::<Value>(f, "issue.update").pop();
+    wait(&mut ui, "both saves", |s| {
+        s.queued == 0 && last(&fake).is_some_and(|w| w["patch"].to_string().contains("NowAfter"))
+    });
+    lands(&device, "nothing twice", str::is_empty);
+}
+/// The words are what the issue says by now, because another window saved them. Nothing is sent, and
+/// they do not wait for a later start, when the issue may say something newer.
+#[test]
+fn a_field_that_needs_no_save_any_more_is_forgotten_at_once() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    let issue = ui.state.db.issue("Z-42").unwrap();
+    let (r, title) = (issue.remote.clone().unwrap(), issue.title.clone());
+    let lena = ui.state.db.contact(C1).unwrap().name.clone();
+    drop(ui);
+    let fields = json!([
+        {"issue": r.id, "on": [r.id, r.rev], "patch": {"title": title}, "seen": null},
+        {"contact": C1, "fields": [lena, null, null, null], "seen": null}]);
+    let local = json!({"op": "drafts", "input": {"fields": fields}, "joins": null});
+    let db = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    let row = "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES('drafts',?1,'{}')";
+    db.execute(row, [local.to_string()]).unwrap();
+    drop(db);
+    let mut ui = window(&device);
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    wait(&mut ui, "a list", |s| {
+        s.db.issue("Z-42").is_some() && s.current
+    });
+    lands(&device, "nothing", str::is_empty);
+    for op in ["issue.update", "contact.save"] {
+        assert!(sent::<Value>(&fake, op).is_empty(), "{op}");
+    }
+}
+/// The source of refused evidence is corrected in the open form. The newest words win over those the
+/// refusal brought.
+#[test]
+fn corrected_evidence_outlives_a_crash_in_its_open_form() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    refuse(&fake, "page.save");
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    wait(&mut ui, "the refusal", |s| s.kept().is_some());
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(given(&ui), [WORDS, "Z-1"]);
+    let form = format!("{:?}", ui.state.ov);
+    types_and_pauses(&mut ui, "proof-note", " corrected");
+    assert_eq!(format!("{:?}", ui.state.ov), form);
+    let typed = ui.state.evidence.text.clone();
+    assert!(typed.contains("corrected"), "{typed}");
+    lands(&device, "the correction", |d| d.contains("corrected"));
+    let mut ui = died(&device, ui);
+    if ui.state.ov.is_none() {
+        wait(&mut ui, "the refusal", |s| {
+            s.ov.is_some() || s.kept().is_some()
+        });
+    }
+    if ui.state.ov.is_none() {
+        run(&mut ui, Act::Wiki(Do::Again));
+    }
+    assert_eq!(given(&ui), [&*typed, "Z-1"]);
+}
+/// Somebody who only looks at a field, or has stopped typing, wakes nothing.
+#[test]
+fn a_caret_alone_writes_nothing_and_wakes_nothing() {
+    let (_fake, device, mut ui) = open_window();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    wait(&mut ui, "a list", |s| s.current);
+    run(&mut ui, Act::Open("Z-42".into()));
+    types_and_pauses(&mut ui, "comment", "TypedComment");
+    lands(&device, "the comment", |d| d.contains("TypedComment"));
+    let idle = |s: &State| !s.waits_for_drafts();
+    assert!(idle(&ui.state), "it was written and asks again");
+    ui.poll = Some(State::poll);
+    for _ in 0..90 {
+        ui.frame(1.0 / 60.0);
+        assert!(idle(&ui.state));
+    }
 }

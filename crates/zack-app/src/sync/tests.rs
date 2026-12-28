@@ -1021,12 +1021,19 @@ impl Fake {
                     .map(|r| r.data.clone())
             })
         };
+        // Every issue has a number of its own, the one of its row if there is one already.
+        let number = || {
+            let row = self.more.iter().find(|r| r.id == id);
+            let new = self.written.values().filter(|r| r["number"].is_u64());
+            row.and_then(|r| r.data["number"].as_u64())
+                .unwrap_or(45 + new.count() as u64)
+        };
         let (mut row, fields) = match op {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
             "project.save" => (json!({}), input),
             "page.save" => (json!({"author":actor,"updated_at":AT,"links":[],"backlinks":[]}), input),
-            "issue.create" => (json!({"number":45,"status":"triage","priority":"none","scope":"workspace",
+            "issue.create" => (json!({"number":number(),"status":"triage","priority":"none","scope":"workspace",
                 "creator":actor,"updated_at":AT}), &input["fields"]),
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
@@ -1839,9 +1846,16 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     // still work, and must not open the window again.
     std::fs::write(device.0.join("profile.json"), "{").unwrap();
     fake.lock().unwrap().seen.clear();
-    h.undo(vec![]);
-    until(&mut h, &mut rest, |n| matches!(n, News::Locked(_)));
-    until(&mut h, &mut rest, |n| matches!(n, News::Link { .. }));
+    (_, _) = (rest.clear(), h.drain());
+    // It says why it is closed once, not again for every round. The first round to end may have begun
+    // before the file changed, the second one has read it.
+    for _ in 0..2 {
+        h.undo(vec![]);
+        until(&mut h, &mut rest, |n| {
+            assert!(!matches!(n, News::Db(_)), "it opened again");
+            matches!(n, News::Link { .. })
+        });
+    }
     // The last question about the other login may still have been on its way.
     let mut old = asked(&fake, "old-token");
     old.retain(|line| line != "GET /api/v1/stream");

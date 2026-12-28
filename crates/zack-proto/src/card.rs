@@ -598,7 +598,7 @@ fn signs(text: &str) -> impl Iterator<Item = (char, Sign)> {
             let tags = FLAGS.iter().find(|tags| rest.as_str().starts_with(**tags));
             flag = tags.map_or(0, |tags| tags.chars().count());
         }
-        coloured = c == '\u{fe0f}' && sign == Sign::Plain;
+        coloured = c == '\u{fe0f}' && sign == Sign::Plain && before.is_some_and(emoji);
         before = Some(c);
         Some((c, sign))
     })

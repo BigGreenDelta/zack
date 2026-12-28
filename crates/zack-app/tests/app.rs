@@ -281,18 +281,51 @@ fn a_long_question_leaves_room_for_the_others_in_the_list() {
     assert!(rows.iter().all(|r| r[3] < 120.0), "{rows:?}");
 }
 
+/// A row leaves out the signs of Markdown where they are nothing else. The card shows every letter
+/// that somebody agrees to: "# " before a line can be what keeps a command from running.
 #[test]
-fn a_card_shows_words_and_not_the_signs_around_them() {
-    use zack_app::views::widgets::spoken;
-    assert_eq!(spoken("## Costs\n**Friday:** none"), "Costs\nFriday: none");
+fn a_row_leaves_signs_out_and_a_card_never_does() {
+    use zack_app::views::widgets::glance;
+    let short = glance("## Costs\n**Friday:** none, (**really**)");
+    assert_eq!(short, "Costs Friday: none, (really)");
     for same in [
         "2**10**2",
         "a ** b ** c",
         "#318 is red",
         "**open",
-        "a\n\nb ",
+        "Delete src/**/*.rs and dist/**/*.js?",
+        "Run `rm -rf ./**` and `rm -rf /tmp/**`?",
+        "(a)**(b) + (c)**(d)",
+        "Card ****-****",
+        "Deploy this? # DRY_RUN=true",
     ] {
-        assert_eq!(spoken(same), same);
+        assert_eq!(glance(same), same);
+    }
+    let mut ui = Ui::new();
+    let raw = "Deploy with **this** file?\n# DRY_RUN=true\nrm -rf ./**";
+    let a = &mut ui.0.state.db.inbox[0];
+    (a.q, a.cx) = (raw.into(), raw.replace("Deploy", "Context"));
+    let id = a.id.clone();
+    ui.0.update(|s, tx| s.run(Act::Item(id), tx));
+    ui.0.frame(0.5);
+    let all = ui.0.elements();
+    let drawn = |t: &str| all.iter().any(|e| e.text.as_deref() == Some(t));
+    assert!(drawn(raw), "the question");
+    assert!(drawn(&raw.replace("Deploy", "Context")), "the context");
+}
+
+/// An agent may ask about no issue. Then none is blocked when the question is closed.
+#[test]
+fn closing_a_question_names_only_an_issue_that_is_there() {
+    for (about, said) in [
+        ("Z-42", "Closed without an answer. Z-42 is blocked."),
+        ("", "Closed without an answer."),
+    ] {
+        let mut state = State::mock();
+        state.db.inbox[0].issue = about.into();
+        let mut ui = Ui::of(state, 1440.0, 900.0);
+        ui.keys("e");
+        assert_eq!(ui.s().toast.as_ref().unwrap().text, said);
     }
 }
 

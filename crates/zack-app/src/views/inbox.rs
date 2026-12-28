@@ -329,7 +329,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
         format!("{}, {}", s.db.called(issue), s.db.name(from))
     };
     // Enough to know which one it is. The card beside it has the rest.
-    let glance = spoken(q).split_whitespace().collect::<Vec<_>>().join(" ");
+    let glance = glance(q);
     let e = e
         .child(badge(s, from))
         .child(
@@ -470,8 +470,9 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     } else {
         head.child(issue_chip(s, &a.issue, false))
     };
+    // Letter by letter what the answer is for: a sign left out could turn a command into another one.
     // The words have a key of their own for every version.
-    let words = upper.text("question", &whole(s, &spoken(&a.q)), QUESTION, t.ink);
+    let words = upper.text("question", &whole(s, &a.q), QUESTION, t.ink);
     let words = s.watch(a, col().child(words.role("heading")));
     let question = col().key("asked").mb(6.0).child(words);
     let mut top = if fit.short {
@@ -481,7 +482,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     }
     .child(match &a.suggested {
         Some(x) => changes(upper, x, room),
-        None => upper.text("context", &whole(s, &spoken(&a.cx)), CONTEXT, t.ink2),
+        None => upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
     });
     top = match a.kind {
         AskKind::Handoff => top
