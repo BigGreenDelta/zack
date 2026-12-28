@@ -1153,7 +1153,7 @@ async fn insert(
 ) -> Result<Record, ErrorCode> {
     sqlx::query(
         "INSERT INTO requests(workspace_id,id,created_at,kind,requester_id,requester_connection_id,target_id,issue_id,state,body,deadline)
-         VALUES($1,$2,clock_timestamp(),$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+         VALUES($1,$2,clock_timestamp(),$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(viewer.workspace)
     .bind(new.id)
