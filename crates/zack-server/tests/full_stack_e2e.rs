@@ -919,7 +919,6 @@ type SignedIn = (
 );
 /// `first` is what a shell does before it becomes the command. Without it there is no command.
 async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> SignedIn {
-    use zack_app::signin;
     fs::create_dir_all(home.0.join(".claude")).unwrap();
     fs::create_dir_all(home.0.join(".codex")).unwrap();
     let root = home.0.join("zack");
@@ -935,10 +934,14 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
     );
     fs::write(&cli, script).unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    app_sign_in_with(stack, root, first.map(|_| cli)).await
+}
+async fn app_sign_in_with(stack: &Stack, root: PathBuf, cli: Option<PathBuf>) -> SignedIn {
+    use zack_app::signin;
     let options = signin::Options {
         origin: stack.origin.clone(),
         root,
-        cli: first.map(|_| cli),
+        cli,
         second: Duration::from_secs(1),
     };
     let handle = signin::start(options, || {}).unwrap();
@@ -1091,6 +1094,12 @@ async fn an_unclear_answer_about_the_agents_is_never_taken_for_nobody() {
         (note.as_deref(), still_open(&own).as_deref()),
         (Some(text), Some(text))
     );
+    // One that does not even start says why, now and at the next start.
+    let cli = home.0.join("no-such-command");
+    let (_, _, note) = app_sign_in_with(&stack, home.0.join("zack"), Some(cli.clone())).await;
+    let why = format!("{text} {} does not start: No such file", cli.display());
+    assert!(note.as_deref().unwrap().starts_with(&why), "{note:?}");
+    assert_eq!(still_open(&own), note);
     let (_, _, note) = app_sign_in(&stack, &home).await;
     assert_eq!((note, still_open(&own)), (None, None));
 

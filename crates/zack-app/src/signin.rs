@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use tokio::sync::mpsc as chan;
+use zack_proto::fork;
 
 const CLIENT: &str = "zack-app";
 type Wait = std::time::Duration;
@@ -178,16 +179,19 @@ impl Drop for Agents {
     }
 }
 impl Agents {
-    fn start(cli: &Path, options: &Options) -> Option<Self> {
-        let mut child = Command::new(cli)
+    /// The command may be new here, put there by an installer or an update a moment ago. The error is
+    /// for the person.
+    fn start(cli: &Path, options: &Options) -> Result<Self, String> {
+        let mut command = Command::new(cli);
+        command
             .args(["connect", "--json", "--url", &options.origin])
             .env("ZACK_HOME", &options.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let out = child.stdout.take()?;
+            .stderr(Stdio::null());
+        let failed = |e: std::io::Error| format!("{} does not start: {e}.", cli.display());
+        let mut child = fork::patiently(|| command.spawn()).map_err(failed)?;
+        let out = child.stdout.take().ok_or("The command has no output.")?;
         let (tx, lines) = chan::unbounded_channel();
         std::thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -198,7 +202,7 @@ impl Agents {
                 }
             }
         });
-        Some(Self { child, lines })
+        Ok(Self { child, lines })
     }
     /// The command compares this person with the one that its agents act for.
     fn tell(&mut self, person: &str) {
@@ -215,10 +219,9 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let origin = &options.origin;
     let http = http_client(origin)?;
     let had = agents_here(&options.root);
-    let mut agents = options
-        .cli
-        .as_ref()
-        .and_then(|cli| Agents::start(cli, options));
+    let mut problems = vec![];
+    let agents = options.cli.as_ref().map(|cli| Agents::start(cli, options));
+    let mut agents = agents.and_then(|started| started.map_err(|why| problems.push(why)).ok());
     // The agents ask first. The person's request names theirs, and one approval decides both.
     let first = match &mut agents {
         Some(a) => a.next(options.second * 20).await,
@@ -227,7 +230,6 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let with = first
         .as_ref()
         .and_then(|e| e["device_code"].as_str().map(str::to_owned));
-    let mut problems = vec![];
     problems.extend(first.as_ref().and_then(problem));
     // For whom the agents act until now, when they already have a sign-in.
     let before = first.filter(|e| e.get("person").is_some());
@@ -570,7 +572,7 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
         return;
     }
     // A second window must not spend the same token.
-    let Ok(lock) = private(&path.with_file_name("profile.lock")) else {
+    let Ok(lock) = private(&path.with_file_name("profile.lock")).map(fork::Held::new) else {
         return;
     };
     if lock.try_lock().is_err() {
@@ -637,5 +639,41 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
     if over(&v) {
         v["refresh_token"] = "".into();
         let _ = save(path, &v);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// An installer or an update wrote the command a moment ago. Another thread that starts a program
+    /// just then still has it open for writing.
+    #[tokio::test]
+    async fn a_new_command_starts_and_any_other_one_says_why_not() {
+        let dir = std::env::temp_dir().join(format!("zack-signin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let options = Options {
+            origin: "http://127.0.0.1:1".into(),
+            root: dir.join("zack"),
+            cli: None,
+            second: Wait::from_secs(1),
+        };
+        let cli = dir.join("command");
+        let mode = |m| std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(m)).unwrap();
+        std::fs::write(&cli, "#!/bin/sh\necho '{\"event\":\"done\"}'\n").unwrap();
+        mode(0o700);
+        let open = std::fs::OpenOptions::new().append(true).open(&cli).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Wait::from_millis(100));
+            drop(open);
+        });
+        let mut agents = Agents::start(&cli, &options).unwrap_or_else(|why| panic!("{why}"));
+        let said = agents.next(Wait::from_secs(20)).await.unwrap();
+        assert_eq!(said["event"], "done");
+        mode(0o600);
+        let why = Agents::start(&cli, &options).err().unwrap();
+        assert!(why.contains("command does not start: Permission"), "{why}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

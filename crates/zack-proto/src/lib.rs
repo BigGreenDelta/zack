@@ -1,5 +1,6 @@
 pub mod dto;
 pub mod fixtures;
+pub mod fork;
 pub mod fsm;
 pub mod place;
 pub mod registry;
