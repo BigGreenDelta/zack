@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn a_link_waits_for_the_workspace() {
         let mut s = State::mock();
-        let who = std::mem::take(&mut s.db.who);
+        let who = std::mem::replace(&mut s.db.who, vec![].into());
         // Nothing listens there, so the workspace never arrives by itself.
         let login = crate::sync::Login {
             origin: "http://127.0.0.1:1".into(),
