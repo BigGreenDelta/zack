@@ -69,18 +69,21 @@ pub(super) fn front(s: &State, token: Option<&str>) {
         }
     }
 }
-/// Goes there once the workspace is known and no dialog holds unsent text. Says so if that is later.
+/// Goes there once the workspace is known, and says so if that is later. An open dialog closes and
+/// keeps its text. Only a choice between two versions has to be made first.
 pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
     front(s, token);
     if link == Link::Front {
         return;
     }
     s.shell.link = Some(link);
-    poll(s, tx);
+    go(s, true, tx);
     let later = match &s.shell.link {
         None => return,
-        Some(_) if s.holding() => "The link opens once you finish or close this dialog",
+        Some(_) if s.deciding() => "The link opens once you finish or close this dialog",
         Some(_) if s.welcome.is_some() => "The link opens once you are signed in",
+        // The disk did not take what is typed, and that was said.
+        Some(_) if s.holding() => return,
         Some(_) if s.offline => "The link opens once Zack is connected",
         Some(_) => return,
     };
@@ -90,11 +93,15 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
 
 /// Follows a link that waited. True if the screen changed.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    go(s, false, tx)
+}
+/// `now`: somebody opens the link at this moment. One that comes later interrupts nobody who types.
+fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
     // Behind the sign-in is no workspace yet, or one that nobody sees.
     if s.welcome.is_some() || s.live.is_some() && s.db.who.is_empty() {
         return false;
     }
-    if s.holding() {
+    if s.deciding() || s.holding() && !now {
         return false;
     }
     let Some(link) = s.shell.link.take() else {
@@ -122,7 +129,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         ),
         Link::Project(id) => (
             "This project is not in your workspace",
-            s.db.projects.iter().any(|p| p.id == *id),
+            s.db.project(id).is_some(),
         ),
         Link::Page(id) => (
             "This page is not in your workspace",
@@ -131,6 +138,11 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     };
     if !here {
         s.say(missing, ToastAct::None);
+        s.arm(tx);
+        return true;
+    }
+    if !s.lay_all() {
+        s.shell.link = Some(link);
         s.arm(tx);
         return true;
     }
@@ -250,7 +262,7 @@ mod tests {
         opened(&mut s, "zack://wiki", &mut tx);
         assert_eq!(s.screen, Screen::Wiki);
     }
-    /// Every dialog, every way to navigate: what was typed is still there, and the link follows later.
+    /// Every dialog, every way to navigate: the place opens, and the text is back with its dialog.
     #[test]
     fn unsent_text_survives_every_way_to_navigate() {
         use crate::state::Overlay;
@@ -292,23 +304,34 @@ mod tests {
                 fill(&mut s);
                 let before = format!("{:?}", s.ov);
                 go(&mut s, &mut tx);
-                assert_eq!(format!("{:?}", s.ov), before, "{open:?} {way}");
-                assert!(s.holding(), "{open:?} {way}");
                 let left = s.unsent().map(|u| u.words()).unwrap_or_default();
                 assert_eq!(left.trim_end_matches(" is"), what, "{way}");
-                assert_eq!(s.screen, Screen::Inbox, "{open:?} {way}");
-                // The person closes the dialog. Only now the link may go on.
-                s.run(Act::CloseOverlay, &mut tx);
-                assert!(s.shell.link.is_none());
+                assert!(s.shell.link.is_none(), "{open:?} {way}");
                 assert_eq!(s.open.is_some(), way == "link", "{open:?} {way}");
+                assert_eq!(s.screen == Screen::Wiki, way == "menu", "{open:?} {way}");
+                // Nothing opened, or the same dialog once more: it is still there.
+                let stays = ["front", "missing"].contains(&way)
+                    || (way, what) == ("new", "new issue")
+                    || (way, what) == ("project", "new project")
+                    || (way, what) == ("connect", "");
+                let now = format!("{:?}", s.ov);
+                assert_eq!(now == before, stays, "{open:?} {way}: {now}");
+                s.run(Act::CloseOverlay, &mut tx);
+                s.run(open.clone(), &mut tx);
+                assert_eq!(format!("{:?}", s.ov), before, "{open:?} {way}");
+                let fields = [&s.draft.title, &s.draft.desc, &s.question, &s.server];
+                let back = fields.iter().any(|e| e.text.eq_ignore_ascii_case("mine"));
+                assert!(back && s.holding(), "{open:?} {way}");
             }
         }
         // A menu of the dialog is part of it.
         let (mut s, mut tx) = (State::mock(), Tx::default());
         s.run(Act::New("Mine".into()), &mut tx);
         s.run(Act::DraftMenu(crate::state::Prop::Who), &mut tx);
-        opened(&mut s, "zack://inbox", &mut tx);
-        assert!(matches!(s.ov, Some(Overlay::Menu(_))) && s.draft.title.text == "Mine");
+        opened(&mut s, "zack://wiki", &mut tx);
+        assert!(s.ov.is_none() && s.screen == Screen::Wiki);
+        s.run(Act::New(String::new()), &mut tx);
+        assert!(matches!(s.ov, Some(Overlay::NewIssue)) && s.draft.title.text == "Mine");
     }
     #[test]
     fn a_comment_waits_at_its_issue() {
