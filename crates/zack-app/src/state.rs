@@ -1911,12 +1911,13 @@ impl State {
                 | Act::Retry(_)
                 | Act::Undo { .. }
                 | Act::CopyPrompt
+                | Act::CopyDraft
                 | Act::CopyLink(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
-        );
+        ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         if !stays && self.holding() {
             return self.say("Finish or close this dialog first", ToastAct::None);
         }
