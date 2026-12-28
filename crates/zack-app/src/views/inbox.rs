@@ -2,7 +2,8 @@
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::{ACCESS, Act, State, access_label};
+use crate::state::{ACCESS, Act, Sheet, State, access_label};
+use crate::theme::Tokens;
 use rune::text::measure;
 use rune::{Color, El, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use zack_proto::card::Offer;
@@ -75,7 +76,34 @@ pub fn view(s: &State, width: f32) -> El {
         .pb(24.0)
         .items_center()
         .child(body);
-    page.child(list).child(s.frame(pane))
+    // Always the same place in the tree, so nothing on the card starts anew when the line goes.
+    let mut side = col().grow(1.0).min_w(0.0).min_h(0.0).child(s.frame(pane));
+    if ask.is_some() && s.unread() {
+        side = side.child(read_on(t));
+    }
+    page.child(list).child(side)
+}
+
+/// What Enter does while some of the question has not been in sight. The answers may be out of sight
+/// themselves, so it stands below the pane.
+fn read_on(t: &Tokens) -> El {
+    let line = row()
+        .key("read-on")
+        .h(40.0)
+        .gap(8.0)
+        .items_center()
+        .justify_center()
+        .fill(t.recess)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .hover_fill(t.hover)
+        .child(cap(t, Cap::T("Enter"), false))
+        .child(txt("Read on", MEDIUM, t.ink));
+    focusable(
+        line.role("button")
+            .label("Read on")
+            .on_press(|s: &mut State, tx: &mut Tx| s.read_on(tx)),
+        t,
+    )
 }
 
 fn group(s: &State, name: &str, n: usize, folded: Option<bool>) -> El {
@@ -205,6 +233,7 @@ fn receipt(s: &State, q: &Quiet) -> El {
 
 fn decision(s: &State, a: &Ask, room: f32) -> El {
     let t = &s.t;
+    let sheet = &s.sheet(a);
     let tight = room < TIGHT;
     let verb = match a.kind {
         AskKind::Handoff => "hands over",
@@ -226,7 +255,7 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(badge(s, &a.from))
-                .child(s.text("from", s.db.name(&a.from), MEDIUM, t.ink))
+                .child(sheet.text("from", s.db.name(&a.from), MEDIUM, t.ink))
                 .child(txt(ago, num(BODY), t.ink3))
                 .child(gap())
                 .child(issue_chip(s, &a.issue, false)),
@@ -235,7 +264,8 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
             s.watch(
                 a,
                 col().child(
-                    s.text("question", &whole(s, &a.q), QUESTION, t.ink)
+                    sheet
+                        .text("question", &whole(s, &a.q), QUESTION, t.ink)
                         .role("heading"),
                 ),
             )
@@ -243,20 +273,20 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
             .mb(6.0),
         )
         .child(match &a.suggested {
-            Some(x) => changes(s, x, room),
-            None => s.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
+            Some(x) => changes(sheet, x, room),
+            None => sheet.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
         });
     body = match a.kind {
         AskKind::Handoff => body
-            .child(route(s, a))
-            .child(facts(s, a, room))
-            .child(options(s, a, room)),
+            .child(route(sheet, a))
+            .child(facts(sheet, a, room))
+            .child(options(sheet, a, room)),
         AskKind::Keys => body
-            .child(keys(s, a, room))
-            .child(access(s, a, true, tight))
-            .child(options(s, a, room)),
-        AskKind::Multi if !s.cut(a) => body.child(ticks(s, a, room)).child(confirm(s, a, room)),
-        _ => body.child(options(s, a, room)),
+            .child(keys(sheet, a, room))
+            .child(access(sheet, a, true, tight))
+            .child(options(sheet, a, room)),
+        AskKind::Multi if !s.cut(a) => body.child(ticks(sheet, a, room)).child(confirm(s, a, room)),
+        _ => body.child(options(sheet, a, room)),
     };
     let none = TextEdit::default();
     let edit = s.reply.get(&a.id).unwrap_or(&none);
@@ -318,34 +348,29 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
         ))
         .child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
-        foot = foot.child(
-            s.text(
-                "unblocks",
-                &format!("Unblocks {}", i.blocks.join(", ")),
-                META,
-                t.ink3,
-            )
-            .pr(10.0),
-        );
+        let what = format!("Unblocks {}", i.blocks.join(", "));
+        let what = para(what, META, t.ink3).wrap_anywhere().shrink();
+        foot = foot.child(what.pr(10.0));
     }
     sheen(t, card(body).child(foot))
 }
 
 /// Every change with what it replaces, each on its own, so no text can pass for another field. Then
 /// why it cannot be approved here, if that is so.
-fn changes(s: &State, x: &Suggested, room: f32) -> El {
+fn changes(sheet: &Sheet, x: &Suggested, room: f32) -> El {
+    let s = sheet.s;
     let t = &s.t;
     let shown = x.card.shown(x.full);
     let more = x.card.lines.len() - shown.len();
     let mut e = col().gap(10.0).mt(8.0);
     for (n, l) in shown.iter().enumerate() {
-        let name = s.text(&format!("field-{n}"), &l.field, META, t.ink3);
+        let name = sheet.text(&format!("field-{n}"), &l.field, META, t.ink3);
         let arrow = || ic(&icons::RIGHT, 12.0, t.ink3);
-        let after = s.text(&format!("after-{n}"), &l.after, CONTEXT, t.ink);
+        let after = sheet.text(&format!("after-{n}"), &l.after, CONTEXT, t.ink);
         let value = match &l.before {
             None => after,
             Some(b) => {
-                let before = s.text(&format!("before-{n}"), b, CONTEXT, t.ink3);
+                let before = sheet.text(&format!("before-{n}"), b, CONTEXT, t.ink3);
                 if beside([(b, CONTEXT), (&l.after, CONTEXT)], 28.0, room) {
                     row().gap(8.0).items_center()
                 } else {
@@ -359,10 +384,10 @@ fn changes(s: &State, x: &Suggested, room: f32) -> El {
         e = e.child(col().child(name).child(value));
     }
     if more > 0 {
-        e = e.child(s.text("more", &format!("{more} more fields"), META, t.ink3));
+        e = e.child(sheet.text("more", &format!("{more} more fields"), META, t.ink3));
     }
     match x.offer() {
-        Offer::Never(why) => e.child(s.text("never", &why, CONTEXT, t.ink2)),
+        Offer::Never(why) => e.child(sheet.text("never", &why, CONTEXT, t.ink2)),
         _ => e,
     }
 }
@@ -414,7 +439,8 @@ pub fn interrupted_alone(s: &State) -> Option<El> {
 }
 
 /// From → to, with the machines.
-fn route(s: &State, a: &Ask) -> El {
+fn route(sheet: &Sheet, a: &Ask) -> El {
+    let s = sheet.s;
     let t = &s.t;
     let side = |slot: &str, who: &str, more: &str| {
         let machine =
@@ -431,8 +457,8 @@ fn route(s: &State, a: &Ask) -> El {
                 col()
                     .min_w(0.0)
                     .shrink()
-                    .child(s.text(slot, who, MEDIUM, t.ink))
-                    .child(s.text(
+                    .child(sheet.text(slot, who, MEDIUM, t.ink))
+                    .child(sheet.text(
                         &format!("{slot}-machine"),
                         &format!("{machine}{more}"),
                         META,
@@ -449,7 +475,8 @@ fn route(s: &State, a: &Ask) -> El {
         .child(side("taker", &a.to, ", waiting"))
 }
 
-fn access(s: &State, a: &Ask, standalone: bool, tight: bool) -> El {
+fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
+    let s = sheet.s;
     let t = &s.t;
     let now = s.access_of(a);
     let parts = ACCESS
@@ -478,11 +505,12 @@ fn access(s: &State, a: &Ask, standalone: bool, tight: bool) -> El {
     };
     let e = e
         .child(segment(t, "Access time", parts))
-        .child(s.text("access", &note, META, t.ink3));
+        .child(sheet.text("access", &note, META, t.ink3));
     if standalone { e.mt(12.0) } else { e }
 }
 
-fn facts(s: &State, a: &Ask, room: f32) -> El {
+fn facts(sheet: &Sheet, a: &Ask, room: f32) -> El {
+    let s = sheet.s;
     let t = &s.t;
     let stand =
         s.db.issue(&a.issue)
@@ -507,14 +535,14 @@ fn facts(s: &State, a: &Ask, room: f32) -> El {
         let key = col()
             .child(
                 first
-                    .child(s.text("key", &a.key, name, t.ink))
-                    .child(s.text("scope", scope, what, t.ink2)),
+                    .child(sheet.text("key", &a.key, name, t.ink))
+                    .child(sheet.text("scope", scope, what, t.ink2)),
             )
-            .child(s.text("value", "Value stays in the vault", META, t.ink3));
+            .child(sheet.text("value", "Value stays in the vault", META, t.ink3));
         rows.push(("Key", key));
-        rows.push(("Access", access(s, a, false, room < TIGHT)));
+        rows.push(("Access", access(sheet, a, false, room < TIGHT)));
     }
-    let line = |slot: &str, x: &str| s.text(slot, x, BODY, t.ink);
+    let line = |slot: &str, x: &str| sheet.text(slot, x, BODY, t.ink);
     if !stand.done.is_empty() {
         rows.push(("Done", line("done", &stand.done)));
     }
@@ -544,13 +572,13 @@ fn facts(s: &State, a: &Ask, room: f32) -> El {
 
 /// Label left and note right. If they do not fit, the note moves under the label.
 fn pair(
-    s: &State,
+    sheet: &Sheet,
     slot: &str,
     label: (&str, TextStyle, Color),
     note: (&str, TextStyle, Color),
     room: f32,
 ) -> El {
-    let text = |slot: &str, x: (&str, TextStyle, Color)| s.text(slot, x.0, x.1, x.2);
+    let text = |slot: &str, x: (&str, TextStyle, Color)| sheet.text(slot, x.0, x.1, x.2);
     let left = text(slot, label);
     let right = (!note.0.is_empty()).then(|| text(&format!("{slot}-note"), note));
     if right.is_some() && beside([(label.0, label.1), (note.0, note.1)], 10.0, room) {
@@ -565,7 +593,15 @@ fn pair(
 }
 
 /// One answer: key cap, label, consequence.
-fn option(s: &State, n: usize, [label, note]: [&str; 2], filled: bool, room: f32, act: Act) -> El {
+fn option(
+    sheet: &Sheet,
+    n: usize,
+    [label, note]: [&str; 2],
+    filled: bool,
+    room: f32,
+    act: Act,
+) -> El {
+    let s = sheet.s;
     let t = &s.t;
     let mut e = row()
         .min_h(40.0)
@@ -588,13 +624,13 @@ fn option(s: &State, n: usize, [label, note]: [&str; 2], filled: bool, room: f32
     e = e
         .child(cap(t, Cap::T(&(n + 1).to_string()), filled))
         .child(pair(
-            s,
+            sheet,
             &format!("option-{n}"),
             (label, MEDIUM, ink),
             (note, if filled { META_M } else { META }, sub),
             room - 84.0,
         ));
-    if filled {
+    if filled && !s.unread() {
         e = e.child(cap(t, Cap::I(&icons::REPLY), true));
     }
     let name = if note.is_empty() {
@@ -610,12 +646,13 @@ fn option(s: &State, n: usize, [label, note]: [&str; 2], filled: bool, room: f32
         t,
     )
 }
-fn options(s: &State, a: &Ask, room: f32) -> El {
+fn options(sheet: &Sheet, a: &Ask, room: f32) -> El {
+    let s = sheet.s;
     if s.cut(a) {
         let why = "This window is too small to show all of it.";
         let left = s.offered(a).into_iter().enumerate().map(|(n, o)| {
             let act = Act::Choose(a.id.clone(), n);
-            option(s, n, [&o.label, ""], n == 0, room, act)
+            option(sheet, n, [&o.label, ""], n == 0, room, act)
         });
         let why = para(why, CONTEXT, s.t.ink2).wrap_anywhere();
         return col().mt(18.0).gap(6.0).child(why).children(left);
@@ -630,9 +667,9 @@ fn options(s: &State, a: &Ask, room: f32) -> El {
             if a.kind == AskKind::Keys {
                 let blocked = format!("{} stays blocked", a.issue);
                 return match (n, picked) {
-                    (0, 0) => option(s, 0, ["Select a key", ""], true, room, act).opacity(0.45),
+                    (0, 0) => option(sheet, 0, ["Select a key", ""], true, room, act).opacity(0.45),
                     (0, 1) => option(
-                        s,
+                        sheet,
                         0,
                         [
                             &format!("Approve 1 key for {time}"),
@@ -643,7 +680,7 @@ fn options(s: &State, a: &Ask, room: f32) -> El {
                         act,
                     ),
                     (0, k) => option(
-                        s,
+                        sheet,
                         0,
                         [
                             &format!("Approve {k} keys for {time}"),
@@ -653,19 +690,20 @@ fn options(s: &State, a: &Ask, room: f32) -> El {
                         room,
                         act,
                     ),
-                    _ => option(s, n, [&o.label, &blocked], false, room, act),
+                    _ => option(sheet, n, [&o.label, &blocked], false, room, act),
                 };
             }
             // The recommended answer repeats the time picked above, so Enter holds no surprise.
             if a.kind == AskKind::Handoff && n == 0 && !a.key.is_empty() {
                 let label = format!("{} for {time}", o.label);
-                return option(s, n, [&label, &o.note], true, room, act);
+                return option(sheet, n, [&label, &o.note], true, room, act);
             }
-            option(s, n, [&o.label, &o.note], n == 0, room, act)
+            option(sheet, n, [&o.label, &o.note], n == 0, room, act)
         }))
 }
 
-fn keys(s: &State, a: &Ask, room: f32) -> El {
+fn keys(sheet: &Sheet, a: &Ask, room: f32) -> El {
+    let s = sheet.s;
     let t = &s.t;
     col()
         .mt(18.0)
@@ -682,7 +720,7 @@ fn keys(s: &State, a: &Ask, room: f32) -> El {
                 e = e.border_sides([1.0, 0.0, 0.0, 0.0], t.line);
             }
             let e = e.child(checkbox(t, k.on)).child(pair(
-                s,
+                sheet,
                 &format!("key-{n}"),
                 (&k.name, MONO, t.ink),
                 (&k.right, META, t.ink3),
@@ -698,7 +736,8 @@ fn keys(s: &State, a: &Ask, room: f32) -> El {
         }))
 }
 
-fn ticks(s: &State, a: &Ask, room: f32) -> El {
+fn ticks(sheet: &Sheet, a: &Ask, room: f32) -> El {
+    let s = sheet.s;
     let t = &s.t;
     col()
         .mt(18.0)
@@ -721,7 +760,7 @@ fn ticks(s: &State, a: &Ask, room: f32) -> El {
                 .child(cap(t, Cap::T(&(n + 1).to_string()), false))
                 .child(checkbox(t, o.on))
                 .child(pair(
-                    s,
+                    sheet,
                     &format!("option-{n}"),
                     (&o.label, MEDIUM, t.ink),
                     (&o.note, META, t.ink3),

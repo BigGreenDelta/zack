@@ -12,6 +12,7 @@ use zack_proto::{KeyName, Secret, card::Card};
 pub mod contacts;
 mod shown;
 use contacts::{ContactAct, Contacts};
+pub use shown::Sheet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {

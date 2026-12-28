@@ -366,6 +366,11 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
             tx.instant();
             true
         }
+        K::Enter if s.unread() => {
+            s.pointer = false;
+            s.read_on(tx);
+            true
+        }
         K::Enter if opts > 0 => go(s, Act::Choose(id, 0)),
         _ => match digit(k).filter(|n| *n <= opts) {
             Some(n) if ask.kind == AskKind::Multi && !cut => go(s, Act::Tick(id, n - 1)),

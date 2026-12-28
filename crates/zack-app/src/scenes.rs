@@ -60,9 +60,20 @@ fn price(_: &mut Db, a: &mut Ask) {
     let now = json!({"id": "x", "number": 42, "title": "Approve payment EUR 1000"});
     let input = json!({"id": "x", "expected": "1", "patch": {"title": "Approve payment EUR 1999"}});
     let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
+    suggests(a, "Change “Approve payment EUR 1000”?", card);
+}
+/// The only line that changes is the last one, below the edge.
+fn read_on(_: &mut Db, a: &mut Ask) {
+    let text = |end: &str| format!("{}Total {end}", "Reference\n".repeat(36));
+    let now = json!({"id": "x", "number": 42, "title": "Payments", "body": text("1000")});
+    let input = json!({"id": "x", "expected": "1", "patch": {"body": text("1999")}});
+    let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
+    suggests(a, "Change “Payments”?", card);
+}
+fn suggests(a: &mut Ask, q: &str, card: zack_proto::card::Card) {
     let x = Suggested::new(card, "/approve/x".into());
     a.kind = AskKind::Proposal;
-    a.q = "Change “Approve payment EUR 1000”?".into();
+    a.q = q.into();
     a.opts = x.options();
     a.suggested = Some(x);
 }
@@ -112,6 +123,7 @@ pub static SCENES: &[Scene] = &[
     ("inbox-interrupted-light", |s| interrupted(s, Theme::Light)),
     ("card-price", |s| card(s, "i2", price)),
     ("card-handoff", |s| card(s, "i1", long_names)),
+    ("card-read-on", |s| card(s, "i2", read_on)),
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("issues-dark", issues),
     ("issues-cursor-dark", |s| {
