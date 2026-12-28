@@ -1,5 +1,7 @@
 //! `zack://` links: from a browser, another app, a notification or a second launch.
 use crate::state::{Act, Screen, State, ToastAct};
+use crate::sync::canonical_origin;
+use reqwest::Url;
 use rune::Tx;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,6 +15,8 @@ pub enum Link {
     Ask(String),
     Project(String),
     Page(String),
+    /// The address of a server, for the sign-in screen. `None`: the link has none that Zack can use.
+    Connect(Option<String>),
 }
 impl Link {
     /// `None` for anything that is not ours. A link comes from anywhere, so ids are plain or refused.
@@ -34,6 +38,7 @@ impl Link {
             ("ask", true) => Self::Ask(id()?),
             ("project", true) => Self::Project(id()?),
             ("page", true) => Self::Page(id()?),
+            ("connect", false) => Self::Connect(address(url)),
             ("inbox", false) => Self::Go(Screen::Inbox),
             ("my", false) => Self::Go(Screen::My),
             ("issues", false) => Self::Go(Screen::Issues),
@@ -44,6 +49,24 @@ impl Link {
             _ => Self::Front,
         })
     }
+}
+
+/// The server in `zack://connect?url=…`: what the address field takes, and an origin alone. The field
+/// drops a path in silence, but a link that has more than an origin is not what it looks like.
+fn address(link: &str) -> Option<String> {
+    let link = Url::parse(link.trim()).ok()?;
+    let mut all = link.query_pairs().filter(|(name, _)| name == "url");
+    let (text, second) = (all.next()?.1, all.next());
+    let host = text.split_once("://").map_or(&*text, |(_, host)| host);
+    let host = host.strip_suffix('/').unwrap_or(host);
+    let more = ['/', '\\', '?', '#', '@'];
+    let blank = |c: char| c.is_whitespace() || c.is_control();
+    let plain = !host.contains(more) && !text.contains(blank);
+    if second.is_some() || link.fragment().is_some() || !plain {
+        return None;
+    }
+    // No name of a host is longer than 253. The rest is the scheme and the port.
+    canonical_origin(&text).ok().filter(|o| o.len() <= 267)
 }
 
 /// `App::on_open_url`.
@@ -73,6 +96,18 @@ pub(super) fn front(s: &State, token: Option<&str>) {
 /// keeps its text. Only a choice between two versions has to be made first.
 pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
     front(s, token);
+    if let Link::Connect(origin) = link {
+        // A link that waits for the workspace goes on waiting.
+        let line = match origin {
+            Some(origin) => s.fill_server(origin),
+            None => Some("This link has no server address that Zack can use".into()),
+        };
+        if let Some(line) = line {
+            s.say(line, ToastAct::None);
+            s.arm(tx);
+        }
+        return;
+    }
     if link == Link::Front {
         return;
     }
@@ -117,7 +152,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
         return false;
     }
     let (missing, here) = match &link {
-        Link::Front => return false,
+        Link::Front | Link::Connect(_) => return false,
         Link::Go(_) => ("", true),
         Link::Issue(id) => (
             "This issue is not in your workspace",
@@ -147,7 +182,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
         return true;
     }
     let acts = match link {
-        Link::Front => vec![],
+        Link::Front | Link::Connect(_) => vec![],
         Link::Go(to) => vec![Act::Go(to)],
         Link::Issue(id) => vec![Act::Open(id)],
         Link::Ask(id) => vec![Act::Go(Screen::Inbox), Act::Item(id)],
@@ -166,6 +201,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signin::Step;
 
     #[test]
     fn links_name_places_and_nothing_else() {
@@ -346,5 +382,246 @@ mod tests {
         assert_eq!(s.comment.text, "Half a thought");
         s.run(Act::Comment, &mut tx);
         assert!(s.comment.text.is_empty() && s.unsent().is_none());
+    }
+
+    /// Percent-encoded as a page writes it.
+    fn connect(address: &str) -> String {
+        let query = url_query(address);
+        format!("zack://connect?{query}")
+    }
+    fn url_query(address: &str) -> String {
+        let mut url = Url::parse("zack://connect").unwrap();
+        url.query_pairs_mut().append_pair("url", address);
+        url.query().unwrap().to_string()
+    }
+    /// Nobody is signed in, and a link comes.
+    fn linked(address: &str) -> (State, Tx) {
+        let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+        opened(&mut s, &connect(address), &mut tx);
+        (s, tx)
+    }
+    fn line(s: &State) -> Option<&str> {
+        s.toast.as_ref().map(|t| t.text.as_str())
+    }
+    fn step(s: &State) -> &Step {
+        &s.welcome.as_ref().unwrap().step
+    }
+
+    #[test]
+    fn a_connect_link_names_a_server_and_nothing_more() {
+        let of = |url: &str| match Link::parse(url) {
+            Some(Link::Connect(origin)) => origin,
+            other => panic!("{url}: {other:?}"),
+        };
+        for (address, origin) in [
+            ("https://zack.example", "https://zack.example"),
+            ("https://zack.example/", "https://zack.example"),
+            ("https://ZACK.example:8443", "https://zack.example:8443"),
+            ("zack.example", "https://zack.example"),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+            // A letter that only looks like another one shows.
+            ("https://z\u{430}ck.example", "https://xn--zck-6cd.example"),
+        ] {
+            assert_eq!(of(&connect(address)).as_deref(), Some(origin), "{address}");
+        }
+        let long = format!("https://{}example", "a.".repeat(140));
+        for address in [
+            // What the field refuses.
+            "http://zack.example",
+            "ftp://zack.example",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://",
+            "",
+            // More than an origin.
+            "https://sam:secret@zack.example",
+            "https://sam@zack.example",
+            "https://@zack.example",
+            "https://zack.example/team",
+            "https://zack.example//",
+            "https://zack.example\\team",
+            "https:/zack.example",
+            "https://zack.example?a=b",
+            "https://zack.example/?",
+            "https://zack.example#team",
+            "https://zack.example/#",
+            "https://zack.\nexample",
+            " https://zack.example",
+            &long,
+        ] {
+            assert_eq!(of(&connect(address)), None, "{address}");
+        }
+        for link in [
+            "zack://connect",
+            "zack://connect?server=https%3A%2F%2Fzack.example",
+            "zack://connect?url=https%3A%2F%2Fzack.example&url=https%3A%2F%2Fother.example",
+            "zack://connect?url=https://zack.example/#team",
+        ] {
+            assert_eq!(of(link), None, "{link}");
+        }
+        // Browsers and macOS may write a slash after the name.
+        let slash = "ZACK://connect/?url=https%3A%2F%2Fzack.example";
+        assert_eq!(of(slash).as_deref(), Some("https://zack.example"));
+    }
+    #[test]
+    fn a_connect_link_fills_the_address_and_waits() {
+        fn known() -> State {
+            State::welcome(Some("https://old.example".into()), None)
+        }
+        fn ended() -> State {
+            State::welcome(None, Some("The sign-in has ended.".into()))
+        }
+        fn dialog() -> State {
+            let mut s = known();
+            s.run(Act::Connect, &mut Tx::default());
+            s
+        }
+        for start in [
+            || State::welcome(None, None),
+            known,
+            ended,
+            dialog,
+            State::demo,
+        ] {
+            let (mut s, mut tx) = (start(), Tx::default());
+            opened(&mut s, &connect("https://zack.example"), &mut tx);
+            assert_eq!(s.server.text, "https://zack.example");
+            assert!(s.welcome.as_ref().unwrap().ask && s.ov.is_none());
+            assert_eq!(step(&s), &Step::Ready, "nobody pressed Sign in");
+            assert_eq!(line(&s), None);
+        }
+        // A link that is no address changes nothing, says so and repeats none of it.
+        let (s, _) = linked("https://sam:secret@zack.example");
+        assert!(s.server.text.is_empty());
+        let why = "This link has no server address that Zack can use";
+        assert_eq!(line(&s), Some(why));
+    }
+    #[test]
+    fn a_connect_link_changes_nothing_for_somebody_who_is_signed_in() {
+        let (mut s, mut tx) = (State::mock(), Tx::default());
+        let login = crate::sync::Login {
+            origin: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+            key: None,
+            profile: None,
+        };
+        s.live = Some(crate::sync::start(login, None, || {}).unwrap());
+        s.run(Act::New("Mine".into()), &mut tx);
+        let before = format!("{:?}", (&s.ov, s.screen, &s.server.text));
+        opened(&mut s, &connect("https://zack.example"), &mut tx);
+        assert!(s.welcome.is_none());
+        assert_eq!(format!("{:?}", (&s.ov, s.screen, &s.server.text)), before);
+        assert_eq!(line(&s), Some("This Zack belongs to http://127.0.0.1:1"));
+    }
+    #[test]
+    fn a_connect_link_leaves_a_typed_address() {
+        let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+        s.server = rune::TextEdit::new("mine.example");
+        opened(&mut s, &connect("https://zack.example"), &mut tx);
+        assert_eq!(s.server.text, "mine.example");
+        assert!(
+            line(&s)
+                .unwrap()
+                .starts_with("You typed an address already")
+        );
+        // The same address is no news.
+        s.toast = None;
+        opened(&mut s, &connect("https://mine.example"), &mut tx);
+        assert_eq!((s.server.text.as_str(), line(&s)), ("mine.example", None));
+        // What another link put there nobody typed, until somebody changes it.
+        let (mut s, mut tx) = linked("https://zack.example");
+        opened(&mut s, &connect("https://next.example"), &mut tx);
+        assert_eq!(s.server.text, "https://next.example");
+        s.server = rune::TextEdit::new("https://next.example.org");
+        opened(&mut s, &connect("https://zack.example"), &mut tx);
+        assert_eq!(s.server.text, "https://next.example.org");
+    }
+    #[test]
+    fn a_connect_link_does_not_disturb_a_sign_in() {
+        let approve = Step::Approve {
+            link: "https://mine.example/connect/K7Q4".into(),
+            code: "K7Q4".into(),
+        };
+        for now in [Step::Asking, approve, Step::Agents(vec![], None)] {
+            let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+            s.welcome.as_mut().unwrap().step = now.clone();
+            opened(&mut s, &connect("https://zack.example"), &mut tx);
+            assert_eq!((step(&s), s.server.text.as_str()), (&now, ""));
+            assert!(line(&s).unwrap().starts_with("Zack is already signing in"));
+        }
+    }
+    /// Whoever empties the field does not want that server, also not after a try that failed.
+    #[test]
+    fn an_emptied_field_forgets_the_linked_server() {
+        let (mut s, mut tx) = linked("https://zack.example");
+        let w = s.welcome.as_mut().unwrap();
+        w.step = Step::Failed("The sign-in was declined.".into());
+        w.origin = w.linked.clone();
+        assert_eq!(s.origin(), "https://zack.example");
+        s.server = rune::TextEdit::new("");
+        assert_eq!(s.origin(), "");
+        s.run(Act::SignIn, &mut tx);
+        assert!(matches!(step(&s), Step::Failed(why) if why.starts_with("Type the address")));
+        assert!(
+            s.welcome.unwrap().linked.is_some(),
+            "the next try knows it too"
+        );
+    }
+    #[test]
+    fn a_connect_link_lets_another_one_wait() {
+        let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+        opened(&mut s, "zack://issue/Z-42", &mut tx);
+        opened(&mut s, &connect("https://zack.example"), &mut tx);
+        assert_eq!(s.shell.link, Some(Link::Issue("Z-42".into())));
+    }
+    /// A link comes from anywhere, so nobody signs in to a host they could not read to its end.
+    #[test]
+    fn the_whole_host_can_be_read_before_the_sign_in() {
+        use rune::{Env, Runtime};
+        let long = format!(
+            "zack.example.com.{}evil.example",
+            "very-long-name.".repeat(14)
+        );
+        assert!(long.len() > 230 && long.len() <= 253);
+        for host in ["zack.example.com", &long] {
+            // The smallest window, and the same at the largest zoom.
+            for size in [(960.0, 600.0), (640.0, 400.0)] {
+                let (mut s, _) = linked(&format!("https://{host}"));
+                s.freeze();
+                let mut rt = Runtime::new(s, crate::views::view, size, Env::new(true, 1.0));
+                let has = |rt: &Runtime<State>| {
+                    let all = rt.elements();
+                    let text = |t: &str| t.contains(&format!("only if {host} is"));
+                    let e = all.iter().find(|e| e.text.as_deref().is_some_and(text));
+                    e.map(|e| (e.rect, e.truncate, e.text.clone().unwrap()))
+                };
+                for n in 0..3 {
+                    rt.frame(f64::from(n));
+                }
+                let ([x, y, w, h], cut, text) = has(&rt).expect("the host");
+                let high =
+                    rune::text::measure(&text, &[], crate::views::widgets::CONTEXT, Some(w)).1;
+                let what = format!("{size:?}: {:?} {high}", [x, y, w, h]);
+                assert!(!cut && h >= high - 1.0, "{what}");
+                assert!(
+                    x >= 0.0 && x + w <= size.0 && y >= 0.0 && y + h <= size.1,
+                    "{what}"
+                );
+                let all = rt.elements();
+                let button = all.iter().find(|e| e.key.as_deref() == Some("sign-in"));
+                let button = button.unwrap().rect;
+                assert!(y + h <= button[1], "{what}: {button:?}");
+                // A host of 200 letters fills the zoomed window on its own.
+                let fits = button[1] + button[3] <= size.1;
+                assert!(
+                    fits || size.0 < 960.0 && host.len() > 200,
+                    "{what}: {button:?}"
+                );
+                // Another address in the field, and the sentence about the link goes.
+                rt.update(|s, _| s.server = rune::TextEdit::new("https://mine.example"));
+                rt.frame(4.0);
+                assert!(has(&rt).is_none());
+            }
+        }
     }
 }

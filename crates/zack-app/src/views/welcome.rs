@@ -48,7 +48,24 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     let Some(w) = &s.welcome else { return el() };
     let again =
         |title: &str, why: &str| (words(t, title, why), main_button(t, "Sign in", Act::SignIn));
+    // The field shows one line of an address, and anybody can write a link. So the whole host stands
+    // here, for as long as it is the one in the field.
+    let linked = w.linked.as_ref().filter(|o| s.server.text.trim() == **o);
     let (text, action) = match &w.step {
+        Step::Ready if linked.is_some() => {
+            let host = linked.map(|o| o.trim_start_matches("https://"));
+            let title = match w.returning {
+                true => "Sign in again",
+                false => "Welcome to Zack",
+            };
+            again(
+                title,
+                &format!(
+                    "A link filled in this address. Sign in only if {} is your team's server.",
+                    host.unwrap_or_default()
+                ),
+            )
+        }
         Step::Ready => match &w.problem {
             Some(why) => again("Sign in again", why),
             None if w.ask => again(

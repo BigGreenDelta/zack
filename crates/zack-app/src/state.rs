@@ -380,6 +380,8 @@ pub struct Welcome {
     pub origin: Option<String>,
     /// This installation does not know its server, so the screen has a field for the address.
     pub ask: bool,
+    /// The address that a `zack://connect` link put into the field.
+    pub linked: Option<String>,
     running: Option<signin::Handle>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -770,6 +772,7 @@ impl State {
             problem,
             ask: origin.is_none(),
             origin,
+            linked: None,
             running: None,
         });
         s
@@ -2325,19 +2328,57 @@ impl State {
         self.conn = 2;
     }
     /// The server to sign in to: the one just typed, else the one this window belongs to.
-    fn origin(&self) -> String {
+    pub(crate) fn origin(&self) -> String {
         let typed = self.server.text.trim();
         let field = matches!(self.ov, Some(Overlay::Connect))
             || self.welcome.as_ref().is_some_and(|w| w.ask);
         let typed = (field && !typed.is_empty()).then(|| typed.to_owned());
+        if typed.is_none() && self.linked().is_some() {
+            // Somebody emptied the field, so what a link had put there counts no longer.
+            return String::new();
+        }
         typed
             .or_else(|| self.welcome.as_ref()?.origin.clone())
             .or_else(|| self.live.as_ref().map(|l| l.origin.clone()))
             .or_else(|| signin::server(&signin::root(|k| std::env::var_os(k))?))
             .unwrap_or_default()
     }
+    fn linked(&self) -> Option<&str> {
+        self.welcome.as_ref()?.linked.as_deref()
+    }
+    /// A link names a server. It fills the field of the sign-in screen and leaves the rest to the
+    /// person. Returns what there is to say if it changed nothing.
+    pub(crate) fn fill_server(&mut self, origin: String) -> Option<String> {
+        if let Some(live) = &self.live {
+            return Some(format!("This Zack belongs to {}", live.origin));
+        }
+        let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
+        if !self.welcome.as_ref().is_none_or(choosing) {
+            return Some("Zack is already signing in, so the link changed nothing".into());
+        }
+        let typed = self.server.text.trim();
+        if !typed.is_empty() && self.linked() != Some(typed) {
+            let same = sync::canonical_origin(typed).is_ok_and(|t| t == origin);
+            let line = "You typed an address already, so the link changed nothing";
+            return (!same).then(|| line.into());
+        }
+        let old = self.welcome.take();
+        self.ov = None;
+        self.server = TextEdit::new(origin.clone());
+        self.welcome = Some(Welcome {
+            step: Step::Ready,
+            returning: old.as_ref().is_some_and(|w| w.returning),
+            problem: old.and_then(|w| w.problem),
+            origin: None,
+            ask: true,
+            linked: Some(origin),
+            running: None,
+        });
+        None
+    }
     fn sign_in(&mut self) {
         let origin = self.origin();
+        let linked = self.linked().map(str::to_owned);
         let ask = origin.is_empty() || self.welcome.as_ref().is_some_and(|w| w.ask);
         let returning = self.live.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
         if origin.is_empty() {
@@ -2353,6 +2394,7 @@ impl State {
                 returning,
                 origin: None,
                 ask,
+                linked,
                 running: None,
             });
             return;
@@ -2380,6 +2422,7 @@ impl State {
             returning,
             origin: Some(origin),
             ask,
+            linked,
             running,
         });
     }
