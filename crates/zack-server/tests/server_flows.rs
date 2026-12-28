@@ -345,9 +345,9 @@ impl Lab {
         let path = link(&asked);
         let page = self.get(&path, cookie).await.is(200);
         let csrf = page.hidden("csrf");
-        self.submit(&path, cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        self.submit(&path, cookie, &press).await.is(303);
         let code = asked["device_code"].as_str().unwrap();
         let tokens = self.poll(&key, client, code, VERIFIER).await.is(200).json();
         Device { key, tokens }
@@ -497,10 +497,27 @@ fn hmac_hex(secret: &str, parts: &[&[u8]]) -> String {
 /// Size, no script, no foreign resource, and the headers every page carries.
 #[track_caller]
 fn check_page(name: &str, page: &Res) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    let low = page.body.to_lowercase();
+    // The page for keys has one script of ours, and its policy lets no other one run.
+    let ours = page.body.split_once("<script>").map(|(_, rest)| {
+        let script = rest.split("</script>").next().unwrap();
+        let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
+        let policy = page.header("content-security-policy");
+        assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
+        format!("<script>{script}</script>")
+    });
+    assert_eq!(
+        ours.is_some(),
+        page.body.contains("<h1>Add key</h1>"),
+        "{name}"
+    );
+    let low = page
+        .body
+        .replacen(&ours.unwrap_or_default(), "", 1)
+        .to_lowercase();
     for bad in [
         "<script",
         "javascript:",
@@ -1901,10 +1918,14 @@ async fn device_grant_needs_approval_pkce_and_proof() {
     assert!(!page.body.contains("MacBook") && !page.body.contains(user));
     assert!(!page.body.contains("Approve connection"));
     let page = lab.get(&path, &cookie).await.is(200);
-    assert!(page.body.contains("Mara&#39;s MacBook") && page.body.contains(user));
+    assert!(page.body.contains("Mara&#39;s MacBook") && !page.body.contains(user));
     assert!(page.body.contains("Approve connection") && page.body.contains(">Deny<"));
     let csrf = page.hidden("csrf");
-    let approve = [("csrf", csrf.as_str()), ("action", "approve")];
+    let approve = [
+        ("csrf", csrf.as_str()),
+        ("action", "approve"),
+        ("code", user),
+    ];
     // A forged token and a foreign origin decide nothing.
     let forged = [("csrf", "AAAA"), ("action", "approve")];
     lab.submit(&path, &cookie, &forged).await.is(403);
@@ -2058,7 +2079,12 @@ async fn one_approval_connects_the_app_and_the_agents() {
         }
         assert_eq!(page.body.matches("class=\"p\"").count(), 1);
         let csrf = page.hidden("csrf");
-        let mut press = vec![("csrf", csrf.as_str()), ("action", "approve")];
+        let user = asked["user_code"].as_str().unwrap();
+        let mut press = vec![
+            ("csrf", csrf.as_str()),
+            ("action", "approve"),
+            ("code", user),
+        ];
         press.extend(private.then_some(("private", "1")));
         // A second tap changes nothing.
         let (a, b) = tokio::join!(
@@ -2574,9 +2600,9 @@ async fn sign_ins_wait_without_holding_a_family() {
         let asked = lab.request_device(&device.key, step, "zack-cli").await;
         let path = link(&asked);
         let csrf = lab.get(&path, &cookie).await.is(200).hidden("csrf");
-        lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        lab.submit(&path, &cookie, &press).await.is(303);
         let mut held = lab.pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
             .bind(lab.ws)

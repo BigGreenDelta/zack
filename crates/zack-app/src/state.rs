@@ -1886,6 +1886,7 @@ impl State {
                     origin: origin.clone(),
                     root,
                     cli: signin::cli(),
+                    browser: zack_proto::loopback::browser().is_some(),
                     second: std::time::Duration::from_secs(1),
                 };
                 signin::start(options, crate::app::wake)
