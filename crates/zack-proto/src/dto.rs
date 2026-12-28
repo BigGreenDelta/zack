@@ -258,14 +258,15 @@ pub enum AgentClient {
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+// The words below stay out of the schema. No agent is told about `session.beat`.
 pub enum ReceiptState {
-    /// The open session was told.
+    // The open session was told.
     Delivered,
-    /// The closed session was started again.
+    // The closed session was started again.
     Resumed,
-    /// Nobody can wake it. The answer waits until a person opens it.
+    // Nobody can wake it. The answer waits until a person opens it.
     OpenSession,
-    /// The session read the answer.
+    // The session read the answer.
     Working,
 }
 #[derive(
@@ -273,15 +274,15 @@ pub enum ReceiptState {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum NotStarted {
-    /// It ran with settings that Zack cannot repeat for sure.
+    // It ran with settings that Zack cannot repeat for sure.
     Settings,
-    /// Another app runs it.
+    // Another app runs it.
     Hosted,
-    /// The owner said Stop.
+    // The owner said Stop.
     Stopped,
-    /// It got the news and ended without reading the answer.
+    // It got the news and ended without reading the answer.
     Unread,
-    /// The answer was on its way to it, and nobody can say whether it read it.
+    // The answer was on its way to it, and nobody can say whether it read it.
     Unclear,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1672,7 +1673,7 @@ record! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 20))]
         pub receipts: Vec<AnswerReceipt>,
-        /// The thread of T3 Code it works in. Without it nothing changes.
+        /// Without it nothing changes.
         pub t3: Option<T3>,
     }
 }
