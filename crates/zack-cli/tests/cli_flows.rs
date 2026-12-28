@@ -20,10 +20,11 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UnixStream},
+    sync::Notify,
 };
 use zack_cli::{
     adapters::{self, Homes, Launch, Outcome},
-    asks::{Answered, Ask, Asks, Left, Noted, Role},
+    asks::{Asks, Left, Noted, Role},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
@@ -97,6 +98,8 @@ enum Answer {
     Hangup,
     /// Sends the text and keeps the connection open.
     Stream(String),
+    /// Keeps the connection open, and says each time that there is something new.
+    Hints(Arc<Notify>),
 }
 type Handler = dyn Fn(&Call) -> Answer + Send + Sync;
 
@@ -188,6 +191,17 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
                     format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n{text}");
                 let _ = stream.get_mut().write_all(head.as_bytes()).await;
                 let _ = stream.read_line(&mut String::new()).await;
+                return;
+            }
+            Answer::Hints(news) => {
+                let mut text = "HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n";
+                while stream.get_mut().write_all(text.as_bytes()).await.is_ok() {
+                    text = "event: change\nid: 9\ndata: {\"through\":\"9\",\"epoch\":\"1\"}\n\n";
+                    tokio::select! {
+                        () = news.notified() => {}
+                        _ = stream.fill_buf() => return,
+                    }
+                }
                 return;
             }
         }
@@ -4049,6 +4063,7 @@ struct Desk {
     undecided: Arc<Mutex<Vec<String>>>,
     /// The server has a signal about these whenever somebody asks.
     signals: Arc<Mutex<Vec<String>>>,
+    news: Arc<Notify>,
 }
 impl Desk {
     /// `record` is the line that the client writes for a text it was given.
@@ -4060,11 +4075,13 @@ impl Desk {
         let later = undecided.clone();
         let signals: Arc<Mutex<Vec<String>>> = Default::default();
         let told = signals.clone();
+        let news: Arc<Notify> = Default::default();
+        let hints = news.clone();
         let mock = bench
             .mock(move |call| {
                 let input = || call.json();
                 match &*call.target {
-                    "/api/v1/stream" => Answer::Stream(String::new()),
+                    "/api/v1/stream" => Answer::Hints(hints.clone()),
                     "/api/v1/op/prime" => {
                         ok(json!({"actor":Id::from_u128(2),"through":"5","open":[],
                         "unread":[],"changes":[],"more":false}))
@@ -4124,7 +4141,13 @@ impl Desk {
             states,
             undecided,
             signals,
+            news,
         }
+    }
+    /// Something happened to this request, and the server says so to whoever listens.
+    fn signal(&self, request: &str) {
+        self.signals.lock().unwrap().push(request.into());
+        self.news.notify_one();
     }
     fn seat(&self, session: u128) -> seat::Seat {
         let session = Id::from_u128(session).to_string();
@@ -4978,40 +5001,40 @@ async fn a_card_is_owed_before_the_note_that_it_was_shown() {
     let may = |folder: &Path, mode| {
         fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
     };
-    let left = |id: &str| desk.asks().get(id.parse().unwrap()).unwrap().unwrap().left;
-    for (n, folder) in [(521, &wakes), (522, &profile.join("asks"))] {
-        // It could be started at any time, but nobody could tell what became of it before.
+    let ask = |id: &str| desk.asks().get(id.parse().unwrap()).unwrap().unwrap();
+    // Opening a folder repairs its rights, so it is closed only while the listener runs, and nobody
+    // here looks into it then.
+    for (n, folder) in [(521, wakes), (522, profile.join("asks"))] {
         let mut seat = desk.seat(n);
-        seat.hosted = n == 521;
-        let request = desk.answered(n, true, seat.clone());
-        if n == 522 {
-            let answered = Answered {
-                at: zack_proto::Time::from(std::time::SystemTime::now()),
-                person: true,
-                go_on: false,
-            };
-            let note = |ask: &mut Ask| ask.answered = Some(answered);
-            desk.asks().change(request.parse().unwrap(), note).unwrap();
-            let old = json!({"version":1,"seat":seat,"runner":"1 1","wake":{
-                "id":Id::from_u128(n),"requests":[request],"text":"Zack: one","route":"resume",
-                "at":"2026-12-01T00:00:00Z","sent":true}});
-            let file = wakes.join(format!("{}.json", seat.id()));
-            fs::write(&file, old.to_string()).unwrap();
-            may(&file, 0o600);
-        }
-        may(folder, 0o500);
+        seat.hosted = true;
+        let request = desk.answered(n, true, seat);
+        let state = |state: &str| {
+            let state = (state.into(), String::new());
+            desk.states.lock().unwrap().insert(request.clone(), state);
+        };
+        state("pending");
         let (mut child, _) = listener(&desk.bench).await;
+        until("the question", || ask(&request).known).await;
+        state("answered");
+        // The desk cannot be written, or it can and the ask cannot. It waits a moment for more
+        // answers, so there is time between the two.
+        if n == 521 {
+            may(&folder, 0o500);
+        }
+        desk.signal(&request);
+        until("the answer", || ask(&request).answered.is_some()).await;
+        may(&folder, 0o500);
         tokio::time::sleep(Duration::from_secs(4)).await;
         child.kill().await.unwrap();
-        may(folder, 0o700);
-        assert_eq!(left(&request), Left::No, "{n}");
+        may(&folder, 0o700);
+        assert_eq!(ask(&request).left, Left::No, "{n}");
         assert!(!desk.told(&request, "open_session"), "{n}");
 
         let (mut child, _) = listener(&desk.bench).await;
         until("the card", || desk.told(&request, "open_session")).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         child.kill().await.unwrap();
-        assert_eq!(left(&request), Left::Closed, "{n}");
+        assert_eq!(ask(&request).left, Left::Closed, "{n}");
     }
     assert!(desk.starts().is_empty());
 }
@@ -5067,7 +5090,6 @@ async fn a_strange_question_is_said_until_the_server_takes_it() {
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, text.replace("\"version\":1", "\"version\":2")).unwrap();
     desk.undecided.lock().unwrap().push(request.clone());
-    desk.signals.lock().unwrap().push(request.clone());
     let words = || {
         let beats = desk.mock.op("session.beat");
         let said = beats
@@ -5076,15 +5098,16 @@ async fn a_strange_question_is_said_until_the_server_takes_it() {
         said.count()
     };
     let (mut child, _) = listener(&desk.bench).await;
-    until("a second word", || words() > 1).await;
+    until("the first word", || words() == 1).await;
+    desk.signal(&request);
+    until("a word that is not taken either", || words() == 2).await;
     desk.undecided.lock().unwrap().clear();
-    let before = words();
-    until("the word that counts", || words() > before).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let last = words();
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    desk.signal(&request);
+    until("the word that counts", || words() == 3).await;
+    desk.signal(&request);
+    tokio::time::sleep(Duration::from_secs(3)).await;
     child.kill().await.unwrap();
-    assert_eq!(words(), last);
+    assert_eq!(words(), 3);
 }
 
 /// Several things were decided in the reply itself, and the process ends before it could note them
