@@ -361,8 +361,9 @@ pub(crate) async fn join(
                 &[actor],
                 &[],
                 json!([]),
-            );
-            (actor, Some(hint.await?))
+            )
+            .await?;
+            (actor, Some(hint))
         }
     };
     let cookie = auth::open_browser_session(app, &mut tx, workspace, actor).await?;
