@@ -18,6 +18,17 @@ CREATE TABLE kept (
 );
 CREATE INDEX kept_closed ON kept(workspace_id,actor_id) WHERE opened_at IS NULL;
 
+-- What an import kept for one person alone waits for the proof too.
+DROP POLICY reader ON legacy_records;
+CREATE POLICY reader ON legacy_records FOR SELECT USING (
+    workspace_id=zack_current_workspace() AND EXISTS (
+        SELECT FROM actors a WHERE a.workspace_id=legacy_records.workspace_id AND a.id=zack_current_actor()
+        AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+        AND CASE WHEN private_to IS NULL THEN a.role='owner' ELSE a.id=private_to END)
+    AND NOT EXISTS (
+        SELECT FROM kept k WHERE k.workspace_id=legacy_records.workspace_id AND k.actor_id=private_to
+        AND k.opened_at IS NULL));
+
 -- A request and the connection it came from name the same person. Both move in one transaction, so
 -- they have to agree at the end of it and not after every statement.
 ALTER TABLE requests

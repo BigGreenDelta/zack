@@ -1730,7 +1730,7 @@ impl Lab {
                 "search",
                 "search",
                 json!({ "query": "diagnosis" }),
-                "noor-diary",
+                "**diagnosis**",
             ),
             ("keys", "key.list", json!({}), "noor-personal"),
             (
@@ -1846,10 +1846,37 @@ async fn a_link_never_opens_what_a_removed_person_kept() {
     assert_eq!(lab.sees(&session, &kept).await, ALL);
     let before = lab.sees(&owner, &kept).await;
     assert_eq!(before, [""; 0], "what the owner sees");
+    // What an import kept for her alone is hers as well. No page shows it yet.
+    sqlx::query("INSERT INTO legacy_records(workspace_id,id,source_table,source_id,private_to,data) VALUES($1,$2,'notes','1',$3,'{}')")
+        .bind(lab.ws)
+        .bind(Id::new_v4())
+        .bind(noor)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let reader = lab.runtime().await;
+    let archive = async |who: Id| {
+        let mut tx = reader.begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('zack.workspace_id',$1,true),set_config('zack.actor_id',$2,true)",
+        )
+        .bind(lab.ws.to_string())
+        .bind(who.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM legacy_records")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        n
+    };
+    assert_eq!(archive(noor).await, 1);
     lab.remove(noor, &owner).await;
     let path = lab.relink(noor, &owner, &[]).await;
     let thief = lab.join(&path, &[]).await.is(303).cookie("zack_session");
     assert_eq!(lab.sees(&thief, &kept).await, [""; 0]);
+    assert_eq!(archive(noor).await, 0);
     // The same person for everybody else: the shared work is there, under the same name.
     lab.get("/", &thief)
         .await
@@ -1893,6 +1920,7 @@ async fn a_link_never_opens_what_a_removed_person_kept() {
         .is(303)
         .cookie("zack_session");
     assert_eq!(lab.sees(&real, &kept).await, ALL);
+    assert_eq!(archive(noor).await, 1);
     lab.get("/api/v1/ops", &thief).await.is(401);
     lab.op(&agent, "directory", json!({})).await.is(401);
     // Both diaries are there, and the page about the person has nothing more to say.
@@ -1984,6 +2012,12 @@ async fn keys_go_to_somebody_who_had_them() {
     ] {
         lab.own_op(&session, "key.collection", input).await.is(200);
     }
+    // One that belongs to her agent, as older ones may, goes the same way.
+    lab.agent(&session).await;
+    lab.exec(
+        "UPDATE key_collections SET owner_id=(SELECT id FROM actors WHERE kind='agent') WHERE slug='writers'",
+    )
+    .await;
     let listed = async |cookie: &str| {
         let list = lab.own_op(cookie, "key.list", json!({})).await.is(200);
         let mut slugs: Vec<String> = list.json()["data"]["items"]
@@ -2006,7 +2040,7 @@ async fn keys_go_to_somebody_who_had_them() {
         .says("<b>hers</b> goes to you.")
         .says("Only Noor can open <b>deploy</b> and 1 more. Ask them to add somebody first, or they stay closed.");
     // Names the owner never saw stay unsaid.
-    assert!(!page.body.contains("between") && !page.body.contains("alone"));
+    assert!(!page.body.contains("<b>between") && !page.body.contains("<b>alone"));
     let page = lab.act(&own, &session, &[("action", "remove")]).await;
     page.is(200).says(
         "Only you can open <b>alone</b> and <b>deploy</b>. Add somebody first, or they stay closed.",
@@ -2048,6 +2082,18 @@ async fn keys_go_to_somebody_who_had_them() {
     let input = json!({ "id": team["id"], "expected": team["rev"], "slug": "team", "purpose": "y",
         "visible_to": [mara], "writers": [zoe], "approvers": [finn] });
     lab.own_op(&finns, "key.collection", input).await.is(200);
+    // Owning the workspace opens no closed collection, also not for somebody who knows its number.
+    for slug in ["deploy", "alone"] {
+        let (id, rev): (Id, i64) =
+            sqlx::query_as("SELECT id,rev FROM key_collections WHERE slug=$1")
+                .bind(slug)
+                .fetch_one(&lab.pool)
+                .await
+                .unwrap();
+        let input = json!({ "id": id, "expected": rev.to_string(), "slug": slug, "purpose": "x",
+            "visible_to": [mara], "writers": [mara], "approvers": [mara] });
+        lab.own_op(&owner, "key.collection", input).await.is(403);
+    }
     // Whoever comes back by a link has no say over the closed ones either.
     let path = lab.relink(noor, &owner, &[]).await;
     let back = lab.join(&path, &[]).await.is(303).cookie("zack_session");

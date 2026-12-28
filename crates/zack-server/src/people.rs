@@ -354,7 +354,8 @@ pub(crate) async fn find(
     let home = app.home().await?;
     let mut tx = app.scoped(home.unwrap_or_default(), Id::nil()).await?;
     let row = sqlx::query(concat!(
-        "SELECT i.id,i.accepted_at IS NOT NULL AS used,i.workspace_id,i.actor_id,i.created_by IS NULL AS server,a.verified_email,i.email,a.name,f.name AS from_name FROM invites i
+        "SELECT i.id,i.accepted_at IS NOT NULL AS used,i.workspace_id,i.actor_id,i.created_by IS NULL AS server,a.verified_email,i.email,a.name,f.name AS from_name,
+           i.actor_id IS NULL OR (i.created_by IS NULL AND a.created_at>i.created_at) AS first FROM invites i
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.actor_id
          LEFT JOIN actors f ON f.workspace_id=i.workspace_id AND f.id=i.created_by
          WHERE i.lookup_digest=$1 AND ($2::uuid IS NULL OR i.workspace_id=$2) AND ",
@@ -376,7 +377,8 @@ pub(crate) async fn find(
         used: row.get("used"),
         workspace: row.get("workspace_id"),
         actor: row.get("actor_id"),
-        first: row.get::<Option<Id>, _>("actor_id").is_none(),
+        // The person it made is younger than the link.
+        first: row.get("first"),
         server: server(&row),
         address: row
             .get::<Option<String>, _>("verified_email")
@@ -1035,7 +1037,7 @@ pub(crate) async fn remove(app: &App, caller: &Caller, id: Id) -> Result<(), No>
     end_links(&mut tx, workspace, "actor_id", id).await?;
     end_links(&mut tx, workspace, "created_by", id).await?;
     let ended = end_access(&mut tx, workspace, &all).await?;
-    let mut touched = hand_over_keys(&mut tx, workspace, id, &all).await?;
+    let mut touched = hand_over_keys(&mut tx, workspace, &all).await?;
     if !touched.is_empty() {
         // Others see a different set of keys now, as after any change of who may see a collection.
         zack_core::sync::bump_epoch(&mut tx, workspace).await?;
@@ -1126,6 +1128,14 @@ macro_rules! heir_sql {
 /// What a removal would do to the keys, for the page that asks before.
 pub(crate) async fn bequests(app: &App, caller: &Caller, id: Id) -> Result<Vec<Bequest>, No> {
     let mut tx = as_owner(app, caller).await?;
+    let all: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM actors WHERE workspace_id=$1 AND (id=$2 OR owner_id=$2)",
+    )
+    .bind(caller.principal.workspace)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
     let rows = sqlx::query(concat!(
         "SELECT c.slug,h.id,h.name,$3=ANY(c.owner_id||c.visible_to||c.writers||c.approvers) AS known
          FROM key_collections c ",
@@ -1133,7 +1143,7 @@ pub(crate) async fn bequests(app: &App, caller: &Caller, id: Id) -> Result<Vec<B
         " WHERE c.workspace_id=$1 AND c.owner_id=ANY($2) AND c.archived_at IS NULL ORDER BY c.slug"
     ))
     .bind(caller.principal.workspace)
-    .bind([id])
+    .bind(all)
     .bind(caller.principal.actor)
     .fetch_all(&mut *tx)
     .await
@@ -1147,32 +1157,30 @@ pub(crate) async fn bequests(app: &App, caller: &Caller, id: Id) -> Result<Vec<B
         })
         .collect())
 }
-/// Takes them out of every key collection. Their own go to somebody who could already open them.
+/// Takes them out of every key collection. Their own, and those of their agents, go to somebody who could already open them.
 /// Nobody gets more than they had, whoever removes included, so one without anybody else stays as
 /// it is, closed.
 async fn hand_over_keys(
     tx: &mut Tx<'_>,
     workspace: Id,
-    who: Id,
     all: &[Id],
 ) -> Result<Vec<(&'static str, Id, i64)>, ErrorCode> {
     let rows: Vec<(Id, i64)> = sqlx::query_as(concat!(
         "WITH without AS (
-           SELECT c.id,CASE WHEN c.owner_id=$3 THEN h.id ELSE c.owner_id END AS owner_id,
+           SELECT c.id,CASE WHEN c.owner_id=ANY($2) THEN h.id ELSE c.owner_id END AS owner_id,
              ARRAY(SELECT m FROM unnest(c.visible_to) m WHERE m<>ALL($2)) AS visible_to,
              ARRAY(SELECT m FROM unnest(c.writers) m WHERE m<>ALL($2)) AS writers,
              ARRAY(SELECT m FROM unnest(c.approvers) m WHERE m<>ALL($2)) AS approvers
            FROM key_collections c ",
         heir_sql!(),
         " WHERE c.workspace_id=$1 AND c.archived_at IS NULL
-             AND (c.owner_id=$3 OR c.visible_to&&$2 OR c.writers&&$2 OR c.approvers&&$2))
+             AND (c.owner_id=ANY($2) OR c.visible_to&&$2 OR c.writers&&$2 OR c.approvers&&$2))
          UPDATE key_collections c SET visible_to=w.visible_to,writers=w.writers,approvers=w.approvers,
            owner_id=w.owner_id,rev=c.rev+1,updated_at=clock_timestamp()
          FROM without w WHERE c.workspace_id=$1 AND c.id=w.id AND w.owner_id IS NOT NULL RETURNING c.id,c.rev"
     ))
     .bind(workspace)
     .bind(all)
-    .bind(who)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

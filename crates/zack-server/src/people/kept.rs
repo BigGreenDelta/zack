@@ -214,7 +214,7 @@ mod tests {
     use super::*;
 
     /// What names somebody without being theirs alone.
-    const SHARED: [&str; 23] = [
+    const SHARED: [&str; 25] = [
         "actor_public_keys.actor_id",
         "actor_public_keys.verified_by",
         "api_tokens.actor_id",
@@ -232,6 +232,9 @@ mod tests {
         "key_collections.approvers",
         "key_collections.visible_to",
         "key_collections.writers",
+        "legacy_records.actor_id",
+        // Its policy asks `kept` itself, because nobody but the import writes there.
+        "legacy_records.private_to",
         "memory_facts.author_id",
         "notification_outbox.recipient",
         "page_versions.author_id",
