@@ -2078,7 +2078,7 @@ fn card(
                 );
             }
             if !d.opens.is_empty() {
-                out.push_str(&button("p", "open", "Give access"));
+                out.push_str(&button("p", "allow", "Give access"));
                 out.push_str(&button("", "no", "No"));
             }
             for (n, option) in d.options.iter().enumerate() {
@@ -2189,7 +2189,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             }
             Some(answer(Reply::Answer { text: text.into() }))
         }
-        (Kind::Ask, "open") if !d.opens.is_empty() => Some(answer(Reply::Open {})),
+        (Kind::Ask, "allow") if !d.opens.is_empty() => Some(answer(Reply::Allow {})),
         (Kind::Ask, "no") if !d.opens.is_empty() => {
             Some(answer(Reply::Answer { text: "No".into() }))
         }

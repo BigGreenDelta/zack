@@ -1132,7 +1132,7 @@ pub enum Reply {
     Approve {},
     Reject {},
     /// Yes to everything that a question asks to open.
-    Open {},
+    Allow {},
 }
 // Internally tagged unit variants otherwise silently discard extra fields.
 fn empty_reply<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {

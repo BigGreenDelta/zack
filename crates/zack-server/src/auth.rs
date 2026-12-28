@@ -114,7 +114,7 @@ pub fn needs(input: &Input) -> Needs {
         Input::KeySsh(v) if v.verified => Needs::Browser,
         Input::RequestAnswer(v) => match v.reply {
             Reply::Progress { .. } => Needs::Rights,
-            Reply::ReleaseWithKey { .. } | Reply::Open {} => Needs::Browser,
+            Reply::ReleaseWithKey { .. } | Reply::Allow {} => Needs::Browser,
             _ => Needs::Person,
         },
         Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,

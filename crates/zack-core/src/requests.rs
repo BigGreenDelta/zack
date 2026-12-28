@@ -1724,7 +1724,7 @@ pub async fn request_answer(
             return Err(InvalidInput);
         }
         Reply::Progress { .. } => Event::Progress,
-        Reply::Answer { .. } | Reply::Open {} => Event::Answer,
+        Reply::Answer { .. } | Reply::Allow {} => Event::Answer,
         Reply::Approve {} => Event::Approve,
         Reply::Reject {} => Event::Reject,
         Reply::ReleaseWithKey { .. } | Reply::ReleaseWithoutKey => {
@@ -1740,7 +1740,7 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
-    if input.reply == (Reply::Open {}) {
+    if input.reply == (Reply::Allow {}) {
         let RequestBody::Ask { open, .. } = r.body()? else {
             return Err(InvalidTransition);
         };

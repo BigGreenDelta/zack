@@ -1028,7 +1028,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let names: Vec<_> = sent["body"]["open"].as_array().unwrap().iter();
     let names: Vec<_> = names.map(|one| one["name"].clone()).collect();
     assert_eq!(names, ["Railway", "Context7"]);
-    let yes = json!({ "id": asked["id"], "expected": sent["rev"], "reply": { "type": "open" } });
+    let yes = json!({ "id": asked["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
     let app = lab.connect(&hub.cookie, "Zack", "zack-app").await;
     for (who, key) in [
         (other, "opens-itself-0001"),
@@ -1051,7 +1051,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
         lab.submit(path, &hub.cookie, &form).await.is(303);
         card
     };
-    let card = press(&path, "open").await;
+    let card = press(&path, "allow").await;
     check_page("a card that opens services", &card);
     let number = issue["number"].as_i64().unwrap();
     for name in ["Railway", "Context7"] {
@@ -1083,7 +1083,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let mut plain = ask(hub.owner, json!([]));
     plain["question"] = json!("Is it fine?");
     let sent = data(sends(&plain).await);
-    let odd = json!({ "id": plain["id"], "expected": sent["rev"], "reply": { "type": "open" } });
+    let odd = json!({ "id": plain["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
     lab.browser_op(&hub.cookie, "request.answer", &odd)
         .await
         .is(409);

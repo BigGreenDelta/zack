@@ -185,7 +185,7 @@ The app keeps a person's sign-in and its proof key in a file. Every agent of the
 
 | Path | With the sign-in of the app |
 |---|---|
-| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` or `open` | refused. The answer names `/approve/{id}`, and the app opens that page |
+| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` or `allow` | refused. The answer names `/approve/{id}`, and the app opens that page |
 | `key.ssh` with `verified` | refused, needs a browser session |
 | `key.collection`, new or changed, since it names who approves, writes and sees | refused, needs a browser session. The same for a v1 token of a person |
 | `key.set`, a new key or a new value | refused. The answer names `/keys`, the page where a person stores a key, and the app opens it |
