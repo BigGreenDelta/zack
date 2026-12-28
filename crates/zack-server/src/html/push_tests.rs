@@ -142,7 +142,7 @@ impl Lab {
             .body(Body::empty());
         let (status, body) = self.call(request.unwrap()).await;
         assert_eq!(status, 200);
-        assert!(body.len() < 15_000);
+        assert!(body.len() < PAGE_LIMIT);
         body
     }
     /// Sends the form of the page with these fields.
