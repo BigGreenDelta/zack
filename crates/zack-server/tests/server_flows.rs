@@ -516,7 +516,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 

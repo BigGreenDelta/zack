@@ -12,7 +12,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use tokio::sync::{mpsc as chan, watch};
 use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
 
@@ -30,6 +30,8 @@ pub enum News {
         text: String,
     },
     Say(String),
+    /// What the server found for exactly this text, best first: kind and id.
+    Found(String, Vec<(String, String)>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
@@ -51,6 +53,8 @@ pub struct Handle {
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
     tx: chan::UnboundedSender<Cmd>,
+    /// The text of the open search. Only the latest matters, and it never causes a pull.
+    query: watch::Sender<String>,
     rx: mpsc::Receiver<(u64, News)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
@@ -102,6 +106,9 @@ impl Handle {
     }
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
+    }
+    pub fn find(&self, query: &str) {
+        self.query.send_replace(query.into());
     }
     pub fn drain(&mut self) -> Vec<News> {
         if self.tx.is_closed() {
@@ -409,6 +416,8 @@ pub fn start(
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
+    let (query, queries) = watch::channel(String::new());
+    let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let bound = login.key.is_some();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -418,8 +427,18 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
+            let (found, woken) = (out.clone(), wake.clone());
+            let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let w = Worker::new(login, http, store, out, Box::new(wake));
-            rt.block_on(w.run(cmds));
+            let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
+                if found.send((0, n)).is_ok() {
+                    (woken.lock().unwrap_or_else(|e| e.into_inner()))();
+                }
+            });
+            rt.block_on(async {
+                tokio::spawn(find);
+                w.run(cmds).await;
+            });
         })
         .map_err(|e| e.to_string())?;
     Ok(Handle {
@@ -427,6 +446,7 @@ pub fn start(
         bound,
         legacy: legacy.unwrap_or_default(),
         tx,
+        query,
         rx,
         sent: 0,
         reported_stop: false,
@@ -1387,6 +1407,55 @@ fn refused(status: reqwest::StatusCode, body: Option<Value>) -> Value {
         _ => {}
     }
     e
+}
+
+/// Ask the server what the open search means, once typing pauses. Only a confirmed login asks, and
+/// a failure is silent: the window has found what it knows itself already.
+async fn find(
+    logins: watch::Receiver<Option<Login>>,
+    http: reqwest::Client,
+    mut queries: watch::Receiver<String>,
+    tell: impl Fn(News),
+) {
+    while queries.changed().await.is_ok() {
+        // Every further key starts the pause again.
+        while let Ok(more) =
+            tokio::time::timeout(std::time::Duration::from_millis(120), queries.changed()).await
+        {
+            if more.is_err() {
+                return;
+            }
+        }
+        let query = queries.borrow_and_update().clone();
+        let login = logins.borrow().clone();
+        let Some(login) = login.filter(|_| query.chars().count() > 2) else {
+            continue;
+        };
+        let body = json!({"query": query, "kinds": ["issue", "page"], "limit": 8});
+        let asked = login.post(&http, "search", None, body.to_string().into_bytes());
+        let answer = tokio::select! {
+            answer = asked => answer,
+            // The text has changed. An answer to the old one is of no use.
+            _ = queries.changed() => {
+                queries.mark_changed();
+                continue;
+            }
+        };
+        // The login may have been refused while the answer was on its way.
+        let same = |l: &Option<Login>| l.as_ref().is_some_and(|l| l.same_credentials(&login));
+        if let Ok(answer) = answer
+            && same(&logins.borrow())
+        {
+            let items = answer["data"]["items"].as_array();
+            let items = items.or_else(|| answer["items"].as_array());
+            let hit = |h: &Value| {
+                let (kind, id) = h["source"]["ref"].as_str()?.split_once(':')?;
+                Some((kind.to_owned(), id.to_owned()))
+            };
+            let hits = items.into_iter().flatten().filter_map(hit).collect();
+            tell(News::Found(query, hits));
+        }
+    }
 }
 
 /// Keep the hint stream open, with a confirmed login only. Any hint only means "pull", so bursts

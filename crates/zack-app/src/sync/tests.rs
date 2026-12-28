@@ -348,6 +348,11 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "delta", "frames": frames, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.ends_with("/search") {
+        let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}});
+        let hits = [format!("issue:{I1}"), "page:unknown".into(), "x".into()];
+        let items: Vec<Value> = hits.iter().map(|id| hit(id)).collect();
+        (200, json!({"data": {"items": items, "total_count": 3}}))
     } else if f.down {
         (503, json!({"error": {"code": "unavailable"}}))
     } else if f.refuse {
@@ -2499,6 +2504,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         bound: false,
         legacy: vec![],
         tx,
+        query: watch::channel(String::new()).0,
         rx,
         sent: 0,
         reported_stop: false,
@@ -2507,4 +2513,56 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
     handle.send("issue.create", "0".into(), json!({}));
     assert!(matches!(&handle.drain()[..],[News::Locked(t)] if t.contains("Restart")));
     assert!(handle.drain().is_empty());
+}
+
+#[test]
+fn the_palette_shows_what_the_server_found_by_meaning() {
+    let (fake, _device, mut ui) = open_window();
+    let searches = || {
+        let f = fake.lock().unwrap();
+        let all = f.seen.iter().filter(|s| s.line.ends_with("/search"));
+        all.map(|s| s.body["query"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let kind = |ui: &mut Window, text: &str| {
+        let text = text.to_owned();
+        ui.update(|s, _| {
+            s.query = rune::TextEdit::new(&text);
+            s.palette_typed();
+        });
+    };
+    let found = |s: &State| {
+        let rows = s.results();
+        let at = rows
+            .iter()
+            .position(|r| matches!(r, Err("Found in text")))?;
+        rows[at + 1].as_ref().ok().map(|r| r.number.clone())
+    };
+    ui.update(|s, tx| s.run(Act::Palette, tx));
+    let pulls = |f: &Mutex<Fake>| {
+        let f = f.lock().unwrap();
+        f.seen.iter().filter(|s| s.line.contains(SYNC)).count()
+    };
+    let before = pulls(&fake);
+    // Words that no title has. Fast typing asks once.
+    for text in ["pay", "payment", "payment never arrives"] {
+        kind(&mut ui, text);
+    }
+    wait(&mut ui, "the server's hit", |s| found(s).is_some());
+    assert_eq!(found(&ui.state).as_deref(), Some("Z-42"));
+    assert_eq!(searches(), ["payment never arrives"]);
+    // Typing pulls nothing and unknown ids add no row.
+    assert_eq!(pulls(&fake), before);
+    let rows = ui.state.results();
+    assert_eq!(rows.iter().filter(|r| r.is_ok()).count(), 2, "{rows:?}");
+
+    // An answer belongs to its text only, and nothing is listed twice.
+    kind(&mut ui, "webhooks");
+    assert_eq!(found(&ui.state), None);
+    let end = Instant::now() + Wait::from_secs(10);
+    while searches().len() < 2 && Instant::now() < end {
+        std::thread::sleep(Wait::from_millis(5));
+    }
+    wait(&mut ui, "the second answer", |s| s.found.0 == "webhooks");
+    assert_eq!(found(&ui.state), None);
 }

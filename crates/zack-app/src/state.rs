@@ -310,6 +310,8 @@ pub struct State {
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
     pub query: TextEdit,
+    /// The server's answer to one text of the palette: kind and id, best first.
+    found: (String, Vec<(String, String)>),
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
     pub title_edit: TextEdit,
@@ -418,6 +420,7 @@ impl State {
             reply: HashMap::new(),
             comment: TextEdit::default(),
             query: TextEdit::default(),
+            found: Default::default(),
             inspector_base: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
@@ -1381,6 +1384,9 @@ impl State {
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                // Nothing of a workspace that closed meanwhile.
+                sync::News::Found(..) if self.locked.is_some() => {}
+                sync::News::Found(query, hits) => self.found = (query, hits),
             }
         }
         self.offer_conflict();
@@ -2797,6 +2803,13 @@ impl State {
         }
         v
     }
+    /// The text of the palette changed. The rows we know come at once, the server's follow.
+    pub fn palette_typed(&mut self) {
+        self.ov = Some(Overlay::Palette { sel: 0 });
+        if let Some(live) = &self.live {
+            live.find(self.query.text.trim());
+        }
+    }
     /// Palette rows: `Err` is a group title.
     pub fn results(&self) -> Vec<PalRow> {
         let raw = self.query.text.trim();
@@ -2846,9 +2859,10 @@ impl State {
             .filter(|i| hit(&format!("{} {}", i.number(), i.title)))
             .collect();
         issues.sort_by_key(|i| i.id.to_lowercase() != q);
+        issues.truncate(6);
+        let listed: Vec<_> = issues.iter().map(|i| i.id.clone()).collect();
         let issues = issues
             .into_iter()
-            .take(6)
             .map(|i| row(i, Act::Open(i.id.clone())))
             .collect();
         if cmds
@@ -2896,6 +2910,29 @@ impl State {
                 Act::New(raw.into()),
             )],
         );
+        // By text and meaning, without what is listed above. The rows are our own, so nothing shows
+        // here that this window does not have. Last, because they come late: no row above may move
+        // under the selection.
+        let (asked, hits) = &self.found;
+        let found = hits
+            .iter()
+            .filter(|_| asked == raw)
+            .filter_map(|(kind, id)| {
+                let same = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == *id);
+                match kind.as_str() {
+                    "issue" => {
+                        let i = self.db.issues.iter().find(|i| same(&i.remote))?;
+                        (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.id.clone())))
+                    }
+                    "page" => {
+                        let p = self.db.pages.iter().find(|p| same(&p.remote))?;
+                        let icon = Glyph::Icon(&icons::PAGE);
+                        (!hit(&p.name)).then(|| plain(icon, &p.name, Act::OpenPage(p.id.clone())))
+                    }
+                    _ => None,
+                }
+            });
+        group("Found in text", found.take(6).collect());
         out
     }
     pub fn result_count(&self) -> usize {
