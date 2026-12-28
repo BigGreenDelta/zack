@@ -4069,6 +4069,23 @@ fn accept_counts_only_for_the_proof_that_was_read() {
     wait(&mut ui, "the write", |_| !wrote(&fake).is_empty());
 }
 
+/// Somebody else sent it back meanwhile, and the agent handed in something new.
+#[test]
+fn accept_is_never_repeated_for_newer_work() {
+    let (fake, _device, mut ui) = finished_window();
+    {
+        let mut f = fake.lock().unwrap();
+        f.rev = 7;
+        f.refuse = true;
+    }
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    wait(&mut ui, "the refusal", |s| toasted(s, "changed this first"));
+    round_now(&mut ui);
+    let all = wrote(&fake);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].1["expected"], "4", "the revision of the card");
+}
+
 #[test]
 fn work_goes_back_with_the_sentence_first() {
     let (fake, _device, mut ui) = finished_window();
@@ -4113,6 +4130,34 @@ fn work_never_goes_back_without_its_sentence() {
     let names: Vec<String> = wrote(&fake).into_iter().map(|w| w.0).collect();
     assert_eq!(names[all.len()..], ["issue.comment", "issue.transition"]);
     wait(&mut ui, "nothing left over", |_| kept(&device) == (0, 0));
+}
+
+/// The disk refuses the sentence, or what became of it. The move does not stay there alone.
+#[test]
+fn a_full_disk_never_leaves_the_move_alone() {
+    for full in [
+        "INSERT ON pending WHEN NEW.op='issue.comment'",
+        "INSERT ON conflicts WHEN NEW.key<>'drafts'",
+    ] {
+        let (fake, device, mut ui) = finished_window();
+        deny(&fake, "/op/issue.comment", 400, "invalid_input");
+        let path = device.0.join("replica.sqlite3");
+        let disk = rusqlite::Connection::open(&path).unwrap();
+        disk.execute_batch(&format!(
+            "CREATE TRIGGER full BEFORE {full} BEGIN SELECT RAISE(ABORT,'full'); END"
+        ))
+        .unwrap();
+        say_what_is_missing(&mut ui);
+        write_to(&mut ui);
+        // The edit gets through, or the sentence is asked for again and again.
+        wait(&mut ui, "the next round", |_| {
+            wrote(&fake).len() > 1 || wrote(&fake).iter().any(|w| w.0 == "issue.update")
+        });
+        let left = store::unsent(&path).unwrap();
+        assert!(left.iter().all(|p| p.op != "issue.transition"), "{full}");
+        let all = wrote(&fake);
+        assert!(all.iter().all(|w| w.0 != "issue.transition"), "{all:?}");
+    }
 }
 
 #[test]

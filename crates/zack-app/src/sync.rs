@@ -319,19 +319,18 @@ impl Handle {
     /// sentence this one stands for. Returns both keys.
     pub fn send_back(
         &mut self,
-        issue: &Remote,
+        Remote { id, rev }: &Remote,
         text: &str,
         replaces: Option<String>,
     ) -> [String; 2] {
         let comment = json!(uuid::Uuid::new_v4());
         let key = after_comment(&comment).unwrap_or_default();
-        let input = json!({"id": comment, "issue": issue.id, "body": text});
+        let input = json!({"id": comment, "issue": id, "body": text});
         let first = self.send_replacing("issue.comment", "0".into(), input, replaces);
-        let input = json!({"id": issue.id, "expected": issue.rev, "status": "todo"});
-        let rev = issue.rev.clone();
+        let input = json!({"id": id, "expected": rev, "status": "todo"});
         [
             first,
-            self.send_as(key, "issue.transition", rev, input, None, None),
+            self.send_as(key, "issue.transition", rev.clone(), input, None, None),
         ]
     }
     pub fn retry(&mut self, key: String) -> String {
@@ -786,6 +785,8 @@ struct Worker {
     seen_drafts: Option<Value>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
+    /// The move whose sentence went back to the person.
+    alone: Option<String>,
     /// The last flush changed something the window has not been told yet.
     stale: bool,
     /// `Store::others` when the window was last told.
@@ -846,6 +847,7 @@ impl Worker {
             undrafted: None,
             seen_drafts: None,
             unsaved: None,
+            alone: None,
             seen: 0,
             cmds,
             looks: Vec::new(),
@@ -1453,6 +1455,9 @@ impl Worker {
         self.unsent.insert(p.key.clone())
     }
     fn write_down(&mut self, p: Pending, replaces: Option<String>, seen: Seen) {
+        if self.alone.take_if(|key| *key == p.key).is_some() {
+            return;
+        }
         // Text from a dialog goes back into it. Everything else waits here for the disk.
         let returns = matches!(p.op.as_str(), "issue.create" | "issue.comment")
             || p.input.get("evidence").is_some() && !pages::is_save(&p);
@@ -1464,6 +1469,7 @@ impl Worker {
             }
         } else if !self.enqueue(&mut one) {
             self.unsaved = Some(UNSAVED.into());
+            self.alone = after_comment(&one.0.input["id"]);
             self.tell(News::Rejected {
                 write: one.0,
                 before: None,
@@ -1790,12 +1796,12 @@ impl Worker {
                             e["message"].as_str().unwrap_or("the server refused it")
                         ),
                     };
-                    let before = self.store.conflict(&p, &e).map_err(sql)?;
                     if p.op == "issue.comment"
                         && let Some(key) = after_comment(&p.input["id"])
                     {
                         self.store.forget(&key).map_err(sql)?;
                     }
+                    let before = self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
                     if self.shown {
                         self.rejected.push(News::Rejected {
@@ -3356,7 +3362,10 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         // A local move out of review counts at once.
         let id = number(&json!(r.id));
         if let Some(i) = db.issue(&id).filter(|i| i.stored == Stored::InReview) {
-            asks.push((String::new(), finished(&r.data, i, &person), false));
+            let mut ask = finished(&r.data, i, &person);
+            // The revision that was read, whatever the row of the issue says by now.
+            ask.remote = remote(r);
+            asks.push((String::new(), ask, false));
         }
     }
     let waiting: HashMap<&str, u64> = all(CARD)
@@ -3598,10 +3607,8 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
     if !place.is_empty() {
         facts.push(("Where", place, String::new()));
     }
-    for pr in changes()
-        .filter(|c| c["field"] == "pr")
-        .map(|c| &c["after"])
-    {
+    for pr in changes().filter(|c| c["field"] == "pr") {
+        let pr = &pr["after"];
         let label = format!("#{}, {}", pr["number"], text(&pr["state"]));
         facts.push(("Pull request", label, text(&pr["url"])));
     }
@@ -3626,7 +3633,7 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         keys: vec![],
         facts,
         minutes: None,
-        remote: i.remote.clone(),
+        remote: None,
         target: None,
     }
 }

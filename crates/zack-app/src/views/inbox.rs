@@ -566,8 +566,8 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     } else {
         // These words become a comment on the issue. Whoever writes them has to know who reads that.
         let comment = line.is_none()
-            && matches!(a.kind, AskKind::Single | AskKind::Multi | AskKind::Review)
-            && !edit.text.trim().is_empty();
+            && (matches!(a.kind, AskKind::Single | AskKind::Multi)
+                || review && !edit.text.trim().is_empty());
         let input = line.unwrap_or_else(|| {
             let key = if focused { "Enter" } else { "R" };
             let answer = field(t, input, focused).child(cap(t, Cap::T(key), false));
