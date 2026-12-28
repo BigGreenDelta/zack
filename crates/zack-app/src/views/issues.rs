@@ -121,60 +121,78 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
             _ => empty(t, "No issue matches", "", Some(clear)),
         };
     }
-    let of = St::ORDER.iter().zip(&pool);
-    let of = of.filter(|(st, _)| !s.fold.contains(st));
-    let of: usize = of.map(|(_, list)| list.len()).sum();
-    let mut from = 0;
-    col().children(St::ORDER.into_iter().zip(pool).filter_map(|(st, list)| {
+    // One list for all groups: a list of its own per group would build a whole view of rows for
+    // every group below the fold.
+    let (mut lines, mut heads, mut of) = (vec![], vec![], 0);
+    for (st, list) in St::ORDER.into_iter().zip(pool) {
         if list.is_empty() {
-            return None;
+            continue;
         }
-        let folded = s.fold.contains(&st);
-        let key = format!("group-{st:?}");
-        let mut head = row()
-            .h(32.0)
-            .pl(40.0)
-            .pr(16.0)
-            .gap(10.0)
-            .items_center()
-            .fill(t.group)
-            .child(ring(t, st))
-            .child(txt(st.name(), MEDIUM, t.ink2))
-            .child(txt(list.len().to_string(), num(BODY), t.ink3))
-            .child(gap());
-        if folded {
-            head = head.child(ic(&icons::CHEV, 12.0, t.ink3));
+        if !lines.is_empty() {
+            lines.push(Line::Space(st));
         }
-        if t.glass() {
-            // Only a header that sticks (or is about to) covers rows. Elsewhere the pane shows through.
-            if cx.window_layout_with(&key, |r| r[1] < BAR + 32.0) == Some(true) {
-                let [top, bottom] = t.sticky(BAR, 32.0, height);
-                head = head.gradient(top, bottom);
-            }
-        }
-        let head = focusable(
-            head.key(key)
-                .sticky_top(0.0)
-                .role("button")
-                .label(format!("{}, {}", st.name(), list.len()))
-                .expanded(!folded)
-                .on_press(on(Act::Fold(st))),
-            t,
-        );
-        let mut g = col().key(format!("g-{st:?}")).child(head);
-        if !folded {
+        // Only a header that sticks (or is about to) covers rows. Elsewhere the pane shows through.
+        let stuck =
+            t.glass() && cx.window_layout_with(&head_key(st), |r| r[1] < BAR + 32.0) == Some(true);
+        heads.push(lines.len());
+        lines.push(Line::Head(st, list.len(), stuck));
+        if !s.fold.contains(&st) {
             let n = list.len();
-            g = g.child(rows(
-                format!("rows-{st:?}"),
-                list,
-                (from, of),
-                36.0,
-                issue_row,
-            ));
-            from += n;
+            lines.extend(list.into_iter().zip(of..).map(|(at, n)| Line::Issue(at, n)));
+            of += n;
         }
-        Some(g)
-    }))
+    }
+    let tall: Rc<[f32]> = lines.iter().map(Line::height).collect();
+    rows(
+        "groups".into(),
+        lines,
+        of,
+        36.0,
+        move |s, line| match line {
+            Line::Head(st, n, stuck) => group_head(s, *st, *n, stuck.then_some(height)),
+            Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| issue_row(s, i)),
+            Line::Space(_) => el().h(SPACE),
+        },
+    )
+    .virtual_row_heights(move |_: &State, n| tall[n])
+    .virtual_sticky_headers(heads)
+}
+
+fn head_key(st: St) -> String {
+    format!("group-{st:?}")
+}
+
+/// The header of a group. `stuck` is the window's height while the header covers rows on glass.
+fn group_head(s: &State, st: St, count: usize, stuck: Option<f32>) -> El {
+    let t = &s.t;
+    let folded = s.fold.contains(&st);
+    let mut head = row()
+        .h(HEAD)
+        .pl(40.0)
+        .pr(16.0)
+        .gap(10.0)
+        .items_center()
+        .fill(t.group)
+        .child(ring(t, st))
+        .child(txt(st.name(), MEDIUM, t.ink2))
+        .child(txt(count.to_string(), num(BODY), t.ink3))
+        .child(gap());
+    if folded {
+        head = head.child(ic(&icons::CHEV, 14.0, t.ink3));
+    }
+    if let Some(height) = stuck {
+        let [top, bottom] = t.sticky(BAR, HEAD, height);
+        head = head.gradient(top, bottom);
+    }
+    focusable(
+        head.key(head_key(st))
+            .sticky_top(0.0)
+            .role("button")
+            .label(format!("{}, {count}", st.name()))
+            .expanded(!folded)
+            .on_press(on(Act::Fold(st))),
+        t,
+    )
 }
 
 /// Where the issues of this screen stand in the database, one list per state in [`St::ORDER`].
@@ -188,44 +206,73 @@ fn by_state(s: &State) -> [Vec<usize>; 6] {
     out
 }
 
-/// The issues of one group or column. Rune builds the ones in sight and half a view around them, so
-/// a key press costs the same with fifty issues and with five thousand. `place` is what a screen
-/// reader says: how many come before this group, and how many there are.
+/// One line of a long list. An issue is its place in the database and its place in the list.
+#[derive(Clone, Copy)]
+enum Line {
+    Head(St, usize, bool),
+    Issue(usize, usize),
+    Space(St),
+}
+impl Line {
+    fn height(&self) -> f32 {
+        match self {
+            Line::Head(..) => HEAD,
+            Line::Issue(..) => 36.0,
+            Line::Space(_) => SPACE,
+        }
+    }
+}
+const HEAD: f32 = 32.0;
+/// The air above every group but the first.
+const SPACE: f32 = 12.0;
+
+/// A long list. Rune builds the lines in sight and half a view around them, so a key press costs
+/// the same with fifty issues and with five thousand. `of` is how many issues a screen reader hears.
 fn rows(
     key: String,
-    at: Vec<usize>,
-    place: (usize, usize),
+    lines: Vec<Line>,
+    of: usize,
     height: f32,
-    build: impl Fn(&State, &Issue) -> El + 'static,
+    build: impl Fn(&State, &Line) -> El + 'static,
 ) -> El {
-    let at: Rc<[usize]> = at.into();
-    let keys = at.clone();
+    let lines: Rc<[Line]> = lines.into();
+    let (keys, places) = (lines.clone(), lines.clone());
     // One buffer for all names: this runs for every issue, in sight or not.
     let name = RefCell::new(String::new());
     col()
         .key(key)
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
-            at.len(),
+            lines.len(),
             height,
             move |s: &State, n, emit| {
                 let mut name = name.borrow_mut();
                 name.clear();
-                if let Some(i) = s.db.issues.get(keys[n]) {
-                    let _ = write!(name, "row-{}", i.id);
-                }
+                let _ = match keys[n] {
+                    Line::Head(st, ..) => write!(name, "group-{st:?}"),
+                    Line::Space(st) => write!(name, "space-{st:?}"),
+                    Line::Issue(at, _) => match s.db.issues.get(at) {
+                        Some(i) => write!(name, "row-{}", i.id),
+                        None => Ok(()),
+                    },
+                };
                 emit(&name);
             },
-            move |s: &State, n| s.db.issues.get(at[n]).map_or_else(el, |i| build(s, i)),
+            move |s: &State, n| build(s, &lines[n]),
         )
         .virtual_overscan(0.5, 0.25)
-        .virtual_row_set_pos(move |n| Some((place.0 + n + 1, Some(place.1))))
+        .virtual_row_set_pos(move |n| match places[n] {
+            Line::Issue(_, at) => Some((at + 1, Some(of))),
+            _ => None,
+        })
 }
 
 fn hover_cursor(id: String) -> impl Fn(&mut State, bool, &mut rune::Tx) + 'static {
-    move |s, over, _| {
-        // Hover moves the cursor, so Space always peeks what you look at. A menu keeps its row.
-        if over && s.ov.is_none() {
+    move |s, over, tx| {
+        tx.instant();
+        // Hover moves the cursor, so Space always peeks what you look at. A menu keeps its row, and
+        // a lifted card keeps the cursor instead of handing it to whatever it passes.
+        if over && s.ov.is_none() && s.lift.is_none() {
             s.cur = id.clone();
         }
     }
@@ -233,6 +280,7 @@ fn hover_cursor(id: String) -> impl Fn(&mut State, bool, &mut rune::Tx) + 'stati
 fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
     move |s, tx| {
         s.pointer = true;
+        tx.instant();
         let act = if tx.mods().shift {
             Act::PickTo(id.clone())
         } else {
@@ -269,10 +317,6 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
                 .on_press(on(Act::Pick(i.id.clone()))),
             t,
         );
-    }
-    if cur {
-        // Keyboard focus. The fill alone is too faint on some themes.
-        e = e.child(tick(t));
     }
     let (style, ink) = if done {
         (BODY, t.ink3)
@@ -322,8 +366,14 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
                 .radius(6.0),
         );
     }
+    if cur {
+        // Keyboard focus. The fill alone is too faint on some themes. Last and with a key, so the
+        // rest of the row keeps its place and its identity.
+        e = e.child(tick(t).key("tick"));
+    }
     e.key(format!("row-{}", i.id))
         .role("option")
+        .press_fill(t.pressed)
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
         .checked(sel)
         .on_hover_change(hover_cursor(i.id.clone()))
@@ -372,7 +422,8 @@ fn board(s: &State, width: f32) -> El {
                 e = e.fill(t.hover);
             }
             e = e
-                .on_payload_hover(move |s: &mut State, h, _| {
+                .on_payload_hover(move |s: &mut State, h, tx| {
+                    tx.instant();
                     let inside = !h.left();
                     if inside {
                         s.drop_on = Some(st);
@@ -383,6 +434,7 @@ fn board(s: &State, width: f32) -> El {
                 .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
                     s.drop_on = None;
                     s.pointer = true;
+                    tx.instant();
                     if s.db.issue(id).is_some_and(|i| i.st != st) {
                         s.run(Act::Status(vec![id.clone()], st), tx);
                     }
@@ -428,10 +480,20 @@ fn board(s: &State, width: f32) -> El {
                 .min_h(0.0)
                 .child(head)
                 .child(scroll(&format!("cards-{st:?}")).child({
-                    let of = (0, list.len());
-                    rows(format!("deck-{st:?}"), list, of, 120.0, move |s, i| {
-                        card(s, i, line)
-                    })
+                    let of = list.len();
+                    let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
+                    rows(
+                        format!("deck-{st:?}"),
+                        cards.collect(),
+                        of,
+                        120.0,
+                        move |s, l| match l {
+                            Line::Issue(at, _) => {
+                                s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line))
+                            }
+                            _ => el(),
+                        },
+                    )
                 }))
         }))
 }
@@ -498,7 +560,22 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
         e.border(1.0, edge)
     };
     if !i.draft {
-        e = e.drag_payload(i.id.clone());
+        // The card in the hand is solid, and the place it left is a hollow.
+        let id = i.id.clone();
+        e = e
+            .drag_payload(i.id.clone())
+            .drag_preview_opacity(1.0)
+            .on_payload_drag_start(move |s: &mut State, _, tx| {
+                tx.instant();
+                s.lift = Some(id.clone());
+            })
+            .on_payload_drag_end(|s: &mut State, _, tx| {
+                tx.instant();
+                s.lift = None;
+            });
+        if s.lift.as_ref() == Some(&i.id) {
+            e = e.opacity(0.4);
+        }
     }
     e.key(format!("row-{}", i.id))
         .role("option")

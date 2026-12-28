@@ -3,6 +3,9 @@ use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Glyph, State};
 use crate::theme::{Bead, Status, Tokens};
+/// Declared here until the frame in `mod.rs` is free again.
+#[path = "motion.rs"]
+pub mod motion;
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
 
 const TNUM: &str = "'tnum' 1";
@@ -46,11 +49,9 @@ pub fn hair(c: Color) -> El {
 }
 pub fn on(act: Act) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
     move |s, tx| {
-        // Enter and Space on a focused control count as keyboard, so they stay instant.
+        // Enter and Space on a focused control count as keyboard, so nothing moves at all.
         s.pointer = !tx.by_keys();
-        if tx.by_keys() {
-            tx.instant();
-        }
+        tx.instant();
         s.run(act.clone(), tx);
     }
 }
@@ -347,13 +348,12 @@ pub fn button(
         Kind::Secondary => (t.ink, t.ink2),
         Kind::Quiet => (t.ink2, t.ink2),
     };
-    let mut e = row()
+    let mut e = motion::press(row())
         .h(28.0)
         .px(10.0)
         .gap(6.0)
         .items_center()
-        .radius(6.0)
-        .press_scale(0.98);
+        .radius(6.0);
     e = match kind {
         Kind::Primary => e.fill(t.accent.solid).hover_fill(t.accent.hover),
         Kind::Secondary => e.fill(t.control).border(1.0, t.line2).hover_fill(t.hover),
@@ -372,7 +372,7 @@ pub fn button(
 }
 /// 22 high, inside a row or card. Only "Approve" on drafts.
 pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
-    let e = row()
+    let e = motion::press(row())
         .h(22.0)
         .px(8.0)
         .items_center()
@@ -380,13 +380,12 @@ pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
         .fill(t.control)
         .border(1.0, t.line2)
         .hover_fill(t.hover)
-        .press_scale(0.98)
         .child(txt(label, META_M, t.ink));
     focusable(e.role("button").label(name).on_press(on(act)), t)
 }
 /// Quiet action in a table row or header: a hairline edge, so it never reads as data.
 pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
-    let e = row()
+    let e = motion::press(row())
         .h(24.0)
         .px(8.0)
         .items_center()
@@ -394,12 +393,11 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .hover_border(t.line2)
-        .press_scale(0.98)
         .child(txt(label, META_M, c));
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
-    let e = el()
+    let e = motion::press(el())
         .size(28.0, 28.0)
         .radius(6.0)
         .items_center()
@@ -434,7 +432,7 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
             e = if active {
                 e.fill(t.thumb).border(1.0, t.line2)
             } else {
-                e.hover_fill(t.hover)
+                e.hover_fill(t.hover).press_fill(t.pressed)
             };
             if let Some(g) = g {
                 e = e.child(g);
@@ -533,7 +531,7 @@ pub fn field(t: &Tokens, input: El, focused: bool) -> El {
     } else {
         e.border(1.0, t.line2)
     };
-    e.child(input.grow(1.0).min_w(0.0))
+    motion::still(e.child(input.grow(1.0).min_w(0.0)))
 }
 
 // ── Surfaces ───────────────────────────────────────────────────────────────
@@ -578,7 +576,7 @@ pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Ve
                         let x = if active {
                             x.fill(t.selected)
                         } else {
-                            x.hover_fill(t.hover)
+                            x.hover_fill(t.hover).press_fill(t.pressed)
                         };
                         let c = if active { t.ink } else { t.ink3 };
                         focusable(

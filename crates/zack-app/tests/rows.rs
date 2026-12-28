@@ -171,11 +171,9 @@ fn a_thousand_issues_cost_what_fifty_do() {
             ui.cost(act)
         });
         table += &format!("{name}\n  50: {few:?}\n  1000: {many:?}\n");
-        // The pointer has not lost its fades yet, keys never had any.
-        let keys = !name.starts_with("pointer");
         if many.elements > few.elements * 2
             || many.allocations > few.allocations * 2
-            || (keys && many.frames > 2)
+            || many.frames > 2
         {
             slow.push(name);
         }

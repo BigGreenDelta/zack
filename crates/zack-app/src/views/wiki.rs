@@ -78,7 +78,7 @@ fn tree(s: &State) -> El {
         e = if cur {
             e.fill(t.selected)
         } else {
-            e.hover_fill(t.hover)
+            e.hover_fill(t.hover).press_fill(t.pressed)
         };
         let c = if cur { t.ink } else { t.ink2 };
         let e = e
@@ -210,6 +210,8 @@ fn editor(s: &State, style: TextStyle, multi: bool, label: &str) -> El {
         .return_inserts_newline(multi)
         .on_edit(|s: &mut State| &mut s.block_edit)
         .on_submit(|s: &mut State, tx| {
+            tx.instant();
+            s.pointer = false;
             s.run(Act::EndEdit, tx);
             tx.blur();
         })

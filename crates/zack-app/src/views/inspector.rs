@@ -3,7 +3,7 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Prop, State};
-use rune::{El, Icon, Transition, col, el, row, text_input};
+use rune::{El, Icon, col, el, row, text_input};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -24,6 +24,8 @@ pub fn view(s: &State) -> El {
         ))
         .child(icon_button(t, &icons::X, "Close, Esc", Act::Close));
     let commit = |s: &mut State, tx: &mut rune::Tx| {
+        tx.instant();
+        s.pointer = false;
         s.commit_inspector();
         tx.blur();
     };
@@ -138,6 +140,7 @@ pub fn view(s: &State) -> El {
         .on_edit(|s: &mut State| &mut s.comment)
         .on_submit(|s: &mut State, tx| {
             tx.instant();
+            s.pointer = false;
             s.run(Act::Comment, tx);
         });
     let foot = col()
@@ -164,15 +167,7 @@ pub fn view(s: &State) -> El {
     if t.glass() {
         e = e.backdrop_blur(t.overlay_blur());
     }
-    if s.pointer {
-        e = e.transition(Transition::asymmetric(
-            Transition::offset(16.0, 0.0).combined(Transition::opacity()),
-            Transition::none(),
-        ));
-    } else {
-        e = e.transition(Transition::none());
-    }
-    sheen(t, e)
+    sheen(t, motion::slide(s.pointer, e))
 }
 
 fn section(s: &State, title: &str, note: &str) -> El {
@@ -203,7 +198,8 @@ fn line(s: &State, id: &str) -> El {
         .gap(8.0)
         .items_center()
         .radius(6.0)
-        .hover_fill(t.hover);
+        .hover_fill(t.hover)
+        .press_fill(t.pressed);
     focusable(
         e.role("button")
             .label(name)

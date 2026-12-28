@@ -305,6 +305,8 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The last change came from the pointer, so motion is allowed.
     pub pointer: bool,
+    /// The card in the hand.
+    pub lift: Option<String>,
     pub drop_on: Option<St>,
 
     pub reply: HashMap<String, TextEdit>,
@@ -414,6 +416,7 @@ impl State {
             sure: None,
             toast: None,
             pointer: false,
+            lift: None,
             drop_on: None,
             reply: HashMap::new(),
             comment: TextEdit::default(),

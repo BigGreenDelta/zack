@@ -75,6 +75,7 @@ fn overview(s: &State) -> El {
         };
         let e = table_row(t)
             .hover_fill(t.hover)
+            .press_fill(t.pressed)
             .child(cell(
                 0.3,
                 row()
@@ -168,6 +169,7 @@ fn roadmap(s: &State) -> El {
                 .items_center()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
                 .hover_fill(t.hover)
+                .press_fill(t.pressed)
                 .child(
                     row()
                         .w(PROJECT_W)
@@ -526,6 +528,7 @@ pub fn saved_views(s: &State) -> El {
                 .count();
         let e = table_row(t)
             .hover_fill(t.hover)
+            .press_fill(t.pressed)
             .child(cell(240.0, row().child(cut(&v.name, MEDIUM, t.ink))))
             .child(cell(0.0, row().child(cut(&v.caption, BODY, t.ink2))))
             .child(
