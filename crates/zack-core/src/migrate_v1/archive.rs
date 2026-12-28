@@ -174,82 +174,128 @@ const TOLD: &[&str] = &[
     "win",
 ];
 
-/// Columns of imported tables that v2 has no field for. The archive keeps them, with one record for
-/// each row that says something in them. The last entry of a table only names its page.
-const FIELDS: &[(&str, &[&str])] = &[
+/// The columns that v2 holds as v1 had them, or whole inside a text. The archive keeps every other
+/// column of these tables, also one that is not known here, and a row that was not imported whole.
+/// NULL, 0, false and an empty text are values too.
+const HELD: &[(&str, &[&str])] = &[
     (
         "actor",
         &[
-            "color",
-            "hourly_rate_cents",
-            "cost_rate_cents",
-            "daily_capacity_minutes",
-            "language",
+            "id",
+            "created_at",
+            "kind",
+            "handle",
+            "name",
+            "slack_user_id",
+            "autonomy_preset",
+            "action_policy",
+            "capability_profile",
         ],
     ),
     (
         "project",
         &[
-            "parent_id",
-            "status_text",
-            "status_at",
-            "status_by",
-            "color",
-            "client_id",
-            "billable",
-            "hourly_rate_cents",
-            "budget_minutes",
-            "budget_cents",
-            "budget_monthly",
-            "external_ref",
-            "dormant_at",
+            "id",
+            "created_at",
+            "slug",
+            "name",
+            "tier",
+            "note",
+            "archived_at",
         ],
     ),
     (
         "task",
         &[
-            "weight",
-            "source_id",
-            "approved_by",
-            "approved_at",
-            "done_at",
-            "asked_by",
-            "assigned_by",
-            "idea_id",
-            "experiment_id",
-            "playbook_doc_id",
-            "multiple",
-            "unconfirmed",
-            "from_meeting",
+            "id",
+            "created_at",
+            "updated_at",
+            "num",
+            "title",
+            "body",
+            "project_id",
+            "priority",
+            "status",
+            "assignee_id",
+            "creator_id",
+            "planned_on",
+            "due_on",
+            "options",
+            "selections",
+            "answer",
+            "blocker",
+            "tags",
+            "trashed_at",
         ],
     ),
-    ("task_link", &["created_by"]),
-    ("comment", &["resolved_at", "resolved_by", "from_meeting"]),
+    (
+        "task_link",
+        &["id", "created_at", "from_id", "to_id", "kind"],
+    ),
+    (
+        "comment",
+        &["id", "created_at", "task_id", "author_id", "kind", "body"],
+    ),
     (
         "doc",
         &[
-            "parent_id",
-            "entity_type",
-            "stand_updated_at",
-            "stand_updated_by",
-            "stand_sources",
-            "agent_notes_updated_at",
-            "agent_notes_updated_by",
-            "verified_at",
-            "verified_by",
-            "verify_every_days",
-            "stale_flagged_at",
-            "faded_at",
-            "playbook",
-            "fixed",
-            "fact_checked_at",
-            "fact_flag",
+            "id",
+            "created_at",
+            "updated_at",
+            "updated_by",
+            "body_md",
+            "stand_md",
+            "agent_notes",
+            "project_id",
+            "draft",
+            "archived_at",
+        ],
+    ),
+    (
+        "doc_version",
+        &[
+            "id",
+            "doc_id",
+            "title",
+            "body_md",
+            "stand_md",
+            "agent_notes",
+            "actor_id",
+            "at",
         ],
     ),
     (
         "doc_entry",
-        &["status", "confidence", "reviewed_by", "reviewed_at"],
+        &[
+            "id",
+            "created_at",
+            "doc_id",
+            "at",
+            "kind",
+            "text",
+            "source",
+            "source_ref",
+            "quote",
+            "said_by",
+            "review_state",
+            "actor_id",
+        ],
     ),
+];
+
+/// Columns of the same tables that stay in v1 on purpose. The report names and counts them.
+const LEFT_COLUMNS: &[(&str, &str, &str)] = &[
+    ("actor", "user_id", SIGN_IN),
+    ("actor", "invite_email", SIGN_IN),
+    ("actor", "worker_delivery", MACHINE),
+    ("actor", "run_default", MACHINE),
+    ("actor", "workspace_run_default", MACHINE),
+    ("actor", "wake_after", MACHINE),
+    ("actor", "wake_enabled", MACHINE),
+    ("task", "uncertain_run_id", MACHINE),
+    ("task", "run_preference", MACHINE),
+    ("task", "previous_run", MACHINE),
+    ("doc_version", "created_at", "v2 has when it was written"),
 ];
 
 pub(super) fn left_out(table: &str) -> Option<&'static str> {
@@ -259,24 +305,13 @@ pub(super) fn keeps(table: &str) -> bool {
     table == "event" || KEPT.iter().any(|(t, _)| *t == table)
 }
 
-/// Null, false, zero, empty and the default weight say nothing.
-fn says(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.trim().is_empty() && s != "easy",
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-        Value::Bool(true) => true,
-    }
-}
-
 /// `None` is everybody who owns the workspace.
 type Reader = Option<Id>;
 /// Why a record has no reader.
 type Nobody = &'static str;
 const GONE: Nobody = "nobody who may read it is left";
 const SEVERAL: Nobody = "it holds private things of more than one person";
+const NO_ID: &str = "a row without an id";
 struct Record {
     table: &'static str,
     id: String,
@@ -296,7 +331,13 @@ pub(super) struct Plan<'a> {
     pages: HashMap<Id, Id>,
     /// The people who are still there.
     people: HashSet<Id>,
+    /// The rows that were imported, by table.
+    taken: HashSet<(&'static str, String)>,
     fields: Vec<Record>,
+    /// How many imported rows say something in each column that the archive keeps.
+    columns: BTreeMap<String, u64>,
+    /// What stays in v1 of the tables that were imported, by reason and name.
+    left: BTreeMap<(&'static str, String), u64>,
     /// Records without a reader, by table and reason.
     unread: BTreeMap<(&'static str, Nobody), u64>,
 }
@@ -313,7 +354,14 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
         drafts: mapper.drafts.clone(),
         pages: pages.collect(),
         people: people.filter_map(|a| uuid(a, "id")).collect(),
+        taken: mapper
+            .items
+            .iter()
+            .map(|i| (i.source, i.id.clone()))
+            .collect(),
         fields: vec![],
+        columns: BTreeMap::new(),
+        left: BTreeMap::new(),
         unread: BTreeMap::new(),
     };
     plan.leftovers();
@@ -335,28 +383,39 @@ impl Plan<'_> {
 
     fn leftovers(&mut self) {
         let mut out = vec![];
-        for (table, fields) in FIELDS {
+        for (table, held) in HELD {
             for row in self.source.rows(table) {
-                let Some(id) = row["id"].as_str() else {
+                let (Some(id), Some(all)) = (name(row), row.as_object()) else {
+                    *self.left.entry((NO_ID, (*table).into())).or_default() += 1;
                     continue;
                 };
                 let own = uuid(row, "id");
-                let whole = *table == "doc_entry" && row["review_state"] != "accepted";
-                let data: Map<String, Value> = match row.as_object() {
-                    Some(all) if whole => all.clone(),
-                    _ => fields
+                let taken = self.taken.contains(&(*table, id.clone()));
+                let mut data = Map::new();
+                for (column, value) in all {
+                    let left = LEFT_COLUMNS
                         .iter()
-                        .filter(|f| says(&row[**f]))
-                        .map(|f| ((*f).to_owned(), row[*f].clone()))
-                        .collect(),
-                };
+                        .find(|(t, c, _)| t == table && c == column);
+                    if let Some((_, _, why)) = left {
+                        if !value.is_null() {
+                            let name = format!("{table}.{column}");
+                            *self.left.entry((why, name)).or_default() += 1;
+                        }
+                    } else if !taken || !held.contains(&column.as_str()) {
+                        if taken && !value.is_null() {
+                            let note = format!("{table}.{column} is in the archive as it was");
+                            *self.columns.entry(note).or_default() += 1;
+                        }
+                        data.insert(column.clone(), value.clone());
+                    }
+                }
                 if data.is_empty() {
                     continue;
                 }
                 let at = time(row, "at").or(time(row, "created_at"));
                 let reader = match *table {
                     "doc" => self.page(own).map(Some),
-                    "doc_entry" => self.page(uuid(row, "doc_id")).map(Some),
+                    "doc_entry" | "doc_version" => self.page(uuid(row, "doc_id")).map(Some),
                     "task" => Ok(self.task(own)),
                     "task_link" => Ok(self
                         .task(uuid(row, "from_id"))
@@ -373,33 +432,30 @@ impl Plan<'_> {
                 };
                 out.push(Record {
                     table,
-                    id: id.to_owned(),
+                    subject: Some(subject(table, &id)),
+                    id,
                     reader,
                     at,
                     actor: ["actor_id", "author_id", "created_by", "creator_id"]
                         .iter()
                         .find_map(|f| uuid(row, f)),
-                    subject: Some(subject(table, id)),
                     data: data.into(),
                 });
             }
         }
         self.fields = out;
     }
-    /// How many rows say something in each column that only the archive keeps.
     pub fn columns(&self) -> BTreeMap<String, u64> {
-        let mut out = BTreeMap::new();
-        for r in &self.fields {
-            for (table, fields) in FIELDS.iter().filter(|(t, _)| *t == r.table) {
-                for f in fields.iter().filter(|f| says(&r.data[**f])) {
-                    *out.entry(format!(
-                        "{table}.{f} has no field in v2, the archive keeps it"
-                    ))
-                    .or_default() += 1;
-                }
-            }
-        }
-        out
+        self.columns.clone()
+    }
+}
+
+/// The id of a v1 row, whatever its type.
+fn name(row: &Value) -> Option<String> {
+    match &row["id"] {
+        Value::String(id) => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
     }
 }
 
@@ -440,6 +496,9 @@ pub(super) async fn write(
                 out.report.impossible(reason, table, rows.unsigned_abs());
             }
         }
+    }
+    for ((why, name), rows) in std::mem::take(&mut plan.left) {
+        out.report.impossible(why, &name, rows);
     }
     for ((table, why), rows) in std::mem::take(&mut plan.unread) {
         out.report.impossible(why, table, rows);
@@ -523,7 +582,8 @@ async fn whole(
         }
         for mut found in rows {
             let row = found["row"].take();
-            let Some(id) = row["id"].as_str().map(str::to_owned) else {
+            let Some(id) = name(&row) else {
+                out.report.impossible(NO_ID, table, 1);
                 continue;
             };
             let at = ["at", "occurred_at", "started_at", "created_at"]
@@ -603,7 +663,24 @@ async fn events(
         let name = format!("event about {entity}");
         out.report.impossible(reason, &name, rows.unsigned_abs());
     }
-    let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
+    // The changes say who may read an event. What else it carries has no reader of its own.
+    let beside: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT 'event.before',count(*) FROM event WHERE entity::text=ANY($1) AND before IS NOT NULL
+         UNION ALL SELECT 'event.after',count(*) FROM event WHERE entity::text=ANY($1) AND after IS NOT NULL
+         UNION ALL SELECT 'change of '||coalesce(c.value->>'entity','?'),count(*) FROM event e, jsonb_array_elements(e.changes) c
+            WHERE e.entity::text=ANY($1) AND (c.value->>'entity'=ANY($1)) IS NOT TRUE GROUP BY c.value->>'entity'",
+    )
+    .bind(TOLD)
+    .fetch_all(&mut *snapshot)
+    .await
+    .map_err(|e| fail("event", &e))?;
+    for (name, rows) in beside {
+        if rows > 0 {
+            let reason = "it stands beside the changes that say who may read an event";
+            out.report.impossible(reason, &name, rows.unsigned_abs());
+        }
+    }
+    let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'created_at',e.created_at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
             'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'open',e.audience IS NULL,'reverts_id',e.reverts_id,'proposed',e.proposed,
             'changes',(SELECT coalesce(jsonb_agg(c.value),'[]') FROM jsonb_array_elements(e.changes) c WHERE c.value->>'entity'=ANY($1)))
         FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
