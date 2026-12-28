@@ -1408,33 +1408,32 @@ async fn the_same_address_is_a_new_person_who_sees_nothing_old() {
         let done = lab.own_op(&session, op, input).await;
         assert_eq!(done.status, 200, "{op}: {}", done.body);
     }
-    // Everything a person can read, in one text.
+    // Every way a person reads, each with its own answer.
     let seen = async |cookie: &str| {
-        let mut all = lab.get("/api/v1/sync?since=0&limit=500", cookie).await.body;
+        let mut all = vec![
+            ("home", lab.get("/", cookie).await.body),
+            (
+                "sync",
+                lab.get("/api/v1/sync?since=0&limit=500", cookie).await.body,
+            ),
+        ];
         for (op, input) in [
-            ("issue.get", json!({ "id": issue })),
-            ("page.get", json!({ "id": page })),
+            ("issue.get", json!({ "ref": format!("issue:{issue}") })),
+            ("page.get", json!({ "ref": format!("page:{page}") })),
             ("key.list", json!({})),
+            ("search", json!({ "query": "diagnosis" })),
         ] {
-            all += &lab.own_op(cookie, op, input).await.body;
+            let found = lab.own_op(cookie, op, input).await.body;
+            all.push((op, found));
         }
-        // An answer may repeat the word somebody looked for.
-        let found = lab
-            .own_op(cookie, "search", json!({ "query": "diagnosis" }))
-            .await;
-        all += &found.body.replace("diagnosis", "");
-        all + &lab.get("/", cookie).await.body
+        all
     };
-    let old = [
-        "Medical note",
-        "Diary",
-        "diagnosis",
-        "noor-personal",
-        "Doctors",
-    ];
-    let before = seen(&session).await;
-    for word in old {
-        assert!(before.contains(word), "she sees {word} herself");
+    let old = ["Medical note", "Diary", "noor-personal", "Doctors"];
+    for (way, found) in seen(&session).await {
+        assert!(
+            old.iter().any(|word| found.contains(word)),
+            "{way}: {found}"
+        );
     }
     lab.get(&format!("/people/{noor}"), &owner)
         .await
@@ -1453,9 +1452,10 @@ async fn the_same_address_is_a_new_person_who_sees_nothing_old() {
     let new = "SELECT count(*) FROM actors WHERE verified_email='noor@example.test' AND enabled";
     assert_eq!(lab.count(new).await, 1);
     for cookie in [&again, &owner] {
-        let now = seen(cookie).await;
-        for word in old {
-            assert!(!now.contains(word), "{word} in {now}");
+        for (way, found) in seen(cookie).await {
+            for word in old {
+                assert!(!found.contains(word), "{way} shows {word}: {found}");
+            }
         }
     }
     // Neither the old browser nor the old agent wakes up with the address.

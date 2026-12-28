@@ -339,8 +339,7 @@ fn person_page(app: &App, caller: &Caller, who: &Person, last: bool) -> Response
         };
         let _ = write!(
             body,
-            "<details><summary>Remove {name}…</summary><p>{name} and {} lose access now, for good. What they shared stays.</p>{keys}{}</details>",
-            agents(who),
+            "<details><summary>Remove…</summary><p>{name} and all their agents lose access now, for good. What they shared stays.</p>{keys}{}</details>",
             form(&format!(
                 "<button class=\"p\" name=\"action\" value=\"remove\">Remove {name}</button>"
             ))
