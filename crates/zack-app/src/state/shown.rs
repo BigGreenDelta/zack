@@ -21,6 +21,18 @@ pub struct Card {
     id: String,
     print: u64,
 }
+impl Card {
+    /// `revision` is everything on the card that a decision rests on. If any of it changes, it is
+    /// another card.
+    pub fn new(id: &str, revision: impl Hash) -> Self {
+        let mut h = DefaultHasher::new();
+        revision.hash(&mut h);
+        Self {
+            id: id.into(),
+            print: h.finish(),
+        }
+    }
+}
 struct Seen {
     card: Card,
     /// It took the place of an older version of itself.
@@ -105,10 +117,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         let stand = db.issue(issue).and_then(|i| i.stand.as_ref());
         stand.map(|s| (&s.done, &s.next)).hash(&mut h);
     }
-    Card {
-        id: id.clone(),
-        print: h.finish(),
-    }
+    Card::new(id, h.finish())
 }
 /// News about something else keeps what the person has ticked. A new version starts afresh.
 pub(super) fn keep_ticks(old: &Db, new: &mut Db) {
@@ -130,6 +139,7 @@ impl State {
     pub fn card(&self, a: &Ask) -> Card {
         card(&self.db, a)
     }
+    /// The card that stands in the Inbox under this id, as it is now. A new kind of card is named here.
     fn card_of(&self, id: &str) -> Option<Card> {
         self.ask(id).map(|a| self.card(a))
     }
@@ -160,6 +170,19 @@ impl State {
                 tx.live_only();
             });
         Some(mark)
+    }
+    /// The guard for any card in the Inbox: whether exactly this one has been in sight for a moment, and
+    /// if not, what to say. `State::run` asks it for every act that [`State::refusal`] names.
+    pub fn shown(&self, card: &Card, now: f64) -> Result<(), &'static str> {
+        if self.covered() {
+            return Err(COVERED);
+        }
+        match &self.sight.seen {
+            Some(s) if s.card == *card && now >= s.from => Ok(()),
+            Some(s) if s.card == *card && !s.changed => Err(NEW),
+            Some(s) if s.card.id == card.id => Err(CHANGED),
+            _ => Err(NEW),
+        }
     }
     /// The reply to edit. Its first letter binds it to the version on screen.
     pub fn write(&mut self, card: &Card) -> &mut TextEdit {
@@ -204,16 +227,7 @@ impl State {
                 return Some(DRAFT);
             }
         }
-        if self.covered() {
-            return Some(COVERED);
-        }
-        match &self.sight.seen {
-            Some(s) if s.card == card => {
-                (now < s.from).then_some(if s.changed { CHANGED } else { NEW })
-            }
-            Some(s) if s.card.id == card.id => Some(CHANGED),
-            _ => Some(NEW),
-        }
+        self.shown(&card, now).err()
     }
     /// Why the open snooze menu no longer holds.
     fn stale_menu(&self) -> Option<&'static str> {
