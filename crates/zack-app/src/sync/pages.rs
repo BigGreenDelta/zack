@@ -160,6 +160,14 @@ fn renames(input: &Value) -> bool {
         && (input["expected"] == "0" || input["slug"] != input["base"]["slug"])
 }
 
+/// The revision a save makes out of `rev`.
+fn next(rev: &str) -> String {
+    (rev.parse::<u64>().unwrap_or(0) + 1).to_string()
+}
+fn follows(rev: &str, now: &Value) -> bool {
+    now.as_str() == Some(&next(rev))
+}
+
 /// The page out of a reply. `None` when it only became a proposal.
 fn page_of(reply: &Value) -> Option<&Value> {
     let d = &reply["data"];
@@ -225,7 +233,33 @@ impl Worker {
                 {
                     let body = json!({"ref": format!("page:{id}")}).to_string();
                     let found = self.login.post(&self.http, "page.get", None, body.into());
-                    now = Some(found.await?["data"].take());
+                    match found.await {
+                        // It is in the archive, and only one save ahead of what we know: the one that
+                        // put it there. Its reply was lost, or came to a window that is gone.
+                        Err(Fail::No(gone))
+                            if gone["code"] == "not_found"
+                                && p.input["archived"] == false
+                                && follows(&p.base_rev, &e["current_rev"]) =>
+                        {
+                            p.base_rev = e["current_rev"].as_str().unwrap_or("0").into();
+                            p.input["expected"] = json!(p.base_rev);
+                            let new = self.store.swap(p, true).map_err(sql)?;
+                            attempt = new.unwrap_or(attempt);
+                        }
+                        found => now = Some(found?["data"].take()),
+                    }
+                }
+                // Put away already, by us when the reply was lost, or by somebody else. That is what
+                // was wanted. Whoever brings it back starts from there, and the server checks that.
+                Err(Fail::No(e))
+                    if e["code"] == "not_found"
+                        && p.input["archived"] == true
+                        && kept(p, &e).is_none() =>
+                {
+                    let mut page = p.input.clone();
+                    page["rev"] = json!(next(&p.base_rev));
+                    self.away.insert(id, page.clone());
+                    return Ok(json!({"data": {"type": "page", "value": page}}));
                 }
                 // Some page nobody shows any more can still hold the address we made up.
                 Err(Fail::No(e)) if e["code"] == "invalid_input" && !named && renames(&p.input) => {
@@ -262,6 +296,22 @@ impl Worker {
             data: page.clone(),
         });
         self.fresh.insert(text("id"), row);
+        if p.input["archived"] != true {
+            return;
+        }
+        // Only this window hears the revision of the archive. Who takes it back needs it, also after
+        // a restart, so it goes to the disk before the queue lets go of this save. Nothing behind
+        // this save has left yet.
+        for mut q in self.store.pending().unwrap_or_default() {
+            if q.key != p.key
+                && q.input["id"] == p.input["id"]
+                && q.input["archived"] == false
+                && rebase(&mut q, page)
+                && let Err(e) = self.store.swap(&q, false)
+            {
+                tracing::warn!("restore: {e}");
+            }
+        }
     }
     /// The replica with our own latest saves.
     pub(super) fn rows(&self) -> rusqlite::Result<Vec<Row>> {

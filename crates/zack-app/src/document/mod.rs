@@ -414,7 +414,13 @@ fn leaves(s: &str) -> Vec<Leaf> {
     while let Some((e, r)) = ev.get(n) {
         let r = r.clone();
         let raw = |kind| {
-            let text = trimmed(s, r.clone());
+            let mut text = trimmed(s, r.clone());
+            if kind == Kind::Table {
+                // A cell at the edge can end with a blank that is a letter to Markdown.
+                let all = &s[r.clone()];
+                let start = r.start + (all.len() - all.trim_ascii_start().len());
+                text = start..start.max(r.start + all.trim_ascii_end().len());
+            }
             Leaf {
                 start: text.start,
                 close: text.end,

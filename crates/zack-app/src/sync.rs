@@ -484,6 +484,8 @@ struct Worker {
     wake: Box<dyn Fn() + Send>,
     seen: u64,
     hurry: Arc<Notify>,
+    /// The write on its way to the server.
+    sending: Option<String>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<(Pending, Option<String>)>,
     /// The same for edits of a page that wait for a person.
@@ -568,6 +570,7 @@ impl Worker {
             out,
             wake,
             hurry,
+            sending: None,
             unstored: vec![],
             unkept: vec![],
             seen: 0,
@@ -771,6 +774,8 @@ impl Worker {
             let ok = tokio::select! {
                 biased;
                 () = hurry.notified() => {
+                    // Whether it arrived is unknown. The next round asks again under the same key.
+                    self.uncertain.extend(self.sending.take());
                     while let Ok(c) = cmds.try_recv() {
                         self.take(c).await;
                     }
@@ -1067,11 +1072,13 @@ impl Worker {
             if page && kept.contains(id) && self.keep_more(&p)? {
                 continue;
             }
+            self.sending = Some(p.key.clone());
             let answer = if page {
                 self.save_page(&mut p, attempt, &mut saved).await
             } else {
                 self.call(&p, &attempt).await
             };
+            self.sending = None;
             match answer {
                 Ok(v) => {
                     self.stale = true;

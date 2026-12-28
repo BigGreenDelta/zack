@@ -63,11 +63,16 @@ fn a_lock_keeps_the_words_of_a_page_for_their_writer() {
             device.sign_in(&origin, "old-token");
             ui = window(&device);
         }
-        fake.lock().unwrap().denied.clear();
-        if !restart {
-            round_now(&mut ui);
+        // Signed in again, but the server takes no edit yet.
+        {
+            let mut f = fake.lock().unwrap();
+            f.denied.clear();
+            f.down = true;
         }
+        round_now(&mut ui);
         wait(&mut ui, "the words", |s| shows(s, "Typed "));
+        fake.lock().unwrap().down = false;
+        round_now(&mut ui);
         wait(&mut ui, "the save", |_| {
             let f = fake.lock().unwrap();
             let mut saves = f.seen.iter().filter(|s| s.line.contains("page.save"));
@@ -111,7 +116,7 @@ fn a_lock_clears_no_page_the_disk_refuses() {
         type_words(&mut ui, "Typed ");
         sign_out(&fake, &mut ui);
         let start = Instant::now();
-        let mut until = |ui: &mut Window, f: &dyn Fn(&State) -> bool| {
+        let until = |ui: &mut Window, f: &dyn Fn(&State) -> bool| {
             while !f(&ui.state) {
                 assert!(start.elapsed() < Wait::from_secs(20), "never");
                 ui.update(|s, tx| {

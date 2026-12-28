@@ -673,11 +673,12 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
             f.down = false;
             f.seen.clear();
         }
-        until(&mut h, &mut rest, |n| queued(n, 1));
+        // It waits with the other one, in the queue of the login it was typed under.
+        until(&mut h, &mut rest, |n| queued(n, 2));
         let value = Secret::new("canary-4714".into()).unwrap();
         h.save_key("payments/MAIL_KEY".parse().unwrap(), value);
         until(&mut h, &mut rest, said);
-        until(&mut h, &mut rest, |n| queued(n, 1));
+        until(&mut h, &mut rest, |n| queued(n, 2));
         {
             let f = fake.lock().unwrap();
             assert_eq!(f.seen.iter().filter(foreign).count(), 0);
@@ -689,13 +690,16 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
         assert!(refused.contains("belongs to another login"), "{refused}");
         assert_eq!(posts(&fake), vec![]);
 
-        // Nothing was lost: signed in as before, the old write goes out.
+        // Nothing was lost: signed in as before, both writes go out in order.
         device.sign_in(&origin, "old-token-2");
         h.undo(vec![]);
         until(&mut h, &mut rest, |n| queued(n, 0));
         let sent = ("Bearer old-token-2", "POST /api/v1/op/issue.update");
-        assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into())]);
-        assert_eq!(fake.lock().unwrap().title, "For the old workspace");
+        assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into()); 2]);
+        let f = fake.lock().unwrap();
+        let titles = f.seen.iter().filter(|s| s.line == sent.1);
+        let titles: Vec<_> = titles.map(|s| &s.body["patch"]["title"]).collect();
+        assert_eq!(titles, ["For the old workspace", "Typed afterwards"]);
     }
 }
 

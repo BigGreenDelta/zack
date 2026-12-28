@@ -33,7 +33,7 @@ async fn load(
     id: Id,
     version: Option<Rev>,
 ) -> Result<Page, ErrorCode> {
-    load_many(tx, viewer, &[id], version)
+    load_many(tx, viewer, &[id], version, 0)
         .await?
         .pop()
         .ok_or(ErrorCode::NotFound)
@@ -46,14 +46,16 @@ pub async fn current(
     ids: &[Id],
 ) -> Result<Vec<Page>, ErrorCode> {
     let viewer = Viewer::load(tx, auth).await?;
-    load_many(tx, &viewer, ids, None).await
+    load_many(tx, &viewer, ids, None, 0).await
 }
 
+/// `worst` is how far from open a page may be, as [`scope::standing`] counts it.
 async fn load_many(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     ids: &[Id],
     version: Option<Rev>,
+    worst: i32,
 ) -> Result<Vec<Page>, ErrorCode> {
     type Row = (
         Id,
@@ -72,7 +74,7 @@ async fn load_many(
             p.project_id,p.purpose,p.scope,coalesce(v.author_id,p.author_id),coalesce(v.created_at,p.updated_at)
          FROM pages p LEFT JOIN page_versions v ON v.workspace_id=$1 AND v.page_id=p.id AND v.rev=$3
             AND (v.scope='workspace' OR v.owner_id=$4)
-         WHERE p.workspace_id=$1 AND p.id=ANY($2) AND {}=0
+         WHERE p.workspace_id=$1 AND p.id=ANY($2) AND {}<=$5
          AND ($3 IS NULL OR v.rev IS NOT NULL) ORDER BY p.id",
         scope::standing("'page'", "p.id", "$4", "$4")
     ))
@@ -80,6 +82,7 @@ async fn load_many(
     .bind(ids)
     .bind(version.map(Rev::get))
     .bind(viewer.reader)
+    .bind(worst)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -220,7 +223,10 @@ pub async fn save(
         .map_err(db)?;
         links::revisit(tx, viewer.workspace, &names, None).await?;
     }
-    let value = load(tx, viewer, input.id, None).await?;
+    // The answer to an archive is the page as it was put away. Nobody can open it from here on.
+    let worst = i32::from(input.archived == Some(true));
+    let mut saved = load_many(tx, viewer, &[input.id], None, worst).await?;
+    let value = saved.pop().ok_or(ErrorCode::NotFound)?;
     Ok(PageOrProposal::Page { value })
 }
 

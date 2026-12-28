@@ -22,6 +22,8 @@ impl Ui {
     }
     /// A few frames, so focus that waits for a new block arrives.
     fn frames(&mut self) {
+        // Many steps here change the state without an event.
+        self.0.invalidate();
         for _ in 0..4 {
             self.1 += 1.0 / 60.0;
             self.0.frame(self.1);

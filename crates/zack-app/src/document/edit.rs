@@ -1821,24 +1821,26 @@ fn cells(line: &str) -> Vec<Range<usize>> {
 }
 
 /// The text of a cell as it stands between two bars. A bar in it needs a backslash, and then every
-/// backslash in front of that bar or of the end needs one too.
+/// backslash in front of that bar needs one too. Behind a backslash at the end comes a blank: some
+/// readers take any bar right behind one for text.
 pub(super) fn cell_source(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut run = 0;
-    let body = text.trim_end_matches(BLANK);
-    for c in body.chars().filter(|c| *c != '\r').map(Some).chain([None]) {
-        if matches!(c, None | Some('|' | '\n')) {
+    for c in text.chars().filter(|c| *c != '\r') {
+        if matches!(c, '|' | '\n') {
             out.extend(std::iter::repeat_n('\\', run));
         }
-        run = if c == Some('\\') { run + 1 } else { 0 };
+        run = if c == '\\' { run + 1 } else { 0 };
         match c {
-            Some('|') => out.push_str("\\|"),
-            Some('\n') => out.push_str("<br>"),
-            Some(c) => out.push(c),
-            None => {}
+            '|' => out.push_str("\\|"),
+            '\n' => out.push_str("<br>"),
+            c => out.push(c),
         }
     }
-    out + &text[body.len()..]
+    if run > 0 {
+        out.push(' ');
+    }
+    out
 }
 /// The opposite of [`cell_source`].
 fn cell_text(source: &str) -> String {
@@ -1851,8 +1853,6 @@ fn cell_text(source: &str) -> String {
             (run / 2, "|", rest.len() - r.len())
         } else if next.starts_with("<br>") && run.is_multiple_of(2) {
             (run / 2, "\n", run + 4)
-        } else if next.is_empty() && run.is_multiple_of(2) {
-            (run / 2, "", run)
         } else {
             let len = next.chars().next().map_or(0, char::len_utf8);
             (run, &next[..len], run + len)

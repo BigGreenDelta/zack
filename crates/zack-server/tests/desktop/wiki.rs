@@ -1,14 +1,29 @@
 //! The wiki of the desktop app against a real server: two devices, no connection, the same line
 //! written twice, a restart in between.
 use super::*;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io::AsyncReadExt,
+    net::{TcpListener, TcpStream},
+};
 use zack_app::document::edit::Pick;
 use zack_app::state::wiki::Do;
 use zack_app::state::{Act, State};
 use zack_app::{sync, views};
+#[path = "wiki_model.rs"]
+mod model;
+
+/// What a line does with the requests that go over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Through,
+    /// The server gets the request, and its answer is lost.
+    Mute,
+    /// Somebody answers that this login is over.
+    SignedOut,
+}
 
 /// Forwards bytes to the server until it is dropped, which cuts open connections too.
-async fn relay(origin: &str, port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+async fn relay(origin: &str, port: u16, how: Line) -> (u16, tokio::task::JoinHandle<()>) {
     let server = origin.trim_start_matches("http://").to_owned();
     let socket = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -18,12 +33,50 @@ async fn relay(origin: &str, port: u16) -> (u16, tokio::task::JoinHandle<()>) {
             let (mut client, _) = socket.accept().await.unwrap();
             let server = server.clone();
             open.spawn(async move {
-                let mut stream = TcpStream::connect(server).await.unwrap();
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+                if how == Line::Through {
+                    let mut stream = TcpStream::connect(server).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+                    return;
+                }
+                let Some(asked) = request(&mut client).await else {
+                    return;
+                };
+                if how == Line::Mute {
+                    let mut stream = TcpStream::connect(server).await.unwrap();
+                    stream.write_all(&asked).await.unwrap();
+                    let _ = stream.read(&mut [0; 64]).await;
+                    return;
+                }
+                let no = json!({"error": {"code": "unauthenticated", "message": "Signed out",
+                    "next_step": "Sign in"}})
+                .to_string();
+                let head = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json";
+                let len = no.len();
+                let answer =
+                    format!("{head}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{no}");
+                let _ = client.write_all(answer.as_bytes()).await;
             });
         }
     });
     (port, task)
+}
+/// One whole request.
+async fn request(client: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut all = vec![];
+    loop {
+        let mut some = [0; 4096];
+        let n = client.read(&mut some).await.ok().filter(|n| *n > 0)?;
+        all.extend_from_slice(&some[..n]);
+        let Some(end) = all.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&all[..end]).to_lowercase();
+        let body = head.lines().find_map(|l| l.strip_prefix("content-length:"));
+        let body = body.map_or(0, |n| n.trim().parse::<usize>().unwrap());
+        if all.len() >= end + 4 + body {
+            return Some(all);
+        }
+    }
 }
 
 /// One installation of the app with its own login, cache and connection.
@@ -37,7 +90,7 @@ struct Device {
 impl Device {
     async fn new(stack: &Stack) -> Self {
         let (key, tokens) = stack.desktop().await;
-        let (port, line) = relay(&stack.origin, 0).await;
+        let (port, line) = relay(&stack.origin, 0, Line::Through).await;
         let login = sync::Login {
             origin: format!("http://127.0.0.1:{port}"),
             token: text(&tokens["access_token"]).into(),
@@ -132,7 +185,14 @@ impl Device {
         assert!(line.await.unwrap_err().is_cancelled());
     }
     async fn plug(&mut self, stack: &Stack) {
-        self.line = Some(relay(&stack.origin, self.port).await.1);
+        self.plug_in(stack, Line::Through).await;
+    }
+    /// Take another line, whatever the one before did.
+    async fn plug_in(&mut self, stack: &Stack, how: Line) {
+        if self.line.is_some() {
+            self.cut().await;
+        }
+        self.line = Some(relay(&stack.origin, self.port, how).await.1);
     }
     async fn restart(&mut self) {
         let home = std::mem::replace(&mut self.home, Temp::new());
@@ -142,6 +202,86 @@ impl Device {
         // Who is signed in is only known once the server answers. The pages are there without it.
         self.until("restart", |s| !s.db.pages.is_empty()).await;
     }
+}
+
+/// Another program writes a page, whatever stands there.
+async fn overwrite(stack: &Stack, page: &Value, md: &str) {
+    stack
+        .op(
+            "page.save",
+            json!({"id": page["id"], "expected": page["rev"], "slug": page["slug"],
+                "title": page["title"], "markdown": md, "purpose": "knowledge",
+                "scope": "workspace"}),
+        )
+        .await;
+}
+async fn stored_rev(stack: &Stack, page: &Value) -> i64 {
+    sqlx::query_scalar("SELECT rev FROM pages WHERE workspace_id=$1 AND id=$2::uuid")
+        .bind(stack.ws)
+        .bind(text(&page["id"]))
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap()
+}
+
+/// The reply to an archive is lost, and the window crashes before it could ask again. Taking the
+/// archive back works all the same.
+#[tokio::test]
+async fn a_page_comes_back_although_the_reply_to_its_archive_was_lost() {
+    let stack = Stack::new().await;
+    for crash in [false, true] {
+        let mut a = Box::pin(Device::new(&stack)).await;
+        a.act(Do::New(None));
+        let title = format!("Lost {crash}");
+        a.title(&title);
+        a.write(0, "eins");
+        a.saved().await;
+        let slug = a.ui.state.page.clone();
+        let read = || stack.op("page.get", json!({"ref": format!("wiki:{slug}")}));
+        let page = read().await;
+        a.plug_in(&stack, Line::Mute).await;
+        a.act(Do::Archive(slug.clone()));
+        a.queue();
+        let end = Instant::now() + Duration::from_secs(20);
+        while stored_rev(&stack, &page).await == text(&page["rev"]).parse::<i64>().unwrap() {
+            assert!(Instant::now() < end, "never archived");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        a.ui.state.undo(true);
+        a.queue();
+        if crash {
+            let home = std::mem::replace(&mut a.home, Temp::new());
+            a.ui = Device::window(&a.login, &home);
+            a.home = home;
+        }
+        a.plug(&stack).await;
+        a.saved().await;
+        assert_eq!(read().await["markdown"], "eins", "crash: {crash}");
+    }
+}
+
+/// My first save hangs without an answer, somebody else adds a paragraph, and I write on without
+/// having seen it.
+#[tokio::test]
+async fn a_page_edited_twice_over_a_hidden_change_keeps_it() {
+    let stack = Stack::new().await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    a.act(Do::New(None));
+    a.title("Hidden");
+    a.write(0, "First line");
+    a.saved().await;
+    let read = || stack.op("page.get", json!({"ref": "wiki:hidden"}));
+    a.cut().await;
+    a.write(0, " mine");
+    a.queue();
+    a.until("offline", |s| s.offline && s.queued == 1).await;
+    let theirs = "First line\n\nTheir long paragraph";
+    overwrite(&stack, &read().await, theirs).await;
+    a.write(0, " and more");
+    a.plug(&stack).await;
+    a.saved().await;
+    let all = "First line mine and more\n\nTheir long paragraph";
+    assert_eq!(text(&read().await["markdown"]).trim_end(), all);
 }
 
 const NASTY: &str = "---\nowner: ops\n---\n# Größe #\n\nEins  \nzwei\\\ndrei 🦀\n\n* a\n\t* b\n\n1) x\n1) y\n\n~~~js\n\n  a\t\n~~~\n\n|a|b|\n|-|:-:|\n|1|`x|\n\n> q\nlazy\n\n<!-- keep -->\n\n[1]: https://a.example \"t\"\n\n\n";
