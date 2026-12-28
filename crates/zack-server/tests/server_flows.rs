@@ -3201,7 +3201,9 @@ async fn every_page_is_small_and_scriptless() {
         "approve, unknown",
         &lab.get(&missing, &cookie).await.is(404),
     );
-    check_page("download", &lab.get("/download", "").await.is(200));
+    let page = lab.get("/download", "").await.is(200);
+    assert!(!page.body.contains("<pre>"), "every command looks the same");
+    check_page("download", &page);
     let setup = lab.get("/setup.md", "").await.is(200);
     assert!(setup.header("content-type").starts_with("text/markdown"));
     assert!(setup.body.contains("zack connect --url"));

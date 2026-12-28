@@ -208,11 +208,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
+const NOTICE_ICON: f32 = 16.0;
+
 /// How high a notice gets in a column this wide, with the space below it. `action` is as wide as the
 /// button beside the text.
 fn notice_height(text: &str, more: &str, action: f32, width: f32) -> f32 {
     // The padding and the gap.
-    let line = Some((width - 14.0 - 8.0 - 10.0 - action).max(1.0));
+    let around = 14.0 + NOTICE_ICON + 10.0 + 10.0 + 8.0;
+    let line = Some((width - around - action).max(1.0));
     let high = |text: &str, style| rune::text::measure(text, &[], style, line).1;
     high(text, MEDIUM) + 2.0 + high(more, META) + 16.0 + 8.0
 }
@@ -237,9 +240,10 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
         .items_center()
         .radius(10.0)
         .fill(t.panel)
-        .border(1.0, t.line)
+        .border(1.0, t.needs.glyph)
         .role("status")
         .label(text)
+        .child(ic(&icons::WARN, NOTICE_ICON, t.needs.glyph))
         .child(
             col()
                 .grow(1.0)
@@ -352,7 +356,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .radius(6.0)
             .items_center()
             .justify_center()
-            .child(wordmark(t, 18.0, true));
+            .child(wordmark(t, 18.0, true).group_opacity(1.0, 0.0));
         row()
             .h(52.0)
             .window_drag()
@@ -362,8 +366,19 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .child(if width < NARROW {
                 mark
             } else {
+                // Under the pointer the mark says what a press on it does.
+                let panel = row()
+                    .key("expand-icon")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .items_center()
+                    .justify_center()
+                    .group_opacity(0.0, 1.0)
+                    .inert()
+                    .child(ic(&icons::PANEL, 16.0, t.ink));
                 focusable(
-                    mark.key("expand")
+                    mark.child(panel)
+                        .hover_group()
+                        .key("expand")
                         .hover_fill(t.hover)
                         .role("button")
                         .label("Expand sidebar")
@@ -559,6 +574,20 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         e = e.child(focusable(o, t));
     }
     if s.demo {
+        let (words, label, help, act) = match s.behind {
+            Some(_) => (
+                "Sample data · Go back",
+                "Sample data. Go back",
+                "Everything here is invented. Go back to your own workspace",
+                Act::SampleDone,
+            ),
+            None => (
+                "Sample data · Sign in",
+                "Sample data. Sign in",
+                "Everything here is invented. Sign in to see your own workspace",
+                Act::SignIn,
+            ),
+        };
         let mut o = row()
             .key("demo")
             .h(28.0)
@@ -573,13 +602,9 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         o = if mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut("Sample data · Sign in", META, t.ink2))
+            o.child(cut(words, META, t.ink2))
         };
-        let o = o
-            .role("button")
-            .label("Sample data. Sign in")
-            .help("Everything here is invented. Sign in to see your own workspace")
-            .on_press(on(Act::SignIn));
+        let o = o.role("button").label(label).help(help).on_press(on(act));
         e = e.child(focusable(o, t));
     }
     if s.offline {

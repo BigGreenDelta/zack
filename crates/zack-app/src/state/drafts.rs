@@ -454,7 +454,7 @@ impl State {
                 self.keep_drafts();
                 if let Err(why) = self.on_disk() {
                     self.laid.pop();
-                    self.say(format!("{why} The dialog stays open."), ToastAct::None);
+                    self.warn(format!("{why} The dialog stays open."), ToastAct::None);
                     self.ov = Some(open);
                     return false;
                 }
@@ -664,7 +664,7 @@ impl State {
         match self.keep_text() {
             Err(e) if !self.gone() || self.unsent().is_some() => {
                 if news {
-                    self.say(format!("{why} {e}"), ToastAct::None);
+                    self.warn(format!("{why} {e}"), ToastAct::None);
                 }
                 self.closing = Some(why);
                 self.after(2.0, Timer::Close);

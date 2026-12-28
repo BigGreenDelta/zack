@@ -59,6 +59,9 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
+/// From a line of the sidebar over its edge to what opens beside it.
+const BESIDE: f32 = 16.0;
+
 fn close(s: &mut State, tx: &mut rune::Tx) {
     s.run(Act::CloseOverlay, tx);
 }
@@ -143,8 +146,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .key("palette-input")
         .font(rune::TextStyle::new(15.0, 400.0).lh(22.0).tracking(-0.09))
         .label("Search or run")
-        // The thin space keeps the caret off the first letter.
-        .placeholder("\u{2009}Search or run", t.ink3)
+        .placeholder(clear("Search or run"), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.query)
@@ -367,14 +369,19 @@ fn menu(s: &State, m: &Menu) -> El {
     } else {
         m.title.clone()
     });
+    // To the right of Filter are other controls, and its menu does not hang over them.
+    let align = match &*m.anchor {
+        "filter" => Align::End,
+        _ => Align::Start,
+    };
     grow(
         s,
         e.modal_tx(true, close)
-            .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0),
+            .anchored(m.anchor.clone(), Edge::Bottom, align, 4.0),
     )
 }
 
-/// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
+/// Theme and accent, beside the sidebar: above its button it would cut through a line there.
 /// Each tile is drawn from the tokens of the theme it stands for.
 fn theme(s: &State) -> El {
     let t = &s.t;
@@ -515,7 +522,10 @@ fn theme(s: &State) -> El {
                 .children(Accent::ALL.map(swatch)),
         );
     let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
-    grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
+    grow(
+        s,
+        e.anchored_fit("nav-Theme", Edge::Right, Align::End, BESIDE),
+    )
 }
 
 fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
@@ -536,6 +546,16 @@ fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
         .label(format!("{p:?}: {l}"));
     focusable(e.on_press(on(Act::DraftMenu(p))), t)
 }
+/// A field of a dialog has no box. Tab shows where it is, like on every button beside it.
+fn typed_in(t: &Tokens, input: El) -> El {
+    input
+        .focus_ring(2.0, 3.0, t.accent.mark)
+        .focus_ring_radius(6.0)
+}
+/// The thin space keeps the caret off the first letter.
+fn clear(hint: &str) -> String {
+    format!("\u{2009}{hint}")
+}
 fn title_input(
     s: &State,
     key: &'static str,
@@ -544,10 +564,10 @@ fn title_input(
     done: Act,
 ) -> El {
     let t = &s.t;
-    text_input(&s.draft.title, SECTION)
+    typed_in(t, text_input(&s.draft.title, SECTION))
         .key(key)
         .label(name)
-        .placeholder(hint, t.ink3)
+        .placeholder(clear(hint), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.draft.title)
@@ -555,10 +575,10 @@ fn title_input(
 }
 fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El {
     let t = &s.t;
-    text_input(&s.draft.desc, CONTEXT)
+    typed_in(t, text_input(&s.draft.desc, CONTEXT))
         .key("new-details")
         .label(name)
-        .placeholder(hint, t.ink3)
+        .placeholder(clear(hint), t.ink3)
         .color(t.ink)
         .wrap()
         .return_inserts_newline(true)
@@ -571,6 +591,14 @@ fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
     match s.db.person(id) {
         None if !id.is_empty() => "Choose a person",
         _ => s.db.name(id),
+    }
+}
+/// The key that creates it from where the person types. In the text below the title, Enter alone
+/// begins a new line.
+fn enter(d: &Draft) -> &'static str {
+    match d.desc.focused {
+        true => "cmd ret",
+        false => "ret",
     }
 }
 fn new_issue(s: &State, size: (f32, f32)) -> El {
@@ -615,7 +643,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         Kind::Primary,
         None,
         "Create issue",
-        "ret",
+        enter(d),
         Act::Create,
     ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
@@ -656,7 +684,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         Kind::Primary,
         None,
         "Create project",
-        "ret",
+        enter(d),
         Act::CreateProject,
     ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
@@ -1298,21 +1326,21 @@ pub fn team(s: &State) -> El {
             None => e,
         }
     };
-    let agents = |st: AgentState| {
+    let agents = |st: AgentState, mine: bool| {
         d.agents
             .iter()
-            .filter(|a| a.state == st)
+            .filter(|a| a.state == st && (st != AgentState::Waiting || d.waits_for_me(a) == mine))
             .map(|a| {
                 let act = match st {
                     _ if a.on.is_empty() => None,
-                    AgentState::Waiting => Some(Act::Answer(a.on.clone())),
+                    AgentState::Waiting if mine => Some(Act::Answer(a.on.clone())),
                     _ => Some(Act::Open(a.on.clone())),
                 };
                 line(&a.id, &a.on, act)
             })
             .collect::<Vec<_>>()
     };
-    let mut working = agents(AgentState::Working);
+    let mut working = agents(AgentState::Working, true);
     working.extend(
         d.who
             .iter()
@@ -1334,10 +1362,11 @@ pub fn team(s: &State) -> El {
         .role("dialog")
         .label("Team");
     for (title, rows) in [
-        ("Waiting for you", agents(AgentState::Waiting)),
+        ("Waiting for you", agents(AgentState::Waiting, true)),
         ("Working", working),
-        ("Handing off", agents(AgentState::HandingOff)),
-        ("Idle", agents(AgentState::Idle)),
+        ("Handing off", agents(AgentState::HandingOff, true)),
+        ("Waiting", agents(AgentState::Waiting, false)),
+        ("Idle", agents(AgentState::Idle, true)),
     ] {
         if !rows.is_empty() {
             e = e
@@ -1350,13 +1379,21 @@ pub fn team(s: &State) -> El {
             s.run(Act::Team, tx);
         }
     });
-    grow(s, e.pin(Some(8.0), None, None, Some(58.0)))
+    grow(
+        s,
+        e.anchored_fit("presence", Edge::Right, Align::End, BESIDE),
+    )
 }
 
 /// What Zack has to say, and the button that belongs to it.
 fn message(s: &State, x: &Toast, words: El) -> El {
     let t = &s.t;
     let e = row().gap(10.0).items_center();
+    let e = if x.warning {
+        e.child(ic(&icons::WARN, 14.0, t.needs.glyph))
+    } else {
+        e
+    };
     let e = e.child(words.min_w(0.0).shrink());
     let quiet = |label, keys, act| button(t, Kind::Quiet, None, label, keys, act);
     let e = match &x.act {
@@ -1405,7 +1442,10 @@ pub fn toast(s: &State) -> Option<El> {
         false => 20.0,
     };
     // A press on it is none outside the dialog below, so it closes nothing.
-    let e = overlay(t, e).paint_order(40).modal_exempt(true);
+    let mut e = overlay(t, e).paint_order(40).modal_exempt(true);
+    if x.warning {
+        e = e.border(1.0, t.needs.glyph);
+    }
     let e = e.pin(None, None, Some(20.0), Some(up));
     Some(e.transition(rise(s)))
 }
@@ -1416,7 +1456,8 @@ pub fn seated(s: &State) -> Option<El> {
     // Two lines hold every reason. What a person chose can be longer, and it stands under Handled.
     let words = para(&*x.text, MEDIUM, t.ink).max_lines(2).elide_middle();
     let e = message(s, x, words).min_h(32.0).max_h(44.0);
-    let e = e.fill(t.panel).border(1.0, t.line2).radius(8.0);
+    let line = if x.warning { t.needs.glyph } else { t.line2 };
+    let e = e.fill(t.panel).border(1.0, line).radius(8.0);
     Some(e.min_w(0.0).shrink().transition(rise(s)))
 }
 fn rise(s: &State) -> Transition {

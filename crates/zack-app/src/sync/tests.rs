@@ -846,7 +846,7 @@ fn every_answer_that_waits_is_told_as_sent_for_review() {
         live.send(op, base, input);
         let mut said = String::new();
         until(live, &mut rest, |n| match n {
-            News::Say(x) => {
+            News::Say(x) | News::Warn(x) => {
                 said.clone_from(x);
                 true
             }
@@ -1404,7 +1404,7 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
 
         // Nothing was lost: signed in as before, both writes go out.
         device.sign_in(&origin, "old-token-2");
-        h.undo(vec![]);
+        h.undo(vec![], String::new());
         until(&mut h, &mut rest, |n| queued(n, 0));
         let sent = ("Bearer old-token-2", "POST /api/v1/op/issue.update");
         assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into()); 2]);
@@ -1758,7 +1758,7 @@ fn a_token_of_another_actor_under_the_same_ids_closes_the_open_window() {
         }
         // With the right login back, the window opens again and both edits go out.
         device.sign_in(&origin, "old-token-2");
-        ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![]));
+        ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![], String::new()));
         wait(&mut ui, "the rows again", |s| {
             s.locked.is_none() && s.db.issue("Z-42").is_some() && s.queued == 0
         });
@@ -1796,7 +1796,7 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     // still work, and must not open the window again.
     std::fs::write(device.0.join("profile.json"), "{").unwrap();
     fake.lock().unwrap().seen.clear();
-    h.undo(vec![]);
+    h.undo(vec![], String::new());
     until(&mut h, &mut rest, |n| matches!(n, News::Locked(_)));
     until(&mut h, &mut rest, |n| matches!(n, News::Link { .. }));
     // The last question about the other login may still have been on its way.
@@ -1804,7 +1804,7 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     old.retain(|line| line != "GET /api/v1/stream");
     assert!(old.is_empty(), "{old:?}");
     device.sign_in(&origin, "old-token-2");
-    h.undo(vec![]);
+    h.undo(vec![], String::new());
     until(&mut h, &mut rest, |n| titled(n, "Mine"));
     let sent = posts(&fake);
     assert_eq!(sent.len(), 1);
@@ -1849,7 +1849,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
     let mut rest = VecDeque::new();
     locked_unseen(&mut h, &mut rest);
     // Neither does a later round.
-    h.undo(vec![]);
+    h.undo(vec![], String::new());
     until(&mut h, &mut rest, |n| {
         assert!(!matches!(n, News::Db(_)));
         matches!(n, News::Locked(t) if t == MISMATCH)
@@ -1862,7 +1862,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
 
     // The token of this installation opens the window and sends the write.
     device.sign_in(&origin, a);
-    h.undo(vec![]);
+    h.undo(vec![], String::new());
     until(&mut h, &mut rest, |n| queued(n, 0));
     let sent = (format!("Bearer {a}"), "POST /api/v1/op/issue.update".into());
     assert_eq!(posts(&fake), vec![sent]);
@@ -3248,7 +3248,7 @@ fn what_is_done_during_a_failing_pull_is_on_screen() {
             !fake.lock().unwrap().hung.is_empty()
         });
         match key {
-            Some(key) => ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![key])),
+            Some(key) => ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![key], String::new())),
             None => write_to(&mut ui),
         }
         let left = usize::from(!undone);
@@ -3284,7 +3284,7 @@ fn another_window_shows_an_edit_and_that_it_was_taken_back() {
     wait(&mut one, "both pulls", |_| {
         fake.lock().unwrap().hung.len() == 2
     });
-    one.update(|s, _| s.live.as_mut().unwrap().undo(vec![key]));
+    one.update(|s, _| s.live.as_mut().unwrap().undo(vec![key], String::new()));
     wait(&mut one, "the disk", |_| kept(&device) == (0, 0));
     fake.lock().unwrap().hold = None;
     wait(&mut one, "the old title", |s| titled(s, "Verify webhooks"));
@@ -3373,7 +3373,7 @@ type Change = (&'static str, fn(&mut Handle, [String; 2]), &'static str);
 const CHANGES: [Change; 3] = [
     (
         "undo",
-        |h, [queued, _]| h.undo(vec![queued]),
+        |h, [queued, _]| h.undo(vec![queued], String::new()),
         // One that is on its way is undone after its answer.
         "SELECT NOT EXISTS(SELECT 1 FROM pending WHERE key=?1 AND NOT undo_after) AND ?2=?2",
     ),
@@ -4216,6 +4216,22 @@ fn an_empty_workspace_says_how_to_begin() {
     assert_eq!(shown(&mut ui), [false; 3]);
 }
 
+/// Whoever looks at the sample stays signed in and comes back to the same workspace.
+#[test]
+fn the_sample_leads_back_to_the_own_workspace() {
+    let (_fake, _device, mut ui) = with_lena();
+    let mine = |s: &State| s.db.contact(C1).is_some();
+    ui.update(|s, tx| s.run(Act::Sample, tx));
+    assert!(ui.state.demo && ui.state.live.is_none() && !mine(&ui.state));
+    ui.update(|s, tx| s.run(Act::ResetDemo, tx));
+    assert!(words(&mut ui).iter().any(|w| w == "Sample data · Go back"));
+    ui.update(|s, tx| s.run(Act::SampleDone, tx));
+    assert!(!ui.state.demo && ui.state.live.is_some() && mine(&ui.state));
+    // And it still hears the server.
+    round_now(&mut ui);
+    wait(&mut ui, "news", |s| s.live.as_ref().unwrap().confirmed());
+}
+
 #[test]
 fn a_new_contact_belongs_to_whoever_is_signed_in() {
     let (origin, fake) = serve();
@@ -4617,7 +4633,7 @@ async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
         worker.store.pending().unwrap().as_slice(),
         std::slice::from_ref(&write)
     );
-    worker.undo(vec![write.key]);
+    worker.undo(vec![write.key], "");
     assert!(worker.store.pending().unwrap().is_empty());
     fake.lock().unwrap().denied.clear();
     assert!(worker.round().await);

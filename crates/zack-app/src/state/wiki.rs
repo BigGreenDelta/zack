@@ -625,7 +625,7 @@ impl State {
             for page in self
                 .undo
                 .iter_mut()
-                .flat_map(|u| &mut u.3)
+                .flat_map(|u| &mut u.pages)
                 .filter_map(|d| match d {
                     Did::Made(p) | Did::Moved { page: p, .. } | Did::Restored { page: p, .. } => {
                         Some(p)
@@ -686,10 +686,10 @@ impl State {
     /// The page was to be archived, but not like this. It is back, and somebody has to say.
     pub(super) fn wiki_changed_page(&mut self, page: String, seen: Text) {
         self.undo
-            .retain(|step| !matches!(&*step.3, [Did::Archived(p, _)] if p.key() == page));
+            .retain(|step| !matches!(&*step.pages, [Did::Archived(p, _)] if p.key() == page));
         let text = format!("{} is not archived. Somebody changed it", seen.title);
         self.wiki.changed.insert(page.clone(), seen);
-        self.say(text, ToastAct::Lost(page));
+        self.warn(text, ToastAct::Lost(page));
     }
     /// What the person saw when they wanted to archive the open page, which is another one now.
     pub fn changed_page(&self) -> Option<&Text> {
@@ -753,7 +753,7 @@ impl State {
         };
         if !(open && slug.is_some() && self.screen == Screen::Wiki) {
             let act = slug.map_or(ToastAct::Lost(page.into()), ToastAct::Page);
-            self.say(text, act);
+            self.warn(text, act);
         }
     }
 
@@ -763,20 +763,20 @@ impl State {
         if !self.awaiting_proof.is_empty() {
             return;
         }
-        self.undo.push((None, None, vec![], vec![did]));
-        if self.undo.len() > 100 {
-            self.undo.remove(0);
-        }
-        self.guard = false;
+        self.step(Undo {
+            what: text.clone(),
+            pages: vec![did],
+            ..Undo::default()
+        });
         self.say(text, ToastAct::Undo);
     }
-    /// Take back what was done to whole pages. Says what came of it.
-    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> String {
+    /// Take back what was done to whole pages, or say why something of it stays.
+    pub(super) fn undo_pages(&mut self, list: Vec<Did>) -> Result<(), String> {
         self.wiki_save();
-        let mut said = "Undone".to_string();
+        let mut said = Ok(());
         for did in list.into_iter().rev() {
             if let Err(why) = self.undo_page(did) {
-                said = why;
+                said = Err(why);
             }
         }
         self.repair();
@@ -994,6 +994,9 @@ impl State {
                 let slug = self.new_page(parent.as_deref(), "", String::new());
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
+                if self.awaiting_proof.is_empty() {
+                    self.say(self.created("Page"), ToastAct::Undo);
+                }
                 // Not a whole action of its own: the page may just have asked for evidence.
                 self.act(Act::OpenPage(slug));
                 self.wiki_sync();
@@ -1086,6 +1089,9 @@ impl State {
                 let Some(p) = self.db.page(&self.page).cloned() else {
                     return;
                 };
+                if (&p.name, &p.md) == (&v.title, &v.md) {
+                    return;
+                }
                 let text = Text {
                     title: v.title,
                     md: v.md,
@@ -1870,7 +1876,7 @@ impl State {
         let used = if title {
             self.title_key(e)
         } else if let Some(spot) = spot {
-            self.popup_key(e) || self.edit_key(spot, e, tx)
+            self.popup_key(e, tx) || self.edit_key(spot, e, tx)
         } else if !typing && tx.focused().is_none() {
             self.pick_key(e, tx)
         } else {
@@ -1922,7 +1928,7 @@ impl State {
         self.wiki.ed.place(c);
         self.wiki.want = Some(field_key(c.spot));
     }
-    fn popup_key(&mut self, e: &KeyEvent) -> bool {
+    fn popup_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         let n = self.wiki_choices().len();
         let Some(p) = self.wiki.popup.as_mut().filter(|_| n > 0) else {
             return false;
@@ -1936,6 +1942,9 @@ impl State {
             }
             Key::Escape => self.wiki.popup = None,
             _ => return false,
+        }
+        if let Some(p) = &self.wiki.popup {
+            tx.scroll_into_view(format!("choice-{}", p.sel));
         }
         true
     }

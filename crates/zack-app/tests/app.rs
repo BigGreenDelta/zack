@@ -874,7 +874,11 @@ fn a_message_is_never_cut() {
         ] {
             let mut ui = Ui::sized(w, h);
             ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
-            ui.0.update(|s, _| s.say(text, act.clone()));
+            // The mark of a warning takes room that the words do not lose.
+            ui.0.update(|s, _| match one_line {
+                true => s.say(text, act.clone()),
+                false => s.warn(text, act.clone()),
+            });
             ui.rest();
             let all = ui.0.elements();
             let toast = all.iter().find(|e| e.key.as_deref() == Some("toast"));
@@ -1741,7 +1745,14 @@ fn the_value_a_thing_already_has_is_no_change() {
 
 #[test]
 fn the_button_shows_the_key_that_works_where_you_type() {
-    let ctrl = |ui: &Ui| ui.shows("Ctrl") || cfg!(target_os = "macos");
+    // The button is the only place in a dialog that names a key. macOS draws it as an icon.
+    let ctrl = |ui: &Ui| {
+        let all = ui.0.elements();
+        let dialog = all.iter().find(|e| e.role == "dialog").unwrap();
+        all.iter()
+            .any(|e| e.text.as_deref() == Some("Ctrl") && e.path.starts_with(&dialog.path))
+    };
+    let mac = cfg!(target_os = "macos");
     for (open, title) in [
         (Act::New(String::new()), "new-title"),
         (Act::NewProject, "newp-title"),
@@ -1750,10 +1761,10 @@ fn the_button_shows_the_key_that_works_where_you_type() {
         ui.run(open);
         ui.click(title);
         ui.keys("Ship it");
-        assert!(!ui.shows("Ctrl"), "{title}");
+        assert!(!ctrl(&ui), "{title}");
         ui.click("new-details");
         ui.0.frame(0.0);
-        assert!(ctrl(&ui), "{title}");
+        assert!(ctrl(&ui) || mac, "{title}");
         // And it is the truth: Enter alone goes on writing.
         ui.key(Key::Enter);
         assert!(ui.s().ov.is_some());
@@ -1803,4 +1814,149 @@ fn a_sign_in_page_that_did_not_open_gives_its_address() {
     ui.0.frame(0.0);
     assert_eq!(clip.text().as_deref().map(String::as_str), Some(link));
     assert_eq!(ui.said(), "Address copied");
+
+    ui.0.update(|s, _| s.not_opened(link));
+    ui.0.frame(0.0);
+    ui.words("Open this page yourself");
+    ui.words(link);
+    ui.words("BCDF-1234");
+    ui.words("Copy the address");
+    // Any other page has a message.
+    ui.0.update(|s, _| s.not_opened("https://zack.example/keys"));
+    assert!(ui.said().ends_with("Go to https://zack.example/keys"));
+}
+
+/// What did not happen never looks like what did.
+#[test]
+fn a_refusal_is_a_warning_and_a_confirmation_is_none() {
+    let warned = |ui: &Ui| ui.s().toast.as_ref().map(|t| t.warning);
+    let mut ui = Ui::new();
+    ui.run(Act::Dismiss("i1".into()));
+    assert_eq!(warned(&ui), Some(false), "{}", ui.said());
+    // The next question has only just appeared.
+    ui.key(Key::Enter);
+    assert!(ui.said().starts_with("Not counted."), "{}", ui.said());
+    assert_eq!(warned(&ui), Some(true));
+
+    ui.run(Act::Go(Screen::Issues));
+    let issue = ui.s().db.issues[0].id.clone();
+    ui.run(Act::CopyLink(issue));
+    assert_eq!(warned(&ui), Some(false), "{}", ui.said());
+    // One message after another: the warning does not stay with the next one.
+    ui.0.update(|s, _| {
+        s.warn("Not saved", ToastAct::None);
+        s.say("Saved", ToastAct::None);
+    });
+    assert_eq!(warned(&ui), Some(false));
+}
+
+/// A dialog says where the next letter goes, however it was opened.
+#[test]
+fn a_new_dialog_has_the_cursor_and_tab_moves_it() {
+    let focus = |ui: &Ui| {
+        let all = ui.0.elements();
+        all.iter().find(|e| e.focused).and_then(|e| e.key.clone())
+    };
+    for (act, words, first) in [
+        (Act::New(String::new()), "new issue", "new-title"),
+        (Act::NewProject, "new project", "newp-title"),
+    ] {
+        for palette in [false, true] {
+            let mut ui = Ui::new();
+            ui.run(Act::Go(Screen::Issues));
+            if palette {
+                ui.run(Act::Palette);
+                ui.keys(words);
+                ui.key(Key::Enter);
+            } else {
+                ui.run(act.clone());
+            }
+            assert_eq!(focus(&ui).as_deref(), Some(first), "{words} {palette}");
+            assert!(ui.s().draft.title.focused, "{words} {palette}");
+            ui.key(Key::Tab);
+            assert_eq!(focus(&ui).as_deref(), Some("new-details"));
+        }
+    }
+}
+
+/// What opens from the sidebar stands beside it, so no line of it is cut and search stays free.
+#[test]
+fn popovers_of_the_sidebar_leave_the_sidebar_alone() {
+    for (w, h) in [(960.0, 600.0), (960.0, 500.0), (1440.0, 900.0)] {
+        for mini in [false, true] {
+            for (act, key) in [(Act::ThemePicker, "theme-popover"), (Act::Team, "team")] {
+                let mut ui = Ui::sized(w, h);
+                ui.0.update(|s, _| s.mini = mini);
+                ui.rest();
+                ui.run(act);
+                ui.rest();
+                let all = ui.0.elements();
+                let rect = |k: &str| {
+                    let e = all.iter().find(|e| e.key.as_deref() == Some(k));
+                    e.unwrap_or_else(|| panic!("no {k}")).rect
+                };
+                let (side, pop) = (rect("sidebar"), rect(key));
+                let what = format!("{key} at {w}x{h}, mini {mini}: {pop:?}, {side:?}");
+                assert!(pop[0] >= side[0] + side[2], "{what}");
+                assert!(pop[1] >= 0.0 && pop[1] + pop[3] <= h, "{what}");
+                assert!(pop[0] + pop[2] <= w, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn filter_opens_below_filter() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Issues));
+    ui.click("filter");
+    ui.rest();
+    let all = ui.0.elements();
+    let rect = |k: &str| {
+        all.iter()
+            .find(|e| e.key.as_deref() == Some(k))
+            .unwrap()
+            .rect
+    };
+    let (button, menu) = (rect("filter"), rect("menu"));
+    assert!((menu[0] + menu[2] - button[0] - button[2]).abs() < 1.0);
+    assert!(menu[1] >= button[1] + button[3]);
+}
+
+/// The line at the foot of the sidebar counts what the Inbox can answer.
+#[test]
+fn nobody_waits_for_a_person_with_an_empty_inbox() {
+    let mut ui = Ui::new();
+    assert!(ui.label("presence").contains("3 waiting for you"));
+    for id in ["i1", "i2", "i3", "i4"] {
+        ui.run(Act::Dismiss(id.into()));
+    }
+    assert!(ui.s().db.inbox.is_empty());
+    assert!(ui.label("presence").contains(" 0 waiting for you"));
+    ui.words("2 active");
+}
+
+/// Collapsed, the mark is the way back, and under the pointer it looks like it.
+#[test]
+fn the_collapsed_mark_turns_into_the_panel_icon_under_the_pointer() {
+    let seen = |ui: &Ui| {
+        let all = ui.0.elements();
+        let icon = all.iter().find(|e| e.key.as_deref() == Some("expand-icon"));
+        icon.map(|e| e.layer_opacity.min(e.opacity))
+    };
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| s.mini = true);
+    ui.rest();
+    assert_eq!(seen(&ui), Some(0.0));
+    let (x, y) = ui.0.find("expand").unwrap();
+    ui.0.pointer_move(x, y);
+    ui.rest();
+    assert!(seen(&ui).unwrap() > 0.99);
+    ui.click("expand");
+    assert!(!ui.s().mini);
+    // In a narrow window there is nothing to expand into, so nothing promises it.
+    let mut ui = Ui::sized(700.0, 600.0);
+    ui.0.update(|s, _| s.mini = true);
+    ui.rest();
+    assert_eq!(seen(&ui), None);
 }

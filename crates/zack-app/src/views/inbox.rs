@@ -3,7 +3,7 @@ use super::Room;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::{ACCESS, Act, FADE, Sheet, State, access_label};
+use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
@@ -146,7 +146,12 @@ pub fn view(s: &State, room: Room) -> El {
         list = list.child(entry(s, &a.id, &a.from, &a.q, &a.issue, &a.at, false));
     }
     if d.inbox.is_empty() {
-        list = list.child(txt("All answered.", BODY, t.ink3).px(16.0).pt(6.0).pb(14.0));
+        // Only where there was something to answer.
+        let words = match d.quiet.is_empty() {
+            true => "No questions yet.",
+            false => "All answered.",
+        };
+        list = list.child(txt(words, BODY, t.ink3).px(16.0).pt(6.0).pb(14.0));
     }
     list = list.child(group(s, "Handled", d.quiet.len(), Some(s.fold_quiet)).mt(8.0));
     if !s.fold_quiet {
@@ -171,7 +176,7 @@ pub fn view(s: &State, room: Room) -> El {
                     "{n} agents are working. A question shows up here the moment one of them stops."
                 ),
             };
-            let line = interrupted_alone(s);
+            let line = interrupted_alone(s).or_else(|| first_steps(s));
             empty(t, "Nobody is waiting for you", &body, line)
         }
     };
@@ -206,6 +211,57 @@ pub fn view(s: &State, room: Room) -> El {
         return page.child(side);
     }
     page.child(list).child(side)
+}
+
+/// What somebody can do in a workspace where nothing happened yet. Each line goes once it is done, and
+/// all of them with the first issue or question.
+fn first_steps(s: &State) -> Option<El> {
+    let (t, d) = (&s.t, &s.db);
+    if s.live.is_none() || !d.issues.is_empty() || !d.quiet.is_empty() {
+        return None;
+    }
+    let step = |key: &str, icon, text: &str, act| {
+        let e = row()
+            .key(format!("first-{key}"))
+            .h(32.0)
+            .px(10.0)
+            .gap(10.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .child(ic(icon, 14.0, t.ink3))
+            .child(txt(text, BODY, t.ink2));
+        focusable(e.role("button").label(text).on_press(on(act)), t)
+    };
+    let project = (d.projects.is_empty()).then(|| {
+        step(
+            "project",
+            &icons::PROJECT,
+            "Create a project",
+            Act::NewProject,
+        )
+    });
+    let agent = (d.agents.is_empty()).then(|| {
+        step(
+            "agent",
+            &icons::PLUG,
+            "Connect an agent",
+            Act::Go(Screen::Agents),
+        )
+    });
+    let sample = step(
+        "sample",
+        &icons::ISSUES,
+        "Look at the sample data",
+        Act::Sample,
+    );
+    Some(
+        col()
+            .mt(14.0)
+            .children(project)
+            .children(agent)
+            .child(sample),
+    )
 }
 
 /// Where only one pane fits: the way from the question to the others.

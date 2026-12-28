@@ -668,7 +668,7 @@ fn saves_from_an_old_queue_follow_each_other() {
 async fn a_page_that_never_left_is_taken_back_here() {
     for elsewhere in [false, true] {
         let (device, fake, mut worker, other) = recovery_worker().await;
-        worker.undo(vec![other.key]);
+        worker.undo(vec![other.key], "");
         // The other change is far enough away to be merged without a question.
         let base = "first\n\nmiddle\n\nlast";
         let mine = "first one\n\nmiddle\n\nlast";
@@ -704,7 +704,7 @@ async fn a_page_that_never_left_is_taken_back_here() {
         assert_eq!(sent(&fake), [text]);
         let marked = |w: &mut Worker| w.store.work(p.subject(), |w| w.queue[0].sent).unwrap();
         assert_eq!(marked(&mut worker), elsewhere);
-        worker.undo(vec!["a".into()]);
+        worker.undo(vec!["a".into()], "");
         let left = second.pending().unwrap().len();
         assert_eq!(left, usize::from(elsewhere), "only what may have arrived");
         fake.lock().unwrap().denied.clear();

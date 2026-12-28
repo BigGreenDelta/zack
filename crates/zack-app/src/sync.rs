@@ -61,6 +61,8 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
+    /// Something did not happen. It is said as a warning.
+    Warn(String),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
@@ -75,7 +77,10 @@ enum Cmd {
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
     Keep(String, bool),
-    Undo(Vec<String>),
+    /// Takes these writes back, and says then what they did.
+    Undo(Vec<String>, String),
+    /// What the event of a write that takes it back was about.
+    Undoes(String, String),
     /// The proof of an issue is not part of the replica.
     Look(String),
     Page(PageCmd),
@@ -325,8 +330,12 @@ impl Handle {
     pub fn refresh(&mut self) {
         self.page(PageCmd::Refresh);
     }
-    pub fn undo(&mut self, keys: Vec<String>) {
-        self.submit(Cmd::Undo(keys));
+    pub fn undo(&mut self, keys: Vec<String>, what: String) {
+        self.submit(Cmd::Undo(keys, what));
+    }
+    /// For an undo that is sent as a write of its own.
+    pub(crate) fn undoes(&mut self, event: String, what: String) {
+        self.submit(Cmd::Undoes(event, what));
     }
     pub fn drain(&mut self) -> Vec<News> {
         if self.tx.is_closed() {
@@ -384,12 +393,23 @@ fn is_loopback(url: &Url) -> bool {
 /// HTTP on this machine.
 pub fn canonical_origin(url: &str) -> Result<String, String> {
     let url = url.trim();
-    let parsed = if url.contains("://") {
-        Url::parse(url)
+    let begins = |s: &str| {
+        url.get(..s.len())
+            .is_some_and(|u| u.eq_ignore_ascii_case(s))
+    };
+    let parsed = if url.contains("://") || begins("https:") || begins("http:") {
+        Url::parse(url).ok()
     } else {
-        Url::parse(url).or_else(|_| Url::parse(&format!("https://{url}")))
-    }
-    .ok();
+        // Typed without a scheme. `localhost:8080` alone would be read as one, called "localhost".
+        let with = |scheme: &str| Url::parse(&format!("{scheme}://{url}")).ok();
+        with("https").and_then(|u| {
+            if is_loopback(&u) {
+                with("http")
+            } else {
+                Some(u)
+            }
+        })
+    };
     // Only scheme and host are repeated. Anything else in the input may be a password.
     let shown = parsed
         .as_ref()
@@ -712,6 +732,9 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
+    /// What an undo is about, by the event it takes back, or by the write as long as that has none.
+    /// Only for the message at the end, so a restart may lose it.
+    undoing: HashMap<String, String>,
     /// Events that were answers. The server takes none of them back.
     answers: HashSet<String>,
     // A second command can arrive while the first is already in flight.
@@ -807,6 +830,7 @@ impl Worker {
             away: HashMap::new(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
+            undoing: HashMap::new(),
             answers: HashSet::new(),
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -838,7 +862,7 @@ impl Worker {
             return;
         }
         let Ok(pending) = self.store.pending() else {
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
             ));
         };
@@ -945,7 +969,7 @@ impl Worker {
             return;
         }
         let Ok(rows) = self.store.conflicts() else {
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read unsaved edits. Check disk space and restart Zack.".into(),
             ));
         };
@@ -1052,7 +1076,7 @@ impl Worker {
         }) = self.store.view()
         else {
             self.stale = true;
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read local changes. Check disk space and restart Zack.".into(),
             ));
         };
@@ -1306,7 +1330,7 @@ impl Worker {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
                 let text = format!("Sync refused: {why}");
-                self.tell(News::Say(text.clone()));
+                self.tell(News::Warn(text.clone()));
                 text
             }
             Fail::Lost(why) => {
@@ -1316,7 +1340,7 @@ impl Worker {
             }
             Fail::Later(e) => {
                 if e.starts_with("local replica:") {
-                    self.tell(News::Say(
+                    self.tell(News::Warn(
                         "Cannot sync local changes. Check disk space and retry.".into(),
                     ));
                 }
@@ -1383,7 +1407,7 @@ impl Worker {
         if !returns {
             self.unstored.push(one);
             if !self.store_rest() {
-                self.tell(News::Say(UNSAVED.into()));
+                self.tell(News::Warn(UNSAVED.into()));
             }
         } else if !self.enqueue(&mut one) {
             self.unsaved = Some(UNSAVED.into());
@@ -1448,13 +1472,16 @@ impl Worker {
             Cmd::Vault(open) => self.vault_open = open,
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
-            Cmd::Undo(keys) => self.undo(keys),
+            Cmd::Undo(keys, what) => self.undo(keys, &what),
+            Cmd::Undoes(event, what) => {
+                self.undoing.insert(event, what);
+            }
             Cmd::Retry(key, new_key, reviewed) => {
                 let done = self.store.retry_reviewed(&key, &new_key, reviewed.as_ref());
                 if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
                     self.publish();
                     self.restore_conflicts();
-                    self.tell(News::Say(
+                    self.tell(News::Warn(
                         "This changed again. Check the latest version.".into(),
                     ));
                 } else {
@@ -1473,7 +1500,7 @@ impl Worker {
     fn noted(&mut self, done: rusqlite::Result<bool>) {
         match done {
             Err(_) => self.refused(UNSAVED),
-            Ok(false) => self.tell(News::Say(
+            Ok(false) => self.tell(News::Warn(
                 "That edit is no longer waiting for retry.".into(),
             )),
             Ok(true) => {}
@@ -1484,7 +1511,7 @@ impl Worker {
         self.unsaved = Some(why.into());
         self.tell(News::Refused(why.into()));
     }
-    fn undo(&mut self, mut keys: Vec<String>) {
+    fn undo(&mut self, mut keys: Vec<String>, what: &str) {
         if keys.is_empty() {
             return;
         }
@@ -1496,9 +1523,18 @@ impl Worker {
             return self.tell(News::Say("Unsent changes cancelled".into()));
         }
         let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-            Ok(true) => "Undo queued",
+            Ok(true) => {
+                for key in keys {
+                    let event = self.done.get(&key).map(|e| e.event.clone());
+                    self.undoing.insert(event.unwrap_or(key), what.into());
+                }
+                "Undo queued"
+            }
             Ok(false) => "Unsent changes cancelled",
-            Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                let why = "This action has no further undo.";
+                return self.tell(News::Warn(why.into()));
+            }
             Err(_) => return self.refused("Undo failed. Check disk space and try again."),
         };
         self.tell(News::Say(msg.into()));
@@ -1595,6 +1631,9 @@ impl Worker {
                         if p.op == "request.answer" {
                             self.answers.insert(e.into());
                         }
+                        if let Some(what) = self.undoing.remove(&p.key) {
+                            self.undoing.insert(e.into(), what);
+                        }
                         self.done.insert(
                             p.key.clone(),
                             store::UndoReceipt {
@@ -1622,7 +1661,7 @@ impl Worker {
                         own.1 = to;
                     }
                     if inverse && event.is_none() {
-                        self.tell(News::Say(
+                        self.tell(News::Warn(
                             "No undo available. Check the original change.".into(),
                         ));
                     }
@@ -1632,7 +1671,9 @@ impl Worker {
                         self.tell(News::Say("Saved".into()));
                     }
                     if p.op == "event.undo" {
-                        self.tell(News::Say("Undone".into()));
+                        let event = p.input["event_id"].as_str().unwrap_or_default();
+                        let what = self.undoing.remove(event).unwrap_or_default();
+                        self.tell(News::Say(crate::state::undone(&what)));
                     }
                 }
                 // Not about this write. It stays queued until somebody signs in again.
@@ -1643,7 +1684,7 @@ impl Worker {
                     {
                         // Not settled: it may be the login that was refused, not this write.
                         if matches!(lost, Fail::Later(_)) {
-                            self.tell(News::Say(format!("Not sent yet. {UNCONFIRMED}")));
+                            self.tell(News::Warn(format!("Not sent yet. {UNCONFIRMED}")));
                         }
                         return Err(lost);
                     }

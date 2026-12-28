@@ -554,7 +554,7 @@ impl State {
     /// Ignored input changes nothing, so what Z would bring back stays.
     pub(super) fn tell(&mut self, why: &str, tx: &mut Tx) {
         let kept = self.kept.take();
-        self.say(why, ToastAct::None);
+        self.warn(why, ToastAct::None);
         self.kept = kept;
         self.arm(tx);
     }
@@ -606,14 +606,13 @@ impl State {
         if let Some(text) = &text {
             tx.copy(text.clone());
         }
-        self.tell(
-            if text.is_some() {
-                "Text copied"
-            } else {
-                BROKEN
-            },
-            tx,
-        );
+        if text.is_none() {
+            return self.tell(BROKEN, tx);
+        }
+        let kept = self.kept.take();
+        self.say("Text copied", ToastAct::None);
+        self.kept = kept;
+        self.arm(tx);
     }
     /// The window went out of sight or came back. True: draw the question anew, from here on it counts.
     pub(super) fn window(&mut self, visible: bool) -> bool {

@@ -394,7 +394,13 @@ pub(super) fn button_press(
         e = e.child(ic(i, 14.0, glyph));
     }
     e = e.child(txt(label, MEDIUM, ink));
-    if kind == Kind::Primary && keys == "ret" {
+    if kind == Kind::Primary && matches!(keys, "ret" | "cmd ret") {
+        if keys == "cmd ret" {
+            e = e.child(match cfg!(target_os = "macos") {
+                true => cap(t, Cap::I(&icons::CMD), true),
+                false => cap(t, Cap::T("Ctrl"), true),
+            });
+        }
         e = e.child(cap(t, Cap::I(&icons::REPLY), true));
     } else {
         e = e.children(caps(t, keys));

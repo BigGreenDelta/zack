@@ -882,7 +882,9 @@ fn popup(s: &State, cx: &mut Cx<State>) -> Option<El> {
                 .on_press(on(act(Do::Pop(n))))
         });
     let list = pane("choices")
-        .max_h(300.0)
+        // Nine rows and a half: a row that is cut says that there are more below.
+        .max_h(6.0 + 9.5 * 32.0)
+        .scroll_edge_fade(16.0)
         .padding(6.0)
         .role("listbox")
         .label(match p.kind {

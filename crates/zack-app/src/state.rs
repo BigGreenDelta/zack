@@ -327,6 +327,8 @@ pub enum Act {
     NewProject,
     CreateProject,
     CopyLink(String),
+    /// Of a page that did not open.
+    CopyAddress(String),
     CopyDraft,
     /// The line for the session that has not read this answer.
     CopyLine(String),
@@ -342,6 +344,8 @@ pub enum Act {
     SignInCancel,
     /// Look around in the sample workspace.
     Sample,
+    /// From the sample back to the own workspace.
+    SampleDone,
     Retry(String),
     OpenUrl(String),
     Contact(ContactAct),
@@ -374,6 +378,8 @@ pub struct Welcome {
     pub origin: Option<String>,
     /// This installation does not know its server, so the screen has a field for the address.
     pub ask: bool,
+    /// The system could not open the page of this sign-in, so the person has to.
+    pub lost: bool,
     running: Option<signin::Handle>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -381,6 +387,8 @@ pub struct Toast {
     pub id: u64,
     pub text: String,
     pub act: ToastAct,
+    /// Something did not happen, or not all of it. That never looks like a confirmation.
+    pub warning: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -447,8 +455,26 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// The state before, the item, the writes it sent, or what was done to whole wiki pages instead.
-type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Did>);
+/// One step that Z takes back.
+#[derive(Default)]
+struct Undo {
+    /// What the person read when they did it. Only shown, never looked at.
+    what: String,
+    /// The state before and the item, unless a live update has made them old.
+    db: Option<Db>,
+    item: Option<String>,
+    /// The writes it sent.
+    sent: Vec<String>,
+    /// What was done to whole wiki pages instead.
+    pages: Vec<wiki::Did>,
+}
+/// How an undo says that it worked.
+pub(crate) fn undone(what: &str) -> String {
+    match what.trim_end_matches('.') {
+        "" => "Undone".into(),
+        what => format!("Undone: {what}"),
+    }
+}
 
 pub struct State {
     pub db: Db,
@@ -557,6 +583,8 @@ pub struct State {
     pub(crate) current: bool,
     /// Sample data because nothing is connected yet, which the sidebar says.
     pub demo: bool,
+    /// The own workspace while somebody looks at the sample. It stays signed in.
+    pub(crate) behind: Option<Box<State>>,
     /// The first screen, until a workspace is open.
     pub welcome: Option<Welcome>,
     /// Why the workspace was closed: the credentials are somebody else's.
@@ -706,6 +734,7 @@ impl State {
             server: TextEdit::default(),
             current: false,
             demo: false,
+            behind: None,
             welcome: None,
             locked: None,
             legacy: vec![],
@@ -751,6 +780,7 @@ impl State {
             returning: problem.is_some(),
             problem,
             ask: origin.is_none(),
+            lost: false,
             origin,
             running: None,
         });
@@ -878,25 +908,62 @@ impl State {
             id,
             text: text.into(),
             act,
+            warning: false,
         });
         self.pending.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
         self.timers.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
         self.after(7.0, Timer::Toast(id));
     }
+    /// Says that something did not happen, and why.
+    pub fn warn(&mut self, text: impl Into<String>, act: ToastAct) {
+        self.say(text, act);
+        if let Some(t) = &mut self.toast {
+            t.warning = true;
+        }
+    }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
+        let msg = msg.into();
+        self.change_silently(msg.clone(), f);
+        self.say(msg, ToastAct::Undo);
+    }
+    /// The same where the person sees what happened. Only an undo says `what` it was.
+    fn change_silently(&mut self, what: impl Into<String>, f: impl FnOnce(&mut Db)) {
         self.kept = None;
-        self.undo
-            .push((Some(self.db.clone()), self.item.clone(), vec![], vec![]));
+        self.step(Undo {
+            what: what.into(),
+            db: Some(self.db.clone()),
+            item: self.item.clone(),
+            ..Undo::default()
+        });
+        f(&mut self.db);
+        self.db.derive();
+    }
+    fn step(&mut self, step: Undo) {
+        self.undo.push(step);
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = false;
-        f(&mut self.db);
-        self.db.derive();
-        let msg = msg.into();
-        if !msg.is_empty() {
-            self.say(msg, ToastAct::Undo);
+    }
+    /// Another workspace in the same window, which keeps its looks. Returns the one before.
+    fn become_other(&mut self, other: Self) -> Self {
+        let mut old = std::mem::replace(self, other);
+        self.t = old.t;
+        self.prefs = old.prefs.take();
+        self.shell = std::mem::take(&mut old.shell);
+        old
+    }
+    /// Something new is there.
+    fn create(&mut self, what: &str, f: impl FnOnce(&mut Db)) {
+        self.change_silently(format!("{what} created"), f);
+        self.say(self.created(what), ToastAct::Undo);
+    }
+    /// How that is said. Without a connection nobody else has it yet.
+    fn created(&self, what: &str) -> String {
+        match self.offline && self.live.is_some() {
+            true => format!("{what} saved on this computer. Others see it when you are online."),
+            false => format!("{what} created"),
         }
     }
     /// Security effects are no undo steps.
@@ -911,7 +978,7 @@ impl State {
         for db in self
             .undo
             .iter_mut()
-            .filter_map(|u| u.0.as_mut())
+            .filter_map(|u| u.db.as_mut())
             .chain([&mut self.db])
         {
             f(db);
@@ -987,7 +1054,7 @@ impl State {
             && op != "proposal.resolve"
             && let Some(step) = self.undo.last_mut()
         {
-            step.2.push(key);
+            step.sent.push(key);
         }
         self.refresh_drafts();
     }
@@ -1038,13 +1105,13 @@ impl State {
             return;
         }
         if text.is_some() && ask.kind == AskKind::Proposal {
-            return self.say(SUGGESTED, ToastAct::None);
+            return self.warn(SUGGESTED, ToastAct::None);
         }
         if self.live.is_some()
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
         {
-            return self.say("Choose a decision on this request.", ToastAct::None);
+            return self.warn("Choose a decision on this request.", ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Proposal {
             return self.resolve(&ask, choice);
@@ -1056,7 +1123,7 @@ impl State {
             && ((ask.kind == AskKind::Handoff && !ask.key.is_empty())
                 || (ask.kind == AskKind::Keys && ticked));
         if grant && self.offline {
-            return self.say(
+            return self.warn(
                 "Needs a connection. Keys are never released offline.",
                 ToastAct::None,
             );
@@ -1066,10 +1133,10 @@ impl State {
             return self.say("Release it in your browser", ToastAct::None);
         }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return self.say("Pick at least one answer first.", ToastAct::None);
+            return self.warn("Pick at least one answer first.", ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return self.say("Select a key first.", ToastAct::None);
+            return self.warn("Select a key first.", ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
             return;
@@ -1174,11 +1241,13 @@ impl State {
         );
     }
 
-    /// One field on one or many issues, as one undo step.
+    /// One field on one or many issues, as one undo step. Those that `has` it already stay as they
+    /// are, and where all do nothing happened.
     fn set(
         &mut self,
         ids: &[String],
         verb: String,
+        has: impl Fn(&Issue) -> bool,
         note: impl Fn(&Db, &Issue) -> String,
         f: impl Fn(&mut Issue),
     ) -> Vec<String> {
@@ -1189,7 +1258,16 @@ impl State {
             .cloned()
             .collect();
         if ids.is_empty() {
-            self.say(if drafts { APPROVE } else { GONE }, ToastAct::None);
+            self.warn(if drafts { APPROVE } else { GONE }, ToastAct::None);
+            return ids;
+        }
+        // What was marked for this is done. An edit in the inspector leaves every mark.
+        if !matches!(&ids[..], [one] if self.open.as_ref() == Some(one)) {
+            self.sel.retain(|id| !ids.contains(id));
+        }
+        let new = |id: &String| self.db.issue(id).is_some_and(|i| !has(i));
+        let ids: Vec<String> = ids.into_iter().filter(new).collect();
+        if ids.is_empty() {
             return ids;
         }
         let what = if ids.len() > 1 {
@@ -1208,10 +1286,6 @@ impl State {
                 }
             }
         });
-        // What was marked for this is done. An edit in the inspector leaves every mark.
-        if !matches!(&ids[..], [one] if self.open.as_ref() == Some(one)) {
-            self.sel.retain(|id| !ids.contains(id));
-        }
         ids
     }
 
@@ -1487,9 +1561,9 @@ impl State {
     }
     fn forget_write(&mut self, key: &str) {
         self.undo.retain_mut(|step| {
-            let count = step.2.len();
-            step.2.retain(|k| k != key);
-            count == 0 || !step.2.is_empty()
+            let count = step.sent.len();
+            step.sent.retain(|k| k != key);
+            count == 0 || !step.sent.is_empty()
         });
     }
 
@@ -1509,7 +1583,7 @@ impl State {
         };
         let here = |a: &&Ask| a.remote.as_ref().is_some_and(|r| p.input["id"] == r.id);
         let Some(ask) = self.db.inbox.iter().find(here).cloned() else {
-            return self.say("This is no longer in your Inbox.", ToastAct::None);
+            return self.warn("This is no longer in your Inbox.", ToastAct::None);
         };
         let Some(Overlay::Conflict(p)) = self.ov.take() else {
             return;
@@ -1556,7 +1630,7 @@ impl State {
             self.ov = None;
             // The next key was meant for the dialog, as with a menu that goes.
             if std::mem::take(&mut read) {
-                self.say(target::SETTLED, ToastAct::None);
+                self.warn(target::SETTLED, ToastAct::None);
                 self.menu_lost = true;
             }
         }
@@ -1669,30 +1743,32 @@ impl State {
         }
         if self.guard && !sure {
             self.guard = false;
-            return self.say(
+            return self.warn(
                 "Key changes have no undo. The Vault shows who has access.",
                 ToastAct::Vault,
             );
         }
         self.guard = false;
-        let Some((db, item, keys, pages)) = self.undo.pop() else {
+        let Some(step) = self.undo.pop() else {
             return;
         };
-        if !pages.is_empty() {
-            let said = self.undo_pages(pages);
-            return self.say(said, ToastAct::None);
+        if !step.pages.is_empty() {
+            return match self.undo_pages(step.pages) {
+                Ok(()) => self.say(undone(&step.what), ToastAct::None),
+                Err(why) => self.warn(why, ToastAct::None),
+            };
         }
         if let Some(live) = &mut self.live
-            && !keys.is_empty()
+            && !step.sent.is_empty()
         {
-            live.undo(keys);
+            live.undo(step.sent, step.what);
             return self.say("Undo requested", ToastAct::None);
         }
-        if let Some(db) = db {
+        if let Some(db) = step.db {
             let pages = std::mem::replace(&mut self.db, db).pages;
             self.keep_pages(pages);
         }
-        self.item = item;
+        self.item = step.item;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
         };
@@ -1700,7 +1776,7 @@ impl State {
             self.item = self.db.inbox.first().map(|a| a.id.clone());
         }
         self.repair();
-        self.say("Undone", ToastAct::None);
+        self.say(undone(&step.what), ToastAct::None);
     }
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
@@ -1735,7 +1811,7 @@ impl State {
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
             for step in &mut self.undo {
-                step.0 = None;
+                step.db = None;
             }
         }
         // What somebody types in goes away. The words are sent while Zack still knows where they
@@ -1846,23 +1922,13 @@ impl State {
             _ => None,
         };
         if let Some(url) = page {
-            let shown = url.clone();
-            let opened = tx.open_url_then(&url, move |s: &mut Self, result, _| {
-                if result.is_err() {
-                    s.say(
-                        format!("Your browser did not open. Go to {shown}"),
-                        ToastAct::None,
-                    );
-                }
-            });
-            if let Err(e) = opened {
-                tracing::warn!("page not opened: {e:?}");
-            }
+            self.open_page(&url, tx);
         }
-        if let Act::OpenUrl(u) = &act
-            && let Err(e) = tx.open_url(u)
-        {
-            tracing::warn!("link not opened: {e:?}");
+        if let Act::OpenUrl(u) = &act {
+            self.open_page(u, tx);
+        }
+        if let Act::CopyAddress(u) = &act {
+            tx.copy(u.clone());
         }
         self.menu_lost = false;
         self.cut_off = None;
@@ -1964,6 +2030,30 @@ impl State {
         self.arm(tx);
         changed
     }
+    /// Opens a page in the browser. When that does not work, the person gets the address.
+    fn open_page(&mut self, url: &str, tx: &mut Tx) {
+        let link = url.to_owned();
+        let opened = tx.open_url_then(url, move |s: &mut Self, result, _| {
+            if result.is_err() {
+                s.not_opened(&link);
+            }
+        });
+        if let Err(e) = opened {
+            tracing::warn!("page not opened: {e:?}");
+            self.not_opened(url);
+        }
+    }
+    pub fn not_opened(&mut self, url: &str) {
+        match &mut self.welcome {
+            Some(w) if matches!(&w.step, Step::Approve { link, .. } if link == url) => {
+                w.lost = true;
+            }
+            _ => self.warn(
+                format!("Your browser did not open. Go to {url}"),
+                ToastAct::None,
+            ),
+        }
+    }
     /// The same for a sign-in that runs. The browser opens from here, so it needs `tx`.
     fn hear_sign_in(&mut self, tx: &mut Tx) -> bool {
         let steps = self.welcome.as_ref().and_then(|w| w.running.as_ref());
@@ -1972,13 +2062,15 @@ impl State {
         for n in news {
             match n {
                 signin::News::Step(step) => {
-                    if let Step::Approve { link, .. } = &step
-                        && let Err(e) = tx.open_url(link)
-                    {
-                        tracing::warn!("sign-in page not opened: {e:?}");
-                    }
+                    let page = match &step {
+                        Step::Approve { link, .. } => Some(link.clone()),
+                        _ => None,
+                    };
                     if let Some(w) = &mut self.welcome {
                         w.step = step;
+                    }
+                    if let Some(link) = page {
+                        self.open_page(&link, tx);
                     }
                 }
                 signin::News::Done(login, agents, note) => {
@@ -2055,7 +2147,7 @@ impl State {
                             || (!restored && write.decision_kind().is_some()))
                         .then(|| text.clone());
                         if !stale && decision.is_none() {
-                            self.say(text, ToastAct::None);
+                            self.warn(text, ToastAct::None);
                         }
                         self.keep_conflict(Conflict {
                             write,
@@ -2093,7 +2185,7 @@ impl State {
                         if !open && !self.refused_proofs.iter().any(|p| p.key == write.key) {
                             self.refused_proofs.push_back(write);
                         }
-                        self.say(text, ToastAct::None);
+                        self.warn(text, ToastAct::None);
                     } else if write.op == "issue.create" {
                         let f = &write.input["fields"];
                         let mut d = draft();
@@ -2113,16 +2205,16 @@ impl State {
                             self.draft = d;
                             self.ov = Some(Overlay::NewIssue);
                             self.brought = true;
-                            self.say(text, ToastAct::None);
+                            self.warn(text, ToastAct::None);
                         } else {
                             self.laid.push(drafts::laid(self.dialog_of("issue", &d)));
-                            self.say(
+                            self.warn(
                                 "Not saved. Open New issue to edit your draft.",
                                 ToastAct::None,
                             );
                         }
                     } else {
-                        self.say(text, ToastAct::Retry(write.key));
+                        self.warn(text, ToastAct::Retry(write.key));
                     }
                 }
                 sync::News::Unreadable(file) => {
@@ -2131,6 +2223,7 @@ impl State {
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                sync::News::Warn(text) => self.warn(text, ToastAct::None),
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);
@@ -2142,7 +2235,7 @@ impl State {
                 sync::News::History { page, found } => self.wiki_history(&page, found),
                 sync::News::Refused(text) => {
                     self.refused = Some(text.clone());
-                    self.say(text, ToastAct::None);
+                    self.warn(text, ToastAct::None);
                 }
             }
         }
@@ -2207,7 +2300,7 @@ impl State {
                 for db in self
                     .undo
                     .iter_mut()
-                    .filter_map(|u| u.0.as_mut())
+                    .filter_map(|u| u.db.as_mut())
                     .chain([&mut self.db])
                 {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
@@ -2278,6 +2371,7 @@ impl State {
                 returning,
                 origin: None,
                 ask,
+                lost: false,
                 running: None,
             });
             return;
@@ -2305,6 +2399,7 @@ impl State {
             returning,
             origin: Some(origin),
             ask,
+            lost: false,
             running,
         });
     }
@@ -2358,7 +2453,7 @@ impl State {
         let open = self.agents_open.is_some();
         let lines: Vec<String> = note.filter(|_| !open).into_iter().chain(bad).collect();
         if !lines.is_empty() {
-            self.say(lines.join(" "), ToastAct::None);
+            self.warn(lines.join(" "), ToastAct::None);
         } else if !good.is_empty() && !open {
             // More names than this do not fit in one line.
             let what = match good.len() {
@@ -2402,6 +2497,7 @@ impl State {
                 | Act::CopyPrompt
                 | Act::CopyDraft
                 | Act::CopyLink(_)
+                | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
@@ -2418,7 +2514,7 @@ impl State {
             return;
         }
         if !stays && self.deciding() {
-            return self.say("Finish or close this dialog first", ToastAct::None);
+            return self.warn("Finish or close this dialog first", ToastAct::None);
         }
         if !stays && !self.lay_all() {
             return;
@@ -2526,7 +2622,7 @@ impl State {
             Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
                 if self.ask(&id).is_some_and(|a| a.kind == AskKind::Proposal) =>
             {
-                self.say(SUGGESTED, ToastAct::None);
+                self.warn(SUGGESTED, ToastAct::None);
             }
             Act::SnoozeMenu(id) => {
                 let item = |t: &str, z| MenuItem {
@@ -2682,6 +2778,7 @@ impl State {
                 let done = self.set(
                     &ids,
                     format!("set to {name}"),
+                    |i| i.prio == p,
                     |_, _| format!("changed priority to {name}"),
                     |i| i.prio = p,
                 );
@@ -2697,12 +2794,13 @@ impl State {
             Act::Assign(ids, who) => {
                 let to = self.person_id(&who);
                 if self.live.is_some() && !who.is_empty() && to.is_null() {
-                    return self.say(NO_PERSON, ToastAct::None);
+                    return self.warn(NO_PERSON, ToastAct::None);
                 }
                 let name = self.db.name(&who).to_string();
                 let done = self.set(
                     &ids,
                     format!("assigned to {name}"),
+                    |i| i.who == who,
                     |_, _| format!("changed assignee to {name}"),
                     |i| {
                         i.who = who.clone();
@@ -2716,7 +2814,7 @@ impl State {
             Act::Move(ids, p) => {
                 let to = self.project_id(&p);
                 if self.live.is_some() && !p.is_empty() && to.is_null() {
-                    return self.say(NO_PROJECT, ToastAct::None);
+                    return self.warn(NO_PROJECT, ToastAct::None);
                 }
                 let name = self
                     .db
@@ -2726,6 +2824,7 @@ impl State {
                 let done = self.set(
                     &ids,
                     format!("moved to {name}"),
+                    |i| i.project == p,
                     |_, _| format!("changed project to {name}"),
                     |i| {
                         i.project = p.clone();
@@ -2738,8 +2837,11 @@ impl State {
             }
             Act::Block(id, by) => {
                 let (Some(a), Some(b)) = (self.db.issue(&id), self.db.issue(&by)) else {
-                    return self.say(GONE, ToastAct::None);
+                    return self.warn(GONE, ToastAct::None);
                 };
+                if b.blocks.contains(&a.id) {
+                    return;
+                }
                 let (what, of) = (a.called(), b.called());
                 let me = self.db.me.clone();
                 let ends = (self.remote(&by), self.remote(&id).map(|r| r.id));
@@ -2769,7 +2871,7 @@ impl State {
                 let here = self.db.issue(&id).filter(|i| !live || i.remote.is_some());
                 let Some(i) = here else {
                     let why = format!("{GONE} Your question is kept.");
-                    return self.say(why, ToastAct::None);
+                    return self.warn(why, ToastAct::None);
                 };
                 let (name, issue) = (i.called(), i.remote.as_ref().map(|r| r.id.clone()));
                 self.ov = None;
@@ -2839,26 +2941,30 @@ impl State {
                     .and_then(|i| i.act.get(n))
                     .and_then(|a| a.event.clone());
                 if self.live.is_some() && event.is_none() {
-                    return self.say("This change has no undo event.", ToastAct::None);
+                    return self.warn("This change has no undo event.", ToastAct::None);
                 }
-                self.change(
-                    if self.live.is_some() {
-                        "Undo requested"
-                    } else {
-                        "Agent change undone"
-                    },
-                    |db| {
-                        let Some(i) = db.issue_mut(&id) else { return };
-                        let Some(a) = i.act.get_mut(n) else { return };
-                        a.undone = true;
-                        match a.undo.clone() {
-                            Some(Change::Status(s)) => i.stored = s,
-                            Some(Change::Priority(p)) => i.prio = p,
-                            None => {}
-                        }
-                    },
-                );
+                let a = self.db.issue(&id).and_then(|i| i.act.get(n));
+                let what = a.map(|a| format!("{} {}", self.db.name(&a.who), a.text));
+                let what = what.unwrap_or_default();
+                self.change_silently("Undo of an agent change", |db| {
+                    let Some(i) = db.issue_mut(&id) else { return };
+                    let Some(a) = i.act.get_mut(n) else { return };
+                    a.undone = true;
+                    match a.undo.clone() {
+                        Some(Change::Status(s)) => i.stored = s,
+                        Some(Change::Priority(p)) => i.prio = p,
+                        None => {}
+                    }
+                });
+                let said = match self.live.is_some() {
+                    true => "Undo requested".into(),
+                    false => undone(&what),
+                };
+                self.say(said, ToastAct::Undo);
                 if let Some(e) = event {
+                    if let Some(live) = &mut self.live {
+                        live.undoes(e.clone(), what);
+                    }
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }
@@ -2878,11 +2984,12 @@ impl State {
                 let here = self.db.issue(&id);
                 if self.live.is_some() && here.is_none_or(|i| i.draft || i.remote.is_none()) {
                     let why = if here.is_some() { APPROVE } else { GONE };
-                    return self.say(format!("{why} Your comment is kept."), ToastAct::None);
+                    return self.warn(format!("{why} Your comment is kept."), ToastAct::None);
                 }
                 self.comment.clear();
                 let me = self.db.me.clone();
-                self.change("", |db| {
+                let what = format!("Comment on {}", self.db.called(&id));
+                self.change_silently(what, |db| {
                     if let Some(i) = db.issue_mut(&id) {
                         log(i, &me, &text);
                         i.act[0].say = true;
@@ -2962,7 +3069,7 @@ impl State {
             Act::ClearFilter => self.apply(Act::SetFilter(Filter::default())),
             Act::SaveView => {
                 if !self.can_save_view() {
-                    return self.say(
+                    return self.warn(
                         "Remove the unsupported filter to save this view.",
                         ToastAct::None,
                     );
@@ -2995,7 +3102,8 @@ impl State {
                 self.cur = self.first();
             }
             Act::Health(h) => {
-                let Some(p) = self.proj.as_ref().and_then(|p| self.db.project(p)).cloned() else {
+                let p = self.proj.as_ref().and_then(|p| self.db.project(p));
+                let Some(p) = p.filter(|p| p.health != h).cloned() else {
                     return;
                 };
                 self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
@@ -3078,7 +3186,7 @@ impl State {
                 let found = self.results().into_iter().flatten().find(|i| i.id() == id);
                 let Some(found) = found else {
                     let kept = self.kept.take();
-                    self.say(target::NO_RESULT, ToastAct::None);
+                    self.warn(target::NO_RESULT, ToastAct::None);
                     self.kept = kept;
                     return;
                 };
@@ -3101,7 +3209,7 @@ impl State {
                 if self.evidence.text.trim().is_empty()
                     || serde_json::from_value::<zack_proto::Proof>(proof.clone()).is_err()
                 {
-                    return self.say("Enter a source like Z-1 and a short note.", ToastAct::None);
+                    return self.warn("Enter a source like Z-1 and a short note.", ToastAct::None);
                 }
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
@@ -3208,10 +3316,10 @@ impl State {
                 if self.live.is_some() {
                     let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
                     if gone(&d.project, &project) {
-                        return self.say(NO_PROJECT, ToastAct::None);
+                        return self.warn(NO_PROJECT, ToastAct::None);
                     }
                     if gone(&d.who, &who) {
-                        return self.say(NO_PERSON, ToastAct::None);
+                        return self.warn(NO_PERSON, ToastAct::None);
                     }
                 }
                 self.ov = None;
@@ -3232,12 +3340,7 @@ impl State {
                     remote: remote.clone(),
                     ..Issue::new(&id, &title, Stored::Todo)
                 };
-                let msg = if self.live.is_some() {
-                    "Issue added locally".into()
-                } else {
-                    format!("{id} created")
-                };
-                self.change(msg, |db| db.issues.insert(0, issue));
+                self.create(&issue.new_name("Issue"), |db| db.issues.insert(0, issue));
                 self.go_to(id);
                 let mut fields = json!({
                     "title": title, "body": desc, "project": project,
@@ -3260,6 +3363,7 @@ impl State {
             Act::CreateProject => self.create_project(),
             Act::CopyDraft => self.say("Draft copied", ToastAct::None),
             Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
+            Act::CopyAddress(_) => self.say("Address copied", ToastAct::None),
             Act::CopyLine(_) => self.say("Copied. Paste it into that session.", ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
@@ -3274,7 +3378,9 @@ impl State {
             Act::ResetDemo => {
                 let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
                 let shell = std::mem::take(&mut self.shell);
+                let behind = self.behind.take();
                 *self = Self::mock();
+                self.behind = behind;
                 (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
             }
             Act::Connect => {
@@ -3292,10 +3398,19 @@ impl State {
                 }
             }
             Act::Sample => {
-                let (t, prefs) = (self.t, self.prefs.take());
-                let shell = std::mem::take(&mut self.shell);
-                *self = Self::demo();
-                (self.t, self.prefs, self.shell) = (t, prefs, shell);
+                // Nothing typed may depend on somebody coming back from the sample.
+                if self.live.is_some()
+                    && let Err(why) = self.keep_text()
+                {
+                    return self.warn(why, ToastAct::None);
+                }
+                let own = self.become_other(Self::demo());
+                self.behind = own.live.is_some().then(|| Box::new(own));
+            }
+            Act::SampleDone => {
+                if let Some(own) = self.behind.take() {
+                    self.become_other(*own);
+                }
             }
             Act::Retry(key) => {
                 let mut reviewed = None;
@@ -3318,8 +3433,11 @@ impl State {
                 }
                 if let Some(live) = &mut self.live {
                     let sent = live.retry_reviewed(key, reviewed);
-                    self.change("", |_| {});
-                    self.undo.last_mut().unwrap().2.push(sent);
+                    self.step(Undo {
+                        what: "Change sent again".into(),
+                        sent: vec![sent],
+                        ..Undo::default()
+                    });
                 }
                 self.toast = None;
             }
@@ -3345,10 +3463,10 @@ impl State {
                 return;
             };
             let Some(i) = self.db.issue(&id) else {
-                return self.say(GONE, ToastAct::None);
+                return self.warn(GONE, ToastAct::None);
             };
             if i.draft {
-                return self.say(APPROVE, ToastAct::None);
+                return self.warn(APPROVE, ToastAct::None);
             }
             if st == St::Needs {
                 let issue = i.lasting().to_string();
@@ -3385,6 +3503,7 @@ impl State {
         let done = self.set(
             &ids,
             format!("moved to {}", st.name()),
+            |i| i.stored == stored && !i.unmet,
             |_, i| format!("changed status from {} to {}", i.st.name(), st.name()),
             |i| {
                 i.stored = stored;
@@ -3392,8 +3511,8 @@ impl State {
             },
         );
         // An open question or blocker still decides what is shown. Say so instead of looking broken.
-        if let [id] = &done[..]
-            && let Some(i) = self.db.issue(id)
+        if let [id] = &ids[..]
+            && let Some(i) = self.db.issue(id).filter(|i| !i.draft)
             && i.st != st
         {
             let why = if i.st == St::Needs {
@@ -3401,9 +3520,12 @@ impl State {
             } else {
                 "another issue still blocks it"
             };
-            self.say(
+            self.warn(
                 format!("{} is set to {}, but {why}", i.called(), st.name()),
-                ToastAct::Undo,
+                match done.is_empty() {
+                    true => ToastAct::None,
+                    false => ToastAct::Undo,
+                },
             );
         }
         for id in done {
@@ -3420,7 +3542,7 @@ impl State {
         if self.live.is_some() {
             let card = id.strip_prefix("draft-").filter(|c| self.ask(c).is_some());
             let Some(card) = card.map(str::to_owned) else {
-                return self.say("Somebody else decides about this one.", ToastAct::None);
+                return self.warn("Somebody else decides about this one.", ToastAct::None);
             };
             self.open = None;
             self.apply(Act::Go(Screen::Inbox));
@@ -3466,7 +3588,7 @@ impl State {
         }
         let lead = self.person_id(&d.lead);
         if self.live.is_some() && !d.lead.is_empty() && lead.is_null() {
-            return self.say(NO_PERSON, ToastAct::None);
+            return self.warn(NO_PERSON, ToastAct::None);
         }
         let new = uuid::Uuid::new_v4().to_string();
         let id = match self.live {
@@ -3506,7 +3628,7 @@ impl State {
             }),
         };
         self.ov = None;
-        self.change(format!("{name} created"), |db| db.projects.push(project));
+        self.create(&name, |db| db.projects.push(project));
         let mut input = json!({"id": new, "expected": "0", "name": name,
             "goal": goal, "lead_id": lead, "health": "unknown"});
         if let Some(date) = target {
@@ -3682,6 +3804,16 @@ impl State {
             ),
             c("New project", &icons::PROJECT, Act::NewProject, ""),
         ];
+        // Contacts belong to a project. The open one comes first, then those that have some.
+        let mut of: Vec<&Project> = self.db.projects.iter().collect();
+        of.sort_by_key(|p| {
+            let some = self.db.contacts.iter().any(|c| c.project == p.id);
+            (self.proj.as_ref() != Some(&p.id), !some)
+        });
+        v.extend(of.into_iter().map(|p| {
+            let act = Act::Contact(ContactAct::Of(p.id.clone()));
+            c(&format!("Contacts in {}", p.name), &icons::USERS, act, "")
+        }));
         if self.proj.is_some() {
             v.push(c(
                 "Add contact",
@@ -3715,7 +3847,14 @@ impl State {
                 "",
             )
         }));
-        if self.demo {
+        if self.behind.is_some() {
+            v.push(c(
+                "Leave the sample data",
+                &icons::CHEVL,
+                Act::SampleDone,
+                "",
+            ));
+        } else if self.demo {
             v.push(c("Sign in", &icons::PLUG, Act::SignIn, ""));
         }
         v.push(c("Keyboard shortcuts", &icons::CMD, Act::Shortcuts, "?"));

@@ -243,6 +243,14 @@ impl Issue {
         }
         format!("“{title}”")
     }
+    /// What a message calls one that was made just now: by its number where that is certain, and
+    /// otherwise by what `kind` of thing it is.
+    pub fn new_name(&self, kind: &str) -> String {
+        match self.unnumbered() {
+            true => kind.into(),
+            false => self.number().into(),
+        }
+    }
     /// What it is called for good, on every device. A number comes later, and a draft becomes an
     /// issue. The sample knows only its own IDs.
     pub fn lasting(&self) -> &str {
@@ -815,10 +823,17 @@ impl Db {
         }
         p
     }
+    /// Agents that wait for an answer of this person.
     pub fn waiting(&self) -> impl Iterator<Item = &Agent> {
         self.agents
             .iter()
-            .filter(|a| a.state == AgentState::Waiting)
+            .filter(|a| a.state == AgentState::Waiting && self.waits_for_me(a))
+    }
+    /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
+    pub fn waits_for_me(&self, a: &Agent) -> bool {
+        self.inbox
+            .iter()
+            .any(|q| q.from == a.id || (!a.on.is_empty() && q.issue == a.on))
     }
     pub fn working(&self) -> impl Iterator<Item = &Agent> {
         self.agents

@@ -572,7 +572,7 @@ fn restart(s: &mut State, tx: &mut Tx) {
     if s.shell.update.service.is_some()
         && let Err(why) = s.shell.leave.alone()
     {
-        return say(s, tx, why);
+        return warn(s, tx, why);
     }
     // No other window can note a version or change this copy now, so what was seen when the button
     // came up is looked at again.
@@ -619,6 +619,10 @@ fn say(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
     s.say(text, ToastAct::None);
     s.arm(tx);
 }
+fn warn(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
+    s.warn(text, ToastAct::None);
+    s.arm(tx);
+}
 /// What a check somebody asked for ended with, in words.
 fn outcome(v: &View) -> Option<String> {
     Some(match v {
@@ -651,10 +655,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if proof() {
         println!("update: {:?}", u.snapshot().state);
     }
-    let mut words = None;
+    let (mut words, mut failed) = (None, false);
     if let Some(Answer::Checked(v)) = up.asked.and_then(|t| u.take_answer(t)) {
         up.asked = None;
         words = outcome(&v);
+        failed = matches!(v, View::Disabled | View::Error(_));
     }
     if let Some(Answer::Installed(done)) = up.install.and_then(|t| u.take_answer(t)) {
         up.install = None;
@@ -665,6 +670,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             // Unsent text is the reason, and the window just said so.
             if !spoke {
                 words = Some("The update could not be installed. Zack keeps running".into());
+                failed = true;
             }
         }
     }
@@ -713,7 +719,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let spoke = words.is_some();
     if let Some(words) = words {
-        say(s, tx, words);
+        let tell = if failed { warn } else { say };
+        tell(s, tx, words);
     }
     changed | spoke
 }

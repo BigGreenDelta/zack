@@ -65,11 +65,26 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             quiet(t, "Cancel", Act::SignInCancel),
         ),
         Step::Approve { link, code } => (
-            words(
-                t,
-                "Approve in your browser",
-                "Zack opens by itself afterwards. If the page asks for a code, type this one.",
-            )
+            match w.lost {
+                false => words(
+                    t,
+                    "Approve in your browser",
+                    "Zack opens by itself afterwards. If the page asks for a code, type this one.",
+                ),
+                true => words(
+                    t,
+                    "Open this page yourself",
+                    "No browser opened on this computer. Type or copy the address into a browser, here or on another device. If the page asks for a code, type the one below.",
+                )
+                .child(
+                    para(link, LEAD, t.ink)
+                        .key("sign-in-address")
+                        .align(Align::Center)
+                        .max_w(480.0)
+                        .mt(14.0)
+                        .selectable(true),
+                ),
+            }
             .child(
                 txt(code.clone(), PAGE.mono(), t.ink)
                     .key("sign-in-code")
@@ -79,6 +94,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             col()
                 .gap(6.0)
                 .items_center()
+                .children(w.lost.then(|| {
+                    let copy = Act::CopyAddress(link.clone());
+                    button(t, Kind::Primary, None, "Copy the address", "", copy)
+                }))
                 .child(button(
                     t,
                     Kind::Secondary,
@@ -87,6 +106,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                     "",
                     Act::OpenUrl(link.clone()),
                 ))
+                // The system does not always say that nothing opened.
+                .children((!w.lost).then(|| {
+                    quiet(t, "Copy the address", Act::CopyAddress(link.clone()))
+                }))
                 .child(quiet(t, "Cancel", Act::SignInCancel)),
         ),
         Step::Agents(found, note) => (
