@@ -20,7 +20,6 @@ on:
       - "crates/zack-cli/src/door.rs"
       - "crates/zack-cli/src/receipt.rs"
       - "crates/zack-cli/src/setup.rs"
-      - "crates/zack-cli/src/swap.rs"
       - "crates/zack-cli/src/tidy.rs"
       - "crates/zack-cli/src/tidy/**"
       - "crates/zack-cli/src/door/**"

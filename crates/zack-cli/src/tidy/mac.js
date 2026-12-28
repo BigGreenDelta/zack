@@ -2,14 +2,11 @@
 // verb. It answers in JSON.
 ObjC.import('AppKit')
 const js = ObjC.deepUnwrap
-const url = path => $.NSURL.fileURLWithPath(path)
-const list = array => js(array) || []
 
 const verbs = {
-  // Apps that the system starts for these identifiers, wherever they are.
-  known(...ids) {
-    const all = id => $.NSWorkspace.sharedWorkspace.URLsForApplicationsWithBundleIdentifier(id)
-    return ids.flatMap(id => list(all(id).valueForKey('path')))
+  // Apps that the system starts for this identifier, wherever they are.
+  known(id) {
+    return js($.NSWorkspace.sharedWorkspace.URLsForApplicationsWithBundleIdentifier(id).valueForKey('path')) || []
   },
   // Which of these the person allowed before. Anything but a clear yes is a no, so nobody is asked.
   allowed(...services) {
@@ -18,49 +15,15 @@ const verbs = {
     ObjC.bindFunction('TCCAccessPreflight', ['int', ['id', 'id']])
     return services.map(s => $.TCCAccessPreflight($(s), $()) === 0)
   },
-  // Like Cmd Q. The app may say no.
-  quit(...pids) {
-    return pids.map(pid => {
-      const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid))
-      return app.isNil() || Boolean(app.terminate)
-    })
-  },
-  // Says why not.
+  // Says where it is then, or why it stays. It looks again whether it is the same thing, because a
+  // script takes a moment to start.
   trash(path, inode) {
     const [to, why] = [Ref(), Ref()]
     const files = $.NSFileManager.defaultManager
     const now = files.attributesOfItemAtPathError(path, null)
-    if (now.isNil() || String(js(now.objectForKey('NSFileSystemFileNumber'))) !== inode) return 'somebody changed it just now'
-    if (files.trashItemAtURLResultingItemURLError(url(path), to, why)) return null
-    return js(why[0].localizedDescription) || 'macOS refused'
-  },
-  // Dock entries of the old apps become one of the app that stays, in the place of the first.
-  dock(stays, ...gone) {
-    const dock = $.NSUserDefaults.alloc.initWithSuiteName('com.apple.dock')
-    const now = dock.arrayForKey('persistent-apps')
-    if (now.isNil()) return 0
-    const next = $.NSMutableArray.array
-    let [changed, there] = [0, false]
-    for (let i = 0; i < now.count; i++) {
-      const tile = now.objectAtIndex(i)
-      const link = tile.valueForKeyPath('tile-data.file-data._CFURLString')
-      const to = link.isNil() ? '' : js(link)
-      const at = to.startsWith('file:') ? js($.NSURL.URLWithString(to).path) : to
-      const old = gone.includes(at)
-      if (!old && at !== stays) next.addObject(tile)
-      else if (there) changed++
-      else {
-        there = true
-        if (old) changed++
-        const link = { _CFURLString: js(url(stays).absoluteString), _CFURLStringType: 15 }
-        next.addObject(old ? $({ 'tile-data': { 'file-data': link, 'file-label': 'Zack' }, 'tile-type': 'file-tile' }) : tile)
-      }
-    }
-    if (changed) {
-      dock.setObjectForKey(next, 'persistent-apps')
-      dock.synchronize
-    }
-    return changed
+    if (now.isNil() || String(js(now.objectForKey('NSFileSystemFileNumber'))) !== inode) return { why: 'somebody changed it just now' }
+    if (files.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(path), to, why)) return { to: js(to[0].path) }
+    return { why: js(why[0].localizedDescription) || 'macOS refused' }
   },
 }
 function run([verb, ...args]) {

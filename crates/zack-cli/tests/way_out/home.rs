@@ -106,11 +106,7 @@ fn release() -> &'static Release {
         let dir = std::env::temp_dir().join(format!("zack-release-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let release = dir.join("release");
-        // It can work in the app and not in its place.
-        let zack = format!(
-            "case $0 in */.local/bin/*) [ ! -e \"$HOME/broken\" ] || exit 1;; esac\nexec '{}' \"$@\"",
-            env!("CARGO_BIN_EXE_zack")
-        );
+        let zack = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_zack"));
         // Like the real one, it looks after its own files and refuses those of others.
         let app = r#"lib="$HOME/.local/lib/zack-app/app" bin="$HOME/.local/bin/zack-app"
 case $1 in
@@ -164,16 +160,15 @@ case $verb in
 known) echo '[]';;
 allowed) if [ -e "$HOME/ask" ]; then echo '[false,false,false,false]'; else echo '[true,true,true,false]'; fi;;
 trash)
-  if [ -e "$HOME/locked" ]; then echo '"You have no permission."'; exit; fi
+  if [ -e "$HOME/locked" ]; then echo '{"why":"You have no permission."}'; exit; fi
   mkdir -p "$HOME/.Trash"; to=$HOME/.Trash/${1##*/}; while [ -e "$to" ]; do to=$to.2; done
-  mv "$1" "$to" && echo null;;
-*) echo 0;;
+  mv "$1" "$to" && echo "{\"to\":\"$to\"}";;
 esac"#;
         program(&bin.join("osascript"), script);
         let found = r#"[ ! -d "$HOME/Downloads" ] || find "$HOME/Downloads" -name Zack.app"#;
         program(&bin.join("mdfind"), found);
         // A sign-in shell has no path there.
-        let ps = "echo '  1 /sbin/launchd'; echo ' 77 -zsh'";
+        let ps = "[ ! -e \"$HOME/silent\" ] || exit 1; echo /sbin/launchd; echo -zsh; [ ! -e \"$HOME/open\" ] || cat \"$HOME/open\"";
         program(&bin.join("ps"), ps);
         for (name, text) in [("open", ""), ("nohup", ""), ("sysctl", "exit 1"), ("pgrep", "exit 1")] {
             program(&bin.join(name), text);

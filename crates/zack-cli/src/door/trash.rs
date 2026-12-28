@@ -1,86 +1,56 @@
-//! Old copies of Zack leave their place here. They are moved, never deleted, and only as long as they
-//! are what somebody looked at before.
-use super::{Path, PathBuf, fs, io, is_there};
+//! Old copies of Zack leave their place here. They are moved, never deleted.
+use super::is_there;
 use std::{
     fmt::Write as _,
-    io::Write as _,
+    fs,
+    io::{self, Write as _},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
 };
 
-/// One thing under one name. What gets the name later is something else.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Seen {
-    pub path: PathBuf,
-    /// The folder behind all links.
-    pub dir: PathBuf,
-    thing: (u64, u64, u64, i64, i64),
+/// What gets this name later has another number.
+pub fn inode(path: &Path) -> io::Result<u64> {
+    fs::symlink_metadata(path).map(|meta| meta.ino())
 }
-impl Seen {
-    pub fn of(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            path: path.into(),
-            dir: fs::canonicalize(path.parent().unwrap_or(path))?,
-            thing: thing(path)?,
-        })
-    }
-    pub fn inode(&self) -> u64 {
-        self.thing.1
-    }
-    pub fn is_still(&self) -> io::Result<()> {
-        match Self::of(&self.path)? == *self {
-            true => Ok(()),
-            false => Err(io::Error::other("somebody changed it just now")),
-        }
-    }
-    /// Gives it another name that is free, on the same disk.
-    pub fn shift(&self, to: &Path) -> io::Result<()> {
-        if is_there(to) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        self.is_still()?;
-        fs::rename(&self.path, to)?;
-        if thing(to)? != self.thing {
-            // It changed between the look and the move.
-            fs::rename(to, &self.path)?;
-            return Err(io::Error::other("somebody changed it just now"));
-        }
-        Ok(())
-    }
-}
-fn thing(path: &Path) -> io::Result<(u64, u64, u64, i64, i64)> {
-    let m = fs::symlink_metadata(path)?;
-    Ok((m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec()))
-}
-
-/// Moves something to the trash that every Linux desktop shows, by the rules of freedesktop.org.
-/// `data`: the person's `XDG_DATA_HOME`. `from`: where the person knows it. `now` as
-/// `2026-12-28T14:00:00`, in the time of the person.
-pub fn give(data: &Path, old: &Seen, from: &Path, now: &str) -> io::Result<()> {
+/// Moves something to the trash that every Linux desktop shows, by the rules of freedesktop.org, and
+/// says where it is. `data`: the person's `XDG_DATA_HOME`. `now`: like `2026-12-28T14:00:00`, in the
+/// time of the person.
+pub fn give(data: &Path, old: &Path, inode: u64, now: &str) -> io::Result<PathBuf> {
     let (files, info) = (data.join("Trash/files"), data.join("Trash/info"));
     for dir in [&files, &info] {
         let mut make = fs::DirBuilder::new();
         make.recursive(true).mode(0o700).create(dir)?;
     }
-    let text = format!("[Trash Info]\nPath={}\nDeletionDate={now}\n", escaped(from));
-    let name = from.file_name().unwrap_or_default().to_string_lossy();
-    let more = (2..1000).map(|n| format!("{name}.{n}"));
-    for name in std::iter::once(name.to_string()).chain(more) {
-        let note = info.join(format!("{name}.trashinfo"));
-        let mut new = fs::OpenOptions::new();
-        // Whoever makes the note has the name.
-        let mut file = match new.write(true).create_new(true).mode(0o600).open(&note) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            file => file?,
-        };
-        let written = file.write_all(text.as_bytes());
-        let moved = written.and_then(|()| old.shift(&files.join(&name)));
-        let Err(why) = moved else { return Ok(()) };
-        fs::remove_file(&note)?;
-        if why.kind() != io::ErrorKind::AlreadyExists {
-            return Err(why);
-        }
+    let name = old.file_name().unwrap_or_default().to_string_lossy();
+    let free = |n: &String| !is_there(&files.join(n)) && !is_there(&info.join(note(n)));
+    let mut names = (2..).map(|n| format!("{name}.{n}"));
+    let name = Some(name.to_string()).filter(free);
+    let name = name.or_else(|| names.find(free)).unwrap_or_default();
+    let (to, note) = (files.join(&name), info.join(note(&name)));
+    // Whoever makes the note has the name.
+    let mut new = fs::OpenOptions::new();
+    let mut file = new.write(true).create_new(true).mode(0o600).open(&note)?;
+    let text = format!("[Trash Info]\nPath={}\nDeletionDate={now}\n", escaped(old));
+    let moved = file.write_all(text.as_bytes());
+    let moved = moved.and_then(|()| fs::rename(old, &to));
+    let moved = moved.and_then(|()| match self::inode(&to)? == inode {
+        true => Ok(()),
+        false => back(&to, old).and(Err(io::Error::other("somebody changed it just now"))),
+    });
+    match moved {
+        Ok(()) => Ok(to),
+        Err(why) => fs::remove_file(&note).and(Err(why)),
     }
-    Err(io::ErrorKind::AlreadyExists.into())
+}
+/// Out of the trash again, unless the place has something new.
+pub fn back(from: &Path, to: &Path) -> io::Result<()> {
+    match is_there(to) {
+        true => Err(io::ErrorKind::AlreadyExists.into()),
+        false => fs::rename(from, to),
+    }
+}
+fn note(name: &str) -> String {
+    format!("{name}.trashinfo")
 }
 fn escaped(path: &Path) -> String {
     let mut out = String::new();

@@ -387,12 +387,15 @@ def other_app(work, packages, name):
 
 
 def another_version(site, work, packages):
-    """The next release, by the line from the website, while the app is open. Nobody opens the new one."""
+    """The next release, by the line from the website. Nobody opens the new one."""
     package = work / "release/Zack-macos.zip"
     package.unlink()
     sh("ditto", "-c", "-k", "--keepParent", other_app(work, packages, "next"), package)
     sign(work)
     place = BUNDLE.stat().st_ino
+    said, _ = line(site, work, good=False)
+    check("Zack is open. Quit it" in said and app() and BUNDLE.stat().st_ino == place, "an open app stays as it is")
+    quit_app()
     said, _ = line(site, work)
     links_lead_here("right after another version came")
     check("Links to Zack" not in said, "the installer registered the app")
@@ -445,7 +448,7 @@ DRAFT = (HOME / "Library/Application Support" if MAC else HOME / ".config") / "z
 MENU = HOME / f".local/share/applications/{ID}.desktop"
 TRASH = HOME / (".Trash" if MAC else ".local/share/Trash/files")
 DOWNLOADS = HOME / "Downloads"
-OLDER = re.compile(r"(\d+) older cop(?:y|ies) of Zack")
+MOVED = re.compile(r"^Moved to the Trash: (.*)$", re.M)
 
 
 def fetch(name, into):
@@ -504,6 +507,13 @@ def old_app(start):
     check(bool(programs("zack-desktop")), "version 1 is open")
 
 
+def quit_old():
+    """Like a person, before the next try. Zack never does that."""
+    for pid in programs("zack-desktop"):
+        os.kill(pid, signal.SIGTERM)
+    soon("version 1 is closed", lambda: not programs("zack-desktop"))
+
+
 def known_apps():
     """What Spotlight shows for the identifier, and what the system would start for it."""
     tool = 'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSWorkspace.sharedWorkspace' \
@@ -531,7 +541,7 @@ def one_zack_is_left(gone, stay, what):
         closed = {str(p) for p in stay}
 
         def one():
-            spotlight, system = ([p for p in known if p not in closed] for known in known_apps())
+            spotlight, system = ([p for p in known if p not in closed and "/.Trash/" not in p] for known in known_apps())
             return spotlight in ([], [str(BUNDLE)]) and system == [str(BUNDLE)]
         soon("the system knows one Zack", one, 60)
         check(True, f"the system knows one Zack. Spotlight, LaunchServices: {known_apps()}")
@@ -557,27 +567,29 @@ def one_zack(site, work, packages):
         gone = [p for p in gone if p not in stay]
     what = {p: digest_of(p) for p in stay}
     old_app(BUNDLE if MAC else DOWNLOADS / "Zack/zack-desktop")
-    said, _ = line(site, work)
     if MAC:
-        check(not programs("zack-desktop"), "version 1 was asked to quit and did")
-    else:
-        # Nobody can ask a window on Linux to close like a person does, so it stays until it is closed.
-        check("still open: " + str(DOWNLOADS / "Zack") in said, "the open version 1 stays and is named")
-        for pid in programs("zack-desktop"):
-            os.kill(pid, signal.SIGTERM)
-        soon("version 1 is closed", lambda: not programs("zack-desktop"))
+        there = digest_of(BUNDLE)
+        said, _ = line(site, work, good=False)
+        check("Zack is open. Quit it" in said and programs("zack-desktop") and digest_of(BUNDLE) == there and not trash(),
+              "an open version 1 in the place of the new one stops the install, and nothing is different")
+        quit_old()
+    said, _ = line(site, work)
+    if not MAC:
+        check(f"stays in {DOWNLOADS / 'Zack'} until" in said, "the open version 1 stays and is named")
+        quit_old()
         doctor()
     count = (5 if look else 3) if MAC else 2
-    check(OLDER.search(said) and int(OLDER.search(said)[1]) == count, f"it says that {count} copies are in the Trash")
+    moved = MOVED.search(said)
+    check(moved and len(moved[1].split(", ")) == count, f"it names the {count} copies that are in the Trash")
     print("In the Trash:", trash(), flush=True)
     check(len(trash()) == (count if MAC else 4), "the Trash has them all")
     one_zack_is_left(gone, stay, what)
     for command in (lambda: line(site, work)[0], lambda: run(*SHELL, "zack doctor", env=person()).stdout):
         said = command()
         if not look:
-            check("in the Trash." not in said, "once more, and there is nothing to move")
+            check("Trash" not in said, "once more, and there is nothing to move")
             continue
-        check("older" not in said.lower(), "once more, and it has nothing to say")
+        check("Trash" not in said and "older" not in said.lower(), "once more, and it has nothing to say")
 
     if not look:
         check("macOS would ask you first" in said, "zack doctor names the place where it did not look")
@@ -590,6 +602,10 @@ def one_zack(site, work, packages):
     shutil.move(work / "again" / place.name, place)
     n = len(trash())
     if MAC:
+        # Nobody made a command yet, and a new terminal does not look there.
+        (HOME / ".local/bin/zack").unlink()
+        profile = HOME / ".zprofile"
+        profile.write_text("".join(l for l in profile.read_text().splitlines(True) if "added by the Zack installer" not in l))
         sh("open", BUNDLE)
     else:
         subprocess.Popen([app_home() / "app/bin/zack-app"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=person(),
