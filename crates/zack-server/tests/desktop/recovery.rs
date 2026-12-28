@@ -18,6 +18,7 @@ struct Faults {
     block: Option<&'static str>,
     lose_titles: bool,
     hold_updates: Option<Arc<tokio::sync::Notify>>,
+    hold_pull: Option<Arc<tokio::sync::Notify>>,
     waiting: usize,
     cut_snapshot: bool,
     snapshot_cuts: usize,
@@ -66,7 +67,10 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                         r.snapshot_cuts += 1;
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
-                    if path.ends_with("/issue.update") && r.hold_updates.is_some() {
+                    if path.ends_with("/sync") && r.hold_pull.is_some() {
+                        r.waiting += 1;
+                        r.hold_pull.clone()
+                    } else if path.ends_with("/issue.update") && r.hold_updates.is_some() {
                         r.waiting += 1;
                         r.hold_updates.clone()
                     } else {

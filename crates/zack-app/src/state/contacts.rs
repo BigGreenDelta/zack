@@ -119,8 +119,13 @@ impl Contacts {
         std::array::from_fn(|n| typed[n] != self.was[n].trim())
     }
     /// The contact changed underneath. What is being typed stays, every other field shows the news.
-    fn follow(&mut self, c: &Contact) {
+    fn follow(&mut self, c: &Contact, latest: Option<sync::Seen>) {
         let touched = self.touched();
+        if let Some(latest) = latest {
+            self.seen
+                .get_or_insert_default()
+                .follow(&latest, WIRE, touched);
+        }
         for n in (0..4).filter(|n| !touched[*n]) {
             let new = fields(c)[n];
             if self.was[n] != new {
@@ -604,10 +609,8 @@ impl State {
     pub(super) fn repair_contacts(&mut self) {
         match self.contacts.open.as_ref().map(|id| self.db.contact(id)) {
             Some(Some(c)) => {
-                if !self.contacts.touched().into_iter().any(|t| t) {
-                    self.contacts.seen = self.live.as_ref().map(|h| h.seen(&c.id));
-                }
-                self.contacts.follow(c);
+                let latest = self.live.as_ref().map(|h| h.seen(&c.id));
+                self.contacts.follow(c, latest);
                 let fix = self.contacts.fix.take();
                 self.contacts.fix = fix.filter(|id| c.notes.iter().any(|n| n.id == *id));
             }

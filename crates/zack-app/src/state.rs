@@ -1210,16 +1210,18 @@ impl State {
                 step.0 = None;
             }
         }
-        let typing = self
-            .inspector_base
-            .as_ref()
-            .is_some_and(|(t, d, _)| self.title_edit.text != *t || self.desc_edit.text != *d);
-        let edits = (
-            self.title_edit.clone(),
-            self.desc_edit.clone(),
-            self.inspector_base.take(),
-            self.inspector_seen.take(),
-        );
+        let edits = self.inspector_base.take().map(|(title, desc, remote)| {
+            let typing = [self.title_edit.text != title, self.desc_edit.text != desc];
+            (
+                typing,
+                title,
+                desc,
+                remote,
+                self.inspector_seen.take(),
+                std::mem::take(&mut self.title_edit),
+                std::mem::take(&mut self.desc_edit),
+            )
+        });
         self.db = db;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1232,13 +1234,23 @@ impl State {
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
         self.repair();
-        if typing && self.open.is_some() {
-            (
-                self.title_edit,
-                self.desc_edit,
-                self.inspector_base,
-                self.inspector_seen,
-            ) = edits;
+        if let Some((typing, title, desc, remote, mut seen, title_edit, desc_edit)) = edits
+            && typing.contains(&true)
+            && let Some(base) = &mut self.inspector_base
+        {
+            if typing[0] {
+                self.title_edit = title_edit;
+                base.0 = title;
+            }
+            if typing[1] {
+                self.desc_edit = desc_edit;
+                base.1 = desc;
+            }
+            base.2 = remote;
+            if let (Some(old), Some(latest)) = (&mut seen, &self.inspector_seen) {
+                old.follow(latest, ["title", "body"], typing);
+            }
+            self.inspector_seen = seen;
         }
     }
 

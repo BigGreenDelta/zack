@@ -8,6 +8,150 @@ fn wake(ui: &mut Window) {
 }
 
 #[tokio::test]
+async fn an_edit_during_a_refused_pull_reaches_disk_without_publishing_rows() {
+    let stack = Stack::new().await;
+    stack.issue("First").await;
+    stack.issue("Second").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-2").is_some()).await;
+    let gate = Arc::new(Notify::new());
+    rules.lock().unwrap().hold_pull = Some(gate.clone());
+    edit_title(&mut ui, "Z-1", "Accepted");
+    until(&mut ui, "pull after write", |_| {
+        rules.lock().unwrap().waiting > 0
+    })
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Accepted"
+    );
+    let revoked = sqlx::query(
+        "UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND client_id='zack-app'",
+    )
+    .bind(stack.ws)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(revoked.rows_affected(), 1);
+    edit_title(&mut ui, "Z-2", "Keep on disk");
+    let pending = || {
+        store::unsent(&file)
+            .unwrap()
+            .iter()
+            .any(|p| p.input["patch"]["title"] == "Keep on disk")
+    };
+    let live = ui.state.live.as_mut().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pending() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        rules.lock().unwrap().hold_pull = None;
+        gate.notify_one();
+        loop {
+            for news in live.drain() {
+                match news {
+                    sync::News::Db(_) => panic!("published before access was confirmed"),
+                    sync::News::Locked(_) => return,
+                    _ => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(pending());
+}
+
+#[tokio::test]
+async fn three_project_edits_before_the_window_draws_either_receipt() {
+    let stack = Stack::new().await;
+    stack
+        .op(
+            "project.save",
+            json!({"id":Id::new_v4(),"expected":"0","name":"Shop","slug":"shop",
+        "tier":"firma","health":"unknown","archived":false,"goal":"Sell"}),
+        )
+        .await;
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "project", |s| s.db.project("shop").is_some()).await;
+    ui.state.apply(Act::OpenProject("shop".into()));
+    ui.state.apply(Act::Health(Health::On));
+    ui.state.apply(Act::Health(Health::Risk));
+    // Let the worker receive both replies without polling the window.
+    let cache = Store::open(Some(&file)).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !cache
+            .rows()
+            .unwrap()
+            .iter()
+            .any(|r| r.kind == "project" && r.rev == "3")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        ui.state
+            .db
+            .project("shop")
+            .unwrap()
+            .remote
+            .as_ref()
+            .unwrap()
+            .rev,
+        "1"
+    );
+    ui.state.apply(Act::Health(Health::Off));
+    until(&mut ui, "third edit", |s| {
+        assert!(!matches!(s.ov, Some(Overlay::Conflict(_))));
+        let p = s.db.project("shop").unwrap();
+        p.remote.as_ref().unwrap().rev == "4" && p.health == Health::Off && s.queued == 0
+    })
+    .await;
+    assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND health='off_track' AND goal='Sell'").await,1);
+    assert!(cache.conflicts().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn untouched_issue_fields_follow_while_typing() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("First").await;
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    ui.state.apply(Act::Open("Z-1".into()));
+    ui.state.desc_edit.text = "Typed here".into();
+    stack
+        .op(
+            "issue.update",
+            json!({"id":issue["id"],"expected":"1","patch":{"title":"Elsewhere"}}),
+        )
+        .await;
+    wake(&mut ui);
+    until(&mut ui, "updated title", |s| {
+        s.db.issue("Z-1").unwrap().title == "Elsewhere"
+    })
+    .await;
+    assert_eq!(ui.state.title_edit.text, "Elsewhere");
+    assert_eq!(ui.state.desc_edit.text, "Typed here");
+    ui.state.title_edit.text = "Edited after reading".into();
+    write(&stack, &mut ui, &file, Act::Close).await;
+    let saved = stack.op("issue.get", json!({"ref":"Z-1"})).await;
+    assert_eq!(saved["title"], "Edited after reading");
+    assert_eq!(saved["body"], "Typed here");
+}
+
+#[tokio::test]
 async fn a_typing_over_a_hidden_title() {
     hidden_title(false, false).await;
     hidden_title(true, false).await;

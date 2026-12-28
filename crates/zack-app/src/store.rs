@@ -656,13 +656,17 @@ impl Store {
         blocked: &std::collections::HashSet<String>,
     ) -> Result<Option<Delivery>> {
         let mut q = self.db.prepare_cached(
-            "SELECT key,op,input,base_rev,coalesce(attempt,key),restores FROM pending ORDER BY order_no",
+            "SELECT key,op,input,base_rev,coalesce(attempt,key),restores,undo_after FROM pending ORDER BY order_no",
         )?;
         let mut rows = q.query([])?;
         let mut waiting = blocked.clone();
         while let Some(row) = rows.next()? {
             let p = pending_row(row)?;
             if p.waits_for(&waiting) {
+                // Older inverses cannot pass an outstanding newer receipt.
+                if row.get::<_, bool>(6)? {
+                    waiting.insert(String::new());
+                }
                 if let Some(id) = p.input["id"].as_str() {
                     waiting.insert(id.to_owned());
                 }
@@ -760,18 +764,28 @@ impl Store {
         queue(&self.db)
     }
 
-    fn inverse(tx: &Connection, event: &str) -> Result<()> {
+    fn inverse(tx: &Connection, event: &str, position: Option<i64>) -> Result<()> {
+        let key = uuid::Uuid::new_v4().to_string();
         Self::insert(
             tx,
             &Pending {
-                key: uuid::Uuid::new_v4().to_string(),
+                key: key.clone(),
                 op: "event.undo".into(),
                 input: serde_json::json!({"event_id":event}),
                 base_rev: "0".into(),
             },
             restores(tx)?.as_deref(),
             None,
-        )
+        )?;
+        if let Some(position) = position {
+            // The newer part of a step was still in flight at Undo. Its
+            // inverse belongs ahead of those already queued for older parts.
+            tx.execute(
+                "UPDATE pending SET order_no=?1 WHERE key=?2",
+                params![position, key],
+            )?;
+        }
+        Ok(())
     }
 
     /// Cancel a whole local action. A missing reply is not proof of non-delivery:
@@ -788,7 +802,7 @@ impl Store {
         let mut queued = false;
         for key in keys.iter().rev() {
             if let Some(event) = done.get(key) {
-                Self::inverse(&tx, event)?;
+                Self::inverse(&tx, event, None)?;
                 queued = true;
             } else if uncertain.contains(key) {
                 tx.execute("UPDATE pending SET undo_after=1 WHERE key=?1", [key])?;
@@ -819,16 +833,16 @@ impl Store {
             )?;
         }
         // Another window may have settled this same idempotent receipt.
-        let inverse: bool = tx
+        let (inverse, position): (bool, i64) = tx
             .query_row(
-                "DELETE FROM pending WHERE key=?1 RETURNING undo_after",
+                "DELETE FROM pending WHERE key=?1 RETURNING undo_after,order_no",
                 [key],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
-            .unwrap_or(false);
+            .unwrap_or_default();
         if inverse && let Some(event) = event {
-            Self::inverse(&tx, event)?;
+            Self::inverse(&tx, event, Some(position))?;
         }
         tx.commit()?;
         Ok(inverse)
@@ -1139,6 +1153,31 @@ mod tests {
         let gone = Delta::parse(&gone(json!(A.to_uppercase()))).unwrap();
         s.apply("ws", &[gone], "8", "1").unwrap();
         assert_eq!(s.rows().unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn undo_of_an_in_flight_step_keeps_reverse_receipt_order() {
+        let mut s = Store::open(None).unwrap();
+        s.push(&Pending {
+            key: "link".into(),
+            op: "contact.save".into(),
+            input: json!({"id":A,"next":B,"expected":"3"}),
+            base_rev: "3".into(),
+        })
+        .unwrap();
+        let done = [("create".into(), "older".into())].into();
+        let uncertain = ["link".into()].into();
+        assert!(
+            s.undo(&["create".into(), "link".into()], &done, &uncertain)
+                .unwrap()
+        );
+        assert!(s.next_write(&[A.to_owned()].into()).unwrap().is_none());
+        assert!(s.settle("link", Some("newer"), None).unwrap());
+        let queue = s.pending().unwrap();
+        assert_eq!(queue.len(), 2);
+        assert!(queue.iter().all(|p| p.op == "event.undo"));
+        assert_eq!(queue[0].input["event_id"], "newer");
+        assert_eq!(queue[1].input["event_id"], "older");
     }
 
     #[test]

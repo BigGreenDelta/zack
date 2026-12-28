@@ -59,6 +59,31 @@ pub(crate) struct Seen {
     restores: Option<String>,
 }
 
+impl Seen {
+    /// Keep the revision from the start of typing, but follow every other
+    /// field the editor has just displayed. A later edit may touch both.
+    pub(crate) fn follow<const N: usize>(
+        &mut self,
+        latest: &Self,
+        fields: [&str; N],
+        typing: [bool; N],
+    ) {
+        if !typing.contains(&true) {
+            self.clone_from(latest);
+            return;
+        }
+        if let (Some(old), Some(new)) = (&mut self.row, &latest.row)
+            && old.id == new.id
+        {
+            for (field, busy) in fields.into_iter().zip(typing) {
+                if !busy && old.data[field] != new.data[field] {
+                    Arc::make_mut(old).data[field] = new.data[field].clone();
+                }
+            }
+        }
+    }
+}
+
 /// The UI's end of the worker.
 pub struct Handle {
     pub origin: String,
@@ -491,8 +516,8 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let mut w = Worker::new(login, http, store, out, Box::new(wake));
-            rt.block_on(w.run(cmds, hurried));
+            let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
+            rt.block_on(w.run());
             w.store.close();
         })
         .map_err(|e| e.to_string())?;
@@ -517,11 +542,15 @@ struct Worker {
     out: mpsc::Sender<(u64, News, Frame)>,
     wake: Box<dyn Fn() + Send>,
     seen: u64,
+    cmds: chan::UnboundedReceiver<Cmd>,
+    hurry: Arc<Notify>,
+    deferred: Vec<Cmd>,
+    rejected: Vec<News>,
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, String>,
     uncertain: HashSet<String>,
     // A second command can arrive while the first is already in flight.
-    own_revs: HashMap<String, (String, String)>,
+    own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     vault_open: bool,
@@ -580,6 +609,8 @@ impl Worker {
         store: Store,
         out: mpsc::Sender<(u64, News, Frame)>,
         wake: Box<dyn Fn() + Send>,
+        cmds: chan::UnboundedReceiver<Cmd>,
+        hurry: Arc<Notify>,
     ) -> Self {
         let actor = login.profile.as_ref().map(|p| p.actor_id);
         Self {
@@ -589,6 +620,10 @@ impl Worker {
             out,
             wake,
             seen: 0,
+            cmds,
+            hurry,
+            deferred: Vec::new(),
+            rejected: Vec::new(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
             own_revs: HashMap::new(),
@@ -796,7 +831,30 @@ impl Worker {
         );
     }
 
-    async fn run(&mut self, mut cmds: chan::UnboundedReceiver<Cmd>, hurry: Arc<Notify>) {
+    // Keep the request alive. Cancelling a POST loses its receipt, and
+    // publishing during a pull can show rows before access is confirmed.
+    async fn receiving(&mut self, reply: impl Future<Output = Res<Value>>) -> Res<Value> {
+        tokio::pin!(reply);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut reply => return result,
+                () = self.hurry.notified(), if self.shown => {
+                    while let Ok(c) = self.cmds.try_recv() {
+                        // A key needs its own live authorization after this round.
+                        if matches!(c, Cmd::Key(..)) {
+                            self.deferred.push(c);
+                        } else {
+                            self.take(c).await;
+                            self.stale = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run(&mut self) {
         // Without a connection, only an installation the server confirmed before sees its rows.
         let known = self.login.reload().map(|l| l.installation());
         self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
@@ -808,30 +866,34 @@ impl Worker {
         let mut wait = 1;
         loop {
             self.unconfirmed = false;
-            // Interrupt network waits to commit incoming edits. An interrupted
-            // POST remains uncertain and will replay under its original key.
-            let ok = tokio::select! {
-                biased;
-                () = hurry.notified() => {
-                    while let Ok(c) = cmds.try_recv() {
-                        self.take(c).await;
-                    }
-                    self.publish();
-                    continue;
-                }
-                ok = self.round() => ok,
-            };
+            let seen = self.seen;
+            let ok = self.round().await;
             self.offline = !ok;
+            // Deliver the comparison after the refreshed projection. A locked
+            // window will recover it from SQLite only after readmission.
+            for rejection in std::mem::take(&mut self.rejected) {
+                if self.shown {
+                    self.tell(rejection);
+                }
+            }
             self.link();
+            for cmd in std::mem::take(&mut self.deferred) {
+                self.take(cmd).await;
+                self.stale = true;
+            }
+            // An edit may have arrived after the last flush, during the pull.
+            if self.seen != seen {
+                continue;
+            }
             // A closed window should not stay closed for a minute after the CLI renewed the token.
             wait = if ok { 1 } else { (wait * 2).min(60) };
             let pause = if ok { 60 } else { wait };
             let pause = tokio::time::sleep(std::time::Duration::from_secs(pause));
             tokio::select! {
-                c = cmds.recv() => {
+                c = self.cmds.recv() => {
                     let Some(c) = c else { return };
                     self.take(c).await;
-                    while let Ok(c) = cmds.try_recv() {
+                    while let Ok(c) = self.cmds.try_recv() {
                         self.take(c).await;
                     }
                     self.publish();
@@ -987,7 +1049,7 @@ impl Worker {
                 }
                 if let Some(id) = p.input["id"].as_str()
                     && let Some((from, to)) = self.own_revs.get(id)
-                    && p.input["expected"] == *from
+                    && from.iter().any(|rev| p.input["expected"] == *rev)
                 {
                     p.input["expected"] = json!(to);
                     p.base_rev = to.clone();
@@ -1080,7 +1142,14 @@ impl Worker {
                     let event = v["event_id"].as_str();
                     let inverse = self.store.settle(&p.key, event, advance).map_err(sql)?;
                     if let Some(to) = rev {
-                        self.own_revs.insert(id.into(), (p.base_rev.clone(), to));
+                        // A window can still show the start of several of our own
+                        // writes. A gap means somebody else's change intervened.
+                        let own = self.own_revs.entry(id.into()).or_default();
+                        if own.1 != p.base_rev {
+                            own.0.clear();
+                        }
+                        own.0.push(p.base_rev.clone());
+                        own.1 = to;
                     }
                     if inverse && event.is_none() {
                         self.tell(News::Say(
@@ -1153,13 +1222,14 @@ impl Worker {
                     };
                     self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
-                    self.publish();
-                    self.tell(News::Rejected {
-                        write: p,
-                        stale: e["code"] == "stale_revision",
-                        restored: e["code"] == "cursor_expired",
-                        text: why,
-                    });
+                    if self.shown {
+                        self.rejected.push(News::Rejected {
+                            write: p,
+                            stale: e["code"] == "stale_revision",
+                            restored: e["code"] == "cursor_expired",
+                            text: why,
+                        });
+                    }
                 }
                 Err(Fail::Uncertain) => {
                     blocked.insert(p.subject().to_owned());
@@ -1209,7 +1279,7 @@ impl Worker {
         }
     }
 
-    async fn call(&self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
+    async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
@@ -1231,8 +1301,8 @@ impl Worker {
             };
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
-        self.login
-            .post(&self.http, &p.op, Some(attempt), restores, body)
+        let (login, http) = (self.login.clone(), self.http.clone());
+        self.receiving(login.post(&http, &p.op, Some(attempt), restores, body))
             .await
     }
 
@@ -1329,7 +1399,7 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let v = match reply(r).await {
+            let v = match self.receiving(reply(r)).await {
                 Err(Fail::No(e))
                     if e["code"] == "cursor_expired"
                         && (since != Seq::ZERO || cursor.is_some()) =>

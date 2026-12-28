@@ -758,7 +758,15 @@ fn a_cleartext_server_gets_no_request_and_no_key_value() {
         base_rev: "4".into(),
     };
     store.push(&write).unwrap();
-    let mut w = Worker::new(login(&remote), client(), store, out, Box::new(|| {}));
+    let mut w = Worker::new(
+        login(&remote),
+        client(),
+        store,
+        out,
+        Box::new(|| {}),
+        chan::unbounded_channel().1,
+        Arc::new(Notify::new()),
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
