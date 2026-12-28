@@ -271,9 +271,9 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     }
     ui.key(Key::Right);
     ui.0.update(|s, tx| s.run(Act::CopyLook, tx));
-    let sent = clip.text().replace("Frost", "Fjord");
+    let sent = clip.text().unwrap().replace("Frost", "Fjord");
     assert!(sent.contains("glass = 80"), "{sent}");
-    clip.set_text(sent);
+    clip.set_text(&sent);
     ui.0.update(|s, tx| s.run(Act::PasteLook, tx));
     ui.0.frame(0.1);
     assert!(ui.has("look-my-fjord"));
@@ -284,7 +284,7 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     let again = State::mock().with_prefs(dir.join("theme"));
     assert_eq!(again.t.text(), saved());
     std::fs::write(dir.join("looks/fjord.toml"), "name = ").unwrap();
-    ui.key(Key::Esc);
+    ui.key(Key::Escape);
     ui.keys("V");
     assert_eq!(ui.s().t.text(), saved());
     assert_eq!(ui.s().t.shelf.broken.len(), 1);
