@@ -301,8 +301,9 @@ function Ask($name) {
   $script:other = Start-Process notepad -PassThru
   $n = Window $other
   if ($n) { [void][Desk]::SetForegroundWindow($n) }
-  $script:seen = 0
-  $hit = Soon { $script:seen++; Shot "wait-$name-$script:seen"; Banner 'Ship the importer today' } 12
+  # Zack asks about now, and the banner stays for a few seconds.
+  Start-Sleep 5; Shot "banner-$name"
+  $hit = Banner 'Ship the importer today'
   if (-not $hit) {
     # It is at least in the list, and a click there does the same.
     Note '      no banner, looking into the list'
