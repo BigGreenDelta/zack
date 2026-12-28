@@ -270,7 +270,7 @@ async fn same_person(
     let ended = revoke(&store.load(&old)?).await;
     store.update(&old, Profile::clear_credentials).await?;
     let problem = ended.err().map(|e| {
-        format!("{origin} still lists the earlier sign-in of the agents. It can be revoked in the app under Agents & Vault. {e}")
+        format!("{origin} still lists the earlier sign-in of the agents. Sign it out there, on the start page in the browser. {e}")
     });
     let before = Before {
         person: name,
@@ -385,10 +385,14 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
         .collect();
     let own = app.and_then(|dir| dir.read_private("profile.json").ok());
     profiles.extend(own.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
-    for profile in profiles.iter().filter(|p| p.signed_in()) {
+    // An access token works for minutes after its refresh token is gone.
+    for profile in profiles
+        .iter()
+        .filter(|p| p.signed_in() || !p.access_token.is_empty())
+    {
         if let Err(e) = revoke(profile).await {
             commands::print_line(&format!(
-                "{} still lists this computer. Revoke it in the app under Agents & Vault. {e}",
+                "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
                 profile.origin
             ))?;
         }
@@ -437,7 +441,11 @@ fn listener_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
 async fn revoke(profile: &Profile) -> Result<()> {
     let http = http_client(&profile.origin)?;
     let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
-    let token = &*profile.refresh_token;
+    let token = if profile.signed_in() {
+        &*profile.refresh_token
+    } else {
+        &*profile.access_token
+    };
     let pairs = [("client_id", CLIENT_ID), ("token", token)];
     match post_oauth::<Value>(&http, &profile.origin, "/oauth/revoke", &pairs, &key, token).await? {
         Posted::Ok(_) => Ok(()),
@@ -538,9 +546,11 @@ async fn ask(
     let key = ProofKey::generate();
     let public = key.public_b64();
     let (verifier, challenge) = pkce();
+    let host = device_label();
     let mut pairs = vec![
         ("client_id", client),
         ("label", &*label),
+        ("host", &*host),
         ("proof_public_key", &*public),
         ("code_challenge", &*challenge),
         ("code_challenge_method", "S256"),

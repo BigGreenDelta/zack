@@ -213,7 +213,8 @@ async fn session(
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let row = sqlx::query(concat!(
         "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
-                f.expires_at,f.current_digest
+                f.expires_at,f.current_digest,
+                coalesce(c.last_used_at<now()-interval '10 minutes',true) AS stale
          FROM connections c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
          JOIN workspaces w ON w.id=c.workspace_id
@@ -238,6 +239,21 @@ async fn session(
     .await
     .map_err(db)?
     .ok_or(ErrorCode::Unauthenticated)?;
+    if row.get("stale") {
+        // For the list of computers. It neither waits for anybody nor keeps a request from working.
+        let seen = sqlx::query(
+            "UPDATE connections SET last_used_at=now() WHERE workspace_id=$1 AND id IN (SELECT id
+               FROM connections WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE SKIP LOCKED)",
+        )
+        .bind(workspace)
+        .bind(connection)
+        .execute(&mut *tx)
+        .await;
+        match seen {
+            Ok(_) => tx.commit().await.map_err(db)?,
+            Err(e) => tracing::warn!("last use not saved: {e}"),
+        }
+    }
     Ok(Session {
         caller: Caller {
             principal: Principal {
@@ -625,6 +641,10 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
         .flat_map(|v| v.split(';'))
         .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
+/// The prefix makes a browser refuse the cookie from anybody but this very host.
+pub(crate) fn cookie_name(app: &App, name: &str) -> String {
+    format!("{}{name}", if app.secure() { "__Host-" } else { "" })
+}
 pub(crate) fn session_cookie(app: &App) -> &'static str {
     if app.secure() {
         "__Host-zack_session"
@@ -654,6 +674,29 @@ pub(crate) fn client_ip(app: &App, parts: &Parts) -> Option<IpAddr> {
         .then(|| nearest(&parts.headers, "x-forwarded-for").and_then(parse_ip))
         .flatten()
         .or_else(|| peer_ip(&parts.extensions))
+}
+/// Where a request comes from, to compare two of them: the public address, for IPv6 the network
+/// that one connection gets. Nothing when it is not certain, and nothing equals nothing here.
+pub(crate) fn network(app: &App, parts: &Parts) -> Option<String> {
+    let ip = if app.config.trust_proxy {
+        nearest(&parts.headers, "x-forwarded-for").and_then(parse_ip)?
+    } else if ["forwarded", "x-forwarded-for", "x-real-ip"]
+        .iter()
+        .any(|name| parts.headers.contains_key(*name))
+    {
+        // A proxy that nobody told us about. Everybody would come from its address.
+        return None;
+    } else {
+        peer_ip(&parts.extensions)?
+    };
+    Some(match ip {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) if ip.is_loopback() => ip.to_string(),
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+    })
 }
 /// Requests without any known address share one limit instead of having none.
 pub(crate) fn throttle(app: &App, parts: &Parts, what: &str, max: u32) -> Result<(), ErrorCode> {
@@ -1012,7 +1055,7 @@ pub(crate) async fn finish_login(
     if !allowed {
         return Err(ErrorCode::Unauthenticated);
     }
-    let cookie = open_browser_session(app, &mut tx, workspace, actor).await?;
+    let cookie = open_browser_session(app, parts, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
     tracing::info!(target: "security", %workspace, %actor, "signed in");
     Ok((actor, cookie))
@@ -1068,6 +1111,7 @@ pub(crate) fn handle(name: &str) -> String {
 
 async fn open_browser_session(
     app: &App,
+    parts: &Parts,
     tx: &mut Tx<'_>,
     workspace: Id,
     actor: Id,
@@ -1075,13 +1119,14 @@ async fn open_browser_session(
     let (connection, family) = (Id::new_v4(), Id::new_v4());
     sqlx::query(
         "INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key,scopes)
-         VALUES($1,$2,$3,'Browser',$4,'',$5)",
+         VALUES($1,$2,$3,$6,$4,'',$5)",
     )
     .bind(workspace)
     .bind(connection)
     .bind(actor)
     .bind(WEB_CLIENT)
     .bind(SCOPES.map(str::to_owned).to_vec())
+    .bind(crate::html::browser_label(parts))
     .execute(&mut **tx)
     .await
     .map_err(db)?;

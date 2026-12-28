@@ -191,7 +191,13 @@ impl Lab {
             .await
             .unwrap();
     }
-    async fn send(&self, request: Request<Body>) -> Res {
+    /// Sends it from this computer, unless the test names another one.
+    async fn send(&self, mut request: Request<Body>) -> Res {
+        let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000)));
+        request.extensions_mut().get_or_insert(peer);
+        self.send_as_is(request).await
+    }
+    async fn send_as_is(&self, request: Request<Body>) -> Res {
         let reply = self.router.clone().oneshot(request).await.unwrap();
         let (parts, body) = reply.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
@@ -1012,7 +1018,7 @@ async fn cleartext_from_elsewhere_is_refused() {
             if let Some(peer) = peer {
                 request = request.extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
             }
-            server.send(request.body(Body::empty()).unwrap())
+            server.send_as_is(request.body(Body::empty()).unwrap())
         };
         let reply = ask("/api/v1/ops?limit=1").await;
         assert_eq!(reply.status, status, "{peer:?} {proto:?}: {}", reply.body);
@@ -1879,20 +1885,18 @@ async fn device_grant_needs_approval_pkce_and_proof() {
     assert_eq!(asked["interval"], 2);
     assert_eq!(asked["expires_in"], 600);
     let user = asked["user_code"].as_str().unwrap();
-    let path = format!("/connect/{user}");
-    assert_eq!(
-        asked["verification_uri_complete"],
-        format!("{ORIGIN}{path}")
-    );
+    let path = link(&asked);
+    assert!(path.starts_with("/connect/") && !path.contains(user));
     let code = asked["device_code"].as_str().unwrap();
     let pending = lab.poll(&key, "zack-cli", code, VERIFIER).await.is(400);
     assert_eq!(pending.json()["error"], "authorization_pending");
 
-    // Signed out, the page explains the request and offers only a sign-in.
+    // Signed out, the page offers only a sign-in.
     let page = lab.get(&path, "").await.is(200);
-    assert!(page.body.contains("Mara&#39;s MacBook") && page.body.contains(user));
+    assert!(!page.body.contains("MacBook") && !page.body.contains(user));
     assert!(!page.body.contains("Approve connection"));
     let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("Mara&#39;s MacBook") && page.body.contains(user));
     assert!(page.body.contains("Approve connection") && page.body.contains(">Deny<"));
     let csrf = page.hidden("csrf");
     let approve = [("csrf", csrf.as_str()), ("action", "approve")];
@@ -2109,11 +2113,16 @@ async fn one_approval_connects_the_app_and_the_agents() {
 async fn a_typed_code_leads_to_its_request() {
     let lab = Lab::new().await;
     check_page("connect", &lab.get("/connect", "").await.is(200));
-    for typed in ["bcdf1234", "BCDF-1234", "BCDF+1234", "bcdf%201234"] {
-        let moved = lab.get(&format!("/connect?code={typed}"), "").await.is(303);
-        assert_eq!(moved.header("location"), "/connect/BCDF-1234");
+    let asked = lab.request_device(&keypair(), "Codex", "zack-cli").await;
+    let code = asked["user_code"].as_str().unwrap();
+    let (small, bare) = (code.to_lowercase(), code.replace('-', ""));
+    let spaced = code.replace('-', " ");
+    for typed in [code, &small, &bare, &spaced] {
+        let moved = lab.submit("/connect", "", &[("code", typed)]).await.is(303);
+        assert_eq!(moved.header("location"), link(&asked), "{typed}");
     }
-    let wrong = lab.get("/connect?code=%3Cb%3Ex", "").await.is(404);
+    let wrong = lab.submit("/connect", "", &[("code", "<b>x")]).await;
+    let wrong = wrong.is(404);
     check_page("connect, wrong code", &wrong);
     assert!(wrong.body.contains("name=\"code\""));
 }
@@ -3142,9 +3151,10 @@ async fn every_page_is_small_and_scriptless() {
     let asked = lab.request_device(&keypair(), hostile, "zack-cli").await;
     let path = link(&asked);
     let page = lab.get(&path, "").await.is(200);
-    assert!(page.body.contains("&lt;script&gt;"));
     check_page("connect, signed out", &page);
-    check_page("connect, signed in", &lab.get(&path, &cookie).await.is(200));
+    let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("&lt;script&gt;"));
+    check_page("connect, signed in", &page);
     check_page(
         "connect, unknown",
         &lab.get("/connect/ZZZZ-0000", "").await.is(404),

@@ -224,6 +224,14 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let run = async {
         match person(&app, &parts).await? {
+            Some(caller) if parts.uri.query() == Some(ALL) => {
+                let mut tx = app
+                    .scoped(caller.principal.workspace, caller.principal.actor)
+                    .await?;
+                let list = computers(&app, &mut tx, &caller, 28_000).await?;
+                let body = format!("<h1>Signed in as you</h1>{list}{BACK}");
+                Ok(page(200, "Signed in as you", &body))
+            }
             Some(caller) => overview(&app, &caller).await,
             None => Ok(front("/").show(&app, &parts, 200, None)),
         }
@@ -231,7 +239,22 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
     run.await.unwrap_or_else(failed)
 }
 pub(super) async fn home_post(State(app): AppRef, request: Request) -> Response {
-    enter(&app, "/", request).await
+    let run = async {
+        let (parts, form) = submitted(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(front("/").post(&app, &parts, &form).await);
+        };
+        let Some(id) = form.action.strip_prefix("end:") else {
+            return Ok(redirect("/"));
+        };
+        if !csrf_valid(&app, &holder(&caller), "/logout", &form.csrf) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
+        oauth::end_own(&app, &caller, id).await?;
+        Ok(redirect("/#computers"))
+    };
+    run.await.unwrap_or_else(failed)
 }
 pub(super) async fn logout(State(app): AppRef, request: Request) -> Response {
     let run = async {
@@ -256,17 +279,107 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let needs = needs_you(&mut tx, &viewer).await?;
     let issues = open_issues(&mut tx, &viewer).await?;
     let pages = recent_pages(&mut tx, &viewer).await?;
+    let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
         "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\"><h1>Needs you</h1>{needs}</section>
 <section class=\"card\"><h2>Open issues</h2>{issues}</section>
 <section class=\"card\"><h2>Wiki</h2>{pages}</section>
+<section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
         csrf(app, &holder(caller), "/logout")
     );
     Ok(layout(200, "Home", " class=\"wide\"", &main))
+}
+/// The query that shows every computer.
+const ALL: &str = "computers=all";
+
+/// The computers, browsers and agents of this person, each with the button that signs it out.
+async fn computers(
+    app: &App,
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    limit: usize,
+) -> Result<String, ErrorCode> {
+    let p = caller.principal;
+    let rows = sqlx::query(
+        "SELECT *,count(*) OVER () AS total FROM (
+           SELECT c.id,a.id=$2 AS me,a.name,coalesce(c.host,c.device_label) AS place,c.client_id='zack-web' AS web,
+                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at
+           FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
+           LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
+           LEFT JOIN api_tokens t ON t.workspace_id=c.workspace_id AND t.id=c.id
+           WHERE c.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND c.revoked_at IS NULL AND c.archived_at IS NULL
+             AND a.enabled AND a.archived_at IS NULL
+             AND (f.revoked_at IS NULL AND f.expires_at>now() OR t.id IS NOT NULL AND t.revoked_at IS NULL)
+           UNION ALL
+           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at
+           FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
+           WHERE t.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND t.revoked_at IS NULL
+             AND a.enabled AND a.archived_at IS NULL
+             AND NOT EXISTS(SELECT FROM connections c WHERE c.workspace_id=t.workspace_id AND c.id=t.id)
+         ) signed_in ORDER BY id=$3 DESC,coalesce(used,created_at) DESC,id LIMIT 200",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .bind(p.connection)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut out = Bounded::new(limit);
+    let mut shown = 0;
+    for row in &rows {
+        let (id, me): (Id, bool) = (row.get("id"), row.get("me"));
+        let (name, place): (&str, &str) = (row.get("name"), row.get("place"));
+        let title = match (row.get("web"), me) {
+            (true, _) => cut(place, 80),
+            (_, true) => format!("You on {}", cut(place, 80)),
+            (_, false) => format!("{} on {}", cut(name, 80), cut(place, 80)),
+        };
+        let used = match row.get::<Option<Time>, _>("used") {
+            Some(at) => format!("Last used {}", ago(at)),
+            None => format!("Signed in {}", ago(row.get("created_at"))),
+        };
+        let end = if id == p.connection {
+            "<span class=\"chip\">This browser</span>".into()
+        } else {
+            format!("<button name=\"action\" value=\"end:{id}\">Sign out</button>")
+        };
+        let whose = if me { "" } else { "Your agent · " };
+        let piece = format!(
+            "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
+        );
+        if !out.push(&piece) {
+            break;
+        }
+        shown += 1;
+    }
+    let total = rows.first().map_or(0, |r| r.get::<i64, _>("total"));
+    let more = if total > shown {
+        format!(
+            "<p class=\"fine\">{} more. <a href=\"/?{ALL}\">Show all</a></p>",
+            total - shown
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "<form method=\"post\" action=\"/\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><ul class=\"rows ends\">{}</ul></form>{more}",
+        csrf(app, &holder(caller), "/logout"),
+        out.html
+    ))
+}
+pub(super) fn ago(at: Time) -> String {
+    let minutes = (Utc::now() - at).num_minutes();
+    let (n, unit) = match minutes {
+        ..1 => return "just now".into(),
+        ..60 => (minutes, "minute"),
+        ..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 /// A list of links within `limit` bytes. Every row carries the `total` of its query.
 fn list(rows: &[PgRow], limit: usize, empty: &str, item: impl Fn(&PgRow) -> Item) -> String {
@@ -373,7 +486,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     .await
     .map_err(db)?;
     let empty = "All clear. Nothing waiting on you.";
-    Ok(list(&rows, 9_000, empty, |row| {
+    Ok(list(&rows, 8_000, empty, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
         let receiver = text("receiver").unwrap_or_default();
         let title = text("title").unwrap_or_default();
@@ -416,7 +529,7 @@ async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(list(&rows, 8_000, "No open issues.", |row| Item {
+    Ok(list(&rows, 6_000, "No open issues.", |row| Item {
         href: format!("/issues/{}", row.get::<Id, _>("id")),
         title: row.get("title"),
         detail: joined(&[
@@ -444,7 +557,7 @@ async fn recent_pages(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorC
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(list(&rows, 7_000, "No pages yet.", |row| Item {
+    Ok(list(&rows, 5_000, "No pages yet.", |row| Item {
         href: format!("/wiki/{}", row.get::<&str, _>("name")),
         title: row.get("title"),
         detail: row.get("slug"),

@@ -318,8 +318,9 @@ impl Stack {
             ("code_challenge_method", "S256"),
         ];
         let asked = self.submit("/oauth/device/code", &ask).await.is(200).json();
-        let path = format!("/connect/{}", text(&asked["user_code"]));
-        self.approve_connection(&path).await;
+        let link = text(&asked["verification_uri_complete"]);
+        let path = link.strip_prefix(&self.origin).expect("our own link");
+        self.approve_connection(path).await;
         let redeem = [
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("client_id", "zack-app"),

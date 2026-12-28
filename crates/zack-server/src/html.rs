@@ -85,7 +85,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
         .merge(files())
-        .route("/connect", routing::get(connect_front))
+        .route("/connect", routing::get(connect_front).post(connect_typed))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
         .route("/keys", routing::get(keys::get).post(keys::post))
@@ -284,6 +284,8 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    /// What the other computer shows.
+    code: String,
     collection: String,
     name: String,
     value: Option<zack_proto::Secret>,
@@ -313,7 +315,7 @@ struct SignIn<'a> {
 }
 impl SignIn<'_> {
     fn show(&self, app: &App, parts: &Parts, status: u16, message: Option<&str>) -> Response {
-        let pre = pre_cookie(parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
+        let pre = pre_cookie(app, parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
         let token = csrf(app, &pre, self.path);
         // Opening a mailed link signs nobody in. The button does.
         let magic = parts
@@ -373,13 +375,14 @@ impl SignIn<'_> {
         let mut reply = document(status, "Sign in", "", &head, &card);
         reply.headers_mut().insert(
             header::SET_COOKIE,
-            auth::set_cookie(app, PRE_COOKIE, pre, 3600),
+            auth::set_cookie(app, &auth::cookie_name(app, PRE_COOKIE), pre, 3600),
         );
         reply
     }
     /// Handles the two sign-in steps. Success returns to the same page.
     async fn post(&self, app: &Arc<App>, parts: &Parts, form: &Form) -> Response {
-        let Some(pre) = pre_cookie(parts).filter(|pre| csrf_valid(app, pre, self.path, &form.csrf))
+        let Some(pre) =
+            pre_cookie(app, parts).filter(|pre| csrf_valid(app, pre, self.path, &form.csrf))
         else {
             return self.show(
                 app,
@@ -444,8 +447,8 @@ impl SignIn<'_> {
         }
     }
 }
-fn pre_cookie(parts: &Parts) -> Option<&str> {
-    auth::cookie(&parts.headers, PRE_COOKIE).filter(|v| {
+fn pre_cookie<'a>(app: &App, parts: &'a Parts) -> Option<&'a str> {
+    auth::cookie(&parts.headers, &auth::cookie_name(app, PRE_COOKIE)).filter(|v| {
         v.len() == 22
             && v.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
@@ -475,26 +478,75 @@ fn signed_in_as(caller: &Caller) -> String {
 
 // Device consent
 
+/// A computer that asks to connect.
 struct Device {
     workspace: Id,
     id: Id,
-    code: String,
     state: String,
     due: bool,
+    asked: Time,
     purpose: Purpose,
+    /// Digest of the code that the computer shows.
+    code: Vec<u8>,
     /// The request of the agents on the same computer. One decision answers both.
     agents: Option<(Id, Purpose)>,
 }
-async fn device(app: &App, code: &str) -> Result<Option<Device>, ErrorCode> {
-    let Some(code) = oauth::normal_code(code) else {
+impl Device {
+    fn path(&self) -> String {
+        format!("/connect/{}", self.id.simple())
+    }
+    fn shows(&self, app: &App) -> Option<String> {
+        let sealed = crate::keys::unb64(self.purpose.code.as_deref()?)?;
+        let code = app.keys.open("user code", &[self.id.as_bytes()], &sealed)?;
+        String::from_utf8(code).ok()
+    }
+    fn is_code(&self, typed: &str) -> bool {
+        oauth::normal_code(typed)
+            .is_some_and(|code| crate::keys::same(&sha256(code.as_bytes()), &self.code))
+    }
+    /// Whether this browser and the computer are on the same network.
+    fn near(&self, app: &App, parts: &Parts) -> bool {
+        let here = auth::network(app, parts);
+        let asked = self.agents.iter().map(|(_, agents)| agents);
+        here.is_some()
+            && [&self.purpose]
+                .into_iter()
+                .chain(asked)
+                .all(|p| p.address == here)
+    }
+    /// Whether the person has to type the code: the computer may be somebody else's, and nothing
+    /// shows yet that they can see its screen.
+    fn needs_code(&self, app: &App, parts: &Parts) -> bool {
+        !self.near(app, parts) && !typed(app, parts, self.id)
+    }
+}
+const TYPED: &str = "zack_typed";
+/// Remembers for this browser that somebody typed the code of this request on our own page.
+fn remember_typed(app: &App, id: Id) -> HeaderValue {
+    let tag = app.keys.mac("typed code", &[id.as_bytes()]);
+    let name = auth::cookie_name(app, TYPED);
+    auth::set_cookie(app, &name, &b64(&tag), 600)
+}
+fn typed(app: &App, parts: &Parts, id: Id) -> bool {
+    auth::cookie(&parts.headers, &auth::cookie_name(app, TYPED))
+        .and_then(crate::keys::unb64)
+        .is_some_and(|tag| app.keys.verify("typed code", &[id.as_bytes()], &tag))
+}
+/// `key` is the id in the link, or the code that the computer shows.
+async fn device(app: &App, key: &str) -> Result<Option<Device>, ErrorCode> {
+    let id = Id::parse_str(key).ok().filter(|_| key.len() == 32);
+    let code = oauth::normal_code(key);
+    if id.is_none() && code.is_none() {
         return Ok(None);
-    };
+    }
     let mut tx = app.at_home().await?;
     let row = sqlx::query(
-        "SELECT workspace_id,id,state,purpose,expires_at<=now() AS due FROM auth_challenges
-         WHERE kind='device' AND verifier_digest=$1 ORDER BY created_at DESC LIMIT 1",
+        "SELECT workspace_id,id,state,purpose,created_at,verifier_digest,expires_at<=now() AS due
+         FROM auth_challenges WHERE kind='device' AND ($1::uuid IS NULL OR id=$1)
+           AND ($2::bytea IS NULL OR verifier_digest=$2) ORDER BY created_at DESC LIMIT 1",
     )
-    .bind(sha256(code.as_bytes()).as_slice())
+    .bind(id)
+    .bind(code.map(|code| sha256(code.as_bytes()).to_vec()))
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
@@ -508,9 +560,12 @@ async fn device(app: &App, code: &str) -> Result<Option<Device>, ErrorCode> {
         id: row.get("id"),
         state: row.get("state"),
         due: row.get("due"),
+        asked: row.get("created_at"),
         purpose: purpose(row.get("purpose"))?,
+        code: row
+            .get::<Option<Vec<u8>>, _>("verifier_digest")
+            .unwrap_or_default(),
         agents: None,
-        code,
     };
     if let Some(with) = found.purpose.with {
         let row: Option<String> = sqlx::query_scalar(
@@ -526,15 +581,34 @@ async fn device(app: &App, code: &str) -> Result<Option<Device>, ErrorCode> {
     }
     Ok(Some(found))
 }
-fn device_intro(device: &Device) -> String {
+/// What the page says about the request once somebody signed in. `code` is what the computer
+/// shows, unless the person still has to read it there.
+fn device_intro(device: &Device, code: Option<&str>) -> String {
     let p = &device.purpose;
+    let (check, shown) = match code {
+        Some(code) => (
+            " Zack shows the same code on that computer.",
+            format!("<dt>Code</dt><dd><code>{}</code></dd>", esc(code)),
+        ),
+        None => ("", String::new()),
+    };
+    let computer = match &p.host {
+        Some(host) => cut(host, 120),
+        None => "It did not say its name".into(),
+    };
+    let mut out = format!(
+        "<h1>Connect {}?</h1><p>Only continue if you started this yourself.{check}</p><dl>{shown}<dt>Computer</dt><dd>{computer}</dd><dt>Asked</dt><dd>{}, at {}</dd>",
+        cut(&p.label, 120),
+        home::ago(device.asked),
+        device.asked.format("%H:%M UTC")
+    );
     if let Some((_, agents)) = &device.agents {
-        return format!(
-            "<h1>Connect {0}?</h1><p>Only continue if you started this yourself. Zack shows the same code on that computer.</p><dl><dt>Code</dt><dd><code>{1}</code></dd><dt>Zack app</dt><dd>Acts as you. What you decide there counts as your decision</dd><dt>Agents</dt><dd>Act as {2}, your agent. They read and change shared issues and pages, and use only the keys you release</dd></dl>",
-            cut(&p.label, 120),
-            device.code,
+        let _ = write!(
+            out,
+            "<dt>Zack app</dt><dd>Acts as you. What you decide there counts as your decision</dd><dt>Agents</dt><dd>Act as {}, your agent. They read and change shared issues and pages, and use only the keys you release</dd></dl>",
             cut(agents.agent.as_deref().unwrap_or_default(), 120)
         );
+        return out;
     }
     let acts = match &p.agent {
         Some(agent) => format!("{}, your agent", cut(agent, 120)),
@@ -550,14 +624,18 @@ fn device_intro(device: &Device) -> String {
             _ => "Read private records",
         })
         .collect();
-    format!(
-        "<h1>Connect {}?</h1><p>Only continue if you started this yourself and Zack shows the same code on that computer.</p><dl><dt>Code</dt><dd><code>{}</code></dd><dt>Device</dt><dd>{}</dd><dt>Acts as</dt><dd>{acts}</dd><dt>May</dt><dd>{}</dd></dl>",
-        cut(&p.label, 120),
-        device.code,
-        cut(&p.label, 120),
+    let _ = write!(
+        out,
+        "<dt>Acts as</dt><dd>{acts}</dd><dt>May</dt><dd>{}</dd></dl>",
         scopes.join("<br>")
-    )
+    );
+    if p.with.is_some() {
+        out.push_str("<p class=\"fine\">The request of the agents on that computer is over. Connect them again there.</p>");
+    }
+    out
 }
+/// Before the sign-in the page says nothing about who asks.
+const CONNECT_INTRO: &str = "<h1>Sign in to connect a computer</h1><p>A computer asks to connect to Zack. Which one it is appears after you sign in.</p>";
 fn device_closed(device: &Device) -> Option<Response> {
     Some(match (device.state.as_str(), device.due) {
         ("consumed", _) => notice(
@@ -590,28 +668,37 @@ fn device_closed(device: &Device) -> Option<Response> {
         _ => return None,
     })
 }
-/// `wrong` is what the person typed, if anything.
+/// `wrong` is what the person typed, if anything. The form posts, so that a link cannot type.
 fn code_form(status: u16, wrong: Option<&str>) -> Response {
     let body = format!(
-        "{LOGO}{}<h1>Connect a device</h1><p>Zack shows a code while it waits, for example on a server without a browser. Type it here.</p><form method=\"get\" action=\"/connect\"><label class=\"f\">Code<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"BCDF-1234\" value=\"{}\" required autofocus></label><button class=\"p\">Continue</button></form><p class=\"more\"><a href=\"/download\">Get the Zack app</a></p>",
+        "{LOGO}{}<h1>Connect a device</h1><p>Zack shows a code while it waits, for example on a server without a browser. Type it here.</p><form method=\"post\" action=\"/connect\"><label class=\"f\">Code<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"BCDF-1234\" value=\"{}\" required autofocus></label><button class=\"p\">Continue</button></form><p class=\"more\"><a href=\"/download\">Get the Zack app</a></p>",
         note(wrong.map(|_| "There is no request with this code. Check it on the other device.")),
         cut(wrong.unwrap_or_default(), 12)
     );
     page(status, "Connect a device", &body)
 }
-async fn connect_front(request: Request) -> Response {
-    let typed = request.uri().query().and_then(|q| {
-        q.split('&')
-            .find_map(|pair| pair.strip_prefix("code="))
-            .filter(|code| !code.is_empty())
-    });
-    match typed {
-        None => code_form(200, None),
-        Some(code) => match oauth::normal_code(&code.replace(['+', ' '], "").replace("%20", "")) {
-            Some(code) => redirect(&format!("/connect/{code}")),
-            None => code_form(404, Some(code)),
-        },
-    }
+async fn connect_front() -> Response {
+    code_form(200, None)
+}
+async fn connect_typed(State(app): AppRef, request: Request) -> Response {
+    let run = async {
+        let (parts, form) = submitted(&app, request).await?;
+        guess(&app, &parts)?;
+        // Only the code. The id of a link would open the same request without it.
+        let code = oauth::normal_code(&form.code);
+        let found = match code {
+            Some(code) => device(&app, &code).await?,
+            None => None,
+        };
+        let Some(device) = found else {
+            return Ok(code_form(404, Some(&form.code)));
+        };
+        let mut reply = redirect(&device.path());
+        let cookie = remember_typed(&app, device.id);
+        reply.headers_mut().insert(header::SET_COOKIE, cookie);
+        Ok(reply)
+    };
+    run.await.unwrap_or_else(failed)
 }
 fn unknown_code() -> Response {
     notice(
@@ -622,12 +709,13 @@ fn unknown_code() -> Response {
 }
 async fn consent(
     app: &App,
+    parts: &Parts,
     caller: &Caller,
     device: &Device,
     status: u16,
     message: Option<&str>,
 ) -> Response {
-    let path = format!("/connect/{}", device.code);
+    let path = device.path();
     let token = csrf(app, &holder(caller), &path);
     let workspace = match workspace_name(app, caller).await {
         Ok(name) => name,
@@ -641,17 +729,30 @@ async fn consent(
     } else {
         ""
     };
+    let blind = device.needs_code(app, parts);
+    let code = device.shows(app).filter(|_| !blind);
+    let ask = if blind {
+        let place = match (&device.purpose.address, auth::network(app, parts)) {
+            (Some(_), Some(_)) => "That computer is on another network than this browser.",
+            _ => "Zack cannot see whether that computer is on another network.",
+        };
+        format!(
+            "<p>{place} Type the code that it shows. If you cannot see its screen, press Deny.</p><label class=\"f\">Code<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"BCDF-1234\"></label>"
+        )
+    } else {
+        String::new()
+    };
     let buttons = if foreign {
         "<p>This request belongs to another workspace. Sign in with an account there.</p>".into()
     } else {
         format!(
-            "{private}<button class=\"p\" name=\"action\" value=\"approve\">Approve connection</button><button name=\"action\" value=\"deny\">Deny</button>"
+            "{ask}{private}<button class=\"p\" name=\"action\" value=\"approve\">Approve connection</button><button name=\"action\" value=\"deny\">Deny</button>"
         )
     };
     let body = format!(
         "{LOGO}{}{}<p class=\"fine\">Workspace: {}</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{buttons}{}</form>",
         note(message),
-        device_intro(device),
+        device_intro(device, code.as_deref()),
         cut(&workspace, 80),
         signed_in_as(caller)
     );
@@ -678,20 +779,22 @@ async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request)
         let Some(device) = device(&app, &code).await? else {
             return Ok(unknown_code());
         };
+        // An address with the code in it leads on, and does not count as typing it.
+        let path = device.path();
+        if parts.uri.path() != path {
+            return Ok(redirect(&path));
+        }
         if let Some(closed) = device_closed(&device) {
             return Ok(closed);
         }
         Ok(match person(&app, &parts).await? {
-            Some(caller) => consent(&app, &caller, &device, 200, None).await,
-            None => {
-                let path = format!("/connect/{}", device.code);
-                SignIn {
-                    path: &path,
-                    intro: &device_intro(&device),
-                    front: false,
-                }
-                .show(&app, &parts, 200, None)
+            Some(caller) => consent(&app, &parts, &caller, &device, 200, None).await,
+            None => SignIn {
+                path: &path,
+                intro: CONNECT_INTRO,
+                front: false,
             }
+            .show(&app, &parts, 200, None),
         })
     };
     run.await.unwrap_or_else(failed)
@@ -706,12 +809,11 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
         if let Some(closed) = device_closed(&device) {
             return Ok(closed);
         }
-        let path = format!("/connect/{}", device.code);
+        let path = device.path();
         let Some(caller) = person(&app, &parts).await? else {
-            let intro = device_intro(&device);
             return Ok(SignIn {
                 path: &path,
-                intro: &intro,
+                intro: CONNECT_INTRO,
                 front: false,
             }
             .post(&app, &parts, &form)
@@ -719,7 +821,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
         };
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
             let message = "This page was open too long. Decide again.";
-            return Ok(consent(&app, &caller, &device, 403, Some(message)).await);
+            return Ok(consent(&app, &parts, &caller, &device, 403, Some(message)).await);
         }
         let state = match form.action.as_str() {
             "approve" => "authorized",
@@ -729,7 +831,11 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
         };
         let p = caller.principal;
         if device.purpose.pinned && device.workspace != p.workspace {
-            return Ok(consent(&app, &caller, &device, 403, None).await);
+            return Ok(consent(&app, &parts, &caller, &device, 403, None).await);
+        }
+        if state == "authorized" && device.needs_code(&app, &parts) && !device.is_code(&form.code) {
+            let message = "This is not the code of that computer. Nothing was connected.";
+            return Ok(consent(&app, &parts, &caller, &device, 403, Some(message)).await);
         }
         let mut tx = app.scoped(device.workspace, p.actor).await?;
         let mut changed = 0;
@@ -738,6 +844,8 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
             if form.private.is_some() && purpose.agent.is_some() {
                 purpose.scopes.push(auth::PRIVATE.into());
             }
+            // Both were only for this decision.
+            (purpose.address, purpose.code) = (None, None);
             // The request joins the workspace of the person who answers it.
             changed += sqlx::query(
                 "UPDATE auth_challenges SET state=$3,workspace_id=$4,actor_id=$5,purpose=$6
@@ -1931,6 +2039,16 @@ impl Machine {
         } else {
             Self::Unknown
         }
+    }
+}
+/// How a browser session is called in the list of computers.
+pub(crate) fn browser_label(parts: &Parts) -> &'static str {
+    match Machine::of(parts) {
+        Machine::Mac => "Browser on a Mac",
+        Machine::Linux => "Browser on Linux",
+        Machine::Windows => "Browser on Windows",
+        Machine::Phone => "Browser on a phone",
+        Machine::Unknown => "Browser",
     }
 }
 /// The files of a release that a person may want to fetch by hand. The names are fixed and
