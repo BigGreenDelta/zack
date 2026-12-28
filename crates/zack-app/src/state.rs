@@ -96,6 +96,14 @@ impl std::ops::Deref for Conflict {
     }
 }
 
+impl From<Pending> for Conflict {
+    /// Without the version it was written for.
+    fn from(write: Pending) -> Self {
+        let before = None;
+        Self { write, before }
+    }
+}
+
 impl Conflict {
     pub(crate) fn remaining(&self, s: &State) -> Option<serde_json::Map<String, Value>> {
         self.changes(self.before.as_ref()?, s.live.as_ref()?.current(self)?)
@@ -1993,7 +2001,7 @@ impl State {
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
-        );
+        ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         if !stays && self.holding() {
             return self.say("Finish or close this dialog first", ToastAct::None);
         }

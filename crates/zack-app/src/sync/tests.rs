@@ -2608,6 +2608,8 @@ fn a_change_the_disk_refuses_is_told_before_the_window_goes() {
         ui.update(|s, _| act(s.live.as_mut().unwrap(), keys.clone()));
         assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer, "{name}");
         assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+        // Nothing of it is left to save later.
+        assert!(!toasted(&ui.state, "until it is saved"), "{name}");
         assert!(!is_noted(&device, noted, &keys), "{name}");
         assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit, "{name}");
     }

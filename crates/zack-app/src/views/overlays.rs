@@ -1162,13 +1162,15 @@ pub fn toast(s: &State) -> Option<El> {
     let t = &s.t;
     let x = s.toast.as_ref()?;
     let mut e = row()
-        .h(44.0)
+        .min_h(44.0)
         .max_w(520.0)
+        .py(6.0)
         .pl(14.0)
         .pr(6.0)
         .gap(10.0)
         .items_center();
-    e = e.child(cut(&x.text, MEDIUM, t.ink));
+    // What it says is said once, so it wraps and is never cut.
+    e = e.child(para(&*x.text, MEDIUM, t.ink).min_w(0.0).shrink().py(6.0));
     e = match &x.act {
         ToastAct::None => e.pr(14.0),
         ToastAct::Undo => e.child(button(
