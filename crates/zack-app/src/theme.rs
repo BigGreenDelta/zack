@@ -107,20 +107,14 @@ impl Bead {
         Bead::Slate,
         Bead::Pine,
     ];
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|b| format!("{b:?}").eq_ignore_ascii_case(s))
-    }
 }
 
-/// One status meaning: glyph (3:1), text (4.5:1), fill under white text, and tint.
+/// One status meaning: glyph (3:1), text (4.5:1) and fill under white text.
 #[derive(Clone, Copy, Debug)]
 pub struct Status {
     pub glyph: Color,
     pub ink: Color,
     pub solid: Color,
-    pub tint: Color,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -353,25 +347,21 @@ fn base(t: Theme) -> Base {
                 glyph: c(0xE05A2B),
                 ink: c(0xC23E00),
                 solid: c(0xCF4A17),
-                tint: a(0xE05A2B, 0.1),
             },
             working: Status {
                 glyph: c(0xBA7C05),
                 ink: c(0x946101),
                 solid: c(0xA36B00),
-                tint: a(0xD9962B, 0.1),
             },
             blocked: Status {
                 glyph: c(0x97866A),
                 ink: c(0x79694D),
                 solid: c(0x857458),
-                tint: a(0xA8977A, 0.1),
             },
             done: Status {
                 glyph: c(0x119C5E),
                 ink: c(0x027C48),
                 solid: c(0x078850),
-                tint: a(0x23A566, 0.1),
             },
             beads: [
                 c(0x4F8FA8),
@@ -421,25 +411,21 @@ fn base(t: Theme) -> Base {
                 glyph: c(0xE05A2B),
                 ink: c(0xF0683A),
                 solid: c(0xCF4A17),
-                tint: a(0xE05A2B, 0.16),
             },
             working: Status {
                 glyph: c(0xD9962B),
                 ink: c(0xD9962B),
                 solid: c(0xA36B00),
-                tint: a(0xD9962B, 0.16),
             },
             blocked: Status {
                 glyph: c(0xA8977A),
                 ink: c(0xA8977A),
                 solid: c(0x857458),
-                tint: a(0xA8977A, 0.16),
             },
             done: Status {
                 glyph: c(0x23A566),
                 ink: c(0x25A667),
                 solid: c(0x078850),
-                tint: a(0x23A566, 0.16),
             },
             beads: [
                 c(0x4F8FA8),
@@ -531,25 +517,21 @@ fn base(t: Theme) -> Base {
                 glyph: c(0xED7046),
                 ink: c(0xFFA182),
                 solid: c(0xCF4A17),
-                tint: a(0xE05A2B, 0.16),
             },
             working: Status {
                 glyph: c(0xD9962B),
                 ink: c(0xE9AD51),
                 solid: c(0xA36B00),
-                tint: a(0xD9962B, 0.16),
             },
             blocked: Status {
                 glyph: c(0xA8977A),
                 ink: c(0xC9B99F),
                 solid: c(0x857458),
-                tint: a(0xA8977A, 0.16),
             },
             done: Status {
                 glyph: c(0x2CA96C),
                 ink: c(0x62CC93),
                 solid: c(0x078850),
-                tint: a(0x23A566, 0.16),
             },
             beads: [
                 c(0x629DB6),

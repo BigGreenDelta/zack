@@ -34,7 +34,6 @@ pub async fn read_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
 }
 
 pub type Deadline = tokio::time::Instant;
-pub type AppState = std::sync::Arc<Core>;
 pub type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 pub struct Core {
     pub pool: PgPool,

@@ -54,7 +54,6 @@ mod sys {
         pub const TRAVERSE: c_int = 0x20_0000 | O_DIRECTORY;
         /// Describes the entry itself, also when it is a link, without opening it.
         pub const DESCRIBE: c_int = 0x20_0000 | O_NOFOLLOW;
-        pub const AT_REMOVEDIR: c_int = 0x200;
     }
     #[cfg(target_vendor = "apple")]
     mod os {
@@ -70,7 +69,6 @@ mod sys {
         pub const TRAVERSE: c_int = 0x4000_0000 | O_DIRECTORY;
         /// `O_SYMLINK`
         pub const DESCRIBE: c_int = 0x20_0000 | O_NONBLOCK;
-        pub const AT_REMOVEDIR: c_int = 0x80;
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     compile_error!("zack-cli knows the directory calls of Linux and macOS only");
@@ -530,29 +528,11 @@ impl Dir {
         // SAFETY: both names end with NUL and the handle is open.
         done(unsafe { sys::renameat(fd, from.as_ptr(), fd, to.as_ptr()) })
     }
-    fn unlink(&self, name: &OsStr, flags: c_int) -> io::Result<()> {
-        let name = entry_name(name)?;
-        // SAFETY: the name ends with NUL and the handle is open.
-        done(unsafe { sys::unlinkat(self.handle.as_raw_fd(), name.as_ptr(), flags) })
-    }
     /// Removes a file or a link.
     pub(super) fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
-        self.unlink(name.as_ref(), 0)
-    }
-    /// Removes a directory with everything in it. Links inside go, their targets stay.
-    pub(super) fn remove_tree(&self, name: impl AsRef<OsStr>) -> Result<()> {
-        let name = name.as_ref();
-        let child = self.child(name)?;
-        for inner in child.names()? {
-            let what = child.path.join(&inner);
-            if child.entry(&inner).at(what.display())?.is_dir() {
-                child.remove_tree(&inner)?;
-            } else {
-                child.remove(&inner).at(what.display())?;
-            }
-        }
-        self.unlink(name, sys::AT_REMOVEDIR)
-            .at(child.path.display())
+        let name = entry_name(name.as_ref())?;
+        // SAFETY: the name ends with NUL and the handle is open.
+        done(unsafe { sys::unlinkat(self.handle.as_raw_fd(), name.as_ptr(), 0) })
     }
     /// Names to try. std lists by path only, so after a swap they can be those of another
     /// directory. Whatever happens to them still goes through this handle.

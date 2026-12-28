@@ -21,8 +21,8 @@ use zack_core::{
     rights::{self, Outline},
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, OpChannel, Operation,
-    OpsInput, Proposal, Ref, Rev, Seq, TypedInput, operation,
+    ApiError, ApiReply, Card, ErrorCode, Id, Input, Kind, OpChannel, Operation, OpsInput, Proposal,
+    Rev, Seq, operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -50,62 +50,9 @@ impl Reply {
 
 /// A write that waits for review answers with its card, as a staged mutation must.
 fn review(mut value: Value) -> Result<Value, ErrorCode> {
-    let lost = |_| ErrorCode::Unavailable;
-    let p: Proposal = serde_json::from_value(value["value"].take()).map_err(lost)?;
-    let (kind, id, summary, fields) = match &*p.input {
-        TypedInput::IssueCreate(v) => (
-            "issue",
-            v.id,
-            v.fields.title.clone(),
-            serde_json::to_value(&v.fields),
-        ),
-        TypedInput::IssueUpdate(v) => (
-            "issue",
-            v.id,
-            "Suggested change".into(),
-            serde_json::to_value(&v.patch),
-        ),
-        TypedInput::IssueTransition(v) => (
-            "issue",
-            v.id,
-            "Suggested to cancel".into(),
-            serde_json::to_value(v),
-        ),
-        TypedInput::PageSave(v) => ("page", v.id, v.title.clone(), serde_json::to_value(v)),
-        TypedInput::ProjectSave(v) => ("project", v.id, v.name.clone(), serde_json::to_value(v)),
-        TypedInput::LabelSave(v) => ("label", v.id, v.name.clone(), serde_json::to_value(v)),
-    };
-    let subject = Ref::Object {
-        kind: kind.into(),
-        id,
-    };
-    let Value::Object(fields) = fields.map_err(lost)? else {
-        return Err(ErrorCode::Unavailable);
-    };
-    let changes = fields
-        .into_iter()
-        .filter(|(name, _)| !["id", "expected", "evidence", "mode"].contains(&name.as_str()))
-        .map(|(field, after)| Change {
-            subject: subject.clone(),
-            field,
-            before: None,
-            after: Some(after),
-        })
-        .collect();
-    serde_json::to_value(Card {
-        id: p.id,
-        rev: p.rev,
-        kind: CardKind::Proposal,
-        subject,
-        requester: p.author,
-        recipient: p.reviewer,
-        summary,
-        changes,
-        target: None,
-        expires_at: Some(p.expires_at),
-        url: format!("/requests/{}", p.id),
-    })
-    .map_err(lost)
+    let proposal: Proposal =
+        serde_json::from_value(value["value"].take()).map_err(|_| ErrorCode::Unavailable)?;
+    zack_core::access::json(&zack_core::requests::proposal_card(&proposal)?)
 }
 
 async fn head(app: &App, caller: &Caller) -> Result<Seq, ErrorCode> {

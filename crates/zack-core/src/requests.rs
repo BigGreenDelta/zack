@@ -2,7 +2,7 @@
 
 use crate::access::{
     Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
-    object, page_size, person, redact, resolve, total, unjson, visible, wire, withheld,
+    object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible, wire, withheld,
 };
 use crate::sync::{Audience, Frame, batch_changed};
 use crate::{Call, Core, Deadline, Tx, human_of, request_visible};
@@ -253,19 +253,13 @@ fn context(auth: fsm::Context) -> machine::Ctx {
 }
 
 async fn records(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<Vec<Record>, ErrorCode> {
-    sqlx::query(concat!(
+    let sql = concat!(
         "SELECT ",
         columns!(),
         " FROM requests r WHERE r.workspace_id=$1 AND r.id=ANY($2) AND r.archived_at IS NULL ORDER BY array_position($2,r.id)"
-    ))
-    .bind(workspace)
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?
-    .iter()
-    .map(record)
-    .collect()
+    );
+    let rows = rows_by_id(tx, workspace, ids, sql).await?;
+    rows.iter().map(record).collect()
 }
 async fn one(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Record, ErrorCode> {
     records(tx, workspace, &[id]).await?.pop().ok_or(NotFound)
@@ -1036,7 +1030,7 @@ pub async fn inbox_list(
     })
 }
 /// The frozen fields a reviewer decides about, exactly as submitted.
-fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
+pub fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
     let (subject, summary, fields) = match &*p.input {
         TypedInput::IssueCreate(v) => (
             object("issue", v.id),

@@ -4703,15 +4703,14 @@ async fn one_workspace_is_swept_with_the_ordinary_role() {
     let kept =
         "SELECT count(*) FROM one_use_secrets WHERE workspace_id=$1 AND wrapped_dek IS NOT NULL";
     assert_eq!(w.count(kept).await, 1);
-    let runtime = &w.core.pool;
-    let idle = sweep::run_sweep_for_workspace(runtime, w.ws).await.unwrap();
+    let idle = sweep::sweep_workspace(&w.core, w.ws).await.unwrap();
     assert_eq!((idle.workspaces, idle.credentials), (1, 0));
     w.sql("UPDATE one_use_secrets SET expires_at=now()-interval '1 second' WHERE workspace_id=$1")
         .await;
-    let report = sweep::run_sweep_for_workspace(runtime, w.ws).await.unwrap();
+    let report = sweep::sweep_workspace(&w.core, w.ws).await.unwrap();
     assert_eq!((report.credentials, w.count(kept).await), (1, 0));
     assert_eq!(
-        sweep::run_sweep_for_workspace(runtime, Id::new_v4()).await,
+        sweep::sweep_workspace(&w.core, Id::new_v4()).await,
         Err(NotFound)
     );
 }

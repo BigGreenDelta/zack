@@ -245,7 +245,7 @@ impl Frame {
         undoable: bool,
         audience: Audience,
     ) -> Id {
-        let id = crate::audit::new_event_id();
+        let id = uuid::Uuid::now_v7();
         self.events.push(Entry {
             id,
             op: op.into(),
@@ -1340,7 +1340,7 @@ async fn rows(
             }
         }
         "pr_link" => {
-            for (id, rev, link) in crate::issues::pr_links(tx, viewer, ids).await? {
+            for (id, rev, link) in crate::issues::pr_links(tx, viewer, "p.id", ids).await? {
                 push(id, rev, PublicDto::PrLink(Box::new(link)));
             }
         }
