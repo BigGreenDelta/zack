@@ -4,7 +4,7 @@
 //! neighbours only get a missing line end or blank line, never a different one.
 use super::{Block, Doc, Kind};
 use rune::TextEdit;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// Where a caret can stand: a block, or a cell of a table.
@@ -49,17 +49,40 @@ struct Step {
 /// Both sides changed the same place of the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dispute {
-    /// My blocks there. Empty when I deleted them.
+    /// My blocks there, also those I took out since. Empty when I had deleted them all.
     pub mine: Vec<u64>,
-    /// The block behind that place, `None` at the end of the page.
+    /// The block behind that place, `None` at the end of the page. It counts when none of mine is
+    /// left.
     pub before: Option<u64>,
     pub theirs: String,
+    /// Where that stands in their page, and what was there before both of us.
+    there: Range<usize>,
+    base: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Mine,
     Theirs,
     Both,
+}
+
+/// Where the text of a paste comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Plain text. A single line goes into a line as it is, whatever it looks like.
+    Text,
+    /// Blocks of another app, already as Markdown.
+    Web,
+    /// Blocks of Zack, byte for byte.
+    Zack,
+}
+
+/// Blocks that were cut out, as long as nothing else happened to the page.
+struct Cut {
+    version: u64,
+    focus: Option<Caret>,
+    picked: Option<(u64, u64)>,
+    md: String,
 }
 
 #[derive(Default)]
@@ -70,6 +93,9 @@ pub struct Editor {
     /// Whole blocks, from the first one picked to the last.
     pub picked: Option<(u64, u64)>,
     pub disputes: Vec<Dispute>,
+    /// The page of the others that `disputes` came from.
+    theirs: String,
+    cut: Option<Cut>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Counts up with every change.
@@ -105,7 +131,7 @@ fn shift(s: &str, first: bool, by: isize) -> String {
 }
 
 impl Block {
-    fn new(kind: Kind, text: &str) -> Self {
+    pub(super) fn new(kind: Kind, text: &str) -> Self {
         let mut b = Self {
             id: 0,
             kind,
@@ -183,7 +209,7 @@ impl Block {
         self.indent = self.indent.saturating_add_signed(by);
     }
     /// Text that was cut out of a line can start like a list or a heading without being one.
-    fn guard(&mut self) {
+    pub(super) fn guard(&mut self) {
         if self.kind != Kind::Text && !self.kind.is_item() {
             return;
         }
@@ -253,16 +279,24 @@ impl Editor {
         }
         self.fields.get_mut(&spot)
     }
-    /// The caret in the text of the page. The field may start with blanks the page does not keep.
+    /// The caret in the text of the page. The field may have blanks at the start of a line that the
+    /// page does not keep.
     pub fn caret(&self) -> Option<Caret> {
         let spot = self.focus?;
         let f = self.fields.get(&spot)?;
-        let blanks = |s: &str| s.len() - s.trim_start().len();
-        let more = blanks(&f.text).saturating_sub(blanks(&self.text(spot)?));
+        let text = self.text(spot)?;
+        let place = |at: usize| {
+            let mut kept = text.chars().peekable();
+            let before = f.text.char_indices().take_while(|(n, _)| *n < at);
+            before
+                .filter_map(|(_, c)| kept.next_if_eq(&c))
+                .map(char::len_utf8)
+                .sum()
+        };
         Some(Caret {
             spot,
-            anchor: f.anchor.saturating_sub(more),
-            focus: f.focus.saturating_sub(more),
+            anchor: place(f.anchor),
+            focus: place(f.focus),
         })
     }
     /// Put the caret somewhere. The window still has to focus the field.
@@ -326,6 +360,16 @@ impl Editor {
     }
     /// The one way blocks change. Returns the ids of the new ones.
     fn splice(&mut self, r: Range<usize>, new: Vec<Block>, open: bool) -> Vec<u64> {
+        self.put(r, new, open, 0..0)
+    }
+    /// [`Self::splice`] with blocks of which `known` already stood behind each other like this.
+    fn put(
+        &mut self,
+        r: Range<usize>,
+        new: Vec<Block>,
+        open: bool,
+        known: Range<usize>,
+    ) -> Vec<u64> {
         let before = self.caret();
         // One more on both sides, whose line ends may change.
         let wide = r.start.saturating_sub(1)..(r.end + 1).min(self.doc.blocks.len());
@@ -336,6 +380,8 @@ impl Editor {
             .last()
             .map(|b| trailing(&b.tail).to_string());
         let last = r.end == self.doc.blocks.len();
+        // An empty page has no end to keep.
+        let last = last && !self.doc.blocks.iter().all(|b| b.source().is_empty());
         let mut ids = vec![];
         let new: Vec<Block> = new
             .into_iter()
@@ -368,8 +414,11 @@ impl Editor {
             self.doc.push(Kind::Text, "", "", "");
         }
         for n in from..r.start + count {
-            self.seam(n);
+            if n < r.start + known.start || n + 1 >= r.start + known.end {
+                self.seam(n);
+            }
         }
+        self.anchor(&old[r.start - wide.start..][..r.len()], r.start, count);
         // The page keeps the end it had.
         if last && let (Some(end), Some(b)) = (end, self.doc.blocks.last_mut()) {
             b.tail.truncate(b.tail.trim_end().len());
@@ -396,6 +445,34 @@ impl Editor {
             self.undo.remove(0);
         }
         ids
+    }
+    /// The blocks in `old` became the `count` blocks at `at`. A choice about one of them stays where it
+    /// was, whatever happened to the block.
+    fn anchor(&mut self, old: &[Block], at: usize, count: usize) {
+        if self.disputes.is_empty() {
+            return;
+        }
+        let was: HashSet<u64> = old.iter().map(|b| b.id).collect();
+        let now: HashSet<u64> = self.doc.blocks.iter().map(|b| b.id).collect();
+        let end = (at + count).min(self.doc.blocks.len());
+        let new = self.doc.blocks[at.min(end)..end].iter().map(|b| b.id);
+        let new: Vec<u64> = new.filter(|id| !was.contains(id)).collect();
+        let next = self.doc.blocks.get(end).map(|b| b.id);
+        for d in &mut self.disputes {
+            let gone = |id: &u64| was.contains(id) && !now.contains(id);
+            if d.mine.iter().any(gone) && !d.mine.iter().any(|id| now.contains(id)) {
+                // What was put in its place is my version now.
+                d.mine.extend(&new);
+                d.before = next;
+            } else if d.before.as_ref().is_some_and(gone) {
+                d.before = new.first().copied().or(next);
+            }
+        }
+    }
+    /// My blocks a choice is about that are still in the page.
+    pub fn disputed(&self, d: &Dispute) -> Vec<u64> {
+        let known = |id: &&u64| self.index(**id).is_some();
+        d.mine.iter().filter(known).copied().collect()
     }
     /// Where the caret is after the last change, for redo.
     fn land(&mut self, c: Caret) {
@@ -466,8 +543,10 @@ impl Editor {
     }
     fn swap(&mut self, at: usize, len: usize, to: &[Block], caret: Option<Caret>) {
         let end = (at + len).min(self.doc.blocks.len());
-        self.doc.blocks.splice(at.min(end)..end, to.to_vec());
+        let at = at.min(end);
+        let old: Vec<Block> = self.doc.blocks.splice(at..end, to.to_vec()).collect();
         self.doc.number();
+        self.anchor(&old, at, to.len());
         self.fields.clear();
         self.version += 1;
         self.picked = None;
@@ -522,8 +601,10 @@ impl Editor {
         // One word is one step, as in every other editor.
         let space = text[..at.min(text.len())].ends_with(char::is_whitespace);
         match self.undo.last_mut() {
-            Some(s) if s.open && s.new.len() == 1 && s.new[0].id == b.id => {
-                s.new[0] = b;
+            Some(s) if s.open && s.new.iter().any(|x| x.id == b.id) => {
+                s.new.iter_mut().filter(|x| x.id == b.id).for_each(|x| {
+                    x.clone_from(&b);
+                });
                 s.after = after;
                 s.open = !space;
             }
@@ -1106,37 +1187,107 @@ impl Editor {
         let Some(r) = self.range() else {
             return String::new();
         };
+        if r.len() == self.doc.blocks.len() {
+            return self.doc.markdown();
+        }
         let blocks = &self.doc.blocks[r];
-        let by = blocks.iter().map(Block::column).min().unwrap_or(0);
+        // Only what stands in a list has to come out of it.
+        let top = blocks.iter().all(|b| b.depth > 0);
+        let by = blocks.iter().map(Block::column).min().filter(|_| top);
         let mut out: String = blocks
             .iter()
             .map(|b| {
                 let mut b = b.clone();
-                b.shift(-(by as isize));
+                b.shift(-(by.unwrap_or(0) as isize));
                 b.source()
             })
             .collect();
         out.truncate(out.trim_end().len());
         out
     }
-    pub fn remove(&mut self) {
-        let Some(r) = self.range() else { return };
-        let steps = self.undo.len();
-        // Children that lose their parent move up to where it was.
+    pub fn cut(&mut self) -> String {
+        let md = self.copy();
+        self.remove();
+        self.cut = Some(Cut {
+            version: self.version,
+            focus: self.caret(),
+            picked: self.picked,
+            md: md.clone(),
+        });
+        md
+    }
+    /// Pasting right after cutting is no edit at all: every byte is back where it was.
+    fn put_back(&mut self, md: &str) -> bool {
+        let same = self.cut.as_ref().is_some_and(|c| {
+            (c.version, c.focus, c.picked) == (self.version, self.caret(), self.picked)
+                && c.md == md
+        });
+        let Some(s) = self.undo.last().filter(|_| same).cloned() else {
+            return false;
+        };
+        self.swap(s.at, s.new.len(), &s.old, None);
+        self.redo.clear();
+        self.undo.push(Step {
+            at: s.at,
+            old: s.new,
+            new: s.old,
+            before: s.after,
+            after: self.caret(),
+            open: false,
+        });
+        true
+    }
+    /// Children that lose their parent with `r` move up to where it was.
+    fn free(&mut self, r: &Range<usize>) {
         while let Some(b) = self.doc.blocks.get(r.end) {
             let top = self.doc.blocks[r.clone()].iter().map(|b| b.depth).min();
             if b.depth <= top.unwrap_or(0) || !self.unnest_one(r.end) {
                 break;
             }
         }
+    }
+    pub fn remove(&mut self) {
+        let Some(r) = self.range() else { return };
+        let steps = self.undo.len();
+        self.free(&r);
         let mut new = vec![];
         if r.start == 0 && r.end == self.doc.blocks.len() {
             new.push(Block::new(Kind::Text, ""));
         }
         self.splice(r.clone(), new, false);
         self.repair(steps);
-        let n = r.start.min(self.doc.blocks.len() - 1);
-        self.land(Caret::at(self.doc.blocks[n].id, 0));
+        let last = self.doc.blocks.len() - 1;
+        let b = self.doc.blocks[r.start.min(last)].clone();
+        let mut c = Caret::at(b.id, if r.start > last { usize::MAX } else { 0 });
+        c.spot.cell = (b.kind == Kind::Table).then_some((0, 0));
+        self.land(c);
+        if b.kind == Kind::Rule || b.is_mermaid() || super::inline::image(&b.text).is_some() {
+            self.pick(b.id, b.id);
+        }
+    }
+    /// Write in place of the picked blocks, as typing over selected text does. The first one keeps
+    /// what it is.
+    pub fn replace(&mut self, text: &str) {
+        let Some(r) = self.range() else { return };
+        let steps = self.undo.len();
+        self.free(&r);
+        let mut like = self.doc.blocks[r.start].clone();
+        like.ordinal = like.ordinal.saturating_sub(1);
+        let kind = match &like.kind {
+            Kind::Check(_) => Kind::Check(false),
+            k if like.is_prose() => k.clone(),
+            _ => Kind::Text,
+        };
+        let mut new = Self::next_to(&like, kind);
+        new.set_plain(text.trim_start_matches([' ', '\t']));
+        new.tail = trailing(&self.doc.blocks[r.end - 1].tail).into();
+        let ids = self.splice(r, vec![new], false);
+        self.repair(steps);
+        self.land(Caret::at(ids[0], usize::MAX));
+        // The rest of the word belongs to the same step.
+        if let Some(s) = self.undo.last_mut() {
+            s.open = !text.ends_with(char::is_whitespace);
+        }
     }
     pub fn duplicate(&mut self) {
         let Some(r) = self.range() else { return };
@@ -1184,24 +1335,37 @@ impl Editor {
 
     // ── Paste, merge ───────────────────────────────────────────────────────
 
-    /// Insert Markdown at the caret, or in place of the picked blocks.
-    pub fn paste(&mut self, md: &str) {
-        let md = md.trim_matches(['\n', '\r']);
+    /// Insert text at the caret, or in place of the picked blocks.
+    pub fn paste(&mut self, text: &str) {
+        self.paste_from(text, Source::Text);
+    }
+    pub fn paste_from(&mut self, md: &str, from: Source) {
+        if from == Source::Zack && self.put_back(md) {
+            return;
+        }
         let steps = self.undo.len();
-        let mut new = Doc::parse(md).blocks;
+        let text = md.replace("\r\n", "\n");
+        let words = text.trim_matches('\n');
+        let mut new = Doc::parse(match from {
+            Source::Zack => md,
+            _ => md.trim_matches(['\n', '\r']),
+        })
+        .blocks;
         for b in &mut new {
             b.id = 0;
         }
+        let one = new.len() == 1 && new[0].kind == Kind::Text;
         if let Some(r) = self.picked.and_then(|_| self.range()) {
-            let depth = self.doc.blocks[r.start].depth;
-            let column = self.column(r.start, depth) as isize;
-            for b in &mut new {
-                b.shift(column);
-                b.depth += depth;
+            if one {
+                self.replace(words);
+                return self.pause();
             }
-            let ids = self.splice(r, new, false);
-            self.land(Caret::at(ids[ids.len() - 1], usize::MAX));
-            return;
+            self.free(&r);
+            self.settle_in(&mut new, r.start);
+            let known = 0..new.len();
+            let ids = self.put(r, new, false, known);
+            self.repair(steps);
+            return self.land_on(ids[ids.len() - 1]);
         }
         let Some(c) = self.caret() else { return };
         let Some(n) = self.index(c.spot.block) else {
@@ -1210,64 +1374,88 @@ impl Editor {
         let b = self.doc.blocks[n].clone();
         if b.kind == Kind::Rule {
             self.write_below(b.id);
-            self.paste(md);
+            self.paste_from(md, from);
             return self.joined(steps);
         }
-        let text = self.text(c.spot).unwrap_or_default();
-        let (from, to) = (c.anchor.min(c.focus), c.anchor.max(c.focus));
-        let words = new.len() == 1 && new[0].kind == Kind::Text;
-        if words || !b.is_prose() || c.spot.cell.is_some() {
-            let plain = if words {
-                new[0].plain()
-            } else {
-                md.replace("\r\n", "\n")
-            };
+        let (at, to) = (c.anchor.min(c.focus), c.anchor.max(c.focus));
+        let plain = self.text(c.spot).unwrap_or_default();
+        // In code, in a cell and in the middle of a line the clipboard is only text.
+        let line = from == Source::Text && !words.contains('\n') && !plain.is_empty();
+        if !b.is_prose() || c.spot.cell.is_some() || one || line {
+            let code = !b.is_prose() && c.spot.cell.is_none();
             self.pause();
             if let Some(f) = self.field(c.spot) {
-                f.insert(&plain);
+                f.insert(if code { &text } else { words });
             }
             self.typed(c.spot);
             self.pause();
             self.land_here();
             return;
         }
-        let column = self.column(n, b.depth) as isize;
-        for x in &mut new {
-            x.shift(column);
-            x.depth += b.depth;
+        self.settle_in(&mut new, n);
+        if (at, to) == (0, 0) && !plain.is_empty() {
+            // In front of a block that stays as it is.
+            let known = 0..new.len();
+            let ids = self.put(n..n, new, false, known);
+            self.repair(steps);
+            return self.land_on(ids[ids.len() - 1]);
         }
         // In an empty block the paste takes its place, otherwise it goes between the two halves.
         let mut all = vec![];
-        if !text[..from].is_empty() || !text[to..].is_empty() && from > 0 {
+        if at > 0 {
             let mut first = b.clone();
-            first.set_plain(text[..from].trim_end_matches('\n'));
-            first.guard();
-            if to < text.len() {
+            if at < plain.len() {
+                first.set_plain(plain[..at].trim_end_matches('\n'));
+                first.guard();
+            }
+            if to < plain.len() {
                 first.tail.truncate(first.tail.trim_end().len());
             }
             all.push(first);
         }
-        let last = all.len() + new.len() - 1;
+        let known = all.len()..all.len() + new.len();
+        let last = known.end - 1;
         all.append(&mut new);
-        if !text[to..].is_empty() {
+        if to < plain.len() {
             let kind = match &b.kind {
                 Kind::Heading(_) => Kind::Text,
                 k => k.clone(),
             };
             let mut rest = Self::next_to(&b, kind);
-            rest.set_plain(text[to..].trim_start_matches([' ', '\n']));
+            rest.set_plain(plain[to..].trim_start_matches([' ', '\n']));
             rest.guard();
             all.push(rest);
         }
-        let end = trailing(&b.tail).to_string();
-        if let Some(x) = all.last_mut() {
+        // An empty page takes the end of what is pasted.
+        if !(self.doc.blocks.len() == 1 && b.source().is_empty())
+            && let Some(x) = all.last_mut()
+        {
             x.tail.truncate(x.tail.trim_end().len());
-            x.tail.push_str(&end);
+            x.tail.push_str(trailing(&b.tail));
         }
         // Children of a list item stay behind everything that was pasted.
-        let ids = self.splice(n..n + 1, all, false);
-        self.land(Caret::at(ids[last], usize::MAX));
+        let ids = self.put(n..n + 1, all, false, known);
         self.repair(steps);
+        self.land_on(ids[last]);
+    }
+    /// Make blocks from elsewhere stand as deep as block `n`.
+    fn settle_in(&self, new: &mut [Block], n: usize) {
+        let depth = self.doc.blocks[n].depth;
+        let column = self.column(n, depth) as isize;
+        for b in new {
+            b.shift(column);
+            b.depth += depth;
+        }
+    }
+    /// The caret behind a block that was just put there.
+    fn land_on(&mut self, id: u64) {
+        let mut c = Caret::at(id, usize::MAX);
+        if let Some(b) = self.block(id).filter(|b| b.kind == Kind::Table) {
+            let rows = b.cells();
+            let wide = rows.first().map_or(1, Vec::len);
+            c.spot.cell = Some((rows.len().max(1) - 1, wide.max(1) - 1));
+        }
+        self.land(c);
     }
     fn land_here(&mut self) {
         let c = self.caret();
@@ -1329,8 +1517,8 @@ impl Editor {
     }
 
     /// Take another version of the page. Blocks that are the same in both stay who they are, with the
-    /// caret in them.
-    pub fn adopt(&mut self, md: &str) {
+    /// caret in them, and what was done to them can still be undone.
+    fn adopt(&mut self, md: &str) {
         let old = std::mem::replace(&mut self.doc, Doc::parse(md));
         let next = old.next;
         self.doc.next += next;
@@ -1338,6 +1526,8 @@ impl Editor {
             b.id += next;
         }
         let pairs = super::merge::matches(&old.blocks, &self.doc.blocks);
+        let mut moved = vec![];
+        let mut tails = HashMap::new();
         let (mut x, mut y) = (0, 0);
         let end = (old.blocks.len(), self.doc.blocks.len());
         for (a, b) in pairs.into_iter().chain([end]) {
@@ -1347,8 +1537,18 @@ impl Editor {
                     self.doc.blocks[y + n].id = old.blocks[x + n].id;
                 }
             }
+            if a > x || b > y {
+                moved.push(Moved {
+                    at: x,
+                    was: a - x,
+                    now: b - y,
+                });
+            }
             if let (Some(o), Some(n)) = (old.blocks.get(a), self.doc.blocks.get_mut(b)) {
                 n.id = o.id;
+                if n.tail != o.tail {
+                    tails.insert(o.id, (o.tail.clone(), n.tail.clone()));
+                }
             }
             (x, y) = (a + 1, b + 1);
         }
@@ -1359,9 +1559,10 @@ impl Editor {
                 self.fields.insert(spot, f);
             }
         }
-        // Steps describe the page as it was.
-        self.undo.clear();
-        self.redo.clear();
+        let undo = std::mem::take(&mut self.undo);
+        self.undo = carry(undo, true, moved.clone(), &tails);
+        let redo = std::mem::take(&mut self.redo);
+        self.redo = carry(redo, false, moved, &tails);
         self.version += 1;
         let known = |id: u64| self.doc.blocks.iter().any(|b| b.id == id);
         if self.picked.is_some_and(|(a, b)| !known(a) || !known(b)) {
@@ -1399,8 +1600,17 @@ impl Editor {
                     .collect(),
                 before: spans.iter().find(|x| x.1.start >= c.at.end).map(|x| x.0),
                 theirs: c.theirs,
+                there: c.there,
+                base: c.base,
             })
             .collect();
+        self.theirs = theirs.into();
+    }
+    /// What the page stands against since the last merge: their version, and the one before both in
+    /// the places nobody decided yet.
+    pub fn base(&self) -> String {
+        let open = self.disputes.iter().map(|d| (&d.there, &*d.base));
+        super::resolved(&self.theirs, open)
     }
     pub fn settle(&mut self, n: usize, pick: Pick) {
         if n >= self.disputes.len() {
@@ -1410,14 +1620,6 @@ impl Editor {
         if pick == Pick::Mine {
             return;
         }
-        let gap = d.before.and_then(|b| self.index(b));
-        let gap = gap.unwrap_or(self.doc.blocks.len());
-        let mine: Vec<usize> = d.mine.iter().filter_map(|id| self.index(*id)).collect();
-        let r = match (mine.first(), mine.last()) {
-            (Some(a), Some(b)) if pick == Pick::Theirs => *a..*b + 1,
-            (_, Some(b)) => b + 1..b + 1,
-            _ => gap..gap,
-        };
         let mut new = vec![];
         if !d.theirs.trim().is_empty() {
             new = Doc::parse(&d.theirs).blocks;
@@ -1426,9 +1628,117 @@ impl Editor {
             }
         }
         let steps = self.undo.len();
-        self.splice(r, new, false);
+        let mut mine: Vec<usize> = d.mine.iter().filter_map(|id| self.index(*id)).collect();
+        mine.sort_unstable();
+        let gap = d.before.and_then(|b| self.index(b));
+        let gap = gap.unwrap_or(self.doc.blocks.len());
+        let r = match (mine.first().copied(), mine.last()) {
+            (Some(a), Some(b)) if pick == Pick::Theirs && b - a < mine.len() => a..*b + 1,
+            (Some(a), _) if pick == Pick::Theirs => {
+                // Only my blocks go, not what somebody put between them.
+                for n in mine[1..].iter().rev() {
+                    self.splice(*n..n + 1, vec![], false);
+                }
+                a..a + 1
+            }
+            (_, Some(b)) => b + 1..b + 1,
+            _ => gap..gap,
+        };
+        let known = 0..new.len();
+        self.put(r, new, false, known);
         self.repair(steps);
+        // Their blocks may stand in a list, which their own text does not tell.
+        let read = Doc::parse(&self.doc.markdown()).blocks;
+        if read.len() == self.doc.blocks.len() {
+            for (b, r) in self.doc.blocks.iter_mut().zip(read) {
+                if (&b.kind, &b.text) == (&r.kind, &r.text) {
+                    (b.depth, b.indent) = (r.depth, r.indent);
+                }
+            }
+        }
     }
+}
+
+/// A stretch of blocks that a merge replaced, in the page before it.
+#[derive(Clone, Copy, Debug)]
+struct Moved {
+    at: usize,
+    was: usize,
+    now: usize,
+}
+/// Steps that lead away from a page, one behind the other, made to fit the page after a merge. Those
+/// that touch what the merge changed are left out. `back` for undo.
+fn carry(
+    steps: Vec<Step>,
+    back: bool,
+    mut moved: Vec<Moved>,
+    tails: &HashMap<u64, (String, String)>,
+) -> Vec<Step> {
+    let same = |a: &Block, b: &Block| {
+        (a.id, &a.kind, a.depth) == (b.id, &b.kind, b.depth) && a.source() == b.source()
+    };
+    let mut out = vec![];
+    for mut s in steps.into_iter().rev() {
+        // Steps are recorded with their neighbours. Only what they really changed counts.
+        let pairs = || s.old.iter().zip(&s.new);
+        let head = pairs().take_while(|(a, b)| same(a, b)).count();
+        let ends = s.old.iter().rev().zip(s.new.iter().rev());
+        let tail = ends.take_while(|(a, b)| same(a, b)).count();
+        let tail = tail.min(s.old.len().min(s.new.len()) - head);
+        for list in [&mut s.old, &mut s.new] {
+            list.truncate(list.len() - tail);
+            list.drain(..head);
+            for b in list {
+                if let Some((was, now)) = tails.get(&b.id)
+                    && b.tail == *was
+                {
+                    b.tail.clone_from(now);
+                }
+            }
+        }
+        s.at += head;
+        let (here, there) = if back {
+            (s.new.len(), s.old.len())
+        } else {
+            (s.old.len(), s.new.len())
+        };
+        let (from, to) = (s.at, s.at + here);
+        let by = there as isize - here as isize;
+        let before = |m: &Moved| m.at + m.was <= from;
+        let behind = |m: &Moved| !before(m) && m.at >= to;
+        let hit: Vec<Moved> = moved
+            .iter()
+            .copied()
+            .filter(|m| !before(m) && !behind(m))
+            .collect();
+        for m in &mut moved {
+            if behind(m) {
+                m.at = m.at.saturating_add_signed(by);
+            }
+        }
+        if let (Some(a), Some(z)) = (hit.first(), hit.last()) {
+            // It is part of what the merge changed from here on.
+            let (at, end) = (a.at.min(from), (z.at + z.was).max(to));
+            let whole = Moved {
+                at,
+                was: (end - at).saturating_add_signed(by),
+                now: end - at + hit.iter().map(|m| m.now).sum::<usize>()
+                    - hit.iter().map(|m| m.was).sum::<usize>(),
+            };
+            let n = moved.iter().take_while(|m| before(m)).count();
+            moved.splice(n..n + hit.len(), [whole]);
+        } else if here + there > 0 {
+            let shift: isize = moved
+                .iter()
+                .filter(|m| before(m))
+                .map(|m| m.now as isize - m.was as isize)
+                .sum();
+            s.at = s.at.saturating_add_signed(shift);
+            out.push(s);
+        }
+    }
+    out.reverse();
+    out
 }
 
 // ── Tables ─────────────────────────────────────────────────────────────────
@@ -1463,6 +1773,49 @@ fn cells(line: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The text of a cell as it stands between two bars. A bar in it needs a backslash, and then every
+/// backslash in front of that bar or of the end needs one too.
+pub(super) fn cell_source(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut run = 0;
+    for c in text.chars().filter(|c| *c != '\r').map(Some).chain([None]) {
+        if matches!(c, None | Some('|' | '\n')) {
+            out.extend(std::iter::repeat_n('\\', run));
+        }
+        run = if c == Some('\\') { run + 1 } else { 0 };
+        match c {
+            Some('|') => out.push_str("\\|"),
+            Some('\n') => out.push_str("<br>"),
+            Some(c) => out.push(c),
+            None => {}
+        }
+    }
+    out
+}
+/// The opposite of [`cell_source`].
+fn cell_text(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while !rest.is_empty() {
+        let run = rest.len() - rest.trim_start_matches('\\').len();
+        let next = &rest[run..];
+        let (keep, put, skip) = if let Some(r) = next.strip_prefix('|') {
+            (run / 2, "|", rest.len() - r.len())
+        } else if next.starts_with("<br>") && run % 2 == 0 {
+            (run / 2, "\n", run + 4)
+        } else if next.is_empty() && run % 2 == 0 {
+            (run / 2, "", run)
+        } else {
+            let len = next.chars().next().map_or(0, char::len_utf8);
+            (run, &next[..len], run + len)
+        };
+        out.push_str(&rest[..keep]);
+        out.push_str(put);
+        rest = &rest[skip..];
+    }
+    out
+}
+
 impl Block {
     /// The rows of a table: the head first, without the line of dashes.
     pub fn cells(&self) -> Vec<Vec<String>> {
@@ -1473,10 +1826,7 @@ impl Block {
         let width = lines.first().map_or(0, |l| cells(l).len());
         let rows = lines.iter().enumerate().filter(|(n, _)| *n != 1);
         rows.map(|(_, l)| {
-            let mut row: Vec<String> = cells(l)
-                .into_iter()
-                .map(|r| l[r].replace("\\|", "|").replace("<br>", "\n"))
-                .collect();
+            let mut row: Vec<String> = cells(l).into_iter().map(|r| cell_text(&l[r])).collect();
             row.resize(width, String::new());
             row
         })
@@ -1510,8 +1860,13 @@ impl Block {
     }
     /// Replace one cell. The others, their padding and the bars stay as they are.
     pub fn set_cell(&mut self, row: usize, col: usize, text: &str) {
+        let known = self.cells();
+        if known.get(row).and_then(|r| r.get(col)).map(String::as_str) == Some(text) {
+            return;
+        }
         let at = if row == 0 { 0 } else { row + 1 };
-        let new = text.replace('|', "\\|").replace('\n', "<br>");
+        let new = cell_source(text);
+        let old = self.clone();
         self.edit_lines(|n, l| {
             if n != at {
                 return Some(l.into());
@@ -1522,6 +1877,9 @@ impl Block {
                 l.truncate(end);
                 l.push_str(if l.ends_with('|') { "  |" } else { " |  |" });
             }
+            let old: Vec<String> = cells(&l).into_iter().map(|r| l[r].to_string()).collect();
+            let mut row = old.clone();
+            row[col] = new.trim().into();
             let r = cells(&l).swap_remove(col);
             if r.is_empty() && !new.is_empty() {
                 // `||` and `|  |` both end up as `| new |`.
@@ -1531,9 +1889,34 @@ impl Block {
             } else {
                 l.replace_range(r, &new);
             }
-            Some(l)
+            // Without its outer bars a row can lose an empty cell at its ends.
+            let still = cells(&l).into_iter().map(|r| &l[r]).eq(row.iter());
+            Some(if still { l } else { barred(&row) })
         });
+        // Nor may the row look like something else than a row now.
+        let whole = |b: &Self| {
+            let read = Doc::parse(&b.plain()).blocks;
+            read.len() == 1 && read[0].kind == Kind::Table
+        };
+        let bare = |b: &Self| {
+            let line = b
+                .plain()
+                .lines()
+                .nth(at)
+                .map(|l| l.trim_start().to_string());
+            line.is_none_or(|l| !l.starts_with('|'))
+        };
+        if bare(self) && whole(&old) && !whole(self) {
+            self.edit_lines(|n, l| {
+                let row = cells(l).into_iter().map(|r| &l[r]).collect::<Vec<_>>();
+                Some(if n == at { barred(&row) } else { l.into() })
+            });
+        }
     }
+}
+fn barred<S: AsRef<str>>(row: &[S]) -> String {
+    let row: Vec<&str> = row.iter().map(AsRef::as_ref).collect();
+    format!("| {} |", row.join(" | "))
 }
 
 impl Editor {
@@ -1648,13 +2031,14 @@ impl Editor {
                 b.edit_lines(|n, l| {
                     // Every line gets its outer bars, or the parts would not line up.
                     let mut row: Vec<&str> = cells(l).into_iter().map(|r| &l[r]).collect();
-                    row.resize(width, if n == 1 { "---" } else { "" });
+                    // A row may have more cells than the head. Nobody sees them, but they stay.
+                    row.resize(row.len().max(width), if n == 1 { "---" } else { "" });
                     if add {
                         row.insert(c + 1, if n == 1 { "---" } else { "" });
                     } else {
                         row.remove(c);
                     }
-                    Some(format!("| {} |", row.join(" | ")))
+                    Some(barred(&row))
                 });
             },
             (r, to),

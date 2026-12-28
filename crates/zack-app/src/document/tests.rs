@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 use tear_pbt::prelude::*;
 
 /// Pieces of real pages, each a block or a deliberately awkward part of one.
@@ -385,6 +386,146 @@ fn a_merge_never_loses_a_word() {
     )
     .runs(runs(1000))
     .check();
+}
+
+/// Pages with the same line in several places, changed by two people in every way.
+fn pair() -> Gen<(String, String, String)> {
+    const WORDS: &[&str] = &[
+        "A", "B", "A", "- A", "- B", "# A", "One\n===", "---", "", "C d e",
+    ];
+    let lines = || gens::vec(gens::usize_range(0..=WORDS.len() - 1), 0..=6);
+    let edits = || {
+        let n = || gens::usize_range(0..=9);
+        gens::vec(gens::tuple((n(), n(), n())), 1..=3)
+    };
+    gens::tuple((lines(), edits(), edits(), page(), gens::usize_range(0..=2))).map(
+        |(lines, a, b, page, how)| {
+            let base: Vec<String> = lines.iter().map(|n| WORDS[*n].to_string()).collect();
+            let change = |edits: Vec<(usize, usize, usize)>| {
+                let mut l = base.clone();
+                for (what, at, n) in edits {
+                    let word = WORDS[n % WORDS.len()].to_string();
+                    let at = at % (l.len() + 1);
+                    match what % 3 {
+                        0 if at < l.len() => _ = l.remove(at),
+                        1 if at < l.len() => l[at] = word + "x",
+                        _ => l.insert(at, word),
+                    }
+                }
+                l.join("\n\n")
+            };
+            let (mine, theirs) = (change(a), change(b));
+            // Now and then a real page around it.
+            let around = |s: String| {
+                if how == 0 {
+                    format!("{page}\n\n{s}")
+                } else {
+                    s
+                }
+            };
+            (around(base.join("\n\n")), around(mine), around(theirs))
+        },
+    )
+}
+
+/// What waits for a choice looks the same however often the page is opened, and what the others
+/// wrote elsewhere is there once.
+#[tear_pbt::test]
+fn an_open_choice_is_the_same_every_time() {
+    property(pair(), |_, (base, mine, theirs)| {
+        let (md, clashes) = merge(&base, &mine, &theirs);
+        let open = |c: &[Clash]| resolved(&theirs, c.iter().map(|c| (&c.there, &*c.base)));
+        let (mut now, mut found) = (open(&clashes), clashes.clone());
+        for n in 0..10 {
+            let (again, more) = merge(&now, &md, &theirs);
+            assert_eq!(again, md, "opened {n} times");
+            let list = |c: &[Clash]| -> Vec<String> {
+                c.iter().map(|c| c.theirs.trim().to_string()).collect()
+            };
+            assert_eq!(list(&more), list(&found), "opened {n} times: {now:?}");
+            (now, found) = (open(&more), more);
+        }
+    })
+    .runs(runs(2000))
+    .check();
+}
+
+/// Nothing either of them left alone may go because of a line that looks like another one.
+#[test]
+fn what_could_be_two_places_is_shown() {
+    let show = |base: &str, mine: &str, theirs: &str| {
+        let (md, c) = merge(base, mine, theirs);
+        (md, c.into_iter().map(|c| c.theirs).collect::<Vec<_>>())
+    };
+    // One edits the first of two equal lines, the other one deletes one of them.
+    let (md, theirs) = show("A\n\nA", "X\n\nA", "A");
+    assert_eq!((md.as_str(), theirs), ("X\n\nA", vec!["A".to_string()]));
+    // Both add the same line, one of them changes the next one too.
+    let (md, theirs) = show("A\n\nB", "A\n\nX\n\nB", "A\n\nX\n\nBB");
+    assert_eq!(md, "A\n\nX\n\nB");
+    assert_eq!(theirs, ["X\n\nBB"]);
+    // Both add the same line and nothing else.
+    assert_eq!(
+        show("A\n\nB", "A\n\nX\n\nB!", "A\n\nX\n\nB"),
+        ("A\n\nX\n\nB!".into(), vec![])
+    );
+    // Only the line under a heading changed, while the other renamed it.
+    let (md, theirs) = show("One\n===\n\nTwo", "One\n---\n\nTwo", "New\n===\n\nTwo");
+    assert_eq!(md, "One\n---\n\nTwo");
+    assert_eq!(theirs, ["New\n===\n\n"]);
+    // Equal lines far away from every change are no reason to ask.
+    assert_eq!(
+        show(
+            "---\n\nA\n\n---\n\nB",
+            "---\n\nA!\n\n---\n\nB",
+            "---\n\nA\n\n---\n\nB!"
+        ),
+        ("---\n\nA!\n\n---\n\nB!".into(), vec![])
+    );
+}
+
+/// A line can only be gone when somebody took it out.
+#[tear_pbt::test]
+fn a_merge_drops_only_what_somebody_deleted() {
+    property(pair(), |_, (base, mine, theirs)| {
+        let count = |s: &str| {
+            let mut n: HashMap<String, usize> = HashMap::new();
+            for b in Doc::parse(s).blocks.iter().filter(|b| !b.text.is_empty()) {
+                *n.entry(b.text.clone()).or_default() += 1;
+            }
+            n
+        };
+        let (md, clashes) = merge(&base, &mine, &theirs);
+        let (b, m, t, out) = (count(&base), count(&mine), count(&theirs), count(&md));
+        for (text, was) in b {
+            let of = |x: &HashMap<String, usize>| x.get(&text).copied().unwrap_or(0);
+            // Each of them can take out as many as are missing on that side.
+            let gone = was.saturating_sub(of(&m)) + was.saturating_sub(of(&t));
+            let shown = clashes
+                .iter()
+                .any(|c| c.theirs.contains(&text) || c.base.contains(&text));
+            assert!(
+                shown || of(&out) + gone >= was,
+                "{text:?} is gone: {md:?} {clashes:?}"
+            );
+        }
+    })
+    .runs(runs(2000))
+    .check();
+}
+
+#[test]
+fn only_the_words_somebody_wrote_come_back() {
+    let base = "# Pay\n\nThe code is 1234 today\n\n- one\n- two";
+    let mine =
+        "# Pay\n\nThe code is never 1234 on Mondays today\n\n- one\n- mine\n- two\n\nNew part\n";
+    assert_eq!(
+        own_words(base, mine),
+        "never … on Mondays\n\n- mine\n\nNew part"
+    );
+    assert_eq!(own_words(base, base), "");
+    // A block that only moved is not written.
+    assert_eq!(own_words(base, "- one\n- two\n\n# Pay"), "");
 }
 
 #[test]

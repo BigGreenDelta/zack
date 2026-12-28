@@ -10,7 +10,7 @@ pub mod edit;
 pub mod inline;
 mod merge;
 pub mod paste;
-pub use merge::{Clash, field, merge};
+pub use merge::{Clash, field, merge, own_words, resolved};
 
 #[cfg(test)]
 mod edit_tests;
