@@ -1384,8 +1384,8 @@ impl State {
             changed |= self.fire(t);
         }
         changed |= self.hear();
-        self.offer_proof();
         self.offer_dialog();
+        self.offer_proof();
         self.offer_conflict();
         self.arm(tx);
         changed

@@ -662,11 +662,12 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
             f.down = false;
             f.seen.clear();
         }
-        until(&mut h, &mut rest, |n| queued(n, 1));
+        // What was typed into this window belongs to the login whose workspace it showed.
+        until(&mut h, &mut rest, |n| queued(n, 2));
         let value = Secret::new("canary-4714".into()).unwrap();
         h.save_key("payments/MAIL_KEY".parse().unwrap(), value);
         until(&mut h, &mut rest, said);
-        until(&mut h, &mut rest, |n| queued(n, 1));
+        until(&mut h, &mut rest, |n| queued(n, 2));
         {
             let f = fake.lock().unwrap();
             assert_eq!(f.seen.iter().filter(foreign).count(), 0);
@@ -678,13 +679,16 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
         assert!(refused.contains("belongs to another login"), "{refused}");
         assert_eq!(posts(&fake), vec![]);
 
-        // Nothing was lost: signed in as before, the old write goes out.
+        // Nothing was lost: signed in as before, both writes go out.
         device.sign_in(&origin, "old-token-2");
         h.undo(vec![]);
         until(&mut h, &mut rest, |n| queued(n, 0));
         let sent = ("Bearer old-token-2", "POST /api/v1/op/issue.update");
-        assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into())]);
-        assert_eq!(fake.lock().unwrap().title, "For the old workspace");
+        assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into()); 2]);
+        let f = fake.lock().unwrap();
+        let titles = f.seen.iter().filter(|s| s.line.starts_with("POST"));
+        let titles: Vec<_> = titles.map(|s| &s.body["patch"]["title"]).collect();
+        assert_eq!(titles, ["For the old workspace", "Typed afterwards"]);
     }
 }
 
@@ -836,8 +840,12 @@ fn queued(n: &News, count: usize) -> bool {
 }
 type Window = rune::Runtime<State>;
 fn window(device: &Device) -> Window {
+    window_of(device.start().unwrap())
+}
+fn window_of(live: Handle) -> Window {
     let env = rune::Env::new(true, 1.0);
-    rune::Runtime::new(device.open(), crate::views::view, (1440.0, 900.0), env)
+    let state = State::live(live);
+    rune::Runtime::new(state, crate::views::view, (1440.0, 900.0), env)
 }
 fn wait(ui: &mut Window, what: &str, f: impl Fn(&State) -> bool) {
     let end = Instant::now() + Wait::from_secs(10);
@@ -2764,7 +2772,10 @@ fn a_lock_keeps_every_typed_word_for_its_person() {
     type_everywhere(&mut ui);
     sign_out_at_the_server(&fake, &mut ui);
     wait(&mut ui, "the lock", |s| s.locked.is_some());
-    assert_closed(&mut ui, SIGNED_OUT);
+    // The round we asked for may find the window locked already.
+    let why = ui.state.locked.clone().unwrap();
+    assert!(why.ends_with(SIGNED_OUT), "{why}");
+    assert_closed(&mut ui, &why);
     assert!(!on_screen(&mut ui, "Typed"));
     assert_eq!(kept(&device).1, 1);
     drop(ui);
@@ -2773,7 +2784,11 @@ fn a_lock_keeps_every_typed_word_for_its_person() {
     let who = ("other-token".to_string(), [1, 9, 9]);
     fake.lock().unwrap().who.extend([who]);
     device.sign_in_as(&origin, "other-token", [1, 9, 9]);
-    let mut other = window(&device);
+    // The file of the first person does not open for them. The app gives everybody their own.
+    let refused = device.start().err().unwrap();
+    assert!(refused.contains("belongs to another login"), "{refused}");
+    let theirs = Some(device.0.join("theirs.sqlite3"));
+    let mut other = window_of(start(device.login(), theirs, || {}).unwrap());
     wait(&mut other, "their rows", |s| s.db.issue("Z-42").is_some());
     other.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
     wait(&mut other, "their list", |s| s.current);
@@ -2856,8 +2871,14 @@ fn a_link_opened_offline_waits_for_the_next_list() {
     assert!(ui.state.shell.link.is_some());
     fake.lock().unwrap().gone = false;
     round_now(&mut ui);
-    wait(&mut ui, "an answer", |s| {
-        toasted(s, "not in your workspace")
+    wait(&mut ui, "a fresh list", |s| s.current);
+    ui.update(|s, tx| {
+        crate::platform::links::poll(s, tx);
     });
+    assert!(
+        toasted(&ui.state, "not in your workspace"),
+        "{:?}",
+        ui.state.toast
+    );
     assert!(ui.state.shell.link.is_none());
 }

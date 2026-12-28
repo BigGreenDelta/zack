@@ -463,12 +463,10 @@ pub fn check(s: &mut State, tx: &mut Tx) {
 pub fn take(s: &mut State, tx: &mut Tx) {
     match s.shell.update.offer.clone() {
         Some(Offer::Restart(_)) => restart(s, tx),
-        Some(Offer::Download(v)) => {
-            if tx.open_url(&page(&v)).is_err() {
-                say(s, tx, format!("Zack {v} is on github.com/duozokker/zack"));
-            }
+        Some(Offer::Download(v)) if tx.open_url(&page(&v)).is_err() => {
+            say(s, tx, format!("Zack {v} is on github.com/duozokker/zack"));
         }
-        None => {}
+        Some(Offer::Download(_)) | None => {}
     }
 }
 fn restart(s: &mut State, tx: &mut Tx) {

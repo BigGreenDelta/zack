@@ -18,14 +18,12 @@ fn name(what: &str, dir: Option<&Path>) -> String {
 /// True if this process is the first one for `what`.
 pub(super) fn claim(what: &str, dir: Option<&Path>) -> bool {
     let name = name(what, dir);
-    if !rune::single_instance(&name) {
-        return false;
-    }
+    let first = rune::single_instance(&name);
     #[cfg(target_os = "macos")]
-    if let Some(dir) = dir {
+    if let (true, Some(dir)) = (first, dir) {
         return door::open(dir, &name[super::APP_ID.len()..], std::env::args().skip(1));
     }
-    true
+    first
 }
 
 /// Links other processes hand over arrive here.
