@@ -641,12 +641,25 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
 fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
     let t = &s.t;
     let patch = &p.input["patch"];
+    let current =
+        s.db.issues
+            .iter()
+            .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id));
+    let heading = if current
+        .and_then(|i| i.remote.as_ref())
+        .is_some_and(|r| r.rev != p.base_rev)
+    {
+        "This issue changed"
+    } else {
+        "Edit not saved"
+    };
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
         .pt(18.)
         .pb(14.)
-        .gap(8.);
+        .gap(8.)
+        .child(para(heading, SECTION, t.ink));
     let mut bar = foot(s).child(button(
         t,
         Kind::Quiet,
@@ -677,7 +690,10 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
             let action = match p.op.as_str() {
                 "issue.transition" => format!(
                     "Change status to {}",
-                    p.input["status"].as_str().unwrap_or_default()
+                    p.input["status"]
+                        .as_str()
+                        .and_then(Stored::parse)
+                        .map_or("another status", |s| s.plain().name())
                 ),
                 "issue.update" if patch["priority"].is_string() => format!(
                     "Change priority to {}",
@@ -722,7 +738,11 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
             t,
             Kind::Primary,
             None,
-            "Retry",
+            if p.op == "page.save" {
+                "Use mine"
+            } else {
+                "Retry"
+            },
             "",
             Act::Retry(p.key.clone()),
         ));
@@ -734,10 +754,6 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
             col().child(body).child(bar),
         );
     }
-    let current =
-        s.db.issues
-            .iter()
-            .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id));
     for (field, label) in [("title", "title"), ("body", "description")] {
         if let Some(mine) = patch[field].as_str() {
             let theirs = current.map(|i| {
@@ -764,20 +780,7 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
             Act::Retry(p.key.clone()),
         ));
     }
-    dialog(
-        s,
-        size,
-        if current
-            .and_then(|i| i.remote.as_ref())
-            .is_some_and(|r| r.rev != p.base_rev)
-        {
-            "This issue changed"
-        } else {
-            "Edit not saved"
-        },
-        560.,
-        col().child(body).child(bar),
-    )
+    dialog(s, size, heading, 560., col().child(body).child(bar))
 }
 
 fn evidence(s: &State, size: (f32, f32)) -> El {

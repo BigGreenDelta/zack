@@ -12,8 +12,8 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc;
-use tokio::sync::{mpsc as chan, watch};
+use std::sync::{Arc, mpsc};
+use tokio::sync::{Notify, mpsc as chan, watch};
 use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
 
 /// Worker to UI.
@@ -38,12 +38,25 @@ pub enum News {
 }
 enum Cmd {
     Vault(bool),
-    Write(Pending, Option<String>, Option<String>),
+    Write(Pending, Option<String>, Seen),
     /// Never queued: a key value goes to the server now or not at all.
     Key(KeyName, Secret),
     Retry(String, String),
     Keep(String, bool),
     Undo(Vec<String>),
+}
+
+/// Only editable rows travel back with their projection. Editors keep the
+/// exact row they opened, even after its pending overlay is acknowledged.
+#[derive(Default)]
+struct Frame {
+    rows: HashMap<String, Arc<Row>>,
+    restores: Option<String>,
+}
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Seen {
+    row: Option<Arc<Row>>,
+    restores: Option<String>,
 }
 
 /// The UI's end of the worker.
@@ -54,17 +67,22 @@ pub struct Handle {
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
     tx: chan::UnboundedSender<Cmd>,
-    rx: mpsc::Receiver<(u64, News, Option<String>)>,
+    hurry: Arc<Notify>,
+    rx: mpsc::Receiver<(u64, News, Frame)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
     // The last replica actually delivered to this window.
-    restores: Option<String>,
+    frame: Frame,
     reported_stop: bool,
 }
 impl Handle {
     fn submit(&mut self, cmd: Cmd) {
+        let urgent = matches!(&cmd, Cmd::Write(..) | Cmd::Retry(..) | Cmd::Undo(..));
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
+            if urgent {
+                self.hurry.notify_one();
+            }
         } else {
             self.reported_stop = false;
         }
@@ -79,17 +97,50 @@ impl Handle {
         input: Value,
         replaces: Option<String>,
     ) -> String {
+        self.send_seen(op, base_rev, input, replaces, None)
+    }
+    pub(crate) fn seen(&self, id: &str) -> Seen {
+        Seen {
+            row: self.frame.rows.get(id).cloned(),
+            restores: self.frame.restores.clone(),
+        }
+    }
+    pub(crate) fn send_seen(
+        &mut self,
+        op: &str,
+        mut base_rev: String,
+        mut input: Value,
+        replaces: Option<String>,
+        seen: Option<Seen>,
+    ) -> String {
+        let id = input["id"].as_str().unwrap_or_default();
+        let mut seen = seen.unwrap_or_else(|| self.seen(id));
+        seen.row = seen
+            .row
+            .filter(|r| r.id == id && Some(r.kind.as_str()) == store::replacement(op));
+        if let Some(row) = &seen.row
+            && row.rev.parse::<u64>().ok() < base_rev.parse::<u64>().ok()
+        {
+            base_rev.clone_from(&row.rev);
+            input["expected"] = json!(base_rev);
+        }
         let key = uuid::Uuid::new_v4().to_string();
-        self.submit(Cmd::Write(
-            Pending {
-                key: key.clone(),
-                op: op.into(),
-                input,
-                base_rev,
-            },
-            replaces,
-            self.restores.clone(),
-        ));
+        let write = Pending {
+            key: key.clone(),
+            op: op.into(),
+            input,
+            base_rev,
+        };
+        // Another editor may open before the worker publishes the queued overlay.
+        if let Some(fields) = write.patch()
+            && let Some(row) = self.frame.rows.get_mut(write.subject())
+        {
+            let row = Arc::make_mut(row);
+            for (name, value) in fields {
+                row.data[name] = value;
+            }
+        }
+        self.submit(Cmd::Write(write, replaces, seen));
         key
     }
     pub fn save_key(&mut self, name: KeyName, value: Secret) {
@@ -115,6 +166,7 @@ impl Handle {
                 return vec![];
             }
             self.reported_stop = true;
+            self.frame = Frame::default();
             return vec![News::Locked(
                 "Sync stopped. Restart Zack and check your last change before retrying.".into(),
             )];
@@ -122,12 +174,14 @@ impl Handle {
         let sent = self.sent;
         self.rx
             .try_iter()
-            .filter_map(|(seen, n, restores)| {
+            .filter_map(|(seen, n, frame)| {
                 if matches!(n, News::Db(_)) {
                     if seen < sent {
                         return None;
                     }
-                    self.restores = restores;
+                    self.frame = frame;
+                } else if matches!(n, News::Locked(_)) {
+                    self.frame = Frame::default();
                 }
                 Some(n)
             })
@@ -428,6 +482,8 @@ pub fn start(
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
     let bound = login.key.is_some();
+    let hurry = Arc::new(Notify::new());
+    let hurried = hurry.clone();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -435,8 +491,9 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let w = Worker::new(login, http, store, out, Box::new(wake));
-            rt.block_on(w.run(cmds));
+            let mut w = Worker::new(login, http, store, out, Box::new(wake));
+            rt.block_on(w.run(cmds, hurried));
+            w.store.close();
         })
         .map_err(|e| e.to_string())?;
     Ok(Handle {
@@ -446,7 +503,8 @@ pub fn start(
         tx,
         rx,
         sent: 0,
-        restores: None,
+        hurry,
+        frame: Frame::default(),
         reported_stop: false,
     })
 }
@@ -456,7 +514,7 @@ struct Worker {
     login: Login,
     http: reqwest::Client,
     store: Store,
-    out: mpsc::Sender<(u64, News, Option<String>)>,
+    out: mpsc::Sender<(u64, News, Frame)>,
     wake: Box<dyn Fn() + Send>,
     seen: u64,
     /// Server receipts keyed by the exact local write that produced them.
@@ -520,7 +578,7 @@ impl Worker {
         login: Login,
         http: reqwest::Client,
         store: Store,
-        out: mpsc::Sender<(u64, News, Option<String>)>,
+        out: mpsc::Sender<(u64, News, Frame)>,
         wake: Box<dyn Fn() + Send>,
     ) -> Self {
         let actor = login.profile.as_ref().map(|p| p.actor_id);
@@ -549,10 +607,10 @@ impl Worker {
         }
     }
     fn tell(&self, n: News) {
-        self.tell_at(n, None);
+        self.tell_at(n, Frame::default());
     }
-    fn tell_at(&self, n: News, restores: Option<String>) {
-        if self.out.send((self.seen, n, restores)).is_ok() {
+    fn tell_at(&self, n: News, frame: Frame) {
+        if self.out.send((self.seen, n, frame)).is_ok() {
             (self.wake)();
         }
     }
@@ -712,17 +770,33 @@ impl Worker {
                 r.data["leases"] = leases.clone();
             }
         }
+        let rows = overlay(rows, &pending);
+        let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        let mut editable: HashMap<_, _> = rows
+            .into_iter()
+            .filter(|r| store::REPLACEMENTS.iter().any(|&(_, kind)| r.kind == kind))
+            .map(|r| (r.id.clone(), Arc::new(r)))
+            .collect();
+        // An optimistic value never grants consent to a newer revision underneath it.
+        for p in &pending {
+            if store::replacement(&p.op).is_some()
+                && p.input.get("evidence").is_none()
+                && let Some(row) = editable.get_mut(p.subject())
+                && p.base_rev.parse::<u64>().ok() < row.rev.parse::<u64>().ok()
+            {
+                Arc::make_mut(row).rev.clone_from(&p.base_rev);
+            }
+        }
         self.tell_at(
-            News::Db(Box::new(project(
-                overlay(rows, &pending),
-                Local::now().date_naive(),
-                self.actor,
-            ))),
-            restores,
+            News::Db(Box::new(db)),
+            Frame {
+                rows: editable,
+                restores,
+            },
         );
     }
 
-    async fn run(mut self, mut cmds: chan::UnboundedReceiver<Cmd>) {
+    async fn run(&mut self, mut cmds: chan::UnboundedReceiver<Cmd>, hurry: Arc<Notify>) {
         // Without a connection, only an installation the server confirmed before sees its rows.
         let known = self.login.reload().map(|l| l.installation());
         self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
@@ -734,7 +808,19 @@ impl Worker {
         let mut wait = 1;
         loop {
             self.unconfirmed = false;
-            let ok = self.round().await;
+            // Interrupt network waits to commit incoming edits. An interrupted
+            // POST remains uncertain and will replay under its original key.
+            let ok = tokio::select! {
+                biased;
+                () = hurry.notified() => {
+                    while let Ok(c) = cmds.try_recv() {
+                        self.take(c).await;
+                    }
+                    self.publish();
+                    continue;
+                }
+                ok = self.round() => ok,
+            };
             self.offline = !ok;
             self.link();
             // A closed window should not stay closed for a minute after the CLI renewed the token.
@@ -777,7 +863,8 @@ impl Worker {
             // login was never confirmed for are not on screen, and stay as they are until then.
             match self.confirmed() {
                 Ok(true) => {
-                    if let Err(e) = self.store.reset() {
+                    self.own_revs.clear();
+                    if let Err(e) = self.store.refresh_snapshot() {
                         return self.failed(sql(e));
                     }
                 }
@@ -886,8 +973,10 @@ impl Worker {
                     }
                 };
             }
-            Cmd::Write(mut p, replaces, restores) => {
-                if matches!(p.op.as_str(), "page.save" | "project.save") {
+            Cmd::Write(mut p, replaces, seen) => {
+                if let Some(row) = seen.row.as_deref() {
+                    complete(&mut p, std::slice::from_ref(row));
+                } else if matches!(p.op.as_str(), "page.save" | "project.save") {
                     let Ok(rows) = self.store.rows() else {
                         return self.tell(News::Say(
                             "Not saved. Cannot read the local copy. Restart Zack and try again."
@@ -905,7 +994,12 @@ impl Worker {
                 }
                 if self
                     .store
-                    .push_replacing(&p, replaces.as_deref(), restores.as_deref())
+                    .push_seen(
+                        &p,
+                        replaces.as_deref(),
+                        seen.restores.as_deref(),
+                        seen.row.as_deref(),
+                    )
                     .is_err()
                 {
                     let text = "Not saved. Check disk space and try again.".to_string();
@@ -960,7 +1054,12 @@ impl Worker {
         }) = self.store.next_write(&blocked).map_err(sql)?
         {
             let id = p.input["id"].as_str().unwrap_or_default();
-            match self.call(&p, &attempt, restores.as_deref()).await {
+            let fresh = self.uncertain.insert(p.key.clone());
+            let response = self.call(&p, &attempt, restores.as_deref()).await;
+            if fresh && !matches!(response, Err(Fail::Uncertain)) {
+                self.uncertain.remove(&p.key);
+            }
+            match response {
                 Ok(v) => {
                     self.stale = true;
                     if let Some((at, _)) = self.store.checkpoint(store::MAIN).map_err(sql)?
@@ -1019,7 +1118,7 @@ impl Worker {
                     let rev = e["current_rev"].as_str().filter(|r| {
                         e["code"] == "stale_revision"
                             && *r != p.base_rev
-                            && matches!(p.op.as_str(), "issue.update" | "issue.transition")
+                            && store::replacement(&p.op).is_some()
                     });
                     if rev.is_some() {
                         self.pull().await?;
@@ -1063,8 +1162,10 @@ impl Worker {
                     });
                 }
                 Err(Fail::Uncertain) => {
-                    self.uncertain.insert(p.key.clone());
                     blocked.insert(p.subject().to_owned());
+                    if let Some(id) = p.input["id"].as_str() {
+                        blocked.insert(id.into());
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -1256,6 +1357,9 @@ impl Worker {
                     all.extend(rows);
                     if page.next.is_none() {
                         let (through, epoch) = (page.through.to_string(), page.epoch.to_string());
+                        if saved_restores != page.restores {
+                            self.own_revs.clear();
+                        }
                         self.store
                             .replace_from(WS, all, &through, &epoch, page.restores.as_deref())
                             .map_err(sql)?;
@@ -1814,9 +1918,12 @@ fn ago(at: &str) -> String {
 
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
+    project_rows(&rows, today, actor)
+}
+fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     let mut db = Db::empty();
     let mut by: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-    for r in &rows {
+    for r in rows {
         by.entry(r.kind.as_str()).or_default().push(r);
     }
     let all = |k: &str| by.get(k).into_iter().flatten().copied();

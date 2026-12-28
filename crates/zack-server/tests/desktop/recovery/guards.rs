@@ -1,0 +1,488 @@
+//! An editor may outlive both a delivery attempt and the replica it opened.
+use super::*;
+use tokio::sync::Notify;
+use zack_app::state::contacts::ContactAct;
+
+fn wake(ui: &mut Window) {
+    ui.state.live.as_mut().unwrap().vault(false);
+}
+
+#[tokio::test]
+async fn a_typing_over_a_hidden_title() {
+    hidden_title(false, false).await;
+    hidden_title(true, false).await;
+}
+
+#[tokio::test]
+async fn a2_commit_while_in_flight() {
+    hidden_title(false, true).await;
+    hidden_title(true, true).await;
+}
+
+async fn hidden_title(stored: bool, in_flight: bool) {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Alpha").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    {
+        let mut r = rules.lock().unwrap();
+        r.block_updates = !stored;
+        r.lose_titles = stored;
+    }
+    edit_title(&mut ui, "Z-1", "First");
+    until(&mut ui, "first attempt", |s| s.unconfirmed && s.queued == 1).await;
+    let base = if stored { "2" } else { "1" };
+    stack
+        .op(
+            "issue.update",
+            json!({"id":issue["id"],"expected":base,"patch":{"title":"Theirs"}}),
+        )
+        .await;
+    wake(&mut ui);
+    until(&mut ui, "hidden title", |s| {
+        let i = s.db.issue("Z-1").unwrap();
+        i.title == "First" && i.remote.as_ref().unwrap().rev == if stored { "3" } else { "2" }
+    })
+    .await;
+    ui.state.apply(Act::Open("Z-1".into()));
+    ui.state.title_edit.text = "Typing".into();
+    let gate = Arc::new(Notify::new());
+    {
+        let mut r = rules.lock().unwrap();
+        r.block_updates = false;
+        r.lose_titles = false;
+        if in_flight {
+            r.hold_updates = Some(gate.clone());
+        }
+    }
+    wake(&mut ui);
+    if in_flight {
+        until(&mut ui, "retry started", |_| {
+            rules.lock().unwrap().waiting > 0
+        })
+        .await;
+    } else {
+        until(&mut ui, "first settled", |s| {
+            s.queued == 0 && s.db.issue("Z-1").unwrap().title == "Theirs"
+        })
+        .await;
+        if !stored {
+            assert!(matches!(ui.state.ov, Some(Overlay::Conflict(_))));
+            ui.state.apply(Act::CloseOverlay);
+        }
+    }
+    assert_eq!(ui.state.title_edit.text, "Typing");
+    ui.state.title_edit.text = "Last".into();
+    ui.state.apply(Act::Close);
+    if in_flight {
+        let cache = Store::open(Some(&file)).unwrap();
+        until(&mut ui, "second durable", |_| {
+            cache.pending().unwrap().len() == 2
+        })
+        .await;
+        rules.lock().unwrap().hold_updates = None;
+        gate.notify_waiters();
+    }
+    until(
+        &mut ui,
+        "compare last",
+        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"]=="Last"),
+    )
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Theirs"
+    );
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("This issue changed"))
+    );
+}
+
+#[tokio::test]
+async fn b_page_edited_twice_over_a_hidden_change() {
+    let stack = Stack::new().await;
+    let id = Id::new_v4();
+    let page = |rev: &str, text: &str| json!({"id":id,"expected":rev,"slug":"notes","title":"Notes","markdown":text,"purpose":"knowledge","scope":"workspace"});
+    stack.op("page.save", page("0", "One\n\nTwo")).await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
+    ui.state.apply(Act::OpenPage("notes".into()));
+    let edit = |ui: &mut Window, t: &str| {
+        ui.state.apply(Act::Edit(0));
+        ui.state.block_edit.text = t.into();
+        ui.state.apply(Act::EndEdit);
+    };
+    rules.lock().unwrap().block = Some("/page.save");
+    edit(&mut ui, "First");
+    until(&mut ui, "blocked", |s| s.unconfirmed).await;
+    stack
+        .op("page.save", page("1", "One\n\nTheir paragraph"))
+        .await;
+    wake(&mut ui);
+    until(&mut ui, "new page under overlay", |s| {
+        s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "2"
+    })
+    .await;
+    edit(&mut ui, "Last");
+    until(&mut ui, "two edits", |s| s.queued == 2).await;
+    rules.lock().unwrap().block = None;
+    wake(&mut ui);
+    until(&mut ui,"last page",|s|matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["markdown"].as_str().unwrap().contains("Last"))).await;
+    assert_eq!(
+        stack
+            .op("page.get", json!({"ref":format!("page:{id}")}))
+            .await["markdown"],
+        "One\n\nTheir paragraph"
+    );
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Use mine"))
+    );
+}
+
+#[tokio::test]
+async fn c_kill_while_a_request_hangs() {
+    let stack = Stack::new().await;
+    for name in ["Alpha", "Beta", "Gamma"] {
+        stack.issue(name).await;
+    }
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-3").is_some()).await;
+    let gate = Arc::new(Notify::new());
+    rules.lock().unwrap().hold_updates = Some(gate.clone());
+    edit_title(&mut ui, "Z-1", "First");
+    edit_title(&mut ui, "Z-2", "Second");
+    until(&mut ui, "no reply", |_| rules.lock().unwrap().waiting > 0).await;
+    edit_title(&mut ui, "Z-3", "While sending");
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        until(&mut ui, "on disk", |_| {
+            store::unsent(&file)
+                .unwrap()
+                .iter()
+                .any(|p| p.input["patch"]["title"] == "While sending")
+        }),
+    )
+    .await
+    .expect("a request must not delay SQLite");
+    rules.lock().unwrap().hold_updates = None;
+    gate.notify_waiters();
+    until(&mut ui, "drained", |s| {
+        s.queued == 0 && s.db.issue("Z-3").unwrap().remote.as_ref().unwrap().rev == "2"
+    })
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-3"})).await["title"],
+        "While sending"
+    );
+}
+
+#[tokio::test]
+async fn d_new_issue_with_a_link() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    rules.lock().unwrap().block = Some("/issue.create");
+    ui.state.apply(Act::New("Fresh".into()));
+    ui.state.apply(Act::Create);
+    until(&mut ui, "blocked create", |s| {
+        s.queued == 1 && s.unconfirmed
+    })
+    .await;
+    let id = ui
+        .state
+        .db
+        .issues
+        .iter()
+        .find(|i| i.title == "Fresh")
+        .unwrap()
+        .id
+        .clone();
+    ui.state.apply(Act::Block(id.clone(), "Z-1".into()));
+    ui.state.apply(Act::Open(id));
+    ui.state.comment.text = "On the new one".into();
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "ordered", |s| s.queued == 3 && s.unconfirmed).await;
+    rules.lock().unwrap().block = None;
+    wake(&mut ui);
+    until(&mut ui, "sent", |s| !s.offline && s.queued == 0).await;
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM issue_relations WHERE workspace_id=$1")
+            .await,
+        1
+    );
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-2"})).await["comments"]["items"][0]["body"],
+        "On the new one"
+    );
+}
+
+#[tokio::test]
+async fn h_access_change_and_a_cut() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    let other = stack.issue("Beta").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-2").is_some()).await;
+    ui.state.apply(Act::Open("Z-1".into()));
+    ui.state.desc_edit.text = "Still typing".into();
+    rules.lock().unwrap().cut_snapshot = true;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":other["id"],"expected":"1","patch":{"scope":"private"}}),
+        )
+        .await;
+    wake(&mut ui);
+    until(&mut ui, "cut", |s| {
+        s.offline && rules.lock().unwrap().snapshot_cuts > 0
+    })
+    .await;
+    let cuts = rules.lock().unwrap().snapshot_cuts;
+    ui.state.apply(Act::Priority(vec!["Z-1".into()], 4));
+    let cache = Store::open(Some(&file)).unwrap();
+    until(&mut ui, "edit under old snapshot", |s| {
+        s.offline
+            && s.queued == 0
+            && rules.lock().unwrap().snapshot_cuts > cuts
+            && cache.checkpoint(store::MAIN).unwrap().unwrap().0 == "0"
+            && s.db.issue("Z-1").is_some_and(|i| i.prio == 4)
+    })
+    .await;
+    assert_eq!(ui.state.desc_edit.text, "Still typing");
+    assert_eq!(
+        cache
+            .rows()
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == "issue")
+            .count(),
+        2
+    );
+    rules.lock().unwrap().cut_snapshot = false;
+    wake(&mut ui);
+    until(&mut ui, "new snapshot", |s| {
+        !s.offline && s.db.issue("Z-1").unwrap().remote.as_ref().unwrap().rev == "2"
+    })
+    .await;
+    assert_eq!(ui.state.desc_edit.text, "Still typing");
+}
+
+#[tokio::test]
+async fn q_own_revision_after_a_restore() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Alpha").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    edit_title(&mut ui, "Z-1", "Mine");
+    until(&mut ui, "saved", |s| {
+        s.db.issue("Z-1").unwrap().remote.as_ref().unwrap().rev == "2"
+    })
+    .await;
+    for sql in [
+        "UPDATE issues SET rev=1,title='Alpha' WHERE workspace_id=$1 AND number=1",
+        "UPDATE workspaces SET restores=restores+1,access_epoch=access_epoch+1 WHERE id=$1",
+    ] {
+        sqlx::query(sql)
+            .bind(stack.ws)
+            .execute(&stack.pool)
+            .await
+            .unwrap();
+    }
+    wake(&mut ui);
+    until(&mut ui, "restored", |s| {
+        s.db.issue("Z-1").unwrap().title == "Alpha"
+    })
+    .await;
+    rules.lock().unwrap().block_updates = true;
+    edit_title(&mut ui, "Z-1", "After restore");
+    until(&mut ui, "offline", |s| s.unconfirmed).await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":issue["id"],"expected":"1","patch":{"title":"Theirs"}}),
+        )
+        .await;
+    rules.lock().unwrap().block_updates = false;
+    wake(&mut ui);
+    until(&mut ui,"comparison", |s|matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"]=="After restore")).await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Theirs"
+    );
+}
+
+#[tokio::test]
+async fn same_value_is_done_without_another_write_or_dialog() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Alpha").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    rules.lock().unwrap().block_updates = true;
+    edit_title(&mut ui, "Z-1", "Same");
+    until(&mut ui, "blocked", |s| s.unconfirmed).await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":issue["id"],"expected":"1","patch":{"title":"Same"}}),
+        )
+        .await;
+    rules.lock().unwrap().block_updates = false;
+    wake(&mut ui);
+    until(&mut ui, "settled", |s| !s.offline && s.queued == 0).await;
+    assert!(
+        ui.state.ov.is_none()
+            && Store::open(Some(&file))
+                .unwrap()
+                .conflicts()
+                .unwrap()
+                .is_empty()
+    );
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["rev"],
+        "2"
+    );
+}
+
+#[tokio::test]
+async fn contacts_and_notes_survive_offline_conflict_and_restore() {
+    for restored in [false, true] {
+        let stack = Stack::new().await;
+        let (project, id, note) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+        stack.op("project.save",json!({"id":project,"expected":"0","name":"Fair","slug":"fair","tier":"firma","health":"unknown","archived":false})).await;
+        stack
+            .op(
+                "contact.save",
+                json!({"id":id,"expected":"0","name":"Alex","company":"Initial","project":project}),
+            )
+            .await;
+        stack
+            .op(
+                "note.save",
+                json!({"id":note,"contact":id,"expected":"0","text":"First"}),
+            )
+            .await;
+        let (mut login, _) = intercept(&stack).await;
+        let upstream = login.origin.clone();
+        let (port, proxy) = relay(&upstream, 0).await;
+        login.origin = format!("http://127.0.0.1:{port}");
+        let home = Temp::new();
+        let file = home.0.join("db");
+        let mut ui = window(&login, &file);
+        let contact = id.to_string();
+        until(&mut ui, "contact", |s| {
+            s.db.contact(&contact).is_some_and(|c| !c.notes.is_empty())
+        })
+        .await;
+        proxy.abort();
+        assert!(proxy.await.unwrap_err().is_cancelled());
+        ui.state
+            .apply(Act::Contact(ContactAct::Open(contact.clone())));
+        ui.state
+            .apply(Act::Contact(ContactAct::FixNote(note.to_string())));
+        ui.state.contacts.words.text = "Local note".into();
+        ui.state.contacts.company.text = "Local company".into();
+        ui.state.apply(Act::Contact(ContactAct::Close));
+        until(&mut ui, "offline", |s| s.offline && s.queued == 2).await;
+        drop(ui);
+        if restored {
+            sqlx::query(
+                "UPDATE workspaces SET restores=restores+1,access_epoch=access_epoch+1 WHERE id=$1",
+            )
+            .bind(stack.ws)
+            .execute(&stack.pool)
+            .await
+            .unwrap();
+        } else {
+            stack
+                .op(
+                    "contact.save",
+                    json!({"id":id,"expected":"1","company":"Remote"}),
+                )
+                .await;
+            stack
+                .op(
+                    "note.save",
+                    json!({"id":note,"expected":"1","text":"Remote note"}),
+                )
+                .await;
+        }
+        let (_, proxy) = relay(&upstream, port).await;
+        let cache = Store::open(Some(&file)).unwrap();
+        let mut ui = window(&login, &file);
+        until(&mut ui, "two refusals", |s| {
+            !s.offline
+                && cache.conflicts().unwrap().len() == 2
+                && cache.pending().unwrap().is_empty()
+        })
+        .await;
+        let reason = if restored {
+            "cursor_expired"
+        } else {
+            "stale_revision"
+        };
+        assert!(
+            cache
+                .conflicts()
+                .unwrap()
+                .iter()
+                .all(|c| c.2["code"] == reason)
+        );
+        drop(ui);
+        let mut ui = window(&login, &file);
+        for (field, local) in [("text", "Local note"), ("company", "Local company")] {
+            until(
+                &mut ui,
+                local,
+                |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input[field]==local),
+            )
+            .await;
+            ui.frame(0.);
+            assert!(
+                ui.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(local))
+            );
+            ui.state.apply(Act::CloseOverlay);
+        }
+        until(&mut ui, "both reviewed", |_| {
+            cache.conflicts().unwrap().is_empty()
+        })
+        .await;
+        let c = ui.state.db.contact(&contact).unwrap();
+        assert_eq!(c.company, if restored { "Initial" } else { "Remote" });
+        assert_eq!(
+            c.notes[0].text,
+            if restored { "First" } else { "Remote note" }
+        );
+        proxy.abort();
+    }
+}

@@ -93,10 +93,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
             .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name='restores'")?
             .exists([table])?
         {
-            // A pre-upgrade edit has no trustworthy restore counter.
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
         }
     }
+    // The first generation of every workspace is zero. Never bless legacy
+    // pending edits with the generation of a later snapshot.
+    tx.execute("UPDATE pending SET restores='0' WHERE restores IS NULL", [])?;
     // 0.1.0 used an invalid mode and included null optional create fields.
     // These bytes could never produce a receipt. Keep the local identity.
     tx.execute_batch(
@@ -205,6 +207,8 @@ impl Pending {
             "issue.comment" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
+            "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
+            "note.save" => vec![&v["text"]],
             "request.ask" => vec![&v["question"]],
             "request.answer" => vec![&v["reply"]["text"]],
             _ => vec![],
@@ -217,21 +221,59 @@ impl Pending {
         (!text.is_empty()).then(|| text.join("\n\n"))
     }
 
-    fn issue_patch(&self) -> Option<Value> {
-        match self.op.as_str() {
-            "issue.update" => Some(self.input["patch"].clone()),
-            "issue.transition" => Some(serde_json::json!({"status":self.input["status"]})),
-            _ => None,
+    pub(crate) fn patch(&self) -> Option<serde_json::Map<String, Value>> {
+        let kind = replacement(&self.op)?;
+        if self.input.get("evidence").is_some() {
+            return None;
         }
+        let mut fields = self
+            .input
+            .get("patch")
+            .unwrap_or(&self.input)
+            .as_object()?
+            .clone();
+        fields.retain(|k, _| !matches!(k.as_str(), "id" | "expected"));
+        if kind == "issue" && self.op == "issue.transition" {
+            fields.retain(|k, _| k == "status");
+        }
+        Some(fields)
     }
-    /// Comments must wait for the issue they belong to. Keep operations
-    /// without a known object in their own ordered lane.
+
     pub fn subject(&self) -> &str {
         self.input["issue"]
             .as_str()
             .or_else(|| self.input["id"].as_str())
             .unwrap_or_default()
     }
+
+    fn waits_for(&self, blocked: &std::collections::HashSet<String>) -> bool {
+        fn references(value: &Value, ids: &std::collections::HashSet<String>) -> bool {
+            match value {
+                Value::String(s) => !s.is_empty() && ids.contains(s),
+                Value::Array(a) => a.iter().any(|v| references(v, ids)),
+                Value::Object(o) => o.values().any(|v| references(v, ids)),
+                _ => false,
+            }
+        }
+        !blocked.is_empty()
+            && (blocked.contains(self.subject()) || references(&self.input, blocked))
+    }
+}
+
+// These are the editable rows the desktop projects. The registry test requires
+// an explicit decision for each new write and each new replica kind.
+pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
+    ("issue.update", "issue"),
+    ("issue.transition", "issue"),
+    ("page.save", "page"),
+    ("project.save", "project"),
+    ("contact.save", "contact"),
+    ("note.save", "contact_note"),
+];
+pub(crate) fn replacement(op: &str) -> Option<&'static str> {
+    REPLACEMENTS
+        .iter()
+        .find_map(|&(name, kind)| (op == name).then_some(kind))
 }
 
 /// A cache from before replicas were bound to an identity. It says nothing about its owner, so its
@@ -319,11 +361,20 @@ fn private_dir(dir: &Path) {
     }
 }
 
+// Dropping the window closes a channel, but its worker can still own the
+// last WAL connection. Serialize that final cleanup with opening a replica.
+// No ordinary transaction or network request holds this lock.
+static HANDOFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Store {
     db: Connection,
 }
 impl Store {
+    pub(crate) fn close(self) {
+        let _handoff = HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self);
+    }
     pub fn open(path: Option<&Path>) -> Result<Self> {
+        let _handoff = HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
         let mut db = match path {
             Some(p) => {
                 // The first start has no folder yet. If this fails, opening reports the path.
@@ -334,7 +385,13 @@ impl Store {
             }
             None => Connection::open_in_memory()?,
         };
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        // journal_mode persists. A reconnect must not try to change the journal
+        // while the preceding window is closing its last WAL connection.
+        if path.is_some()
+            && db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))? != "wal"
+        {
+            db.pragma_update(None, "journal_mode", "WAL")?;
+        }
         init(&mut db)?;
         Ok(Self { db })
     }
@@ -522,65 +579,70 @@ impl Store {
         replaces: Option<&str>,
         restores: Option<&str>,
     ) -> Result<()> {
+        self.push_seen(p, replaces, restores, None)
+    }
+    pub(crate) fn push_seen(
+        &mut self,
+        p: &Pending,
+        replaces: Option<&str>,
+        restores: Option<&str>,
+        seen: Option<&Row>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::insert(&tx, p, restores)?;
+        Self::insert(&tx, p, restores, seen)?;
         if let Some(key) = replaces {
             tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
         }
         tx.commit()
     }
-    fn insert(db: &Connection, p: &Pending, restores: Option<&str>) -> Result<()> {
-        // Each edit needs its own base. A pull can replace the replica before
-        // this write gets its turn, including between two delivery attempts.
+    fn insert(
+        db: &Connection,
+        p: &Pending,
+        restores: Option<&str>,
+        seen: Option<&Row>,
+    ) -> Result<()> {
         let mut input = p.input.clone();
         let mut base = p.base_rev.clone();
-        let before = if matches!(p.op.as_str(), "issue.update" | "issue.transition") {
-            db.query_row(
-                "SELECT json FROM replica WHERE kind='issue' AND id=?1 AND rev=?2",
-                params![p.input["id"].as_str(), p.base_rev],
-                |r| {
-                    let row = json(r.get(0)?);
-                    let mut fields = serde_json::Map::new();
-                    if p.op == "issue.transition" {
-                        fields.insert("status".into(), row["status"].clone());
-                    } else if let Some(patch) = p.input["patch"].as_object() {
-                        for k in patch.keys() {
-                            fields.insert(k.clone(), row[k].clone());
+        let mut before = None;
+        if let Some(mut fields) = p.patch() {
+            let id = p.input["id"].as_str();
+            let original = match seen {
+                Some(r) => Some(r.data.clone()),
+                None => db
+                    .query_row(
+                        "SELECT json FROM replica WHERE kind=?1 AND id=?2 AND rev=?3",
+                        params![replacement(&p.op), id, base],
+                        |r| r.get(0).map(json),
+                    )
+                    .optional()?,
+            };
+            // The UI can send two edits before it has seen a new frame.
+            let mut earlier = db.prepare_cached(
+                "SELECT key,op,input,base_rev FROM pending WHERE json_extract(input,'$.id')=?1
+                 AND undo_after=0 ORDER BY order_no",
+            )?;
+            for (k, v) in &mut fields {
+                *v = original.as_ref().map_or(Value::Null, |row| row[k].clone());
+            }
+            for edit in earlier.query_map([id], pending_row)? {
+                let edit = edit?;
+                let Some(patch) = edit.patch() else { continue };
+                for (k, v) in &mut fields {
+                    if let Some(previous) = patch.get(k) {
+                        *v = previous.clone();
+                        if edit.base_rev.parse::<u64>().ok() < base.parse::<u64>().ok() {
+                            base.clone_from(&edit.base_rev);
+                            input["expected"] = Value::String(base.clone());
                         }
                     }
-                    // A second offline edit to the same field starts from the
-                    // first local value, even if neither has been sent yet.
-                    let mut earlier = db.prepare_cached(
-                        "SELECT input,base_rev FROM pending WHERE op IN ('issue.update','issue.transition')
-                         AND json_extract(input,'$.id')=?1 AND json_type(input,'$.evidence') IS NULL
-                         ORDER BY order_no",
-                    )?;
-                    let edits =
-                        earlier.query_map([p.input["id"].as_str()], |r| Ok((json(r.get(0)?),r.get::<_, String>(1)?)))?;
-                    for edit in edits {
-                        let (edit,rev) = edit?;
-                        let patch = edit.get("patch").unwrap_or(&edit);
-                        for (k, value) in &mut fields {
-                            if let Some(previous) = patch.get(k) {
-                                *value = previous.clone();
-                                // The overlay hid this field. The user has never seen
-                                // the newer revision underneath it.
-                                if rev.parse::<u64>().ok() < base.parse::<u64>().ok() {
-                                    base.clone_from(&rev);
-                                    input["expected"] = Value::String(rev.clone());
-                                }
-                            }
-                        }
-                    }
-                    Ok(Value::Object(fields).to_string())
-                },
-            )
-            .optional()?
-        } else {
-            None
-        };
+                }
+            }
+            if original.is_some() {
+                before = Some(Value::Object(fields).to_string());
+            }
+        }
         db.execute(
             "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores)
              VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6)",
@@ -597,9 +659,14 @@ impl Store {
             "SELECT key,op,input,base_rev,coalesce(attempt,key),restores FROM pending ORDER BY order_no",
         )?;
         let mut rows = q.query([])?;
+        let mut waiting = blocked.clone();
         while let Some(row) = rows.next()? {
             let p = pending_row(row)?;
-            if !blocked.contains(p.subject()) {
+            if p.waits_for(&waiting) {
+                if let Some(id) = p.input["id"].as_str() {
+                    waiting.insert(id.to_owned());
+                }
+            } else {
                 return Ok(Some(Delivery {
                     write: p,
                     attempt: row.get(4)?,
@@ -623,22 +690,16 @@ impl Store {
         if undo != Some(false) {
             return Ok(Resolution::Done);
         }
-        let Some(patch) = p.issue_patch() else {
+        let Some(fields) = p.patch().filter(|m| !m.is_empty()) else {
             return Ok(Resolution::Compare);
         };
-        let Some(fields) = patch.as_object().filter(|m| !m.is_empty()) else {
-            return Ok(Resolution::Compare);
-        };
-        if p.input.get("evidence").is_some() {
-            return Ok(Resolution::Compare);
-        }
         if let Some(rev) = rev {
             let values = self
                 .db
                 .query_row(
                     "SELECT before_json,json FROM pending JOIN replica
-             ON kind='issue' AND id=?2 AND rev=?3 WHERE key=?1",
-                    params![p.key, p.subject(), rev],
+             ON kind=?4 AND id=?2 AND rev=?3 WHERE key=?1",
+                    params![p.key, p.subject(), rev, replacement(&p.op)],
                     |r| Ok((r.get::<_, Option<String>>(0)?.map(json), json(r.get(1)?))),
                 )
                 .optional()?;
@@ -649,11 +710,15 @@ impl Store {
                 return Ok(Resolution::Done);
             }
             // Old queues have no saved base. Never guess what the user saw.
-            if before.is_some_and(|old| {
-                fields
-                    .iter()
-                    .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
-            }) {
+            if (replacement(&p.op) == Some("issue")
+                || (matches!(p.op.as_str(), "contact.save" | "note.save")
+                    && p.draft_text().is_some()))
+                && before.is_some_and(|old| {
+                    fields
+                        .iter()
+                        .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
+                })
+            {
                 return Ok(Resolution::Rebase);
             }
         }
@@ -663,7 +728,7 @@ impl Store {
              AND json_type(input,'$.evidence') IS NULL AND undo_after=0",
         )?;
         for next in later.query_map(params![p.key, p.subject()], pending_row)? {
-            if let Some(newer) = next?.issue_patch()
+            if let Some(newer) = next?.patch()
                 && fields.keys().all(|k| newer.get(k).is_some())
             {
                 return Ok(Resolution::Done);
@@ -705,6 +770,7 @@ impl Store {
                 base_rev: "0".into(),
             },
             restores(tx)?.as_deref(),
+            None,
         )
     }
 
@@ -716,7 +782,9 @@ impl Store {
         done: &std::collections::HashMap<String, String>,
         uncertain: &std::collections::HashSet<String>,
     ) -> Result<bool> {
-        let tx = self.db.transaction()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut queued = false;
         for key in keys.iter().rev() {
             if let Some(event) = done.get(key) {
@@ -837,6 +905,7 @@ impl Store {
                 base_rev: rev,
             },
             restores(&tx)?.as_deref(),
+            None,
         )?;
         tx.commit()?;
         Ok(true)
@@ -898,6 +967,149 @@ mod tests {
             rev: rev.into(),
             data: json!({"title": id, "rev": rev}),
         }
+    }
+
+    #[test]
+    fn every_write_and_replica_kind_has_an_outbox_policy() {
+        use std::collections::BTreeSet;
+        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record graph.link memory.embed request.ask request.handoff request.claim request.answer request.takeover request.deliver request.stop request.ack key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
+        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
+        let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
+        assert_eq!(
+            editable
+                .chain(other_writes.split_whitespace())
+                .collect::<BTreeSet<_>>(),
+            zack_proto::OPERATIONS
+                .iter()
+                .filter(|op| op.kind != zack_proto::Kind::Read)
+                .map(|op| op.name)
+                .collect()
+        );
+        assert_eq!(
+            kinds
+                .chain(other_rows.split_whitespace())
+                .collect::<BTreeSet<_>>(),
+            REPLICA_KINDS.split_whitespace().collect()
+        );
+        for &(op, kind) in REPLACEMENTS {
+            let (field, first, last) = match op {
+                "issue.update" => ("title", "First", "Last"),
+                "issue.transition" => ("status", "todo", "done"),
+                "project.save" => ("health", "on_track", "at_risk"),
+                "page.save" => ("markdown", "First", "Last"),
+                "contact.save" => ("company", "First", "Last"),
+                "note.save" => ("text", "First", "Last"),
+                other => panic!("missing replacement case for {other}"),
+            };
+            let mut s = Store::open(None).unwrap();
+            let mut original = row(A, "1");
+            original.kind = kind.into();
+            original.data[field] = json!("Original");
+            s.replace_from(MAIN, std::slice::from_ref(&original), "1", "1", Some("0"))
+                .unwrap();
+            let edit = |key: &str, rev: &str| {
+                let mut input = json!({"id":A,"expected":rev});
+                if op == "issue.update" {
+                    input["patch"][field] = json!(key);
+                } else {
+                    input[field] = json!(key);
+                }
+                Pending {
+                    op: op.into(),
+                    key: key.into(),
+                    input,
+                    base_rev: rev.into(),
+                }
+            };
+            s.push(&edit(first, "1")).unwrap();
+            original.rev = "2".into();
+            original.data[field] = json!("Theirs");
+            s.replace_from(MAIN, &[original], "2", "1", Some("1"))
+                .unwrap();
+            s.push(&edit(last, "2")).unwrap();
+            let pending = s.pending().unwrap();
+            assert_eq!(pending[1].input["expected"], "1", "{op}");
+            assert!(matches!(
+                s.resolve(&pending[1], Some("2")).unwrap(),
+                Resolution::Compare
+            ));
+            assert_eq!(
+                s.next_write(&Default::default())
+                    .unwrap()
+                    .unwrap()
+                    .restores
+                    .as_deref(),
+                Some("0")
+            );
+        }
+    }
+
+    #[test]
+    fn a_note_and_its_correction_wait_for_the_contact() {
+        let mut s = Store::open(None).unwrap();
+        for (key, input) in [
+            (
+                "new",
+                json!({"id":B,"contact":A,"expected":"0","text":"First"}),
+            ),
+            ("edit", json!({"id":B,"expected":"1","text":"Last"})),
+            ("free", json!({"id":C,"expected":"1","text":"Unrelated"})),
+        ] {
+            s.push(&Pending {
+                op: "note.save".into(),
+                key: key.into(),
+                base_rev: input["expected"].as_str().unwrap().into(),
+                input,
+            })
+            .unwrap();
+        }
+        let next = s.next_write(&[A.to_owned()].into()).unwrap().unwrap();
+        assert_eq!(next.write.key, "free");
+    }
+
+    #[test]
+    fn reopening_a_live_replica_does_not_change_its_journal() {
+        let dir = std::env::temp_dir().join(format!("zack-reopen-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("replica.db");
+        let s = Store::open(Some(&path)).unwrap();
+        assert!(
+            s.db.pragma_query_value(None, "busy_timeout", |r| r.get::<_, u32>(0))
+                .unwrap()
+                > 0
+        );
+        std::thread::scope(|scope| {
+            let closing = scope.spawn(move || s.close());
+            let next = Store::open(Some(&path)).unwrap();
+            closing.join().unwrap();
+            assert_eq!(
+                next.db
+                    .pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "wal"
+            );
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_equal_value_needs_no_rebase() {
+        let mut s = Store::open(None).unwrap();
+        let p = Pending {
+            key: "same".into(),
+            op: "issue.update".into(),
+            base_rev: "1".into(),
+            input: json!({"id":A,"expected":"1","patch":{"title":"Same"}}),
+        };
+        s.replace(MAIN, &[row(A, "1")], "1", "1").unwrap();
+        s.push(&p).unwrap();
+        let mut current = row(A, "2");
+        current.data["title"] = json!("Same");
+        s.replace(MAIN, &[current], "2", "1").unwrap();
+        assert!(matches!(
+            s.resolve(&p, Some("2")).unwrap(),
+            Resolution::Done
+        ));
     }
 
     #[test]

@@ -2533,7 +2533,8 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         tx,
         rx,
         sent: 0,
-        restores: None,
+        frame: Frame::default(),
+        hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };
     drop(cmds);
@@ -2553,19 +2554,38 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         tx,
         rx,
         sent: 0,
-        restores: None,
+        frame: Frame::default(),
+        hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };
     let frame = || News::Db(Box::new(project(vec![], today(), None)));
-    out.send((0, frame(), Some("7".into()))).unwrap();
+    out.send((
+        0,
+        frame(),
+        Frame {
+            restores: Some("7".into()),
+            ..Frame::default()
+        },
+    ))
+    .unwrap();
     assert_eq!(handle.drain().len(), 1);
     // The newer replica was published, but skipped because the UI had already edited.
-    out.send((0, frame(), Some("8".into()))).unwrap();
+    out.send((
+        0,
+        frame(),
+        Frame {
+            restores: Some("8".into()),
+            ..Frame::default()
+        },
+    ))
+    .unwrap();
     handle.send("issue.update", "4".into(), edit("One"));
     assert!(handle.drain().is_empty());
     handle.send("issue.update", "4".into(), edit("Two"));
     for _ in 0..2 {
-        assert!(matches!(cmds.try_recv(), Ok(Cmd::Write(_, _, Some(counter))) if counter == "7"));
+        assert!(
+            matches!(cmds.try_recv(), Ok(Cmd::Write(_, _, seen)) if seen.restores.as_deref() == Some("7"))
+        );
     }
 }
 

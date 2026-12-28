@@ -14,8 +14,13 @@ struct Faults {
     cut_comment: bool,
     lose_priority: bool,
     block_updates: bool,
-    // Upgrade fixture for a server from before restore counters.
-    legacy_restore: bool,
+    legacy_pages: bool,
+    block: Option<&'static str>,
+    lose_titles: bool,
+    hold_updates: Option<Arc<tokio::sync::Notify>>,
+    waiting: usize,
+    cut_snapshot: bool,
+    snapshot_cuts: usize,
     attempts: Vec<(String, Bytes, String)>,
     vault_reads: usize,
 }
@@ -49,15 +54,27 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 if path.ends_with("/issue.update") && rules.lock().unwrap().block_updates {
                     return StatusCode::FORBIDDEN.into_response();
                 }
-                if path.ends_with("/issue.update")
-                    && rules.lock().unwrap().legacy_restore
-                    && headers["if-zack-restore"] == "0"
-                {
-                    return (
-                        StatusCode::GONE,
-                        axum::Json(json!({"error":{"code":"cursor_expired"}})),
-                    )
-                        .into_response();
+                let hold = {
+                    let mut r = rules.lock().unwrap();
+                    if r.block.is_some_and(|op| path.ends_with(op)) {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    if r.cut_snapshot
+                        && path.ends_with("/sync")
+                        && uri.query().is_some_and(|q| q.starts_with("since=0&"))
+                    {
+                        r.snapshot_cuts += 1;
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    if path.ends_with("/issue.update") && r.hold_updates.is_some() {
+                        r.waiting += 1;
+                        r.hold_updates.clone()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(hold) = hold {
+                    hold.notified().await;
                 }
                 let response = client
                     .request(method, format!("{origin}{uri}"))
@@ -71,12 +88,8 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 if path.ends_with("/sync") && status.is_success() {
                     // Verify our server before exercising a newer server's additions.
                     serde_json::from_value::<zack_proto::SyncPage>(value.clone()).unwrap();
-                    if value.get("restores").is_none() {
-                        value["restores"] = json!(if rules.lock().unwrap().legacy_restore {
-                            "1"
-                        } else {
-                            "0"
-                        });
+                    if rules.lock().unwrap().legacy_pages {
+                        value.as_object_mut().unwrap().remove("restores");
                     }
                     let row =
                         json!({"kind":"future_object","id":"other-format","rev":"1","data":{}});
@@ -112,6 +125,9 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     return StatusCode::NOT_FOUND.into_response();
                 }
                 if path.ends_with("/issue.update") {
+                    if r.lose_titles && status == StatusCode::OK {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
                     if serde_json::from_slice::<Value>(&body).unwrap()["patch"]["priority"]
                         == "high"
                     {
@@ -626,7 +642,7 @@ async fn privacy_change_replaces_snapshot_without_losing_offline_edits() {
 }
 
 #[tokio::test]
-async fn rejected_drafts_return_with_their_text_after_restart() {
+async fn e_refused_draft_after_escape_and_restart() {
     let stack = Stack::new().await;
     stack.issue("Alpha").await;
     let page = Id::new_v4();
@@ -649,6 +665,18 @@ async fn rejected_drafts_return_with_their_text_after_restart() {
     drop(ui);
     let mut ui = window(&login, &file);
     until(&mut ui, "draft restored", |s| {
+        matches!(s.ov, Some(Overlay::NewIssue))
+    })
+    .await;
+    assert_eq!(ui.state.draft.title.text, title);
+    assert_eq!(ui.state.draft.desc.text, "Details");
+    ui.state.apply(Act::CloseOverlay);
+    ui.state.apply(Act::New(String::new()));
+    assert_eq!(ui.state.draft.desc.text, "Details");
+    ui.state.apply(Act::CloseOverlay);
+    drop(ui);
+    let mut ui = window(&login, &file);
+    until(&mut ui, "draft after Escape", |s| {
         matches!(s.ov, Some(Overlay::NewIssue))
     })
     .await;
@@ -807,6 +835,7 @@ async fn old_creates_are_migrated_without_resending_refused_drafts() {
     );
 }
 
+mod guards;
 mod replay;
 
 #[tokio::test]
@@ -853,9 +882,19 @@ async fn two_windows_can_receive_the_same_receipt() {
 
 #[tokio::test]
 async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revision() {
+    offline_through_restore(false).await;
+}
+
+#[tokio::test]
+async fn s_legacy_queue_offline_through_a_restore() {
+    offline_through_restore(true).await;
+}
+
+async fn offline_through_restore(legacy: bool) {
     let stack = Stack::new().await;
     stack.issue("Original").await;
     let (mut login, rules) = intercept(&stack).await;
+    rules.lock().unwrap().legacy_pages = legacy;
     let upstream = login.origin.clone();
     let (port, proxy) = relay(&upstream, 0).await;
     login.origin = format!("http://127.0.0.1:{port}");
@@ -867,29 +906,19 @@ async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revis
     assert!(proxy.await.unwrap_err().is_cancelled());
     edit_title(&mut ui, "Z-1", "Local text");
     ui.state.apply(Act::Priority(vec!["Z-1".into()], 3));
-    until(&mut ui, "queued", |s| s.offline && s.queued == 2).await;
+    ui.state.apply(Act::Status(vec!["Z-1".into()], St::Working));
+    until(&mut ui, "queued", |s| s.offline && s.queued == 3).await;
     drop(ui);
 
     // Reproduce a restore that reuses both the issue revision and the cursor.
-    let supports_restore = stack
-        .get("/api/v1/sync?since=0&limit=500")
-        .await
-        .is(200)
-        .json()
-        .get("restores")
-        .is_some();
+    rules.lock().unwrap().legacy_pages = false;
     let mut tx = stack.pool.begin().await.unwrap();
     sqlx::query("UPDATE issues SET title='Restored' WHERE workspace_id=$1 AND number=1")
         .bind(stack.ws)
         .execute(&mut *tx)
         .await
         .unwrap();
-    let bump = if supports_restore {
-        "UPDATE workspaces SET restores=restores+1,access_epoch=access_epoch+1 WHERE id=$1"
-    } else {
-        rules.lock().unwrap().legacy_restore = true;
-        "UPDATE workspaces SET access_epoch=access_epoch+1 WHERE id=$1"
-    };
+    let bump = "UPDATE workspaces SET restores=restores+1,access_epoch=access_epoch+1 WHERE id=$1";
     sqlx::query(bump)
         .bind(stack.ws)
         .execute(&mut *tx)
@@ -907,7 +936,7 @@ async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revis
     .await;
     let cache = Store::open(Some(&file)).unwrap();
     let conflicts = cache.conflicts().unwrap();
-    assert_eq!(conflicts.len(), 2);
+    assert_eq!(conflicts.len(), 3);
     assert!(conflicts.iter().all(|c| c.2["code"] == "cursor_expired"));
     assert_eq!(
         stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
@@ -931,7 +960,20 @@ async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revis
             .any(|e| e.text.as_deref() == Some("Change priority to high"))
     );
     ui.state.apply(Act::CloseOverlay);
-    until(&mut ui, "both reviewed", |_| {
+    until(
+        &mut ui,
+        "status",
+        |s| matches!(&s.ov, Some(Overlay::Conflict(p)) if p.key == conflicts[2].0),
+    )
+    .await;
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Change status to Working"))
+    );
+    ui.state.apply(Act::CloseOverlay);
+    until(&mut ui, "all reviewed", |_| {
         cache.conflicts().unwrap().is_empty()
     })
     .await;
