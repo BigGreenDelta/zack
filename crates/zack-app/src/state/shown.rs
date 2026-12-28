@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The moment. The second half of a double click and a key typed ahead were meant for whatever was
 /// there before.
 const SETTLE: f64 = 0.4;
+/// Where a pane has more, this much of its edge fades out. Text in there does not count as seen.
+pub const FADE: f32 = 16.0;
 
 const NEW: &str = "Not counted. This question has only just appeared.";
 const CHANGED: &str = "Not counted. This question has just changed.";
@@ -19,7 +21,7 @@ const BROKEN: &str = "Not counted. Your reply was interrupted. Press Esc to go o
 const CUT: &str = "Not counted. This window is too small to show all of the question.";
 const REST: &str = "Not counted. You have not seen all of the question. Read on first.";
 const END: &str = "Not counted. The end of the question has only just come into sight.";
-const DRAFT: &str = "This question has changed. Read it, then press Enter to send.";
+const DRAFT: &str = "This question may have changed. Read it, then press Enter to send.";
 
 /// One version of one question.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +70,8 @@ struct Line {
     next: Option<[f32; 4]>,
     /// This is its first measurement since the card appeared.
     new: bool,
+    /// It is in the part above the answers that scrolls by itself in a low window.
+    part: bool,
 }
 /// The version of the card and the place on it.
 type Slot = (u64, String);
@@ -89,6 +93,10 @@ pub(super) struct Sight {
     /// them all from one layout. A line of one layout in the pane of another was never on screen.
     lines: HashMap<Slot, Line>,
     pane: Option<[f32; 4]>,
+    /// The part above the answers, where it scrolls by itself.
+    part: Option<[f32; 4]>,
+    /// The whole card, also what of it is beyond the edges of the pane.
+    whole: Option<[f32; 4]>,
     /// Some text is cut off.
     cut: bool,
     /// Some text has not been in sight yet.
@@ -120,6 +128,8 @@ impl Default for Sight {
             read: HashMap::new(),
             lines: HashMap::new(),
             pane: None,
+            part: None,
+            whole: None,
             cut: false,
             unread: false,
             done: HashMap::new(),
@@ -263,28 +273,35 @@ impl State {
                 tx.live_only();
             })
     }
-    /// What draws the texts of this version of a question.
-    pub fn sheet(&self, a: &Ask) -> Sheet<'_> {
+    /// What draws the texts of this version of a question. `part`: those above the answers in a low
+    /// window.
+    pub fn sheet(&self, a: &Ask, part: bool) -> Sheet<'_> {
         Sheet {
             s: self,
+            part,
             print: self.card(a).print,
         }
     }
-    /// The pane that the card scrolls in. Beyond its edges nobody sees anything.
-    pub fn frame(&self, pane: El) -> El {
-        pane.on_layout_tx(|s: &mut State, rect, tx: &mut Tx| {
-            if s.sight.pane.is_none_or(|r| moved(r, rect)) {
+    /// The pane that the card scrolls in, or the part of the card that scrolls by itself. Beyond its
+    /// edges nobody sees anything.
+    pub fn frame(&self, pane: El, part: bool) -> El {
+        pane.on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| {
+            let known = if part { s.sight.part } else { s.sight.pane };
+            if known.is_none_or(|r| moved(r, rect)) {
                 s.measure(tx);
             }
             tx.live_only();
         })
     }
-    /// Its key.
+    /// Their keys.
     pub fn pane(&self) -> String {
         format!("card-{}", self.item.as_deref().unwrap_or_default())
     }
+    pub fn part(&self) -> String {
+        format!("question-{}", self.item.as_deref().unwrap_or_default())
+    }
     /// Layout moved something. Its reports come one by one, so none of them is judged by itself: what
-    /// counts is read from the finished layout, the pane and every text at once.
+    /// counts is read from the finished layout, the panes and every text at once.
     fn measure(&self, tx: &mut Tx) {
         for slot in self.sight.lines.keys() {
             let at = slot.clone();
@@ -295,17 +312,29 @@ impl State {
                 tx.live_only();
             });
         }
-        tx.read_layout(self.pane(), |s: &mut State, pane, tx| s.measured(pane, tx));
+        tx.read_layout(self.part(), |s: &mut State, rect, tx| {
+            s.sight.part = rect;
+            tx.live_only();
+        });
+        tx.read_layout("decision", |s: &mut State, rect, tx| {
+            s.sight.whole = rect;
+            tx.live_only();
+        });
+        // Where a layout is read there is no clock, and it does not say whether the window is hidden.
+        let (now, visible) = (tx.clock(), tx.window_visible());
+        tx.read_layout(self.pane(), move |s: &mut State, pane, tx| {
+            s.measured(pane, now, visible, tx);
+        });
     }
     /// What is in sight now, and whether a text is cut off. If that has changed, other answers stand
     /// there, and no key that was on its way to the ones before may hit them.
-    fn measured(&mut self, pane: Option<[f32; 4]>, tx: &mut Tx) {
+    fn measured(&mut self, pane: Option<[f32; 4]>, now: f64, visible: bool, tx: &mut Tx) {
         let Some(pane) = pane else {
             return tx.live_only();
         };
-        let (was, now) = ((self.sight.cut, self.sight.unread), tx.clock());
+        let was = (self.sight.cut, self.sight.unread);
         self.sight.lay(pane, now);
-        if !self.covered() && tx.window_visible() {
+        if !self.covered() && visible {
             self.sight.look(now + SETTLE);
         }
         self.sight.judge();
@@ -324,11 +353,23 @@ impl State {
     pub fn read_on(&mut self, tx: &mut Tx) {
         let next = self.sight.lines().filter_map(|(at, l)| {
             let ([_, y, _, _], from) = (l.rect?, l.unseen()?);
-            Some((y + from, from, at))
+            Some((!l.part, y + from, from, at))
         });
-        let next = next.min_by(|a, b| a.0.total_cmp(&b.0));
-        if let (Some((_, from, at)), Some(pane)) = (next, self.sight.pane) {
-            tx.scroll_key_to(key(at), pane[3] * 0.1 - from);
+        // What is above the answers comes first, however far down it is in its own pane.
+        let next = next.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let Some((answers, _, from, at)) = next else {
+            return;
+        };
+        let pane = if answers {
+            self.sight.pane
+        } else {
+            self.sight.part
+        };
+        if let Some([_, _, _, h]) = pane {
+            if !answers {
+                tx.scroll_key_to(self.part(), FADE);
+            }
+            tx.scroll_key_to(key(at), (h * 0.1).max(FADE) - from);
         }
     }
     /// Not all of this question can be read here.
@@ -361,6 +402,8 @@ impl State {
             },
             Some(s) if s.card == *card && !s.changed => Err(NEW),
             Some(s) if s.card.id == card.id => Err(CHANGED),
+            // One pane, and the list is in it.
+            None if self.listing => Err(COVERED),
             _ => Err(NEW),
         }
     }
@@ -584,6 +627,7 @@ fn key((print, slot): &Slot) -> String {
 /// Draws the texts of one version of a question.
 pub struct Sheet<'a> {
     pub s: &'a State,
+    part: bool,
     print: u64,
 }
 impl Sheet<'_> {
@@ -593,7 +637,10 @@ impl Sheet<'_> {
     pub fn text(&self, slot: &str, words: &str, style: TextStyle, ink: Color) -> El {
         let mut h = DefaultHasher::new();
         words.hash(&mut h);
-        let at: Slot = (self.print, format!("{slot}-{:x}", h.finish()));
+        let part = self.part;
+        // In another pane it is another text, or it would keep what was in sight there.
+        let pane = if part { "part-" } else { "" };
+        let at: Slot = (self.print, format!("{pane}{slot}-{:x}", h.finish()));
         let (new, left, text) = (at.clone(), at.clone(), words.to_owned());
         let on = self.s.item.clone();
         rune::text(words.to_owned())
@@ -603,7 +650,7 @@ impl Sheet<'_> {
             .shrink()
             .key(key(&at))
             .on_mount(move |s: &mut State, tx: &mut Tx| {
-                let line = Line::new(text.clone(), style);
+                let line = Line::new(text.clone(), style, part);
                 s.sight.lines.insert(new.clone(), line);
                 tx.live_only();
             })
@@ -627,7 +674,7 @@ impl Sheet<'_> {
     }
 }
 impl Line {
-    fn new(text: String, style: TextStyle) -> Self {
+    fn new(text: String, style: TextStyle, part: bool) -> Self {
         Self {
             text,
             style,
@@ -638,6 +685,7 @@ impl Line {
             seen: vec![],
             from: None,
             new: true,
+            part,
         }
     }
     /// Takes over where the finished layout put it.
@@ -737,13 +785,37 @@ impl Sight {
         self.pane = Some(pane);
         self.lines.values_mut().for_each(|l| l.lay(now));
     }
+    /// Where text can be read: inside its pane, and not where the edge fades because there is more.
+    fn view(&self, part: bool) -> Option<[f32; 4]> {
+        let clear = |[x, y, w, h]: [f32; 4], top: f32, end: f32| {
+            let up = (y - top).clamp(0.0, FADE);
+            [x, y + up, w, h - up - (end - y - h).clamp(0.0, FADE)]
+        };
+        let [_, y, _, h] = self.whole?;
+        let pane = clear(self.pane?, y, y + h);
+        if !part {
+            return Some(pane);
+        }
+        let texts = self
+            .lines()
+            .filter(|(_, l)| l.part)
+            .filter_map(|(_, l)| l.rect);
+        let ends = |(top, end): (f32, f32), [_, y, _, h]: [f32; 4]| (top.min(y), end.max(y + h));
+        let (top, end) = texts.fold((f32::MAX, f32::MIN), ends);
+        let [x, y, w, h] = clear(self.part?, top, end);
+        let (from, to) = (y.max(pane[1]), (y + h).min(pane[1] + pane[3]));
+        Some([x, from, w, to - from])
+    }
     /// Every text that is in sight now. One that was so from the start costs no wait of its own.
     fn look(&mut self, from: f64) {
-        let (Some(pane), Some(print)) = (self.pane, self.on_screen().map(|c| c.print)) else {
+        let Some(print) = self.on_screen().map(|c| c.print) else {
             return;
         };
+        let (pane, part) = (self.view(false), self.view(true));
         for (_, l) in self.lines.iter_mut().filter(|(at, _)| at.0 == print) {
-            l.look(pane, if l.new { 0.0 } else { from });
+            if let Some(view) = if l.part { part } else { pane } {
+                l.look(view, if l.new { 0.0 } else { from });
+            }
         }
     }
     fn judge(&mut self) {
