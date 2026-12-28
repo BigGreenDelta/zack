@@ -3,10 +3,16 @@ use super::*;
 use zack_proto::CommentEditInput;
 
 pub(super) fn routes() -> Router<Arc<App>> {
-    Router::new().route(
-        "/issues/{id}/comments/{comment}",
-        routing::get(comment).post(comment),
-    )
+    Router::new()
+        .route("/issues/{id}/details", routing::get(details).post(details))
+        .route(
+            "/issues/{id}/comments/{comment}",
+            routing::get(comment).post(comment),
+        )
+}
+
+async fn details(State(app): AppRef, Path(issue): Path<Id>, request: Request) -> Response {
+    editor(app, issue, None, request).await
 }
 
 async fn comment(
@@ -14,9 +20,29 @@ async fn comment(
     Path((issue, id)): Path<(Id, Id)>,
     request: Request,
 ) -> Response {
+    editor(app, issue, Some(id), request).await
+}
+
+async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request) -> Response {
     let run = async {
-        let path = format!("/issues/{issue}/comments/{id}");
-        let back = format!("/issues/{issue}#comments");
+        let (path, back, heading, label, save, required) = match comment {
+            Some(id) => (
+                format!("/issues/{issue}/comments/{id}"),
+                format!("/issues/{issue}#comments"),
+                "Edit comment",
+                "Your text",
+                "Save comment",
+                " required",
+            ),
+            None => (
+                format!("/issues/{issue}/details"),
+                format!("/issues/{issue}"),
+                "Edit issue",
+                "Details",
+                "Save issue",
+                "",
+            ),
+        };
         let post = request.method() == axum::http::Method::POST;
         let (mut parts, form) = if post {
             submitted(&app, request).await?
@@ -28,39 +54,69 @@ async fn comment(
             let p = caller.principal;
             let mut tx = app.scoped(p.workspace, p.actor).await?;
             let viewer = Viewer::load(&mut tx, p).await?;
-            let (body, rev): (String, i64) = sqlx::query_as(&format!(
-                "SELECT c.body,c.rev FROM comments c WHERE c.workspace_id=$1 AND c.author_id=$2
-                 AND c.issue_id=$5 AND c.id=$6 AND c.archived_at IS NULL AND {}",
-                open_sql("'issue'", "c.issue_id")
-            ))
-            .bind(p.workspace)
-            .bind(p.actor)
-            .bind(viewer.owner)
-            .bind(viewer.delegated)
-            .bind(issue)
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?
-            .ok_or(ErrorCode::NotFound)?;
-            let draft = if post { &text } else { &body };
-            let current = if post && draft != &body {
-                format!("<h2>Current comment</h2><pre>{}</pre>", tagless(&body))
-            } else {
-                String::new()
+            let sql = match comment {
+                Some(_) => format!(
+                    "SELECT NULL::text,c.body,c.rev FROM comments c WHERE c.workspace_id=$1 AND c.author_id=$2
+                     AND c.issue_id=$5 AND c.id=$6 AND c.archived_at IS NULL AND {}",
+                    open_sql("'issue'", "c.issue_id")
+                ),
+                None => format!(
+                    "SELECT i.title,coalesce(i.body,''),i.rev FROM issues i
+                     WHERE i.workspace_id=$1 AND i.id=$5 AND {}",
+                    open_sql("'issue'", "i.id")
+                ),
             };
+            let mut query = sqlx::query_as(&sql)
+                .bind(p.workspace)
+                .bind(p.actor)
+                .bind(viewer.owner)
+                .bind(viewer.delegated)
+                .bind(issue);
+            if let Some(id) = comment {
+                query = query.bind(id);
+            }
+            let (title, body, rev): (Option<String>, String, i64) = query
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .ok_or(ErrorCode::NotFound)?;
+            let draft = if post { &text } else { &body };
+            let mut current = String::new();
+            let mut title_field = String::new();
+            if let Some(title) = title {
+                let typed = if post { &form.title } else { &title };
+                if typed != &title {
+                    let _ = write!(current, "<h2>Current title</h2><p>{}</p>", tagless(&title));
+                }
+                title_field = format!(
+                    r#"<label class="f">Title<input class="t" name="title" value="{}" required></label>"#,
+                    tagless(typed)
+                );
+            }
+            if post && draft != &body {
+                let what = if comment.is_some() {
+                    "comment"
+                } else {
+                    "details"
+                };
+                let _ = write!(
+                    current,
+                    "<h2>Current {what}</h2><pre>{}</pre>",
+                    tagless(&body)
+                );
+            }
             let main = format!(
-                r#"<article class="card">{}<h1>Edit comment</h1>{current}{}<input type="hidden" name="rev" value="{rev}"><label class="f">Your text<textarea class="t" rows="6" name="text" required>
-{}</textarea></label><button class="p">Save comment</button> <a href="{back}">Cancel</a></form></article>"#,
+                r#"<article class="card">{}<h1>{heading}</h1>{current}{}<input type="hidden" name="rev" value="{rev}">{title_field}<label class="f">{label}<textarea class="t" rows="6" name="text"{required}>
+{}</textarea></label><button class="p">{save}</button> <a href="{back}">Cancel</a></form></article>"#,
                 note((!message.is_empty()).then_some(message)),
                 opening(&app, caller, &path),
                 tagless(draft)
             );
             Ok(shell(
                 status,
-                "Edit comment",
+                heading,
                 "",
-                current.len() + 6 * draft.len(),
+                current.len() + title_field.len() + 6 * draft.len(),
                 &main,
             ))
         };
@@ -78,19 +134,38 @@ async fn comment(
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
             return draw(&caller, 403, OLD).await;
         }
-        let body = text.trim();
-        if body.is_empty() {
-            return draw(&caller, 400, "Write a comment first.").await;
-        }
-        if let Some(wrong) = too_long(body, TEXT) {
+        if let Some(wrong) = too_long(&text, TEXT) {
             return draw(&caller, 413, &wrong).await;
         }
-        let input = Input::CommentEdit(Box::new(CommentEditInput {
-            id,
-            expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
-            body: body.into(),
-        }));
+        let expected = form.rev.ok_or(ErrorCode::InvalidInput)?;
+        let input = if let Some(id) = comment {
+            if text.trim().is_empty() {
+                return draw(&caller, 400, "Write a comment first.").await;
+            }
+            Input::CommentEdit(Box::new(CommentEditInput {
+                id,
+                expected,
+                body: text.clone(),
+            }))
+        } else {
+            let title = form.title.trim();
+            if title.is_empty() {
+                return draw(&caller, 400, "Give the issue a title.").await;
+            }
+            if let Some(wrong) = too_long(title, TITLE) {
+                return draw(&caller, 413, &wrong).await;
+            }
+            let body = (!text.trim().is_empty()).then_some(&text);
+            let patch = json!({"title":title,"body":body});
+            Input::IssueUpdate(Box::new(IssueUpdateInput {
+                id: issue,
+                expected,
+                patch: serde_json::from_value(patch).map_err(|_| ErrorCode::InvalidInput)?,
+                evidence: None,
+            }))
+        };
         match write(&app, &caller, &form, input).await {
+            Ok(reply) if reply.staged() => draw(&caller, 200, APPROVAL).await,
             Ok(_) => Ok(redirect(&back)),
             Err(ErrorCode::NotFound | ErrorCode::Forbidden) => Err(ErrorCode::NotFound),
             Err(ErrorCode::InvalidInput) => draw(&caller, 400, "Change the text first.").await,

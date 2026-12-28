@@ -396,3 +396,50 @@ async fn links_use_the_source_revision_and_both_issues_must_be_visible() {
     link(&cookie, a, "3", "blocks", false).await.is(404);
     link(&cookie, a, "45", "blocks", false).await.is(404);
 }
+
+#[tokio::test]
+async fn editing_title_and_details_checks_access_and_revision_and_can_clear_details() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let id = lab.put_issue(mara, 1, "Ink", "private").await;
+    let path = format!("/issues/{id}/details");
+    lab.get(&path, &other).await.is(404);
+    let form = async || lab.get(&path, &cookie).await.is(200);
+    let save = async |page: &Res, title: &str, text: &str| {
+        let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("rev", &rev),
+            ("title", title),
+            ("text", text),
+        ];
+        lab.submit(&path, &cookie, &fields).await
+    };
+    let first = form().await;
+    check_page("edit issue", &first);
+    assert!(first.body.contains("Body of Ink"));
+    let stale = form().await;
+    save(&first, "  ", "Draft").await.is(400);
+    save(&first, &"x".repeat(181), "Draft").await.is(413);
+    save(&first, "Paper", &"x".repeat(4001)).await.is(413);
+    save(&first, "Paper", "First\r\n</textarea>").await.is(303);
+    let conflict = save(&stale, "Ink again", "<Draft>").await.is(409);
+    for text in [
+        "Paper",
+        "First\n&lt;/textarea&gt;",
+        "Ink again",
+        "&lt;Draft&gt;",
+    ] {
+        assert!(conflict.body.contains(text), "{text}");
+    }
+    save(&conflict, "Checked", "").await.is(303);
+    let saved: (String, Option<String>, String) =
+        sqlx::query_as("SELECT title,body,scope FROM issues WHERE id=$1")
+            .bind(id)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, ("Checked".into(), None, "private".into()));
+}
