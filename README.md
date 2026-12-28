@@ -103,6 +103,8 @@ An agent asks for a key by name, for a limited time. You release it in the brows
 </picture>
 </p>
 
+For a web API, the agent needs no value at all. You name the one host a key is for, Zack makes the call itself, only to that host, and the agent gets the answer. A command that needs the value itself still runs with `zack keys run`.
+
 Zack cannot stop a command from misusing a key it was given. Store keys that can do only what the agent needs.
 
 ## One list and one wiki for everybody
@@ -186,4 +188,4 @@ Now any agent can ask any of you: "Ask Ben in Zack whether we can deploy today."
 
 [Use it](docs/use.md) · [Build on it](docs/build.md) · [Send a change](.github/CONTRIBUTING.md) · [Report a security problem](https://github.com/duozokker/zack/security/advisories/new)
 
-You say it *tsack*. It is German for "just like that". There is no AI inside. You bring your own agents. [MIT license](LICENSE).
+You say it *tsack*. It is German for "just like that". You bring your own agents. [MIT license](LICENSE).

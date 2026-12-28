@@ -69,10 +69,18 @@ On a phone, open your server in the browser. There you can read and decide.
 ## Give agents a key
 
 1. Open **Keys** in the browser, at `/keys` on your server, and make a collection, which is a group of keys. Tick who may ask for its keys and who may release them. At first only you may release them.
-2. Add the key there. Its value never goes through a chat.
+2. Add the key there. Its value never goes through a chat. If it is for a web API, open **Where may it be used** and enter the one host it is for, like `api.stripe.com`.
 3. Tell the agent the name. It asks for the key, for 15 minutes, 30 minutes, 1, 8 or 24 hours, on one computer. You see that time and approve or reject.
 
-Then the agent runs a command with it:
+With a host, the agent does not get the value, unless it asks to see it and you approve that. It tells Zack what to call:
+
+```sh
+zack keys call payments/STRIPE_KEY POST /v1/refunds -d charge=ch_1
+```
+
+Zack adds the key, makes the call from the server, only over HTTPS and only to that host, and gives the agent the answer without the key in it. The agent can still do at that host whatever the key allows, until its time is over.
+
+This does not cover a command that needs the value itself, like a deploy tool. Leave the host empty for such a key. Then the agent runs the command with it:
 
 ```sh
 zack keys run mail/MAIL_API_KEY -- ./send
