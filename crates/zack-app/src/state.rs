@@ -6,7 +6,7 @@ use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
 use crate::theme::{Accent, Bead, Theme};
-use crate::{demo, icons, sync};
+use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -15,11 +15,13 @@ use zack_proto::card::Card;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+pub mod lists;
 mod shown;
 mod target;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
+use lists::{By, Group};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
 
@@ -44,6 +46,7 @@ pub enum Prop {
     Status,
     Priority,
     Who,
+    Due,
     Project,
     Lead,
     Target,
@@ -271,12 +274,17 @@ pub enum Act {
     Pick(String),
     PickTo(String),
     Unselect,
-    BulkMenu(Prop),
-    PropMenu(Prop, String),
+    Peek(String),
+    PropMenu(Prop, Vec<String>),
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
     Move(Vec<String>, String),
+    Due(Vec<String>, Option<chrono::NaiveDate>),
+    /// Type the day into Cmd K.
+    OtherDay(Vec<String>),
+    Cancel(Vec<String>),
+    ArchiveProject(String),
     Block(String, String),
     Ask(String),
     Approve(String),
@@ -284,7 +292,11 @@ pub enum Act {
     UndoActivity(String, usize),
     EditComment(String),
     Comment,
-    Fold(St),
+    /// Writes the n-th name of [`State::mentions`] into the comment.
+    Mention(usize),
+    Fold(Group),
+    GroupBy(By),
+    SortBy(By),
     Listing,
     FoldQuiet,
     Board(bool),
@@ -503,7 +515,9 @@ pub struct State {
     pub menu_lost: bool,
     /// Somebody was writing when news took the field away or a dialog came over it.
     cut_off: Option<caret::CutOff>,
-    pub fold: HashSet<St>,
+    pub fold: HashSet<Group>,
+    pub group: By,
+    pub sort: By,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
     pub listing: bool,
@@ -541,14 +555,16 @@ pub struct State {
     /// The card in the hand.
     pub lift: Option<String>,
     /// The issue that was just dropped, and the column it was dropped on.
-    pub landing: Option<(String, St)>,
-    pub drop_on: Option<St>,
+    pub landing: Option<(String, Group)>,
+    pub drop_on: Option<Group>,
     pub contacts: Contacts,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
     full: Option<(String, Card)>,
     pub comment: TextEdit,
+    /// The marked name under the "@" of a comment.
+    pub mention: Option<usize>,
     /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
     comment_on: String,
     comments: HashMap<String, TextEdit>,
@@ -703,7 +719,9 @@ impl State {
             sel: BTreeSet::new(),
             menu_lost: false,
             cut_off: None,
-            fold: HashSet::from([St::Done]),
+            fold: HashSet::from([Group::Status(St::Done)]),
+            group: By::Status,
+            sort: By::Priority,
             fold_quiet: true,
             listing: false,
             open: None,
@@ -735,6 +753,7 @@ impl State {
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
+            mention: Some(0),
             comment_on: String::new(),
             comments: HashMap::new(),
             query: TextEdit::default(),
@@ -865,31 +884,6 @@ impl State {
     /// The issues the current screen is about.
     pub fn pool(&self) -> Vec<&Issue> {
         self.db.issues.iter().filter(|i| self.shows(i)).collect()
-    }
-    /// Where the issues of this screen stand in the database, one list per state in [`St::ORDER`].
-    pub fn by_state(&self) -> [Vec<usize>; 6] {
-        let mut out: [Vec<usize>; 6] = Default::default();
-        let all = self.db.issues.iter().enumerate();
-        for (n, i) in all.filter(|(_, i)| self.shows(i)) {
-            if let Some(at) = St::ORDER.iter().position(|st| *st == i.st) {
-                out[at].push(n);
-            }
-        }
-        out
-    }
-    /// Issues in the order they are drawn, folded groups left out.
-    pub fn ordered(&self) -> Vec<&Issue> {
-        let folds = |st: St| self.fold.contains(&st) && (!self.is_board() || st == St::Done);
-        let groups = St::ORDER.into_iter().zip(self.by_state());
-        groups
-            .filter(|(st, _)| !folds(*st))
-            .flat_map(|(_, group)| group)
-            .map(|n| &self.db.issues[n])
-            .collect()
-    }
-    /// The IDs of [`State::ordered`].
-    pub fn order(&self) -> Vec<String> {
-        self.ordered().into_iter().map(|i| i.id.clone()).collect()
     }
     fn first(&self) -> String {
         self.ordered()
@@ -1366,9 +1360,7 @@ impl State {
             ),
             Prop::Who => (
                 "Assign to",
-                d.who
-                    .iter()
-                    .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
+                self.helpers()
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1379,7 +1371,7 @@ impl State {
                     .map(|p| item(Glyph::Bead(p.bead), &p.name, &p.id))
                     .collect(),
             ),
-            Prop::Lead => (
+            Prop::Lead | Prop::Due => (
                 "Lead",
                 d.who
                     .iter()
@@ -1411,37 +1403,61 @@ impl State {
             ),
         }
     }
-    fn issue_menu(&mut self, p: Prop, ids: Vec<String>, anchor: &str) {
-        if ids.is_empty() {
-            return;
-        }
-        let now = match &ids[..] {
-            [one] => self.db.issue(one).map(|i| match p {
-                Prop::Status => i.st.name().into(),
-                Prop::Priority => i.prio.to_string(),
-                Prop::Who => i.who.clone(),
-                _ => i.project.clone(),
-            }),
+    /// People, and the agents that are here.
+    fn helpers(&self) -> impl Iterator<Item = &Who> {
+        let d = &self.db;
+        d.who
+            .iter()
+            .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
+    }
+    fn issue_items(&self, p: Prop, ids: &[String]) -> (&'static str, Vec<MenuItem>) {
+        let one = match ids {
+            [one] => self.db.issue(one),
             _ => None,
         };
-        let (title, items) = self.pick_items(p, now, |v| match p {
-            Prop::Status => Act::Status(
-                ids.clone(),
-                St::ORDER
-                    .into_iter()
-                    .find(|s| s.name() == v)
-                    .unwrap_or(St::Todo),
-            ),
-            Prop::Priority => Act::Priority(ids.clone(), v.parse().unwrap_or(0)),
-            Prop::Who => Act::Assign(ids.clone(), v),
-            _ => Act::Move(ids.clone(), v),
+        if p == Prop::Due {
+            let now = one
+                .and_then(|i| i.due.as_ref())
+                .map(|d| self.db.timeline.date(d.day));
+            return ("Due date", self.due_items(ids, now));
+        }
+        let now = one.map(|i| match p {
+            Prop::Status => i.st.name().into(),
+            Prop::Priority => i.prio.to_string(),
+            Prop::Who => i.who.clone(),
+            _ => i.project.clone(),
         });
-        let what = match &ids[..] {
-            [one] => self.db.called(one),
-            _ => format!("{} issues", ids.len()),
-        };
-        let title = format!("{title}, {what}");
-        self.menu(About::Issues(p, ids), &title, anchor, items);
+        self.pick_items(p, now, |v| {
+            let ids = ids.to_vec();
+            let st = || St::ORDER.into_iter().find(|s| s.name() == v);
+            match p {
+                Prop::Status => Act::Status(ids, st().unwrap_or(St::Todo)),
+                Prop::Priority => Act::Priority(ids, v.parse().unwrap_or(0)),
+                Prop::Who => Act::Assign(ids, v),
+                _ => Act::Move(ids, v),
+            }
+        })
+    }
+    /// The actions of a thing for a menu of its own, from this group on.
+    fn action_items(&self, on: &actions::On, from: u8) -> Vec<MenuItem> {
+        let rows = actions::rows(self, on).into_iter();
+        rows.filter(|r| r.group >= from)
+            .map(|r| MenuItem {
+                glyph: r.glyph,
+                text: r.name,
+                on: false,
+                act: r.act,
+            })
+            .collect()
+    }
+    /// What an action that only opens a menu offers there.
+    pub fn choices(&self, act: &Act) -> Vec<MenuItem> {
+        match act {
+            Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
+            Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
+            Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
+            _ => vec![],
+        }
     }
 
     /// Write inspector text back once the person leaves the field.
@@ -1547,12 +1563,17 @@ impl State {
             Act::Open(i) => Act::Open(id(i)),
             Act::Pick(i) => Act::Pick(id(i)),
             Act::PickTo(i) => Act::PickTo(id(i)),
-            Act::PropMenu(p, i) => Act::PropMenu(p, id(i)),
+            Act::Peek(i) => Act::Peek(id(i)),
+            Act::PropMenu(p, i) => Act::PropMenu(p, all(i)),
             Act::Status(i, v) => Act::Status(all(i), v),
             Act::Priority(i, v) => Act::Priority(all(i), v),
             Act::Assign(i, v) => Act::Assign(all(i), v),
             Act::Move(i, v) => Act::Move(all(i), project(v)),
+            Act::Due(i, v) => Act::Due(all(i), v),
+            Act::OtherDay(i) => Act::OtherDay(all(i)),
+            Act::Cancel(i) => Act::Cancel(all(i)),
             Act::OpenProject(p) => Act::OpenProject(project(p)),
+            Act::ArchiveProject(p) => Act::ArchiveProject(project(p)),
             Act::Block(a, b) => Act::Block(id(a), id(b)),
             Act::Ask(i) => Act::Ask(id(i)),
             Act::Approve(i) => Act::Approve(id(i)),
@@ -1839,6 +1860,37 @@ impl State {
         }
         self.repair();
         self.say("Undone", ToastAct::None);
+    }
+    /// Whom the "@" before the caret of the comment can mean, and where it stands.
+    pub fn mentions(&self) -> Option<(usize, Vec<&Who>)> {
+        self.mention?;
+        let c = Some(&self.comment).filter(|c| c.focused)?;
+        let before = c.text.get(..c.focus)?;
+        let (head, name) = before.rsplit_once('@')?;
+        let starts = head.is_empty() || head.ends_with(char::is_whitespace);
+        let name = name.to_lowercase();
+        // A whole name and a space: that one is written.
+        let whole = |w: &Who| name.starts_with(&format!("{} ", w.name.to_lowercase()));
+        if !starts || name.starts_with(char::is_whitespace) || self.helpers().any(whole) {
+            return None;
+        }
+        let who = self.helpers();
+        let who = who.filter(|w| w.name.to_lowercase().contains(&name));
+        let who: Vec<_> = who.take(6).collect();
+        (!who.is_empty()).then_some((head.len(), who))
+    }
+    fn write_mention(&mut self, n: usize) {
+        let Some((at, who)) = self.mentions() else {
+            return;
+        };
+        let Some(name) = who.get(n).map(|w| format!("@{} ", w.name)) else {
+            return;
+        };
+        self.comment
+            .text
+            .replace_range(at..self.comment.focus, &name);
+        self.comment.set_caret(at + name.len());
+        self.mention = Some(0);
     }
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
@@ -2141,10 +2193,10 @@ impl State {
         if self.ov.is_some() {
             return;
         }
-        let Some((id, st)) = self.landing.take() else {
+        let Some((id, g)) = self.landing.take() else {
             return;
         };
-        if self.db.issue(&id).is_some_and(|i| i.st == st) {
+        if self.db.issue(&id).is_some_and(|i| self.group_of(i) == g) {
             self.sound(Sound::Drop);
         }
     }
@@ -2965,22 +3017,48 @@ impl State {
                 self.go_to(id);
             }
             Act::Unselect => self.sel.clear(),
-            Act::BulkMenu(p) => {
-                let ids = self.sel.iter().cloned().collect();
-                self.issue_menu(p, ids, &format!("bulk-{p:?}"));
+            Act::Peek(id) => self.ov = Some(Overlay::Peek { id }),
+            Act::PropMenu(p, ids) => {
+                let (anchor, what) = match &ids[..] {
+                    [] => return,
+                    // The inspector shows one issue, and its menus stand at that one.
+                    [one] if self.open.as_ref() == Some(one) => {
+                        (format!("prop-{p:?}"), self.db.called(one))
+                    }
+                    [one] if !self.sel.contains(one) => (format!("row-{one}"), self.db.called(one)),
+                    [one] => (format!("bulk-{p:?}"), self.db.called(one)),
+                    _ => (format!("bulk-{p:?}"), format!("{} issues", ids.len())),
+                };
+                let (title, items) = self.issue_items(p, &ids);
+                let title = format!("{title}, {what}");
+                self.menu(About::Issues(p, ids), &title, &anchor, items);
             }
-            Act::PropMenu(p, id) => {
-                // The inspector shows one issue, and its menus stand at that one.
-                if self.open.is_none() && !self.sel.is_empty() {
-                    self.apply(Act::BulkMenu(p));
-                } else {
-                    let anchor = if self.open.as_ref() == Some(&id) {
-                        format!("prop-{p:?}")
-                    } else {
-                        format!("row-{id}")
-                    };
-                    self.issue_menu(p, vec![id], &anchor);
+            Act::Due(ids, to) => self.set_due(ids, to),
+            Act::OtherDay(ids) => {
+                // Cmd K acts on what is open, selected or under the cursor.
+                if ids.len() != 1 || self.open.as_ref() != ids.first() {
+                    self.apply(Act::Close);
+                    self.sel.clear();
+                    match &ids[..] {
+                        [one] => self.go_to(one.clone()),
+                        _ => self.sel.extend(ids),
+                    }
                 }
+                self.query = TextEdit::new("due ");
+                self.pick_first();
+            }
+            Act::Cancel(ids) => self.store_status(ids, Stored::Canceled, "Canceled", St::Done),
+            Act::ArchiveProject(id) => {
+                let Some(p) = self.db.project(&id).cloned() else {
+                    return;
+                };
+                if self.proj.as_ref() == Some(&id) {
+                    self.apply(Act::Go(Screen::Projects));
+                }
+                self.change(format!("{} archived", p.name), |db| {
+                    db.projects.retain(|x| x.id != id)
+                });
+                self.send("project.save", p.remote, json!({"archived": true}));
             }
             Act::Status(ids, st) => self.set_status(ids, st),
             Act::Priority(ids, p) => {
@@ -3200,6 +3278,9 @@ impl State {
                     self.offer_comment();
                 }
             }
+            Act::Mention(n) => self.write_mention(n),
+            Act::GroupBy(by) => self.group = by,
+            Act::SortBy(by) => self.sort = by,
             Act::Fold(s) => {
                 if !self.fold.remove(&s) {
                     self.fold.insert(s);
@@ -3725,10 +3806,13 @@ impl State {
             }
             return;
         };
+        self.store_status(ids, stored, st.name(), st);
+    }
+    fn store_status(&mut self, ids: Vec<String>, stored: Stored, name: &str, st: St) {
         let done = self.set(
             &ids,
-            format!("moved to {}", st.name()),
-            |_, i| format!("changed status from {} to {}", i.st.name(), st.name()),
+            format!("moved to {name}"),
+            |_, i| format!("changed status from {} to {name}", i.st.name()),
             |i| {
                 i.stored = stored;
                 i.unmet = false;
@@ -3745,7 +3829,7 @@ impl State {
                 "another issue still blocks it"
             };
             self.say(
-                format!("{} is set to {}, but {why}", i.called(), st.name()),
+                format!("{} is set to {name}, but {why}", i.called()),
                 ToastAct::Undo,
             );
         }
@@ -3980,115 +4064,50 @@ impl State {
 
     // ── Command palette ────────────────────────────────────────────────────
 
-    fn commands(&self) -> Vec<PalItem> {
-        let c = |text: &str, icon, act, keys| PalItem {
-            glyph: Glyph::Icon(icon),
-            text: text.into(),
+    /// The actions for what is open, selected or under the cursor, then those of the app.
+    fn commands(&self, hit: &dyn Fn(&str) -> bool) -> [(&'static str, Vec<PalItem>); 2] {
+        let on = actions::current(self);
+        let rows = |on: &actions::On| {
+            let rows = actions::rows(self, on).into_iter();
+            // What is on screen needs no "Open".
+            let opens = |a: &Act| {
+                use Act::*;
+                matches!(
+                    a,
+                    Open(_) | OpenProject(_) | OpenPage(_) | Contact(ContactAct::Open(_))
+                )
+            };
+            let rows = rows.filter(|r| !opens(&r.act) && hit(&format!("{} {}", r.name, r.also)));
+            rows.map(|r| PalItem {
+                glyph: r.glyph,
+                text: r.name,
+                number: String::new(),
+                draft: false,
+                keys: r.keys,
+                act: r.act,
+            })
+            .collect()
+        };
+        let app = actions::On::App;
+        let here = if on == app { vec![] } else { rows(&on) };
+        [(on.title(), here), (app.title(), rows(&app))]
+    }
+    /// "due friday" for the issues Cmd K is about. `None` as long as that is no day.
+    fn due_typed(&self, q: &str) -> Option<PalItem> {
+        let actions::On::Issues(ids) = actions::current(self) else {
+            return None;
+        };
+        let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
+        let ids: Vec<_> = ids.into_iter().filter(ready).collect();
+        let d = contacts::day(q.strip_prefix("due ")?, self.today()).filter(|_| !ids.is_empty())?;
+        Some(PalItem {
+            glyph: Glyph::Icon(&icons::CALENDAR),
+            text: d.format("Due %A, %b %-d %Y").to_string(),
             number: String::new(),
             draft: false,
-            keys,
-            act,
-        };
-        let mut v = vec![
-            c("New issue", &icons::PLUS, Act::New(String::new()), "C"),
-            c("Go to Inbox", &icons::INBOX, Act::Go(Screen::Inbox), "G I"),
-            c("Go to My Issues", &icons::USER, Act::Go(Screen::My), "G M"),
-            c(
-                "Go to All Issues",
-                &icons::ISSUES,
-                Act::Go(Screen::Issues),
-                "G A",
-            ),
-            c(
-                "Go to Projects",
-                &icons::PROJECT,
-                Act::Go(Screen::Projects),
-                "G P",
-            ),
-            c("Go to Views", &icons::VIEWS, Act::Go(Screen::Views), "G V"),
-            c(
-                "Go to Wiki & Memory",
-                &icons::WIKI,
-                Act::Go(Screen::Wiki),
-                "G W",
-            ),
-            c(
-                "Go to Agents & Vault",
-                &icons::KEY,
-                Act::Go(Screen::Agents),
-                "G K",
-            ),
-            c(
-                "Open roadmap",
-                &icons::CAL2,
-                Act::ProjectTab(PTab::Roadmap),
-                "",
-            ),
-            c("New project", &icons::PROJECT, Act::NewProject, ""),
-        ];
-        if self.proj.is_some() {
-            v.push(c(
-                "Add contact",
-                &icons::USERS,
-                Act::Contact(ContactAct::Start),
-                if self.on_contacts() { "N" } else { "" },
-            ));
-        }
-        v.extend([
-            c("Copy connect prompt", &icons::COPY, Act::CopyPrompt, ""),
-            c(
-                "Theme and accent",
-                &icons::PALETTE,
-                Act::ThemePicker,
-                "Shift V",
-            ),
-        ]);
-        v.push(c(
-            if self.sounds {
-                "Turn sounds off"
-            } else {
-                "Turn sounds on"
-            },
-            &icons::PALETTE,
-            Act::Sounds,
-            "",
-        ));
-        v.extend(Theme::ALL.map(|t| {
-            c(
-                &format!("Theme: {}", t.name()),
-                &icons::PALETTE,
-                Act::Theme(t),
-                "",
-            )
-        }));
-        v.extend(Accent::ALL.map(|a| {
-            c(
-                &format!("Accent: {}", a.name()),
-                &icons::PALETTE,
-                Act::Accent(a),
-                "",
-            )
-        }));
-        if self.demo {
-            v.push(c("Sign in", &icons::PLUG, Act::SignIn, ""));
-        }
-        v.push(c("Keyboard shortcuts", &icons::CMD, Act::Shortcuts, "?"));
-        v.push(c("Check for updates", &icons::CYCLE, Act::CheckUpdates, ""));
-        if self.live.is_none() {
-            v.push(c(
-                "Demo: toggle offline state",
-                &icons::OFF,
-                Act::ToggleOffline,
-                "",
-            ));
-            v.push(c(
-                "Demo: reset the sample data",
-                &icons::UNDO,
-                Act::ResetDemo,
-                "",
-            ));
-        }
-        v
+            keys: "",
+            act: Act::Due(ids, Some(d)),
+        })
     }
     /// Palette rows: `Err` is a group title.
     pub fn results(&self) -> Vec<PalRow> {
@@ -4133,7 +4152,7 @@ impl State {
         });
         let laid = laid.filter(|(all, _)| hit(all)).map(|(_, item)| item);
         let laid = laid.take(4).collect();
-        let cmds = self.commands().into_iter().filter(|c| hit(&c.text));
+        let [(mut this, mut here), (app, mut cmds)] = self.commands(&hit);
         if q.is_empty() {
             // Two questions about one issue are one result.
             let mut seen = HashSet::new();
@@ -4146,10 +4165,17 @@ impl State {
                     .collect(),
             );
             group("Drafts", laid);
-            group("Commands", cmds.take(8).collect());
+            group(this, here);
+            cmds.truncate(8);
+            group(app, cmds);
             return out;
         }
-        let cmds: Vec<_> = cmds.take(7).collect();
+        cmds.truncate(7);
+        if q == "due" && !here.is_empty() {
+            this = "Type a day: friday, jan 8, in 2 weeks";
+        }
+        here.splice(0..0, self.due_typed(&q));
+        group(this, here);
         let mut issues: Vec<&Issue> = self
             .db
             .issues
@@ -4169,7 +4195,7 @@ impl State {
                 .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
         };
         if named(&cmds) {
-            group("Commands", cmds);
+            group(app, cmds);
             group("Issues", issues);
         } else {
             // Who types a name means the person, not the issues that mention them.
@@ -4177,7 +4203,7 @@ impl State {
                 group("Contacts", std::mem::take(&mut contacts));
             }
             group("Issues", issues);
-            group("Commands", cmds);
+            group(app, cmds);
         }
         group("Contacts", contacts);
         group("Drafts", laid);
@@ -4208,14 +4234,13 @@ impl State {
                 .map(|a| plain(Glyph::Badge(a.id.clone()), &a.id, Act::Go(Screen::Agents)))
                 .collect(),
         );
-        group(
-            "Create",
-            vec![plain(
-                Glyph::Icon(&icons::PLUS),
-                &format!("New issue “{raw}”"),
-                Act::New(raw.into()),
-            )],
-        );
+        // "Other date…" starts with this word, and a mistyped day is no title.
+        let day =
+            raw.starts_with("due ") && matches!(actions::current(self), actions::On::Issues(_));
+        if !day {
+            let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
+            group("Create", vec![plain(Glyph::Icon(&icons::PLUS), &name, new)]);
+        }
         out
     }
 

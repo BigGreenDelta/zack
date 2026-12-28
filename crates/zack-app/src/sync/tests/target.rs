@@ -387,7 +387,7 @@ fn nothing_stays_marked_that_nobody_sees() {
         ..Default::default()
     };
     for act in [
-        Act::Fold(St::Todo),
+        Act::Fold(crate::state::lists::Group::Status(St::Todo)),
         Act::SetFilter(high),
         Act::Go(Screen::My),
         Act::Go(Screen::Inbox),
@@ -501,7 +501,7 @@ fn a_row_that_is_not_built_follows_the_same_rule() {
     // Its group is folded away. The menu is for a row that is there.
     let mut d = long(false);
     d.at("Z-4001");
-    d.act(Act::Fold(St::Working));
+    d.act(Act::Fold(crate::state::lists::Group::Status(St::Working)));
     d.wait(0.0);
     let cur = d.ui.state.cur.clone();
     assert_ne!(cur, "Z-4001");

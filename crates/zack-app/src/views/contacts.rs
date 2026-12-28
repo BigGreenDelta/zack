@@ -4,6 +4,7 @@ use super::issues::{
     Head, ROOMY, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
 };
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::sound::Sound;
@@ -118,7 +119,7 @@ fn stage_head(t: &crate::theme::Tokens, stage: Stage, count: usize) -> Head {
     Head {
         key: format!("stage-{stage:?}"),
         mark: stage_mark(t, stage),
-        name: stage.name(),
+        name: stage.name().into(),
         count,
         fold: act(ContactAct::Fold(stage)),
     }
@@ -190,22 +191,15 @@ fn step(s: &State, c: &Contact, i: &Issue, style: TextStyle) -> El {
         .child(issue_ring(t, i))
         .child(cut(step_title(c, &i.title), style, t.ink2));
     if let Some(d) = &i.due {
-        e = e.child(due(s, d, META));
+        e = e.child(due_text(s, d, META));
     }
     e
-}
-fn due(s: &State, d: &Due, style: TextStyle) -> El {
-    let late = d.day < s.db.timeline.today;
-    txt(
-        &d.label,
-        num(style),
-        if late { s.t.needs.ink } else { s.t.ink3 },
-    )
 }
 fn interactive(e: El, s: &State, c: &Contact) -> El {
     let (over, open) = (c.id.clone(), c.id.clone());
     let company = if c.company.is_empty() { "" } else { ", " };
-    e.key(format!("contact-{}", c.id))
+    let e = e
+        .key(format!("contact-{}", c.id))
         .role("option")
         .label(format!(
             "{}{company}{}, {}",
@@ -221,7 +215,8 @@ fn interactive(e: El, s: &State, c: &Contact) -> El {
                 s.contacts.cur = over.clone();
             }
         })
-        .on_press(on(act(ContactAct::Open(open))))
+        .on_press(on(act(ContactAct::Open(open))));
+    actions::menu(e, On::Contact(c.id.clone()))
 }
 fn lock(s: &State, c: &Contact) -> Option<El> {
     c.private.then(|| {
@@ -475,7 +470,7 @@ fn next_step(s: &State, c: &Contact) -> El {
             .child(cut(step_title(c, &i.title), BODY, t.ink))
             .child(gap());
         if let Some(d) = &i.due {
-            e = e.child(due(s, d, BODY));
+            e = e.child(due_text(s, d, BODY));
         }
         return e.child(badge(s, &i.who)).key("contact-next");
     }

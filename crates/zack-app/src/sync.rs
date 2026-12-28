@@ -2373,7 +2373,9 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "page.save" if p.input["archived"] == true => rows.retain(|r| r.id != id),
+            "page.save" | "contact.save" if p.input["archived"] == true => {
+                rows.retain(|r| r.id != id)
+            }
             "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
@@ -2388,7 +2390,8 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
             }
             "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
-                    !["id", "expected", "base", "own", "archived"].contains(&x.0.as_str())
+                    !["id", "expected", "base", "own"].contains(&x.0.as_str())
+                        && (x.0 != "archived" || p.op == "project.save")
                 }) {
                     set(&mut rows, k, v.clone());
                 }

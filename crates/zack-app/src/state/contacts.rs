@@ -471,6 +471,12 @@ fn day_of(words: &[String], today: NaiveDate) -> Option<NaiveDate> {
         _ => None,
     }
 }
+/// The same from one line.
+pub fn day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let words = text.to_lowercase();
+    let words: Vec<String> = words.split_whitespace().map(Into::into).collect();
+    day_of(&words, today)
+}
 /// "Send the offer on Friday" is what to do and when.
 pub fn read_step(text: &str, today: NaiveDate) -> (String, Option<NaiveDate>) {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -930,10 +936,7 @@ impl State {
             up: "now".into(),
             side: if sales { Side::Sales } else { Side::Product },
             desc: body.clone().unwrap_or_default(),
-            due: day.map(|d| Due {
-                label: self.day_label(d),
-                day: self.db.timeline.today + (d - self.today()).num_days() as i32,
-            }),
+            due: day.map(|d| self.due_on(d)),
             remote: known.clone(),
             ..Issue::new(&id, &title, Stored::Triage)
         };
@@ -1085,12 +1088,7 @@ impl State {
                 self.contacts.shut();
             }
             StageMenu(id) => {
-                let Some(now) = self.db.contact(&id).map(|c| c.stage) else {
-                    return;
-                };
-                let items = Stage::ALL
-                    .map(|s| row(Glyph::Stage(s), s.name(), s == now, ToStage(id.clone(), s)))
-                    .to_vec();
+                let items = self.stages(&id);
                 let (title, anchor) = self.contact_menu("Stage", &id);
                 self.menu(About::Stage(id), &title, &anchor, items);
             }
@@ -1106,21 +1104,7 @@ impl State {
                 );
             }
             OwnerMenu(id) => {
-                let Some(c) = self.db.contact(&id) else {
-                    return;
-                };
-                let now = &c.owner;
-                // Nobody looks after a contact that is hidden from them.
-                let items = self
-                    .db
-                    .who
-                    .iter()
-                    .filter(|w| !w.gone && w.human && (!c.private || self.db.is_mine(&w.id)))
-                    .map(|w| {
-                        let act = ToOwner(id.clone(), w.id.clone());
-                        row(Glyph::Badge(w.id.clone()), &w.name, w.id == *now, act)
-                    })
-                    .collect();
+                let items = self.owners(&id);
                 let (title, anchor) = self.contact_menu("Owner", &id);
                 self.menu(About::Owner(id), &title, &anchor, items);
             }
@@ -1133,29 +1117,11 @@ impl State {
                 self.save_contact(&c, msg, patch, |c| c.owner = who);
             }
             MoreMenu(id) => {
-                let Some(c) = self.db.contact(&id) else {
+                let Some(name) = self.db.contact(&id).map(|c| brief(&c.name)) else {
                     return;
                 };
-                let (private, name) = (c.private, brief(&c.name));
-                let scope = if private {
-                    "Share with everyone"
-                } else {
-                    "Make private"
-                };
-                // Private means whoever added it alone, so nobody else may look after it.
-                let mine = private || c.owner.is_empty() || self.db.is_mine(&c.owner);
-                let mine = mine && self.db.is_mine(&c.creator);
-                let lock = Glyph::Icon(&icons::LOCK);
-                let mut items = vec![];
-                if mine {
-                    items.push(row(lock, scope, false, Private(id.clone(), !private)));
-                }
-                items.push(row(
-                    Glyph::Icon(&icons::X),
-                    "Remove from project",
-                    false,
-                    Archive(id.clone()),
-                ));
+                // The stage and the owner stand beside it.
+                let items = self.action_items(&actions::On::Contact(id.clone()), 2);
                 self.menu(About::Contact(id), &name, "contact-more", items);
             }
             Private(id, on) => {
@@ -1259,6 +1225,32 @@ impl State {
     }
     /// Where a menu for a contact hangs: on its chip in the drawer, otherwise on its row.
     /// Title and anchor of a menu for one field of a contact.
+    pub(super) fn stages(&self, id: &str) -> Vec<MenuItem> {
+        let now = self.db.contact(id).map(|c| c.stage);
+        Stage::ALL
+            .map(|s| MenuItem {
+                glyph: Glyph::Stage(s),
+                text: s.name().into(),
+                on: Some(s) == now,
+                act: Act::Contact(ContactAct::ToStage(id.into(), s)),
+            })
+            .to_vec()
+    }
+    pub(super) fn owners(&self, id: &str) -> Vec<MenuItem> {
+        let Some(c) = self.db.contact(id) else {
+            return vec![];
+        };
+        // Nobody looks after a contact that is hidden from them.
+        let who = self.db.who.iter();
+        who.filter(|w| !w.gone && w.human && (!c.private || self.db.is_mine(&w.id)))
+            .map(|w| MenuItem {
+                glyph: Glyph::Badge(w.id.clone()),
+                text: w.name.clone(),
+                on: w.id == c.owner,
+                act: Act::Contact(ContactAct::ToOwner(id.into(), w.id.clone())),
+            })
+            .collect()
+    }
     fn contact_menu(&self, field: &str, id: &str) -> (String, String) {
         let name = self.db.contact(id).map(|c| brief(&c.name));
         let anchor = if self.contacts.open.as_deref() == Some(id) {
