@@ -1743,3 +1743,246 @@ fn a_reply_broken_off_by_a_suggestion_is_told_on_its_card() {
     d.enter();
     assert_eq!(d.answered("i3")["decision"], "approve");
 }
+
+#[test]
+fn escape_only_closes_the_drawn_conflict() {
+    let mut d = Desk::new("i3");
+    let conflict = |key: &str| {
+        Overlay::Conflict(Box::new(
+            Pending {
+                key: key.into(),
+                op: "contact.save".into(),
+                base_rev: "1".into(),
+                input: json!({"id":C1,"expected":"1","company":key}),
+            }
+            .into(),
+        ))
+    };
+    d.ui.update(|s, _| s.ov = Some(conflict("first")));
+    d.wait(0.5);
+    d.down(Key::Escape);
+    d.ui.state.ov = Some(conflict("second"));
+    d.next(0.016);
+    assert!(matches!(&d.ui.state.ov,Some(Overlay::Conflict(p)) if p.key=="second"));
+    d.wait(0.5);
+    d.key(Key::Escape);
+    assert!(!matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+}
+#[test]
+fn decision_review_names_the_action_and_stops_at_a_recorded_result() {
+    const LATE: &str = "On the second shelf, behind the blue box.\n\nThe key hangs next to the door, and \
+        whoever takes it writes the day into the list.\n\nAsk again if the box is gone.";
+    for (op, input, data, subject, action) in [
+        (
+            "proposal.resolve",
+            json!({"decision":"reject"}),
+            json!({"input":{"fields":{"title":"Make tea"}}}),
+            "Make tea",
+            "Reject proposal",
+        ),
+        (
+            "proposal.resolve",
+            json!({"decision":"approve"}),
+            json!({"input":{"fields":{"title":"Make tea"}}}),
+            "Make tea",
+            "Approve proposal",
+        ),
+        (
+            "request.stop",
+            json!({}),
+            json!({"body":{"question":"Where?"}}),
+            "Where?",
+            "Stop request",
+        ),
+        (
+            "request.answer",
+            json!({"reply":{"type":"answer","text":LATE}}),
+            json!({"body":{"question":"Where?"}}),
+            "Where?",
+            LATE,
+        ),
+        (
+            "request.answer",
+            json!({"reply":{"type":"approve"}}),
+            json!({"body":{"need":"Publish"}}),
+            "Publish",
+            "Approve handoff",
+        ),
+        (
+            "request.answer",
+            json!({"reply":{"type":"reject"}}),
+            json!({"body":{"need":"Publish"}}),
+            "Publish",
+            "Reject handoff",
+        ),
+        (
+            "request.answer",
+            json!({"reply":{"type":"release_without_key"}}),
+            json!({"body":{"need":"Publish"}}),
+            "Publish",
+            "Release handoff without a key",
+        ),
+    ] {
+        let mut d = Desk::new("i3");
+        let mut write = Pending {
+            op: op.into(),
+            key: "decision".into(),
+            input,
+            base_rev: "1".into(),
+        };
+        write.input["id"] = json!(Q1);
+        let kind = write.decision_kind().unwrap();
+        let mut current = row(kind, Q1, "2", data);
+        current.data["state"] = json!("pending");
+        current.data["rev"] = json!("2");
+        d.ui.state
+            .live
+            .as_mut()
+            .unwrap()
+            .frame
+            .rows
+            .insert(Q1.into(), Arc::new(current.clone()));
+        d.tell(News::Rejected {
+            write,
+            before: None,
+            text: CHANGED_DECISION.into(),
+            stale: true,
+            restored: false,
+        });
+        d.ui.update(|s, tx| {
+            s.poll(tx.clock(), tx);
+        });
+        d.wait(0.5);
+        let labels = words(&mut d.ui);
+        assert!(
+            labels.iter().any(|label| label.starts_with(subject)),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|label| label == action), "{labels:?}");
+        // The dialog only names the question. Whoever agrees reads all of it on the card again.
+        let agrees =
+            action.starts_with("Approve") || action.starts_with("Release") || action == LATE;
+        let shows = |labels: &[String], what: &str| labels.iter().any(|label| label == what);
+        assert_eq!(shows(&labels, "Read it again"), agrees, "{action}");
+        assert_eq!(shows(&labels, "Retry"), !agrees, "{action}");
+        if kind == "proposal" {
+            // Changing the target prevents approval of frozen changes, but
+            // the reviewer can still reject the proposal.
+            current.data["input"] = json!({"id":I1,"expected":"1","patch":{"title":"Make tea"}});
+            d.ui.update(|s, _| {
+                let frame = &mut s.live.as_mut().unwrap().frame;
+                frame.confirmed = true;
+                frame
+                    .rows
+                    .insert(I1.into(), Arc::new(row("issue", I1, "2", json!({}))));
+                frame.rows.insert(Q1.into(), Arc::new(current.clone()));
+            });
+            d.wait(0.5);
+            let labels = words(&mut d.ui);
+            assert_eq!(
+                labels.iter().any(|label| label == "Retry"),
+                matches!(&d.ui.state.ov,Some(Overlay::Conflict(p)) if p.input["decision"]=="reject")
+            );
+            assert!(!shows(&labels, "Read it again"), "{action}");
+        }
+        current.data["rev"] = json!("3");
+        current.data["state"] = json!("rejected");
+        d.ui.update(|s, _| {
+            s.live
+                .as_mut()
+                .unwrap()
+                .frame
+                .rows
+                .insert(Q1.into(), Arc::new(current));
+        });
+        d.wait(0.5);
+        let labels = words(&mut d.ui);
+        assert!(labels.iter().any(|label| label == "Rejected"), "{labels:?}");
+        assert!(!shows(&labels, "Retry") && !shows(&labels, "Read it again"));
+        // Somebody else was faster. The own answer can still be taken along, and nothing else is left
+        // to do than to close.
+        assert!(labels.iter().any(|label| label == "Close"));
+        assert!(d.ui.find("retry-decision").is_none());
+        let own = action == LATE;
+        assert_eq!(labels.iter().any(|label| label == "Copy draft"), own);
+        if own {
+            let clip = rune::clipboard::memory();
+            d.ui.use_clipboard(&clip);
+            d.click("copy-decision");
+            d.wait(0.0);
+            assert_eq!(clip.text().unwrap().as_str(), LATE);
+        }
+        d.ui.state.apply(Act::Retry("decision".into()));
+        assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+        assert!(
+            !std::iter::from_fn(|| d.cmds.try_recv().ok()).any(|c| matches!(c, Cmd::Retry(..)))
+        );
+    }
+}
+
+#[test]
+fn an_agreement_that_did_not_count_starts_again_at_the_card() {
+    type Case = (&'static str, Value, &'static str);
+    let cases: [Case; 3] = [
+        ("proposal.resolve", json!({"decision":"approve"}), ""),
+        ("request.answer", json!({"reply":{"type":"approve"}}), ""),
+        (
+            "request.answer",
+            json!({"reply":{"type":"answer","text":"Behind the box"}}),
+            "Behind the box",
+        ),
+    ];
+    let wrote = |d: &mut Desk| {
+        std::iter::from_fn(|| d.cmds.try_recv().ok())
+            .any(|c| matches!(c, Cmd::Retry(..) | Cmd::Write(..)))
+    };
+    for (op, mut input, words) in cases {
+        // Somebody is elsewhere by the time the refusal comes.
+        let mut d = Desk::new("i2");
+        if op == "proposal.resolve" {
+            d.sync(|d| suggests(d, 0, "title", "One"));
+        }
+        d.ui.update(|s, tx| s.run(Act::Go(crate::state::Screen::Issues), tx));
+        d.wait(0.5);
+        input["id"] = json!("i2");
+        let write = Pending {
+            op: op.into(),
+            key: "decision".into(),
+            input,
+            base_rev: "1".into(),
+        };
+        let refused = News::Rejected {
+            write,
+            before: None,
+            text: CHANGED_DECISION.into(),
+            stale: true,
+            restored: false,
+        };
+        // The question says something else now.
+        d.db.inbox[0].remote.as_mut().unwrap().rev = "2".into();
+        d.sync(|_| {});
+        d.tell(refused);
+        d.ui.update(|s, tx| {
+            s.poll(tx.clock(), tx);
+        });
+        d.wait(0.5);
+        assert!(!wrote(&mut d));
+        d.click("retry-decision");
+        assert!(d.ui.state.ov.is_none(), "{op}");
+        assert_eq!(d.ui.state.screen, crate::state::Screen::Inbox);
+        assert_eq!(d.ui.state.item.as_deref(), Some("i2"));
+        assert_eq!(d.ui.state.reply.get("i2").map_or("", |e| &e.text), words);
+        // Not even a second press answers what has only just come into sight.
+        d.enter();
+        assert!(!wrote(&mut d), "{op}: {}", d.toast());
+        d.wait(0.5);
+        if words.is_empty() {
+            d.enter();
+            assert_eq!(d.answered("i2")["expected"], "2", "{op}");
+        } else {
+            // The own words are still there, and so is the dialog.
+            d.ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
+            assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+        }
+    }
+}

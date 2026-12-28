@@ -441,6 +441,7 @@ async fn undo_page(
         purpose: unjson(old["purpose"].clone())?,
         scope: unjson(old["scope"].clone())?,
         evidence: None,
+        archived: None,
     }));
     let seen = before(tx, call.auth, &input).await?;
     let Input::PageSave(input) = input else {

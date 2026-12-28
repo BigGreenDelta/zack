@@ -284,6 +284,7 @@ const PAGE: Fields = &[
     ("project", "Project", One("project")),
     ("purpose", "Purpose", Text),
     ("scope", "Scope", Text),
+    ("archived", "Archived", Flag),
     ("markdown", "Text", Text),
 ];
 /// Parts of a write that say which record it means and why, not what changes.
