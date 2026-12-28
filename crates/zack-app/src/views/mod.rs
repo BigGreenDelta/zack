@@ -153,7 +153,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::My | Screen::Issues => issues::view(s, cx, room),
         Screen::Projects => projects::view(s, cx, room),
         Screen::Views => projects::saved_views(s),
-        Screen::Wiki => wiki::view(s, room),
+        Screen::Wiki => wiki::view(s, cx, room.width),
         Screen::Agents => agents::view(s),
     };
     let mut panel = col()
@@ -193,6 +193,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.children(overlays::view(s, size));
     if let Some(x) = overlays::toast(s) {
         root = root.child(x);
+    }
+    if s.screen == Screen::Wiki {
+        // Picked blocks hold no focus, and without one only the root hears of a paste.
+        root = root.on_paste_content(|s: &mut State, c, tx| {
+            if s.ov.is_none() && s.locked.is_none() && s.lost().is_none() {
+                s.wiki_paste(c, tx);
+            }
+        });
     }
     if let Some(m) = crate::platform::context::view(s, size) {
         root = root.child(m);
