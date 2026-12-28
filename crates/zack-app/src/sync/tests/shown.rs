@@ -1340,10 +1340,13 @@ fn what_cannot_be_read_cannot_be_answered() {
         assert!(d.sent().is_empty());
         assert!(d.ui.state.ask(&id).is_some());
         if !suggestion {
-            d.keys("ryes");
-            d.enter();
+            // The field has no room to type in, but a reply may still be in it.
+            d.ui.update(|s, tx| {
+                let card = s.card(&s.db.inbox[0]);
+                s.write(&card).text = "yes".into();
+                s.run(Act::Reply("i2".into()), tx);
+            });
             d.ignored(CUT);
-            d.key(Key::Escape);
         }
         // With room again the answers are back, and they wait like new ones.
         d.ui.set_viewport((960.0, 600.0), 1.0);
