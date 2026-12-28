@@ -522,7 +522,7 @@ fn a_press_beside_the_box_of_a_card_picks_and_never_opens() {
     let mut d = Desk::issues(true);
     d.at("Z-200");
     d.keys("x");
-    d.wait(0.0);
+    d.at("Z-201");
     let (x, y) = d.ui.find("pick-Z-201").unwrap();
     for (dx, dy) in [(-13.0, -13.0), (13.0, -13.0), (-13.0, 13.0), (13.0, 13.0)] {
         d.click_at(x + dx, y + dy);
