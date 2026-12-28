@@ -276,6 +276,7 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     }
     ui.key(Key::Right);
     ui.0.update(|s, tx| s.run(Act::CopyLook, tx));
+    ui.0.frame(0.0);
     let sent = clip.text().unwrap().replace("Frost", "Fjord");
     assert!(sent.contains("glass = 80"), "{sent}");
     clip.set_text(&sent);
