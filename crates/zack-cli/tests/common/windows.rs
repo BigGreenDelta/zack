@@ -71,9 +71,7 @@ pub fn mode(path: &Path) -> u32 {
     icacls(path, &["/save", to.to_str().unwrap()]);
     let bytes = fs::read(&to).unwrap();
     fs::remove_file(&to).unwrap();
-    let units = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
     let text = String::from_utf16(&units.collect::<Vec<_>>()).unwrap();
     let list = text.lines().nth(1).unwrap().trim();
     let meta = fs::symlink_metadata(path).unwrap();
