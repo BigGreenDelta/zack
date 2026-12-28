@@ -3,6 +3,7 @@
 mod assets;
 mod decide;
 mod home;
+mod keys;
 mod lists;
 mod long;
 mod wiki;
@@ -131,6 +132,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
         .route("/approve/{id}/all", routing::get(decide::all))
+        .route("/keys", routing::get(keys::get).post(keys::post))
         // Cards from the vault carry this path.
         .route(
             "/requests/{id}",
@@ -339,6 +341,9 @@ struct Form {
     answer: String,
     /// Proof that a change too long for its card was opened to its end.
     whole: String,
+    collection: String,
+    name: String,
+    value: Option<zack_proto::Secret>,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -828,8 +833,10 @@ async fn posted(app: &App, request: Request) -> Result<(Parts, Bytes), ErrorCode
 }
 async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCode> {
     let (parts, body) = posted(app, request).await?;
-    let form = fields(&parts.headers, &body).await?;
-    Ok((parts, form))
+    let form = fields(&parts.headers, &body).await;
+    // It may hold a key value or a sign-in code.
+    api::clear(body);
+    Ok((parts, form?))
 }
 
 // Decisions
@@ -2059,7 +2066,7 @@ async fn setup(State(app): AppRef) -> Response {
     plain(
         "text/markdown; charset=utf-8",
         format!(
-            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. Store a key with `zack keys set collection/NAME`, which reads it\nwithout echo.\n"
+            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n"
         ),
     )
 }

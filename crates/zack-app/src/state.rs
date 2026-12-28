@@ -5,10 +5,9 @@ use crate::signin::{self, Step};
 use crate::store::{Legacy, Pending};
 use crate::theme::{Accent, Bead, Theme, Tokens};
 use crate::{demo, icons, sync};
-use rune::{Icon, SecretInput, TextEdit, Tx};
+use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use zack_proto::{KeyName, Secret};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -84,9 +83,6 @@ pub enum Overlay {
     Evidence,
     NewIssue,
     NewProject,
-    AddKey {
-        col: String,
-    },
     Keys,
     /// How to get from the sample data to a real workspace.
     Connect,
@@ -155,9 +151,6 @@ pub enum Act {
     RevokeAgent(String),
     Revoke(String),
     AddKey,
-    KeyCollection(String),
-    CopyCommand,
-    SaveKey,
     OpenVault,
     Palette,
     PaletteRun(usize),
@@ -181,7 +174,6 @@ pub enum Act {
     CopyLink(String),
     Shortcuts,
     ToggleOffline,
-    ToggleBound,
     /// Hide the notice about an older cache until the next start. The file stays.
     HideLegacy(usize),
     ResetDemo,
@@ -263,20 +255,6 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// `mail api-key` becomes `MAIL_API_KEY`.
-pub fn key_name(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.trim().to_uppercase().chars() {
-        if c.is_ascii_uppercase() || c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')
-        .to_string()
-}
-
 pub struct State {
     pub db: Db,
     pub t: Tokens,
@@ -315,8 +293,6 @@ pub struct State {
     /// The accent under the pointer in the theme popover. Its name replaces the selected one.
     pub accent_over: Option<Accent>,
     pub access: HashMap<String, u16>,
-    /// The app holds a device key, so it may send key values.
-    pub bound: bool,
     /// Revoke waiting for its second click.
     pub sure: Option<String>,
     pub toast: Option<Toast>,
@@ -342,8 +318,6 @@ pub struct State {
     kept: Option<Box<Pending>>,
     refused_comments: VecDeque<Pending>,
     editing_comment: Option<String>,
-    pub key_name: TextEdit,
-    pub key_value: SecretInput,
     /// Server typed into the connect sheet.
     pub server: TextEdit,
 
@@ -431,7 +405,6 @@ impl State {
             conn: 0,
             scene_scroll: None,
             accent_over: None,
-            bound: true,
             sure: None,
             toast: None,
             pointer: false,
@@ -453,8 +426,6 @@ impl State {
             kept: None,
             refused_comments: VecDeque::new(),
             editing_comment: None,
-            key_name: TextEdit::default(),
-            key_value: SecretInput::default(),
             server: TextEdit::default(),
             demo: false,
             welcome: None,
@@ -504,8 +475,6 @@ impl State {
     /// A workspace on a server. Empty until the replica or the server answers.
     pub fn live(mut handle: sync::Handle) -> Self {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        // The server takes key values only with the installation proof of a saved profile.
-        s.bound = handle.bound;
         s.legacy = std::mem::take(&mut handle.legacy);
         s.agents_open = handle.agents.take();
         s.live = Some(handle);
@@ -1066,11 +1035,6 @@ impl State {
         self.send("page.save", remote, input);
     }
 
-    fn close_key_sheet(&mut self) {
-        self.key_value.clear();
-        self.key_name.clear();
-    }
-
     pub(crate) fn can_restore_conflict(&self) -> bool {
         self.kept.is_some()
     }
@@ -1225,7 +1189,7 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini, s.bound) = (self.t, self.mini, self.bound);
+        (s.t, s.mini) = (self.t, self.mini);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
@@ -1261,17 +1225,20 @@ impl State {
                 if draft { "proposal" } else { "issue" }
             ));
         }
-        if let Act::CopyCommand = act {
-            tx.copy(self.key_command());
-        }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
         }
-        if let Act::Choose(id, 0) = &act
-            && let Some(url) = self.release_page(id)
-        {
+        // These pages need a session that no agent on this computer finds in a file.
+        let page = match &act {
+            Act::Choose(id, 0) => self.release_page(id),
+            Act::AddKey if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}/keys", l.origin))
+            }
+            _ => None,
+        };
+        if let Some(url) = page {
             let shown = url.clone();
-            // The page needs a session that no agent on this computer finds in a file.
             let opened = tx.open_url_then(&url, move |s: &mut Self, result, _| {
                 if result.is_err() {
                     s.say(
@@ -1281,7 +1248,7 @@ impl State {
                 }
             });
             if let Err(e) = opened {
-                tracing::warn!("decision page not opened: {e:?}");
+                tracing::warn!("page not opened: {e:?}");
             }
         }
         if let Act::OpenUrl(u) = &act
@@ -1329,7 +1296,6 @@ impl State {
             Some(Overlay::Evidence) => Some("proof-source"),
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
-            Some(Overlay::AddKey { .. }) if self.bound => Some("key-name"),
             Some(Overlay::Connect) => Some("server"),
             Some(Overlay::Question { .. }) => Some("question-input"),
             _ => None,
@@ -1557,17 +1523,6 @@ impl State {
         });
         self.guard = guard;
         self.conn = 2;
-    }
-    pub fn key_command(&self) -> String {
-        let col = match &self.ov {
-            Some(Overlay::AddKey { col }) => col.to_lowercase(),
-            _ => "payments".into(),
-        };
-        let name = key_name(&self.key_name.text);
-        format!(
-            "zack keys set {col}/{}",
-            if name.is_empty() { "NAME" } else { &name }
-        )
     }
     /// The server to sign in to: the one just typed, else the one this window belongs to.
     fn origin(&self) -> String {
@@ -2283,67 +2238,14 @@ impl State {
                 self.say(format!("{} revoked for {}", l.key, l.who), ToastAct::None);
                 self.send("key.revoke", l.remote, json!({}));
             }
-            Act::AddKey => {
-                self.close_key_sheet();
-                let col = self
-                    .db
-                    .vault
-                    .first()
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| "Payments".into());
-                self.ov = Some(Overlay::AddKey { col });
-            }
-            Act::KeyCollection(c) => {
-                if let Some(Overlay::AddKey { col }) = &mut self.ov {
-                    *col = c;
-                }
-            }
-            Act::CopyCommand => self.say("Command copied", ToastAct::None),
-            Act::SaveKey => {
-                let name = key_name(&self.key_name.text);
-                let Some(Overlay::AddKey { col }) = &self.ov else {
-                    return;
-                };
-                if name.is_empty() || self.key_value.is_empty() || !self.bound {
-                    return;
-                }
-                let col = col.clone();
-                if let Some(live) = &mut self.live {
-                    // Said here or by the worker's answer, never before the server has the value.
-                    let text = if self.offline {
-                        "Needs a connection. Key values are never kept on this device.".into()
-                    } else {
-                        let value = |v: &str| Secret::new(v.to_owned());
-                        match (
-                            format!("{}/{name}", col.to_lowercase()).parse::<KeyName>(),
-                            self.key_value.expose_secret(value),
-                        ) {
-                            (Err(_), _) => {
-                                "That name does not work. Use letters, digits and _.".into()
-                            }
-                            (_, Err(_)) => "The value is too long. 8,192 bytes fit.".into(),
-                            (Ok(key), Ok(value)) => {
-                                live.save_key(key, value);
-                                self.ov = None;
-                                self.close_key_sheet();
-                                self.cols.insert(col);
-                                self.guard = true;
-                                format!("Saving {name}")
-                            }
-                        }
-                    };
-                    return self.say(text, ToastAct::None);
-                }
-                self.ov = None;
-                self.close_key_sheet();
-                self.cols.insert(col.clone());
-                self.secure(|db| {
-                    if let Some(c) = db.vault.iter_mut().find(|c| c.name == col) {
-                        c.keys.push((name.clone(), "No agent has access".into()));
-                    }
-                });
-                self.say(format!("{name} saved in {col}"), ToastAct::None);
-            }
+            Act::AddKey => self.say(
+                if self.offline {
+                    "Needs a connection. Keys are added in your browser."
+                } else {
+                    "Add it in your browser"
+                },
+                ToastAct::None,
+            ),
             Act::OpenVault => {
                 self.apply(Act::Go(Screen::Agents));
                 self.vault_tab = true;
@@ -2388,7 +2290,6 @@ impl State {
                 self.toast = None;
             }
             Act::CloseOverlay => {
-                self.close_key_sheet();
                 self.question.clear();
                 self.ov = match self.ov.take() {
                     Some(Overlay::Conflict(p)) => {
@@ -2518,7 +2419,6 @@ impl State {
                     self.legacy.remove(n);
                 }
             }
-            Act::ToggleBound => self.bound = !self.bound,
             Act::ResetDemo => {
                 let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
                 *self = Self::mock();
@@ -2901,12 +2801,6 @@ impl State {
                 "Demo: toggle offline state",
                 &icons::OFF,
                 Act::ToggleOffline,
-                "",
-            ));
-            v.push(c(
-                "Demo: toggle unbound app",
-                &icons::PLUG,
-                Act::ToggleBound,
                 "",
             ));
             v.push(c(

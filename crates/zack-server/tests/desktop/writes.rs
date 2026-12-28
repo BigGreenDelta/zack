@@ -453,10 +453,22 @@ async fn desktop_writes() {
         !s.db.vault.is_empty() && !s.db.agents.is_empty()
     })
     .await;
-    ui.state.apply(Act::AddKey);
-    ui.state.key_name.text = "BUILD".into();
-    ui.state.key_value.insert(CANARY);
-    act!(Act::SaveKey);
+    // The app opens the page and takes no value itself.
+    ui.update(|s, tx| s.run(Act::AddKey, tx));
+    assert!(ui.state.ov.is_none());
+    let csrf = stack.get("/keys").await.is(200).hidden("csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "save"),
+        ("collection", "ci"),
+        ("name", "BUILD"),
+        ("value", CANARY),
+    ];
+    stack.submit("/keys", &fields).await.is(200);
+    until(&mut ui, "the stored key", |s| {
+        s.db.vault.iter().any(|c| !c.keys.is_empty())
+    })
+    .await;
     assert_eq!(ui.state.db.vault[0].keys[0].0, "BUILD");
     let key = json!({"ref":"ci/BUILD","version":"1"});
     let request = json!({"refs":[key],"target":{"actor":agents[0],"connection":a.field("connection_id")},"minutes":30,"reason":"Build"});
