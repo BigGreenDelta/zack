@@ -1,7 +1,6 @@
 //! What people find: questions in German and English through the real `search`
 //! operation, with the real model, real access checks and private pages in the way.
 //! Needs `DATABASE_URL`, and `ZACK_SEARCH_MODEL_DIR` with the pinned files, as in CI.
-#![cfg(feature = "search-model")]
 mod search;
 use search::{CITIES, Long, OFFICE, World, long_pages, model, questions, say};
 use serde_json::Value;

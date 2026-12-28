@@ -1,5 +1,4 @@
 //! The server reads new and changed text by itself, after the write and without being asked.
-#![cfg(feature = "search-model")]
 mod search;
 use search::{World, model};
 use serde_json::json;

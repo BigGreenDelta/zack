@@ -1,7 +1,6 @@
 //! How long the real `search` takes in a workspace with 5,000 issues and 1,000 long pages.
 //! The goal is 50 ms on a quiet machine. A shared runner may be slower, so the test compares
 //! with the search by words alone, measured in the same run.
-#![cfg(feature = "search-model")]
 mod search;
 use search::{CITIES, OFFICE, World, long_pages, model, questions, say};
 use sqlx::{Postgres, Transaction};
