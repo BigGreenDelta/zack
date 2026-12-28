@@ -12,31 +12,378 @@ use zack_proto::{Id, operation};
 const KEK: [u8; 32] = [1; 32];
 const HANDBUCH: &str = "40000000-0000-4000-8000-000000000001";
 const PLAN: &str = "40000000-0000-4000-8000-000000000003";
+const UNLOGGED: &str = "page:40000000-0000-4000-8000-000000000004";
+const ARCHIVE: &str = include_str!("../../../migrations/0025_legacy_records.sql");
 const REPAIR: &str = include_str!("../../../migrations/0009_import_audience.sql");
 
-#[tokio::test]
-async fn what_v1_had_beyond_the_import_follows() {
+/// A v1 database and an empty v2, both gone again when the test ends, also when it fails.
+async fn between_databases<F: Future<Output = ()> + Send + 'static>(test: impl FnOnce(World) -> F) {
     let base = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://zack:zack@127.0.0.1:54517/zack_v2".into());
     let base = base.rsplit_once('/').unwrap().0.to_owned();
     let server = PgPool::connect(&format!("{base}/postgres")).await.unwrap();
     let names = ["v1", "v2"].map(|n| format!("zack_test_rest_{n}_{}", Id::new_v4().simple()));
     for name in &names {
-        sqlx::query(&format!("CREATE DATABASE {name}"))
-            .execute(&server)
-            .await
-            .unwrap();
+        run(&server, &format!("CREATE DATABASE {name}")).await;
     }
     let [source, target] = names.clone().map(|n| format!("{base}/{n}"));
-    // The databases go away even when an assertion fails.
-    let result = tokio::spawn(follows(source, target)).await;
+    let world = World {
+        v1: PgPool::connect(&source).await.unwrap(),
+        v2: PgPool::connect(&target).await.unwrap(),
+        source,
+    };
+    for sql in [
+        include_str!("fixtures/v1_schema.sql"),
+        include_str!("fixtures/v1_seed.sql"),
+        include_str!("fixtures/v1_history.sql"),
+    ] {
+        run(&world.v1, sql).await;
+    }
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    zack_core::run_migrations(&world.v2, &files).await.unwrap();
+    let result = tokio::spawn(test(world)).await;
     for name in &names {
-        sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
-            .execute(&server)
-            .await
-            .unwrap();
+        run(&server, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
     }
     result.unwrap();
+}
+struct World {
+    v1: PgPool,
+    v2: PgPool,
+    source: String,
+}
+impl World {
+    async fn import(&self) -> Value {
+        let report = migrate_v1(&self.source, Some(&self.v2), false, Some(KEK), None)
+            .await
+            .unwrap();
+        assert_eq!(report.blockers, Vec::<String>::new());
+        assert!(report.applied);
+        json!(report)
+    }
+    /// The first released import, and the migration after it.
+    async fn earlier(&self) {
+        self.import().await;
+        as_first_released(&self.v2).await;
+        run(&self.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+    }
+    async fn rest(&self, dry: bool) -> Value {
+        json!(migrate_v1_rest(&self.source, &self.v2, dry).await.unwrap())
+    }
+    /// Everything of the first import and of the repair, one after the other in the same place.
+    async fn both(&self) -> [Vec<String>; 2] {
+        self.import().await;
+        let fresh = self.shared().await;
+        as_first_released(&self.v2).await;
+        run(&self.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+        assert_eq!(self.rest(false).await["applied"], true);
+        [fresh, self.shared().await]
+    }
+    /// Texts, names and facts of the agent's page that other people read.
+    async fn shared(&self) -> Vec<String> {
+        let mut all: Vec<_> = plan(&self.v2)
+            .await
+            .into_iter()
+            .filter(|(_, scope, _)| scope == "workspace")
+            .map(|(what, ..)| what)
+            .collect();
+        all.dedup();
+        all
+    }
+    /// What somebody reads in the archive, as the server would ask for it.
+    async fn archive(&self, who: &str, filter: &str) -> i64 {
+        let mut runtime = self.v2.acquire().await.unwrap();
+        sqlx::query("SELECT set_config('zack.workspace_id',workspace_id::text,false),set_config('zack.actor_id',id::text,false) FROM actors WHERE handle=$1")
+            .bind(who)
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
+        sqlx::query("SET ROLE zack_runtime")
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
+        let rows = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM legacy_records WHERE {filter}"
+        ))
+        .fetch_one(&mut *runtime)
+        .await
+        .unwrap();
+        sqlx::query("RESET ROLE")
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
+        rows
+    }
+}
+/// What other people read of the agent's page: what it says today, and when it was last confirmed.
+const PUBLIC: [&str; 3] = [
+    "Final text",
+    "plan",
+    "Verified on 2025-01-09, to be checked again every 30 days. Carried over from Zack v1.",
+];
+
+#[tokio::test]
+async fn what_v1_had_beyond_the_import_follows() {
+    between_databases(follows).await;
+}
+
+#[tokio::test]
+async fn a_log_with_gaps_publishes_nothing() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "DELETE FROM event WHERE at<'2025-01-06Z' AND entity='doc'",
+        )
+        .await;
+        assert_eq!(w.both().await, [PUBLIC, PUBLIC]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn texts_from_the_moment_of_publication_stay_private() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "UPDATE doc_version SET at='2025-01-04Z' WHERE body_md IN ('First sketch','Text at release');
+             UPDATE doc_entry SET created_at='2025-01-04Z' WHERE text='Rough idea';
+             UPDATE event SET at='2025-01-04Z',created_at='2025-01-04Z' WHERE summary='Page renamed';
+             UPDATE event SET created_at='2025-01-04 00:00:00.01Z' WHERE summary='Page published'",
+        )
+        .await;
+        assert_eq!(w.both().await, [PUBLIC, PUBLIC]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn neither_a_human_author_nor_a_late_fact_proves_that_a_page_was_public() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "DELETE FROM event WHERE entity='doc';
+             UPDATE doc SET created_by=owner_id,body_md=E'Final text\n\nSaid here\n\nSource: chat',
+                agent_notes=NULL WHERE slug='plan';
+             UPDATE doc_version SET actor_id='10000000-0000-4000-8000-000000000001' WHERE body_md='First sketch';
+             UPDATE doc_version SET body_md=(SELECT body_md FROM doc WHERE slug='plan') WHERE body_md='Final text';
+             UPDATE doc_entry SET created_at='2025-01-08 14:00Z' WHERE text='Agreed';
+             INSERT INTO doc_entry(doc_id,at,kind,text,source,actor_id) VALUES
+                ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Said here','chat','10000000-0000-4000-8000-000000000003'),
+                ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Said','elsewhere','10000000-0000-4000-8000-000000000003')",
+        )
+        .await;
+        // Only the fact that the page itself tells, with its source, is for everybody.
+        let public = ["Final text", "plan", "Said here", PUBLIC[2]].map(str::to_owned);
+        for found in w.both().await {
+            let found: Vec<_> = found
+                .iter()
+                .map(|t| t.split('\n').next().unwrap().to_owned())
+                .collect();
+            assert_eq!(found, public);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn another_copy_of_v1_is_refused_whatever_is_missing() {
+    between_databases(async |w: World| {
+        w.earlier().await;
+        let first = w.rest(true).await;
+        assert_eq!(first["blockers"], json!([]));
+        let again = w.rest(true).await;
+        let before = everything(&w.v2).await;
+        for (sql, blocks) in [
+            ("DELETE FROM doc_version WHERE body_md='Final text'", "0 were never imported and 1 imported ones are missing"),
+            ("DELETE FROM doc_version WHERE body_md='Text at release'", "and 2 imported ones are missing"),
+            ("UPDATE key_version SET ciphertext='x'", "1 rows differ"),
+            ("INSERT INTO project(slug,name,tier) VALUES('late','Late','firma')", "1 were never imported"),
+        ] {
+            run(&w.v1, sql).await;
+            let report = w.rest(false).await;
+            assert_eq!(report["applied"], false, "{sql}");
+            let why = report["blockers"][0].as_str().unwrap_or_default();
+            assert!(why.contains(blocks), "{sql}: {why}");
+        }
+        assert_eq!(everything(&w.v2).await, before);
+        // The import never recorded a request, only the digest can tell.
+        let known = w.rest(true).await;
+        run(&w.v1, "UPDATE request SET owner_id='10000000-0000-4000-8000-000000000002' WHERE answered_at IS NULL").await;
+        assert!(first["copy"]["rows"].as_u64().unwrap() > 0);
+        assert_eq!(again["copy"], first["copy"]);
+        assert_ne!(known["copy"], first["copy"]);
+        assert_ne!(w.rest(true).await["copy"], known["copy"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_suggestion_does_not_carry_a_private_page_out() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "INSERT INTO doc_suggestion(doc_id,author_id,recipient_id,title,base) VALUES
+                ('40000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003',
+                 '10000000-0000-4000-8000-000000000002','Louder page','{\"title\":\"Quiet page\"}')",
+        )
+        .await;
+        let private = "SELECT count(*) FROM proposals WHERE frozen_input::text LIKE '%For me only%'";
+        let fresh = w.import().await;
+        assert_eq!(count(&w.v2, private).await, 0);
+        assert_eq!(fresh["rest"]["kinds"]["page suggestions"]["archive_only"]["the page is private"], 1);
+        for who in ["ada", "ada-agent"] {
+            let who = signed_in(&w.v2, who).await;
+            let open = call(&w.v2, who, "proposal.list", json!({})).await;
+            assert!(!open.to_string().contains("For me only"));
+        }
+        // Its owner finds it in the archive.
+        let louder = "source_table='doc_suggestion' AND data->>'title'='Louder page'";
+        assert_eq!(w.archive("bob", louder).await, 1);
+        assert_eq!(w.archive("ada", louder).await, 0);
+
+        // The same for a page that somebody made private since.
+        as_first_released(&w.v2).await;
+        run(&w.v2, &format!("BEGIN;{REPAIR};COMMIT;UPDATE pages SET scope='private' WHERE slug='handbuch'")).await;
+        let later = w.rest(false).await;
+        assert_eq!(later["applied"], true);
+        assert_eq!(later["kinds"]["page suggestions"]["changed_in_v2"], 1);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM proposals WHERE kind='suggestion'").await, 1);
+        assert_eq!(count(&w.v2, private).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_archive_keeps_to_the_readers_v1_named() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "INSERT INTO event(at,actor_id,op,entity,entity_id,summary,changes,audience)
+             SELECT '2025-02-07Z','10000000-0000-4000-8000-000000000001','meeting.process','source',id,'Heard '||name,
+                jsonb_build_array(jsonb_build_object('entity','source','id',id,'after',jsonb_build_object('text','Heard '||name))),audience
+             FROM (VALUES
+                ('63000000-0000-4000-8000-000000000001'::uuid,'by nobody','[]'::jsonb),
+                ('63000000-0000-4000-8000-000000000002','by a stranger','[\"10000000-0000-4000-8000-0000000000ff\"]'),
+                ('63000000-0000-4000-8000-000000000003','by the one who left','[\"10000000-0000-4000-8000-000000000004\"]'),
+                ('63000000-0000-4000-8000-000000000004','by an agent','[\"10000000-0000-4000-8000-000000000003\"]'),
+                ('63000000-0000-4000-8000-000000000005','by nothing','null'),
+                ('63000000-0000-4000-8000-000000000006','by one','[\"10000000-0000-4000-8000-000000000002\",\"10000000-0000-4000-8000-0000000000ff\"]'),
+                ('63000000-0000-4000-8000-000000000007','by everybody',NULL)) e(id,name,audience);
+             INSERT INTO request(requester_id,owner_id,question,deadline) VALUES
+                ('10000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000004','{\"question\":\"Still here?\"}','2025-01-02Z')",
+        )
+        .await;
+        let report = w.import().await;
+        let heard = "data->>'summary' LIKE 'Heard%'";
+        assert_eq!(count(&w.v2, &format!("SELECT count(*) FROM legacy_records WHERE {heard}")).await, 2);
+        assert_eq!(w.archive("ada", heard).await, 1);
+        assert_eq!(w.archive("ada", "data->>'summary'='Heard by everybody'").await, 1);
+        assert_eq!(w.archive("bob", heard).await, 1);
+        assert_eq!(w.archive("bob", "data->>'summary'='Heard by one'").await, 1);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE data::text LIKE '%Still here?%'").await, 0);
+        let left = &report["rest"]["not_possible"]["nobody who may read it is left"];
+        assert_eq!((&left["event"], &left["request"]), (&json!(5), &json!(1)), "{left}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_archive_tells_nobody_else_about_a_page() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "UPDATE actor SET role='owner' WHERE handle='bob';
+             UPDATE event SET changes=jsonb_set(changes,'{0,before,bodyMd}','\"Said before\"') WHERE summary='Page published';
+             INSERT INTO event(at,actor_id,op,entity,entity_id,summary,changes) VALUES
+                ('2025-02-09Z','10000000-0000-4000-8000-000000000001','project.update','project','20000000-0000-4000-8000-000000000001','With a page',
+                 '[{\"entity\":\"doc\",\"id\":\"40000000-0000-4000-8000-000000000003\",\"after\":{\"draft\":false,\"bodyMd\":\"Said aside\"}}]'),
+                ('2025-02-08Z','10000000-0000-4000-8000-000000000001','doc.merge','doc','40000000-0000-4000-8000-000000000003','Two owners',
+                 '[{\"entity\":\"doc\",\"id\":\"40000000-0000-4000-8000-000000000003\",\"after\":{\"draft\":false}},
+                   {\"entity\":\"doc_entry\",\"id\":\"42000000-0000-4000-8000-000000000001\",\"before\":{\"docId\":\"40000000-0000-4000-8000-000000000002\"},
+                    \"after\":{\"docId\":\"40000000-0000-4000-8000-000000000003\"}}]')",
+        )
+        .await;
+        let report = w.import().await;
+        for text in ["working-name", "Said before", "shared-name", "Said aside"] {
+            let found = format!("data::text LIKE '%{text}%'");
+            assert!(w.archive("ada", &found).await > 0, "{text}");
+            assert_eq!(w.archive("bob", &found).await, 0, "{text}");
+        }
+        // Nothing is split, so what concerns the pages of two people reaches neither.
+        let both = "data->>'summary'='Two owners'";
+        assert_eq!((w.archive("ada", both).await, w.archive("bob", both).await), (0, 0));
+        assert_eq!(report["rest"]["not_possible"]["it holds private things of more than one person"]["event"], 1);
+        assert!(w.archive("bob", "source_table='event' AND private_to IS NULL").await > 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn people_who_left_and_pages_that_moved_in_v2_are_respected() {
+    between_databases(async |w: World| {
+        w.earlier().await;
+        let ada = signed_in(&w.v2, "ada").await;
+        let link = |to: &str| {
+            json!({"from":format!("page:{PLAN}"),"to":to,"predicate":"part of","source_ref":format!("page:{PLAN}"),"remove":false,"expected":"0"})
+        };
+        call(&w.v2, ada, "graph.link", link(UNLOGGED)).await;
+        assert!(w.rest(true).await["kinds"]["open requests"]["taken_over"] == 1);
+        run(&w.v2, "UPDATE actors SET enabled=false,archived_at=now() WHERE handle='ada-agent'").await;
+        let report = w.rest(false).await;
+        assert_eq!(report["applied"], true);
+        for (kind, found) in [("open requests", 1), ("page suggestions", 2), ("page hierarchy", 1)] {
+            assert_eq!(report["kinds"][kind]["changed_in_v2"], found, "{kind}");
+        }
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM requests").await, 0);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM proposals WHERE kind='suggestion'").await, 0);
+        let parents = "SELECT count(*) FROM memory_edges e JOIN memory_entities c ON c.id=e.from_id
+            WHERE e.predicate='part of' AND e.archived_at IS NULL AND c.object_id='40000000-0000-4000-8000-000000000003'";
+        assert_eq!(count(&w.v2, parents).await, 1);
+        // What was asked is not lost.
+        assert_eq!(w.archive("ada", "data::text LIKE '%Which port?%'").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_agent_with_another_person_behind_it_asks_nobody() {
+    between_databases(async |w: World| {
+        w.earlier().await;
+        run(&w.v2, "UPDATE actors SET owner_id=(SELECT id FROM actors WHERE handle='bob') WHERE handle='ada-agent'").await;
+        let report = w.rest(false).await;
+        assert_eq!(report["kinds"]["open requests"]["changed_in_v2"], 1);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM requests").await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_migration_gives_up_when_somebody_holds_a_table() {
+    between_databases(gives_up).await;
+}
+async fn gives_up(w: World) {
+    run(&w.v2, "DROP TABLE legacy_records").await;
+    let mut busy = w.v2.begin().await.unwrap();
+    sqlx::query("LOCK TABLE pages IN ACCESS SHARE MODE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    for sql in [REPAIR.to_owned(), ARCHIVE.to_owned()] {
+        if sql.contains("legacy_records") {
+            sqlx::query("LOCK TABLE actors IN ROW EXCLUSIVE MODE")
+                .execute(&mut *busy)
+                .await
+                .unwrap();
+        }
+        let sql = format!("ROLLBACK;BEGIN;{sql};COMMIT;");
+        let run = sqlx::raw_sql(&sql).execute(&w.v2);
+        let gave_up = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("it queues in front of the running server")
+            .unwrap_err();
+        let code = gave_up.as_database_error().and_then(|e| e.code());
+        assert_eq!(code.as_deref(), Some("55P03"));
+    }
 }
 
 async fn count(pool: &PgPool, sql: &str) -> i64 {
@@ -157,34 +504,21 @@ async fn as_first_released(pool: &PgPool) {
          UPDATE page_versions v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE page_aliases v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE memory_facts v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
+         UPDATE memory_edges SET scope='workspace',owner_id=NULL,audience_verified=true WHERE predicate='wikilink' AND NOT audience_verified;
          UPDATE page_versions SET rev=4 WHERE page_id='40000000-0000-4000-8000-000000000003' AND rev=3;
          UPDATE pages SET rev=4 WHERE id='40000000-0000-4000-8000-000000000003';
          INSERT INTO page_versions(workspace_id,id,created_at,page_id,rev,title,slug,markdown,author_id,scope,owner_id,audience_verified)
             SELECT workspace_id,'41000000-0000-4000-8000-000000000013',created_at,page_id,3,title,slug,markdown,author_id,scope,owner_id,true
             FROM page_versions WHERE page_id='40000000-0000-4000-8000-000000000003' AND rev=4;
          INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
-            SELECT id,id::text,'doc_version','41000000-0000-4000-8000-000000000013','page:40000000-0000-4000-8000-000000000003','\\x00' FROM workspaces;
+            SELECT id,id::text,'doc_version','41000000-0000-4000-8000-000000000013','page:40000000-0000-4000-8000-000000000003','\\x00' FROM workspaces ON CONFLICT DO NOTHING;
          COMMIT;",
     )
     .await;
 }
 
-async fn follows(source: String, target: String) {
-    let v1 = PgPool::connect(&source).await.unwrap();
-    for sql in [
-        include_str!("fixtures/v1_schema.sql"),
-        include_str!("fixtures/v1_seed.sql"),
-        include_str!("fixtures/v1_history.sql"),
-    ] {
-        run(&v1, sql).await;
-    }
-    let v2 = PgPool::connect(&target).await.unwrap();
-    zack_core::run_migrations(
-        &v2,
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
-    )
-    .await
-    .unwrap();
+async fn follows(world: World) {
+    let World { v1, v2, source } = world;
     let rest = async |dry: bool| migrate_v1_rest(&source, &v2, dry).await;
     let early = rest(false).await.unwrap_err();
     assert!(early.contains("never imported"), "{early}");
@@ -226,19 +560,19 @@ async fn follows(source: String, target: String) {
     assert_eq!(
         plan(&v2).await,
         seen(&[
-            ("Agreed", "workspace", true),
+            ("Agreed", "private", false),
             ("Final text", "workspace", true),
-            ("First sketch", "private", true),
+            ("First sketch", "private", false),
             ("plan", "workspace", true),
-            ("Rough idea", "private", true),
-            ("shared-name", "workspace", true),
-            ("Text at release", "workspace", true),
+            ("Rough idea", "private", false),
+            ("shared-name", "private", false),
+            ("Text at release", "private", false),
             (
                 "Verified on 2025-01-09, to be checked again every 30 days. Carried over from Zack v1.",
                 "workspace",
                 true
             ),
-            ("working-name", "private", true),
+            ("working-name", "private", false),
         ])
     );
     let unlogged = "SELECT count(*) FROM page_versions WHERE markdown='Before' AND scope='private' AND NOT audience_verified";
@@ -257,13 +591,14 @@ async fn follows(source: String, target: String) {
         "purpose":page["purpose"],"scope":"workspace"});
     call(&v2, ada, "page.save", edit).await;
 
-    // The migration knows no publish times. It holds back too much, never too little, and once.
+    // Others keep what is public today: no old text, no other name, no fact.
     let epoch = "SELECT access_epoch FROM workspaces";
     let started = count(&v2, epoch).await;
     let held = "SELECT (SELECT count(*) FROM page_versions WHERE NOT audience_verified)*100
         +(SELECT count(*) FROM page_aliases WHERE NOT audience_verified)*10+(SELECT count(*) FROM memory_facts WHERE NOT audience_verified)";
     run(&v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
-    assert_eq!(count(&v2, held).await, 322);
+    // Of the page edited above that includes the text the import ended with.
+    assert_eq!(count(&v2, held).await, 534);
     assert_eq!(count(&v2, epoch).await, started + 1);
     let repaired = everything(&v2).await;
     run(&v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
@@ -309,14 +644,14 @@ async fn follows(source: String, target: String) {
     assert_eq!(
         plan(&v2).await,
         seen(&[
-            ("Agreed", "workspace", true),
+            ("Agreed", "private", false),
             ("Final text", "workspace", true),
             ("Final text", "workspace", true),
             ("First sketch", "private", false),
             ("plan", "workspace", true),
             ("Rough idea", "private", false),
-            ("shared-name", "workspace", true),
-            ("Text at release", "workspace", true),
+            ("shared-name", "private", false),
+            ("Text at release", "private", false),
             (
                 "Verified on 2025-01-09, to be checked again every 30 days. Carried over from Zack v1.",
                 "workspace",
@@ -327,7 +662,11 @@ async fn follows(source: String, target: String) {
     );
     assert_eq!(count(&v2, unlogged).await, 1);
     let shown = call(&v2, bob, "page.history", history).await.to_string();
-    assert!(shown.contains("Text at release") && !shown.contains("First sketch"));
+    assert!(
+        shown.contains("Final text")
+            && !shown.contains("Text at release")
+            && !shown.contains("First sketch")
+    );
     for (sql, expected) in [
         (
             "SELECT count(*) FROM comments c JOIN actors a ON a.id=c.author_id WHERE a.handle='bob'
