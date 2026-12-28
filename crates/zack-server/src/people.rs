@@ -113,11 +113,13 @@ pub async fn home(pool: &PgPool) -> Result<Option<Id>, ErrorCode> {
         None => {
             let id = Id::new_v4();
             set_scope(&mut tx, id, Id::nil()).await?;
-            sqlx::query("INSERT INTO workspaces(id,slug) VALUES($1,'team-'||left($1::uuid::text,8))")
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+            sqlx::query(
+                "INSERT INTO workspaces(id,slug) VALUES($1,'team-'||left($1::uuid::text,8))",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
             id
         }
     };
