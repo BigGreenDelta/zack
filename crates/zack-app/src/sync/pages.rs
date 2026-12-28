@@ -267,6 +267,10 @@ impl Worker {
                 }
                 self.changed(p, new, &mut attempt)?;
             }
+            // A command taken during the last request can have locked the window.
+            if !self.proven {
+                return Err(Fail::Later("locked".into()));
+            }
             let mut sent = p.clone();
             for k in ["base", "own"] {
                 sent.input.as_object_mut().and_then(|o| o.remove(k));

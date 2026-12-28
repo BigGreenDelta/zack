@@ -161,3 +161,158 @@ fn a_page_the_disk_refuses_is_saved_once_there_is_room() {
     let f = fake.lock().unwrap();
     assert!(f.seen.iter().any(|s| s.line.contains("page.save")));
 }
+
+/// An edit of the page "payments" against its first revision.
+fn edit(key: &str, from: &str, to: &str) -> Pending {
+    let page = |md: &str| json!({"slug": "payments", "title": "Payments", "markdown": md});
+    let mut input = page(to);
+    input["base"] = page(from);
+    input["id"] = json!(uuid::Uuid::from_u128(9));
+    input["expected"] = json!("1");
+    Pending {
+        key: key.into(),
+        op: "page.save".into(),
+        input,
+        base_rev: "1".into(),
+    }
+}
+fn row_of(p: &Pending, rev: &str, md: &str) -> Row {
+    Row {
+        kind: "page".into(),
+        id: p.subject().into(),
+        rev: rev.into(),
+        data: json!({"slug": "payments", "title": "Payments", "markdown": md}),
+    }
+}
+
+/// Two programs with one replica. The first sends an edit, the second writes on in it before the
+/// answer is there: only what was sent is done.
+#[test]
+fn the_queue_lets_go_of_nothing_that_was_not_sent() {
+    let device = Device::new("https://z.example");
+    let path = device.0.join("replica.sqlite3");
+    let open = || store::Store::open(Some(&path)).unwrap();
+    let (mut first, mut second) = (open(), open());
+    let sent = edit("a", "base", "base one");
+    let mut more = sent.clone();
+    more.input["markdown"] = json!("base one two");
+    let was = sent.input["base"].clone();
+    let row = row_of(&sent, "2", "theirs\n\nbase one");
+    for held in [false, true] {
+        first.push(&sent).unwrap();
+        assert!(second.amend(&sent, &more, None, None).unwrap());
+        // The old words do not take the place of the new ones.
+        assert_eq!(first.swap(&sent, &sent, true).unwrap(), None);
+        assert!(!first.amend(&sent, &sent, None, None).unwrap());
+        if held {
+            let kept = |input| {
+                (
+                    "a".to_string(),
+                    Some((json!({ "input": input }), json!({}))),
+                )
+            };
+            assert!(first.hold_back("a", kept).unwrap());
+            assert!(first.pending().unwrap().is_empty());
+            let all = first.conflicts().unwrap();
+            assert_eq!(all[0].1["input"]["markdown"], "base one two");
+        } else {
+            first
+                .settle_page(&sent, None, &was, Some(&row), &[])
+                .unwrap();
+            let left = first.pending().unwrap();
+            assert_eq!(left.len(), 1);
+            assert_ne!(left[0].key, "a", "the server knows that request");
+            assert_eq!(left[0].input["markdown"], "base one two");
+            assert_eq!(left[0].input["base"], was);
+            assert_eq!(first.rows().unwrap(), std::slice::from_ref(&row));
+            second.retire(&left[0]).unwrap();
+        }
+    }
+}
+
+/// The program ends, or the disk is full, in the middle of a step: either all of it happened or
+/// nothing did.
+#[test]
+fn a_page_is_never_between_two_places() {
+    let device = Device::new("https://z.example");
+    let path = device.0.join("replica.sqlite3");
+    let mut s = store::Store::open(Some(&path)).unwrap();
+    let (first, next) = (edit("a", "base", "mine"), edit("b", "mine", "mine too"));
+    let mut back = edit("c", "mine", "mine");
+    back.input["archived"] = json!(false);
+    let rows = [row_of(&first, "1", "base")];
+    s.replace(store::MAIN, &rows, "1", "1").unwrap();
+    for p in [&first, &next, &back] {
+        s.push(p).unwrap();
+    }
+    let look = |s: &store::Store| {
+        (
+            s.pending().unwrap(),
+            s.conflicts().unwrap(),
+            s.rows().unwrap(),
+        )
+    };
+    let before = look(&s);
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    let new = row_of(&first, "2", "mine");
+    let mut late = back.clone();
+    late.base_rev = "2".into();
+    late.input["expected"] = json!("2");
+    let follow = [(back.clone(), late)];
+    let keep = |input| {
+        (
+            "a".to_string(),
+            Some((json!({ "input": input }), json!({}))),
+        )
+    };
+    for (step, on) in [
+        ("keep", "INSERT ON conflicts"),
+        ("settle", "DELETE ON pending"),
+        ("settle", "UPDATE ON pending"),
+        ("join", "DELETE ON pending"),
+    ] {
+        disk.execute_batch(&format!(
+            "CREATE TRIGGER stop BEFORE {on} BEGIN SELECT RAISE(ABORT,'stop'); END"
+        ))
+        .unwrap();
+        let done = match step {
+            "keep" => s.hold_back("a", keep),
+            "join" => s.amend(&first, &next, None, Some(&next)),
+            _ => s.settle_page(
+                &first,
+                None,
+                &first.input["base"].clone(),
+                Some(&new),
+                &follow,
+            ),
+        };
+        assert!(done.is_err(), "{step} {on}");
+        assert_eq!(look(&s), before, "{step} {on}");
+        disk.execute_batch("DROP TRIGGER stop").unwrap();
+    }
+}
+
+/// Each proof is about the edit it came with.
+#[test]
+fn two_edits_with_two_proofs_stay_two() {
+    let (fake, device, mut ui) = open_window();
+    fake.lock().unwrap().down = true;
+    for n in ["one", "two"] {
+        let mut p = edit(n, "base", n);
+        p.input["evidence"] = json!({"source_ref": "Z-42", "note": n});
+        ui.update(|s, _| {
+            s.live
+                .as_mut()
+                .unwrap()
+                .send("page.save", "1".into(), p.input);
+        });
+    }
+    ui.update(|s, _| s.live.as_mut().unwrap().settle().unwrap());
+    let queued = store::unsent(&device.0.join("replica.sqlite3")).unwrap();
+    let said: Vec<_> = queued
+        .iter()
+        .map(|p| (&p.input["markdown"], &p.input["evidence"]["note"]))
+        .collect();
+    let [one, two] = ["one", "two"].map(|n| json!(n));
+    assert_eq!(said, [(&one, &one), (&two, &two)]);
+}

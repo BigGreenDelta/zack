@@ -748,6 +748,8 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
         device.sign_in_as(&origin, "foreign-token", ids);
         h.send("issue.update", "4".into(), edit("Typed afterwards"));
         until(&mut h, &mut rest, said);
+        // It waits with the other one, in the queue of the login it was typed under.
+        until(&mut h, &mut rest, |n| queued(n, 2));
         // No round of the old login is under way any more. The server would take everything now.
         let foreign = |s: &&Seen| s.head["authorization"] != "Bearer old-token";
         {
@@ -756,8 +758,6 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
             f.down = false;
             f.seen.clear();
         }
-        // It waits with the other one, in the queue of the login it was typed under.
-        until(&mut h, &mut rest, |n| queued(n, 2));
         let value = Secret::new("canary-4714".into()).unwrap();
         h.save_key("payments/MAIL_KEY".parse().unwrap(), value);
         until(&mut h, &mut rest, said);
@@ -2974,7 +2974,12 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
         notes.len() == 1 && notes[0].text == "Wants a call in May" && notes[0].who == s.db.me
     });
 
-    fake.lock().unwrap().down = false;
+    {
+        // Only what arrives from here on counts, not the tries it refused.
+        let mut f = fake.lock().unwrap();
+        f.down = false;
+        f.seen.clear();
+    }
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
     let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");

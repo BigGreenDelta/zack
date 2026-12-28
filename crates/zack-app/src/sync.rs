@@ -1027,6 +1027,10 @@ impl Worker {
                 self.stale |= self.leases != leases;
                 self.leases = leases;
             }
+            // Locked by a command since `admit`: this round may not open the window again.
+            if !self.proven {
+                return false;
+            }
             self.show();
             if changed || self.stale {
                 self.publish();
@@ -1242,11 +1246,13 @@ impl Worker {
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
         let mut blocked = HashSet::new();
-        while let Some(store::Delivery {
-            write: mut p,
-            attempt,
-            restores,
-        }) = self.store.next_write(&blocked).map_err(sql)?
+        // A command taken during a request can lock the window. Then nothing more is sent.
+        while self.proven
+            && let Some(store::Delivery {
+                write: mut p,
+                attempt,
+                restores,
+            }) = self.store.next_write(&blocked).map_err(sql)?
         {
             let page = pages::is_save(&p);
             let id = p.input["id"].as_str().unwrap_or_default().to_string();
