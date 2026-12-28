@@ -1,7 +1,7 @@
 //! What the person has in front of them. A decision counts only for exactly that, and only once it has
 //! been visible for a moment. [`State::run`] asks here before every act, whichever way it came.
 use super::*;
-use rune::{El, el};
+use rune::El;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,6 +13,8 @@ const NEW: &str = "Not counted. This question has only just appeared.";
 const CHANGED: &str = "Not counted. This question has just changed.";
 const GONE: &str = "Not counted. This question is no longer open.";
 const COVERED: &str = "Not counted. Something covers the question.";
+const UNREAD: &str = "Not counted. The question is out of sight. Scroll up to read it.";
+const TYPING: &str = "Not counted. You were still typing when the question went away.";
 const DRAFT: &str = "This question has changed. Read it, then press Enter to send.";
 
 /// One version of one question.
@@ -33,11 +35,14 @@ impl Card {
         }
     }
 }
+/// The card that nothing covers now.
 struct Seen {
     card: Card,
     /// It took the place of an older version of itself.
     changed: bool,
-    /// It takes answers from this time on.
+    /// The person walked here.
+    chosen: bool,
+    /// It takes answers from this time on. No key moves it.
     from: f64,
 }
 pub(super) struct Sight {
@@ -45,6 +50,13 @@ pub(super) struct Sight {
     nr: u64,
     seen: Option<Seen>,
     last: Option<Card>,
+    /// The version of each question whose words were in sight, and from when on that counts. Whoever
+    /// has read them may scroll on to the answers.
+    read: HashMap<String, (Card, f64)>,
+    /// The window itself is hidden, minimised or covered.
+    hidden: bool,
+    /// News took the reply away from under the cursor. Until this time keys belong to that reply.
+    typing: Option<f64>,
     /// Whoever walks to a question has chosen it and need not wait.
     walked: Option<Card>,
     /// What the snooze menu was opened for.
@@ -52,13 +64,19 @@ pub(super) struct Sight {
     /// The version each reply was written for, and from when on it may be sent.
     drafts: HashMap<String, (Card, f64)>,
 }
+fn fresh() -> u64 {
+    static NR: AtomicU64 = AtomicU64::new(0);
+    NR.fetch_add(1, Ordering::Relaxed)
+}
 impl Default for Sight {
     fn default() -> Self {
-        static NR: AtomicU64 = AtomicU64::new(0);
         Self {
-            nr: NR.fetch_add(1, Ordering::Relaxed),
+            nr: fresh(),
             seen: None,
             last: None,
+            read: HashMap::new(),
+            hidden: false,
+            typing: None,
             walked: None,
             menu: None,
             drafts: HashMap::new(),
@@ -106,6 +124,7 @@ fn card(db: &Db, a: &Ask) -> Card {
     for k in keys {
         (&k.name, &k.right).hash(&mut h);
     }
+    db.name(from).hash(&mut h);
     // Where the key goes and what it may do there.
     for who in [from, to] {
         db.agent(who).map(|a| &a.machine).hash(&mut h);
@@ -151,34 +170,53 @@ impl State {
             || self.team
             || self.open.is_some()
     }
-    /// An invisible mark beside the card. It comes and goes in the very frame that draws the card or
-    /// covers it, so its handlers know when the card came into sight.
-    pub fn watch(&self) -> Option<El> {
-        let id = self.item.as_ref().filter(|_| !self.covered())?;
-        let card = self.card_of(id)?;
-        let mark = el()
-            .key(format!("seen-{}-{id}-{:x}", self.sight.nr, card.print))
-            .absolute(0.0, 0.0)
-            .size(0.0, 0.0)
-            .inert()
+    /// Watches the words of a question. They mount and unmount in the very frame that draws the card
+    /// or covers it, and they report when they come into sight inside their scroll pane. Every version
+    /// has its own key, so each has to be seen anew.
+    pub fn watch(&self, a: &Ask, words: El) -> El {
+        if self.covered() {
+            return words;
+        }
+        let (card, nr) = (self.card(a), self.sight.nr);
+        let key = format!("seen-{nr}-{}-{:x}", card.id, card.print);
+        let (id, seen) = (card.id.clone(), card.clone());
+        words
+            .key(key)
             .on_mount(move |s: &mut State, tx: &mut Tx| {
-                s.sight.appear(card.clone(), tx.clock());
+                // A screen reader has a hidden window built too, but nobody sees that.
+                if tx.window_visible() {
+                    s.sight.appear(card.clone(), tx.clock());
+                }
                 tx.live_only();
             })
-            .on_unmount(|s: &mut State, tx: &mut Tx| {
-                s.sight.last = s.sight.seen.take().map(|x| x.card);
+            .on_visible(move |s: &mut State, on: bool, tx: &mut Tx| {
+                if !on {
+                    s.sight.leave(&seen.id, tx.clock());
+                } else if tx.window_visible() && s.sight.nr == nr {
+                    s.sight.read(&seen, tx.clock());
+                }
                 tx.live_only();
-            });
-        Some(mark)
+            })
+            .on_unmount(move |s: &mut State, tx: &mut Tx| {
+                s.sight.leave(&id, tx.clock());
+                s.sight.gone();
+                tx.live_only();
+            })
     }
-    /// The guard for any card in the Inbox: whether exactly this one has been in sight for a moment, and
-    /// if not, what to say. `State::run` asks it for every act that [`State::refusal`] names.
+    /// The guard for any card in the Inbox: whether the words of exactly this one, passed through
+    /// [`State::watch`], have been in sight for a moment, and if not, what to say. `State::run` asks it
+    /// for every act that [`State::refusal`] names.
     pub fn shown(&self, card: &Card, now: f64) -> Result<(), &'static str> {
         if self.covered() {
             return Err(COVERED);
         }
+        let read = self.sight.read.get(&card.id).filter(|r| r.0 == *card);
         match &self.sight.seen {
-            Some(s) if s.card == *card && now >= s.from => Ok(()),
+            Some(s) if s.card == *card && now >= s.from => match read {
+                Some(r) if now >= r.1 => Ok(()),
+                Some(_) => Err(NEW),
+                None => Err(UNREAD),
+            },
             Some(s) if s.card == *card && !s.changed => Err(NEW),
             Some(s) if s.card.id == card.id => Err(CHANGED),
             _ => Err(NEW),
@@ -256,6 +294,8 @@ impl State {
                 Act::SnoozeMenu(id) => self.sight.menu = self.card_of(id),
                 _ => {}
             }
+            // Letters never get here while somebody types, so this was a click or a shortcut.
+            self.sight.typing = None;
             return false;
         };
         match act {
@@ -291,11 +331,46 @@ impl State {
         self.kept = kept;
         self.arm(tx);
     }
-    /// Somebody is still typing for what was there before. The moment starts when the hands rest.
-    pub fn typed(&mut self, now: f64) {
-        if let Some(s) = self.sight.seen.as_mut().filter(|s| now < s.from) {
-            s.from = now + SETTLE;
+    /// Before news: the question whose reply has the cursor, and what is left of an earlier break-off.
+    pub(super) fn replying(&self) -> (Option<String>, Option<f64>) {
+        let id = self.item.as_ref().filter(|_| !self.covered());
+        let id = id.filter(|id| self.reply.get(*id).is_some_and(|t| t.focused));
+        (id.cloned(), self.sight.typing)
+    }
+    /// After news: whether they took that question away.
+    pub(super) fn broken_off(&mut self, was: (Option<String>, Option<f64>), now: f64) {
+        self.sight.typing = was.1;
+        if was.0.is_some() && (was.0 != self.item || self.locked.is_some()) {
+            self.sight.typing = Some(now + SETTLE);
         }
+    }
+    /// A key without Ctrl, Alt or Cmd. True: it was meant for a reply that news took away. That ends
+    /// when the hands rest, or with a click or a key that says so.
+    pub fn typed(&mut self, field: bool, tx: &mut Tx) -> bool {
+        let now = tx.clock();
+        self.sight.typing.take_if(|until| now >= *until);
+        if self.sight.typing.is_none() {
+            return false;
+        }
+        self.sight.typing = Some(now + SETTLE);
+        if !field {
+            self.tell(TYPING, tx);
+        }
+        !field
+    }
+    /// The person has left the field.
+    pub fn done_typing(&mut self) {
+        self.sight.typing = None;
+    }
+    /// The window went out of sight or came back. True: draw the question anew, from here on it counts.
+    pub(super) fn window(&mut self, visible: bool) -> bool {
+        if self.sight.hidden != visible {
+            return false;
+        }
+        self.sight.hidden = !visible;
+        self.sight.gone();
+        self.sight.nr = fresh();
+        true
     }
 }
 impl Sight {
@@ -306,7 +381,31 @@ impl Sight {
         self.seen = Some(Seen {
             from: if chosen { now } else { now + SETTLE },
             changed,
+            chosen,
             card,
         });
+    }
+    /// Its words came into sight.
+    fn read(&mut self, card: &Card, now: f64) {
+        let chosen = self
+            .seen
+            .as_ref()
+            .is_some_and(|s| s.chosen && s.card == *card);
+        let from = if chosen { now } else { now + SETTLE };
+        let read = self.read.entry(card.id.clone());
+        let read = read.or_insert_with(|| (card.clone(), from));
+        if read.0 != *card {
+            *read = (card.clone(), from);
+        }
+    }
+    /// Its words went out of sight. A glimpse is not enough.
+    fn leave(&mut self, id: &str, now: f64) {
+        self.read.retain(|k, r| k != id || now >= r.1);
+    }
+    /// Nothing is in sight now.
+    fn gone(&mut self) {
+        if let Some(s) = self.seen.take() {
+            self.last = Some(s.card);
+        }
     }
 }

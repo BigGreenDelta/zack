@@ -63,7 +63,7 @@ pub fn view(s: &State, width: f32) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(title)
         .child(motion::still(list));
-    let page = row().grow(1.0).min_h(0.0).children(s.watch());
+    let page = row().grow(1.0).min_h(0.0);
     page.child(list).child(
         scroll(&format!("card-{key}"))
             .fill(t.recess)
@@ -237,7 +237,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
                 .child(issue_chip(s, &a.issue, false)),
         )
         .child(
-            para(whole(s, &a.q), QUESTION, t.ink)
+            s.watch(a, para(whole(s, &a.q), QUESTION, t.ink))
                 .mt(14.0)
                 .mb(6.0)
                 .role("heading"),

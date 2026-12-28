@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::{KeyName, Secret};
 
+pub mod contacts;
 mod shown;
+use contacts::{ContactAct, Contacts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -50,6 +52,7 @@ pub enum Glyph {
     None,
     Icon(&'static Icon),
     Ring(St),
+    Stage(Stage),
     Prio(u8),
     Badge(String),
     Bead(Bead),
@@ -194,6 +197,7 @@ pub enum Act {
     CopyConnect,
     Retry(String),
     OpenUrl(String),
+    Contact(ContactAct),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -312,6 +316,7 @@ pub struct State {
     /// The card in the hand.
     pub lift: Option<String>,
     pub drop_on: Option<St>,
+    pub contacts: Contacts,
 
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
@@ -437,6 +442,7 @@ impl State {
             pointer: false,
             lift: None,
             drop_on: None,
+            contacts: Contacts::default(),
             reply: HashMap::new(),
             comment: TextEdit::default(),
             query: TextEdit::default(),
@@ -567,6 +573,7 @@ impl State {
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
             || (self.screen == Screen::Projects
+                && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
     }
     pub fn ask(&self, id: &str) -> Option<&Ask> {
@@ -953,6 +960,7 @@ impl State {
 
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
+        self.commit_contact();
         let Some(id) = self.open.clone() else { return };
         let Some(i) = self.db.issue(&id) else { return };
         let title = self.title_edit.text.trim().to_string();
@@ -1167,6 +1175,7 @@ impl State {
             self.cur = self.first();
         }
         self.load_inspector();
+        self.repair_contacts();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
@@ -1294,7 +1303,9 @@ impl State {
             tx.scroll_into_view(m.anchor.clone());
         }
         let field = self.field();
-        if confirm {
+        if let Some(key) = self.contacts.focus.take() {
+            tx.focus_when_shown(key, false);
+        } else if confirm {
             tx.focus_when_shown("keep", true);
         } else if comment {
             tx.focus_when_shown("comment", false);
@@ -1353,6 +1364,8 @@ impl State {
             }
             self.arrived(&before, now);
         }
+        changed |= self.window(tx.window_visible());
+        let replying = self.replying();
         let news = self.live.as_mut().map(sync::Handle::drain);
         let news = news.unwrap_or_default();
         changed |= !news.is_empty();
@@ -1360,6 +1373,7 @@ impl State {
         if self.newcomer != newcomer {
             crate::views::motion::unasked(tx);
         }
+        self.broken_off(replying, now);
         self.offer_conflict();
         self.close_stale_menu(tx);
         self.arm(tx);
@@ -1555,6 +1569,7 @@ impl State {
                     id: ID.into(),
                     name: ID.into(),
                     human: false,
+                    boss: db.me.clone(),
                     short: "cs".into(),
                     remote: None,
                 });
@@ -1633,6 +1648,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = v;
                 self.proj = None;
+                self.contacts.leave();
                 self.open = None;
                 self.ov = None;
                 self.team = false;
@@ -1643,6 +1659,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
+                self.contacts.leave();
                 self.open = None;
                 self.ov = None;
                 self.team = false;
@@ -2063,6 +2080,7 @@ impl State {
                 self.view = name;
                 self.screen = Screen::Issues;
                 self.proj = None;
+                self.contacts.leave();
                 self.open = None;
                 self.ov = None;
                 self.sel.clear();
@@ -2544,6 +2562,7 @@ impl State {
                 self.toast = None;
             }
             Act::OpenUrl(_) => {}
+            Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault
@@ -2859,6 +2878,16 @@ impl State {
                 "",
             ),
             c("New project", &icons::PROJECT, Act::NewProject, ""),
+        ];
+        if self.proj.is_some() {
+            v.push(c(
+                "Add contact",
+                &icons::USERS,
+                Act::Contact(ContactAct::Start),
+                if self.on_contacts() { "N" } else { "" },
+            ));
+        }
+        v.extend([
             c("Copy connect prompt", &icons::COPY, Act::CopyPrompt, ""),
             c(
                 "Theme and accent",
@@ -2866,7 +2895,7 @@ impl State {
                 Act::ThemePicker,
                 "Shift V",
             ),
-        ];
+        ]);
         v.push(c(
             if self.sounds {
                 "Turn sounds off"
@@ -2973,16 +3002,24 @@ impl State {
             .take(6)
             .map(|i| row(i, Act::Open(i.id.clone())))
             .collect();
-        if cmds
-            .first()
-            .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
-        {
+        let mut contacts = self.contact_results(&q, &hit);
+        let named = |items: &[PalItem]| {
+            items
+                .first()
+                .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
+        };
+        if named(&cmds) {
             group("Commands", cmds);
             group("Issues", issues);
         } else {
+            // Who types a name means the person, not the issues that mention them.
+            if named(&contacts) {
+                group("Contacts", std::mem::take(&mut contacts));
+            }
             group("Issues", issues);
             group("Commands", cmds);
         }
+        group("Contacts", contacts);
         let projects = self.db.projects.iter().filter(|p| hit(&p.name));
         group(
             "Projects",

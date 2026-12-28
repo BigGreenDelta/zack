@@ -53,7 +53,16 @@ impl Desk {
             s.poll(tx.clock(), tx);
         });
     }
+    /// Time passes. After news a new card fades in, so it comes into sight with the second frame, and
+    /// the third one reports it. A window draws these at once, before it rests.
     fn wait(&mut self, secs: f64) {
+        self.ui.frame(0.0);
+        self.ui.frame(1.0 / 60.0);
+        self.ui.frame(secs);
+        self.ui.frame(0.0);
+    }
+    /// The very next frame.
+    fn next(&mut self, secs: f64) {
         self.ui.frame(secs);
     }
     /// A key goes down. The next frame takes it.
@@ -63,7 +72,7 @@ impl Desk {
     }
     fn key(&mut self, key: Key) {
         self.down(key);
-        self.wait(1.0 / 60.0);
+        self.next(1.0 / 60.0);
     }
     fn enter(&mut self) {
         self.key(Key::Enter);
@@ -92,8 +101,21 @@ impl Desk {
                 },
                 None,
             );
-            self.wait(1.0 / 30.0);
+            self.next(1.0 / 30.0);
         }
+    }
+    /// Scrolls the card. There is more on it than fits.
+    fn scroll(&mut self, to: f32) {
+        self.ui.update(|s, tx| {
+            tx.instant();
+            tx.scroll_to_y(format!("card-{}", s.item.as_ref().unwrap()), to);
+        });
+        self.wait(0.0);
+    }
+    /// The window goes out of sight or comes back, and the app hears of it.
+    fn window(&mut self, visible: bool) {
+        self.ui.set_live_visible(visible);
+        self.sync(|_| {});
     }
     fn click(&mut self, key: &str) {
         let (x, y) = self.ui.find(key).unwrap_or_else(|| panic!("no {key}"));
@@ -102,7 +124,7 @@ impl Desk {
     fn click_at(&mut self, x: f32, y: f32) {
         self.ui.pointer_down(x, y);
         self.ui.pointer_up(x, y);
-        self.wait(1.0 / 60.0);
+        self.next(1.0 / 60.0);
     }
     /// What went to the server since the last look.
     fn sent(&mut self) -> Vec<(String, Value)> {
@@ -135,11 +157,13 @@ const CHANGED: &str = "has just changed";
 const GONE: &str = "no longer open";
 const COVERS: &str = "covers the question";
 const REREAD: &str = "Read it, then press Enter";
+const UNREAD: &str = "Scroll up to read it";
+const TYPING: &str = "still typing";
 
 #[test]
 fn whatever_the_card_says_belongs_to_the_question() {
     type Change = fn(&mut Db);
-    let changes: [(&str, Change); 10] = [
+    let changes: [(&str, Change); 11] = [
         ("question", |d| d.inbox[0].q = "Give out all keys?".into()),
         ("context", |d| d.inbox[0].cx = "For production.".into()),
         ("duration", |d| d.inbox[0].minutes = Some(480)),
@@ -149,6 +173,10 @@ fn whatever_the_card_says_belongs_to_the_question() {
         ("label", |d| d.inbox[0].opts[0].label = "Approve all".into()),
         ("note", |d| d.inbox[0].opts[1].note = "It stops".into()),
         ("right", |d| d.inbox[0].keys[0].right = "Everything".into()),
+        ("name", |d| {
+            let who = d.who.iter_mut().find(|w| w.id == "hermes-fra");
+            who.unwrap().name = "Somebody else".into();
+        }),
         ("machine", |d| {
             d.agent_mut("hermes-fra").unwrap().machine = "Elsewhere".into()
         }),
@@ -339,7 +367,7 @@ fn the_moment_starts_with_the_first_frame() {
         d.inbox.remove(0);
     });
     d.down(Key::Enter);
-    d.wait(2.0);
+    d.next(2.0);
     d.ignored(APPEARED);
     d.wait(0.5);
     d.enter();
@@ -350,7 +378,7 @@ fn the_moment_starts_with_the_first_frame() {
     d.down(Key::Enter);
     d.down(Key::Text("j".into()));
     d.down(Key::Enter);
-    d.wait(1.0 / 60.0);
+    d.next(1.0 / 60.0);
     d.answered("i1");
     assert!(d.toast().contains(APPEARED));
 
@@ -415,7 +443,7 @@ fn ignored_input_is_said_at_once() {
     d.sync(|d| {
         d.inbox.remove(0);
     });
-    d.wait(1.0 / 60.0);
+    d.next(1.0 / 60.0);
     let sent = d.sent();
     assert!(sent.iter().all(|w| w.1["id"] == "i1"), "{sent:?}");
 }
@@ -493,7 +521,7 @@ fn a_held_key_types_and_moves_but_runs_nothing_twice() {
             },
             None,
         );
-        d.wait(1.0 / 30.0);
+        d.next(1.0 / 30.0);
     }
     assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel: 0 })));
     // Moving and typing go on. The list starts over at its end.
@@ -505,26 +533,212 @@ fn a_held_key_types_and_moves_but_runs_nothing_twice() {
     assert!(d.ui.state.query.text.len() > 20);
 }
 
-#[test]
-fn typing_that_loses_its_question_decides_nothing() {
-    let mut d = Desk::new("i1");
-    d.keys("ryes");
+/// Ten questions, ten separate presses of Enter. Which of them count?
+fn presses(frames: usize) -> Vec<usize> {
+    let mut d = Desk::new("i2");
     d.sync(|d| {
-        d.inbox.remove(0);
+        let one = d.inbox[0].clone();
+        d.inbox = (0..10).map(|_| one.clone()).collect();
+        for (n, a) in d.inbox.iter_mut().enumerate() {
+            a.id = format!("n{n}");
+            a.remote.as_mut().unwrap().id = a.id.clone();
+        }
     });
     d.wait(0.0);
-    // The field is gone. E and 1 would dismiss and answer, H would open a menu.
-    for _ in 0..4 {
-        for c in ["t", "e", "1", "h"] {
-            d.keys(c);
-            d.wait(0.15);
+    d.wait(0.5);
+    let mut counted = vec![];
+    for press in 0..10 {
+        d.enter();
+        for w in d.sent() {
+            assert_eq!(w.1["id"], format!("n{}", counted.len()));
+            counted.push(press);
+        }
+        for _ in 1..frames {
+            d.next(1.0 / 60.0);
         }
     }
-    d.ignored(APPEARED);
+    counted
+}
+#[test]
+fn a_press_that_does_not_count_costs_no_extra_wait() {
+    // 450 ms apart is slower than the moment: every press counts.
+    assert_eq!(presses(27), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    // 300 ms apart is faster: the one after an answer does not count, the one after that does.
+    assert_eq!(presses(18), [0, 2, 4, 6, 8]);
+}
+
+#[test]
+fn typing_that_loses_its_question_decides_nothing() {
+    let withdraw = |d: &mut Db| {
+        d.inbox.remove(0);
+    };
+    let mut d = Desk::new("i1");
+    d.keys("ryes");
+    d.sync(withdraw);
+    d.wait(0.0);
+    // The field is gone. E and 1 would dismiss and answer, H would open a menu, J and K would walk to
+    // another question, which then takes the next key at once.
+    for _ in 0..4 {
+        for c in ["t", "e", "1", "h", "j", "k", "j", "a"] {
+            d.keys(c);
+            assert_eq!(d.ui.state.item.as_deref(), Some("i2"), "{c}");
+            d.wait(0.15);
+        }
+        d.enter();
+        d.key(Key::Down);
+    }
+    d.ignored(TYPING);
+    assert!(d.ui.state.ov.is_none());
     assert_eq!(d.ui.state.db.inbox.len(), 3);
     d.wait(0.5);
     d.keys("1");
     d.answered("i2");
+
+    // Three keys, one frame each, and the last one would give out a key.
+    let mut d = Desk::new("i1");
+    d.keys("ryes");
+    d.sync(withdraw);
+    d.wait(0.0);
+    d.keys("ja");
+    d.enter();
+    d.ignored(TYPING);
+    assert_eq!(d.ui.state.item.as_deref(), Some("i2"));
+
+    // The hands have rested: J walks again.
+    d.wait(0.5);
+    d.keys("j");
+    assert_eq!(d.ui.state.item.as_deref(), Some("i3"));
+
+    // So has a click said that this question is meant.
+    let mut d = Desk::new("i1");
+    d.keys("ryes");
+    d.sync(withdraw);
+    d.wait(0.0);
+    d.keys("j");
+    d.click("item-i3");
+    d.keys("j");
+    assert_eq!(d.ui.state.item.as_deref(), Some("i4"));
+
+    // A click into the new field: the letters are a reply again, and Enter sends it.
+    let mut d = Desk::new("i1");
+    d.keys("ryes");
+    d.sync(withdraw);
+    d.wait(0.0);
+    d.keys("j");
+    d.click("reply");
+    d.keys("just do it");
+    d.wait(0.5);
+    d.enter();
+    assert_eq!(d.answered("i2")["reply"]["text"], "just do it");
+
+    // The question was the last one. There is nowhere to walk to.
+    let mut d = Desk::new("i4");
+    d.keys("ryes");
+    d.sync(withdraw);
+    d.wait(0.0);
+    d.keys("je");
+    d.enter();
+    assert_eq!(d.sent(), []);
+}
+
+#[test]
+fn an_empty_inbox_has_nowhere_to_walk() {
+    let mut d = Desk::new("i4");
+    d.ui.state.fold_quiet = true;
+    d.sync(|d| {
+        d.inbox.clear();
+    });
+    d.wait(0.5);
+    d.keys("jk");
+    d.hold(PhysicalKeyCode::ArrowDown, Key::Down);
+    assert_eq!(d.ui.state.item, None);
+    assert_eq!(d.sent(), []);
+}
+
+#[test]
+fn only_words_in_sight_are_read() {
+    let long = "The contacts came from three exports. ".repeat(60);
+    let desk = || {
+        let mut d = Desk::new("i2");
+        d.ui.set_viewport((1440.0, 500.0), 1.0);
+        d.sync(|d| d.inbox[0].cx = long.clone());
+        d.wait(0.0);
+        d.wait(0.5);
+        d
+    };
+    // Whoever has read the question and scrolled on to the answers can answer.
+    let mut d = desk();
+    d.scroll(5000.0);
+    d.wait(0.5);
+    d.keys("1");
+    d.answered("i2");
+
+    // Even with a look at something else in between.
+    let mut d = desk();
+    d.scroll(5000.0);
+    d.keys(" ");
+    d.wait(0.5);
+    d.key(Key::Escape);
+    d.wait(0.5);
+    d.keys("1");
+    d.answered("i2");
+
+    // A new question under the same id, above the edge of the pane, has not been read by waiting.
+    let mut d = desk();
+    d.scroll(5000.0);
+    d.sync(|d| d.inbox[0].q = "Delete the contacts?".into());
+    d.wait(0.0);
+    d.wait(5.0);
+    for key in ["1", "e", "h"] {
+        d.ui.state.toast = None;
+        d.keys(key);
+        d.ignored(UNREAD);
+    }
+    // A glimpse in passing is not enough.
+    d.scroll(0.0);
+    d.wait(0.2);
+    d.scroll(5000.0);
+    d.wait(0.5);
+    d.keys("1");
+    d.ignored(UNREAD);
+    // Now it is read.
+    d.scroll(0.0);
+    d.keys("1");
+    d.ignored(APPEARED);
+    d.wait(0.5);
+    d.keys("1");
+    d.answered("i2");
+}
+
+#[test]
+fn a_window_out_of_sight_shows_nothing() {
+    // For a screen reader Rune builds the next question behind another window, without drawing it.
+    let mut d = Desk::new("i1");
+    d.window(false);
+    d.sync(|d| {
+        d.inbox.remove(0);
+    });
+    d.ui.hidden_timer_frame();
+    d.wait(0.5);
+    d.wait(5.0);
+    d.window(true);
+    d.enter();
+    d.ignored(APPEARED);
+    d.wait(0.5);
+    d.enter();
+    d.answered("i2");
+
+    // Enter comes before the app has heard that the window is back.
+    let mut d = Desk::new("i1");
+    d.window(false);
+    d.sync(|d| {
+        d.inbox.remove(0);
+    });
+    d.ui.hidden_timer_frame();
+    d.wait(0.5);
+    d.ui.set_live_visible(true);
+    d.enter();
+    d.ignored(APPEARED);
 }
 
 #[test]
