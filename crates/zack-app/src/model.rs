@@ -552,6 +552,8 @@ pub struct Cycle {
 pub struct Db {
     /// You.
     pub me: String,
+    /// You own the workspace, so you may invite people.
+    pub owner: bool,
     pub who: Vec<Who>,
     pub projects: Vec<Project>,
     pub agents: Vec<Agent>,
@@ -589,6 +591,7 @@ impl Db {
     pub fn empty() -> Self {
         Self {
             me: String::new(),
+            owner: false,
             who: vec![],
             projects: vec![],
             agents: vec![],

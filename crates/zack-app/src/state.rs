@@ -2806,7 +2806,7 @@ impl State {
                 "",
             )
         }));
-        if let Some(l) = &self.live {
+        if let Some(l) = self.live.as_ref().filter(|_| self.db.owner) {
             let people = Act::OpenUrl(format!("{}/people", l.origin));
             v.push(c("Invite a colleague", &icons::USER, people, ""));
         }

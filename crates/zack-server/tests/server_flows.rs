@@ -1839,7 +1839,7 @@ async fn whoami_names_the_connection_of_this_very_credential() {
     let lab = Lab::new().await;
     let (owner, cookie) = lab.owner().await;
     let path = "/api/v1/whoami";
-    let exact = |actor: Id, connection: &str, via: &str| json!({ "workspace": lab.ws, "actor": actor, "connection": connection, "via": via });
+    let exact = |actor: Id, connection: &str, via: &str| json!({ "workspace": lab.ws, "actor": actor, "connection": connection, "via": via, "owner": actor == owner });
 
     // An agent and the app of its owner, each with a proof of its own.
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;

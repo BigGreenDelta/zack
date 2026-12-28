@@ -220,6 +220,8 @@ struct Fake {
     gone: bool,
     /// Pulls bring nothing new.
     quiet: bool,
+    /// Whoever asks owns the workspace. A server before this field says nothing.
+    owner: Option<bool>,
     /// Workspace, actor and connection behind a token. Every other token is [1, 2, 3].
     who: HashMap<String, [u128; 3]>,
     /// Token, part of the address, status and code of requests that are refused. The codes `EMPTY`
@@ -316,10 +318,12 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         } else {
             "bearer"
         };
-        (
-            200,
-            json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
-        )
+        let mut me =
+            json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via});
+        if let Some(owner) = f.owner {
+            me["owner"] = json!(owner);
+        }
+        (200, me)
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
@@ -1376,6 +1380,26 @@ fn open_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
     (fake, device, ui)
 }
+#[test]
+fn only_an_owner_is_offered_to_invite() {
+    for owner in [None, Some(false), Some(true)] {
+        let (origin, fake) = serve();
+        fake.lock().unwrap().owner = owner;
+        let device = Device::new(&origin);
+        device.sign_in(&origin, &issued(1, 3));
+        let mut ui = window(&device);
+        wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+        ui.update(|s, _| {
+            s.apply(Act::Palette);
+            let offers = |s: &State| {
+                let mut rows = s.results().into_iter().flatten();
+                rows.any(|r| r.text == "Invite a colleague")
+            };
+            assert_eq!(offers(s), owner == Some(true), "{owner:?}");
+        });
+    }
+}
+
 fn deny(f: &Mutex<Fake>, path: &'static str, status: u16, code: &'static str) {
     let denied = ("old-token".into(), path, status, code);
     f.lock().unwrap().denied.push(denied);

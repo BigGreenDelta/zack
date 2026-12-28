@@ -297,10 +297,10 @@ impl Login {
         };
         format!("{PROOF}{hash}")
     }
-    /// Ask the server whose credentials these are. Return the actor when it names exactly the workspace, actor and
-    /// connection of the profile. The actor alone is not enough: one person can have several live
+    /// Ask the server whose credentials these are. Return the actor, and whether it may invite, when the answer
+    /// names exactly the workspace, actor and connection of the profile. The actor alone is not enough: one person can have several live
     /// installations, and what is queued here belongs to one of them.
-    async fn confirm(&self, http: &reqwest::Client) -> Res<Option<Id>> {
+    async fn confirm(&self, http: &reqwest::Client) -> Res<Option<(Id, bool)>> {
         if !self.token_fits() {
             return Ok(None);
         }
@@ -321,7 +321,7 @@ impl Login {
             .is_none_or(|p| {
                 (workspace, actor, connection) == (p.workspace_id, p.actor_id, p.connection_id)
             })
-            .then_some(actor))
+            .then_some((actor, me["owner"] == true)))
     }
     async fn post(
         &self,
@@ -454,6 +454,8 @@ struct Worker {
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
     actor: Option<Id>,
+    /// They own the workspace, as of the last time the server confirmed them.
+    owner: bool,
     /// The rows may be on screen.
     shown: bool,
     /// The credentials were refused or are somebody else's. Until a pull works again, no row is
@@ -521,6 +523,7 @@ impl Worker {
             offline: false,
             proven: false,
             actor,
+            owner: false,
             shown: false,
             locked: false,
             unanswered: false,
@@ -564,11 +567,11 @@ impl Worker {
             if matches!(confirmed, Ok(None) | Err(Fail::No(_))) {
                 self.disprove(&new);
             }
-            let Some(actor) = confirmed? else {
+            let Some((actor, owner)) = confirmed? else {
                 return Ok(false);
             };
-            self.stale |= self.actor != Some(actor);
-            self.actor = Some(actor);
+            self.stale |= (self.actor, self.owner) != (Some(actor), owner);
+            (self.actor, self.owner) = (Some(actor), owner);
             self.login = new;
             self.proven = true;
         }
@@ -659,7 +662,7 @@ impl Worker {
     /// this identity was the refusal about the request alone.
     async fn recheck(&self) -> Res<()> {
         match self.login.confirm(&self.http).await {
-            Ok(Some(actor)) if self.actor == Some(actor) => Ok(()),
+            Ok(Some((actor, _))) if self.actor == Some(actor) => Ok(()),
             Err(e @ (Fail::Later(_) | Fail::Reset)) => Err(e),
             refused => Err(Fail::Lost(refusal(&refused))),
         }
@@ -680,11 +683,13 @@ impl Worker {
                 r.data["leases"] = leases.clone();
             }
         }
-        self.tell(News::Db(Box::new(project(
+        let mut db = project(
             overlay(rows, &pending),
             Local::now().date_naive(),
             self.actor,
-        ))));
+        );
+        db.owner = self.owner;
+        self.tell(News::Db(Box::new(db)));
     }
 
     async fn run(mut self, mut cmds: chan::UnboundedReceiver<Cmd>) {
