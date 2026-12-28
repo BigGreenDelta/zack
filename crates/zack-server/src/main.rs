@@ -138,6 +138,13 @@ async fn serve() -> Result<(), String> {
         sweep::HOURLY,
         stopped.clone(),
     );
+    #[cfg(feature = "search-model")]
+    let reader = tokio::spawn(zack_server::meaning::run(
+        core.clone(),
+        config.workspace,
+        setting("ZACK_SEARCH_MODEL_DIR"),
+        stopped.clone(),
+    ));
     let app = build_router_with(core, config);
     tracing::info!(%address, "listening");
     let sweeper = tokio::spawn(sweeper);
@@ -160,6 +167,8 @@ async fn serve() -> Result<(), String> {
     }
     // It ends with the same signal, before its connection would hold up the pool.
     let _ = sweeper.await;
+    #[cfg(feature = "search-model")]
+    let _ = reader.await;
     pool.close().await;
     Ok(())
 }

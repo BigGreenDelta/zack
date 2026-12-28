@@ -5,6 +5,7 @@ mod backlinks;
 pub mod connectors;
 mod index;
 pub mod issues;
+pub mod meaning;
 pub mod migrate_v1;
 pub mod projects;
 pub mod requests;
@@ -28,6 +29,8 @@ pub struct Core {
     pub root: Option<VaultRoot>,
     pub hints: broadcast::Sender<Hint>,
     pub pgvector_enabled: bool,
+    /// Set once the search model is ready. Search works without it.
+    pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
 }
@@ -59,6 +62,7 @@ impl Core {
             root,
             hints: broadcast::channel(256).0,
             pgvector_enabled: false,
+            model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
         }
@@ -78,6 +82,13 @@ impl Core {
         deadline: Deadline,
     ) -> Result<Output, ErrorCode> {
         let work = async {
+            // The model reads the query before a transaction begins.
+            if matches!(envelope.input, Input::Search(_)) {
+                permitted(principal, &envelope.input)?;
+            }
+            if let Input::Search(input) = envelope.input {
+                return meaning::search(self, principal, input).await;
+            }
             // Waiting holds no transaction, so it cannot run inside the usual one.
             if let Input::RequestWait(input) = envelope.input {
                 Input::RequestWait(input.clone()).validate()?;

@@ -493,7 +493,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
+    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector, "search_model": null,
         "slack":{"running":false,"oldest_due_seconds":null} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 

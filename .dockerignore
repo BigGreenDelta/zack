@@ -4,6 +4,7 @@
 !Cargo.lock
 !crates
 !migrations
+!scripts/search-model.sh
 !docs/brand
 **/target
 **/.env

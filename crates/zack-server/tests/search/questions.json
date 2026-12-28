@@ -1,0 +1,48 @@
+{
+  "long": [
+    {"q": "Was darf eine Übernachtung kosten?", "page": "reisen", "answer": "130 Euro"},
+    {"q": "Ich habe die Quittung vom Taxi verloren, was jetzt?", "page": "reisen", "answer": "Eigenbeleg"},
+    {"q": "How much money do I get for driving my own car to a client?", "page": "reisen", "answer": "30 Cent"},
+    {"q": "Bekomme ich Geld für einen Stuhl zu Hause?", "page": "onboarding", "answer": "400 euros"},
+    {"q": "How long is the trial period for new colleagues?", "page": "onboarding", "answer": "six months"},
+    {"q": "Was mache ich, wenn ich abends in den Alarm gerate?", "page": "onboarding", "answer": "call the number on the panel"},
+    {"q": "Ab wann müssen wir den Kunden sagen, dass etwas kaputt ist?", "page": "betrieb", "answer": "20 Minuten"},
+    {"q": "How far back can we restore the database?", "page": "betrieb", "answer": "35 Tage"},
+    {"q": "Wie viel bekommt man für eine Woche Rufbereitschaft?", "page": "betrieb", "answer": "250 Euro"},
+    {"q": "Do non-profits get a cheaper price?", "page": "pricing", "answer": "half of the list price"},
+    {"q": "Wie viel Rabatt darf ich als Verkäufer selbst geben?", "page": "pricing", "answer": "ten percent"},
+    {"q": "What happens to a customer's data after they cancel?", "page": "pricing", "answer": "ninety days"},
+    {"q": "Ab wann brauche ich ein Attest?", "page": "team", "answer": "vierten Tag"},
+    {"q": "Is there a sabbatical after some years?", "page": "team", "answer": "vier Wochen"},
+    {"q": "Verfällt mein Urlaub aus dem letzten Jahr?", "page": "team", "answer": "Ende März"},
+    {"q": "My notebook was stolen, who do I tell first?", "page": "security", "answer": "call the office number"},
+    {"q": "Wie lange darf ich echte Kundendaten zum Testen behalten?", "page": "security", "answer": "seven days"},
+    {"q": "Bis wann muss eine Bestellung da sein, damit sie heute noch rausgeht?", "page": "lager", "answer": "13 Uhr"},
+    {"q": "How long can a buyer send goods back?", "page": "lager", "answer": "60 Tage"},
+    {"q": "An welchen Tagen veröffentlichen wir neue Versionen?", "page": "release", "answer": "Tuesdays and Thursdays"}
+  ],
+  "nothing": [
+    "Wie heißt der Hund vom Hausmeister?",
+    "What is the boiling point of ethanol?",
+    "Wer hat 1998 die Fußballweltmeisterschaft gewonnen?",
+    "How do I tune a violin?",
+    "Welches Mehl nehme ich für Pizzateig?",
+    "What colour is the company flag on Mars?",
+    "Wie weit ist der Mond von der Erde entfernt?",
+    "Which vaccine does a puppy need?",
+    "Wann fährt die letzte Fähre nach Norderney?",
+    "How tall is the Eiffel Tower?"
+  ],
+  "missing": [
+    "Wie viele Fahrstühle gibt es in Bremen?",
+    "What is the wifi password in Bristol?",
+    "Wer ist der Vermieter in Leipzig?",
+    "Which bank does the Glasgow office use?",
+    "Wie viele Drucker stehen in Mainz?",
+    "Is there a gym in the Sydney office?",
+    "Welche Farbe haben die Wände in Potsdam?",
+    "Who cleans the windows in Denver?",
+    "Gibt es in Kiel einen Betriebskindergarten?",
+    "What music is played in the Leeds office?"
+  ]
+}

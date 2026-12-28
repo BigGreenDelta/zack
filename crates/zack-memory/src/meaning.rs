@@ -67,27 +67,39 @@ pub async fn available(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
         .map_err(db)
 }
 
-/// Knowledge first, then the newest work. Names of people are left to the word search.
+/// Knowledge first, then the newest text. Names of people are left to the word search.
 pub async fn pending(
     tx: &mut Tx<'_>,
     workspace: Id,
     model: &str,
     limit: i64,
 ) -> Result<Vec<Source>, ErrorCode> {
-    let rows: Vec<(Id, String, String)> = sqlx::query_as(&format!(
-        "WITH {OBJECTS}, waiting AS MATERIALIZED (
-            SELECT d.id,d.source_rev,e.kind,e.object_id FROM search_documents d
-            JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-            WHERE d.workspace_id=$1 AND e.kind IN ('page','fact','issue','comment','project')
-            AND NOT EXISTS (SELECT FROM search_passages p
-                WHERE p.workspace_id=$1 AND p.document_id=d.id AND p.model=$2)
-         ) SELECT w.id,o.title,coalesce(o.body,'') FROM waiting w
-            JOIN objects o ON o.kind=w.kind AND o.id=w.object_id AND o.rev=w.source_rev
-         ORDER BY w.kind NOT IN ('page','fact'),o.changed_at DESC,w.id LIMIT $3"
-    ))
+    let waiting: Vec<Id> = sqlx::query_scalar(
+        "SELECT d.id FROM search_documents d JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+         WHERE d.workspace_id=$1 AND e.kind IN ('page','fact','issue','comment','project')
+         AND NOT EXISTS (SELECT FROM search_passages p
+            WHERE p.workspace_id=$1 AND p.document_id=d.id AND p.model=$2)
+         ORDER BY e.kind NOT IN ('page','fact'),d.created_at DESC,d.id LIMIT $3",
+    )
     .bind(workspace)
     .bind(model)
     .bind(limit)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    if waiting.is_empty() {
+        return Ok(vec![]);
+    }
+    // A record that is gone or ahead of its document has no text here and gets a marker.
+    // Its next document is a new one.
+    let rows: Vec<(Id, String, String)> = sqlx::query_as(&format!(
+        "WITH {OBJECTS} SELECT d.id,coalesce(o.title,''),coalesce(o.body,'') FROM search_documents d
+         JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+         LEFT JOIN objects o ON o.kind=e.kind AND o.id=e.object_id AND o.rev=d.source_rev
+         WHERE d.workspace_id=$1 AND d.id=ANY($2) ORDER BY array_position($2,d.id)"
+    ))
+    .bind(workspace)
+    .bind(waiting)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -99,14 +111,20 @@ pub async fn pending(
     Ok(rows.into_iter().map(source).collect())
 }
 
+/// What is stored for a document that cannot be read. It is not tried again before its
+/// text changes, or one bad document would keep the server busy for good.
+pub fn unreadable() -> Ready {
+    vec![(String::new(), None)]
+}
+
 /// Reads a document with the model. Runs outside any transaction. `None` means the model
-/// failed and the document stays pending.
+/// failed.
 pub fn prepare(model: &dyn Model, source: &Source) -> Option<Ready> {
     let passages = passages(&source.body);
     if passages.is_empty() {
         let title = source.title.trim();
         if !title.chars().any(char::is_alphanumeric) {
-            return Some(vec![(String::new(), None)]);
+            return Some(unreadable());
         }
         let vector = unit(model.embed(title)?)?;
         return Some(vec![(String::new(), Some(vector))]);
