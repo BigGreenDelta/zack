@@ -788,10 +788,7 @@ async fn whole(
         None => true,
     };
     let issue = match (r.issue, reader) {
-        (Some(id), Some(viewer)) if full => {
-            let issue = crate::issues::kept(tx, viewer, &[id]).await?;
-            issue.first().map(|i| i.id)
-        }
+        (Some(id), Some(viewer)) if full && crate::issues::has(tx, viewer, id).await? => Some(id),
         (id, None) => id,
         _ => None,
     };

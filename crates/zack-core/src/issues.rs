@@ -207,6 +207,23 @@ pub(crate) async fn kept(
     .collect()
 }
 
+/// Whether this viewer has the issue, archived or not.
+pub(crate) async fn has(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND NOT i.withdrawn AND ",
+        issue_visible!(),
+        ")"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
 /// Records as they are stored, for the frame of the running commit. Nothing here looks at a reader.
 pub(crate) async fn stored_issues(
     tx: &mut Tx<'_>,

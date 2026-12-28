@@ -2058,7 +2058,7 @@ async fn project_signals(
         let lease_target = signal.connection.is_some();
         // That an issue was archived is news as well.
         let shown = match kind.as_str() {
-            "issue" => !crate::issues::kept(tx, viewer, &[*id]).await?.is_empty(),
+            "issue" => crate::issues::has(tx, viewer, *id).await?,
             _ => lease_target || visible(tx, viewer, kind, *id).await?,
         };
         if !shown {
