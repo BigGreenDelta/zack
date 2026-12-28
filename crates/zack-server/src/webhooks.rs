@@ -1144,12 +1144,14 @@ async fn answer_button(
     let mut tx = app.scoped(ws, Id::nil()).await?;
     let (connector,recipient):(Id,Id)=sqlx::query_as(
         "SELECT c.id,o.recipient FROM notification_outbox o
+         JOIN notification_outbox receipt ON receipt.workspace_id=o.workspace_id AND receipt.id=coalesce(o.slack_batch,o.id)
+           AND receipt.recipient=o.recipient AND receipt.connector_id=o.connector_id AND receipt.status='sent'
          JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active
            AND o.recipient=ANY(w.slack_people)
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
          JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.enabled AND a.archived_at IS NULL
          WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
-           AND o.dm=$5 AND o.provider_receipt=$6 AND o.status='sent'")
+           AND receipt.dm=$5 AND receipt.provider_receipt=$6 AND o.status='sent'")
         .bind(ws).bind(outbox).bind(team).bind(uid).bind(channel).bind(ts)
         .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
     if !crate::slack::enabled_for(app, recipient) {
@@ -1283,12 +1285,14 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
     }
     let row=sqlx::query(
         "SELECT r.id,r.rev,r.state,r.body,r.deadline<=clock_timestamp() AS expired,a.id AS person FROM notification_outbox o
+         JOIN notification_outbox receipt ON receipt.workspace_id=o.workspace_id AND receipt.id=coalesce(o.slack_batch,o.id)
+           AND receipt.recipient=o.recipient AND receipt.connector_id=o.connector_id AND receipt.status='sent'
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
          JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
          JOIN requests r ON r.workspace_id=o.workspace_id AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid AND r.target_id=a.id
          WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
            AND NOT EXISTS(SELECT FROM removed_logins l WHERE l.workspace_id=a.workspace_id AND lower(l.email)=lower(a.verified_email))
-           AND lower(a.verified_email)=lower($5) AND o.dm=$6 AND o.provider_receipt=$7 AND o.status='sent'
+           AND lower(a.verified_email)=lower($5) AND receipt.dm=$6 AND receipt.provider_receipt=$7 AND o.status='sent'
            AND r.kind='ask' AND r.archived_at IS NULL AND (r.issue_id IS NULL OR EXISTS(
              SELECT FROM issues i WHERE i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.scope='workspace' AND i.archived_at IS NULL))")
         .bind(ws).bind(outbox).bind(team).bind(uid).bind(email).bind(channel).bind(ts)

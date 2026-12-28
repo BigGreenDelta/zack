@@ -314,7 +314,8 @@ async fn outage_is_one_summary_even_after_a_crash_and_a_second_worker() {
             .unwrap()
             .starts_with("29 open decisions · Next deadline")
     );
-    assert!(!summary.to_string().contains("Proceed"));
+    assert!(summary.to_string().contains("Proceed"));
+    assert!(summary.to_string().contains("zack.answer"));
     assert_eq!(
         summary["blocks"][1]["elements"][0]["action_id"],
         "zack.open"

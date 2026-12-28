@@ -315,9 +315,16 @@ impl Lab {
         id
     }
     async fn press(&self, msg: &Value, uid: &str, nonce: &str) -> (StatusCode, Value) {
+        let button = msg["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["elements"][0])
+            .find(|b| b["action_id"] == "zack.answer.0")
+            .unwrap();
         let data = json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":uid},"channel":{"id":msg["channel"]},
-            "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":msg["blocks"][1]["elements"][0]["action_id"],
-            "value":msg["blocks"][1]["elements"][0]["value"]}]});
+            "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":button["action_id"],
+            "value":button["value"]}]});
         self.signed("/api/slack/actions", json!({"payload":data.to_string()}))
             .await
     }

@@ -192,6 +192,7 @@ async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), Wo
     }
 }
 
+#[derive(Clone)]
 struct Job {
     ws: Id,
     id: Id,

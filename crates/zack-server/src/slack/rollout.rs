@@ -271,7 +271,7 @@ async fn assignment_burst_uses_one_card_and_leaves_questions_alone() {
     let f = l.fake.lock().unwrap();
     assert_eq!(f.posts.len(), 2);
     assert!(f.posts[0].1.to_string().contains("zack.answer"));
-    assert_eq!(f.posts[1].1["text"], "25 work updates");
+    assert_eq!(f.posts[1].1["text"], "25 work updates · Assigned by A");
 }
 
 #[tokio::test]
@@ -465,4 +465,87 @@ async fn morning_has_one_work_card_and_individual_questions() {
                 .any(|(_, m)| m.to_string().contains(&format!("{count} work updates")))
         );
     }
+}
+
+#[tokio::test]
+async fn retried_question_and_fresh_assignments_never_share_a_message() {
+    let l = setup().await;
+    l.op(l.a,"request.ask",json!({"id":Id::new_v4(),"to":l.b.actor,"question":"Proceed?","options":["Yes"],"deadline":soon()})).await;
+    l.sql("UPDATE notification_outbox SET attempts=1 WHERE workspace_id=$1")
+        .await;
+    for _ in 0..3 {
+        l.issue(l.b.actor).await;
+    }
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 2);
+    assert!(
+        f.posts
+            .iter()
+            .any(|(_, m)| m.to_string().contains("Proceed?")
+                && m.to_string().contains("zack.answer"))
+    );
+    assert!(
+        f.posts
+            .iter()
+            .any(|(_, m)| m["text"] == "3 work updates · Assigned by A")
+    );
+}
+
+#[tokio::test]
+async fn delayed_questions_advance_in_place_and_old_buttons_stay_bound() {
+    let l = setup().await;
+    for n in [3, 1, 2] {
+        let deadline = Utc::now() + chrono::Duration::minutes(n * 10);
+        l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"to":l.a.actor,"question":format!("Question {n}?"),"options":["Yes","No"],"deadline":deadline})).await;
+    }
+    l.sql("UPDATE notification_outbox SET attempts=2 WHERE workspace_id=$1")
+        .await;
+    let first = l.last().await;
+    assert!(first.to_string().contains("Question 1?"));
+    assert_eq!(l.press(&first, "UB", "1").await.0, 403);
+    assert_eq!(l.press(&first, "UA", "2").await.1["status"], "answered");
+    l.drain().await;
+    let second = l.fake.lock().unwrap().edits.last().unwrap().clone();
+    assert_eq!(second["ts"], first["ts"]);
+    assert!(second.to_string().contains("Question 2?"));
+    assert_eq!(l.press(&first, "UA", "3").await.1["status"], "stale");
+    assert_eq!(l.press(&second, "UA", "4").await.1["status"], "answered");
+    l.drain().await;
+    let last = l.fake.lock().unwrap().edits.last().unwrap().clone();
+    assert!(last.to_string().contains("Question 3?"));
+    assert_eq!(l.press(&last, "UA", "5").await.1["status"], "answered");
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 1);
+    assert_eq!(f.edits.last().unwrap()["text"], "Nothing left to review.");
+}
+
+#[tokio::test]
+async fn linked_questions_keep_individual_receipts_for_privacy_changes() {
+    let l = setup().await;
+    let issue = l.issue(l.a.actor).await;
+    for _ in 0..3 {
+        l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"issue":issue,"to":l.a.actor,"question":"Sensitive?","options":["Yes"],"deadline":soon()})).await;
+    }
+    l.sql("UPDATE notification_outbox SET attempts=2 WHERE workspace_id=$1")
+        .await;
+    l.drain().await;
+    assert_eq!(l.count("status='sent' AND slack_batch IS NULL").await, 3);
+    l.sql("UPDATE connections SET scopes=ARRAY['private'] WHERE workspace_id=$1")
+        .await;
+    l.op(
+        l.a,
+        "issue.update",
+        json!({"id":issue,"expected":"1","patch":{"scope":"private"}}),
+    )
+    .await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.edits.len(), 3);
+    assert!(
+        f.edits
+            .iter()
+            .all(|edit| !edit.to_string().contains("Sensitive"))
+    );
 }
