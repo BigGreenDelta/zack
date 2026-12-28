@@ -2024,8 +2024,8 @@ pub struct List<T> {
     pub cursor: Option<String>,
     pub total_count: u32,
 }
-/// What every frozen input has in common. The operation that the proposal names describes the rest,
-/// so the schema lists this shape once instead of each input in full.
+// What every frozen input has in common. The operation that the proposal names describes the rest,
+// so the schema lists this shape once instead of each input in full.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 struct Frozen {

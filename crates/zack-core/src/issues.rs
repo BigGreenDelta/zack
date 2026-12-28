@@ -1277,7 +1277,7 @@ pub async fn issue_update(
     let owner = holder.unwrap_or(old.owner);
     if protected || asked.is_some() {
         if protected && asked.is_some_and(|a| a != owner) {
-            return Err(InvalidInput);
+            return Err(wrong("assignee"));
         }
         let evidence = input.evidence.clone();
         let proposal = propose(
