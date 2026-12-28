@@ -74,6 +74,8 @@ class Server:
                 self.wfile.write(data)
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # A client that ends in the middle of a call is part of the test.
+        self.http.handle_error = lambda *_: None
         self.origin = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
@@ -148,10 +150,10 @@ class Server:
 
 # ---- The person's computer ----
 class Window:
-    def __init__(self, name, command):
+    def __init__(self, name, command, **more):
         self.file = OUT / f"{CLIENT}-{name}.screen"
         self.screen = open(self.file, "w", encoding="utf8", errors="replace")
-        self.pty = PtyProcess.spawn(command, cwd=str(WORK), env=ENV, dimensions=(50, 140))
+        self.pty = PtyProcess.spawn(command, cwd=str(WORK), env={**ENV, **more}, dimensions=(50, 140))
         self.over = False
         threading.Thread(target=self.pump, daemon=True).start()
 
@@ -305,8 +307,8 @@ def claude_files():
 def claude():
     program = exe("@anthropic-ai")
 
-    def window(name, *args):
-        opened = Window(name, [program, *args])
+    def window(name, *args, **more):
+        opened = Window(name, [program, *args], **more)
         # It takes words before its tools are there.
         time.sleep(12)
         return opened
@@ -377,9 +379,28 @@ def claude():
         return said
 
 
+    @case
+    def unknown_start():
+        """Somebody set something at the start that Zack does not know. That is a card and no start."""
+        id, text = words()
+        strange = window("strange", CLAUDE_CODE_OF_TOMORROW="1")
+        strange.say(text)
+        session = asked(id, strange)
+        strange.close()
+        before = len(log())
+        server.answer(id)
+        card = until("the card", lambda: server.told(id))
+        time.sleep(10)
+        if [l for l in log()[before:] if l["session"] == session] or [r["state"] for r in server.told(id)] != ["open_session"]:
+            raise Wrong(f"it was started, or the card says {card}")
+        return f"open_session, {card[0].get('why')}"
+
+
 # ---- Codex ----
 def codex_files():
     (HOME / ".codex").mkdir(exist_ok=True)
+    # It asks Windows for the folder of the person and does not look at USERPROFILE.
+    ENV["CODEX_HOME"] = str(HOME / ".codex")
     (HOME / ".codex/config.toml").write_text(f'''model = "gpt-5.5"
 model_provider = "mock"
 approval_policy = "never"
