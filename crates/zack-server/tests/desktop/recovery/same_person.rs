@@ -277,6 +277,60 @@ async fn signing_in_again_finds_the_same_persons_work() {
     assert!(!matches!(ui.state.ov, Some(Overlay::Conflict(_))));
     assert_eq!(rules.lock().unwrap().answer_posts, sent);
 
+    // A different answer on the server is final, even when our queued
+    // response arrives with a revision from before the decision.
+    let other = Id::new_v4();
+    stack
+        .op(
+            "request.ask",
+            json!({
+                "id":other,"to":fourth.identity().actor_id,"question":"Which port?",
+                "deadline":Utc::now()+TimeDelta::hours(1)
+            }),
+        )
+        .await;
+    stack
+        .op(
+            "request.answer",
+            json!({
+                "id":other,"expected":"1","reply":{"type":"answer","text":"North"}
+            }),
+        )
+        .await;
+    ui.state.live.as_mut().unwrap().send(
+        "request.answer",
+        "1".into(),
+        json!({"id":other,"expected":"1","reply":{"type":"answer","text":"South"}}),
+    );
+    until(&mut ui, "show both answers", |s| {
+        s.queued == 0 && matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op=="request.answer")
+    })
+    .await;
+    ui.frame(0.);
+    let elements = ui.elements();
+    let seen = |label: &str| {
+        elements
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(label))
+    };
+    for label in [
+        "Which port? · Current status",
+        "North",
+        "Your answer",
+        "South",
+        "Close",
+    ] {
+        assert!(seen(label), "{label}");
+    }
+    assert!(elements.iter().any(|e| {
+        !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("Answered by "))
+    }));
+    assert!(!seen("Retry"));
+    ui.state.apply(Act::CloseOverlay);
+
     // A rename also invalidates a decision. A newer revision alone cannot
     // tell us whether this edge exists.
     let source = stack.issue("Blocker").await;

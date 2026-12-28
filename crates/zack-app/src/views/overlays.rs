@@ -829,11 +829,37 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
             .map(|name| format!("Note for {name}")),
+        "request.answer" | "request.stop" => row.and_then(|r| {
+            [
+                &r["body"]["question"],
+                &r["body"]["need"],
+                &r["body"]["instruction"],
+                &r["card"]["summary"],
+            ]
+            .into_iter()
+            .find_map(|v| v.as_str())
+            .map(String::from)
+        }),
+        "proposal.resolve" => row
+            .and_then(|r| {
+                [
+                    &r["input"]["fields"]["title"],
+                    &r["input"]["patch"]["title"],
+                    &r["input"]["title"],
+                ]
+                .into_iter()
+                .find_map(|v| v.as_str())
+                .map(String::from)
+            })
+            .or_else(|| current.map(|i| i.title.clone())),
         _ => current.map(|i| format!("{}  {}", i.id, i.title)),
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
     let archived = p.archived(s);
-    let title = if p.decision.is_some() {
+    let settled = p.settled(s);
+    let title = if settled.is_some() {
+        "Current status"
+    } else if p.decision.is_some() {
         "Check your decision"
     } else {
         "Edit not saved"
@@ -849,21 +875,56 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let mut bar = foot(s).child(choice(
         "keep",
         Kind::Quiet,
-        if missing || archived {
+        if missing || archived || settled.is_some() {
             "Close"
         } else {
             "Keep current"
         },
         Act::CloseOverlay,
     ));
-    if let Some(message) = &p.decision {
+    if let (Some(state), Some(record)) = (settled, row) {
+        let by = if p.op == "proposal.resolve" && matches!(state, "accepted" | "rejected") {
+            record["reviewer"].as_str()
+        } else if record["kind"] != "handoff"
+            && matches!(state, "answered" | "approved" | "rejected")
+        {
+            record["to"].as_str()
+        } else {
+            None
+        };
+        let person = by.and_then(|id| {
+            s.db.who
+                .iter()
+                .find(|w| w.remote.as_ref().is_some_and(|r| r.id == id))
+        });
+        let outcome = match state {
+            "changed_target" => "The original changed. Ask for an updated proposal.",
+            "accepted" | "approved" => "Approved",
+            "rejected" => "Rejected",
+            "answered" => "Answered",
+            "expired" => "Expired",
+            "released" => "Released",
+            "delivered" => "Delivered",
+            "withdrawn" => "Withdrawn",
+            "revoked" => "Revoked",
+            _ => unreachable!(),
+        };
+        let outcome = person.map_or_else(
+            || outcome.to_owned(),
+            |person| format!("{outcome} by {}", person.name),
+        );
+        body = body.child(para(outcome, SECTION, t.ink));
+        if let Some(answer) = record["outcome"]["text"].as_str() {
+            body = body.child(para(answer, SECTION, t.ink));
+        }
+    } else if let Some(message) = &p.decision {
         body = body.child(para(message.as_str(), BODY, t.ink3));
     }
     if p.has_command() {
         body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
     }
     let draft = p.copy_text(s);
-    if draft.is_some() {
+    if draft.is_some() && settled.is_none() {
         bar = bar.child(choice("copy", Kind::Quiet, "Copy draft", Act::CopyDraft));
     }
     if missing {
@@ -892,7 +953,8 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     }
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
         let changes = p.remaining(s);
-        let can_retry = !archived
+        let can_retry = settled.is_none()
+            && !archived
             && (!p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty()));
         if archived {
             let why = match p.op.as_str() {
@@ -979,19 +1041,30 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.relate" => "Link issues".into(),
                 "event.undo" => "Undo a change".into(),
                 "view.save" => "Save view".into(),
-                "proposal.resolve" => "Resolve proposal".into(),
-                "request.answer" if p.input["reply"]["type"] == "snooze" => "Snooze request".into(),
-                "request.answer" => "Answer request".into(),
+                "proposal.resolve" if p.input["decision"] == "reject" => "Reject proposal".into(),
+                "proposal.resolve" => "Approve proposal".into(),
+                "request.answer" => match p.input["reply"]["type"].as_str() {
+                    Some("snooze") => "Snooze request",
+                    Some("approve") => "Approve handoff",
+                    Some("reject") => "Reject handoff",
+                    Some("release_without_key") => "Release handoff without a key",
+                    Some("release_with_key") => "Release handoff with a key",
+                    _ => "Answer request",
+                }
+                .into(),
                 "request.stop" => "Stop request".into(),
                 "key.grant" => "Review access request".into(),
                 "key.extend" => "Extend access".into(),
                 "key.revoke" => "Revoke access".into(),
                 _ => "Retry unsaved change".into(),
             };
-            if !p.has_command() && p.decision.is_none() {
+            if !p.has_command() && p.decision.is_none() && p.decision_kind().is_none() {
                 body = body.child(para("Workspace restored", BODY, t.ink3));
             }
             if !action.is_empty() {
+                if settled.is_some() {
+                    body = body.child(para("Your choice", BODY, t.ink3));
+                }
                 body = body.child(para(action, SECTION, t.ink));
             }
         }

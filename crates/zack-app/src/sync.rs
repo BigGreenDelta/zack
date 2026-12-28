@@ -132,7 +132,20 @@ pub struct Handle {
 impl Handle {
     pub(crate) fn current(&self, p: &Pending) -> Option<&Value> {
         let row = self.frame.rows.get(p.subject())?;
-        (store::replacement(&p.op) == Some(row.kind.as_str())).then_some(&row.data)
+        (p.decision_kind().or_else(|| store::replacement(&p.op)) == Some(row.kind.as_str()))
+            .then_some(&row.data)
+    }
+
+    /// Approval applies the proposal as submitted. Retrying cannot change
+    /// its frozen base if the issue or page has moved on.
+    pub(crate) fn changed_target(&self, proposal: &Value) -> bool {
+        let input = &proposal["input"];
+        self.frame.confirmed
+            && input["expected"].is_string()
+            && input["id"]
+                .as_str()
+                .and_then(|id| self.frame.rows.get(id))
+                .is_some_and(|target| input["expected"] != target.rev)
     }
 
     pub(crate) fn confirmed(&self) -> bool {
@@ -936,9 +949,15 @@ impl Worker {
         }
         let rows = overlay(rows, &pending);
         let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        // Never report a queued, optimistic answer as the server's decision.
+        let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         let mut editable: HashMap<_, _> = rows
             .into_iter()
-            .filter(|r| store::REPLACEMENTS.iter().any(|&(_, kind)| r.kind == kind))
+            .filter(|r| {
+                store::REPLACEMENTS.iter().any(|&(_, kind)| r.kind == kind)
+                    || matches!(r.kind.as_str(), "request" | "proposal")
+                        && !waiting.contains(r.id.as_str())
+            })
             .map(|r| (r.id.clone(), Arc::new(r)))
             .collect();
         // An optimistic value never grants consent to a newer revision underneath it.

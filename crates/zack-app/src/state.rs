@@ -143,10 +143,39 @@ impl Conflict {
         Some(fields)
     }
 
+    /// The assignee can still answer after a fallback. A snooze also
+    /// leaves the request open. Neither is a final decision.
+    pub(crate) fn settled<'a>(&self, s: &'a State) -> Option<&'a str> {
+        let kind = self.decision_kind()?;
+        let live = s.live.as_ref()?;
+        let row = live.current(self)?;
+        let state = row["state"].as_str()?;
+        match (kind, state) {
+            ("proposal", "pending")
+                if self.input["decision"] == "approve" && live.changed_target(row) =>
+            {
+                Some("changed_target")
+            }
+            ("proposal", "accepted" | "rejected" | "expired")
+            | ("request", "answered" | "rejected" | "expired" | "withdrawn" | "revoked") => {
+                Some(state)
+            }
+            ("request", "approved" | "delivered" | "released")
+                if self.op == "request.answer" && self.input["reply"]["type"] != "progress" =>
+            {
+                Some(state)
+            }
+            _ => None,
+        }
+    }
+
     /// Keep the set of fields the person actually reviewed. Even if a second
     /// window edits an unlisted field before SQLite answers, it stays theirs.
     pub(crate) fn reviewed(&self, s: &State) -> Option<Value> {
         let row = s.live.as_ref()?.current(self)?;
+        if self.decision_kind().is_some() {
+            return Some(row["rev"].clone());
+        }
         let mut fields = self.remaining(s)?;
         for (key, value) in &mut fields {
             *value = row[key].clone();
@@ -1725,8 +1754,10 @@ impl State {
                         && (stale || write.input.get("evidence").is_none())
                         && (restored || write.reviewable(stale))
                     {
-                        let decision = (stale && write.is_decision()).then(|| text.clone());
-                        if !stale {
+                        let decision = ((stale && write.is_decision())
+                            || (!restored && write.decision_kind().is_some()))
+                        .then(|| text.clone());
+                        if !stale && decision.is_none() {
                             self.say(text, ToastAct::None);
                         }
                         self.keep_conflict(Conflict {
@@ -2927,6 +2958,9 @@ impl State {
                 if let Some(Overlay::Conflict(p)) = &self.ov
                     && p.key == key
                 {
+                    if p.settled(self).is_some() {
+                        return;
+                    }
                     if p.is_save() && !p.create_again(self) {
                         reviewed = p.reviewed(self);
                         if reviewed.is_none() || p.archived(self) {

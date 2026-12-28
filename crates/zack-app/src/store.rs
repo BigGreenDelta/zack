@@ -249,20 +249,24 @@ impl Pending {
     }
 
     pub(crate) fn is_decision(&self) -> bool {
-        matches!(
-            self.op.as_str(),
-            "key.grant"
-                | "key.extend"
-                | "key.revoke"
-                | "request.stop"
-                | "request.answer"
-                | "issue.relate"
-                | "proposal.resolve"
-        )
+        self.decision_kind().is_some()
+            || matches!(
+                self.op.as_str(),
+                "key.grant" | "key.extend" | "key.revoke" | "issue.relate"
+            )
+    }
+
+    pub(crate) fn decision_kind(&self) -> Option<&'static str> {
+        match self.op.as_str() {
+            "request.answer" | "request.stop" => Some("request"),
+            "proposal.resolve" => Some("proposal"),
+            _ => None,
+        }
     }
 
     pub(crate) fn reviewable(&self, stale: bool) -> bool {
-        self.is_save()
+        self.decision_kind().is_some()
+            || self.is_save()
             || self.has_command()
             || self.draft_text().is_some()
             || (stale && self.is_decision())
