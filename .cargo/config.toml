@@ -3,3 +3,7 @@
 # To reach one on purpose: HTTPS_PROXY= cargo run ...
 [env]
 HTTPS_PROXY = "http://127.0.0.1:9"
+
+# A new Windows has no vcruntime140.dll. Programs that need it do not start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

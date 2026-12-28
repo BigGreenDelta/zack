@@ -7,11 +7,9 @@ name: Desktop release (v2)
 #
 # Per release, with names that never change (docs/DEPLOY.md lists them):
 # Zack.dmg, Zack-macos.zip, Zack-linux-x64.tar.gz, .tar.zst and .AppImage,
-# zack-<target> (the bare CLI /install.sh downloads), latest.json (what installed
-# apps ask for updates), SHA256SUMS, and its signatures SHA256SUMS.sig and
-# SHA256SUMS.sshsig.
-#
-# Windows comes next. Until then only desktop.yml builds and tests its package.
+# Zack-windows-x64-setup.exe and .zip, zack-<target> (the bare CLI), latest.json
+# (what installed apps ask for updates), SHA256SUMS, and its signatures
+# SHA256SUMS.sig and SHA256SUMS.sshsig.
 #
 # Every secret is optional. Without it the step says what is missing and goes on.
 on:
@@ -73,9 +71,12 @@ jobs:
       matrix:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          # Only the command of this one is released.
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-latest }
           # Built on Apple silicon: the SDK there covers both architectures.
           - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, exe: .exe }
     defaults:
       run:
         shell: bash
@@ -103,8 +104,8 @@ jobs:
         with:
           name: bin-${{ matrix.target }}
           path: |
-            target/${{ matrix.target }}/release/zack-app
-            target/${{ matrix.target }}/release/zack
+            target/${{ matrix.target }}/release/zack-app${{ matrix.exe }}
+            target/${{ matrix.target }}/release/zack${{ matrix.exe }}
           if-no-files-found: error
 
   # Turns the binaries into what people download, on the system they are for.
@@ -119,6 +120,7 @@ jobs:
         include:
           - { system: macos, os: macos-latest }
           - { system: linux, os: ubuntu-24.04 }
+          - { system: windows, os: windows-2025, exe: .exe }
     defaults:
       run:
         shell: bash
@@ -152,6 +154,7 @@ jobs:
             ;;
           linux)
             bare x86_64-unknown-linux-gnu
+            bare aarch64-unknown-linux-gnu
             cp built/bin-x86_64-unknown-linux-gnu/* in/
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends desktop-file-utils
@@ -168,6 +171,12 @@ jobs:
             printf '#!/bin/sh\nexec "%s" --appimage-extract-and-run "$@"\n' "$RUNNER_TEMP/bin/appimagetool.run" > "$RUNNER_TEMP/bin/appimagetool"
             chmod +x "$RUNNER_TEMP/bin/appimagetool"
             echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+            ;;
+          windows)
+            cp built/bin-x86_64-pc-windows-msvc/*.exe in/
+            cp in/zack.exe dist/zack-x86_64-pc-windows-msvc.exe
+            # Whoever has a new Windows does not have this library.
+            if grep -qi vcruntime140 in/*.exe; then echo "::error::A program needs vcruntime140.dll."; exit 1; fi
             ;;
           esac
       # A temporary keychain. A run without these secrets signs ad hoc.
@@ -207,7 +216,7 @@ jobs:
             echo "APPLE_NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID"
           } >> "$GITHUB_ENV"
       - name: Package
-        run: scripts/desktop/package.sh "$SYSTEM" in/zack-app in/zack
+        run: scripts/desktop/package.sh "$SYSTEM" in/zack-app${{ matrix.exe }} in/zack${{ matrix.exe }}
       - name: Forget the certificate
         if: always() && matrix.system == 'macos'
         run: |
@@ -233,9 +242,11 @@ jobs:
         working-directory: dist
         run: |
           files=(
-            zack-{aarch64,x86_64}-apple-darwin zack-x86_64-unknown-linux-gnu
+            zack-{aarch64,x86_64}-apple-darwin zack-{aarch64,x86_64}-unknown-linux-gnu
+            zack-x86_64-pc-windows-msvc.exe
             Zack.dmg Zack-macos.zip
             Zack-linux-x64.{tar.gz,tar.zst,AppImage}
+            Zack-windows-x64{-setup.exe,.zip}
           )
           # Exactly these, nothing missing and nothing else.
           diff <(printf '%s\n' "${files[@]}" | sort) <(ls | sort)
@@ -285,7 +296,7 @@ jobs:
           KEY: ${{ secrets.ZACK_V2_RELEASE_PRIVATE_KEY }}
         run: |
           if [ -z "$KEY" ]; then
-            echo "::warning::ZACK_V2_RELEASE_PRIVATE_KEY is not set. install.sh rejects an unsigned release."
+            echo "::warning::ZACK_V2_RELEASE_PRIVATE_KEY is not set. install.sh and install.ps1 reject an unsigned release."
             exit 0
           fi
           umask 077
@@ -293,7 +304,7 @@ jobs:
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/release.pem"
           openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" \
             -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
-          # The same for a stock Mac, whose openssl cannot check Ed25519 but whose ssh-keygen can.
+          # The same for a stock Mac and for Windows, which check Ed25519 with ssh-keygen only.
           sh scripts/sshsig.sh "$RUNNER_TEMP/release.pem" dist/SHA256SUMS
           test -s dist/SHA256SUMS.sshsig
       # `create` fails when the release exists, so no file is ever replaced.
