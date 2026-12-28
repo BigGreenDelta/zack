@@ -353,3 +353,75 @@ async fn stale_queue_statistics_cannot_trigger_a_pairwise_scan() {
         "{plan}"
     );
 }
+
+#[tokio::test]
+async fn cleanup_reads_the_old_question_cards_in_bounded_pages() {
+    let l = setup().await;
+    let mut tx = l.app.scoped(l.ws, l.a.actor).await.unwrap();
+    // Isolate the statistics from other tests and count temp buffer accesses,
+    // including cache hits. These receipts must all survive for privacy edits.
+    sqlx::raw_sql(r#"
+CREATE TEMP TABLE requests ON COMMIT DROP AS
+ SELECT zack_current_workspace() workspace_id, md5(g::text)::uuid id,
+   gen_random_uuid() issue_id, 'answered'::text state FROM generate_series(1,4000) g;
+CREATE TEMP TABLE audit_events ON COMMIT DROP AS SELECT workspace_id,id,false undoable FROM requests;
+CREATE TEMP TABLE notification_outbox ON COMMIT DROP AS
+ SELECT workspace_id,id,id event_id,now()-interval '40 days' available_at,
+   'sent'::text status,false uncertain,false slack_redacted,NULL::uuid slack_batch,
+   '{"event":"request.opened"}'::jsonb template_args,'request:'||id::text item FROM requests;
+ANALYZE requests;
+ANALYZE audit_events;
+ANALYZE notification_outbox;
+    "#).execute(&mut *tx).await.unwrap();
+    let plan: Value = sqlx::query_scalar(concat!(
+        "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ",
+        include_str!("prune.sql")
+    ))
+    .bind(l.ws)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let root = &plan[0]["Plan"];
+    let pages =
+        root["Local Hit Blocks"].as_u64().unwrap() + root["Local Read Blocks"].as_u64().unwrap();
+    assert!(
+        (1..4000).contains(&pages),
+        "{pages} pages for 4000 linked cards"
+    );
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM notification_outbox")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 4000);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn locked_cleanup_does_not_prevent_delivery_on_start() {
+    let mut l = setup().await;
+    l.ask().await;
+    l.sql("UPDATE notification_outbox SET available_at=now()-interval '40 days',status='skipped' WHERE workspace_id=$1").await;
+    l.ask().await;
+    let mut blocked = l.db.begin().await.unwrap();
+    sqlx::query(
+        "SELECT id FROM notification_outbox WHERE workspace_id=$1 AND status='skipped' FOR UPDATE",
+    )
+    .bind(l.ws)
+    .fetch_one(&mut *blocked)
+    .await
+    .unwrap();
+    let options = (*l.app.core.pool.connect_options())
+        .clone()
+        .options([("lock_timeout", "150ms")]);
+    let pool = PgPool::connect_with(options).await.unwrap();
+    Arc::get_mut(&mut Arc::get_mut(&mut l.app).unwrap().core)
+        .unwrap()
+        .pool = pool;
+    assert!(prune(&l.app, l.ws).await.is_err());
+    assert_eq!(start(&l.app).await.unwrap(), Some(l.ws));
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+    blocked.rollback().await.unwrap();
+    prune(&l.app, l.ws).await.unwrap();
+    assert_eq!(l.count("status='skipped'").await, 0);
+}

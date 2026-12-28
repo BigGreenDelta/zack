@@ -89,7 +89,7 @@ async fn start(app: &App) -> Result<Option<Id>, WorkerError> {
         };
     };
     activate(app, ws, on).await?;
-    prune(app, ws).await?;
+    cleanup(app, ws).await;
     if !on {
         return Ok(None);
     }
@@ -115,28 +115,22 @@ async fn start(app: &App) -> Result<Option<Id>, WorkerError> {
     Ok(Some(ws))
 }
 
+// Maintenance failures must not put delivery into the restart loop.
+async fn cleanup(app: &App, ws: Id) {
+    if prune(app, ws).await.is_err() {
+        tracing::warn!("Slack outbox cleanup failed, retrying in one hour");
+    }
+}
+
 // Receipts for undoable causes are evidence for event.undo. Keep those, and
 // keep the current card for edits and clicks until the item is resolved.
 async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
     let mut tx = app.scoped(ws, Id::nil()).await?;
-    sqlx::query("DELETE FROM notification_outbox WHERE workspace_id=$1 AND id IN (
-       SELECT o.id FROM notification_outbox o JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
-       WHERE o.workspace_id=$1 AND o.available_at<now()-interval '30 days'
-         AND o.status IN ('skipped','canceled','sent') AND (NOT o.uncertain OR o.slack_redacted)
-         AND (o.status<>'sent' OR ((o.slack_batch IS NOT NULL OR o.slack_redacted OR o.template_args->>'event'='edit'
-              OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
-                AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid AND r.issue_id IS NOT NULL)))
-          AND (NOT e.undoable OR o.template_args->>'event'='edit')
-          AND NOT (o.id=o.slack_batch AND EXISTS(SELECT FROM notification_outbox m JOIN requests r
-             ON r.workspace_id=m.workspace_id AND r.id=split_part(m.item,':',2)::uuid
-             WHERE m.workspace_id=$1 AND m.slack_batch=o.id AND r.state IN ('pending','pending_release','fallback')))
-          AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=$1 AND p.item=o.item AND p.status IN ('pending','claimed'))
-          AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid
-             AND r.state IN ('pending','fallback','pending_release','released','open'))
-          AND NOT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND o.item LIKE 'issue:%' AND i.id=split_part(o.item,':',2)::uuid
-             AND i.status NOT IN ('done','canceled'))))
-       ORDER BY o.available_at LIMIT 1000)")
-       .bind(ws).execute(&mut *tx).await.map_err(db)?;
+    sqlx::query(include_str!("prune.sql"))
+        .bind(ws)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
     tx.commit().await.map_err(db)
 }
 
@@ -172,7 +166,7 @@ async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), Wo
             tokio::select! {
                 _=stop.changed()=>break,
                 _=tokio::time::sleep(Duration::from_secs(3600))=>{
-                    if let Some(ws)=app.home().await? { prune(&app,ws).await?; }
+                    if let Some(ws)=app.home().await? { cleanup(&app,ws).await; }
                 }
             }
         }
@@ -184,7 +178,7 @@ async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), Wo
             return Ok(());
         }
         if cleanup.elapsed() >= Duration::from_secs(3600) {
-            prune(&app, ws).await?;
+            cleanup(&app, ws).await;
             cleanup = tokio::time::Instant::now();
         }
         crate::webhooks::recover_answer(&app, ws).await?;
