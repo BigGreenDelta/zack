@@ -24,6 +24,7 @@ struct Fake {
     revoked: bool,
     deleted: bool,
     paged: bool,
+    truncated: bool,
     fail_lookup: bool,
     duplicate: bool,
     slow: bool,
@@ -99,7 +100,7 @@ async fn fake(
         }
         "conversations.history" => {
             let oldest = q["oldest"].as_str().unwrap_or("0").parse::<f64>().unwrap();
-            json!({"ok":true,"has_more":false,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+            json!({"ok":true,"has_more":f.truncated,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
         }
         "chat.postMessage" => {
             match std::mem::take(&mut f.error) {
@@ -660,7 +661,8 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
     l.ask().await;
     let job = claim(&l.app, l.ws).await.unwrap().unwrap();
     deliver(&l.app, &job).await.unwrap();
-    // Simulate Slack having no retained message when the sender comes back.
+    // The provider truncated history without a continuation cursor.
+    l.fake.lock().unwrap().truncated = true;
     l.fake.lock().unwrap().posts.clear();
     l.sql("UPDATE notification_outbox SET claim_until=now() WHERE workspace_id=$1")
         .await;

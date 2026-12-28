@@ -105,3 +105,74 @@ async fn completion_wakes_another_installation_of_the_same_agent() {
         .await;
     assert_eq!(wake["items"][0]["subject"], format!("issue:{work}"));
 }
+
+#[tokio::test]
+async fn complete_negative_history_retries_an_open_question_only() {
+    let l = setup().await;
+    l.ask().await;
+    l.issue(l.b.actor).await;
+    for _ in 0..2 {
+        let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+        let mut tx = l.app.scoped(l.ws, job.person).await.unwrap();
+        reserve(
+            &mut tx,
+            &job,
+            1,
+            if job.person == l.a.actor { "DA" } else { "DB" },
+            true,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    l.pending().await;
+    l.drain().await;
+    assert_eq!(
+        l.count("status='parked' AND reason='unknown_delivery'")
+            .await,
+        1
+    );
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 1);
+    assert_eq!(f.posts[0].1["channel"], "DA");
+}
+
+#[tokio::test]
+async fn recover_before_recipient_checks_and_keep_private_link() {
+    for case in ["muted", "removed", "quiet", "excluded"] {
+        let mut l = setup().await;
+        let issue = l.issue(l.a.actor).await;
+        let id = Id::new_v4();
+        l.op(l.agent,"request.ask",json!({"id":id,"issue":issue,"to":l.a.actor,"question":"Deploy now?","options":["Yes"],"deadline":soon()})).await;
+        let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+        let ts = deliver(&l.app, &job).await.unwrap();
+        match case {
+            "muted" => {
+                l.sql("UPDATE actors SET slack_muted=true WHERE workspace_id=$1")
+                    .await
+            }
+            "quiet" => l.quiet().await,
+            "excluded" => {
+                Arc::get_mut(&mut l.app).unwrap().config.slack_delivery =
+                    Some(l.b.actor.to_string());
+                start(&l.app).await.unwrap();
+            }
+            _ => l.fake.lock().unwrap().deleted = true,
+        }
+        l.pending().await;
+        l.drain().await;
+        l.private(issue).await;
+        l.drain().await;
+        let f = l.fake.lock().unwrap();
+        assert_eq!(f.posts.len(), 1);
+        assert_eq!(f.edits.len(), 1, "{case}");
+        let m = &f.edits[0];
+        assert_eq!(m["ts"], ts);
+        assert_eq!(
+            m["blocks"][0]["text"]["text"],
+            "A private question needs your answer."
+        );
+        assert!(m.to_string().contains(&format!("approve/{id}")));
+        assert!(!m.to_string().contains("Deploy"));
+    }
+}

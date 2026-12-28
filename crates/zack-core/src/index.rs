@@ -235,7 +235,7 @@ async fn queue_redactions(
          LEFT JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
          WHERE w.id=$1 AND o.template_args->>'event'<>'edit' AND NOT o.slack_redacted
            AND ((o.status='sent' AND o.provider_receipt IS NOT NULL)
-             OR (o.connector_id=c.id AND (o.status='claimed' OR (o.status='pending' AND o.uncertain))))
+             OR o.uncertain OR (o.connector_id=c.id AND o.status='claimed'))
          ON CONFLICT DO NOTHING"
     ).bind(workspace).bind(event).bind(issue).execute(&mut **tx).await.map_err(db)?;
     Ok(())

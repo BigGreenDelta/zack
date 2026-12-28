@@ -93,7 +93,7 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
     sqlx::query("DELETE FROM notification_outbox WHERE workspace_id=$1 AND id IN (
        SELECT o.id FROM notification_outbox o JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
        WHERE o.workspace_id=$1 AND o.available_at<now()-interval '30 days'
-         AND o.status IN ('skipped','canceled','sent')
+         AND o.status IN ('skipped','canceled','sent') AND (NOT o.uncertain OR o.slack_redacted)
          AND (o.status<>'sent' OR ((o.slack_redacted OR o.template_args->>'event'='edit'
               OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
                 AND o.item='request:'||r.id::text AND r.issue_id IS NOT NULL)))
@@ -273,8 +273,8 @@ async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
         sqlx::query("UPDATE notification_outbox src SET slack_redacted=$3 FROM notification_outbox edit
           WHERE edit.workspace_id=$1 AND edit.id=$2 AND src.workspace_id=edit.workspace_id
             AND src.item=edit.item AND src.recipient=edit.recipient AND src.dm=edit.dm
-            AND src.provider_receipt=edit.provider_receipt AND src.template_args->>'event'<>'edit'
-            AND (src.id=(edit.template_args->>'redact')::uuid OR (NOT $3 AND src.connector_id=edit.connector_id))")
+            AND src.template_args->>'event'<>'edit'
+            AND (src.id=(edit.template_args->>'redact')::uuid OR (NOT $3 AND src.connector_id=edit.connector_id AND src.provider_receipt=edit.provider_receipt))")
           .bind(ws).bind(j.id).bind(j.redaction).execute(&mut *tx).await.map_err(db)?;
     }
     tx.commit().await.map_err(db)?;
@@ -297,7 +297,7 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
     if j.person.is_nil() {
         return Err(Permanent("invalid_recipient"));
     }
-    if audience(app).is_none() || (!j.redaction && !enabled_for(app, j.person)) {
+    if audience(app).is_none() || (!j.redaction && !j.uncertain && !enabled_for(app, j.person)) {
         return Err(Skip("not_enabled"));
     }
     if j.expired && !j.uncertain {
@@ -351,31 +351,70 @@ async fn reserve(
 // replacement discloses nothing and cannot post a new message.
 async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Failure> {
     let mut tx = app.scoped(j.ws, j.person).await?;
-    let (dm, ts): (String, String) = sqlx::query_as(
-        "SELECT src.dm,src.provider_receipt FROM notification_outbox o JOIN notification_outbox src
+    let source = sqlx::query(
+        "SELECT src.dm,src.provider_receipt,src.id,old.slack_bot,
+          (extract(epoch from coalesce(src.post_started_at,src.created_at))-300)::text AS oldest FROM notification_outbox o JOIN notification_outbox src
           ON src.workspace_id=o.workspace_id AND src.id=(o.template_args->>'redact')::uuid
           AND src.recipient=o.recipient AND src.item=o.item
           JOIN connectors old ON old.workspace_id=o.workspace_id AND old.id=src.connector_id
           JOIN connectors current_bot ON current_bot.workspace_id=o.workspace_id AND current_bot.id=o.connector_id
            AND current_bot.slack_bot=old.slack_bot AND current_bot.external_account_id=old.external_account_id
-          WHERE o.workspace_id=$1 AND o.id=$2 AND src.status='sent'
-          AND src.dm IS NOT NULL AND src.provider_receipt IS NOT NULL",
+          WHERE o.workspace_id=$1 AND o.id=$2 AND (src.status='sent' OR src.uncertain) AND src.dm IS NOT NULL",
     )
     .bind(j.ws)
     .bind(j.id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Skip("no_message"))?;
-    reserve(&mut tx, j, rev, &dm, false).await?;
-    tx.commit().await?;
-    app.slack
-        .call(
+    let dm = source.get::<&str, _>("dm");
+    drop(tx);
+    let ts = match source.get::<Option<String>, _>("provider_receipt") {
+        Some(ts) => ts,
+        None => history_receipt(
+            app,
             bot,
-            "chat.update",
-            json!({"channel":dm,"ts":ts,"text":"This item is now private.","blocks":[]}),
+            source.get("slack_bot"),
+            dm,
+            source.get("oldest"),
+            source.get("id"),
         )
-        .await?;
+        .await?
+        .ok_or(Skip("no_message"))?,
+    };
+    let mut tx = app.scoped(j.ws, j.person).await?;
+    let message = if open_question(&mut tx, j).await? {
+        let id = j.item.trim_start_matches("request:");
+        card(
+            app,
+            j,
+            "A private question needs your answer.",
+            &format!("approve/{id}"),
+            "Zack question",
+            vec![],
+        )
+    } else {
+        json!({"text":"This item is now private.","blocks":[]})
+    };
+    reserve(&mut tx, j, rev, dm, false).await?;
+    tx.commit().await?;
+    let mut message = message;
+    message["channel"] = json!(dm);
+    message["ts"] = json!(ts);
+    app.slack.call(bot, "chat.update", message).await?;
     Ok(ts)
+}
+
+async fn open_question(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM requests WHERE workspace_id=$1
+      AND 'request:'||id::text=$2 AND kind='ask' AND target_id=$3 AND archived_at IS NULL
+      AND (state='fallback' OR (state='pending' AND deadline>now())))",
+    )
+    .bind(j.ws)
+    .bind(&j.item)
+    .bind(j.person)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 const PERSON:&str="SELECT a.*,local_time::time AS t,
@@ -481,7 +520,74 @@ async fn verified_recipient(
     Err(Permanent("unmatched"))
 }
 
+// A receipt is evidence for later privacy edits, even when the recipient
+// can no longer be contacted. Read only the original DM under the same bot.
+async fn history_receipt(
+    app: &App,
+    bot: &Secret,
+    bot_id: &str,
+    channel: &str,
+    oldest: &str,
+    id: Id,
+) -> Result<Option<String>, Failure> {
+    let mut cursor = String::new();
+    let limit = tokio::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        if tokio::time::Instant::now() > limit {
+            return Err(Retry("history_timeout", 0));
+        }
+        let history = app
+            .slack
+            .call(
+                bot,
+                "conversations.history",
+                json!({"channel":channel,"limit":100,"oldest":oldest,"cursor":cursor}),
+            )
+            .await?;
+        let messages = history["messages"]
+            .as_array()
+            .ok_or(Permanent("unknown_delivery"))?;
+        let marker = id.to_string();
+        if let Some(ts) = messages
+            .iter()
+            .find(|m| m["bot_id"] == bot_id && m["blocks"][0]["block_id"] == marker)
+            .and_then(|m| m["ts"].as_str())
+        {
+            return Ok(Some(ts.into()));
+        }
+        let next = history["response_metadata"]["next_cursor"]
+            .as_str()
+            .filter(|s| !s.is_empty());
+        if history["has_more"] == false && next.is_none() {
+            return Ok(None);
+        }
+        cursor = next
+            .filter(|s| *s != cursor)
+            .ok_or(Permanent("unknown_delivery"))?
+            .into();
+    }
+}
+
 async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<String, Failure> {
+    if j.uncertain {
+        let dm = j.dm.as_deref().ok_or(Permanent("unknown_delivery"))?;
+        if let Some(ts) =
+            history_receipt(app, bot, installation.get("slack_bot"), dm, &j.oldest, j.id).await?
+        {
+            return Ok(ts);
+        }
+        // Only a complete negative lookup permits retrying a lost open
+        // question. Render checks its state again immediately before posting.
+        if j.post_outcome.as_deref() != Some("post_5xx") {
+            let mut tx = app.scoped(j.ws, j.person).await?;
+            if j.event != "request.opened" || !open_question(&mut tx, j).await? {
+                return Err(Permanent("unknown_delivery"));
+            }
+        }
+    }
+    if !enabled_for(app, j.person) {
+        return Err(Skip("not_enabled"));
+    }
     let team = installation.get::<&str, _>("external_account_id");
     let (uid, email) = verified_recipient(app, j, bot, team).await?;
     let opened = app
@@ -492,50 +598,8 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         .as_str()
         .filter(|s| s.starts_with('D'))
         .ok_or(Permanent("invalid_dm"))?;
-    if j.uncertain {
-        if j.dm.as_deref() != Some(channel) {
-            return Err(Permanent("dm_changed"));
-        }
-        let mut cursor = String::new();
-        let limit = tokio::time::Instant::now() + Duration::from_secs(40);
-        loop {
-            if tokio::time::Instant::now() > limit {
-                return Err(Retry("history_timeout", 0));
-            }
-            let history = app
-                .slack
-                .call(
-                    bot,
-                    "conversations.history",
-                    json!({"channel":channel,"limit":100,"oldest":j.oldest,"cursor":cursor}),
-                )
-                .await?;
-            let messages = history["messages"]
-                .as_array()
-                .ok_or(Permanent("unknown_delivery"))?;
-            let marker = j.id.to_string();
-            if let Some(ts) = messages
-                .iter()
-                .find(|m| {
-                    m["bot_id"] == installation.get::<&str, _>("slack_bot")
-                        && m["blocks"][0]["block_id"] == marker
-                })
-                .and_then(|m| m["ts"].as_str())
-            {
-                return Ok(ts.into());
-            }
-            if history["has_more"] == false {
-                if j.post_outcome.as_deref() != Some("post_5xx") {
-                    return Err(Permanent("unknown_delivery"));
-                }
-                break;
-            }
-            let next = history["response_metadata"]["next_cursor"]
-                .as_str()
-                .filter(|s| !s.is_empty() && *s != cursor)
-                .ok_or(Permanent("unknown_delivery"))?;
-            cursor = next.into();
-        }
+    if j.uncertain && j.dm.as_deref() != Some(channel) {
+        return Err(Permanent("dm_changed"));
     }
     // Resolve a possible prior post before suppressing an obsolete retry.
     if j.expired {
@@ -583,8 +647,7 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         "chat.postMessage"
     };
     let reply = match app.slack.call(bot, method, message).await {
-        // Only a 5xx from the actual post permits another attempt following
-        // a complete, negative history lookup. A 5xx on lookup proves nothing.
+        // A 5xx on history lookup says nothing about the original post.
         Err(Retry("rate_limited", delay)) if method == "chat.postMessage" => {
             return Err(Retry("post_rate_limited", delay));
         }
@@ -766,6 +829,17 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         };
         (text, path, fallback)
     };
+    Ok(card(app, j, &text, &path, fallback, buttons))
+}
+
+fn card(
+    app: &App,
+    j: &Job,
+    text: &str,
+    path: &str,
+    fallback: &str,
+    mut buttons: Vec<Value>,
+) -> Value {
     buttons.push(
         json!({"type":"button","text":{"type":"plain_text","text":"Open in Zack"},
         "action_id":"zack.open","url":format!("{}/{path}",app.core.public_origin)}),
@@ -781,7 +855,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
     }
     blocks[0]["block_id"] = json!(j.id);
     blocks.push(json!({"type":"actions","elements":buttons}));
-    Ok(json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false}))
+    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
 }
 
 #[cfg(test)]
