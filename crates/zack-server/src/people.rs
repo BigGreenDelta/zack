@@ -15,7 +15,7 @@ use crate::{
     oauth, set_scope,
 };
 use axum::http::{HeaderValue, request::Parts};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Row, postgres::PgRow};
 use std::time::Duration;
 use zack_core::Tx;
 use zack_proto::{ErrorCode, Id};
@@ -218,7 +218,6 @@ async fn end_links(tx: &mut Tx<'_>, workspace: Id, side: &str, actor: Id) -> Res
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
 pub(crate) struct Link {
     id: Id,
     actor_id: Id,
@@ -247,7 +246,7 @@ pub(crate) async fn find(app: &App, token: &str) -> Result<Option<Link>, ErrorCo
     look(&mut app.scoped(home, Id::nil()).await?, token, &[]).await
 }
 async fn look(tx: &mut Tx<'_>, token: &str, browser: &[u8]) -> Result<Option<Link>, ErrorCode> {
-    sqlx::query_as(
+    let row = sqlx::query(
         "SELECT i.id,i.actor_id,i.accepted_at IS NOT NULL AS used,i.created_by IS NULL AS server,
            a.verified_email IS NOT NULL AS joined,a.name,m.name AS maker,i.email
          FROM invites i JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.actor_id
@@ -261,7 +260,17 @@ async fn look(tx: &mut Tx<'_>, token: &str, browser: &[u8]) -> Result<Option<Lin
     .bind(browser)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    Ok(row.map(|row| Link {
+        id: row.get("id"),
+        actor_id: row.get("actor_id"),
+        used: row.get("used"),
+        server: row.get("server"),
+        joined: row.get("joined"),
+        name: row.get("name"),
+        maker: row.get("maker"),
+        email: row.get("email"),
+    }))
 }
 /// Whether an address belongs to somebody else who is here, or an open link promised it to them.
 async fn taken(tx: &mut Tx<'_>, email: &str, but: Id) -> Result<bool, ErrorCode> {
@@ -352,7 +361,6 @@ pub(crate) async fn join(
 
 // What an owner does
 
-#[derive(sqlx::FromRow)]
 pub(crate) struct Person {
     pub id: Id,
     pub name: String,
@@ -378,7 +386,7 @@ impl Team {
         let p = caller.principal;
         let mut tx = app.scoped(p.workspace, p.actor).await?;
         oauth::lock_workspace(&mut tx, p.workspace).await?;
-        let all = sqlx::query_as(&format!(
+        let rows = sqlx::query(&format!(
             "SELECT a.id,a.name,a.role,lower(coalesce(a.verified_email,i.email)) AS email,
                a.verified_email IS NOT NULL AS joined,coalesce(i.open,false) AS invited,
                (SELECT count(*) FROM actors g WHERE g.workspace_id=$1 AND g.owner_id=a.id AND g.enabled
@@ -394,12 +402,22 @@ impl Team {
         .bind(p.workspace)
         .fetch_all(&mut *tx)
         .await?;
+        let person = |row: &PgRow| Person {
+            id: row.get("id"),
+            name: row.get("name"),
+            role: row.get("role"),
+            email: row.get("email"),
+            joined: row.get("joined"),
+            invited: row.get("invited"),
+            agents: row.get("agents"),
+            closes: row.get("closes"),
+        };
         Ok(Self {
             tx,
             workspace: p.workspace,
             me: p.actor,
             connection: p.connection,
-            all,
+            all: rows.iter().map(person).collect(),
         })
     }
     pub(crate) fn owner(&self) -> bool {
@@ -464,7 +482,7 @@ pub(crate) async fn invite(
         return Err(ErrorCode::Forbidden.into());
     }
     let typed = [name, role, email.unwrap_or_default()].map(str::as_bytes);
-    let parts = [form.as_bytes(), typed[0], typed[1], typed[2]];
+    let parts = [typed[0], typed[1], typed[2], form.as_bytes()];
     let mac = app.keys.mac("invite", &parts);
     let id = uuid::Builder::from_random_bytes(mac[..16].try_into().expect("a 32 byte tag"));
     let id = id.into_uuid();

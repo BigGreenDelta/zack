@@ -232,10 +232,8 @@ async fn list_page(
         "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\"><h1>People</h1><ul class=\"rows\">{rows}</ul></section>"
     );
     if owner {
-        let role = ROLES
-            .iter()
-            .find(|r| r.0 == typed.role)
-            .unwrap_or(&ROLES[0]);
+        let role = ROLES.iter().find(|r| r.0 == typed.role);
+        let role = role.map_or("member", |r| r.0);
         let _ = write!(
             main,
             "<section class=\"card\"><h2>Invite somebody</h2>{}<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\">{}{}{}<button class=\"p\" name=\"action\" value=\"invite\">Create link</button></form></section>",
@@ -252,7 +250,7 @@ async fn list_page(
                 &typed.email,
                 "type=\"email\" name=\"email\" autocomplete=\"off\" maxlength=\"254\" placeholder=\"Optional\""
             ),
-            role_field(role.0)
+            role_field(role)
         );
     }
     Ok(layout(status, "People", " class=\"wide\"", &main))
