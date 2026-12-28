@@ -192,14 +192,14 @@ fn note(id: &str, title: String, body: String, link: String) -> Notification {
 fn count(n: usize) -> String {
     match n {
         0 => String::new(),
-        1 => "1 question needs you".into(),
-        n => format!("{n} questions need you"),
+        1 => t!("notify.1_question_needs_you").into(),
+        n => t!("notify.questions_need_you", n = n),
     }
 }
 
 /// The one notification that stands for many.
 fn summary(n: usize) -> Notification {
-    let body = "Open the inbox to answer them.".into();
+    let body = t!("notify.open_the_inbox_to_answer").into();
     let inbox = format!("{}://inbox", super::SCHEME);
     note(SUMMARY, count(n), body, inbox)
 }

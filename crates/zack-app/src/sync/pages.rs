@@ -351,12 +351,12 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
     let base = input.get("base").filter(|b| is_save(p) && b.is_object())?;
     let why = match remote["code"].as_str() {
         Some("stale_revision") => None,
-        Some("not_found") => Some("This page is no longer there".to_string()),
-        Some("cursor_expired") => Some("The workspace went back to an earlier state".to_string()),
+        Some("not_found") => Some(t!("wiki.this_page_is_no_longer").to_string()),
+        Some("cursor_expired") => Some(t!("pages.the_workspace_went_back_to").to_string()),
         _ => Some(
             remote["message"]
                 .as_str()
-                .unwrap_or("The server refused it")
+                .unwrap_or(t!("pages.the_server_refused_it"))
                 .into(),
         ),
     };
@@ -591,9 +591,9 @@ impl Worker {
                         };
                     if there {
                         let source = p.input["evidence"]["source_ref"].as_str();
-                        let source = source.unwrap_or("The source");
+                        let source = source.unwrap_or(t!("pages.the_source"));
                         e["code"] = json!("source_not_found");
-                        e["message"] = json!(format!("{source} was not found"));
+                        e["message"] = json!(t!("pages.was_not_found", source = source));
                     }
                     return Err(Fail::No(e));
                 }
@@ -618,7 +618,7 @@ impl Worker {
             }
         }
         // Somebody saves faster than we can follow. Next round.
-        Err(Fail::Later("the page keeps changing".into()))
+        Err(Fail::Later(t!("pages.the_page_keeps_changing").into()))
     }
     /// What goes out next instead of `p` is on the disk first. When it was taken back or written on
     /// meanwhile, the queue decides what becomes of it.
@@ -635,7 +635,7 @@ impl Worker {
         // Other bytes under another key, so nothing of it can have arrived.
         attempt.marked = false;
         let first = self.mark(p, &attempt.key)?;
-        attempt.first = first.ok_or_else(|| Fail::Later("the queue changed".into()))?;
+        attempt.first = first.ok_or_else(|| Fail::Later(t!("pages.the_queue_changed").into()))?;
         attempt.marked = true;
         Ok(())
     }
@@ -925,8 +925,11 @@ impl Worker {
             };
             let found = match sent {
                 Ok(mut v) => Ok(v["data"].take()),
-                Err(Fail::No(e)) => Err(e["message"].as_str().unwrap_or("No answer").to_string()),
-                Err(_) => Err("History needs a connection".to_string()),
+                Err(Fail::No(e)) => Err(e["message"]
+                    .as_str()
+                    .unwrap_or(t!("pages.no_answer"))
+                    .to_string()),
+                Err(_) => Err(t!("pages.history_needs_a_connection").to_string()),
             };
             self.asks.remove(0);
             self.tell(News::History { page, found });

@@ -11,6 +11,7 @@ use rune::{Cx, El, GrowthSpec, col, el, row};
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::rc::Rc;
+use zack_i18n::worded;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
@@ -20,9 +21,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     } else {
         ["All", "Active"]
             .into_iter()
-            .map(String::from)
-            .chain(s.db.views.iter().map(|v| v.name.clone()))
-            .map(|v| (v.clone(), s.view == v, Act::View(v)))
+            .map(|v| (worded(v).into_owned(), v.to_string()))
+            .chain(s.db.views.iter().map(|v| (v.name.clone(), v.name.clone())))
+            .map(|(name, v)| (name, s.view == v, Act::View(v)))
             .collect()
     };
     let mut tools = vec![];
@@ -33,14 +34,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         tabs.retain(|x: &(String, bool, Act)| x.1);
     }
     if !my && tight {
-        tools.push(icon_button(t, &icons::FILTER, "Filter", Act::FilterMenu).key("filter"));
+        tools.push(
+            icon_button(t, &icons::FILTER, t!("actions.filter"), Act::FilterMenu).key("filter"),
+        );
     } else if !my {
         tools.push(
             button(
                 t,
                 Kind::Quiet,
                 Some(&icons::FILTER),
-                "Filter",
+                t!("actions.filter"),
                 "",
                 Act::FilterMenu,
             )
@@ -59,11 +62,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         )
     };
     let parts = vec![
-        part(&icons::LIST, "List", false),
-        part(&icons::BOARD, "Board", true),
+        part(&icons::LIST, t!("contacts.list"), false),
+        part(&icons::BOARD, t!("contacts.board"), true),
     ];
     tools.extend(layouts(s, tight, parts));
-    let title = if my { "My Issues" } else { "All Issues" };
+    let title = if my {
+        t!("actions.my_issues")
+    } else {
+        t!("actions.all_issues")
+    };
     // Beside the views stand the title, a divider, the tools and the space between them.
     let beside = match (tight, s.open.is_some()) {
         (false, _) => 426.0,
@@ -97,14 +104,23 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
                     .hover_fill(t.hover)
                     .child(cut(&name, META, t.ink2))
                     .child(ic(&icons::X, 12.0, t.ink2));
-                let chip = chip.role("button").label(format!("Remove filter {name}"));
+                let chip = chip
+                    .role("button")
+                    .label(t!("issues.remove_filter", name = name));
                 focusable(chip.on_press(on(Act::SetFilter(rest))), t)
             }))
             .child(gap())
             .child(if s.can_save_view() {
-                button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)
+                button(
+                    t,
+                    Kind::Quiet,
+                    None,
+                    t!("issues.save_view"),
+                    "",
+                    Act::SaveView,
+                )
             } else {
-                txt("This filter can’t be saved", META, t.ink3)
+                txt(t!("issues.this_filter_cant_be_saved"), META, t.ink3)
             });
         e = e.child(bar);
     }
@@ -113,7 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     } else {
         scroll("issues")
             .role("listbox")
-            .label("Issues")
+            .label(t!("state.issues"))
             .mr(room.covered)
             .pb(72.0)
             .child(groups(s, cx, room.list()))
@@ -129,16 +145,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
 fn arrange(s: &State) -> El {
     let menu = |s: &mut State, tx: &mut rune::Tx| {
         let all = |now, act: fn(By) -> Act| {
-            By::ALL.map(|(by, name)| Entry::act(name, act(by)).checked(by == now))
+            By::ALL.map(|(by, name)| Entry::act(worded(name), act(by)).checked(by == now))
         };
         let menu = vec![
-            Entry::more("Group by", all(s.group, Act::GroupBy).into()),
-            Entry::more("Sort by", all(s.sort, Act::SortBy).into()),
+            Entry::more(t!("issues.group_by"), all(s.group, Act::GroupBy).into()),
+            Entry::more(t!("issues.sort_by"), all(s.sort, Act::SortBy).into()),
         ];
         tx.instant();
         context::open(tx, menu, "arrange");
     };
-    icon_press(&s.t, &icons::ARROWDOWN, "Group and sort", menu).key("arrange")
+    icon_press(&s.t, &icons::ARROWDOWN, t!("issues.group_and_sort"), menu).key("arrange")
 }
 
 /// List or board. With little room only their icons, and beside an open issue its names come first.
@@ -148,8 +164,8 @@ pub(super) fn layouts(
     parts: Vec<(Option<El>, String, bool, Act)>,
 ) -> Option<El> {
     match (tight, s.open.is_some()) {
-        (false, _) => Some(segment(&s.t, "Layout", parts)),
-        (true, false) => Some(segment_icons(&s.t, "Layout", parts)),
+        (false, _) => Some(segment(&s.t, t!("issues.layout"), parts)),
+        (true, false) => Some(segment_icons(&s.t, t!("issues.layout"), parts)),
         (true, true) => None,
     }
 }
@@ -168,11 +184,21 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let height = cx.window_size().1;
     let groups = s.groups();
     if groups.iter().all(|(_, list)| list.is_empty()) {
-        let clear = link(t, "Clear filters", t.ink2, Act::ClearFilter);
+        let clear = link(t, t!("issues.clear_filters"), t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
-            (Screen::My, _) => empty(t, "Nothing assigned to you", "Press C to add one.", None),
-            (Screen::Projects, _) => empty(t, "No issues yet", "Press C to add one.", None),
-            _ => empty(t, "No issue matches", "", Some(clear)),
+            (Screen::My, _) => empty(
+                t,
+                t!("issues.nothing_assigned_to_you"),
+                t!("issues.press_c_to_add_one"),
+                None,
+            ),
+            (Screen::Projects, _) => empty(
+                t,
+                t!("issues.no_issues_yet"),
+                t!("issues.press_c_to_add_one"),
+                None,
+            ),
+            _ => empty(t, t!("issues.no_issue_matches"), "", Some(clear)),
         };
     }
     // One list for all groups: a list of its own per group would build a whole view of rows for
@@ -364,8 +390,12 @@ impl Head {
             .child(ic(&icons::CHEV, 14.0, t.ink3))
             .self_start()
             .role("button")
-            .label(format!("{}, {}. Show column", self.name, self.count))
-            .help(format!("Show {}", self.name.to_lowercase()))
+            .label(t!(
+                "issues.show_column",
+                name = self.name,
+                count = self.count
+            ))
+            .help(t!("issues.show", name = zack_i18n::lower(&self.name)))
             .on_press(on(self.fold));
         focusable(rail, t)
     }
@@ -383,7 +413,7 @@ impl Head {
             head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
             head = head
                 .role("button")
-                .label(format!("Hide {}", self.name.to_lowercase()))
+                .label(t!("issues.hide", name = zack_i18n::lower(&self.name)))
                 .on_press(on(self.fold));
         }
         // Equal shares of the panel, never narrower than 216.
@@ -429,7 +459,7 @@ fn pick(s: &State, i: &Issue, shown: bool) -> El {
         .children(shown.then(|| checkbox(t, sel).key(format!("box-{}", i.id))))
         .role("checkbox")
         .checked(sel)
-        .label(format!("Select {}", i.number()))
+        .label(t!("issues.select", number = i.number()))
         .on_press(on(Act::Pick(i.id.clone())));
     if shown {
         focusable(e, t)
@@ -491,7 +521,11 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     // The dashed frame still says that it is a draft. The open issue has the button as well.
     let tight = width < TIGHT;
     if i.draft && !tight {
-        e = e.child(low(cut(format!("by {}", s.db.name(&i.who)), META, t.ink3)));
+        e = e.child(low(cut(
+            t!("issues.by", who = s.db.name(&i.who)),
+            META,
+            t.ink3,
+        )));
     }
     e = e.child(gap());
     if i.draft && !tight {
@@ -520,7 +554,7 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
             row()
                 .w(34.0)
                 .justify_end()
-                .child(low(txt(ago(&i.up), num(META), t.ink3))),
+                .child(low(txt(worded(&ago(&i.up)), num(META), t.ink3))),
         );
     }
     if i.draft {
@@ -561,8 +595,8 @@ fn dashed(s: &State) -> El {
 fn approve(s: &State, i: &Issue) -> El {
     micro(
         &s.t,
-        "Approve",
-        format!("Approve: {}", i.title),
+        t!("actions.approve"),
+        t!("issues.approve", title = i.title),
         Act::Approve(i.id.clone()),
     )
     .key(format!("approve-{}", i.id))
@@ -773,17 +807,17 @@ pub fn capsule(s: &State) -> El {
         .gap(6.0)
         .items_center()
         .role("toolbar")
-        .label("Selection")
-        .child(txt(format!("{} selected", s.sel.len()), num(BOLD), t.ink).mr(6.0))
-        .child(b("Status", Prop::Status))
-        .child(b("Assign", Prop::Who))
-        .child(b("Priority", Prop::Priority))
-        .child(b("Due", Prop::Due))
-        .child(b("Project", Prop::Project))
+        .label(t!("issues.selection"))
+        .child(txt(t!("issues.selected", sel = s.sel.len()), num(BOLD), t.ink).mr(6.0))
+        .child(b(t!("actions.status"), Prop::Status))
+        .child(b(t!("issues.assign"), Prop::Who))
+        .child(b(t!("actions.priority"), Prop::Priority))
+        .child(b(t!("issues.due"), Prop::Due))
+        .child(b(t!("actions.project"), Prop::Project))
         .child(icon_button(
             t,
             &icons::X,
-            "Clear selection, Esc",
+            t!("issues.clear_selection_esc"),
             Act::Unselect,
         ));
     row()

@@ -1,6 +1,7 @@
 //! How the issue lists and boards are grouped and sorted, and the due date of an issue.
 use super::*;
 use chrono::{Datelike, Days, NaiveDate};
+use zack_i18n::worded;
 
 /// The field that groups or sorts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,14 +90,17 @@ impl State {
     pub fn group_name(&self, g: &Group) -> String {
         match g {
             Group::Status(st) => st.name(),
-            Group::Priority(p) => PRIORITY[*p as usize],
-            Group::Who(w) if w.is_empty() => "Nobody",
+            Group::Priority(p) => return worded(PRIORITY[*p as usize]).into(),
+            Group::Who(w) if w.is_empty() => t!("lists.nobody"),
             Group::Who(w) => self.db.name(w),
-            Group::Project(p) => self.db.project(p).map_or("No project", |p| &p.name),
-            Group::Due(When::Overdue) => "Overdue",
-            Group::Due(When::Week) => "Next 7 days",
-            Group::Due(When::Later) => "Later",
-            Group::Due(When::Never) => "No due date",
+            Group::Project(p) => self
+                .db
+                .project(p)
+                .map_or(t!("lists.no_project"), |p| &p.name),
+            Group::Due(When::Overdue) => t!("lists.overdue"),
+            Group::Due(When::Week) => t!("lists.next_7_days"),
+            Group::Due(When::Later) => t!("lists.later"),
+            Group::Due(When::Never) => t!("lists.no_due_date"),
         }
         .into()
     }
@@ -180,10 +184,10 @@ impl State {
             act,
         };
         let mut all: Vec<_> = [
-            ("Today", 0),
-            ("Tomorrow", 1),
-            ("Monday", monday),
-            ("In two weeks", 14),
+            (t!("contacts.today"), 0),
+            (t!("lists.tomorrow"), 1),
+            (t!("lists.monday"), monday),
+            (t!("lists.in_two_weeks"), 14),
         ]
         .into_iter()
         .map(|(text, n)| {
@@ -191,18 +195,30 @@ impl State {
             item(text, now == Some(d), Act::Due(ids.to_vec(), Some(d)))
         })
         .collect();
-        all.push(item("Other date…", false, Act::OtherDay(ids.to_vec())));
-        all.push(item("No due date", false, Act::Due(ids.to_vec(), None)));
+        all.push(item(
+            t!("lists.other_date"),
+            false,
+            Act::OtherDay(ids.to_vec()),
+        ));
+        all.push(item(
+            t!("lists.no_due_date"),
+            false,
+            Act::Due(ids.to_vec(), None),
+        ));
         all
     }
     pub(super) fn set_due(&mut self, ids: Vec<String>, to: Option<NaiveDate>) {
         let due = to.map(|d| self.due_on(d));
         let verb = due
             .as_ref()
-            .map_or("has no due date".into(), |d| format!("is due {}", d.label));
-        let note = due.as_ref().map_or("removed the due date".into(), |d| {
-            format!("set the due date to {}", d.label)
-        });
+            .map_or(t!("lists.has_no_due_date").into(), |d| {
+                t!("lists.is_due", label = worded(&d.label))
+            });
+        let note = due
+            .as_ref()
+            .map_or(t!("lists.removed_the_due_date").into(), |d| {
+                t!("lists.set_the_due_date_to", label = worded(&d.label))
+            });
         let day = due.as_ref().map(|d| d.day);
         let done = self.set(
             &ids,

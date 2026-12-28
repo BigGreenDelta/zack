@@ -66,11 +66,7 @@ impl Leave {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(TryLockError::WouldBlock) => {
-                    return Err(
-                        "Zack is still being updated. Wait a moment and start it again. If \
-                                this stays, restart the computer."
-                            .into(),
-                    );
+                    return Err(t!("leave.zack_is_still_being_updated").into());
                 }
             }
         }
@@ -82,9 +78,8 @@ impl Leave {
     }
     /// Takes this device for an update. Until [`Leave::share`], or the end of this process.
     pub(super) fn alone(&self) -> Result<(), &'static str> {
-        const OTHER: &str = "Another Zack window is open. Close it, then restart to update";
         let (Some(f), Some(turn)) = (&self.here, &self.turn) else {
-            return Err("Zack cannot write to its data folder, so it does not update itself");
+            return Err(t!("leave.zack_cannot_write_to_its"));
         };
         let done = match turn.try_lock() {
             Ok(()) => {
@@ -99,9 +94,9 @@ impl Leave {
             Err(why) => Err(why),
         };
         done.map_err(|why| match why {
-            TryLockError::WouldBlock => OTHER,
+            TryLockError::WouldBlock => t!("leave.another_zack_window_is_open_2"),
             TryLockError::Error(_) => {
-                "Zack cannot see whether another window is open, so it does not update"
+                t!("leave.zack_cannot_see_whether_another")
             }
         })
     }
@@ -196,7 +191,7 @@ fn take(lock: &File, patience: Duration) -> Result<(), String> {
     let start = Instant::now();
     while let Err(e) = lock.try_lock() {
         if start.elapsed() > patience {
-            return Err(format!("another Zack window is open: {e}"));
+            return Err(t!("leave.another_zack_window_is_open", e = e));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -210,7 +205,7 @@ pub(super) fn save(s: &mut State) -> Result<(), String> {
     // What the store or the server refused is typed text again, and may still fit on the disk.
     let done = if s.hear() { s.keep_text() } else { done };
     // An undo is no text and does not come back, so nothing is promised about it.
-    let done = done.map_err(|e| format!("{e} The window stays open until it is saved."));
+    let done = done.map_err(|e| t!("leave.the_window_stays_open_until", e = e));
     s.refused.take().map_or(done, Err)
 }
 
@@ -250,9 +245,9 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     poll(s);
     let before = s.shell.leave.warning.take();
     let again = if reason.is_update() {
-        "Restart"
+        t!("leave.restart")
     } else {
-        "Quit"
+        t!("leave.quit")
     };
     if let Err(e) = save(s) {
         // The disk may have room in a moment. Only when nothing works on it any more is staying
@@ -268,9 +263,10 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     if before.is_some_and(|w| w.way == reason && w.text == text) {
         return QuitResponse::Quit;
     }
-    let why = format!(
-        "Your {} not sent. {again} again to discard it.",
-        text.words()
+    let why = t!(
+        "leave.your_not_sent_again_to",
+        words = text.words(),
+        again = again
     );
     s.shell.leave.warning = stay(s, why, tx).map(|toast| Warning {
         way: reason,

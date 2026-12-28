@@ -139,7 +139,7 @@ pub(super) fn product() -> rune_update::win_install::ProductSpec {
     .with_allowed_existing_exes(vec![super::owned::RECORD.into()])
     .with_app_artifact(APP, ARTIFACT)
     .with_channels(CHANNEL, CHANNEL)
-    .with_publisher("Zack")
+    .with_publisher(t!("app.zack"))
     .with_homepage("https://github.com/duozokker/zack")
     .with_protected_data_dirs(crate::app::data_dir().into_iter().collect())
     // Rune would take the links from whoever has them, also after an update. `desk` does it.
@@ -213,7 +213,7 @@ impl Seen {
     fn floor(&self) -> Result<Option<String>, UpdateError> {
         match std::fs::read_to_string(self.newest()) {
             Ok(v) if compare_semver(&v, &v).is_some() => Ok(Some(v)),
-            Ok(_) => Err(UpdateError::io("the newest version is not readable")),
+            Ok(_) => Err(UpdateError::io(t!("update.the_newest_version_is_not"))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(UpdateError::io(e.to_string())),
         }
@@ -229,8 +229,9 @@ impl Seen {
             Some(Ordering::Greater) => super::owned::put(&self.newest(), version.as_bytes())
                 .map_err(|e| UpdateError::io(e.to_string())),
             Some(Ordering::Equal) => Ok(()),
-            _ => Err(UpdateError::verification(format!(
-                "{version} is older than a version this device was offered"
+            _ => Err(UpdateError::verification(t!(
+                "update.is_older_than_a_version",
+                version = version
             ))),
         }
     }
@@ -256,7 +257,10 @@ impl Feed for Named {
     fn check(&self, ctx: &CheckCtx<'_>) -> Result<FeedOutcome, UpdateError> {
         // A download comes next, and the updater clears its folder with it.
         if let Some(what) = bench::since() {
-            return Err(UpdateError::io(format!("{} is in the way", what.display())));
+            return Err(UpdateError::io(t!(
+                "update.is_in_the_way",
+                display = what.display()
+            )));
         }
         let found = self.0.check(ctx)?;
         // Before it is downloaded again, whoever asks.
@@ -328,7 +332,7 @@ impl Platform for ByHand {
         super::VERSION
     }
     fn check(&self) -> Result<Option<Target>, String> {
-        let here = here().ok_or("there are no packages for this system")?;
+        let here = here().ok_or(t!("update.there_are_no_packages_for"))?;
         let found = self.0.check_feed_required(here, &[kind()]);
         Ok(match found.map_err(|e| e.to_string())? {
             FeedOutcome::Available(c) => Some(Target::External {
@@ -339,7 +343,7 @@ impl Platform for ByHand {
         })
     }
     fn stage(&self, _: Report<'_>) -> Result<(), String> {
-        Err("this copy does not replace itself".into())
+        Err(t!("update.this_copy_does_not_replace").into())
     }
     fn install(&self) -> Result<(), String> {
         self.stage(&|_, _, _| {})
@@ -543,10 +547,10 @@ pub fn check(s: &mut State, tx: &mut Tx) {
     match &mut s.shell.update.service {
         Some(u) => {
             s.shell.update.asked = Some(u.check());
-            say(s, tx, "Checking for updates");
+            say(s, tx, t!("update.checking_for_updates"));
         }
         None => {
-            let text = format!("Zack {}. This build does not update itself", super::VERSION);
+            let text = t!("update.zack_this_build_does_not", super = super::VERSION);
             say(s, tx, text);
         }
     }
@@ -556,7 +560,7 @@ pub fn take(s: &mut State, tx: &mut Tx) {
     match s.shell.update.offer.clone() {
         Some(Offer::Restart(_)) => restart(s, tx),
         Some(Offer::Download(v)) if tx.open_url(&page(&v)).is_err() => {
-            say(s, tx, format!("Zack {v} is on github.com/duozokker/zack"));
+            say(s, tx, t!("update.zack_is_on_github_com", v = v));
         }
         Some(Offer::Download(_)) => {
             if let Some(why) = s.shell.update.why().map(String::from) {
@@ -609,7 +613,7 @@ fn judge(s: &mut State, seen: (String, Option<SystemTime>, Verdict), go: bool, t
                 why
             } else {
                 up.asked = up.service.as_mut().map(UpdaterService::check);
-                "There is a newer version of Zack. Getting it now".into()
+                t!("update.there_is_a_newer_version").into()
             };
             say(s, tx, words);
         }
@@ -633,16 +637,18 @@ fn failed(last: Option<&FailedApply>) -> Option<&String> {
 /// What a check somebody asked for ended with, in words.
 fn outcome(v: &View) -> Option<String> {
     Some(match v {
-        View::UpToDate | View::Idle => format!("Zack {} is the newest version", super::VERSION),
-        View::Downloading(v) => format!("Downloading Zack {v}"),
+        View::UpToDate | View::Idle => {
+            t!("update.zack_is_the_newest_version", super = super::VERSION)
+        }
+        View::Downloading(v) => t!("update.downloading_zack", v = v),
         // The button in the sidebar says what comes next, a restart or a download.
         View::Ready(v) | View::Installed(v) | View::DownloadRequired(v) => {
-            format!("Zack {v} is ready")
+            t!("update.zack_is_ready", v = v)
         }
-        View::Disabled => "This copy of Zack cannot look for updates".into(),
+        View::Disabled => t!("update.this_copy_of_zack_cannot").into(),
         View::Error(e) => {
             tracing::warn!("update check: {e}");
-            "Could not check for updates. Try again later".into()
+            t!("update.could_not_check_for_updates").into()
         }
         View::Starting | View::Checking | View::Installing(_) => return None,
     })
@@ -665,7 +671,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let why = u.take_apply_error();
     let back = failed(u.failed_apply()).map(|v| {
         let here = super::VERSION;
-        format!("Zack {v} did not start, so you still have {here}")
+        t!("update.zack_did_not_start_so", v = v, here = here)
     });
     let mut words = why.and(back.clone());
     let mut bad = words.is_some();
@@ -683,7 +689,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             s.shell.leave.share();
             // Unsent text is the reason, and the window just said so.
             if !spoke {
-                words = Some("The update could not be installed. Zack keeps running".into());
+                words = Some(t!("update.the_update_could_not_be").into());
                 bad = true;
             }
         }

@@ -37,8 +37,8 @@ impl Unsent {
     /// "new issue is", "new issue and comment are".
     pub fn words(&self) -> String {
         match self.kinds.split_last() {
-            Some((one, [])) => format!("{one} is"),
-            Some((last, rest)) => format!("{} and {last} are", rest.join(", ")),
+            Some((one, [])) => t!("drafts.is", one = one),
+            Some((last, rest)) => t!("drafts.and_are", join = rest.join(", "), last = last),
             None => String::new(),
         }
     }
@@ -75,8 +75,8 @@ pub(super) fn name(d: &Value) -> String {
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let (kind, words) = match d["kind"].as_str() {
-        Some("project") => ("new project", [of("title"), of("body")]),
-        Some("question") => ("question", [of("text"), String::new()]),
+        Some("project") => (t!("drafts.new_project"), [of("title"), of("body")]),
+        Some("question") => (t!("drafts.question"), [of("text"), String::new()]),
         // Two of them can wait for one issue, so it says what is new.
         Some("evidence") => {
             let input = &d["changes"][0]["input"];
@@ -89,15 +89,15 @@ pub(super) fn name(d: &Value) -> String {
             let words: Vec<_> = new.into_iter().flat_map(str::split_whitespace).collect();
             let words = [words.join(" "), of("note")];
             let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
-            ("evidence", [words.join(", "), String::new()])
+            (t!("drafts.evidence"), [words.join(", "), String::new()])
         }
-        _ => ("new issue", [of("title"), of("body")]),
+        _ => (t!("drafts.new_issue"), [of("title"), of("body")]),
     };
     let [first, second] = words;
     let words = if first.is_empty() { second } else { first };
     match words.is_empty() {
-        true => format!("Continue {kind}"),
-        false => format!("Continue {kind}: {words}"),
+        true => t!("drafts.continue_2", kind = kind),
+        false => t!("drafts.continue", kind = kind, words = words),
     }
 }
 
@@ -210,32 +210,38 @@ impl State {
             let list = |k: &str| kept[k].as_array().cloned().unwrap_or_default();
             for d in list("dialogs") {
                 let kind = match d["kind"].as_str() {
-                    Some("project") => "new project",
-                    Some("question") => "question",
-                    Some("evidence") => "change",
-                    _ => "new issue",
+                    Some("project") => t!("drafts.new_project"),
+                    Some("question") => t!("drafts.question"),
+                    Some("evidence") => t!("drafts.change"),
+                    _ => t!("drafts.new_issue"),
                 };
                 all.add(kind, &[&d.to_string()]);
             }
             for p in list("proofs").into_iter().chain(list("fields")) {
-                all.add("change", &[&p.to_string()]);
+                all.add(t!("drafts.change"), &[&p.to_string()]);
             }
             for p in list("refused") {
-                all.add("comment", &[&p.to_string()]);
+                all.add(t!("drafts.comment"), &[&p.to_string()]);
             }
-            for (kind, of) in [("note", "contacts"), ("new contact", "contact_lines")] {
+            for (kind, of) in [
+                (t!("drafts.note"), "contacts"),
+                (t!("drafts.new_contact"), "contact_lines"),
+            ] {
                 for v in list(of) {
                     all.add(kind, &[&v.to_string()]);
                 }
             }
-            for (kind, of) in [("comment", "comments"), ("answer", "answers")] {
+            for (kind, of) in [
+                (t!("drafts.comment"), "comments"),
+                (t!("drafts.answer"), "answers"),
+            ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
                 }
             }
         }
         for (page, t) in &self.wiki.stranded {
-            all.add("page", &[page, &t.title, &t.md]);
+            all.add(t!("drafts.page"), &[page, &t.title, &t.md]);
         }
         (!all.kinds.is_empty()).then_some(all)
     }
@@ -535,16 +541,19 @@ impl State {
                 if let Err(why) = self.on_disk() {
                     self.laid.pop();
                     self.awaiting_proof = open_proof;
-                    self.warn(format!("{why} The dialog stays open."), ToastAct::None);
+                    self.warn(
+                        t!("drafts.the_dialog_stays_open", why = why),
+                        ToastAct::None,
+                    );
                     self.ov = Some(open);
                     return false;
                 }
             }
             let said = match &open {
-                Overlay::NewIssue => "Draft kept. Open New issue to continue.",
-                Overlay::NewProject => "Draft kept. Open New project to continue.",
-                Overlay::Evidence => "Not sent. Search for the change to continue.",
-                _ => "Draft kept",
+                Overlay::NewIssue => t!("drafts.draft_kept_open_new_issue"),
+                Overlay::NewProject => t!("drafts.draft_kept_open_new_project"),
+                Overlay::Evidence => t!("drafts.not_sent_search_for_the"),
+                _ => t!("drafts.draft_kept"),
             };
             self.say(said, ToastAct::Continue);
         }
@@ -722,7 +731,7 @@ impl State {
             }
         }
         self.keep_refused(&d, true);
-        self.say("Draft discarded", ToastAct::Undo);
+        self.say(t!("state.draft_discarded"), ToastAct::Undo);
         self.kept = Some(Kept::Draft(d));
     }
     /// The store offers what was refused until somebody decided about it.

@@ -1,10 +1,10 @@
 // Only the browser can ask for notifications, and only in answer to a tap.
 const form = document.querySelector("[data-push]"), note = document.getElementById("why");
 const say = (why, button) => { note.textContent = why; note.hidden = !why; form.hidden = !button; };
-const HOME = "First add Zack to the Home Screen: tap Share, then Add to Home Screen. Open it from there.";
+const words = document.currentScript.dataset;
 const start = () => {
-  if (!("Notification" in window)) say(navigator.standalone === false ? HOME : "This browser cannot do it.");
-  else if (Notification.permission === "denied") say("Blocked. Allow notifications for Zack in the settings of this device.");
+  if (!("Notification" in window)) say(navigator.standalone === false ? words.home : words.cannot);
+  else if (Notification.permission === "denied") say(words.blocked);
   else say("", true);
 };
 start();
@@ -26,6 +26,6 @@ form.addEventListener("submit", async event => {
     form.elements.secret.value = keys.auth;
     form.submit();
   } catch {
-    say("That did not work. Try again.", true);
+    say(words.failed, true);
   }
 });

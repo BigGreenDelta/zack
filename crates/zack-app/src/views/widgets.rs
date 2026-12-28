@@ -6,6 +6,7 @@ use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
+use zack_i18n::worded;
 
 const TNUM: &str = "'tnum' 1";
 
@@ -108,7 +109,11 @@ pub fn ring(t: &Tokens, s: St) -> El {
         St::Blocked => &icons::RING_BLOCKED,
         St::Todo => &icons::RING_TODO,
         St::Backlog => &icons::RING_BACKLOG,
-        St::Done => return disc(t, c, &icons::DISC_CHECK).role("image").label("Done"),
+        St::Done => {
+            return disc(t, c, &icons::DISC_CHECK)
+                .role("image")
+                .label(t!("model.done"));
+        }
     };
     ic(g, 14.0, c).role("image").label(s.name())
 }
@@ -122,7 +127,7 @@ pub fn issue_ring(t: &Tokens, i: &Issue) -> El {
     if i.canceled() {
         disc(t, t.idle, &icons::DISC_CROSS)
             .role("image")
-            .label("Canceled")
+            .label(t!("state.canceled"))
     } else {
         ring(t, i.st)
     }
@@ -150,7 +155,7 @@ pub fn prio(t: &Tokens, p: u8) -> El {
         1 => bars(&icons::PRIO_ON_1, Some(&icons::PRIO_OFF_1)),
         _ => ic(&icons::PRIO_NONE, 16.0, t.idle),
     };
-    e.role("image").label(PRIORITY[p.min(4) as usize])
+    e.role("image").label(worded(PRIORITY[p.min(4) as usize]))
 }
 /// Project identity: a square, never a round dot.
 pub fn bead(t: &Tokens, b: Bead) -> El {
@@ -283,7 +288,7 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
             w.name.as_str(),
             w.client.as_str(),
         ),
-        None => (true, "–", "Nobody", ""),
+        None => (true, "–", t!("lists.nobody"), ""),
     };
     let large = size > 20.0;
     let font =
@@ -309,7 +314,7 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
     .label(if human {
         name.to_string()
     } else {
-        format!("{name} (agent)")
+        t!("widgets.agent", name = name)
     })
 }
 /// "Draft" stands where the number will be.
@@ -320,7 +325,7 @@ pub fn draft_badge(t: &Tokens) -> El {
         .px(5.0)
         .radius(4.0)
         .border(1.0, t.line2)
-        .child(txt("Draft", KEY, t.ink2))
+        .child(txt(t!("widgets.draft"), KEY, t.ink2))
 }
 pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
@@ -371,9 +376,9 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
     match keys {
         "" => vec![],
         "cmd" if cfg!(target_os = "macos") => vec![pair(&icons::CMD, "K")],
-        "cmd" => vec![cap(t, Cap::T("Ctrl K"), false)],
+        "cmd" => vec![cap(t, Cap::T(t!("widgets.ctrl_k")), false)],
         "copy" if cfg!(target_os = "macos") => vec![pair(&icons::CMD, "C")],
-        "copy" => vec![cap(t, Cap::T("Ctrl C"), false)],
+        "copy" => vec![cap(t, Cap::T(t!("widgets.ctrl_c")), false)],
         "Shift V" if cfg!(target_os = "macos") => vec![pair(&icons::SHIFT, "V")],
         "Shift V" => vec![cap(t, Cap::T("Shift V"), false)],
         "ret" => vec![cap(t, Cap::I(&icons::REPLY), false)],
@@ -384,7 +389,7 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
             ]
         }
         "cmd ret" => vec![
-            cap(t, Cap::T("Ctrl"), false),
+            cap(t, Cap::T(t!("widgets.ctrl")), false),
             cap(t, Cap::I(&icons::REPLY), false),
         ],
         k => k.split(' ').map(|k| cap(t, Cap::T(k), false)).collect(),
@@ -443,7 +448,7 @@ pub(super) fn button_press(
         if keys == "cmd ret" {
             e = e.child(match cfg!(target_os = "macos") {
                 true => cap(t, Cap::I(&icons::CMD), true),
-                false => cap(t, Cap::T("Ctrl"), true),
+                false => cap(t, Cap::T(t!("widgets.ctrl")), true),
             });
         }
         e = e.child(cap(t, Cap::I(&icons::REPLY), true));
@@ -469,9 +474,9 @@ pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
         .border(1.0, line)
         .hover_fill(t.hover)
         .child(ic(&icons::LOCK, 14.0, ink))
-        .child(txt("Private", META_M, ink))
+        .child(txt(t!("widgets.private"), META_M, ink))
         .role("switch")
-        .label("Private")
+        .label(t!("widgets.private"))
         .checked(on_);
     // Whoever writes the title goes on writing it.
     focusable(e.on_press(on(act)).preserve_focus_on_press(true), t)
@@ -481,7 +486,7 @@ pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
         ic(&icons::LOCK, 12.0, t.ink3)
             .key("lock")
             .role("image")
-            .label("Private")
+            .label(t!("widgets.private"))
     })
 }
 /// 22 high, inside a row or card. Only "Approve" on drafts.

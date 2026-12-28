@@ -38,7 +38,7 @@ mod hex {
     }
     pub fn deserialize<'a, D: Deserializer<'a>>(d: D) -> Result<Color, D::Error> {
         let color = rune::hex(&String::deserialize(d)?);
-        let color = color.ok_or_else(|| D::Error::custom("a color looks like #6b84a8"))?;
+        let color = color.ok_or_else(|| D::Error::custom(t!("file.a_color_looks_like_6b84a8")))?;
         Ok(color.alpha(1.0))
     }
 }
@@ -46,18 +46,18 @@ mod hex {
 impl Sheet {
     pub fn read(text: &str) -> Result<Self, String> {
         if text.len() > LONGEST {
-            return Err("too long".into());
+            return Err(t!("file.too_long").into());
         }
         let sheet: Self = toml::from_str(text).map_err(|e| {
             let line = e
                 .span()
                 .map(|at| text[..at.start].matches('\n').count() + 1);
-            let line = line.map_or(String::new(), |n| format!("line {n}: "));
+            let line = line.map_or(String::new(), |n| t!("file.line", n = n));
             format!("{line}{}", e.message())
         })?;
         let name = &sheet.name;
         if name.trim().is_empty() || name.chars().count() > 40 || name.contains(char::is_control) {
-            return Err("name: 1 to 40 characters".into());
+            return Err(t!("file.name_1_to_40_characters").into());
         }
         Ok(sheet)
     }
@@ -148,7 +148,7 @@ impl Shelf {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             match sheet {
                 Ok(sheet) => shelf.looks.push(Entry::new(own(&stem), sheet)),
-                Err(why) => shelf.broken.push(format!("{stem}.toml, {why}")),
+                Err(why) => shelf.broken.push(t!("file.toml", stem = stem, why = why)),
             }
         }
         shelf

@@ -3,12 +3,13 @@
 //! [`t!`] and [`tn!`] read the language of [`now`]. In the desktop app that is the one [`follow`]
 //! set. A server answers many people at once: it says with [`ASKED`] who is being answered.
 //! What agents read never comes from here.
-use chrono::{Datelike, NaiveDate};
-use rune_i18n::{DateSkeleton, LocaleFormats, TimeZone};
+use chrono::NaiveDate;
+use rune_i18n::{DateSkeleton, LocaleFormats, NameWidth, TimeZone};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{LazyLock, OnceLock};
 
-pub use rune_i18n::{self, Key, PluralKey};
+pub use rune_i18n::{self, Key};
 
 include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
 
@@ -30,10 +31,10 @@ pub fn tag() -> &'static str {
     I18N.locales()[now()].tag()
 }
 
-/// The words for an English text that is in the catalog, and any other text as it is. For texts that
-/// sit in a `const` or come from `zack-proto`: they stay English there and are worded where they are
-/// drawn. Where one English word has two German ones, use its key.
-pub fn worded(en: &str) -> &str {
+/// Words an English text that the code keeps as data: a `const`, a name from `zack-proto`, an age
+/// ("4m") or a date ("Dec 27"). Called where it is drawn. Any other text comes back as it is, so never
+/// give it what a person wrote. Where one English word has two German ones, use its key.
+pub fn worded(en: &str) -> Cow<'_, str> {
     static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
         let keys = KEYS.iter().map(|k| Key::named(KEYS, k));
         let mut all = HashMap::new();
@@ -41,26 +42,88 @@ pub fn worded(en: &str) -> &str {
         all
     });
     match now() {
-        0 => en,
-        other => ENGLISH.get(en).map_or(en, |k| I18N.text_in(other, *k)),
+        0 => en.into(),
+        other => match ENGLISH.get(en) {
+            Some(key) => I18N.text_in(other, *key).into(),
+            None => age(en)
+                .or_else(|| date(en))
+                .or_else(|| day_name(en, NameWidth::Wide).map(Into::into))
+                .or_else(|| filled(en))
+                .map_or(en.into(), Cow::from),
+        },
     }
 }
-
-fn dated(d: NaiveDate, shape: DateSkeleton) -> String {
-    let days = d.num_days_from_ce() - NaiveDate::default().num_days_from_ce();
-    FORMATS[now()].date(i64::from(days) * 86_400_000, shape, TimeZone::Utc)
+/// The two sentences that come with their place filled: from the server and from a card.
+fn filled(en: &str) -> Option<String> {
+    const SENTENCES: [Key; 2] = [
+        Key::named(KEYS, "card.it_may_call"),
+        Key::named(KEYS, "card.this_card_cannot_show_all"),
+    ];
+    SENTENCES.into_iter().find_map(|k| {
+        let (before, after) = I18N.text_in(0, k).split_once("{{what}}")?;
+        let what = en.strip_prefix(before)?.strip_suffix(after)?;
+        Some(rune_i18n::render(
+            I18N.text_in(now(), k),
+            &[("what", &what)],
+        ))
+    })
 }
-/// "Dec 27", "27. Dez."
-pub fn day(d: NaiveDate) -> String {
-    dated(d, DateSkeleton::MMMd)
+/// A name inside a sentence: small in English, as it is in German, where it is mostly a noun.
+pub fn lower(name: &str) -> String {
+    match now() {
+        0 => name.to_lowercase(),
+        _ => name.into(),
+    }
 }
-/// "Dec 27, 2026", "27. Dez. 2026"
-pub fn date(d: NaiveDate) -> String {
-    dated(d, DateSkeleton::YMMMd)
+fn age(en: &str) -> Option<String> {
+    let (n, unit) = en.split_at_checked(en.len().checked_sub(1)?)?;
+    let n: u32 = n.parse().ok()?;
+    match unit {
+        "m" => Some(t!("age.minutes", n = n)),
+        "h" => Some(t!("age.hours", n = n)),
+        "d" => Some(t!("age.days", n = n)),
+        _ => None,
+    }
 }
-/// "Sun, Dec 27", "So., 27. Dez."
-pub fn weekday(d: NaiveDate) -> String {
-    dated(d, DateSkeleton::MMMEd)
+/// "Dec 27", "Dec 27 2026", "Dec 27, 2026" and "Sun, Dec 27", as chrono writes them.
+fn date(en: &str) -> Option<String> {
+    let (weekday, day) = match en.split_once(", ") {
+        Some((name, day)) if name.len() == 3 => (true, day),
+        _ => (false, en),
+    };
+    let day = day.replace(',', "");
+    let year = day.split(' ').count() > 2;
+    // A year with a February 29. No weekday is ever said with a year.
+    let whole = if year { day } else { day + " 2024" };
+    let d = NaiveDate::parse_from_str(&whole, "%b %d %Y").ok()?;
+    let days = (d - NaiveDate::default()).num_days();
+    let shape = if year {
+        DateSkeleton::YMMMd
+    } else {
+        DateSkeleton::MMMd
+    };
+    let said = FORMATS[now()].date(days * 86_400_000, shape, TimeZone::Utc);
+    if !weekday {
+        return Some(said);
+    }
+    let name = day_name(en, NameWidth::Abbreviated)?;
+    Some(format!("{name}, {said}"))
+}
+/// "Friday", or the "Fri" in front of a day.
+fn day_name(en: &str, width: NameWidth) -> Option<String> {
+    let short = width == NameWidth::Abbreviated;
+    let at = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ]
+    .iter()
+    .position(|n| en == *n || short && en.starts_with(&n[..3]))?;
+    Some(FORMATS[now()].weekday_names(width)[at].to_string())
 }
 
 /// What the person picked. `System` follows the machine.
@@ -132,21 +195,19 @@ macro_rules! t {
         )
     };
 }
-/// The message for a count, `base.one` or `base.other`, with `{{count}}` and the named places filled.
+/// The message for a count: `key.one` or `key.other`, which is all that English and German need.
+/// `{{count}}` and the named places are filled.
 #[macro_export]
 macro_rules! tn {
     ($key:literal, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {{
-        const K: $crate::PluralKey = $crate::PluralKey::named($crate::PLURALS, $key);
-        $crate::plural(K, $count as u64, &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),*])
+        const ONE: $crate::Key = $crate::Key::named($crate::KEYS, concat!($key, ".one"));
+        const OTHER: $crate::Key = $crate::Key::named($crate::KEYS, concat!($key, ".other"));
+        let count = $count;
+        $crate::rune_i18n::render(
+            $crate::I18N.text_in($crate::now(), if count == 1 { ONE } else { OTHER }),
+            &[("count", &count as &dyn ::std::fmt::Display) $(, (stringify!($name), &$value as &dyn ::std::fmt::Display))*],
+        )
     }};
-}
-/// What [`tn!`] calls.
-pub fn plural(key: PluralKey, count: u64, more: &[(&str, &dyn std::fmt::Display)]) -> String {
-    let at = now();
-    let text = I18N.plural_form_in(at, key, FORMATS[at].plural(count));
-    let mut args = vec![("count", &count as &dyn std::fmt::Display)];
-    args.extend(more);
-    rune_i18n::render(text, &args)
 }
 
 #[cfg(test)]
@@ -171,15 +232,39 @@ mod tests {
         assert_eq!(locale_of(Choice::German, &[]), 1);
     }
 
+    /// The only test that sets the language, for its own thread.
     #[test]
-    fn a_date_is_said_as_people_say_it() {
-        let d = NaiveDate::from_ymd_opt(2026, 12, 27).expect("a day");
-        assert_eq!(day(d), "Dec 27");
-        assert_eq!(date(d), "Dec 27, 2026");
-        assert_eq!(weekday(d), "Sun, Dec 27");
-        let german = |shape| FORMATS[1].date(1_798_329_600_000, shape, TimeZone::Utc);
-        assert_eq!(german(DateSkeleton::MMMd), "27. Dez.");
-        assert_eq!(german(DateSkeleton::YMMMd), "27. Dez. 2026");
+    fn data_is_worded_where_it_is_drawn() {
+        thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+        ASKED.get_or_init(|| || SPOKEN.get());
+        for same in ["Done", "4m", "Dec 27", "A title"] {
+            assert_eq!(worded(same), same);
+        }
+        SPOKEN.set(Some(1));
+        for (en, de) in [
+            ("Done", "Fertig"),
+            ("now", "jetzt"),
+            ("4m", "4 Min."),
+            ("2d", "2 T."),
+            ("Dec 27", "27. Dez."),
+            ("Feb 29", "29. Feb."),
+            ("Dec 27 2026", "27. Dez. 2026"),
+            ("Dec 7, 2026", "7. Dez. 2026"),
+            ("Sun, Dec 27", "So., 27. Dez."),
+            ("A title, Dec 27", "A title, Dec 27"),
+            ("Möhre", "Möhre"),
+            ("May", "Mai"),
+            ("Wednesday", "Mittwoch"),
+            ("Someday", "Someday"),
+            ("Sunny day", "Sunny day"),
+            (
+                "It may call api.example.com. It never sees this key.",
+                "Er darf api.example.com aufrufen. Den Key sieht er nie.",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(worded(en), de);
+        }
     }
 
     /// Both catalogs hold the same keys, each with the same `{{places}}`.

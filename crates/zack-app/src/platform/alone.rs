@@ -121,7 +121,7 @@ mod door {
     }
     pub(super) fn knock(dir: &Path, name: &str, links: &str) -> Result<Start, String> {
         let at = dir.join(format!("{name}.lock"));
-        let bad = |e: std::io::Error| format!("Zack cannot open {}: {e}", at.display());
+        let bad = |e: std::io::Error| t!("alone.zack_cannot_open", display = at.display(), e = e);
         std::fs::create_dir_all(dir).map_err(bad)?;
         let file = super::super::owned::lock_file(&at).map_err(bad)?;
         // The first one may still be on its way in, or on its way out.
@@ -140,7 +140,7 @@ mod door {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Err("Zack is open already, but it does not answer. Quit it, then open it again.".into())
+        Err(t!("alone.zack_is_open_already_but").into())
     }
     /// At the end of the process. Whoever starts now waits for the lock.
     #[cfg(target_os = "macos")]

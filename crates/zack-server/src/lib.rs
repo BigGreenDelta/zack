@@ -421,9 +421,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
                 .route_layer(middleware::from_fn(lang::speak))
                 .route_layer(middleware::from_fn_with_state(app.clone(), retry_github)),
         )
-        .fallback_service(
-            routing::any(html::unknown).layer(middleware::from_fn(lang::speak)),
-        )
+        .fallback_service(axum::routing::any(html::unknown).layer(middleware::from_fn(lang::speak)))
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)

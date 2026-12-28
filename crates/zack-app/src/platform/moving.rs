@@ -91,7 +91,7 @@ fn place(app: &Path) -> Result<(), String> {
     match zack.args(["--apps", APPS]).output() {
         Ok(run) if run.status.success() => Ok(()),
         Ok(run) => Err(String::from_utf8_lossy(&run.stderr).trim().into()),
-        Err(e) => Err(format!("Zack could not be copied to Applications: {e}")),
+        Err(e) => Err(t!("moving.zack_could_not_be_copied", e = e)),
     }
 }
 /// The last thing of this process. The new one gets the address that is in the field.

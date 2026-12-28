@@ -264,7 +264,7 @@ pub fn leaves(root: &Path) -> Vec<PathBuf> {
     out
 }
 fn not_ours(what: &str) -> String {
-    format!("{what} is not from Zack, so Zack does not replace itself")
+    t!("owned.is_not_from_zack_so", what = what)
 }
 
 impl Record {
@@ -302,9 +302,9 @@ impl Record {
 /// The receipt of a folder that holds exactly what was installed, no more, no less and unchanged.
 /// Otherwise a sentence that names the first thing that is different.
 pub fn exact(root: &Path) -> Result<Record, String> {
-    let r = Record::of(root).ok_or("This copy of Zack has no receipt")?;
+    let r = Record::of(root).ok_or(t!("owned.this_copy_of_zack_has"))?;
     if r.step.is_some() {
-        return Err("Zack was not installed to the end".into());
+        return Err(t!("owned.zack_was_not_installed_to").into());
     }
     let known = r.known(root);
     for rel in leaves(root) {
@@ -314,9 +314,7 @@ pub fn exact(root: &Path) -> Result<Record, String> {
         }
     }
     match r.files.keys().find(|name| !known.contains_key(*name)) {
-        Some(name) => Err(format!(
-            "{name} is missing, so Zack does not replace itself"
-        )),
+        Some(name) => Err(t!("owned.is_missing_so_zack_does", name = name)),
         None => Ok(r),
     }
 }
@@ -423,7 +421,9 @@ pub fn lock_file(at: &Path) -> io::Result<fs::File> {
 /// One program at a time changes a folder. On Linux that is a lock on the folder around it, so no
 /// file is needed. Also says whether it made that folder.
 pub fn lock(root: &Path) -> io::Result<(Held, bool)> {
-    let dir = root.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    let dir = root
+        .parent()
+        .ok_or_else(|| io::Error::other(t!("owned.no_folder")))?;
     let made = !there(dir);
     fs::create_dir_all(dir)?;
     let file = if cfg!(windows) {
@@ -434,9 +434,7 @@ pub fn lock(root: &Path) -> io::Result<(Held, bool)> {
     let file = Held::new(file);
     file.try_lock().map_err(|e| match e {
         fs::TryLockError::Error(e) => e,
-        fs::TryLockError::WouldBlock => {
-            io::Error::other("Zack is being installed or removed already")
-        }
+        fs::TryLockError::WouldBlock => io::Error::other(t!("owned.zack_is_being_installed_or")),
     })?;
     Ok((file, made))
 }
@@ -446,17 +444,14 @@ pub fn lock(root: &Path) -> io::Result<(Held, bool)> {
 /// somebody's files.
 pub fn may_take(root: &Path, chose: bool) -> Result<(), String> {
     let empty = |dir: &Path| fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
-    let around = root.parent().ok_or("there is no such folder")?;
+    let around = root.parent().ok_or(t!("owned.there_is_no_such_folder"))?;
     let free = !there(root) || empty(root);
     let shared = chose && there(around) && !empty(around) && !there(root);
     if Record::of(root).is_some() || (free && !shared) {
         return Ok(());
     }
     let at = if there(root) { root } else { around };
-    Err(format!(
-        "{} holds files Zack did not put there. Nothing was changed. Choose another folder.",
-        at.display()
-    ))
+    Err(t!("owned.holds_files_zack_did_not", display = at.display()))
 }
 
 /// Removes our files and the folders that leaves empty. The programs go last, because only they can
@@ -505,9 +500,9 @@ pub fn install(root: &Path, package: &[File], version: &str, made: bool) -> Resu
     for name in files.keys() {
         let path = at(root, name);
         if path.is_none_or(|p| there(&p) && !had.contains_key(name)) {
-            return Err(format!(
-                "{} is not from Zack. Nothing was changed. Move it away and try again.",
-                root.join(name).display()
+            return Err(t!(
+                "owned.is_not_from_zack_nothing",
+                display = root.join(name).display()
             ));
         }
     }
@@ -522,7 +517,7 @@ pub fn install(root: &Path, package: &[File], version: &str, made: bool) -> Resu
     }
     let mut r = Record {
         product: super::APP_ID.into(),
-        root: real(root).ok_or("the folder has no place")?,
+        root: real(root).ok_or(t!("owned.the_folder_has_no_place"))?,
         ..old.unwrap_or_default()
     };
     r.around |= made;
@@ -565,7 +560,7 @@ pub fn hand_over(root: &Path, staged: &Path, version: &str) -> Result<(), String
     for rel in leaves(staged) {
         let path = staged.join(&rel);
         let name = name(&rel).filter(|_| fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()));
-        let name = name.ok_or("the new version holds something that is no file")?;
+        let name = name.ok_or(t!("owned.the_new_version_holds_something"))?;
         if name != RECORD {
             r.files
                 .insert(name, digest(&path).map_err(|e| e.to_string())?);
@@ -639,13 +634,10 @@ pub struct Left {
 /// Removes the installation and nothing else. After an error the receipt and the programs are still
 /// there for another try.
 pub fn remove(root: &Path) -> Result<Left, String> {
-    let r = Record::of(root).ok_or_else(|| {
-        format!(
-            "{} is not an installation of Zack. Nothing was changed.",
-            root.display()
-        )
-    })?;
-    let stays = |path: &Path, e: io::Error| format!("{} cannot be removed: {e}", path.display());
+    let r = Record::of(root)
+        .ok_or_else(|| t!("owned.is_not_an_installation_of", display = root.display()))?;
+    let stays =
+        |path: &Path, e: io::Error| t!("owned.cannot_be_removed", display = path.display(), e = e);
     let known = r.known(root);
     let (ours, changed): (Vec<_>, Vec<_>) = r
         .outside
@@ -661,7 +653,7 @@ pub fn remove(root: &Path) -> Result<Left, String> {
     for dir in dirs {
         may_change(dir).map_err(|e| {
             let dir = dir.display();
-            format!("{dir} cannot be changed, so nothing was removed: {e}")
+            t!("owned.cannot_be_changed_so_nothing", dir = dir, e = e)
         })?;
     }
 
