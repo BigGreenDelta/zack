@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5s';
 -- Short passages of every search document with their vectors, filled in the background
 -- by the server's own model. They go with their document, so text that is gone has none.
 -- Nothing reads them without the audience check on the object they belong to.
