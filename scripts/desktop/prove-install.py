@@ -461,6 +461,7 @@ def earlier(work):
     somebody else's and has to stay."""
     for place in ([BUNDLE.parent, HOME / "Applications"] if MAC else []) + [DOWNLOADS]:
         fetch(V1, work / "v1" / place.name)
+        place.mkdir(exist_ok=True)
         shutil.move(work / "v1" / place.name / ("Zack.app" if MAC else "Zack"), place)
     fetch(V010, work / "v010" / "new")
     [folder] = (work / "v010" / "new").iterdir()
@@ -472,7 +473,7 @@ def earlier(work):
     (checkout / ".git/HEAD").write_text("ref: refs/heads/main\n")
     (checkout / "target/release").mkdir(parents=True)
     shutil.copy(folder / "zack-app", checkout / "target/release")
-    gone = [DOWNLOADS / folder.name, command]
+    gone = [DOWNLOADS / folder.name]
     shutil.move(folder, DOWNLOADS)
     DRAFT.parent.mkdir(parents=True, exist_ok=True)
     text = {"base": "Before", "mine": "Not sent yet", "sent": None}

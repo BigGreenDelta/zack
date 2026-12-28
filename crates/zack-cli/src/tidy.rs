@@ -265,6 +265,15 @@ impl Here {
             }
         }
     }
+    /// After `sudo` the PATH can lead into the home of somebody else.
+    fn is_elsewhere(&self, dir: &Path) -> bool {
+        let real = real(dir);
+        let homes = self.home.parent().filter(|dir| dir.parent().is_some());
+        let mut homes = homes
+            .into_iter()
+            .chain([Path::new("/home"), Path::new("/Users")]);
+        !real.starts_with(&self.home) && homes.any(|homes| real.starts_with(homes))
+    }
     /// The commands `zack` of this person, in the order in which a terminal looks for them.
     fn commands(&self) -> Vec<PathBuf> {
         let path = env::var_os("PATH").unwrap_or_default();
@@ -284,7 +293,7 @@ impl Here {
         let nodes = entries(&self.home.join(".nvm/versions/node"));
         dirs.extend(nodes.iter().map(|node| node.join("bin")));
         let mut seen = BTreeSet::new();
-        dirs.retain(|dir| seen.insert(fs::canonicalize(dir).unwrap_or(dir.clone())));
+        dirs.retain(|dir| !self.is_elsewhere(dir) && seen.insert(real(dir)));
         dirs.iter().map(|dir| dir.join(COMMAND)).collect()
     }
     fn is_ours_now(&self, command: &Path) -> bool {

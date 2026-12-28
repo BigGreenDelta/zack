@@ -203,6 +203,16 @@ fn an_old_command_is_told_from_the_new_one_and_from_the_work_of_somebody() {
     pc.put("code/zack.mjs", script);
     let work = link("code/zack.mjs", ".bun/bin/zack");
     assert!(!here.is_old_command(&work));
+    // The PATH of somebody else.
+    for (dir, theirs) in [
+        ("../other/.local/bin", true),
+        (".local/bin", false),
+        ("/home/other/bin", true),
+        ("/Users/other/bin", true),
+        ("/usr/local/bin", false),
+    ] {
+        assert_eq!(here.is_elsewhere(&pc.at(dir)), theirs, "{dir}");
+    }
     let other = pc.put(".volta/bin/zack", "#!/bin/sh\necho mine");
     assert!(!here.is_old_command(&other));
 }
