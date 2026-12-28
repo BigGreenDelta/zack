@@ -383,7 +383,7 @@ impl Dir {
         }
         result
     }
-    /// For `door::own` and `door::export`. Everything else on this computer goes through `door::put`.
+    /// For `door::own`. Everything else on this computer goes through `door::put`.
     pub(super) fn replace(
         &self,
         name: impl AsRef<OsStr>,

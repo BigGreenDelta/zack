@@ -510,7 +510,7 @@ impl Dir {
         }
         self.handle.sync_all().at(self.path.display())
     }
-    /// For `door::own` and `door::export`. Everything else on this computer goes through `door::put`.
+    /// For `door::own`. Everything else on this computer goes through `door::put`.
     pub(super) fn replace(
         &self,
         name: impl AsRef<OsStr>,

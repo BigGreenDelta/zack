@@ -273,7 +273,7 @@ pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::door::{Ours, dir::Dir, export, take};
+    use crate::door::{Ours, dir::Dir, own, take};
     use std::{fs, os::windows::fs::OpenOptionsExt, thread};
     /// A scanner lets others read, and nobody can move or remove the file until it is done.
     #[test]
@@ -293,7 +293,7 @@ mod tests {
             })
         };
         let scanner = hold();
-        export(&Dir::open(&dir).unwrap(), "a.txt", b"new").unwrap();
+        own::write(&Dir::open(&dir).unwrap(), "a.txt", b"new").unwrap();
         scanner.join().unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"new");
         let scanner = hold();

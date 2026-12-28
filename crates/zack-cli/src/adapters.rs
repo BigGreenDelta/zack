@@ -78,6 +78,8 @@ pub struct Report {
     pub outcome: Outcome,
     /// Hooks of version 1 that went in the same edit.
     pub removed: usize,
+    /// A list of the person that names tools of an earlier version.
+    pub old_names: Option<&'static str>,
 }
 impl Report {
     pub fn ok(&self) -> bool {
@@ -112,19 +114,14 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 impl Launch {
-    pub fn new(exe: &Path, profile: &str, code: bool) -> Result<Self> {
+    pub fn new(exe: &Path, profile: &str) -> Result<Self> {
         let command = exe
             .to_str()
             .filter(|_| exe.is_absolute())
             .ok_or_else(|| Error::invalid("The zack binary needs an absolute UTF-8 path."))?;
-        let mut args = vec!["mcp".to_owned()];
-        if code {
-            args.push("--code".into());
-        }
-        args.extend(["--profile".into(), profile.into()]);
         Ok(Self {
             command: command.into(),
-            args,
+            args: ["mcp", "--profile", profile].map(String::from).into(),
         })
     }
 }
@@ -433,21 +430,12 @@ fn listed(receipt: &Receipt, place: &Path) -> Option<(PathBuf, Installed)> {
     same.map(|(old, known)| (old.clone(), known.clone()))
 }
 
-/// Whether the entries on this machine start the two-tool surface.
-pub fn uses_code(receipt: &Receipt, profile: &str) -> bool {
-    let list = receipt.list();
-    list.clients
-        .values()
-        .map(|i| &i.launch)
-        .any(|l| l.args.iter().any(|a| a == "--code") && l.args.iter().any(|a| a == profile))
-}
-
 /// Callers hold the `lock_clients` lock.
 pub fn install_clients(homes: &Homes, receipt: &Receipt, launch: &Launch) -> Vec<Report> {
     let mut reports = vec![];
     for Target { name, path } in targets(homes, receipt) {
-        let removed = Cell::new(0);
-        let result = install_client(name, &path, receipt, launch, &removed);
+        let (removed, old_names) = (Cell::new(0), Cell::new(None));
+        let result = install_client(name, &path, receipt, launch, &removed, &old_names);
         reports.push(Report {
             name,
             path,
@@ -455,10 +443,24 @@ pub fn install_clients(homes: &Homes, receipt: &Receipt, launch: &Launch) -> Vec
                 Ok(Outcome::Installed | Outcome::Updated) => removed.get(),
                 _ => 0,
             },
+            old_names: old_names.get(),
             outcome: result.unwrap_or_else(|e| Outcome::Failed(e.to_string())),
         });
     }
     reports
+}
+/// The list in the entry by which Codex or Gemini CLI shows or hides tools, if it still has a name
+/// that is gone. It says what the person allows, so nobody else changes it.
+fn old_list(entry: &Value) -> Option<&'static str> {
+    let old = |v: &Value| v.as_str().is_some_and(zack_proto::is_old_tool);
+    [
+        "enabled_tools",
+        "disabled_tools",
+        "includeTools",
+        "excludeTools",
+    ]
+    .into_iter()
+    .find(|list| entry[*list].as_array().is_some_and(|l| l.iter().any(old)))
 }
 fn install_client(
     name: &'static str,
@@ -466,6 +468,7 @@ fn install_client(
     receipt: &Receipt,
     launch: &Launch,
     removed: &Cell<usize>,
+    old_names: &Cell<Option<&'static str>>,
 ) -> Result<Outcome> {
     let client = Client::of(name);
     let spot = Spot::of(path)?;
@@ -532,6 +535,7 @@ fn install_client(
             _ => (text.to_owned(), 0),
         };
         removed.set(hooks);
+        old_names.set(old_list(&data[client.section]["zack"]));
         let wrote = known.is_some_and(|k| k.wrote(launch));
         theirs.set(!wrote && client.starts(&data[client.section]["zack"], launch));
         if theirs.get() {
@@ -608,6 +612,7 @@ pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
             path,
             outcome,
             removed: 0,
+            old_names: None,
         });
     }
     reports
@@ -701,7 +706,7 @@ pub fn unlisted(homes: &Homes, receipt: Option<&Receipt>) -> Vec<(&'static str, 
             one => Vec::from_iter(one.as_str()),
         });
         let words: Vec<&str> = words.collect();
-        // `Launch::new` writes nothing else.
+        // `Launch::new` writes and wrote nothing else.
         let (exe, args) = words.split_first()?;
         let ours = matches!(
             args,

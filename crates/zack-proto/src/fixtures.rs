@@ -1,85 +1,72 @@
-pub const MCP_GROUPED_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_workspace","description":"Brief, discover ops, find evidence and inspect changes. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","session.beat","inbox.list","event.list","event.undo"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_project","description":"Read and maintain projects, labels, cycles, views and contacts. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["project.list","project.save","milestone.save","cycle.save","label.save","view.save","contact.list","contact.save","note.save"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_issue","description":"Track work and review proposals. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["issue.list","issue.get","issue.create","issue.update","issue.transition","issue.relate","issue.comment","proposal.list","proposal.resolve"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_memory","description":"Read, cite and maintain shared knowledge. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["page.get","page.save","page.history","fact.list","fact.record","graph.get","graph.link","skill.export"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_request","description":"Hand off work and resume on outcomes. Send text only. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["request.list","request.ask","request.handoff","request.claim","request.answer","request.takeover","request.deliver","request.stop","request.wait"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_key","description":"Inspect references and request timed access. Metadata only. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["key.list","key.get","key.collection","key.call","key.request","key.grant","key.extend","key.revoke","key.ssh"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}},{"name":"zack_connector","description":"Inspect and configure GitHub or Slack. Use ops for fields.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["connector.list","connector.save"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"],"additionalProperties":false}}]}"##;
-
-pub const MCP_CODE_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"execute","description":"Batch reads. Use ops for schemas. Results keep order.","inputSchema":{"type":"object","properties":{"reads":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"}},"required":["op","input"],"additionalProperties":false}}},"required":["reads"],"additionalProperties":false}},{"name":"apply","description":"Submit typed writes for review. Retry with same key.","inputSchema":{"type":"object","properties":{"writes":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"}},"required":["op","input"],"additionalProperties":false}},"idempotency_key":{"type":"string"}},"required":["writes","idempotency_key"],"additionalProperties":false}}]}"##;
+//! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
+pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
-description: Shared issues, decisions, handoffs and scoped knowledge for this workspace.
+description: Use a key stored in Zack, or Zack without its tools.
 ---
-Use `zack prime --since last` to resume. Search with `zack search "words"`. Open the cited page or issue for context. `zack ops --name issue.update` shows exact fields.
-Keep the issue's Stand current when handing over work. Cite the source when recording a decision or correction. Use an existing issue for an open commitment and close it with evidence.
-A decision can go to its owner through request.ask. For another agent use request.handoff. Wait from the saved cursor. A key_ref identifies a stored version. Request access for the installation running the command and use `zack keys run collection/NAME -- command`.
-In Code Mode batch reads with execute. Submit typed changes through apply and reuse the same idempotency key on retry.
+You never see a key. Request it with key.request for the installation that uses it. Then `zack keys call collection/NAME GET /path` for a web API, or `zack keys run collection/NAME -- command`.
+Without the tools: `zack prime`, `zack ops --name issue.update`, `zack op issue.update` with the input on stdin.
 "##;
+
+/// What a client shows its model when a session starts. The text never changes, because clients
+/// keep the first one they saw. What waits right now is in `prime`.
+pub fn instructions(woken: bool) -> String {
+    let answer = match woken {
+        true => "Zack wakes this session with the answer.",
+        false => "The answer waits in prime when this session continues.",
+    };
+    format!(
+        "Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. {answer} Only request.list with its id proves an answer."
+    )
+}
+
+/// What an agent has to send with a page, in `ops` and in the refusal.
+pub const PAGE_PROOF: &str = "An agent sends evidence: a note and as source_ref an issue, comment, page, fact, project or contact it can read. A request is no source. A quote is word for word from the source.";
+
+/// The answer to a tool of an earlier version.
+pub const OLD_TOOL: &str = "Zack has two tools now: zack_read and zack_write. Start a new session.";
+pub fn is_old_tool(name: &str) -> bool {
+    name.starts_with("zack_") && !matches!(name, "zack_read" | "zack_write")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::*;
+    use crate::{Kind, registry::*};
     use serde_json::Value;
     #[test]
-    fn frozen_contract() {
-        assert_eq!(
-            [
-                MCP_GROUPED_TOOLS_LIST_JSON.len(),
-                MCP_CODE_TOOLS_LIST_JSON.len(),
-                BASE_SKILL_MD.len()
-            ],
-            [2900, 830, 847]
-        );
+    fn the_contract_quotes_what_is_sent() {
         let doc = include_str!("../../../docs/API_CONTRACT.md");
-        for s in [
-            MCP_GROUPED_TOOLS_LIST_JSON,
-            MCP_CODE_TOOLS_LIST_JSON,
+        for text in [
+            MCP_TOOLS_LIST_JSON,
             BASE_SKILL_MD,
+            &instructions(true),
+            &instructions(false),
         ] {
-            assert!(doc.contains(s));
+            assert!(doc.contains(text), "{text}");
         }
-        assert!(BASE_SKILL_MD.ends_with('\n'));
     }
+    /// A client may allow `zack_read` once for good, so nothing that writes may stand there.
     #[test]
-    fn catalogs_agree() {
-        let grouped: Value = serde_json::from_str(MCP_GROUPED_TOOLS_LIST_JSON).unwrap();
-        let code: Value = serde_json::from_str(MCP_CODE_TOOLS_LIST_JSON).unwrap();
-        let mut names = std::collections::BTreeSet::new();
-        let mut called = 0;
-        for tool in grouped["tools"].as_array().unwrap() {
-            for op in tool["inputSchema"]["properties"]["op"]["enum"]
-                .as_array()
-                .unwrap()
-            {
-                let name = op.as_str().unwrap();
-                if name == crate::KEY_CALL {
-                    // Answered beside the operations. Named here because nobody would look for it.
-                    assert_eq!(tool["name"], "zack_key");
-                    called += 1;
-                    continue;
-                }
-                assert!(names.insert(name));
-                assert_eq!(operation(name).unwrap().group, tool["name"].as_str());
-            }
-        }
-        assert_eq!((names.len(), called), (53, 1));
-        for op in OPERATIONS {
-            assert_eq!(names.contains(op.name), op.group.is_some());
-            if let Some(t) = op.code_tool {
-                assert!(
-                    code["tools"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|v| v["name"] == t)
-                );
-                assert_eq!(
-                    t,
-                    if op.kind == crate::Kind::Read {
-                        "execute"
-                    } else {
-                        "apply"
-                    }
-                );
-            } else {
-                assert!(op.group.is_none());
-            }
+    fn the_tools_hold_the_registry() {
+        let list: Value = serde_json::from_str(MCP_TOOLS_LIST_JSON).unwrap();
+        let tools = list["tools"].as_array().unwrap();
+        let names = |tool: &Value| -> Vec<String> {
+            let ops = tool["inputSchema"]["properties"]["op"]["enum"].clone();
+            serde_json::from_value(ops).unwrap()
+        };
+        assert_eq!(tools.len(), 2);
+        for tool in tools {
+            let listed = described().filter(|op| op.listed);
+            let own = listed.filter(|op| op.tool() == tool["name"].as_str());
+            let own: Vec<_> = own.map(|op| op.name).collect();
+            assert_eq!(names(tool), own);
+            let reads = names(tool)
+                .iter()
+                .all(|n| operation(n).is_some_and(|op| op.kind == Kind::Read));
+            assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
+            assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
         }
     }
 }

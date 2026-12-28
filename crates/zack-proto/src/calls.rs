@@ -1,6 +1,6 @@
 //! A key that Zack uses itself: its host, where it goes in a request, and what a
 //! release of it means in words.
-use crate::{KeyName, Kind, OpChannel, OpSpec, types::ErrorCode};
+use crate::{KeyName, types::ErrorCode};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -264,10 +264,9 @@ fn escaped(text: &str, how: impl Fn(char) -> Option<String>) -> Zeroizing<String
     out
 }
 
-/// Not in the registry: its answer is a stream from somebody else and not a record.
 /// Both transports answer it beside the operations.
 pub const KEY_CALL: &str = "key.call";
-/// One request to the host of the key. Zack adds the key. `url` is a path there, `body_base64` is for bytes.
+/// One request to the host of the key. Zack adds the key. `url` is a path there, `body_base64` is for bytes. In a shell: `zack keys call collection/NAME GET /path`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeyCallInput {
@@ -312,16 +311,6 @@ impl KeyCallOutput {
             body,
             body_base64,
         }
-    }
-}
-pub(crate) fn key_call_spec() -> OpSpec {
-    OpSpec {
-        name: KEY_CALL.into(),
-        kind: Kind::Destructive,
-        channel: OpChannel::Public,
-        group: Some("zack_key".into()),
-        input_schema: crate::registry::schema::<KeyCallInput>(),
-        output_schema: crate::registry::schema::<KeyCallOutput>(),
     }
 }
 
@@ -624,7 +613,8 @@ mod tests {
 
     #[test]
     fn an_agent_reads_little_to_make_a_call() {
-        let input = serde_json::to_string(&key_call_spec().input_schema).unwrap();
+        let call = crate::described().find(|op| op.name == KEY_CALL).unwrap();
+        let input = serde_json::to_string(&call.input(true)).unwrap();
         assert!(input.len() < 1_000, "{} {input}", input.len());
     }
 }

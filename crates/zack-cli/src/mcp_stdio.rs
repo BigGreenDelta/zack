@@ -21,11 +21,10 @@ use std::{
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     task::{AbortHandle, JoinSet},
-    time::Instant,
 };
 use zack_proto::{
-    ErrorCode, KEY_CALL, KeyCallOutput, Kind, MCP_CODE_TOOLS_LIST_JSON,
-    MCP_GROUPED_TOOLS_LIST_JSON, OpChannel, Operation,
+    ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
+    described, instructions, ops_for_agents,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -36,24 +35,10 @@ pub const OFFLOAD_ABOVE: usize = 8_000;
 const KEEP: Duration = Duration::from_secs(15 * 60);
 /// How often a quiet process looks for expired results.
 const SWEEP: Duration = Duration::from_secs(60);
-const EXECUTE_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_LINE: u64 = 16 * 1024 * 1024;
-/// Longest wait that still leaves room to answer inside the execute deadline.
-const EXECUTE_WAIT: u64 = 8;
 
 /// The client name of `zack connect` when it checks an installed entry.
 pub const CHECK: &str = "zack-connect";
-/// What a client shows its model when a session starts. The text never changes, because clients
-/// keep the first one they saw. What waits right now is in `prime`.
-fn instructions(woken: bool) -> String {
-    let answer = match woken {
-        true => "Zack wakes this session when the answer is there.",
-        false => "The answer waits in prime when this session continues.",
-    };
-    format!(
-        "Zack holds this team's issues, decisions, approvals and knowledge. Start with the operation prime: it lists what waits for you. When a person or another agent has to answer, send the request, save your state in the issue's Stand and end your turn. {answer} Only request.list with its id proves an answer."
-    )
-}
 
 /// One call of a tool.
 struct Turn<'a> {
@@ -66,7 +51,6 @@ struct Turn<'a> {
 pub struct Server {
     store: Store,
     profile: Option<String>,
-    code: bool,
     client: Mutex<Option<Arc<Client>>>,
     /// The client that started this process, if Zack can wake its sessions.
     host: OnceLock<Host>,
@@ -74,11 +58,10 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(store: Store, profile: Option<String>, code: bool) -> Self {
+    pub fn new(store: Store, profile: Option<String>) -> Self {
         Self {
             store,
             profile,
-            code,
             client: Mutex::new(None),
             host: OnceLock::new(),
             bridge: Mutex::new(None),
@@ -286,14 +269,7 @@ impl Server {
                 success(id, &result.to_string())
             }
             "ping" => success(id, "{}"),
-            "tools/list" => success(
-                id,
-                if self.code {
-                    MCP_CODE_TOOLS_LIST_JSON
-                } else {
-                    MCP_GROUPED_TOOLS_LIST_JSON
-                },
-            ),
+            "tools/list" => success(id, MCP_TOOLS_LIST_JSON),
             _ => failure(id, -32601, &format!("Method not found: {method}")),
         }
     }
@@ -304,25 +280,17 @@ impl Server {
         let name = params["name"].as_str().ok_or("params.name is required")?;
         let empty = json!({});
         let arguments = params.get("arguments").unwrap_or(&empty);
-        let known = if self.code {
-            matches!(name, "execute" | "apply")
-        } else {
-            zack_proto::OPERATIONS
-                .iter()
-                .any(|op| op.group == Some(name))
-        };
-        if !known {
-            return Err(format!("Unknown tool: {name}"));
+        if !matches!(name, "zack_read" | "zack_write") {
+            return Err(match zack_proto::is_old_tool(name) {
+                true => zack_proto::OLD_TOOL.into(),
+                false => format!("Unknown tool: {name}"),
+            });
         }
         let turn = &Turn {
             meta: &params["_meta"],
             reads: Mutex::default(),
         };
-        let result = match name {
-            "execute" => self.execute(arguments, turn).await,
-            "apply" => self.apply(arguments, turn).await,
-            group => self.grouped(group, arguments, turn).await,
-        };
+        let result = self.run(name, arguments, turn).await;
         self.sweep();
         let mut reads = turn.reads.lock().unwrap_or_else(PoisonError::into_inner);
         let reads = std::mem::take(&mut *reads);
@@ -335,21 +303,25 @@ impl Server {
         Ok((result, if whole { reads } else { vec![] }))
     }
 
-    async fn grouped(&self, group: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
+    async fn run(&self, tool: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
-        if group == "zack_key" && arguments.get("op") == Some(&json!(KEY_CALL)) {
-            let data = self.key_call(arguments, optional_key(arguments)?).await?;
-            return Ok(json!({"data":data}));
-        }
         let (op, input) = item(arguments)?;
-        if op.group != Some(group) {
-            return Err(Error::invalid(match op.group {
-                Some(other) => format!("{} belongs to {other}.", op.name),
-                None => format!("{} is not available over MCP.", op.name),
-            }));
+        refuse_private(op, &input)?;
+        if let Some(own) = op.tool().filter(|own| *own != tool) {
+            return Err(Error::invalid(format!("{} belongs to {own}.", op.name)));
+        }
+        if op.name == "ops" {
+            let input: OpsInput = serde_json::from_value(input)
+                .map_err(|_| Error::invalid("ops takes name, kind and output."))?;
+            let told = ops_for_agents(&input)
+                .ok_or_else(|| Error::invalid("Unknown operation. ops with {} names all."))?;
+            return Ok(json!({ "data": told }));
         }
         let key = optional_key(arguments)?;
-        Ok(self.dispatch(op, input, key, turn).await?.body)
+        if op.name == KEY_CALL {
+            return Ok(json!({ "data": self.key_call(input, key).await? }));
+        }
+        Ok(self.dispatch(op, &input, key, turn).await?.body)
     }
     async fn dispatch(
         &self,
@@ -358,7 +330,6 @@ impl Server {
         key: Option<&str>,
         turn: &Turn<'_>,
     ) -> Result<Reply> {
-        refuse_private(op, input)?;
         let client = self.client()?;
         let call = async {
             // An older server does not know the field.
@@ -377,7 +348,7 @@ impl Server {
             if self.host.get().is_some() {
                 asks::note(op.name, input, &mut reply.body);
             }
-            return Ok(shown(op, input, reply));
+            return Ok(reply);
         };
         let noted = bridge.before(turn.meta, &[(op.name, input)]).await;
         let reply = match asks::asks_for_all(op.name, input) {
@@ -397,21 +368,15 @@ impl Server {
         if op.name == "prime" {
             bridge.own_lines(turn.meta, &mut reply.body["data"]).await;
         }
-        Ok(shown(op, input, reply))
+        Ok(reply)
     }
-
     /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
-    async fn key_call(
-        &self,
-        item: &Map<String, Value>,
-        key: Option<&str>,
-    ) -> Result<KeyCallOutput> {
+    async fn key_call(&self, input: Value, key: Option<&str>) -> Result<KeyCallOutput> {
         let key = key.ok_or_else(|| {
             Error::invalid(format!(
                 "{KEY_CALL} needs an idempotency_key of 16 to 128 characters."
             ))
         })?;
-        let input = item.get("input").cloned().unwrap_or_default();
         let input = serde_json::from_value(input).map_err(|_| {
             Error::invalid(format!(
                 "Read ops with name {KEY_CALL} for the fields of its input."
@@ -429,81 +394,6 @@ impl Server {
             }
         }
         Ok(KeyCallOutput::new(status, headers, body))
-    }
-    async fn execute(&self, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
-        let arguments = closed(arguments, &["reads"])?;
-        let reads = items(arguments, "reads", Kind::Read)?;
-        let deadline = Instant::now() + EXECUTE_DEADLINE;
-        let calls = reads.into_iter().map(|(op, input)| async move {
-            let mut input = input.clone();
-            if op.name == "request.wait" {
-                let asked = input["seconds"].as_u64();
-                if asked.is_none_or(|s| s > EXECUTE_WAIT && s <= 12) {
-                    input["seconds"] = json!(EXECUTE_WAIT);
-                }
-            }
-            let result = tokio::time::timeout_at(deadline, self.dispatch(op, &input, None, turn))
-                .await
-                .unwrap_or_else(|_| Err(Error::Network("No answer within 10 seconds.".into())));
-            result.map_or_else(|e| json!({"error":e.to_api()}), |reply| reply.body)
-        });
-        Ok(json!({"results":join_all(calls).await}))
-    }
-    async fn apply(&self, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
-        let outer = closed(arguments, &["writes", "idempotency_key"])?;
-        let list = outer.get("writes").and_then(Value::as_array);
-        let list = list.map_or(&[][..], Vec::as_slice);
-        if list.iter().any(|w| w["op"] == KEY_CALL) {
-            // What another service did cannot be rolled back.
-            let [write] = list else {
-                return Err(Error::invalid(format!(
-                    "{KEY_CALL} needs its own call. Nothing was applied."
-                )));
-            };
-            let write = closed(write, &["op", "input"])?;
-            let data = self.key_call(write, optional_key(outer)?).await?;
-            return Ok(json!({"results":[{"data":data}]}));
-        }
-        let writes = items(outer, "writes", Kind::Write)?;
-        let key = optional_key(outer)?.ok_or_else(|| {
-            Error::invalid("apply needs an idempotency_key of 16 to 128 characters.")
-        })?;
-        if let [(op, input)] = writes.as_slice() {
-            let reply = self.dispatch(op, input, Some(key), turn).await?;
-            return Ok(if reply.staged {
-                json!({"pending":reply.data()})
-            } else {
-                json!({"results":[reply.body]})
-            });
-        }
-        for (op, input) in &writes {
-            refuse_private(op, input)?;
-        }
-        // Several writes commit together or not at all, which only the server can do.
-        let client = self.client()?;
-        let named: Vec<(&str, &Value)> = writes.iter().map(|(op, i)| (op.name, *i)).collect();
-        let bridge = self.bridge();
-        let noted = match &bridge {
-            Some(bridge) => Some(bridge.before(turn.meta, &named).await),
-            None => None,
-        };
-        let result = client.mcp_tool("/mcp/code", "apply", arguments).await;
-        let mut result = result.and_then(|result| applied(&result));
-        if let (Some(bridge), Some(noted)) = (bridge, noted) {
-            let (refused, results) = match &result {
-                Ok(value) => (value.get("results").is_none(), value["results"].as_array()),
-                Err(e) => (e.api_code().is_some(), None),
-            };
-            let results = results.into_iter().flatten();
-            let replies: Vec<(&str, &Value, &Value)> = (named.iter().zip(results))
-                .map(|((op, input), reply)| (*op, *input, &reply["data"]))
-                .collect();
-            let after = bridge.after(turn.meta, noted, refused, &replies).await;
-            if let Ok(value) = &mut result {
-                turn.learns(after, value);
-            }
-        }
-        result
     }
 
     /// The result itself, or a private file with a short preview when it would flood the
@@ -547,23 +437,6 @@ impl Turn<'_> {
     }
 }
 
-fn shown(op: &Operation, input: &Value, mut reply: Reply) -> Reply {
-    if op.name == "ops" {
-        hide_private_ops(&mut reply.body, input);
-    }
-    reply
-}
-/// The server puts a refusal of all writes into the text of its result.
-fn applied(result: &Value) -> Result<Value> {
-    let text = result["content"][0]["text"].as_str().unwrap_or_default();
-    let value: Value = serde_json::from_str(text)
-        .map_err(|_| Error::Network("The server sent an unreadable MCP result.".into()))?;
-    match serde_json::from_value(value["error"].clone()) {
-        Ok(error) => Err(Error::Api(Box::new(error))),
-        Err(_) => Ok(value),
-    }
-}
-
 fn decode(line: &[u8]) -> Result<Value, String> {
     let parsed = std::str::from_utf8(line).ok().and_then(|text| {
         let value: Value = serde_json::from_str(text).ok()?;
@@ -604,25 +477,6 @@ async fn put_line(output: &mut (impl AsyncWrite + Unpin), line: &str) -> std::io
     output.write_all(format!("{line}\n").as_bytes()).await?;
     output.flush().await
 }
-async fn join_all(calls: impl Iterator<Item = impl Future<Output = Value>>) -> Vec<Value> {
-    let mut calls: Vec<_> = calls.map(|c| (Box::pin(c), None)).collect();
-    std::future::poll_fn(|cx| {
-        for (call, result) in &mut calls {
-            if result.is_none()
-                && let std::task::Poll::Ready(value) = call.as_mut().poll(cx)
-            {
-                *result = Some(value);
-            }
-        }
-        if calls.iter().all(|(_, r)| r.is_some()) {
-            return std::task::Poll::Ready(());
-        }
-        std::task::Poll::Pending
-    })
-    .await;
-    calls.into_iter().filter_map(|(_, result)| result).collect()
-}
-
 fn closed<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Value>> {
     let map = value
         .as_object()
@@ -635,51 +489,19 @@ fn closed<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
         None => Ok(map),
     }
 }
-fn item(map: &Map<String, Value>) -> Result<(&'static Operation, &Value)> {
+fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
     let name = map
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
-    let op = zack_proto::operation(name)
+    let op = described()
+        .find(|op| op.name == name)
         .ok_or_else(|| Error::invalid(format!("Unknown operation {name:?}.")))?;
-    let input = map
-        .get("input")
-        .filter(|v| v.is_object())
-        .ok_or_else(|| Error::invalid("input must be an object."))?;
-    Ok((op, input))
-}
-fn items<'a>(
-    outer: &'a Map<String, Value>,
-    field: &str,
-    kind: Kind,
-) -> Result<Vec<(&'static Operation, &'a Value)>> {
-    let list = outer
-        .get(field)
-        .and_then(Value::as_array)
-        .filter(|l| (1..=20).contains(&l.len()))
-        .ok_or_else(|| Error::invalid(format!("{field} takes 1 to 20 items.")))?;
-    let tool = if kind == Kind::Read {
-        "execute"
-    } else {
-        "apply"
-    };
-    list.iter()
-        .enumerate()
-        .map(|(i, value)| {
-            let (op, input) = item(closed(value, &["op", "input"])?)?;
-            match op.code_tool {
-                Some(t) if t == tool => Ok((op, input)),
-                Some(other) => Err(Error::invalid(format!(
-                    "{field}[{i}] {} belongs to {other}.",
-                    op.name
-                ))),
-                None => Err(Error::invalid(format!(
-                    "{field}[{i}] {} is not available over MCP.",
-                    op.name
-                ))),
-            }
-        })
-        .collect()
+    match map.get("input") {
+        None => Ok((op, json!({}))),
+        Some(input) if input.is_object() => Ok((op, input.clone())),
+        Some(_) => Err(Error::invalid("input must be an object.")),
+    }
 }
 fn optional_key(map: &Map<String, Value>) -> Result<Option<&str>> {
     match map.get("idempotency_key") {
@@ -700,38 +522,12 @@ fn refuse_private(op: &Operation, input: &Value) -> Result<()> {
     error.next_step = "Use zack keys or zack request deliver --credential in a terminal.".into();
     Err(Error::Api(Box::new(error)))
 }
-/// The REST catalog includes private operations. MCP hosts see only what they can call.
-fn hide_private_ops(reply: &mut Value, input: &Value) {
-    let Some(specs) = reply["data"]["items"].as_array_mut() else {
-        return;
-    };
-    specs.retain_mut(|spec| {
-        let op = spec["name"].as_str().and_then(zack_proto::operation);
-        match op.map(|op| (op.channel, op.mcp_spec())) {
-            Some((OpChannel::Private, _)) => false,
-            Some((OpChannel::Mixed, Some(public))) => {
-                *spec = json!(public);
-                true
-            }
-            _ => true,
-        }
-    });
-    let kind = serde_json::from_value(input["kind"].clone()).ok();
-    let total = zack_proto::list_ops(input["name"].as_str(), kind, true).len();
-    reply["data"]["total_count"] = json!(total);
-}
-
 fn tool_result(value: &Value, failed: bool) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}],"isError":failed})
 }
 fn preview(file: &Path, value: &Value) -> Value {
-    // A batch of one read is shown as that read.
-    let value = match value["results"].as_array().map(Vec::as_slice) {
-        Some([only]) => only,
-        _ => value,
-    };
     let data = value.get("data").unwrap_or(value);
-    let lists = [data, &data["items"], &data["files"], &value["results"]];
+    let lists = [data, &data["items"]];
     let rows = lists.into_iter().find_map(Value::as_array);
     let single = [data.clone()];
     let rows = rows.map_or(&single[..], Vec::as_slice);
