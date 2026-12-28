@@ -15,7 +15,7 @@ use windows_sys::Win32::System::{
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     },
-    Threading::CREATE_NEW_PROCESS_GROUP,
+    Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
 };
 
 pub const EXE: &str = r"C:\opt\zack\bin\zack.exe";
@@ -242,6 +242,22 @@ pub fn deaf(code: u8) -> Vec<String> {
 }
 pub fn copies(to: &Path) -> Vec<String> {
     part("copy", Some(to.display().to_string()))
+}
+/// This command in a console of its own, with somebody who types.
+pub fn typed(command: &tokio::process::Command, text: &str) -> tokio::process::Command {
+    let command = command.as_std();
+    let mut typist = tokio::process::Command::new(stand_in());
+    typist.args(["type", text]).arg(command.get_program());
+    typist
+        .args(command.get_args())
+        .creation_flags(CREATE_NO_WINDOW);
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => typist.env(name, value),
+            None => typist.env_remove(name),
+        };
+    }
+    typist
 }
 /// A copy of the stand-in with this part.
 fn plays(at: &Path, lines: &[&str]) -> PathBuf {

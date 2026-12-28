@@ -1803,6 +1803,32 @@ async fn keys_set_reads_stdin_and_prints_only_the_reference() {
     assert_eq!(mock.op("key.set").len(), 3);
 }
 
+/// Unix only has the pipe here, because a test there has no terminal.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_typed_or_piped_value_arrives_whole() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    let set = ["keys", "set", "mail/API_KEY"];
+    // The person corrects the last letter once.
+    let mut typed = system::typed(&bench.command(&set), "p\u{e4}\u{1f600}\u{20ac}sx\u{8}s\r");
+    let output = typed.output().await.unwrap();
+    let said = out(&output);
+    assert!(output.status.success(), "{said}{}", err(&output));
+    let value = |n: usize| mock.op("key.set")[n].json()["value"].clone();
+    assert_eq!(value(0), "p\u{e4}\u{1f600}\u{20ac}ss");
+    assert!(said.starts_with("exit code: 0, true, "), "{said}");
+    assert!(
+        said.contains(":") && said.contains("\"version\":\"1\""),
+        "{said}"
+    );
+    assert!(!said.contains("ss") && !said.contains('\u{20ac}'), "{said}");
+    // What PowerShell makes of a line for a program.
+    bench.zack(&set, "\u{feff}p\u{e4}ss\r\n").await;
+    assert_eq!(value(1), "p\u{e4}ss");
+}
+
 #[tokio::test]
 async fn one_use_credentials_are_requested_once() {
     let bench = Bench::new();
