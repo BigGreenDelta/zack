@@ -505,7 +505,7 @@ macro_rules! canonical {
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
-        IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageReview PageHistory FactList FactRecord
+        IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageReview PageDue PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
@@ -778,6 +778,7 @@ async fn replayed(
         | Input::IssueGet(_)
         | Input::ProposalList(_)
         | Input::PageGet(_)
+        | Input::PageDue(_)
         | Input::PageHistory(_)
         | Input::FactList(_)
         | Input::RequestList(_)

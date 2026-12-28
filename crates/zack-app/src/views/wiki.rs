@@ -500,9 +500,41 @@ fn tree(s: &State, width: f32) -> El {
             )
             .children(rows)
     });
+    let due =
+        s.db.pages
+            .iter()
+            .filter(|p| p.review.as_ref().is_some_and(|r| r.due));
+    let review = due.clone().next().map(|_| {
+        let rows = due.map(|p| {
+            let open = Act::OpenPage(p.id.clone());
+            focusable(
+                row()
+                    .h(30.0)
+                    .px(8.0)
+                    .items_center()
+                    .radius(6.0)
+                    .hover_fill(t.hover)
+                    .child(cut(&p.name, BODY, t.ink).grow(1.0))
+                    .key(format!("due-{}", p.key()))
+                    .role("button")
+                    .label(&p.name)
+                    .on_press(on(open)),
+                t,
+            )
+        });
+        col()
+            .mb(12.0)
+            .child(
+                txt("Due for review", META_M, t.ink3)
+                    .role("heading")
+                    .px(8.0),
+            )
+            .children(rows)
+    });
     pane("tree")
         .w(width)
         .children(waiting)
+        .children(review)
         .padding(8.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")

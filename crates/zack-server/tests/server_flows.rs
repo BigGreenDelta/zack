@@ -726,6 +726,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "page.get",
     "page.save",
     "page.review",
+    "page.due",
     "page.history",
     "fact.list",
     "fact.record",
@@ -5735,6 +5736,14 @@ async fn wiki_review_uses_the_revision_and_person_of_the_form() {
     post(&form.hidden("csrf"), "2", "due").await.is(303);
     let page = lab.get(&path, &p.cookie).await.is(200);
     assert!(page.body.contains("Due for review"));
+    let list = lab.get("/find?show=review", &p.cookie).await.is(200);
+    assert!(list.body.contains("Hours"));
+    let (due, error) = p
+        .agent
+        .tool(&lab, "/mcp", "zack_read", json!({"op":"page.due"}))
+        .await;
+    assert!(!error, "{due}");
+    assert_eq!(due["data"]["items"][0]["id"], json!(id));
 }
 
 #[tokio::test]

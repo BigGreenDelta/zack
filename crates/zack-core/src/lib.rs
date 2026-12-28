@@ -382,6 +382,7 @@ impl Core {
             Input::PageReview(v) => {
                 serde_json::to_value(zack_memory::pages::review(tx, auth, *v).await?)
             }
+            Input::PageDue(v) => serde_json::to_value(zack_memory::pages::due(tx, auth, *v).await?),
             Input::PageHistory(v) => {
                 serde_json::to_value(zack_memory::pages::history(tx, auth, *v).await?)
             }

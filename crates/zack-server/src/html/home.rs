@@ -573,6 +573,7 @@ pub(super) async fn issues(
 pub(super) async fn pages(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    show: &str,
     from: i64,
 ) -> Result<String, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
@@ -581,6 +582,7 @@ pub(super) async fn pages(
                 CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                   AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
          FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
+           AND (NOT $7 OR p.review->>'due'='true')
          ORDER BY p.updated_at DESC,p.id LIMIT $5 OFFSET $6",
         open = open_sql("'page'", "p.id")
     ))
@@ -590,10 +592,11 @@ pub(super) async fn pages(
     .bind(viewer.delegated)
     .bind(ROWS)
     .bind(from)
+    .bind(show == "review")
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(paged(&rows, "wiki", from, |row| Item {
+    Ok(paged(&rows, show, from, |row| Item {
         href: format!("/wiki/{}", row.get::<&str, _>("name")),
         title: row.get("title"),
         detail: row.get("slug"),

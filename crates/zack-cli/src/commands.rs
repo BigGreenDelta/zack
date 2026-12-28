@@ -663,6 +663,10 @@ mod tests {
         assert_eq!(fact["source"], "Workshop");
         assert_eq!(fact["quote"], "Ask");
         assert!(fact["valid_from"].is_string());
+        assert_eq!(
+            input("page.due", &["--limit", "7"]).unwrap(),
+            json!({"limit":7})
+        );
     }
 
     #[test]

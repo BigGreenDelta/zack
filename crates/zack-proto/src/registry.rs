@@ -148,6 +148,7 @@ registry! {
 "page.get",PageGet,PageGetInput,PageGetOutput,Read,Public,true;
 "page.save",PageSave,PageSaveInput,PageSaveOutput,Write,Public,true;
 "page.review",PageReview,PageReviewInput,PageReviewOutput,Write,Public,false;
+"page.due",PageDue,PageDueInput,PageDueOutput,Read,Public,true;
 "page.history",PageHistory,PageHistoryInput,PageHistoryOutput,Read,Public,true;
 "fact.list",FactList,FactListInput,FactListOutput,Read,Public,true;
 "fact.record",FactRecord,FactRecordInput,FactRecordOutput,Write,Public,true;
@@ -219,6 +220,7 @@ impl Input {
             IssueList(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
+            PageDue(v) => v.limit,
             PageHistory(v) => v.limit,
             FactList(v) => v.limit,
             RequestList(v) => v.limit,

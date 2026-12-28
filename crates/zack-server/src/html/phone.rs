@@ -69,14 +69,15 @@ async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) ->
             ("triage", "Triage"),
             ("closed", "Closed"),
             ("wiki", "Wiki"),
+            ("review", "Due for review"),
         ];
         let known = lists.iter().find(|(show, _)| *show == look.show);
         let show = known.map_or("open", |(show, _)| show);
         let found = if !q.is_empty() {
             drop(tx);
             hits(&app, &caller, &q).await?
-        } else if show == "wiki" {
-            pages(&mut tx, &viewer, look.from.max(0)).await?
+        } else if matches!(show, "wiki" | "review") {
+            pages(&mut tx, &viewer, show, look.from.max(0)).await?
         } else {
             issues(&mut tx, &viewer, show, look.from.max(0)).await?
         };

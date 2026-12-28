@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use zack_proto::*;
 
 mod review;
-pub use review::review;
+pub use review::{due, review};
 
 const MAX_MARKDOWN: usize = 256 * 1024;
 

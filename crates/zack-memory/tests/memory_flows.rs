@@ -2325,3 +2325,66 @@ async fn only_a_person_can_review_a_visible_version() {
     assert!(shared.review.unwrap().checked_by.is_none());
     w.done().await;
 }
+
+#[tokio::test]
+async fn due_pages_count_only_visible_open_pages_on_every_call() {
+    let w = World::new().await;
+    let a = w.page(w.ada, "a", "Alpha", "First").await;
+    let b = w.page(w.ada, "b", "Beta", "Second").await;
+    let secret = w.save(w.ada, private("mine", "Personal", "Third")).await;
+    let gone = w.page(w.ada, "archived", "Archived", "Fourth").await;
+    let change = |page: &Page, action| PageReviewInput {
+        id: page.id,
+        expected: page.rev,
+        action,
+    };
+    for page in [&a, &b, &secret, &gone] {
+        write!(w, w.ada, pages::review, change(page, PageAction::Due)).unwrap();
+    }
+    let gone = read!(w, w.ada, pages::get, get(page_ref(&gone))).unwrap();
+    w.save(
+        w.ada,
+        PageSaveInput {
+            archived: Some(true),
+            ..edit(&gone)
+        },
+    )
+    .await;
+    let input = |cursor| PageDueInput {
+        limit: Some(1),
+        cursor,
+    };
+    let first = read!(w, w.bob, pages::due, input(None)).unwrap();
+    assert_eq!(first.total_count, 2);
+    assert!(first.cursor.is_some());
+    let next = input(first.cursor);
+    assert_eq!(
+        read!(w, w.ada, pages::due, next.clone()),
+        Err(ErrorCode::CursorExpired)
+    );
+    let second = read!(w, w.bob, pages::due, next).unwrap();
+    assert_eq!(second.cursor, None);
+    assert_eq!(
+        [first.items[0].id, second.items[0].id],
+        [a.id.min(b.id), a.id.max(b.id)]
+    );
+    assert_eq!(
+        read!(w, w.agent, pages::due, input(None))
+            .unwrap()
+            .total_count,
+        2
+    );
+    let delegated = w.connect(w.agent, "'private'").await;
+    assert_eq!(
+        read!(w, delegated, pages::due, input(None))
+            .unwrap()
+            .total_count,
+        3
+    );
+    let page = read!(w, w.ada, pages::get, get(page_ref(&a))).unwrap();
+    write!(w, w.ada, pages::review, change(&page, PageAction::Check)).unwrap();
+    let remaining = read!(w, w.bob, pages::due, input(None)).unwrap();
+    assert_eq!(remaining.total_count, 1);
+    assert_eq!(remaining.items[0].id, b.id);
+    w.done().await;
+}

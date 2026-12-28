@@ -908,6 +908,18 @@ record! {
         pub fixed: bool,
         pub due: bool,
     }
+    pub struct PageDueInput {
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct DuePage {
+        pub id: Id,
+        pub rev: Rev,
+        pub slug: String,
+        pub title: String,
+        pub review: PageReview,
+    }
     pub struct PageReviewInput {
         pub id: Id,
         pub expected: Rev,
@@ -1982,6 +1994,7 @@ record! {
     }
 }
 pub type PageHistoryOutput = List<PageVersion>;
+pub type PageDueOutput = List<DuePage>;
 record! {
     pub struct FactListInput {
         pub page: Id,
