@@ -51,17 +51,13 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     // The field shows one line of an address, and anybody can write a link. So the whole host stands
     // here, for as long as it is the one in the field.
     let linked = w.linked.as_ref().filter(|o| s.server.text.trim() == **o);
+    let linked = linked.map(|o| {
+        let host = o.trim_start_matches("https://");
+        format!("A link filled in this address. Sign in only if {host} is your team's server.")
+    });
+    let linked = linked.unwrap_or_default();
     let (text, action) = match &w.step {
-        Step::Ready if linked.is_some() => {
-            let host = linked.map(|o| o.trim_start_matches("https://"));
-            again(
-                "Welcome to Zack",
-                &format!(
-                    "A link filled in this address. Sign in only if {} is your team's server.",
-                    host.unwrap_or_default()
-                ),
-            )
-        }
+        Step::Ready if !linked.is_empty() => again("Welcome to Zack", &linked),
         Step::Ready => match &w.problem {
             Some(why) => again("Sign in again", why),
             None if w.ask => again(
@@ -123,7 +119,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             })),
         ),
         Step::Failed(why) => (
-            words(t, "Not signed in yet", why),
+            words(t, "Not signed in yet", format!("{why} {linked}").trim()),
             main_button(t, "Try again", Act::SignIn),
         ),
     };

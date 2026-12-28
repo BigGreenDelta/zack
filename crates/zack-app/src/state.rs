@@ -2377,31 +2377,35 @@ impl State {
     fn linked(&self) -> Option<&str> {
         self.welcome.as_ref()?.linked.as_deref()
     }
+    pub(crate) fn signing_in(&self) -> bool {
+        let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
+        self.welcome.as_ref().is_some_and(|w| !choosing(w))
+    }
     /// A link names a server. It fills the field of the sign-in screen and leaves the rest to the
     /// person. Returns what there is to say if it changed nothing.
     pub(crate) fn fill_server(&mut self, origin: String) -> Option<String> {
         if let Some(live) = &self.live {
             return Some(format!("This Zack belongs to {}", live.origin));
         }
-        let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
-        if !self.welcome.as_ref().is_none_or(choosing) {
-            return Some("Zack is already signing in, so the link changed nothing".into());
+        let why = match self.unsent() {
+            _ if self.signing_in() => "Zack is already signing in".into(),
+            _ if !self.server.text.trim().is_empty() => "There is an address already".into(),
+            Some(text) => format!("Your {} not sent", text.words()),
+            None => String::new(),
+        };
+        if !why.is_empty() {
+            return Some(format!("{why}, so the link changed nothing"));
         }
-        let typed = self.server.text.trim();
-        if !typed.is_empty() && self.linked() != Some(typed) {
-            return Some("You typed an address already, so the link changed nothing".into());
-        }
-        let old = self.welcome.take();
         self.ov = None;
         self.server = TextEdit::new(origin.clone());
-        self.welcome = Some(Welcome {
+        let old = self.welcome.take().or(Self::welcome(None, None).welcome);
+        self.welcome = old.map(|w| Welcome {
             step: Step::Ready,
-            returning: old.as_ref().is_some_and(|w| w.returning),
-            problem: old.and_then(|w| w.problem),
             origin: None,
             ask: true,
             linked: Some(origin),
             running: None,
+            ..w
         });
         None
     }

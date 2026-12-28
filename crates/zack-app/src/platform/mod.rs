@@ -35,7 +35,10 @@ pub struct Shell {
     pub notes: notify::Notes,
     pub rehearsal: notify::Rehearsal,
     pub update: update::Update,
-    pub(crate) moved: bool,
+    /// This copy does not run from where it stays, but from this disk image if it has a name.
+    away: Option<PathBuf>,
+    /// The same, once it took itself there.
+    moved: Option<PathBuf>,
     /// The context menu Rune asks us to draw where the system has none.
     pub menu: Option<context::Open>,
     pub(crate) window: Option<WindowHandle>,
@@ -110,9 +113,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     }
     #[cfg(target_os = "linux")]
     std::thread::spawn(install::refresh);
-    if std::env::args().any(|a| a == moving::MOVED) {
-        std::thread::spawn(moving::eject);
-    }
+    moving::arrive();
     let handle = app.handle();
     notify::on_click(handle.clone());
     alone::listen(&handle);
@@ -141,7 +142,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         window::save(s);
         s.shell.update.quitting();
         alone::done();
-        s.shell.moved.then(moving::open);
+        s.shell.moved.iter().for_each(|image| moving::open(image));
     })
 }
 
@@ -165,7 +166,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
     let ended = leave::poll(s);
-    linked | updated | asked | ended
+    let offered = moving::poll(s);
+    linked | updated | asked | ended | offered
 }
 
 #[cfg(test)]

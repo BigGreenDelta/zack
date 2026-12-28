@@ -216,11 +216,6 @@ pub static SCENES: &[Scene] = &[
         *s = State::welcome(None, None);
         s.freeze();
     }),
-    ("welcome-linked", |s| {
-        *s = State::welcome(None, None);
-        s.fill_server("https://zack.example.com".into());
-        s.freeze();
-    }),
     ("welcome-approve", |s| welcome(s, approve())),
     ("welcome-agents", |s| welcome(s, agents(None))),
     ("welcome-agents-switched", |s| {

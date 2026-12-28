@@ -513,24 +513,43 @@ mod tests {
         assert_eq!(format!("{:?}", (&s.ov, s.screen, &s.server.text)), before);
         assert_eq!(line(&s), Some("This Zack belongs to http://127.0.0.1:1"));
     }
+    /// Typed, or put there by the first link: somebody may be reading it.
     #[test]
-    fn a_connect_link_leaves_a_typed_address() {
-        let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
-        s.server = rune::TextEdit::new("mine.example");
+    fn a_connect_link_leaves_the_address_that_is_there() {
+        let typed = || {
+            let mut s = State::welcome(None, None);
+            s.server = rune::TextEdit::new("mine.example");
+            s
+        };
+        let failed = || {
+            let mut s = linked("https://mine.example").0;
+            s.welcome.as_mut().unwrap().step = Step::Failed("The code expired.".into());
+            s
+        };
+        for start in [typed, || linked("https://mine.example").0, failed] {
+            let (mut s, mut tx) = (start(), Tx::default());
+            let before = (s.server.text.clone(), format!("{:?}", step(&s)));
+            opened(&mut s, &connect("https://zack.example"), &mut tx);
+            assert_eq!((s.server.text.clone(), format!("{:?}", step(&s))), before);
+            assert!(line(&s).unwrap().starts_with("There is an address already"));
+        }
+    }
+    /// The sample has no disk, so a link that left it would throw the text away.
+    #[test]
+    fn a_connect_link_leaves_a_draft_in_the_sample() {
+        let (mut s, mut tx) = (State::demo(), Tx::default());
+        s.run(Act::New("Mine".into()), &mut tx);
         opened(&mut s, &connect("https://zack.example"), &mut tx);
-        assert_eq!(s.server.text, "mine.example");
-        assert!(
-            line(&s)
-                .unwrap()
-                .starts_with("You typed an address already")
+        assert!(s.welcome.is_none() && s.server.text.is_empty());
+        assert_eq!(
+            (s.draft.title.text.as_str(), s.ov.is_some()),
+            ("Mine", true)
         );
-        // What another link put there nobody typed, until somebody changes it.
-        let (mut s, mut tx) = linked("https://zack.example");
-        opened(&mut s, &connect("https://next.example"), &mut tx);
-        assert_eq!(s.server.text, "https://next.example");
-        s.server = rune::TextEdit::new("https://next.example.org");
+        let why = "Your new issue is not sent, so the link changed nothing";
+        assert_eq!(line(&s), Some(why));
+        s.run(Act::CloseOverlay, &mut tx);
         opened(&mut s, &connect("https://zack.example"), &mut tx);
-        assert_eq!(s.server.text, "https://next.example.org");
+        assert!(s.welcome.is_none(), "closed, but still not sent");
     }
     #[test]
     fn a_connect_link_does_not_disturb_a_sign_in() {
@@ -581,8 +600,16 @@ mod tests {
         assert!(long.len() > 230 && long.len() <= 253);
         for host in ["zack.example.com", &long] {
             // The smallest window, and the same at the largest zoom.
-            for size in [(960.0, 600.0), (640.0, 400.0)] {
+            for (size, failed) in [
+                ((960.0, 600.0), false),
+                ((640.0, 400.0), false),
+                ((960.0, 600.0), true),
+            ] {
                 let (mut s, _) = linked(&format!("https://{host}"));
+                if failed {
+                    let why = "The server refused this sign-in.";
+                    s.welcome.as_mut().unwrap().step = Step::Failed(why.into());
+                }
                 s.freeze();
                 let mut rt = Runtime::new(s, crate::views::view, size, Env::new(true, 1.0));
                 let has = |rt: &Runtime<State>| {
