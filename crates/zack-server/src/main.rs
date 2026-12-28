@@ -47,6 +47,12 @@ fn migrations() -> PathBuf {
     }
 }
 
+#[cfg(not(unix))]
+async fn stop() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("shutting down");
+}
+#[cfg(unix)]
 async fn stop() {
     use tokio::signal::{
         ctrl_c,

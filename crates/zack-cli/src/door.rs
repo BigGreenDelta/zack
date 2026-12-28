@@ -14,6 +14,7 @@ use crate::{
     adapters::Outcome,
     document,
     error::{Context, Error, Result},
+    os,
     receipt::{Receipt, digest},
 };
 use dir::Dir;
@@ -23,10 +24,10 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs, io,
-    os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
+#[cfg_attr(windows, path = "door/dir_windows.rs")]
 pub mod dir;
 
 /// Files that only Zack has, below its private folder.
@@ -63,14 +64,20 @@ pub enum Ours<'a> {
 }
 /// Removes something. `false`: it is not what it should be, so it is still there.
 pub fn take(path: &Path, ours: Ours) -> io::Result<bool> {
-    let kind = match fs::symlink_metadata(path) {
+    let meta = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-        meta => meta?.file_type(),
+        meta => meta?,
+    };
+    let kind = meta.file_type();
+    // Nobody on Windows can read what is locked, and Zack locks files with nothing in them.
+    let read = || match cfg!(windows) && meta.len() == 0 {
+        true => Ok(vec![]),
+        false => fs::read(path),
     };
     match ours {
-        Ours::File(is) if kind.is_file() && is(&fs::read(path)?) => fs::remove_file(path)?,
+        Ours::File(is) if kind.is_file() && is(&read()?) => fs::remove_file(path)?,
         Ours::Link(to) if kind.is_symlink() && fs::read_link(path)? == to => fs::remove_file(path)?,
-        Ours::Socket if kind.is_socket() => fs::remove_file(path)?,
+        Ours::Socket if os::is_socket(kind) => fs::remove_file(path)?,
         Ours::Tree if kind.is_dir() => {
             // Or everything in it would be gone before the folder itself cannot go.
             if !path.parent().is_some_and(writable) {
@@ -119,7 +126,7 @@ pub fn put(
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(Error::invalid(format!("{} is no file.", path.display())));
     };
-    let dir = Dir::open(&fs::canonicalize(dir).at(dir.display())?)?;
+    let dir = Dir::open(&os::canonicalize(dir).at(dir.display())?)?;
     let unique = format!(".{}.{}.tmp", name.display(), uuid::Uuid::new_v4().simple());
     // Whoever is stopped before the last step leaves this one behind.
     let unfinished = dir.path().join(&unique);
@@ -204,7 +211,7 @@ pub struct Spot {
 }
 impl Spot {
     pub fn of(name: &Path) -> Result<Self> {
-        let place = match (fs::canonicalize(name), name.parent(), name.file_name()) {
+        let place = match (os::canonicalize(name), name.parent(), name.file_name()) {
             (Ok(place), ..) => place,
             (Err(e), ..) if name.is_symlink() => {
                 return Err(Error::invalid(match e.kind() {
@@ -214,7 +221,7 @@ impl Spot {
             }
             (Err(e), Some(dir), Some(file)) if e.kind() == io::ErrorKind::NotFound => {
                 // For one that is not there yet its folder counts.
-                fs::canonicalize(dir).map_or_else(|_| name.into(), |dir| dir.join(file))
+                os::canonicalize(dir).map_or_else(|_| name.into(), |dir| dir.join(file))
             }
             (Err(e), ..) => return Err(e).at("cannot read"),
         };
@@ -325,7 +332,7 @@ pub fn edit_file(
         }
         may_replace(path)?;
         let mode = match fs::metadata(path) {
-            Ok(meta) => meta.permissions().mode() & 0o777,
+            Ok(meta) => os::mode(&meta) & 0o777,
             Err(_) => 0o600,
         };
         (rules.ready)(before.as_deref())?;

@@ -4252,6 +4252,7 @@ dependencies = [
  "toml",
  "unicode-normalization",
  "uuid",
+ "windows-sys 0.61.2",
  "yaml-rust2",
  "zack-core",
  "zack-proto",
