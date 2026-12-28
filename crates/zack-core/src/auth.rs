@@ -249,10 +249,10 @@ async fn note_receipts(
     let ids: Vec<Id> = news.iter().map(|r| r.request).collect();
     // Others can see the request too, but only whoever waited for it knows what became of it. The
     // state is the one that `request.list` shows, or a receipt could come before the sweep.
-    let waited: Vec<(Id, bool, bool, String)> = sqlx::query_as(concat!(
+    let waited: Vec<(Id, bool, bool, String, bool)> = sqlx::query_as(concat!(
         "SELECT r.id,r.requester_connection_id IS NOT DISTINCT FROM $3,r.claimant_connection_id IS NOT DISTINCT FROM $3,",
         effective!(),
-        " FROM requests r WHERE r.workspace_id=$1 AND r.id=ANY($2)
+        ",r.outcome->'late_at' IS NOT NULL FROM requests r WHERE r.workspace_id=$1 AND r.id=ANY($2)
            AND $3 IN (r.requester_connection_id,r.claimant_connection_id)",
     ))
     .bind(viewer.workspace)
@@ -264,7 +264,8 @@ async fn note_receipts(
     let (mut read, mut undecided) = (vec![], vec![]);
     for mut new in news {
         // The listener does not know every request that was removed in the meantime.
-        let Some((_, asked, claimed, state)) = waited.iter().find(|(id, ..)| *id == new.request)
+        let Some((_, asked, claimed, state, late)) =
+            waited.iter().find(|(id, ..)| *id == new.request)
         else {
             continue;
         };
@@ -291,7 +292,8 @@ async fn note_receipts(
         }
         new.at = new.at.min(now);
         new.working_at = (new.state == ReceiptState::Working).then_some(new.at);
-        new.fallback &= new.working_at.is_some();
+        // It counted when the deadline passed without an answer, and at no other time.
+        new.fallback &= new.working_at.is_some() && (state == "fallback" || *late);
         match all.iter_mut().find(|r| r.request == new.request) {
             // It says the rest of a delivery that is already known, in either order.
             Some(known) if new.state == ReceiptState::Working => {

@@ -3175,6 +3175,25 @@ async fn an_answer_by_the_deadline_counts_before_the_sweep() {
         assert!(receipt["working_at"].is_string(), "{receipt}");
     }
 
+    // This one was answered in time, so nobody can have read its fallback.
+    let in_time = ask(Some("No")).await;
+    let answer = json!({"id":in_time,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    w.ok(w.ada, "request.answer", answer).await;
+    lapse(&in_time).await;
+    let read = json!({"session_id":session,"state":"working","listener":true,"receipts":[
+        {"request":in_time,"state":"working","at":soon(-1),"client":"codex","fallback":true}]});
+    w.ok(w.ada_agent, "session.beat", read).await;
+    let rows = snapshot(&w, w.ada, 100).await.rows;
+    let mut rows = rows.into_iter();
+    let row = rows.find(|((kind, _), _)| kind == "agent_session");
+    let row = json!(row.unwrap().1);
+    let mut receipts = row["data"]["receipts"].as_array().unwrap().iter();
+    let receipt = receipts.find(|r| r["request"] == in_time).unwrap();
+    assert!(
+        receipt["working_at"].is_string() && receipt.get("fallback").is_none(),
+        "{receipt}"
+    );
+
     // Nobody decided. There is nothing to go on with, and nobody waits for a word about it.
     let nothing = ask(None).await;
     lapse(&nothing).await;
