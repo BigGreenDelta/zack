@@ -537,10 +537,18 @@ async fn undo_save(
     fields.remove("owner");
     fields.insert("expected".into(), rev);
     match kind {
-        "project" => drop(projects::project_save(tx, call, unjson(value)?).await?),
+        "project" => drop(
+            projects::project_save(tx, call, unjson(value)?)
+                .await?
+                .done()?,
+        ),
         "milestone" => drop(projects::milestone_save(tx, call, unjson(value)?).await?),
         "cycle" => drop(projects::cycle_save(tx, call, unjson(value)?).await?),
-        "label" => drop(projects::label_save(tx, call, unjson(value)?).await?),
+        "label" => drop(
+            projects::label_save(tx, call, unjson(value)?)
+                .await?
+                .done()?,
+        ),
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
     }
     Ok(())
