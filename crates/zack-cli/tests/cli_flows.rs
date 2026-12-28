@@ -4063,7 +4063,7 @@ impl Desk {
         bench.sign_in(&mock.origin, 900);
         // The text is the last argument. A client needs a moment before it writes anything down.
         bench.home.write("bin/claude", &format!(
-            "#!/bin/sh\nfor text; do :; done\necho \"$*\" >> '{}/starts'\nenv >> '{0}/env'\nsleep 0.2\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\n",
+            "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nenv >> '{0}/env'\nsleep 0.2\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\n",
             bench.home.0.display(), record
         ));
         let claude = bench.home.0.join("bin/claude");
@@ -4198,7 +4198,11 @@ async fn disconnect_takes_the_notes_about_waiting_sessions_along() {
         .unwrap();
     desk.asks().done(read);
     fs::write(profile.join(format!("asks/{read}.read")), "{}").unwrap();
-    assert_eq!((names("asks").len(), names("wakes").len()), (4, 1));
+    assert_eq!(names("asks").len(), 4);
+    // A listener that is killed can leave half a file.
+    let whole = names("wakes").into_iter().find(|n| n.ends_with(".json"));
+    let half = format!("wakes/.{}.{}.tmp", whole.unwrap(), read.simple());
+    fs::write(profile.join(half), "{").unwrap();
     fs::write(profile.join("asks/notes.txt"), "mine").unwrap();
     let output = desk.bench.zack(&["disconnect"], "").await;
     assert!(output.status.success(), "{}", err(&output));
