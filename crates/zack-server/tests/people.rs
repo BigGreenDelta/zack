@@ -1123,7 +1123,10 @@ async fn an_agent_never_changes_who_is_here() {
         assert!(!ops.contains(&format!("\"name\":\"{word}")), "{word}");
     }
     for op in ["person.invite", "person.role", "person.remove"] {
-        lab.op(&agent, op, json!({})).await.is(404);
+        lab.op(&agent, op, json!({}))
+            .await
+            .is(400)
+            .says("is not an operation");
     }
     lab.done().await;
 }
@@ -1189,20 +1192,35 @@ async fn the_last_owner_stays() {
     let lab = Lab::new().await;
     let owner = lab.owner().await;
     let mara = format!("/people/{}", lab.person("Mara").await);
-    // An invited owner who never came does not count.
+    lab.invite(&owner, "Never came", "owner", "").await;
+    lab.get(&mara, &owner).await.is(200).says("The only owner");
     let path = lab.invite(&owner, "Noor", "owner", "").await;
-    for fields in [
-        &[("action", "remove_now")][..],
-        &[("action", "role"), ("role", "member")],
-    ] {
-        lab.act(&mara, &owner, fields).await.is(409);
-    }
     let noors = lab
         .join(&path, &[("email", "noor@example.test")])
         .await
         .is(303)
         .cookie("zack_session");
     let noor = format!("/people/{}", lab.person("Noor").await);
+    // A form from when there were two of them. An invited owner who never came does not count.
+    let old = lab.get(&mara, &owner).await.is(200).hidden("csrf");
+    lab.act(&noor, &owner, &[("action", "role"), ("role", "member")])
+        .await
+        .is(303);
+    let before = lab.roster().await;
+    for fields in [
+        &[("csrf", old.as_str()), ("action", "remove_now")][..],
+        &[
+            ("csrf", old.as_str()),
+            ("action", "role"),
+            ("role", "member"),
+        ],
+    ] {
+        lab.submit(&mara, &owner, fields).await.is(409);
+    }
+    assert_eq!(lab.roster().await, before);
+    lab.act(&noor, &owner, &[("action", "role"), ("role", "owner")])
+        .await
+        .is(303);
     // Two owners who remove each other at the same moment: one of them stays.
     let (a, b) = (
         lab.get(&noor, &owner).await.hidden("csrf"),
@@ -1218,7 +1236,7 @@ async fn the_last_owner_stays() {
     both.sort();
     assert_eq!(both, [303, 403]);
     assert_eq!(
-        lab.count("SELECT count(*) FROM actors WHERE role='owner' AND enabled")
+        lab.count("SELECT count(*) FROM actors WHERE role='owner' AND enabled AND verified_email IS NOT NULL")
             .await,
         1
     );
@@ -1559,6 +1577,11 @@ async fn removed_addresses_come_back_only_by_name() {
 
 struct Server {
     child: tokio::process::Child,
+    /// Held open, because the server goes on writing to its log.
+    _log: (
+        tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        tokio::process::ChildStderr,
+    ),
     link: Option<String>,
     origin: String,
 }
@@ -1617,6 +1640,7 @@ async fn boot(admin: &str, database: &str) -> Server {
         .map(str::to_owned);
     Server {
         child,
+        _log: (said, errors),
         link,
         origin,
     }
