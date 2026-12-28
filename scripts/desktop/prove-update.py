@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """An installed Zack updates itself from a signed feed, and refuses a feed somebody else signed.
+On Linux, files a person put into its folder survive the update, a second install and the uninstall.
 
   scripts/desktop/prove-update.py keys <dir>              two throwaway keys; prints the public one
   scripts/desktop/prove-update.py run <dir> <old> <new>   packages: .tar.zst on Linux, .zip on macOS
@@ -50,7 +51,27 @@ def install(package, home, env):
     unpacked.mkdir()
     sh("tar", "-C", unpacked, "--zstd", "-xf", package)
     print(sh(unpacked / "bin/zack-app", "--install-linux", env=env).strip())
-    return home / ".local/lib/zack-app/bin/zack-app"
+    return home / ".local/lib/zack-app/app/bin/zack-app"
+
+
+def live_in(program):
+    """What Zack did not bring: a note, a folder with a tool, an icon somebody replaced, and a file
+    beside the folder whose name looks like a leftover."""
+    root = program.parent.parent
+    files = {root / "notes.txt": "mine", root / "bin/my tools/run.sh": "mine too",
+             root.parent / ".app.rollback-notes": "mine as well"}
+    for path, text in files.items():
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    icon = root.parents[2] / "share/icons/hicolor/64x64/apps/zack-app.png"
+    if icon.exists():
+        icon.write_text("my own icon")
+        files[icon] = "my own icon"
+    return files
+
+
+def lost(files):
+    return [str(p) for p, text in files.items() if not p.exists() or p.read_text() != text]
 
 
 def running(binary):
@@ -68,6 +89,7 @@ def attempt(at, old, new, signer, wait):
         (home / "Applications").mkdir()
         program = install(old, home, env)
         before = version(program, env)
+        mine = {} if MAC else live_in(program)
         served = home / "served"
         served.mkdir()
         file = served / new.name
@@ -95,6 +117,9 @@ def attempt(at, old, new, signer, wait):
             others = [p for p in running(program) if p != first.pid]
             done = first.returncode is not None and bool(others) and version(program, env) == after
         now = version(program, env)
+        # Before anything is ended here, or the numbers say nothing.
+        time.sleep(1)
+        first_gone = first.poll() is not None
         alive = running(program)
         for pid in alive:
             subprocess.run(["kill", str(pid)])
@@ -102,15 +127,25 @@ def attempt(at, old, new, signer, wait):
         feed.server_close()
         time.sleep(1)
         print(f"signed by {signer}: {before} -> {now}, asked for {asked}, "
-              f"first process {'gone' if first.poll() is not None else 'still there'}, running {len(alive)}")
-        return done, now == before, asked
+              f"first process {'gone' if first_gone else 'still there'}, running {len(alive)}")
+        done = done and first_gone and len(alive) == 1 and alive != [first.pid]
+        same = now == before and alive == [first.pid]
+        if not MAC:
+            gone = lost(mine)
+            print(sh(home / "download/bin/zack-app", "--install-linux", env=env).strip())
+            gone += lost(mine)
+            print(sh(program, "--uninstall-linux", env=env).strip())
+            gone += lost(mine)
+            if gone or program.exists():
+                raise SystemExit(f"lost: {gone}, program still there: {program.exists()}")
+        return done, same, asked
 
 
 def run(at, old, new):
     ok, _, _ = attempt(at, old, new, "ours", 60)
     _, same, asked = attempt(at, old, new, "theirs", 12)
     if not ok:
-        raise SystemExit("the update did not arrive")
+        raise SystemExit("the update did not arrive, or did not leave exactly the new version running")
     if not same or not asked or any(a != "/latest.json" for a in asked):
         raise SystemExit("a feed with a foreign signature got further than its first file")
     print("ok")

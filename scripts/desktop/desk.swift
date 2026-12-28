@@ -30,6 +30,25 @@ case "tree":
         print(String(repeating: "  ", count: depth) + text, actions.isEmpty ? "" : "\(actions)")
         return false
     }
+case "inside":
+    // inside <pid> <words>: whether the first thing to press with those words is whole in its window.
+    let app = AXUIElementCreateApplication(pid_t(args[1])!)
+    func frame(_ e: AXUIElement) -> CGRect? {
+        guard let p = read(e, "AXPosition"), let s = read(e, "AXSize") else { return nil }
+        var (at, size) = (CGPoint.zero, CGSize.zero)
+        AXValueGetValue(p as! AXValue, .cgPoint, &at)
+        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        return CGRect(origin: at, size: size)
+    }
+    guard let window = (read(app, "AXWindows") as? [AXUIElement])?.first.flatMap(frame) else { exit(1) }
+    var place: CGRect?
+    _ = walk(app) { e, _, text, actions in
+        guard actions.contains("AXPress"), text.contains(args[2]) else { return false }
+        place = frame(e)
+        return place != nil
+    }
+    print(args[2], place.map { "\($0)" } ?? "is not there", "in \(window)")
+    exit(place.map { $0.width > 14 && $0.height > 14 && window.contains($0) } == true ? 0 : 1)
 case "press":
     // press <pid> <words>: the first element with that text, or an action of that name.
     // *<words>: the first element with those words in its text.
@@ -90,5 +109,5 @@ case "modes", "mode":
         if args[0] == "mode" { fflush(stdout); pause() }
     }
 default:
-    fatalError("window <pid> | tree <pid> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | screen | mode")
+    fatalError("window <pid> | tree <pid> | inside <pid> <words> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | screen | mode")
 }
