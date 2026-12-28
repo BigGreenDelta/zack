@@ -540,14 +540,14 @@ impl Dir {
         let temp = OsString::from(format!(".{}.{unique}.tmp", name.display()));
         self.replace_through(&temp, name, bytes, mode, check)
     }
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    pub(super) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (entry_name(from)?, entry_name(to)?);
         let fd = self.handle.as_raw_fd();
         // SAFETY: both names end with NUL and the handle is open.
         done(unsafe { sys::renameat(fd, from.as_ptr(), fd, to.as_ptr()) })
     }
     /// Swaps two entries in one step, so each name holds something at every moment.
-    pub(crate) fn exchange(&self, a: &OsStr, b: &OsStr) -> io::Result<()> {
+    pub(super) fn exchange(&self, a: &OsStr, b: &OsStr) -> io::Result<()> {
         let (a, b) = (entry_name(a)?, entry_name(b)?);
         let fd = self.handle.as_raw_fd();
         // SAFETY: both names end with NUL and the handle is open.

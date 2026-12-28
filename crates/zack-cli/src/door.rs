@@ -1,6 +1,6 @@
 //! The one door. Nothing outside of this file removes, renames or replaces a file of this
 //! computer. `clippy.toml` forbids the calls of the standard library, and those of `dir.rs` are
-//! private to this module. There are three ways in:
+//! private to this module. There are four ways in:
 //!
 //! 1. Files among those of other tools. `take` removes a thing that still is what the receipt says,
 //!    `shift` renames one, `put` replaces a file, and `edit_file` changes one of another tool: read,
@@ -8,6 +8,7 @@
 //!    touched, and neither is a link: the file behind it changes in its own folder.
 //! 2. `own`: the state in Zack's private folder, which it rewrites all the time.
 //! 3. `export`: the files of `zack skill export`, in the folder that the person names.
+//! 4. `folder`: the folder of `zack export`, built beside the target under a name of its own.
 #![allow(clippy::disallowed_methods)]
 use crate::{
     adapters::Outcome,
@@ -48,6 +49,23 @@ pub fn export(dir: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
     dir.replace(name, bytes, 0o644, || dir.check_replaceable(name))
 }
 
+/// The folder of `zack export`. It takes the place of an earlier one as a whole.
+pub mod folder {
+    use super::{Dir, OsStr, Result, io};
+    /// Gives the unfinished folder the name, which is free or an empty folder.
+    pub fn place(parent: &Dir, unfinished: &OsStr, name: &OsStr) -> io::Result<()> {
+        parent.rename(unfinished, name)
+    }
+    /// Swaps the two in one step, so the name always has a whole folder.
+    pub fn swap(parent: &Dir, unfinished: &OsStr, name: &OsStr) -> io::Result<()> {
+        parent.exchange(unfinished, name)
+    }
+    /// The unfinished folder: what Zack wrote, and second names of files that keep their first.
+    pub fn discard(parent: &Dir, unfinished: &OsStr) -> Result<()> {
+        parent.remove_tree(unfinished)
+    }
+}
+
 /// What has to be true of a thing right before it goes.
 pub enum Ours<'a> {
     /// A plain file with these bytes.
@@ -57,6 +75,8 @@ pub enum Ours<'a> {
     Socket,
     /// A folder with nothing in it.
     Empty,
+    /// Anything but a folder that passes this check. The door reads nothing of it.
+    Proven(&'a dyn Fn() -> bool),
     /// A folder with everything in it. Only for one that `shift` looked at when it got this name.
     Tree,
 }
@@ -70,6 +90,7 @@ pub fn take(path: &Path, ours: Ours) -> io::Result<bool> {
         Ours::File(is) if kind.is_file() && is(&fs::read(path)?) => fs::remove_file(path)?,
         Ours::Link(to) if kind.is_symlink() && fs::read_link(path)? == to => fs::remove_file(path)?,
         Ours::Socket if kind.is_socket() => fs::remove_file(path)?,
+        Ours::Proven(is) if !kind.is_dir() && is() => fs::remove_file(path)?,
         Ours::Tree if kind.is_dir() => {
             // Or everything in it would be gone before the folder itself cannot go.
             if !path.parent().is_some_and(writable) {

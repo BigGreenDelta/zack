@@ -11,6 +11,7 @@ use crate::{
     client::Client,
     commands,
     dir::{Access, Dir},
+    door::{Ours, folder as export_folder, own, take},
     error::{Context, Error, Result},
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
@@ -208,18 +209,15 @@ impl Partial {
         let Some(wrote) = target.existing()? else {
             sync_folders(&new)?;
             // An empty folder gives way to the rename, anything else makes it fail.
-            self.parent
-                .rename(&self.name, &target.name)
-                .at(shown(&target.path))?;
+            export_folder::place(&self.parent, &self.name, &target.name).at(shown(&target.path))?;
             self.published = true;
             sync(self.parent.path())?;
             return Ok(Published::default());
         };
         let carried = carry(&target.path, &new, &wrote)?;
         sync_folders(&new)?;
-        self.parent
-            .exchange(&self.name, &target.name)
-            .map_err(|e| match e.kind() {
+        export_folder::swap(&self.parent, &self.name, &target.name).map_err(|e| {
+            match e.kind() {
                 io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => Error::invalid(
                     "This drive cannot replace a folder in one step. Export into a new folder.",
                 ),
@@ -227,7 +225,8 @@ impl Partial {
                     what: shown(&target.path),
                     source: e,
                 },
-            })?;
+            }
+        })?;
         // From here on the name of the unfinished folder holds the old export.
         self.published = true;
         let _ = sync(self.parent.path());
@@ -237,7 +236,7 @@ impl Partial {
 impl Drop for Partial {
     fn drop(&mut self) {
         if !self.published
-            && let Err(e) = self.parent.remove_tree(&self.name)
+            && let Err(e) = export_folder::discard(&self.parent, &self.name)
         {
             let path = self.parent.path().join(&self.name);
             eprintln!("Could not remove {}: {e}", shown(&path));
@@ -423,32 +422,42 @@ fn settle(old: &Path, new: &Path, wrote: &Wrote, carried: Carried) -> Published 
         if meta.is_dir() {
             // One that appeared meanwhile is carried like the others before it goes.
             if made.contains(path.as_path()) || folder(&new.join(&path)).is_ok() {
-                let _ = fs::remove_dir(at);
+                let _ = take(&at, Ours::Empty);
             }
             continue;
         }
         let seen = carried.files.get(&path);
         let there = new.join(seen.map_or(&path, |(to, _)| to));
-        if path == Path::new(MANIFEST)
-            || ours(old, &path, &meta, wrote).unwrap_or(false)
-            || inode(&there) == Some(meta.ino())
-        {
-            let _ = fs::remove_file(at);
+        // Nothing is lost with it: the list, a file of ours, or one the new folder holds.
+        let proven = || {
+            path == Path::new(MANIFEST)
+                || ours(old, &path, &meta, wrote).unwrap_or(false)
+                || inode(&there).is_some_and(|there| inode(&at) == Some(there))
+        };
+        if !matches!(take(&at, Ours::Proven(&proven)), Ok(false)) {
             continue;
         }
+        // Saved while the export ran.
         let done = match seen {
             // The new folder still has the earlier save: this one takes its place.
-            Some((_, earlier)) if inode(&there) == Some(*earlier) => fs::rename(&at, &there),
+            Some((_, earlier)) if inode(&there) == Some(*earlier) => {
+                take(&there, Ours::Proven(&|| inode(&there) == Some(*earlier)))
+                    .and_then(|_| hard_link(&at, &there))
+                    .map(|()| {
+                        let _ = take(&at, Ours::Proven(&|| inode(&at) == inode(&there)));
+                    })
+            }
             _ => {
                 let mut to = path.clone();
                 if listed(wrote, &path).is_some() || inode(&new.join(&path)).is_some() {
                     to = beside(old, new, &path);
                 }
-                hard_link(&at, &new.join(&to)).map(|()| {
+                let saved = new.join(&to);
+                hard_link(&at, &saved).map(|()| {
                     if to != path {
                         kept.push(to.display().to_string());
                     }
-                    let _ = fs::remove_file(&at);
+                    let _ = take(&at, Ours::Proven(&|| inode(&at) == inode(&saved)));
                 })
             }
         };
@@ -456,7 +465,7 @@ fn settle(old: &Path, new: &Path, wrote: &Wrote, carried: Carried) -> Published 
             left.push(path.display().to_string());
         }
     }
-    let _ = fs::remove_dir(old);
+    let _ = take(old, Ours::Empty);
     // Carried folders keep their mode. New ones are 0700.
     for (path, mode) in &carried.folders {
         let path = new.join(path);
@@ -639,7 +648,7 @@ async fn fill(client: &Client, root: &Dir, dir: &Path) -> Result<String> {
     spool.write_data(root)?;
     let book = Book::read(&spool)?;
     book.write(&spool, root).await?;
-    root.remove(SPOOL).at(SPOOL)?;
+    own::remove(root, SPOOL).at(SPOOL)?;
     write_manifest(root)?;
     Ok(book.said(dir))
 }
