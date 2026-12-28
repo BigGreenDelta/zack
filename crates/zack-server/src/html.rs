@@ -652,8 +652,7 @@ fn device_intro(device: &Device) -> String {
     if let Some((_, agents)) = &device.agents {
         let _ = write!(
             out,
-            "<dt>Zack app</dt><dd>Acts as you. What you decide there counts as your decision</dd><dt>Agents</dt><dd>Act as {}{}, your agent. They read and change shared issues and pages, and use only the keys you release</dd></dl>",
-            mark::one(agents.agent.as_deref().unwrap_or_default()),
+            "<dt>Zack app</dt><dd>Acts as you. What you decide there counts as your decision</dd><dt>Agents</dt><dd>Act as {}, your agent. They read and change shared issues and pages, and use only the keys you release</dd></dl>",
             cut(agents.agent.as_deref().unwrap_or_default(), 120)
         );
         return out;
