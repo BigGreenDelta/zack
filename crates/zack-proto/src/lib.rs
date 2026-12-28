@@ -4,6 +4,8 @@ pub mod dto;
 pub mod fixtures;
 pub mod fork;
 pub mod fsm;
+#[cfg(feature = "http")]
+pub mod http;
 pub mod loopback;
 pub mod mark;
 pub mod origin;

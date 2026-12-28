@@ -403,7 +403,7 @@ const PROOF: &str = "whoami-v3:";
 /// Never follows a redirect, and speaks plain HTTP to this machine only.
 pub fn http_client(origin: &str) -> Result<reqwest::Client, String> {
     let url = Url::parse(origin).map_err(|e| e.to_string())?;
-    let builder = reqwest::Client::builder()
+    let builder = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10));
     let builder = if is_loopback(&url) {

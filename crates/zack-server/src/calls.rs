@@ -148,10 +148,9 @@ pub(crate) struct Desk {
 impl Desk {
     pub fn new(outside: Option<&Outside>) -> Self {
         let outside = outside.cloned().unwrap_or_default();
-        let mut http = reqwest::Client::builder()
+        let http = zack_proto::http::trusting(outside.root.as_deref())
             // A proxy from the environment would connect to addresses nobody checked.
             .no_proxy()
-            .tls_built_in_root_certs(true)
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             // A second attempt on its own could charge somebody twice.
@@ -160,10 +159,6 @@ impl Desk {
             .referer(false)
             .connect_timeout(CONNECT)
             .read_timeout(SILENCE);
-        if let Some(root) = &outside.root {
-            let root = reqwest::Certificate::from_pem(root).expect("test certificate");
-            http = http.add_root_certificate(root);
-        }
         Self {
             http: http
                 .dns_resolver(Arc::new(Lookup(outside)))

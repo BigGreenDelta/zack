@@ -40,7 +40,7 @@ pub fn normalize_origin(url: &str) -> Result<String> {
 }
 pub fn http_client(origin: &str) -> Result<reqwest::Client> {
     let url = Url::parse(origin).map_err(|_| Error::invalid("invalid origin"))?;
-    let mut builder = reqwest::Client::builder()
+    let mut builder = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("zack-cli/", env!("CARGO_PKG_VERSION")));

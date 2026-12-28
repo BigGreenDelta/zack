@@ -33,7 +33,8 @@ base64 = "0.22"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+# TLS comes from `zack_proto::http`.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "query", "form"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.8"

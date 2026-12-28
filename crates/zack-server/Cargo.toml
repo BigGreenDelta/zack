@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 zack-embed.workspace = true
 zack-memory.workspace = true
-zack-proto.workspace = true
+zack-proto = { workspace = true, features = ["http"] }
 zack-core.workspace = true
 zack-vault.workspace = true
 axum.workspace = true

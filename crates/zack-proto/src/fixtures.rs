@@ -85,7 +85,8 @@ mod tests {
             assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
         }
         // Whatever is not in the list is one call away.
-        let all = ops_for_agents(&OpsInput::default()).unwrap();
+        let all = serde_json::from_str("{}").unwrap();
+        let all = ops_for_agents(&all).unwrap();
         let all: Vec<String> = serde_json::from_value(all["names"].clone()).unwrap();
         let listed = described().filter(|op| op.listed).map(|op| op.name);
         assert_eq!(all, listed.collect::<Vec<_>>());

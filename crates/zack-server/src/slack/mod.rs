@@ -51,7 +51,7 @@ impl From<sqlx::Error> for Failure {
 impl Api {
     pub fn new() -> Self {
         Self {
-            http: Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
                 .build()

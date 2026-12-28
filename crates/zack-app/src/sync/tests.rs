@@ -344,7 +344,7 @@ fn the_installation_proof_is_the_frozen_contract() {
         key: Some(key),
         profile: None,
     };
-    let http = reqwest::Client::new();
+    let http = zack_proto::http::client();
     let r = login
         .sign(http.post("http://localhost/a?b=1"), "POST", "/a?b=1", b"{}")
         .build()
@@ -1576,7 +1576,7 @@ fn a_cleartext_server_gets_no_request() {
     // Past that check, with a client that would reach a real listener under the remote name.
     let address: std::net::SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
     let client = || {
-        let b = reqwest::Client::builder().no_proxy();
+        let b = zack_proto::http::builder().no_proxy();
         b.resolve("example.com", address).build().unwrap()
     };
     let remote = format!("http://example.com:{}", address.port());

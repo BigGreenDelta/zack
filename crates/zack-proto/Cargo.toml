@@ -17,6 +17,13 @@ hmac.workspace = true
 base64.workspace = true
 aho-corasick = { version = "1", default-features = false, features = ["std"] }
 url = "2"
+reqwest = { workspace = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+[features]
+# For the programs that call others.
+http = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 
 [dev-dependencies]
 tear-pbt.workspace = true
