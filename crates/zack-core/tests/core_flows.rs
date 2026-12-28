@@ -5318,3 +5318,43 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn project_keys_follow_the_issue_and_its_audience() {
+    let w = World::new().await;
+    let (a, b) = (id(), id());
+    let project = |id: &str, rev: &str, prefix: &str| {
+        json!({"id":id,"expected":rev,"name":"App","slug":format!("app-{id}"),
+               "tier":"firma","health":"unknown","archived":false,"prefix":prefix})
+    };
+    w.ok(w.ada, "project.save", project(&a, "0", "alpha")).await;
+    w.ok(w.ada, "project.save", project(&b, "0", "B2")).await;
+    w.issue(w.ada, "Outside").await;
+    let first = w.issue_with(w.ada, json!({"title":"One","project":a})).await;
+    assert_eq!(first["key"], "ALPHA-1");
+    assert_eq!(first["number"], 2);
+    let hidden = w
+        .issue_with(w.ada, json!({"title":"Two","project":a,"scope":"private"}))
+        .await;
+    assert_eq!(hidden["key"], "ALPHA-2");
+    let old = snapshot(&w, w.bob, 100).await;
+    w.ok(w.ada, "project.save", project(&a, "1", "BETA")).await;
+    let new = delta(&w, w.bob, &old).await.unwrap();
+    assert_eq!(new.rows, snapshot(&w, w.bob, 100).await.rows);
+    assert!(!format!("{:?}", new.rows).contains("ALPHA-2"));
+    for prefix in ["alpha", "BETA", "Z", "ZCK", "12", "a-b"] {
+        assert_eq!(
+            w.err(w.ada, "project.save", project(&b, "1", prefix)).await,
+            InvalidInput
+        );
+    }
+    for (rev, to, key) in [("1", &b, "B2-1"), ("2", &a, "BETA-1")] {
+        let change = json!({"id":first["id"],"expected":rev,"patch":{"project":to}});
+        w.ok(w.ada, "issue.update", change).await;
+        assert_eq!(w.get(w.ada, "Z-2").await["key"], key);
+    }
+    assert_eq!(
+        w.get(w.ada, "Z-2").await["aliases"],
+        json!(["ALPHA-1", "B2-1", "BETA-1"])
+    );
+}

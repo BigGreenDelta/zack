@@ -275,6 +275,7 @@ const ISSUE: Fields = &[
 ];
 const MOVE: Fields = &[("status", "Status", Text)];
 const PROJECT: Fields = &[
+    ("prefix", "Issue prefix", Text),
     ("name", "Name", Text),
     ("slug", "Slug", Text),
     ("tier", "Tier", Text),

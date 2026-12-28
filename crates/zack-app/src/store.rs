@@ -263,6 +263,7 @@ pub(crate) fn full_fields(op: &str) -> &'static [&'static str] {
         "project.save" => &[
             "name",
             "slug",
+            "prefix",
             "tier",
             "side",
             "goal",

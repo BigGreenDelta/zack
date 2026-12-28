@@ -32,6 +32,8 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         stand: row.document("stand")?,
         due_on: row.get("due_on"),
         planned_on: row.get("planned_on"),
+        key: row.get("issue_key"),
+        aliases: row.get("aliases"),
         number: u32::try_from(row.get::<i64, _>("number")).map_err(|_| Unavailable)?,
         status: row.code("status")?,
         creator: row.get("creator_id"),
@@ -44,6 +46,9 @@ macro_rules! issue_columns {
     () => {
         "i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
+         nullif(zack_issue_key(i),'Z-'||i.number) AS issue_key,
+         (SELECT array_agg(a.key ORDER BY a.key) FROM issue_aliases a
+          WHERE a.workspace_id=i.workspace_id AND a.issue_id=i.id) AS aliases,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels"
     };
 }
@@ -61,6 +66,11 @@ impl Loaded {
     /// The audited projection. It includes the proof, which the public record leaves out.
     pub fn snapshot(&self) -> Result<serde_json::Value, ErrorCode> {
         let mut value = json(&self.issue)?;
+        // A move can be undone, a reserved name cannot.
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("key");
+            fields.remove("aliases");
+        }
         if let Some(proof) = &self.evidence {
             value["evidence"] = proof.clone();
         }
@@ -907,6 +917,8 @@ async fn from_fields(
         due_on: f.due_on,
         planned_on: f.planned_on,
         number: 0,
+        key: None,
+        aliases: None,
         status: Status::Triage,
         creator,
         expires_at: None,

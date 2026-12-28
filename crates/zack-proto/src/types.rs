@@ -162,6 +162,14 @@ macro_rules! counter {
 counter!(Seq);
 counter!(Rev);
 
+/// A project prefix after folding to uppercase. Z and ZCK name workspace issues.
+pub fn valid_issue_prefix(prefix: &str) -> bool {
+    (2..=10).contains(&prefix.len())
+        && prefix != "ZCK"
+        && prefix.as_bytes()[0].is_ascii_uppercase()
+        && prefix.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub enum Ref {
     Issue(u32),
