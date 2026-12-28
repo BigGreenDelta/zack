@@ -11,7 +11,9 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
-    os, runner,
+    os,
+    profile::Store,
+    runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     t3::{self, Stand, Thread},
     terms::{self, Allowed},
@@ -159,7 +161,7 @@ struct Desk {
     /// anything, so without it nothing was started.
     #[serde(default)]
     runner: Option<String>,
-    /// Each one that was started. What an earlier one left behind is still in its group.
+    /// Each one that was started for the runner. What an earlier one left is still in its group.
     #[serde(default)]
     groups: Vec<String>,
 }
@@ -231,6 +233,8 @@ pub struct Waker {
     desks: Dir,
     /// This computer may start work, so it is there also without a session.
     pub(crate) on: AtomicBool,
+    /// It has started an issue, and takes no other one before that is over.
+    pub(crate) busy: AtomicBool,
     peers: Mutex<HashMap<u64, Peer>>,
     replies: Mutex<HashMap<Id, tokio::sync::oneshot::Sender<Posted>>>,
     started: Instant,
@@ -257,7 +261,7 @@ pub struct Waker {
     /// There may be something to deliver.
     nudge: Arc<Notify>,
     /// Who is open changed.
-    moved: Notify,
+    pub(crate) moved: Notify,
 }
 /// Everything that needs the command of T3 Code, which can take its whole time to answer. So no round
 /// waits for it. One at a time for each thread, which keeps its messages in order, and a few beside
@@ -311,6 +315,7 @@ impl Waker {
             desks: store.profile_dir(id)?.private_child("wakes")?,
             client,
             on: Default::default(),
+            busy: Default::default(),
             peers: Default::default(),
             replies: Default::default(),
             started: Instant::now(),
@@ -775,7 +780,7 @@ impl Waker {
             if ask.role != Role::Stand {
                 continue;
             }
-            if let Some(leaves) = ask.leaves {
+            if let Some(leaves) = &ask.leaves {
                 if !leaves.told && !self.part(&ask, leaves).await? {
                     next = next.min(CHECK);
                 }
@@ -836,8 +841,8 @@ impl Waker {
         }
         Ok(next)
     }
-    /// Tells a session once that its issue went to another agent. Returns whether that is over.
-    async fn part(&self, ask: &Ask, leaves: Leaves) -> Result<bool> {
+    /// Tells a session once that its issue went to somebody else. Returns whether that is over.
+    async fn part(&self, ask: &Ask, leaves: &Leaves) -> Result<bool> {
         let (seat, issue) = (&ask.seat, ask.request);
         let place = self.place(seat);
         if let Some(mut desk) = self.desk(seat)? {
@@ -849,7 +854,10 @@ impl Waker {
                 (Host::Codex, _) if seat.open() == Some(true) => Some(Route::Queue),
                 (_, Place::Here(_)) if self.fades(seat) => return Ok(false),
                 (Host::Claude | Host::Opencode, Place::Here(_)) => Some(Route::Inbox),
-                (_, Place::Closed) if starts => Some(Route::Resume),
+                // It may be switched off since the last look.
+                (_, Place::Closed) if starts && runner::gives(&self.client, issue).await? => {
+                    Some(Route::Resume)
+                }
                 _ => None,
             };
             if let Some(route) = route {
@@ -859,7 +867,7 @@ impl Waker {
                         "Save your files, write its Stand with issue.update (what is done, what is next, what to watch out for), and stop. Do not commit or push. Zack takes the files along."
                     }
                 };
-                let text = format!("Zack: a person gave issue {issue} to another agent. {say}");
+                let text = format!("Zack: a person gave issue {issue} to somebody else. {say}");
                 desk.seat = seat.clone();
                 let wake = Wake {
                     stand: true,
@@ -868,9 +876,9 @@ impl Waker {
                 self.send(&mut desk, wake).await?;
             }
         }
-        let told = true;
-        let told = Some(Leaves { told, ..leaves });
-        self.asks.change(issue, |ask| ask.leaves = told)?;
+        self.asks.change(issue, |ask| {
+            ask.leaves.iter_mut().for_each(|leaves| leaves.told = true);
+        })?;
         Ok(true)
     }
     /// The issues that sessions here took on.
@@ -879,31 +887,42 @@ impl Waker {
         asks.retain(|ask| ask.role == Role::Stand);
         Ok(asks.iter().map(|ask| ask.request).collect())
     }
-    /// A person gave this issue to another agent, and that one may be at it already. Returns whether
-    /// there is nothing left to wait for from the session that had it.
+    /// A person gave this issue to somebody else, and that one may be at it already. Returns whether
+    /// nothing is left to wait for from the session that had it, so its folder does not change now.
     pub(crate) fn leaves(&self, issue: Id, gone: bool) -> Result<bool> {
         let Some(ask) = self.asks.get(issue)? else {
             return Ok(true);
         };
-        let closed = matches!(self.place(&ask.seat), Place::Closed);
-        if closed && (gone || ask.known && ask.leaves.is_none()) {
-            return Ok(true);
-        }
+        let place = self.place(&ask.seat);
+        let closed = matches!(place, Place::Closed) && ask.seat.open() != Some(true);
+        let same = |o: &Open| o.seat.same(&ask.seat) && o.state == Presence::Working;
+        let busy = self.state(&ask.seat)? == Presence::Working
+            || held(&self.peers).values().any(|p| p.open.iter().any(same));
         if let Some(leaves) = ask.leaves.filter(|l| l.gone == gone) {
-            let same = |o: &Open| o.seat.same(&ask.seat) && o.state == Presence::Working;
-            let busy = self.state(&ask.seat)? == Presence::Working
-                || held(&self.peers).values().any(|p| p.open.iter().any(same));
-            let done = leaves.told && !busy && (closed || gone || ask.known);
-            return Ok(done || crate::now() - leaves.since > chrono::Duration::minutes(3));
+            if leaves.out.is_some() {
+                return Ok(true);
+            }
+            // Three minutes are for the words. Nobody takes files from under a session at work, and
+            // of one inside another program only its end says that it is not.
+            let late = crate::now() - leaves.since > chrono::Duration::minutes(3);
+            let quiet = matches!(place, Place::Here(_)) && !ask.seat.hosted;
+            let silent = closed && self.desk(&ask.seat)?.is_none_or(|d| d.wake.is_none());
+            let words = gone || ask.stand || silent || late && quiet;
+            return Ok(leaves.told && !busy && words);
         }
-        let (since, told) = (crate::now(), false);
+        let over = closed && !busy && (gone || ask.stand);
         self.asks.change(issue, |ask| {
-            ask.known = false;
-            ask.leaves = Some(Leaves { since, gone, told });
+            ask.stand &= over;
+            ask.leaves = Some(Leaves {
+                since: crate::now(),
+                gone,
+                told: over,
+                out: None,
+            });
         })?;
         self.nudge.notify_one();
         self.moved.notify_one();
-        Ok(false)
+        Ok(over)
     }
     async fn session(&self, seat: Seat, ready: Vec<Ask>) -> Result<Duration> {
         let Some(mut desk) = self.desk(&seat)? else {
@@ -1568,17 +1587,14 @@ impl Waker {
         let nudge = self.nudge.clone();
         let ended = move || nudge.notify_one();
         let ours = runner::started(&self.client, &seat)?;
-        let mark = ours.as_ref().map_or("", |run| run.mark());
-        for group in std::mem::take(&mut desk.groups) {
-            if sweep(&group, mark, "0").await {
-                desk.groups.push(group);
-            }
-        }
+        let mark = ours.as_ref().map(|run| run.mark());
+        desk.groups
+            .retain(|c| os::is_left(c, mark.unwrap_or_default()));
         let posted = launch(mark, &allowed, &args, Stdio::null(), ended, |runner| {
-            desk.groups.push(runner.clone());
+            // Only the runner ends what an earlier turn left.
+            desk.groups.extend(mark.map(|_| runner.clone()));
             desk.runner = Some(runner);
             self.save(desk)?;
-            // `halt` ends the questions first and looks for the number after that.
             let mut asked = desk.wake.iter().flat_map(|wake| &wake.requests);
             Ok(!opened() && asked.any(|id| matches!(self.asks.get(*id), Ok(Some(_)))))
         });
@@ -1600,22 +1616,6 @@ impl Waker {
             false => Presence::Idle,
         })
     }
-    /// Signals what was started here for this session. No answer starts it again. Whether it runs.
-    pub async fn halt(&self, seat: &Seat, mark: &str, signal: &str) -> Result<bool> {
-        for ask in self.asks.list()?.iter().filter(|a| a.seat.same(seat)) {
-            match ask.role {
-                // The issue can come back.
-                Role::Stand => self.asks.forget(ask.request),
-                _ => self.asks.done(ask.request),
-            }
-        }
-        let mut runs = false;
-        for group in self.desk(seat)?.iter().flat_map(|desk| &desk.groups) {
-            runs |= sweep(group, mark, signal).await;
-        }
-        Ok(runs)
-    }
-
     // ---- What people see ----
 
     /// Returns whether something is still owed.
@@ -1725,8 +1725,13 @@ impl Waker {
         for ask in self.asks.list()?.iter().filter(|a| a.leaves.is_some()) {
             now.insert(ask.seat.id(), (Presence::HandingOff, true));
         }
-        if now.is_empty() && self.on.load(Relaxed) {
-            now.insert(self.client.profile().connection_id, (Presence::Idle, true));
+        // What starts by itself has this row, also while no session says anything.
+        if self.on.load(Relaxed) {
+            let state = match self.busy.load(Relaxed) {
+                true => Presence::Working,
+                false => Presence::Idle,
+            };
+            now.insert(self.client.profile().connection_id, (state, true));
         }
         for (id, (state, _)) in &mut now {
             if *state == Presence::Idle
@@ -1923,11 +1928,28 @@ async fn stop(runner: &str, hard: bool) {
         os::end(pid, hard).await;
     }
 }
+/// Ends the open questions of a session, so no answer starts it again. Then names every client that
+/// an answer started. In this order: `resume` notes its client first and looks for the question after.
+pub(crate) fn halt(store: &Store, profile: &str, seat: &Seat) -> Result<Vec<String>> {
+    let asks = Asks::open(store, profile)?;
+    for ask in asks.list()?.iter().filter(|a| a.seat.same(seat)) {
+        // An issue can come back, and what it leaves with is noted here.
+        if ask.role != Role::Stand {
+            asks.done(ask.request);
+        }
+    }
+    let desks = store.profile_dir(profile)?.private_child("wakes")?;
+    match desks.read_private(Waker::key(seat)) {
+        Ok(bytes) => Ok(parse(&bytes).map(|desk| desk.groups).unwrap_or_default()),
+        Err(e) if e.is_not_found() => Ok(vec![]),
+        Err(e) => Err(e),
+    }
+}
 /// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
 /// this process dies before that, it ends. From then on it outlives this process. Everything it
 /// starts inherits the mark, if it gets one.
 pub(crate) async fn launch(
-    mark: &str,
+    mark: Option<&str>,
     allowed: &Allowed,
     args: &[&str],
     out: Stdio,
@@ -1937,8 +1959,8 @@ pub(crate) async fn launch(
     use crate::error::Context;
     let mut command = allowed.command(os::GATE)?;
     command.args(args).stdout(out).stderr(Stdio::null());
-    if !mark.is_empty() {
-        command.env("ZACK_RUN", mark);
+    if let Some(mark) = mark {
+        command.env(os::MARK, mark);
     }
     let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
     let runner = child.id().and_then(seat::born);
@@ -1956,23 +1978,6 @@ pub(crate) async fn launch(
         Ok(()) => Posted::Done,
         Err(_) => Posted::Unknown,
     })
-}
-/// Signals a client that was started here and everything it started, also after it ended itself.
-/// `0` only asks. Returns whether any of it was there. Only Linux shows what left the group.
-pub(crate) async fn sweep(runner: &str, mark: &str, signal: &str) -> bool {
-    const KILL: &str = r#"left=$(grep -lszxF "ZACK_RUN=$1" /proc/[0-9]*/environ | cut -d/ -f3)
-kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
-    let pid = runner.split(' ').next().unwrap_or_default();
-    // The number goes to somebody else only after the whole group has ended.
-    let now = pid.parse().ok().and_then(seat::born);
-    let group = match now.is_none_or(|now| now == runner) {
-        true => format!("-{pid}"),
-        false => String::new(),
-    };
-    let mut kill = tokio::process::Command::new("/bin/sh");
-    let kill = kill.args(["-c", KILL, "stop", mark, signal, &group]);
-    let sent = kill.stderr(Stdio::null()).status().await;
-    sent.is_ok_and(|status| status.success())
 }
 async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
     let mut command = allowed.command(None)?;
@@ -2162,39 +2167,6 @@ mod tests {
         let many = text(&ids);
         assert!(many.contains("45 requests") && many.contains("{\"answered\":true}"));
         assert!(many.len() < 300);
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn what_a_client_left_behind_ends_with_it() {
-        // Its child does not listen and stays when the client itself is gone.
-        let script = "(trap '' TERM; echo up; while :; do sleep 0.1; done) & read -r _";
-        let mut client = tokio::process::Command::new("/bin/sh");
-        let client = client.args(["-c", script]).process_group(0);
-        let client = client.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = client.spawn().unwrap();
-        let mut up = [0; 3];
-        let mut out = child.stdout.take().unwrap();
-        tokio::io::AsyncReadExt::read_exact(&mut out, &mut up)
-            .await
-            .unwrap();
-        let name = child.id().and_then(seat::born).unwrap();
-        assert!(sweep(&name, "", "TERM").await);
-        child.wait().await.unwrap();
-        assert!(!seat::runs(&name));
-        assert!(sweep(&name, "", "0").await, "the child still runs");
-        assert!(sweep(&name, "", "KILL").await);
-        let mut left = true;
-        for _ in 0..50 {
-            left = sweep(&name, "", "0").await;
-            if !left {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(!left);
-        // The same number can be somebody else by now.
-        let me = std::process::id();
-        assert!(!sweep(&format!("{me} earlier"), "", "0").await);
     }
     #[test]
     fn another_version_is_not_read() {

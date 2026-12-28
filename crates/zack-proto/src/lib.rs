@@ -13,6 +13,7 @@ pub mod proof;
 pub mod registry;
 pub mod runner;
 pub mod scrub;
+pub mod secrets;
 pub mod types;
 pub use calls::*;
 pub use dto::*;

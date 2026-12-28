@@ -2075,6 +2075,8 @@ record! {
         pub key_batch: Option<HandoffKeyBatch>,
         pub id: Id,
         pub issue: Option<Id>,
+        /// They take over the whole issue with its files, if their person says yes.
+        pub gives_issue: Option<bool>,
         pub target: Option<Id>,
         #[serde(
             default,

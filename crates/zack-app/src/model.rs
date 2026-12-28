@@ -360,8 +360,6 @@ pub struct Agent {
     pub on: String,
     pub machine: String,
     pub wake: String,
-    /// There was a sign of it a moment ago, and it works or can be started.
-    pub here: bool,
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
@@ -986,20 +984,6 @@ impl Db {
     }
     pub fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
-    }
-    /// Who can be given work, and for an agent where it is and whether it can begin.
-    pub fn place(&self, w: &Who) -> String {
-        let rows = self.agents.iter().filter(|a| a.id == w.id);
-        // Of many computers the one that works, or else one that can.
-        let Some(a) = rows.min_by_key(|a| (!a.here, a.state == AgentState::Idle)) else {
-            return w.name.clone();
-        };
-        let state = match (a.here, a.state) {
-            (false, _) => "offline",
-            (true, AgentState::Idle) => "ready",
-            _ => "working",
-        };
-        format!("{} · {} · {state}", w.name, a.machine)
     }
     pub fn agent_mut(&mut self, id: &str) -> Option<&mut Agent> {
         self.agents.row(|a| a.id == id)

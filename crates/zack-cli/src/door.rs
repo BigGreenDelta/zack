@@ -7,8 +7,8 @@
 //!    check strictly, change, check again, write. A file that its own tool could not read is never
 //!    touched, and neither is a link: the file behind it changes in its own folder. What somebody
 //!    else saves at the same moment is never lost: `put` keeps what it replaced until it has looked.
-//! 2. `own`: the state in Zack's private folder, which it rewrites all the time, and the
-//!    unfinished folder of `zack export`.
+//! 2. `own`: the state in Zack's private folder, which it rewrites all the time, the unfinished
+//!    folder of `zack export`, and the index of a handover.
 //!
 //! Old copies of Zack itself leave through `trash`, whole and only to where the person finds them.
 #![allow(clippy::disallowed_methods)]
@@ -48,7 +48,7 @@ pub mod trash {
     }
 }
 
-/// Files that only Zack has, below its private folder.
+/// Files that only Zack has: below its private folder, and the index of a handover in git's.
 pub mod own {
     use super::{Dir, OsStr, Result, io};
     /// Replaces a file in one step, but no link and no folder.
