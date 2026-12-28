@@ -273,3 +273,55 @@ async fn assignment_burst_uses_one_card_and_leaves_questions_alone() {
     assert!(f.posts[0].1.to_string().contains("zack.answer"));
     assert_eq!(f.posts[1].1["text"], "25 work updates");
 }
+
+#[tokio::test]
+async fn legacy_duplicate_redactions_keep_the_active_lease() {
+    let l = setup().await;
+    let mut tx = l.db.begin().await.unwrap();
+    sqlx::raw_sql("CREATE TEMP TABLE notification_outbox (
+        workspace_id uuid,connector_id uuid,id uuid DEFAULT gen_random_uuid(),template_args jsonb,
+        status text,reason text,lease uuid,claim_until timestamptz,commit_seq bigint) ON COMMIT DROP;
+        WITH ids AS (SELECT gen_random_uuid() w,gen_random_uuid() c,gen_random_uuid() receipt)
+        INSERT INTO notification_outbox(workspace_id,connector_id,template_args,status,lease,claim_until,commit_seq)
+        SELECT w,c,jsonb_build_object('redact',receipt),CASE WHEN n=1 THEN 'claimed' ELSE 'pending' END,
+         gen_random_uuid(),now()+interval '1 minute',n FROM ids,generate_series(1,3) n;")
+        .execute(&mut *tx).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../../migrations/0013_slack_redaction.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let result: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER(WHERE status='claimed' AND lease IS NOT NULL),
+      count(*) FILTER(WHERE status='canceled' AND lease IS NULL) FROM notification_outbox",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(result, (1, 2));
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn queue_and_privacy_lookups_have_matching_indexes() {
+    let l = setup().await;
+    let mut tx = l.app.scoped(l.ws, l.a.actor).await.unwrap();
+    sqlx::query("SET LOCAL enable_seqscan=off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let plan:Vec<String>=sqlx::query_scalar("EXPLAIN (COSTS OFF) SELECT id FROM notification_outbox
+        WHERE workspace_id=$1 AND connector_id=$2 AND recipient=$3 AND item=$4 AND status IN ('pending','claimed')
+        ORDER BY commit_seq,id LIMIT 1").bind(l.ws).bind(Id::new_v4()).bind(l.a.actor).bind("request:example").fetch_all(&mut *tx).await.unwrap();
+    assert!(plan.join(" ").contains("slack_pending_item"), "{plan:?}");
+    let plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN (COSTS OFF) SELECT id FROM requests WHERE workspace_id=$1 AND issue_id=$2",
+    )
+    .bind(l.ws)
+    .bind(Id::new_v4())
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(plan.join(" ").contains("requests_by_issue"), "{plan:?}");
+}

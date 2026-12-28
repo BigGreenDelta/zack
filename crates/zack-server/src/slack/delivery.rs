@@ -103,15 +103,15 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
          AND o.status IN ('skipped','canceled','sent') AND (NOT o.uncertain OR o.slack_redacted)
          AND (o.status<>'sent' OR ((o.slack_batch IS NOT NULL OR o.slack_redacted OR o.template_args->>'event'='edit'
               OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
-                AND o.item='request:'||r.id::text AND r.issue_id IS NOT NULL)))
+                AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid AND r.issue_id IS NOT NULL)))
           AND (NOT e.undoable OR o.template_args->>'event'='edit')
           AND NOT (o.id=o.slack_batch AND EXISTS(SELECT FROM notification_outbox m JOIN requests r
              ON r.workspace_id=m.workspace_id AND r.id=split_part(m.item,':',2)::uuid
              WHERE m.workspace_id=$1 AND m.slack_batch=o.id AND r.state IN ('pending','pending_release','fallback')))
           AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=$1 AND p.item=o.item AND p.status IN ('pending','claimed'))
-          AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item='request:'||r.id::text
+          AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid
              AND r.state IN ('pending','fallback','pending_release','released','open'))
-          AND NOT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND o.item='issue:'||i.id::text
+          AND NOT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND o.item LIKE 'issue:%' AND i.id=split_part(o.item,':',2)::uuid
              AND i.status NOT IN ('done','canceled'))))
        ORDER BY o.available_at LIMIT 1000)")
        .bind(ws).execute(&mut *tx).await.map_err(db)?;
@@ -223,7 +223,7 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
          WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*,
             (o.attempts>1 OR o.created_at<=now()-interval '5 minutes') AND o.reason IS DISTINCT FROM 'quiet_hours' AS delayed, (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
             o.created_at<=now()-interval '24 hours' AND o.template_args->>'event' IS DISTINCT FROM 'edit'
-            AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND 'request:'||r.id::text=o.item
+            AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid
               AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state IN ('pending','pending_release')
                  AND (r.deadline IS NULL OR r.deadline>now())))) AS expired")
         .bind(ws).bind(audience(app).unwrap_or_default()).fetch_optional(&mut *tx).await.map_err(db)?;
@@ -449,16 +449,23 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
 }
 
 async fn open_decision(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
+    let Some(id) = j
+        .item
+        .strip_prefix("request:")
+        .and_then(|s| s.parse::<Id>().ok())
+    else {
+        return Ok(false);
+    };
     let issue: Option<Option<Id>> = sqlx::query_scalar(
         "SELECT r.issue_id FROM requests r LEFT JOIN actors c ON c.workspace_id=r.workspace_id AND c.id=r.claimed_by
-      WHERE r.workspace_id=$1 AND 'request:'||r.id::text=$2 AND r.archived_at IS NULL
+      WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL
         AND ((r.kind='ask' AND r.state='fallback' AND r.target_id=$3)
         OR ((r.deadline IS NULL OR r.deadline>now()) AND (
           (r.kind IN ('ask','takeover','key') AND r.state='pending' AND r.target_id=$3)
           OR (r.kind='handoff' AND r.state='pending_release' AND coalesce(c.owner_id,c.id)=$3))))",
     )
     .bind(j.ws)
-    .bind(&j.item)
+    .bind(id)
     .bind(j.person)
     .fetch_optional(&mut **tx)
     .await?;
