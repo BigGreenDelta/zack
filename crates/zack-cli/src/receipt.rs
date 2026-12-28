@@ -204,8 +204,9 @@ impl<'a> Receipt<'a> {
         self.note(|list| match now {
             Some(now) => {
                 let file = list.files.get_mut(path);
-                let file = file.filter(|f| f.digests.contains(&now));
-                file.map(|f| f.digests = [now].into());
+                if let Some(file) = file.filter(|f| f.digests.contains(&now)) {
+                    file.digests = [now].into();
+                }
             }
             None => drop(list.files.remove(path)),
         })

@@ -99,7 +99,7 @@ async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
     let receipt = Receipt::of(store)?;
     let bundle = new.from.extension().is_some_and(|x| x == "app");
     let command = new.bin.join("zack");
-    let viewer = Some(Viewer::at(home)).filter(|_| !bundle && new.from.is_dir());
+    let viewer = (!bundle && new.from.is_dir()).then(|| Viewer::at(home));
 
     // Before anything is in its place, so that an install is whole or not there.
     let taken = viewer.as_ref().filter(|v| !v.is_linked()).map(|v| &v.link);
@@ -421,8 +421,8 @@ fn take_data(
     say: &mut dyn FnMut(bool, String),
 ) {
     let ours = |p: &&PathBuf| p.extension().is_none() || is_zack(p);
-    let viewer = apps.iter().filter(ours).map(|app| program(app));
-    let viewer = viewer.filter(|p| p.is_file()).last();
+    let mut viewer = apps.iter().filter(ours).map(|app| program(app));
+    let viewer = viewer.rfind(|p| p.is_file());
     let files = fs::read_dir(data).into_iter().flatten().flatten();
     let mut files: Vec<PathBuf> = files.map(|entry| entry.path()).collect();
     files.sort();
