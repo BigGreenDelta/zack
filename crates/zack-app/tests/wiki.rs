@@ -1,6 +1,6 @@
 //! The wiki driven like a person drives it: real key events through a headless Rune runtime.
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
-use zack_app::document::edit::Pick;
+use zack_app::document::edit::{Editor, Pick};
 use zack_app::state::wiki::Do;
 use zack_app::state::{Act, State};
 use zack_app::theme::{Accent, Theme};
@@ -76,8 +76,8 @@ impl Ui {
     /// Put the caret at the end of a block.
     fn enter(&mut self, n: usize) {
         let id = self.block(n);
-        self.0.state.apply(Act::Wiki(Do::Write(id)));
-        self.0.state.wiki.ed.focus = None;
+        self.0.update(|s, tx| s.run(Act::Wiki(Do::Write(id)), tx));
+        self.frames();
         self.click(&format!("text-{id}"));
         self.key(Key::End);
     }
@@ -659,24 +659,18 @@ fn words_of_a_page_that_is_gone_are_found_again() {
     assert_eq!(copied, "base and mine\n\nsecret of theirs\n");
     // Shown is what this person wrote, each block of it whole.
     ui.words("base and mine");
-    assert!(!ui.shows("secret of theirs"));
+    let all = ui.0.elements();
+    assert!(
+        !all.iter()
+            .any(|e| e.text.as_deref() == Some("secret of theirs"))
+    );
     ui.press_button("Discard");
     assert!(ui.0.find("not-saved").is_none());
     ui.0.state.undo(true);
     ui.frames();
     ui.press_button("Save as a new page");
     assert_eq!(ui.md(), "base and mine\n\nsecret of theirs\n");
-    // The server has not said yet that it has it. Until then it stands here too, and only once.
-    let page = ui.0.state.not_saved()[0].page.clone();
-    ui.click(&format!("not-saved-{page}"));
-    ui.words("Not saved. This page is no longer there. Your version is on its way as a new page.");
-    let has = |ui: &Ui, label: &str| {
-        let all = ui.0.elements();
-        all.iter().any(|e| e.label.as_deref() == Some(label))
-    };
-    for button in ["Save as a new page", "Copy", "Discard"] {
-        assert!(!has(&ui, button), "{button}");
-    }
+    assert!(ui.0.find("not-saved").is_none());
 }
 
 /// Words that also stood in the old text, a block that stands there twice, only the title, or only
@@ -706,7 +700,10 @@ fn every_edit_of_a_lost_page_can_be_copied_and_saved() {
         ui.0.state.wiki.title = rune::TextEdit::new(title.to_string());
         let id = ui.block(0);
         ui.0.update(|s, tx| s.wiki_typed(id.into(), tx));
-        ui.change(|db| db.pages.retain(|p| p.id != "payments"));
+        let mut db = ui.0.state.db.clone();
+        db.pages.retain(|p| p.id != "payments");
+        ui.0.state.replace_db(db);
+        ui.frames();
         let page = ui.0.state.not_saved()[0].page.clone();
         ui.click(&format!("not-saved-{page}"));
         ui.words(shown);

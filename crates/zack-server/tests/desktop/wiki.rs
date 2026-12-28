@@ -350,10 +350,9 @@ async fn an_archive_that_never_left_changes_nothing() {
     a.write(0, " mine");
     a.queue();
     a.plug(&stack).await;
-    a.saved().await;
-    assert!(a.ui.state.changed_page().is_none());
     // One wrote right beside the other, so both versions are there.
     a.until("a question", |s| s.disputed()).await;
+    assert!(a.ui.state.changed_page().is_none());
     a.act(Do::Settle(0, Pick::Both));
     a.saved().await;
     let all = read().await;

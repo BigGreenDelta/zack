@@ -379,6 +379,9 @@ impl Worker {
         if new {
             self.unsent.insert(p.key.clone());
         }
+        if replaces.is_some() {
+            self.tell_work(p.subject())?;
+        }
         Ok(())
     }
     /// `p` did not leave after all. What was typed while it was tried is part of it again.
@@ -560,13 +563,20 @@ impl Worker {
         let id = p.subject();
         if p.input["archived"] == true && e["code"] == "stale_revision" {
             let seen = Text::of(&original(&p.input));
-            self.store
-                .work(id, |w| w.queue.retain(|q| q.write.key != p.key))
-                .map_err(sql)?;
-            self.tell(News::Archive {
-                page: id.into(),
-                seen,
+            let undone = self.store.work(id, |w| {
+                w.queue.retain(|q| q.write.key != p.key);
+                // Taken back meanwhile. Then nothing is left of either, but for another address.
+                let back = |q: &&mut Queued| q.write.input["archived"] == false;
+                let back = w.queue.iter_mut().find(back);
+                let back = back.and_then(|q| q.write.input.as_object_mut());
+                back.and_then(|o| o.remove("archived")).is_some()
             });
+            if !undone.map_err(sql)? && self.shown {
+                self.tell(News::Archive {
+                    page: id.into(),
+                    seen,
+                });
+            }
             return Ok(true);
         }
         if kept(p, e).is_none() {
@@ -620,6 +630,10 @@ impl Worker {
     }
     /// Tell the window what of a page waits for a decision now.
     fn tell_work(&mut self, page: &str) -> rusqlite::Result<()> {
+        // A window that is closed hears all of it when it opens again.
+        if !self.shown {
+            return Ok(());
+        }
         let mut now = self.store.work(page, |w| w.shown())?;
         if let Some(k) = &mut now {
             let queue = self.store.pending()?;
@@ -642,7 +656,7 @@ impl Worker {
     /// Put an edit that waits for a person on this disk, as the window has it by now.
     pub(super) fn store_kept(&mut self, k: &Kept) -> rusqlite::Result<()> {
         let text = |t: &Text| json!({"title": t.title, "markdown": t.md});
-        let joined = self.store.work(&k.page, |w| {
+        let news = self.store.work(&k.page, |w| {
             let mut input = text(&k.mine);
             (input["id"], input["base"]) = (json!(k.page), text(&k.base));
             match w.kept.first_mut() {
@@ -677,12 +691,11 @@ impl Worker {
                         input,
                         remote,
                     });
-                    false
+                    true
                 }
             }
         })?;
-        if joined {
-            // The window asks again for what it does not have.
+        if news {
             self.tell_work(&k.page)?;
         }
         Ok(())
@@ -697,7 +710,8 @@ impl Worker {
             PageCmd::Settle { page, key } => {
                 self.unkept.retain(|k| k.key != key);
                 let gone = |w: &mut Work| w.kept.retain(|k| k.key != key);
-                if let Err(e) = self.store.work(&page, gone) {
+                let done = self.store.work(&page, gone);
+                if let Err(e) = done.and_then(|()| self.tell_work(&page)) {
                     tracing::warn!("kept edit: {e}");
                 }
             }

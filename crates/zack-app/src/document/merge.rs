@@ -138,11 +138,22 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
     };
     let mut out = vec![];
     let (mut x, mut y) = (0, 0);
+    let pairs = certain(old, new);
+    let [was, now]: [HashSet<usize>; 2] = [
+        pairs.iter().map(|p| p.0).collect(),
+        pairs.iter().map(|p| p.1).collect(),
+    ];
+    // What left one place and stands in another one.
+    let loose = |x: &[Block], paired: &HashSet<usize>| -> HashSet<String> {
+        let all = x.iter().enumerate().filter(|b| !paired.contains(&b.0));
+        all.map(|b| face(b.1)).filter(|f| !f.is_empty()).collect()
+    };
+    let gone = loose(old, &was);
+    let moved: HashSet<String> = loose(new, &now).intersection(&gone).cloned().collect();
     let end = (old.len(), new.len());
-    for (a, b) in certain(old, new).into_iter().chain([end]) {
+    for (a, b) in pairs.into_iter().chain([end]) {
         let (l, r) = (&old[x..a], &new[y..b]);
-        let stayed = |o: &Block| r.iter().any(|n| face(n) == face(o));
-        if l.len() == r.len() && !l.iter().any(stayed) {
+        if l.len() == r.len() && !l.iter().chain(r).any(|b| moved.contains(&face(b))) {
             // As many blocks as before: each was edited in its place.
             for (n, (o, w)) in l.iter().zip(r).enumerate() {
                 let at = x + n..x + n + 1;
@@ -214,6 +225,10 @@ pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     all.extend(changes(1, &b, &t));
     all.sort_by_key(|c| (c.old.start, c.old.end, c.side));
     let done = join([&b, &m, &t], &all, &questions(&all));
+    if done.as_ref().is_some_and(|d| d.0 == theirs) {
+        // Only blank lines were different, and the page is theirs already.
+        return (theirs.into(), vec![]);
+    }
     // Next to other words the same line can be something else, and then nothing here is safe.
     done.unwrap_or_else(|| {
         let whole: Vec<_> = around(all.iter()).into_iter().collect();

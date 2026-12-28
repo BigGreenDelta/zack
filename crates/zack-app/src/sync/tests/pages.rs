@@ -427,6 +427,9 @@ fn rescued_words_are_neither_lost_nor_there_twice() {
         wait(&mut ui, "both", |s| {
             saving(s) && s.db.pages.iter().any(|p| p.md.contains("extra"))
         });
+        ui.update(|s, tx| s.run(Act::Wiki(Do::Lost(page.clone())), tx));
+        let shown = words(&mut ui);
+        assert!(shown.iter().any(|w| w.contains("on its way as a new page")));
         if refused {
             deny(&fake, "page.save", 400, "invalid_state");
         }
@@ -440,9 +443,8 @@ fn rescued_words_are_neither_lost_nor_there_twice() {
             assert_eq!(on_disk(&device), [all]);
         } else {
             wait(&mut ui, "the page", |s| {
-                s.wiki.kept.is_empty() && s.queued == 0
+                s.wiki.kept.is_empty() && on_disk(&device).is_empty()
             });
-            assert!(on_disk(&device).is_empty());
             let f = fake.lock().unwrap();
             let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
             let last = sent.last().unwrap();

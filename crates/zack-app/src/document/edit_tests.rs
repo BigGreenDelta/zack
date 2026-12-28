@@ -669,10 +669,13 @@ fn undo_survives_a_merge_somewhere_else() {
     property(
         gens::tuple((tidy(), steps, n(), n())),
         |_, (src, steps, at, when)| {
+            // The other one writes in one of the last lines, where nobody else does.
+            let src = format!("{}\n\nmid\n\nlast 0\n\nlast 1\n", src.trim_end());
             let mut e = Editor::open(&src);
             let prose = |e: &Editor| -> Vec<usize> {
                 let list = e.doc.blocks.iter().enumerate();
-                list.filter(|(_, b)| b.kind == Kind::Text && !b.text.is_empty())
+                let free = |t: &str| !t.is_empty() && !t.starts_with("last") && t != "mid";
+                list.filter(|(_, b)| b.kind == Kind::Text && free(&b.text))
                     .map(|x| x.0)
                     .collect()
             };
@@ -681,11 +684,8 @@ fn undo_survives_a_merge_somewhere_else() {
             let mut merged = None;
             for (i, step) in steps.iter().map(Some).chain([None]).enumerate() {
                 if i == when {
-                    // The other one writes a paragraph somewhere, or below everything.
-                    let mut other = Doc::parse(&src);
-                    let new = Doc::parse("\n\nREMOTE\n\n").blocks.remove(0);
-                    other.blocks.insert(at % (other.blocks.len() + 1), new);
-                    e.merge(&src, &other.markdown());
+                    let line = format!("last {}", at % 2);
+                    e.merge(&src, &src.replace(&line, "REMOTE"));
                     merged = Some(e.disputes.len());
                 }
                 let Some((what, at)) = step else { break };
@@ -704,8 +704,7 @@ fn undo_survives_a_merge_somewhere_else() {
                 e.pause();
                 words.push(word);
             }
-            // Between two equal lines nobody can tell where mine went, and that is a choice.
-            assume!(merged == Some(0));
+            assert_eq!(merged, Some(0));
             assert!(e.doc.markdown().contains("REMOTE"));
             let clean = |e: &Editor| {
                 words

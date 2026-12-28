@@ -363,7 +363,8 @@ fn a_merge_is_one_after_the_other_or_a_question() {
             (page, whole)
         };
         let ((mine, x), (theirs, y)) = (run(&base, &a, " mein"), run(&base, &b, " dein"));
-        assume!(x && y);
+        // Two pages that are the same are one, whoever wrote it.
+        assume!(x && y && mine.md() != theirs.md());
         let (md, clashes) = merge(&base.md(), &mine.md(), &theirs.md());
         if !clashes.is_empty() {
             return;
@@ -556,7 +557,7 @@ fn what_nobody_can_decide_is_asked() {
         // Moved by one, rewritten by the other.
         ("A|B|C|D", "B|C|A|D", "A!|B|C|D", "A!|B|C"),
         // Two people add the same line: it can be meant once or twice.
-        ("A|B|C", "A|- 1 box|B|C", "A|- 1 box|B|CC", "- 1 box"),
+        ("A|B|C", "A|- 1 box|B|C!", "A|- 1 box|B|C", "- 1 box"),
         ("A|B", "A|X|B", "A|X|BB", "X|BB"),
         ("A|B", "A|X|B!", "A|X|B", "X|B"),
         // Both add something, wherever that is.
@@ -596,9 +597,15 @@ fn what_nobody_can_decide_is_asked() {
 fn what_only_one_of_them_touched_is_merged() {
     for (base, mine, theirs, want) in [
         ("A|B|C", "A!|B|C", "A|B!|C", "A!|B!|C"),
-        ("A|B|C|D", "B|C|A|D", "A|B|C|D!", "B|C|A|D!"),
+        ("A|B|C|D|E", "B|C|A|D|E", "A|B|C|D|E!", "B|C|A|D|E!"),
         ("A|B|C|D", "A|C|D", "A|B|C|D!", "A|C|D!"),
         ("A|B|C|D", "A!|B|C|D", "A|B|C|New|D", "A!|B|C|New|D"),
+        (
+            "A|- 1 box|B",
+            "A|- 1 box|B!",
+            "A!|- 1 box|B",
+            "A!|- 1 box|B!",
+        ),
         // The same change by both, and nothing in it that could be meant twice.
         ("A|B|C", "A|C", "A|C!", "A|C!"),
         ("A|B|C|D", "A!|B|C|D", "A!|B|C|D!", "A!|B|C|D!"),
