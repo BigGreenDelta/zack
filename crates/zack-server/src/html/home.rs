@@ -105,9 +105,6 @@ pub(super) fn markdown_part(text: &str, part: std::ops::Range<usize>) -> String 
 }
 const FENCES: [&str; 2] = ["```", "~~~"];
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
-fn markdown(text: &str, out: &mut Bounded) {
-    blocks(text, None, out);
-}
 fn blocks(text: &str, mut fence: Option<&'static str>, out: &mut Bounded) {
     let mut w = Writer { out, open: None };
     if fence.is_some() {
@@ -762,7 +759,7 @@ fn talk(path: &str, form: &str, comments: &[PgRow]) -> String {
         count(comments.first().map_or(0, |c| c.get("total")))
     );
     let mut left = TALK;
-    let mut shown = 0;
+    let mut shown = 0_usize;
     for comment in comments.iter().take(COMMENTS as usize) {
         let id: Id = comment.get("id");
         let body: &str = comment.get("body");
@@ -934,7 +931,7 @@ mod tests {
 
     fn render(text: &str, limit: usize) -> Bounded {
         let mut out = Bounded::new(limit);
-        markdown(text, &mut out);
+        blocks(text, None, &mut out);
         out
     }
 

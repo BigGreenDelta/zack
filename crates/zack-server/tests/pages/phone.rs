@@ -293,14 +293,10 @@ async fn nobody_writes_through_these_forms_but_the_person_who_opened_them() {
             .body(Body::from(form(&pairs)))
             .unwrap();
         lab.send(foreign).await.is(403);
-        // The token of another form.
-        let other = with(
-            fields.clone(),
-            &[("csrf", &open.hidden("csrf").replace('A', "B"))],
-        );
-        lab.press(&action, &theirs, &with(other, &[("csrf", "x")]))
-            .await
-            .is(403);
+        // A token that was made for another form.
+        let home = lab.get("/", &theirs).await.is(200);
+        let other = with(fields.clone(), &[("csrf", &home.hidden("csrf"))]);
+        lab.press(&action, &theirs, &other).await.is(403);
         // The session ended in the meantime. The text comes back to be copied.
         let gone = lab.press(&action, "", &fields).await.is(401);
         check_page("signed out while writing", &gone);
