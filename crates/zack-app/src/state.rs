@@ -1,10 +1,11 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::look::Look;
 use crate::model::*;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
-use crate::theme::{Accent, Bead, Theme, Tokens};
+use crate::theme::{Accent, Bead, Theme};
 use crate::{demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
@@ -326,6 +327,8 @@ pub enum Act {
     CheckUpdates,
     Theme(Theme),
     Accent(Accent),
+    /// 0 solid to 100 clear.
+    Glass(u8),
     Sounds,
     Team,
     Mini,
@@ -476,7 +479,7 @@ type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
-    pub t: Tokens,
+    pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
     pub item: Option<String>,
@@ -684,7 +687,7 @@ impl State {
                 .collect(),
             access: HashMap::new(),
             db,
-            t: Tokens::new(theme, accent),
+            t: Look::new(theme, accent),
             screen: Screen::Inbox,
             cur: String::new(),
             from: String::new(),
@@ -825,14 +828,8 @@ impl State {
     /// Remember theme, accent and the sound switch on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
         if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut w = text.split_whitespace();
-            let theme = w.next().and_then(Theme::parse).unwrap_or(self.t.theme);
-            let accent = w
-                .next()
-                .and_then(Accent::parse)
-                .unwrap_or(self.t.accent_name);
-            self.t = Tokens::new(theme, accent);
-            self.sounds = w.next() != Some("silent");
+            self.t = self.t.parse(&text);
+            self.sounds = !text.split_whitespace().any(|w| w == "silent");
         }
         self.prefs = Some(path);
         self.play = crate::sound::play;
@@ -1909,7 +1906,7 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini) = (self.t, self.mini);
+        (s.t, s.mini) = (self.t.clone(), self.mini);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
@@ -1922,21 +1919,17 @@ impl State {
         *self = s;
     }
 
-    fn set_theme(&mut self, theme: Theme, accent: Accent) {
-        self.t = Tokens::new(theme, accent);
+    fn set_look(&mut self, look: Look) {
+        self.t = look;
         self.save_prefs();
     }
     fn save_prefs(&self) {
-        let (theme, accent) = (self.t.theme, self.t.accent_name);
         let silent = if self.sounds { "" } else { " silent" };
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(
-                p,
-                format!("{} {}{silent}\n", theme.id(), accent.name().to_lowercase()),
-            ) {
+            if let Err(e) = std::fs::write(p, format!("{}{silent}\n", self.t.text())) {
                 tracing::warn!("theme not saved: {e}");
             }
         }
@@ -2612,7 +2605,7 @@ impl State {
         };
         let before = self.before_news();
         let mut s = Self::live(handle);
-        (s.t, s.mini, s.ids) = (self.t, self.mini, self.ids);
+        (s.t, s.mini, s.ids) = (self.t.clone(), self.mini, self.ids);
         (s.sounds, s.play) = (self.sounds, self.play);
         s.prefs = self.prefs.take();
         s.shell = std::mem::take(&mut self.shell);
@@ -3442,14 +3435,15 @@ impl State {
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
             }
-            Act::Theme(t) => self.set_theme(t, self.t.accent_name),
+            Act::Theme(t) => self.set_look(Look::new(t, self.t.accent_name)),
             Act::Sounds => {
                 self.sounds = !self.sounds;
                 self.save_prefs();
                 // Turning it on says what it sounds like.
                 self.sound(Sound::Answer);
             }
-            Act::Accent(a) => self.set_theme(self.t.theme, a),
+            Act::Accent(a) => self.set_look(self.t.with_accent(a)),
+            Act::Glass(to) => self.set_look(self.t.with_glass(to)),
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
@@ -3566,7 +3560,7 @@ impl State {
                 }
             }
             Act::ResetDemo => {
-                let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let (t, prefs, demo) = (self.t.clone(), self.prefs.take(), self.demo);
                 let shell = std::mem::take(&mut self.shell);
                 let heard = (self.sounds, self.play);
                 *self = Self::mock();
@@ -3588,7 +3582,7 @@ impl State {
                 }
             }
             Act::Sample => {
-                let (t, prefs) = (self.t, self.prefs.take());
+                let (t, prefs) = (self.t.clone(), self.prefs.take());
                 let shell = std::mem::take(&mut self.shell);
                 let heard = (self.sounds, self.play);
                 *self = Self::demo();
