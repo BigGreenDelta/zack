@@ -18,7 +18,8 @@ impl Ui {
         rt.hooks.on_key_capture = Some(keys::capture);
         rt.enable_key_warnings();
         rt.frame(0.0);
-        rt.frame(0.0);
+        // The first question has been in sight for a moment.
+        rt.frame(0.5);
         Self(rt)
     }
     fn press(&mut self, key: Key, mods: Mods) {
@@ -196,6 +197,12 @@ fn a_plain_answer_can_be_undone() {
     assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Working, 3));
     ui.keys("z");
     assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Needs, 4));
+    // The question is back, and it takes a new answer after a moment like any other.
+    ui.keys("1");
+    assert_eq!(ui.s().db.inbox.len(), 4);
+    ui.0.frame(0.5);
+    ui.keys("1");
+    assert_eq!(ui.s().db.inbox.len(), 3);
 }
 
 #[test]

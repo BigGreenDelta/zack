@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::{KeyName, Secret};
 
+mod shown;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
@@ -227,10 +229,6 @@ pub struct Draft {
     pub target: String,
 }
 
-/// How long a question is on screen before it takes an answer. The second half of a double click
-/// and a key typed ahead were meant for whatever was there before.
-const SETTLE: f64 = 0.4;
-
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
 pub fn access_label(min: u16) -> String {
     if min < 60 {
@@ -348,8 +346,7 @@ pub struct State {
     ids: u64,
     pending: Vec<(f64, Timer)>,
     timers: Vec<(f64, Timer)>,
-    /// The question on screen takes answers from this time on.
-    settled: f64,
+    sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
 }
@@ -451,7 +448,7 @@ impl State {
             ids: 0,
             pending: vec![],
             timers: vec![],
-            settled: 0.0,
+            sight: Default::default(),
             chord: None,
             prefs: None,
         };
@@ -548,14 +545,6 @@ impl State {
     }
     pub fn ask(&self, id: &str) -> Option<&Ask> {
         self.db.inbox.iter().find(|a| a.id == id)
-    }
-    /// What an answer would hit right now: the question in sight and its choices.
-    fn card(&self) -> Option<(String, String, Vec<String>)> {
-        let hidden =
-            self.screen != Screen::Inbox || !matches!(self.ov, None | Some(Overlay::Peek { .. }));
-        let a = self.ask(self.item.as_ref().filter(|_| !hidden)?)?;
-        let opts = a.opts.iter().map(|o| o.label.clone()).collect();
-        Some((a.id.clone(), a.key.clone(), opts))
     }
     /// Access time picked on a card: 8 h for a handoff, 1 h for a key request.
     pub fn access_of(&self, a: &Ask) -> u16 {
@@ -713,10 +702,10 @@ impl State {
             );
         }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return;
+            return self.say("Pick at least one answer first.", ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return;
+            return self.say("Select a key first.", ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
             return;
@@ -1151,7 +1140,8 @@ impl State {
         self.load_inspector();
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
-    pub fn replace_db(&mut self, db: Db) {
+    pub fn replace_db(&mut self, mut db: Db) {
+        shown::keep_ticks(&self.db, &mut db);
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -1216,16 +1206,9 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
-        let now = tx.clock();
-        if let Act::Choose(id, _) | Act::Tick(id, _) | Act::TickKey(id, _) | Act::Dismiss(id) = &act
-            && now < self.settled
-            && self.ask(id).is_some()
-        {
+        if self.stops(&act, tx) {
             return;
         }
-        // Whoever walks to a question with J and K has chosen it.
-        let walked = matches!(act, Act::Item(_));
-        let card = self.card();
         if let Act::CopyLink(id) = &act {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
@@ -1261,9 +1244,6 @@ impl State {
             _ => None,
         };
         self.apply(act);
-        if self.card() != card {
-            self.settled = if walked { now } else { now + SETTLE };
-        }
         let field = self.field();
         if confirm {
             tx.focus_when_shown("keep", true);
@@ -1319,7 +1299,6 @@ impl State {
         for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
             changed |= self.fire(t);
         }
-        let card = self.card();
         let mut news = vec![];
         if let Some(live) = &mut self.live {
             news = live.drain();
@@ -1413,9 +1392,7 @@ impl State {
             }
         }
         self.offer_conflict();
-        if self.card() != card {
-            self.settled = now + SETTLE;
-        }
+        self.close_stale_menu(tx);
         self.arm(tx);
         changed
     }
@@ -1673,7 +1650,9 @@ impl State {
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
-                let remote = self.ask(&id).and_then(|a| a.remote.clone());
+                let Some(remote) = self.ask(&id).map(|a| a.remote.clone()) else {
+                    return;
+                };
                 let msg = match z {
                     Snooze::Hour => "Snoozed for 1 hour",
                     Snooze::Tomorrow => "Snoozed until tomorrow",
