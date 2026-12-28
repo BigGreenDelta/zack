@@ -1065,7 +1065,10 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     h.undo(vec![]);
     until(&mut h, &mut rest, |n| matches!(n, News::Locked(_)));
     until(&mut h, &mut rest, |n| matches!(n, News::Link { .. }));
-    assert!(fake.lock().unwrap().seen.is_empty());
+    // The last question about the other login may still have been on its way.
+    let mut old = asked(&fake, "old-token");
+    old.retain(|line| line != "GET /api/v1/stream");
+    assert!(old.is_empty(), "{old:?}");
     device.sign_in(&origin, "old-token-2");
     h.undo(vec![]);
     until(&mut h, &mut rest, |n| titled(n, "Mine"));

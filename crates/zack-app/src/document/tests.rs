@@ -422,7 +422,7 @@ fn a_merge_is_one_after_the_other_or_a_question() {
 /// What the random pages found once.
 #[test]
 fn what_went_wrong_before_is_asked() {
-    let found: [(&[usize], &[Act], &[Act]); 5] = [
+    let found: [(&[usize], &[Act], &[Act]); 6] = [
         // Both add the same line at the end, and one of them writes somewhere else.
         (&[0, 1], &[(0, 1, 0)], &[(4, 0, 0), (0, 1, 0)]),
         (&[1, 5, 0, 1, 3], &[(0, 4, 0)], &[(4, 1, 0), (0, 4, 0)]),
@@ -431,6 +431,8 @@ fn what_went_wrong_before_is_asked() {
         // One of two equal blocks moved, and the other person wrote in one of them.
         (&[4, 0, 4, 0], &[(2, 0, 0)], &[(4, 0, 0)]),
         (&[4, 1, 4, 1], &[(4, 0, 0)], &[(2, 0, 0)]),
+        // One writes in the first of two equal lines, the other one deletes it and adds another line.
+        (&[2, 2], &[(4, 0, 0)], &[(0, 1, 0), (1, 0, 0)]),
     ];
     for (page, a, b) in found {
         assert!(
@@ -444,7 +446,8 @@ fn what_went_wrong_before_is_asked() {
     }
 }
 
-/// Two people who write in different paragraphs, and only write, are never asked.
+/// Two people who write in different paragraphs, and only write, are never asked. Unless the two were
+/// equal: then nobody can say which is which.
 #[tear_pbt::test]
 fn words_in_different_blocks_need_no_question() {
     let pick = || gens::usize_range(0..=30);
@@ -457,6 +460,7 @@ fn words_in_different_blocks_need_no_question() {
             (b.kind == Kind::Text || b.kind.is_item()) && !b.text.trim().is_empty()
         };
         assume!(plain(a) && plain(b));
+        assume!(doc.blocks[a].source().trim_end() != doc.blocks[b].source().trim_end());
         // Two blocks in one line, as in `- # Title`, are one place.
         assume!(doc.blocks.windows(2).all(|w| w[0].source().ends_with('\n')));
         let edit = |list: &[(usize, &str)]| {
@@ -610,6 +614,8 @@ fn what_nobody_can_decide_is_asked() {
         ("A|B|C", "B|C|A", "B|C", "B|C"),
         // Each takes out one of three equal lines. Maybe both meant the same one.
         ("A|A|A|B|C", "A|A|B|C!", "A|A|B|C", "A|A"),
+        // The second A has other words, or the first one is gone and there is a new line.
+        ("A|A|B", "A!|A|B", "A|box|B", "A|box"),
         // The last A went to the top, or the first B to the end. One of the two B has new words.
         ("B|A|B|A", "A|B|A|B", "B!|A|B|A", "B!|A|B|A"),
         // Both moved it somewhere else.

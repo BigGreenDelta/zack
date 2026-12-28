@@ -115,8 +115,9 @@ struct Change {
     /// More than other words in a block that stayed what and where it was. Then this is how far it
     /// can be felt: in the whole list it stands in, or everywhere when others may refer to it.
     built: Option<Range<usize>>,
-    /// Other blocks of the old page are equal to one of these.
-    twin: bool,
+    /// What the old page has more than once of these. Whether one of two equal lines was rewritten, or
+    /// the other one deleted and a new one written, nobody can say.
+    twins: Vec<String>,
     /// Rebuilt with blocks that are there more than once. The same page comes out when an equal one
     /// went the other way, so nobody can say which of them is which.
     mixed: bool,
@@ -166,7 +167,7 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
         let all = sides.iter().filter_map(|n| count[*n].get(&f));
         all.sum::<usize>() > 1
     };
-    let twin = |x: &[Block]| x.iter().any(|b| many(b, &[0]));
+    let twins = |x: &[Block]| x.iter().filter(|b| many(b, &[0])).map(face).collect();
     let mixed = |x: &[Block], y: &[Block]| x.iter().chain(y).any(|b| many(b, &[0, 1]));
     let end = (old.len(), new.len());
     for (a, b) in pairs.into_iter().chain([end]) {
@@ -178,7 +179,7 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
                 let built = shape(o) != shape(w) || o.kind == Kind::Raw;
                 out.push(Change {
                     side,
-                    twin: twin(std::slice::from_ref(o)),
+                    twins: twins(std::slice::from_ref(o)),
                     mixed: built && mixed(std::slice::from_ref(o), std::slice::from_ref(w)),
                     built: built.then(|| reach(at.clone(), std::slice::from_ref(w))),
                     old: at,
@@ -188,7 +189,7 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
         } else {
             out.push(Change {
                 side,
-                twin: twin(l),
+                twins: twins(l),
                 mixed: mixed(l, r),
                 old: x..a,
                 new: y..b,
@@ -211,7 +212,8 @@ fn questions(all: &[Change]) -> Vec<Range<usize>> {
         let mut others = all.iter().filter(|c| c.side != o.side);
         others.any(|c| {
             let near = |r: &Range<usize>| o.old.start <= r.end && r.start <= o.old.end;
-            c.mixed && o.twin || c.built.as_ref().is_some_and(near)
+            let equal = o.twins.iter().any(|f| c.twins.contains(f));
+            equal || c.mixed && !o.twins.is_empty() || c.built.as_ref().is_some_and(near)
         })
     };
     let hit = |c: &&Change| c.built.is_none() && felt(c);

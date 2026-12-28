@@ -768,7 +768,8 @@ impl Worker {
             {
                 self.receiving(crate::signin::renew(&http, file, Some(&new.token)))
                     .await;
-                if let Some(next) = self.login.reload().filter(|n| n.token != new.token) {
+                let next = self.login.renewed(self.locked)?;
+                if let Some(next) = next.filter(|n| n.token != new.token) {
                     new = next;
                     confirmed = self.receiving(new.confirm(&http)).await;
                 }
