@@ -2936,7 +2936,7 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
         brief["lines"].to_string()
     };
     assert!(!waiting().await.contains("ANSWERED"));
-    let answer = json!({"id":request,"expected":"1","result":{"type":"text","text":"Yes"}});
+    let answer = json!({"id":request,"expected":"1","reply":{"type":"answer","text":"Yes"}});
     w.ok(w.ada, "request.answer", answer).await;
     let lines = waiting().await;
     assert!(

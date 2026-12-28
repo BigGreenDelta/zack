@@ -144,7 +144,7 @@ class Model(BaseHTTPRequestHandler):
             time.sleep(int(slow[1]))
         who = next((self.headers[h] for h in ("x-claude-code-session-id", "session_id", "session-id") if self.headers.get(h)), None)
         line = {"at": round(time.time(), 2), "path": path, "session": who, "said": said[-1200:],
-                "turns": len(turns(body)), "tools": sum(1 for _ in tools(body)), "call": call and call["arguments"]}
+                "turns": len(turns(body)), "tools": [name for _, name in tools(body)], "call": call and call["arguments"]}
         with LOCK, open(LOG, "a") as out:
             out.write(json.dumps(line) + "\n")
         self.reply(*(responses(call) if path.endswith("/responses") else messages(body, call)))

@@ -369,10 +369,26 @@ pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
             .find_map(|pid| entries.iter().find(|e| e.pid == *pid).cloned())
     };
     let entry = mine(claude_entries(&seat.config_dir()?).unwrap_or_default())
+        .or_else(claude_unlisted)
         .or_else(|| thorough.then(claude_agents).and_then(mine))?;
     seat.session.clone_from(&entry.session);
     seat.dir.clone_from(&entry.cwd);
     Some((seat, entry))
+}
+/// `claude -p` is in no registry. It has no window in which somebody could switch to another
+/// session, so there the id from its start stays true.
+fn claude_unlisted() -> Option<Entry> {
+    var("CLAUDE_CODE_ENTRYPOINT").filter(|v| v != "cli")?;
+    let session = var("CLAUDE_CODE_SESSION_ID")?.into_string().ok()?;
+    session.parse::<Id>().ok()?;
+    Some(Entry {
+        pid: std::os::unix::process::parent_id(),
+        session,
+        cwd: std::env::current_dir().ok()?,
+        status: "busy".into(),
+        waiting_for: None,
+        proc_start: None,
+    })
 }
 /// Set by the listener for a session that it started again. `claude -p` looks hosted, that is why.
 pub const WOKEN: &str = "ZACK_WOKEN";

@@ -82,9 +82,21 @@ class Terminal:
         raw = self.log.read_bytes().decode("utf8", "ignore")
         return re.sub(r"\x1b\[[0-9;?>=]*[a-zA-Z]|\x1b\][^\x07]*\x07", " ", raw)
 
+    def child(self, word):
+        """Whether a program below this one was started with that argument."""
+        below = {self.pid}
+        for _ in range(4):
+            for entry in pathlib.Path("/proc").glob("[0-9]*"):
+                with contextlib.suppress(OSError, IndexError):
+                    if int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1]) in below:
+                        below.add(int(entry.name))
+                        if word.encode() in (entry / "cmdline").read_bytes().split(b"\0"):
+                            return True
+        return False
+
     def say(self, text):
         os.write(self.fd, text.encode())
-        time.sleep(0.5)
+        time.sleep(1)
         os.write(self.fd, b"\r")
 
     def close(self):
@@ -132,8 +144,8 @@ class Machine:
         (self.home / ".claude.json").write_text(json.dumps(state))
         (self.home / ".claude").mkdir(exist_ok=True)
         (self.home / ".claude/settings.json").write_text(json.dumps({
-            "permissions": {"allow": ["mcp__zack"]},
-            "env": {"ANTHROPIC_BASE_URL": self.day.model, "ANTHROPIC_API_KEY": KEY, "DISABLE_AUTOUPDATER": "1",
+            "permissions": {"allow": ["mcp__zack"], "defaultMode": "default"},
+            "env": {"ANTHROPIC_BASE_URL": self.day.model, "ENABLE_TOOL_SEARCH": "false", "ANTHROPIC_API_KEY": KEY, "DISABLE_AUTOUPDATER": "1",
                     "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", **OFFLINE}}))
 
     def codex_files(self):
@@ -192,8 +204,13 @@ default_tools_approval_mode = "approve"
         self.listener.wait()
 
     # -- Clients --
-    def claude(self, name, *args):
-        return Terminal(self.day, name, ["claude", *args], self.env, self.work)
+    def claude(self, name, words):
+        window = Terminal(self.day, name, ["claude"], self.env, self.work)
+        # Claude Code takes words before its tools are there.
+        until("the tools of Claude Code", lambda: window.child("mcp"))
+        time.sleep(3)
+        window.say(words)
+        return window
 
     def codex(self, name, *args):
         return Terminal(self.day, name, ["codex", *args], {**self.env, "CODEX_HOME": str(self.codex_home)}, self.work)
@@ -293,7 +310,7 @@ class Day:
 
     def answer(self, id, text="Yes"):
         now = self.request(id)
-        self.owner("request.answer", {"id": id, "expected": now["rev"], "result": {"type": "text", "text": text}})
+        self.owner("request.answer", {"id": id, "expected": now["rev"], "reply": {"type": "answer", "text": text}})
 
     def receipt(self, id):
         """What the card in the app shows, read the way the app reads it."""
@@ -332,12 +349,13 @@ class Day:
     def once(self, id, state, client):
         """Exactly one turn, and the card tells what happened."""
         until("the wake-up", lambda: self.wakes(id))
-        card = until("the receipt", lambda: (r := self.receipt(id)) and r.get("working_at") and r)
+        until("the word that it works again", lambda: (self.receipt(id) or {}).get("working_at"))
         # A second one would come within the time the listener needs to look again.
         time.sleep(6)
         count = len(self.wakes(id))
         if count != 1:
             raise Wrong(f"{count} turns for one answer")
+        card = self.receipt(id)
         if (card["state"], card["client"]) != (state, client):
             raise Wrong(f"the card says {card['state']} in {card['client']}, expected {state} in {client}")
         return card
@@ -477,6 +495,11 @@ def codex_without_daemon(day):
 @case("opencode")
 def opencode(day):
     """OpenCode's own server holds the session."""
+    # The usual port can belong to somebody else on this computer.
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    day.a.run("opencode", "service", "set", "port", str(port))
     day.a.run("opencode", "service", "start")
     session = json.loads(day.a.run("opencode", "api", "POST", "/api/session", "--data", "{}"))
     session = (session.get("data") or session)["id"]

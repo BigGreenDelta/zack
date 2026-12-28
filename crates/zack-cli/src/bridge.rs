@@ -156,12 +156,14 @@ impl Bridge {
             return;
         };
         let client = self.client.clone();
-        // The agent does not wait for this. If it gets lost, the card says a little less.
-        tokio::spawn(async move {
+        let beat = tokio::spawn(async move {
             if let Err(e) = client.call_op("session.beat", &news, None).await {
                 eprintln!("Zack cannot report that the work goes on: {e}");
             }
         });
+        // A client without a window ends this process right after the last reply, so the word goes
+        // out first. If it takes longer, the agent does not wait for it.
+        let _ = tokio::time::timeout(Duration::from_secs(2), beat).await;
     }
     /// A listener that ran here once and is gone would leave the answer lying. Tried once.
     fn start_listener(&self) {
