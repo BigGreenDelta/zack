@@ -438,6 +438,7 @@ impl Runner {
     pub async fn on(&self, project: &str) -> Result<String> {
         let top = git(Path::new("."), &["rev-parse", "--show-toplevel"]).await?;
         let folder = std::fs::canonicalize(&top).at(top)?;
+        self.only_here(&folder)?;
         let id = self.project(project).await?;
         if self.stopped() {
             self.off().await?;
@@ -461,6 +462,25 @@ impl Runner {
             open_browser(&link);
         }
         Ok(format!("Allow it in the browser:\n{link}"))
+    }
+    /// The branches and worktrees have the number of the issue, and each workspace counts from 1.
+    fn only_here(&self, folder: &Path) -> Result<()> {
+        let store = self.client.store();
+        for id in store.list()?.iter().filter(|id| *id != self.client.id()) {
+            let theirs = || {
+                let signed_in = store.load(id).ok()?.signed_in();
+                let dir = store.profile_dir(id).ok()?.child("runner").ok()?;
+                let consent: Consent = load(&dir, CONSENT).ok()??;
+                Some(signed_in && consent.folders.values().any(|own| own == folder))
+            };
+            if theirs() == Some(true) {
+                return Err(Error::invalid(format!(
+                    "{} already works for {id} on this computer. Use another clone of it here.",
+                    folder.display()
+                )));
+            }
+        }
+        Ok(())
     }
     async fn project(&self, name: &str) -> Result<Id> {
         let mut input = json!({"limit":100});
@@ -603,6 +623,20 @@ mod tests {
         store.save(&gone).unwrap();
         assert_eq!(two.round(true).await.unwrap(), Duration::ZERO);
         assert!(two.at_work().unwrap().is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_folder_belongs_to_one_workspace() {
+        let (home, store, [one, two]) = computer();
+        assert!(one.only_here(Path::new("/other")).is_ok());
+        let said = two.only_here(Path::new("/work")).unwrap_err().to_string();
+        assert!(said.contains(PROFILES[0]), "{said}");
+        // Its own folder once more, and one of a profile that is signed out.
+        let mut gone = store.load(PROFILES[1]).unwrap();
+        gone.clear_credentials();
+        store.save(&gone).unwrap();
+        assert!(one.only_here(Path::new("/work")).is_ok());
         std::fs::remove_dir_all(home).unwrap();
     }
 
