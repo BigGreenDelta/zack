@@ -1311,7 +1311,7 @@ impl State {
             changed |= self.fire(t);
         }
         changed |= self.window(tx.window_visible());
-        let replying = self.replying();
+        let before = self.before_news();
         let mut news = vec![];
         if let Some(live) = &mut self.live {
             news = live.drain();
@@ -1404,7 +1404,7 @@ impl State {
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
-        self.broken_off(replying, now);
+        self.after_news(before);
         self.offer_conflict();
         self.close_stale_menu(tx);
         self.arm(tx);

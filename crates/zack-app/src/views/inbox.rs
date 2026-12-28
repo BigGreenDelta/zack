@@ -3,7 +3,7 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{ACCESS, Act, State, access_label};
-use rune::{El, TextEdit, col, el, row, text_input};
+use rune::{El, TextEdit, Tx, col, el, row, text_input};
 
 /// Below this a line of the card no longer holds a label and its note side by side.
 const TIGHT: f32 = 490.0;
@@ -51,7 +51,8 @@ pub fn view(s: &State, width: f32) -> El {
                     "{n} agents are working. A question shows up here the moment one of them stops."
                 ),
             };
-            empty(t, "Nobody is waiting for you", &body, None)
+            let line = interrupted_alone(s);
+            empty(t, "Nobody is waiting for you", &body, line)
         }
     };
     let key = s.item.clone().unwrap_or_default();
@@ -256,11 +257,16 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             }
         });
     let focused = edit.focused;
-    body = body.child(
-        field(t, input, focused)
-            .child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
-            .mt(12.0),
-    );
+    let line = interrupted(s, tight).map(|e| {
+        e.key("interrupted").on_press(|s: &mut State, tx: &mut Tx| {
+            s.go_on();
+            tx.focus_when_shown("reply", false);
+        })
+    });
+    let input = line.unwrap_or_else(|| {
+        field(t, input, focused).child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
+    });
+    body = body.child(input.mt(12.0));
     let mut foot = footer(s)
         .child(
             button(
@@ -293,6 +299,44 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             .role("article")
             .label("Decision"),
     )
+}
+
+/// Where the person was typing when news took the question away: the keyboard is still there.
+fn interrupted(s: &State, tight: bool) -> Option<El> {
+    let t = &s.t;
+    let (b, gone) = s.broken()?;
+    let what = if gone {
+        "The question you were on is closed."
+    } else {
+        "Your reply was interrupted."
+    };
+    let hint = |keys, what: &str| {
+        let caps = row().gap(6.0).items_center().children(caps(t, keys));
+        caps.child(txt(what, META, t.ink3))
+    };
+    let mut keys = row().gap(12.0).pr(4.0).child(hint("Esc", "Go on"));
+    let mut words = what.to_string();
+    if !b.text.is_empty() {
+        words += " Your text is kept.";
+        keys = keys.child(hint("copy", "Copy"));
+    }
+    let label = words.clone();
+    let words = para(words, BODY, t.ink);
+    let e = if tight {
+        field(t, col().gap(6.0).child(words).child(keys), true).py(8.0)
+    } else {
+        field(t, words, true).child(keys)
+    };
+    Some(e.role("status").label(label))
+}
+
+/// The same line where no other question took the place.
+pub fn interrupted_alone(s: &State) -> Option<El> {
+    let line = interrupted(s, true)?;
+    let line = line
+        .key("interrupted")
+        .on_press(|s: &mut State, _: &mut Tx| s.go_on());
+    Some(col().pt(14.0).child(line.w(300.0)))
 }
 
 /// From → to, with the machines.
