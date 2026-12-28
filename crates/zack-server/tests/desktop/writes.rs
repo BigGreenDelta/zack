@@ -433,6 +433,18 @@ async fn desktop_writes() {
     // Nobody is asked while they write. The edit waits here, and closing the question keeps it.
     agent.state.apply(Act::Go(Screen::Wiki));
     assert!(agent.state.ov.is_none());
+    let why = |s: &State| s.kept().and_then(|k| k.why.clone());
+    let reason = why(&agent.state);
+    assert!(reason.is_some());
+    agent.update(|s, tx| s.quit(tx));
+    agent = window(
+        &sync::Login::from_profile(&a.profile_path()).unwrap(),
+        &home.0.join("agent"),
+    );
+    until(&mut agent, "page", |s| s.db.page("notes").is_some()).await;
+    agent.state.apply(Act::OpenPage("notes".into()));
+    until(&mut agent, "words", |s| s.kept().is_some()).await;
+    assert_eq!(why(&agent.state), reason);
     agent.state.apply(Act::Wiki(Do::Again));
     assert!(matches!(agent.state.ov, Some(Overlay::Evidence)));
     agent.state.apply(Act::CloseOverlay);
