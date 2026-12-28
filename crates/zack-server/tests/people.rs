@@ -918,15 +918,17 @@ async fn a_link_never_opens_somebody_elses_account() {
     lab.done().await;
 }
 
-/// With mail set up, holding the link is not enough: the address has to be theirs.
-#[tokio::test]
-async fn with_mail_a_forwarded_link_needs_the_address() {
-    let config = ServerConfig {
+fn mail() -> ServerConfig {
+    ServerConfig {
         resend_api_key: Some("not-a-key".into()),
         mail_from: Some("zack@example.test".into()),
         ..ServerConfig::default()
-    };
-    let lab = Lab::with(config, false).await;
+    }
+}
+/// With mail set up, holding the link is not enough: the address has to be theirs.
+#[tokio::test]
+async fn with_mail_a_forwarded_link_needs_the_address() {
+    let lab = Lab::with(mail(), false).await;
     // The first owner needs no mail even then, however often they press.
     let start = lab.start_link().await;
     let page = lab.get(&start, "").await.is(200);
@@ -963,17 +965,12 @@ async fn with_mail_a_forwarded_link_needs_the_address() {
         }
     };
     answer("00000x".into()).await.is(401);
-    // The right code, found with the root key that only this test holds.
     let digest: Vec<u8> = sqlx::query_scalar("SELECT verifier_digest FROM auth_challenges")
         .fetch_one(&lab.pool)
         .await
         .unwrap();
     let id: Id = challenge.parse().unwrap();
-    let ring = keys::KeyRing::new(Some(&VaultRoot::new(1, [42; 32])));
-    let right = (0..1_000_000)
-        .map(|n| format!("{n:06}"))
-        .find(|code| ring.mac("otp", &[id.as_bytes(), code.as_bytes()]) == digest[..])
-        .unwrap();
+    let right = mailed_code(id, &digest);
     // It is a code for this link, not a sign-in of its own.
     let body = json!({ "challenge_id": id, "code": right });
     let other = Request::post("/api/auth/verify").header(header::CONTENT_TYPE, "application/json");
@@ -1550,6 +1547,65 @@ async fn whoever_runs_the_server_lets_a_locked_out_person_back_in() {
         .is(303);
     lab.get(&path, "").await.is(404).says(GONE);
     assert!(link(Some("noor@example.test")).await.is_err());
+    lab.done().await;
+}
+
+/// The code of a mailed challenge, found with the root key that only the tests hold.
+fn mailed_code(challenge: Id, digest: &[u8]) -> String {
+    let ring = keys::KeyRing::new(Some(&VaultRoot::new(1, [42; 32])));
+    (0..1_000_000)
+        .map(|n| format!("{n:06}"))
+        .find(|code| ring.mac("otp", &[challenge.as_bytes(), code.as_bytes()]) == digest[..])
+        .unwrap()
+}
+/// A sign-in that ends while its person is being removed would wait for a later invitation.
+#[tokio::test]
+async fn a_sign_in_during_the_removal_leaves_no_session() {
+    let lab = Lab::with(mail(), false).await;
+    lab.owner().await;
+    let front = lab.get("/", "").await.is(200);
+    let (csrf, pre) = (front.hidden("csrf"), front.cookie("zack_pre"));
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "email"),
+        ("email", "mara@example.test"),
+    ];
+    let sent = lab
+        .submit("/", &pre, &fields)
+        .await
+        .is(200)
+        .says("zack-server --sign-in-link");
+    check_page("code", &sent);
+    let challenge = sent.hidden("challenge");
+    let digest: Vec<u8> = sqlx::query_scalar("SELECT verifier_digest FROM auth_challenges")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let code = mailed_code(challenge.parse().unwrap(), &digest);
+    let csrf = sent.hidden("csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "verify"),
+        ("challenge", challenge.as_str()),
+        ("otp", code.as_str()),
+    ];
+    let before = lab.count("SELECT count(*) FROM connections").await;
+    // The removal holds the workspace. The sign-in has to wait and then see what it did.
+    let mut removal = lab.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces FOR UPDATE")
+        .execute(&mut *removal)
+        .await
+        .unwrap();
+    let (late, ()) = tokio::join!(lab.submit("/", &pre, &fields), async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sqlx::query("UPDATE actors SET enabled=false")
+            .execute(&mut *removal)
+            .await
+            .unwrap();
+        removal.commit().await.unwrap();
+    });
+    late.is(401);
+    assert_eq!(lab.count("SELECT count(*) FROM connections").await, before);
     lab.done().await;
 }
 

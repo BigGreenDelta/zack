@@ -20,7 +20,8 @@ pub(super) fn nobody_yet() -> Response {
     )
 }
 /// The way back in for everybody whom no code reaches.
-pub(super) const LOCKED_OUT: &str = "<p class=\"fine\">No code? Whoever runs this server can print a sign-in link on its own machine, never over the network:</p><pre class=\"link\">zack-server --sign-in-link</pre><p class=\"fine\">With Docker: <code>docker compose exec zack zack-server --sign-in-link</code></p>";
+pub(super) const LOCKED_OUT: &str = "<p class=\"fine\">Whoever runs this server can print a sign-in link on its own machine, never over the network:</p><pre>zack-server --sign-in-link</pre><p class=\"fine\">With Docker:</p><pre>docker compose exec zack \\
+  zack-server --sign-in-link</pre>";
 pub(super) fn no_mail() -> Response {
     let body = format!(
         "<h1>This server sends no mail yet</h1><p>Without mail there is no sign-in code.</p>{LOCKED_OUT}<a class=\"b\" href=\"/\">Back</a>"
@@ -357,7 +358,7 @@ async fn list_page(
             role_field(role)
         );
         if !team::mails(app) {
-            main += "<section class=\"card\"><h2>This server sends no mail yet</h2><p>People get in with their link. After 30 days, or on a second device, they need a code by mail. Set RESEND_API_KEY and RESEND_FROM on the server. Until then its machine prints a link: <code>zack-server --sign-in-link ADDRESS</code></p></section>";
+            main += "<section class=\"card\"><h2>This server sends no mail yet</h2><p>People get in with their link. After 30 days, or on a second device, they need a code by mail. Set RESEND_API_KEY and RESEND_FROM on the server. Until then its machine prints a link:</p><pre>zack-server --sign-in-link ADDRESS</pre></section>";
         }
         if !gone.is_empty() {
             let _ = write!(
