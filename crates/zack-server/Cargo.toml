@@ -27,6 +27,7 @@ tracing-subscriber.workspace = true
 
 # `tests/full_stack_e2e.rs` drives the real server with the real clients.
 [dev-dependencies]
+tear-pbt.workspace = true
 ed25519-dalek.workspace = true
 zack-app = { path = "../zack-app" }
 rune         = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }

@@ -142,7 +142,12 @@ fn status(s: &State, p: &Page) -> (String, Option<(&'static str, Do)>) {
     }
     if let Some(why) = s.kept().and_then(|k| k.why.as_ref()) {
         let why = why.trim_end_matches('.');
-        return (format!("Not saved. {why}"), Some(("Try again", Do::Again)));
+        let label = if s.needs_proof() {
+            "Add evidence"
+        } else {
+            "Try again"
+        };
+        return (format!("Not saved. {why}"), Some((label, Do::Again)));
     }
     let waits = s.live.is_some() && s.queued > 0;
     if s.offline && (waits || s.wiki_unsaved()) {

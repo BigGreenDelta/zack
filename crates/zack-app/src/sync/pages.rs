@@ -106,13 +106,12 @@ fn rebase(p: &mut Pending, now: &Value) -> bool {
     input["expected"] = json!(rev);
     p.base_rev = rev.into();
     p.input = input;
-    // Another request than the one the server refused.
-    p.key = uuid::Uuid::new_v4().to_string();
     true
 }
 
-fn kept(key: &str, input: &Value, remote: &Value) -> Option<Kept> {
-    let base = input.get("base").filter(|b| b.is_object())?;
+pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
+    let input = &p.input;
+    let base = input.get("base").filter(|b| is_save(p) && b.is_object())?;
     let why = match remote["code"].as_str() {
         Some("stale_revision") => None,
         Some("not_found") => Some("This page is no longer there".to_string()),
@@ -124,7 +123,7 @@ fn kept(key: &str, input: &Value, remote: &Value) -> Option<Kept> {
         ),
     };
     Some(Kept {
-        key: key.into(),
+        key: p.key.clone(),
         page: input["id"].as_str()?.into(),
         base: Text::of(base),
         mine: Text::of(input),
@@ -160,33 +159,36 @@ impl Worker {
                 q.input[*f] = v.clone();
             }
         }
-        self.store.swap(&q.key.clone(), &q).is_ok()
+        self.store.swap(&q, false).is_ok()
     }
 
     /// Send a page. `known` has the pages as the server returned them during this round.
     pub(super) async fn save_page(
         &mut self,
         p: &mut Pending,
+        mut attempt: String,
         known: &mut HashMap<String, Value>,
     ) -> Res<Value> {
         let id = p.input["id"].as_str().unwrap_or_default().to_string();
         let stale = || Fail::No(json!({"code": "stale_revision"}));
         let mut now = known.get(&id).cloned();
-        if now.is_none() && p.input["archived"] == false {
+        // The same words again when we do not know whether they arrived.
+        let sure = !self.uncertain.contains(&p.key);
+        if now.is_none() && sure && p.input["archived"] == false {
             now = self.away.get(&id).cloned();
         }
         let mut named = false;
         for _ in 0..5 {
             if let Some(now) = now.take() {
-                let old = p.key.clone();
                 if !rebase(p, &now) {
                     return Err(stale());
                 }
-                self.store.swap(&old, p).map_err(sql)?;
+                let new = self.store.swap(p, true).map_err(sql)?;
+                attempt = new.unwrap_or(attempt);
             }
-            let mut body = p.input.clone();
-            body.as_object_mut().and_then(|o| o.remove("base"));
-            match self.call(p, &body).await {
+            let mut sent = p.clone();
+            sent.input.as_object_mut().and_then(|o| o.remove("base"));
+            match self.call(&sent, &attempt).await {
                 Err(Fail::No(e))
                     if e["code"] == "stale_revision" && p.input["base"].is_object() =>
                 {
@@ -197,12 +199,11 @@ impl Worker {
                 // Some page nobody shows any more can still hold the address we made up.
                 Err(Fail::No(e)) if e["code"] == "invalid_input" && !named && renames(&p.input) => {
                     named = true;
-                    let old = p.key.clone();
                     let tag = &uuid::Uuid::new_v4().simple().to_string()[..4];
                     let slug = p.input["slug"].as_str().unwrap_or_default();
                     p.input["slug"] = json!(format!("{slug}-{tag}"));
-                    p.key = uuid::Uuid::new_v4().to_string();
-                    self.store.swap(&old, p).map_err(sql)?;
+                    let new = self.store.swap(p, true).map_err(sql)?;
+                    attempt = new.unwrap_or(attempt);
                 }
                 reply => {
                     if let Some(page) = reply.as_ref().ok().and_then(page_of) {
@@ -232,8 +233,8 @@ impl Worker {
         self.fresh.insert(text("id"), row);
     }
     /// The replica with our own latest saves.
-    pub(super) fn rows(&self) -> Vec<Row> {
-        let mut rows = self.store.rows().unwrap_or_default();
+    pub(super) fn rows(&self) -> rusqlite::Result<Vec<Row>> {
+        let mut rows = self.store.rows()?;
         let number = |r: &Row| r.rev.parse::<u64>().unwrap_or(0);
         for (id, new) in &self.fresh {
             let at = rows.iter().position(|r| r.kind == "page" && r.id == *id);
@@ -248,13 +249,13 @@ impl Worker {
                 (None, None) => {}
             }
         }
-        rows
+        Ok(rows)
     }
 
     /// The server did not take this edit of a page. False when it is not one we could show again.
     pub(super) fn keep(&mut self, p: &Pending, e: &Value) -> Res<bool> {
         self.store.conflict(p, e).map_err(sql)?;
-        let kept = kept(&p.key, &p.input, e).filter(|_| is_save(p));
+        let kept = kept(p, e);
         Ok(kept.map(|k| self.tell(News::Kept(k))).is_some())
     }
     /// A later edit of a page that already has a kept one belongs to it.
@@ -279,15 +280,19 @@ impl Worker {
             input,
             ..p.clone()
         };
-        self.store.settle(&p.key).map_err(sql)?;
+        self.store.settle(&p.key, None, None).map_err(sql)?;
         self.keep(&q, &remote)
     }
     /// Tell the window about edits that are still waiting for a decision.
     pub(super) fn tell_kept(&self) {
         for (key, local, remote) in self.store.conflicts().unwrap_or_default() {
-            if local["op"] == "page.save"
-                && let Some(k) = kept(&key, &local["input"], &remote)
-            {
+            let p = Pending {
+                key,
+                op: local["op"].as_str().unwrap_or_default().into(),
+                input: local["input"].clone(),
+                base_rev: String::new(),
+            };
+            if let Some(k) = kept(&p, &remote) {
                 self.tell(News::Kept(k));
             }
         }
@@ -299,7 +304,7 @@ impl Worker {
                 let _ = done.send(());
             }
             PageCmd::Settle(key) => {
-                if let Err(e) = self.store.take_conflict(&key) {
+                if let Err(e) = self.store.forget(&key) {
                     tracing::warn!("kept edit: {e}");
                 }
             }
@@ -310,8 +315,11 @@ impl Worker {
                     Some((_, mut local, remote)) => (local["input"].take(), remote),
                     // The window noticed before the server did.
                     None => {
-                        let code = k.why.as_ref().map_or("stale_revision", |_| "not_found");
-                        (json!({"id": k.page, "base": {}}), json!({ "code": code }))
+                        let why = match &k.why {
+                            None => json!({"code": "stale_revision"}),
+                            Some(why) => json!({ "message": why }),
+                        };
+                        (json!({"id": k.page, "base": {}}), why)
                     }
                 };
                 input["title"] = json!(k.mine.title);

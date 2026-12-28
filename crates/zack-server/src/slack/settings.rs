@@ -1,0 +1,137 @@
+use super::*;
+use crate::{AppRef, Problem, auth, fields, html, read};
+use axum::{
+    extract::{Request, State},
+    response::Response,
+};
+
+pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, _) = request.into_parts();
+    let caller = auth::authenticate(&app, &parts, &[]).await?;
+    if caller.via != auth::Via::Cookie || !caller.human {
+        return Err(Forbidden.into());
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let row=sqlx::query("SELECT slack_muted,slack_start::text,slack_end::text,slack_zone,slack_user_id IS NOT NULL AS matched
+        FROM actors WHERE workspace_id=$1 AND id=$2")
+        .bind(p.workspace).bind(p.actor).fetch_one(&mut *tx).await.map_err(db)?;
+    let csrf = html::csrf(&app, &p.connection.to_string(), "/slack");
+    let checked = if row.get("slack_muted") {
+        "checked"
+    } else {
+        ""
+    };
+    let health = delivery::health(&app, &mut tx, p.workspace).await?;
+    let age = health["oldest_due_seconds"]
+        .as_i64()
+        .map(|age| format!("{age} s"))
+        .unwrap_or_else(|| "none".into());
+    let status = if !enabled_for(&app, p.actor) {
+        "Delivery is off for you."
+    } else if row.get("slack_muted") {
+        "Slack notifications are muted."
+    } else if health["running"] != true {
+        "Delivery is waiting for the Slack worker or installation."
+    } else if row.get("matched") {
+        "Direct messages are enabled."
+    } else {
+        "No Slack account matches your verified email."
+    };
+    let mut body = format!(
+        r#"<h1>Slack</h1><p>{status} Oldest due message: {age}.</p>
+        <form method="post"><input type="hidden" name="csrf" value="{csrf}">
+        <label class="c"><input name="muted" type="checkbox" {checked}> Mute all Slack notifications</label>
+        <h2>Quiet hours</h2><p>Messages wait until quiet hours end. Set equal times to turn this off.</p>
+        <label class="f">From <input class="t" name="start" type="time" value="{}" required></label>
+        <label class="f">Until <input class="t" name="end" type="time" value="{}" required></label>
+        <label class="f">Time zone <input class="t" name="zone" value="{}" placeholder="Europe/Berlin" required></label>
+        <button class="p" name="action" value="save">Save</button></form>"#,
+        &row.get::<&str, _>("slack_start")[..5],
+        &row.get::<&str, _>("slack_end")[..5],
+        html::esc(row.get("slack_zone"))
+    );
+    if caller.admin {
+        let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")
+            .bind(p.workspace).fetch_optional(&mut *tx).await.map_err(db)?;
+        if let Some((id, rev)) = current {
+            body.push_str(&format!(r#"<h2>Workspace</h2><form method="post">
+                <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{id}">
+                <input type="hidden" name="rev" value="{rev}">
+                <p>Disconnecting revokes the bot for everyone.</p>
+                <button name="action" value="disconnect">Disconnect Slack</button></form>"#));
+        } else {
+            body.push_str(r#"<p><a href="/api/slack/install">Connect Slack</a></p>"#);
+        }
+        let failed:Vec<(String,i64)>=sqlx::query_as("SELECT reason,count(*) FROM notification_outbox
+            WHERE workspace_id=$1 AND status='parked' AND reason IS NOT NULL GROUP BY reason ORDER BY 2 DESC LIMIT 10")
+            .bind(p.workspace).fetch_all(&mut *tx).await.map_err(db)?;
+        for (reason, count) in failed {
+            body.push_str(&format!(
+                "<p>Undelivered · {count} · {}</p>",
+                html::esc(&reason)
+            ));
+        }
+    }
+    body.push_str(r#"<p><a href="/">Back to Zack</a></p>"#);
+    Ok(html::page(200, "Slack", &body))
+}
+
+#[derive(serde::Deserialize)]
+struct Form {
+    csrf: String,
+    action: String,
+    muted: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+    zone: Option<String>,
+    id: Option<Id>,
+    rev: Option<i64>,
+}
+pub(crate) async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let caller = auth::authenticate(&app, &parts, &body).await?;
+    let p = caller.principal;
+    let f: Form = fields(&parts.headers, &body).await?;
+    if caller.via != auth::Via::Cookie
+        || !caller.human
+        || !html::csrf_valid(&app, &p.connection.to_string(), "/slack", &f.csrf)
+    {
+        return Err(Forbidden.into());
+    }
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    match f.action.as_str() {
+        "disconnect" if caller.admin => {
+            let id = f.id.ok_or(InvalidInput)?;
+            let rev = f.rev.ok_or(InvalidInput)?;
+            let row=sqlx::query("SELECT * FROM connectors WHERE workspace_id=$1 AND id=$2 AND rev=$3 AND enabled AND slack_bot IS NOT NULL")
+                .bind(p.workspace).bind(id).bind(rev).fetch_optional(&mut *tx).await.map_err(db)?.ok_or(StaleRevision)?;
+            drop(tx);
+            let bot = token(app.core.root.as_ref().ok_or(Unavailable)?, &row)?;
+            match app.slack.call(&bot, "auth.revoke", json!({})).await {
+                Ok(v) if v["revoked"] == true => {}
+                Err(Failure::Revoked) => {}
+                _ => return Err(Unavailable.into()),
+            }
+            disconnect(&app, p.workspace, id, rev, "disconnected").await?;
+        }
+        "save" => {
+            let parse = |s: Option<String>| {
+                chrono::NaiveTime::parse_from_str(&s.ok_or(InvalidInput)?, "%H:%M")
+                    .map_err(|_| InvalidInput)
+            };
+            let changed=sqlx::query("UPDATE actors SET slack_muted=$3,slack_start=$4,slack_end=$5,slack_zone=$6
+                WHERE workspace_id=$1 AND id=$2 AND EXISTS(SELECT FROM pg_timezone_names WHERE name=$6)")
+                .bind(p.workspace).bind(p.actor).bind(f.muted.is_some()).bind(parse(f.start)?).bind(parse(f.end)?)
+                .bind(f.zone.ok_or(InvalidInput)?).execute(&mut *tx).await.map_err(db)?.rows_affected();
+            if changed != 1 {
+                return Err(InvalidInput.into());
+            }
+            sqlx::query("UPDATE notification_outbox SET available_at=now() WHERE workspace_id=$1 AND recipient=$2
+                AND status='pending' AND reason='quiet_hours'").bind(p.workspace).bind(p.actor).execute(&mut *tx).await.map_err(db)?;
+            tx.commit().await.map_err(db)?;
+        }
+        _ => return Err(Forbidden.into()),
+    }
+    Ok(html::redirect("/slack"))
+}

@@ -122,6 +122,8 @@ pub struct Wiki {
     unsaved: bool,
     /// Edits the server did not take, by page.
     pub kept: HashMap<String, Kept>,
+    /// Key of the kept edit that the next save stands for.
+    pub(super) replaces: Option<String>,
     pub popup: Option<Popup>,
     pub history: Option<History>,
     /// Diagrams shown as source.
@@ -201,6 +203,15 @@ fn changes(old: &Version, new: &Version) -> String {
         );
     }
     out.join(", ")
+}
+
+impl Wiki {
+    /// An edit that waited for evidence is on its way.
+    pub(super) fn sent(&mut self, input: &serde_json::Value) -> Option<String> {
+        let k = self.kept.remove(input["id"].as_str()?)?;
+        self.base = k.mine;
+        Some(k.key)
+    }
 }
 
 impl State {
@@ -290,6 +301,10 @@ impl State {
             live.page(PageCmd::Keep(k));
         }
     }
+    /// Changes of an agent go out with evidence.
+    pub fn needs_proof(&self) -> bool {
+        self.live.is_some() && self.db.person(&self.db.me).is_some_and(|p| !p.human)
+    }
     pub fn disputed(&self) -> bool {
         !self.wiki.ed.disputes.is_empty() || self.wiki.their_title.is_some()
     }
@@ -346,9 +361,23 @@ impl State {
             return;
         }
         let text = self.wiki_text();
-        let kept = self.kept().cloned();
+        let mut kept = self.kept().cloned();
         if text == self.wiki.base && kept.is_none() {
             return;
+        }
+        let page = self.db.page(&self.wiki.page).and_then(|p| p.remote.clone());
+        if kept.is_none()
+            && self.needs_proof()
+            && let Some(r) = page
+        {
+            // Nobody is asked for evidence in the middle of a word. The edit waits on this disk.
+            kept = Some(Kept {
+                key: uuid::Uuid::new_v4().to_string(),
+                page: r.id,
+                base: self.wiki.base.clone(),
+                mine: text.clone(),
+                why: Some("An agent has to say what supports it".into()),
+            });
         }
         if self.disputed() || kept.as_ref().is_some_and(|k| k.why.is_some()) {
             // It waits for a decision. Remember the letters and send nothing.
@@ -375,12 +404,14 @@ impl State {
         }
         if let Some(k) = kept {
             self.wiki.kept.remove(&k.page);
-            if let Some(live) = &mut self.live {
-                live.page(PageCmd::Settle(k.key));
-            }
             if text == self.wiki.base {
+                if let Some(live) = &mut self.live {
+                    live.page(PageCmd::Settle(k.key));
+                }
                 return;
             }
+            // The disk lets go of it in the moment it has the new save.
+            self.wiki.replaces = Some(k.key);
         }
         let page = self.wiki.page.clone();
         let Some(p) = self.db.page(&page) else { return };
@@ -455,7 +486,7 @@ impl State {
         if let Some(p) = self.db.page_mut(from) {
             p.id = to.into();
         }
-        for b in self.undo.iter_mut().flat_map(|u| &mut u.2) {
+        for b in self.undo.iter_mut().flat_map(|u| &mut u.3) {
             if b.now == from {
                 b.now = to.into();
             }
@@ -520,7 +551,10 @@ impl State {
     // ── The page as a whole ────────────────────────────────────────────────
 
     fn page_step(&mut self, list: Vec<Before>, text: String) {
-        self.undo.push((Db::empty(), None, list));
+        if !self.awaiting_proof.is_empty() {
+            return;
+        }
+        self.undo.push((None, None, vec![], list));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -805,6 +839,18 @@ impl State {
                 let Some(mut k) = self.kept().cloned() else {
                     return;
                 };
+                if self.needs_proof() {
+                    if self.disputed() {
+                        return;
+                    }
+                    self.wiki_save();
+                    let k = self.kept().cloned().unwrap_or(k);
+                    let text = |t: &Text| json!({"title": t.title, "markdown": t.md});
+                    let rev = self.db.page(&self.wiki.page).and_then(|p| p.remote.clone());
+                    let mut input = text(&k.mine);
+                    input["base"] = text(&k.base);
+                    return self.send("page.save", rev, input);
+                }
                 k.why = None;
                 self.wiki.kept.insert(k.page.clone(), k);
                 self.wiki.unsaved = true;

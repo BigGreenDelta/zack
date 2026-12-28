@@ -335,7 +335,8 @@ pub async fn event_undo(
 async fn recall(tx: &mut Tx<'_>, workspace: Id, event: Id) -> Result<(), ErrorCode> {
     let gone: Vec<bool> = sqlx::query_scalar(
         "SELECT status IN ('claimed','sent','parked') OR provider_receipt IS NOT NULL OR COALESCE(claim_until>clock_timestamp(),false)
-         FROM notification_outbox WHERE workspace_id=$1 AND event_id=$2 ORDER BY id FOR UPDATE",
+         FROM notification_outbox WHERE workspace_id=$1 AND event_id=$2
+         AND template_args->>'event' IS DISTINCT FROM 'edit' ORDER BY id FOR UPDATE",
     )
     .bind(workspace)
     .bind(event)

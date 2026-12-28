@@ -1,0 +1,819 @@
+use super::{Failure::*, *};
+use std::sync::{Arc, atomic::Ordering};
+use tokio::sync::watch;
+
+fn audience(app: &App) -> Option<Vec<Id>> {
+    match app.config.slack_delivery.as_deref()? {
+        "all" => Some(vec![]),
+        list => list.split(',').map(|s| s.trim().parse().ok()).collect(),
+    }
+}
+
+pub(crate) fn enabled_for(app: &App, person: Id) -> bool {
+    audience(app).is_some_and(|ids| ids.is_empty() || ids.contains(&person))
+}
+
+// Serialize activation with domain commits and other server starts. During
+// downtime an already enabled workspace must retain its live backlog.
+async fn activate(app: &App, ws: Id, on: bool) -> Result<(), ErrorCode> {
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    let (previous, old): (bool, Vec<Id>) =
+        sqlx::query_as("SELECT slack_active,slack_people FROM workspaces WHERE id=$1 FOR UPDATE")
+            .bind(ws)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+    let people = audience(app).unwrap_or_default();
+    if previous != on || old != people {
+        sqlx::query(
+            "UPDATE notification_outbox SET status='skipped',reason=$2,lease=NULL,claim_until=NULL
+            WHERE workspace_id=$1 AND status IN ('pending','claimed','failed')
+             AND ($3 OR NOT (cardinality($4::uuid[])=0 OR recipient=ANY($4))
+                     OR NOT (cardinality($5::uuid[])=0 OR recipient=ANY($5)))",
+        )
+        .bind(ws)
+        .bind(if previous != on {
+            "disabled"
+        } else {
+            "not_enabled"
+        })
+        .bind(previous != on)
+        .bind(old)
+        .bind(&people)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query("UPDATE workspaces SET slack_active=$2,slack_people=$3 WHERE id=$1")
+            .bind(ws)
+            .bind(on)
+            .bind(people)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    tx.commit().await.map_err(db)
+}
+
+async fn start(app: &App) -> Result<Option<Id>, ErrorCode> {
+    let on = audience(app).is_some();
+    let Some(ws) = app.home().await? else {
+        return if on { Err(NotFound) } else { Ok(None) };
+    };
+    activate(app, ws, on).await?;
+    prune(app, ws).await?;
+    if !on {
+        return Ok(None);
+    }
+    if let Some(value) = &app.config.slack_bot_token {
+        let mut tx = app.scoped(ws, Id::nil()).await?;
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL
+            AND (slack_env_digest=$2 OR (enabled AND slack_env_digest IS NULL)))",
+        )
+        .bind(ws)
+        .bind(sha256(value.as_bytes()).as_slice())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        drop(tx);
+        if !known {
+            connect(app, ws, None, Secret::new(value.clone())?).await?;
+        }
+    }
+    Ok(Some(ws))
+}
+
+// Receipts for undoable causes are evidence for event.undo. Keep those, and
+// keep the current card for edits and clicks until the item is resolved.
+async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    sqlx::query("DELETE FROM notification_outbox WHERE workspace_id=$1 AND id IN (
+       SELECT o.id FROM notification_outbox o JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
+       WHERE o.workspace_id=$1 AND o.available_at<now()-interval '30 days'
+         AND o.status IN ('skipped','canceled','sent')
+         AND (o.status<>'sent' OR ((NOT e.undoable OR o.template_args->>'event'='edit')
+          AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=$1 AND p.item=o.item AND p.status IN ('pending','claimed'))
+          AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item='request:'||r.id::text
+             AND r.state IN ('pending','fallback','pending_release','released','open'))
+          AND NOT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND o.item='issue:'||i.id::text
+             AND i.status NOT IN ('done','canceled'))))
+       ORDER BY o.available_at LIMIT 1000)")
+       .bind(ws).execute(&mut *tx).await.map_err(db)?;
+    tx.commit().await.map_err(db)
+}
+
+pub(crate) async fn health(app: &App, tx: &mut Tx<'_>, ws: Id) -> Result<Value, ErrorCode> {
+    let (active,age):(bool,Option<i64>)=sqlx::query_as(
+        "SELECT slack_active AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND enabled AND slack_bot IS NOT NULL AND archived_at IS NULL),
+         (SELECT floor(extract(epoch FROM now()-min(CASE WHEN status='pending' THEN available_at ELSE claim_until END)))::bigint
+          FROM notification_outbox WHERE workspace_id=$1 AND item IS NOT NULL AND
+          ((status='pending' AND available_at<=now()) OR (status='claimed' AND claim_until<=now())))
+          FROM workspaces WHERE id=$1").bind(ws).fetch_one(&mut **tx).await.map_err(db)?;
+    let live = app.slack.heartbeat.load(Ordering::Acquire) > chrono::Utc::now().timestamp() - 60;
+    Ok(json!({"running":active&&live,"oldest_due_seconds":age}))
+}
+
+pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
+    while !*stop.borrow() {
+        let result = tokio::spawn(worker(app.clone(), stop.clone())).await;
+        app.slack.heartbeat.store(0, Ordering::Release);
+        if matches!(result, Ok(Ok(()))) {
+            return;
+        }
+        tracing::warn!("Slack worker unavailable, restarting");
+        let delay = if result.is_err() { 2 } else { 30 };
+        tokio::select! {_=stop.changed()=>return,_=tokio::time::sleep(Duration::from_secs(delay))=>{}}
+    }
+}
+async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), ErrorCode> {
+    let mut hints = app.core.subscribe_hints();
+    let Some(ws) = start(&app).await? else {
+        // Disabled installations still accumulate skipped rows.
+        while !*stop.borrow() {
+            tokio::select! {
+                _=stop.changed()=>break,
+                _=tokio::time::sleep(Duration::from_secs(3600))=>{
+                    if let Some(ws)=app.home().await? { prune(&app,ws).await?; }
+                }
+            }
+        }
+        return Ok(());
+    };
+    let mut cleanup = tokio::time::Instant::now();
+    loop {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        if cleanup.elapsed() >= Duration::from_secs(3600) {
+            prune(&app, ws).await?;
+            cleanup = tokio::time::Instant::now();
+        }
+        crate::webhooks::recover_answer(&app, ws).await?;
+        let sent = tick(&app, ws).await?;
+        app.slack
+            .heartbeat
+            .store(chrono::Utc::now().timestamp(), Ordering::Release);
+        if !sent {
+            tokio::select! {_=stop.changed()=>return Ok(()),_=hints.recv()=>{},_=tokio::time::sleep(Duration::from_millis(500))=>{}}
+        }
+    }
+}
+
+struct Job {
+    ws: Id,
+    id: Id,
+    lease: Id,
+    connector: Id,
+    person: Id,
+    item: String,
+    event: String,
+    attempt: i32,
+    expired: bool,
+    redaction: bool,
+    uncertain: bool,
+    post_outcome: Option<String>,
+    oldest: String,
+    dm: Option<String>,
+}
+async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    let row=sqlx::query(
+        "WITH candidate AS (
+           SELECT o.id FROM notification_outbox o JOIN workspaces w ON w.id=o.workspace_id
+           WHERE o.workspace_id=$1 AND w.slack_active AND o.item IS NOT NULL AND
+           NOT EXISTS(SELECT FROM connectors c WHERE c.workspace_id=$1 AND c.id=o.connector_id AND c.slack_retry_at>now()) AND
+           ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
+           AND NOT EXISTS (SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
+             AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
+             AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id)
+             AND NOT (o.template_args ? 'redact' AND p.status='pending' AND NOT p.uncertain))
+           ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED)
+         UPDATE notification_outbox o SET status='claimed',lease=gen_random_uuid(),
+         claim_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c
+         WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*, (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
+            o.created_at<=now()-interval '24 hours' AND o.template_args->>'event' IS DISTINCT FROM 'edit'
+            AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND 'request:'||r.id::text=o.item
+              AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state IN ('pending','pending_release')
+                 AND (r.deadline IS NULL OR r.deadline>now())))) AS expired")
+        .bind(ws).fetch_optional(&mut *tx).await.map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(row.map(|r| Job {
+        ws,
+        id: r.get("id"),
+        lease: r.get("lease"),
+        connector: r.get("connector_id"),
+        person: r.get::<Option<Id>, _>("recipient").unwrap_or_default(),
+        item: r.get("item"),
+        event: r.get::<Value, _>("template_args")["event"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
+        attempt: r.get("attempts"),
+        expired: r.get("expired"),
+        redaction: r.get::<Value, _>("template_args").get("redact").is_some(),
+        uncertain: r.get("uncertain"),
+        post_outcome: r.get("post_outcome"),
+        oldest: r.get("oldest"),
+        dm: r.get("dm"),
+    }))
+}
+
+fn disposition(failure: Failure, attempt: i32, jitter: u8) -> (&'static str, &'static str, i64) {
+    match failure {
+        Skip(reason) => ("skipped", reason, 0),
+        Quiet(delay) => ("pending", "quiet_hours", delay),
+        Retry(reason, after) => {
+            let backoff = (1_i64 << attempt.min(10)) + i64::from(jitter % 4);
+            ("pending", reason, after.max(backoff.min(900)))
+        }
+        Permanent(reason) => ("parked", reason, 0),
+        Storage => disposition(Retry("unavailable", 0), attempt, jitter),
+        Revoked => ("parked", "reconnect", 0),
+    }
+}
+async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
+    let Some(j) = claim(app, ws).await? else {
+        return Ok(false);
+    };
+    #[cfg(test)]
+    if app.slack.panic_after_claim.swap(false, Ordering::Relaxed) {
+        panic!("simulated worker panic after claiming a row");
+    }
+    let result = deliver(app, &j).await;
+    let failure = result.as_ref().err().copied();
+    let (state, why, seconds, ts) = match result {
+        Ok(ts) => ("sent", None, 0, Some(ts)),
+        Err(f) => {
+            let (state, why, seconds) = disposition(f, j.attempt, crate::keys::random::<1>()[0]);
+            (state, Some(why), seconds, None)
+        }
+    };
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    if let Some(Retry("rate_limited" | "post_rate_limited", delay)) = failure {
+        pause(&mut tx, ws, j.connector, delay).await?;
+    }
+    // Only an explicit rejection releases a post intent. After a timeout,
+    // a dropped response or a lost commit, reconcile before any further POST.
+    sqlx::query("UPDATE notification_outbox SET status=$4,reason=$5,provider_receipt=$6,
+        claim_until=NULL,lease=NULL,available_at=now()+make_interval(secs=>$7),
+        post_outcome=CASE WHEN $5='post_5xx' THEN $5 ELSE post_outcome END,
+        uncertain=uncertain AND NOT $8,attempts=attempts-CASE WHEN $5='quiet_hours' THEN 1 ELSE 0 END
+        WHERE workspace_id=$1 AND id=$2 AND lease=$3 AND status='claimed'")
+      .bind(ws).bind(j.id).bind(j.lease).bind(state).bind(why).bind(ts)
+      .bind(seconds as f64).bind(state=="sent" || why==Some("post_rate_limited"))
+      .execute(&mut *tx).await.map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(true)
+}
+
+pub(super) async fn pause(
+    tx: &mut Tx<'_>,
+    ws: Id,
+    connector: Id,
+    seconds: i64,
+) -> Result<(), ErrorCode> {
+    sqlx::query("UPDATE connectors SET slack_retry_at=greatest(slack_retry_at,now()+make_interval(secs=>$3))
+        WHERE workspace_id=$1 AND id=$2").bind(ws).bind(connector).bind(seconds as f64)
+        .execute(&mut **tx).await.map_err(db)?;
+    Ok(())
+}
+
+async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
+    if j.person.is_nil() {
+        return Err(Permanent("invalid_recipient"));
+    }
+    if !enabled_for(app, j.person) {
+        return Err(Skip("not_enabled"));
+    }
+    if j.expired && !j.uncertain {
+        return Err(Skip("expired"));
+    }
+    let mut tx = app.scoped(j.ws, j.person).await?;
+    let row = sqlx::query(
+        "SELECT * FROM connectors WHERE workspace_id=$1 AND id=$2 AND enabled
+        AND slack_bot IS NOT NULL AND archived_at IS NULL",
+    )
+    .bind(j.ws)
+    .bind(j.connector)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Skip("disconnected"))?;
+    drop(tx);
+    let bot = token(app.core.root.as_ref().ok_or(Storage)?, &row)?;
+    let result = if j.redaction {
+        redact(app, j, row.get("rev"), &bot).await
+    } else {
+        send(app, j, &row, &bot).await
+    };
+    if matches!(result, Err(Revoked)) {
+        disconnect(app, j.ws, j.connector, row.get("rev"), "reconnect").await?;
+    }
+    result
+}
+
+async fn reserve(
+    tx: &mut Tx<'_>,
+    j: &Job,
+    rev: i64,
+    channel: &str,
+    post: bool,
+) -> Result<(), Failure> {
+    let count=sqlx::query("UPDATE notification_outbox o SET dm=$4,uncertain=$5,reason=NULL,
+        post_outcome=NULL,post_started_at=clock_timestamp()
+        FROM connectors c,workspaces w WHERE o.workspace_id=$1 AND o.id=$2 AND o.lease=$3 AND o.status='claimed'
+        AND o.claim_until>now()+interval '10 seconds' AND w.id=$1 AND w.slack_active
+        AND c.workspace_id=w.id AND c.id=o.connector_id AND c.enabled AND c.rev=$6 AND c.archived_at IS NULL AND (c.slack_retry_at IS NULL OR c.slack_retry_at<=now())")
+      .bind(j.ws).bind(j.id).bind(j.lease).bind(channel).bind(post).bind(rev)
+      .execute(&mut **tx).await?.rows_affected();
+    if count != 1 {
+        return Err(Retry("lease_changed", 0));
+    }
+
+    Ok(())
+}
+
+// The source row identifies the original DM even after a remap. A static
+// replacement discloses nothing and cannot post a new message.
+async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Failure> {
+    let mut tx = app.scoped(j.ws, j.person).await?;
+    let (dm, ts): (String, String) = sqlx::query_as(
+        "SELECT src.dm,src.provider_receipt FROM notification_outbox o JOIN notification_outbox src
+          ON src.workspace_id=o.workspace_id AND src.id=(o.template_args->>'redact')::uuid
+          AND src.connector_id=o.connector_id AND src.recipient=o.recipient AND src.item=o.item
+          WHERE o.workspace_id=$1 AND o.id=$2 AND src.status='sent'
+          AND src.dm IS NOT NULL AND src.provider_receipt IS NOT NULL",
+    )
+    .bind(j.ws)
+    .bind(j.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Skip("no_message"))?;
+    reserve(&mut tx, j, rev, &dm, false).await?;
+    tx.commit().await?;
+    app.slack
+        .call(
+            bot,
+            "chat.update",
+            json!({"channel":dm,"ts":ts,"text":"This item is now private.","blocks":[]}),
+        )
+        .await?;
+    Ok(ts)
+}
+
+const PERSON:&str="SELECT a.*,local_time::time AS t,
+          ceil(extract(epoch FROM (((local_time::date+slack_end+
+           CASE WHEN local_time::time>=slack_end THEN interval '1 day' ELSE interval '0' END)
+           AT TIME ZONE slack_zone)-$3::timestamptz)))::bigint AS delay
+         FROM actors a CROSS JOIN LATERAL (SELECT $3::timestamptz AT TIME ZONE a.slack_zone AS local_time) l
+         WHERE a.workspace_id=$1 AND a.id=$2 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+          AND NOT EXISTS(SELECT FROM actors b WHERE b.workspace_id=a.workspace_id AND b.kind='human' AND b.enabled AND b.archived_at IS NULL
+            AND b.id<>a.id AND lower(b.verified_email)=lower(a.verified_email))
+          AND NOT EXISTS(SELECT FROM removed_logins r WHERE r.workspace_id=a.workspace_id AND lower(r.email)=lower(a.verified_email))";
+
+fn quiet_delay(row: &PgRow) -> Option<i64> {
+    let (start, end, now): (chrono::NaiveTime, chrono::NaiveTime, chrono::NaiveTime) =
+        (row.get("slack_start"), row.get("slack_end"), row.get("t"));
+    if if start <= end {
+        now >= start && now < end
+    } else {
+        now >= start || now < end
+    } {
+        Some(row.get::<i64, _>("delay").max(60))
+    } else {
+        None
+    }
+}
+
+async fn recipient(
+    app: &App,
+    j: &Job,
+    bot: &Secret,
+    team: &str,
+) -> Result<(String, String), Failure> {
+    let mut tx = app.scoped(j.ws, j.person).await?;
+    let row = sqlx::query(PERSON)
+        .bind(j.ws)
+        .bind(j.person)
+        .bind(chrono::Utc::now())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Permanent("user_unavailable"))?;
+    drop(tx);
+    if row.get::<bool, _>("slack_muted") {
+        return Err(Skip("muted"));
+    }
+    if let Some(delay) = quiet_delay(&row) {
+        return Err(Quiet(delay));
+    }
+    let email = row
+        .get::<Option<String>, _>("verified_email")
+        .ok_or(Permanent("unverified"))?;
+    let uid = if let Some(uid) = row.get::<Option<String>, _>("slack_user_id") {
+        uid
+    } else {
+        let (users, emails) = directory(app, bot, team).await?;
+        let mut matches = users
+            .into_iter()
+            .zip(emails)
+            .filter(|(_, e)| e.eq_ignore_ascii_case(&email));
+        let (uid, _) = matches.next().ok_or(Permanent("unmatched"))?;
+        if matches.next().is_some() {
+            return Err(Permanent("unmatched"));
+        }
+        let mut tx = app.scoped(j.ws, j.person).await?;
+        let matched=sqlx::query("UPDATE actors SET slack_user_id=$3 WHERE workspace_id=$1 AND id=$2 AND verified_email=$4
+           AND (slack_user_id IS NULL OR slack_user_id=$3)
+           AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND id=$5 AND enabled AND external_account_id=$6)")
+           .bind(j.ws).bind(j.person).bind(&uid).bind(&email).bind(j.connector).bind(team).execute(&mut *tx).await?;
+        if matched.rows_affected() != 1 {
+            return Err(Retry("membership_changed", 0));
+        }
+        tx.commit().await?;
+        uid
+    };
+    Ok((uid, email))
+}
+
+async fn verified_recipient(
+    app: &App,
+    j: &Job,
+    bot: &Secret,
+    team: &str,
+) -> Result<(String, String), Failure> {
+    for _ in 0..2 {
+        let (uid, email) = recipient(app, j, bot, team).await?;
+        let user = app
+            .slack
+            .call(bot, "users.info", json!({"user":uid}))
+            .await?;
+        let (_, mail) = member(&user["user"], team)
+            .filter(|(id, _)| *id == uid)
+            .ok_or(Permanent("user_unavailable"))?;
+        if mail.eq_ignore_ascii_case(&email) {
+            return Ok((uid, email));
+        }
+        // A directory refresh or reconnect can race the lookup. Only discard
+        // the binding we actually checked, then match the verified email once.
+        let mut tx = app.scoped(j.ws, j.person).await?;
+        sqlx::query("UPDATE actors SET slack_user_id=NULL WHERE workspace_id=$1 AND id=$2 AND slack_user_id=$3 AND verified_email=$4
+            AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND id=$5 AND enabled AND external_account_id=$6)")
+            .bind(j.ws).bind(j.person).bind(uid).bind(email).bind(j.connector).bind(team).execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    Err(Permanent("unmatched"))
+}
+
+async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<String, Failure> {
+    let team = installation.get::<&str, _>("external_account_id");
+    let (uid, email) = verified_recipient(app, j, bot, team).await?;
+    let opened = app
+        .slack
+        .call(bot, "conversations.open", json!({"users":uid}))
+        .await?;
+    let channel = opened["channel"]["id"]
+        .as_str()
+        .filter(|s| s.starts_with('D'))
+        .ok_or(Permanent("invalid_dm"))?;
+    if j.uncertain {
+        if j.dm.as_deref() != Some(channel) {
+            return Err(Permanent("dm_changed"));
+        }
+        let mut cursor = String::new();
+        let limit = tokio::time::Instant::now() + Duration::from_secs(40);
+        loop {
+            if tokio::time::Instant::now() > limit {
+                return Err(Retry("history_timeout", 0));
+            }
+            let history = app
+                .slack
+                .call(
+                    bot,
+                    "conversations.history",
+                    json!({"channel":channel,"limit":100,"oldest":j.oldest,"cursor":cursor}),
+                )
+                .await?;
+            let messages = history["messages"]
+                .as_array()
+                .ok_or(Permanent("unknown_delivery"))?;
+            let marker = j.id.to_string();
+            if let Some(ts) = messages
+                .iter()
+                .find(|m| {
+                    m["bot_id"] == installation.get::<&str, _>("slack_bot")
+                        && m["blocks"][0]["block_id"] == marker
+                })
+                .and_then(|m| m["ts"].as_str())
+            {
+                return Ok(ts.into());
+            }
+            if history["has_more"] == false {
+                if j.post_outcome.as_deref() != Some("post_5xx") {
+                    return Err(Permanent("unknown_delivery"));
+                }
+                break;
+            }
+            let next = history["response_metadata"]["next_cursor"]
+                .as_str()
+                .filter(|s| !s.is_empty() && *s != cursor)
+                .ok_or(Permanent("unknown_delivery"))?;
+            cursor = next.into();
+        }
+    }
+    // Resolve a possible prior post before suppressing an obsolete retry.
+    if j.expired {
+        return Err(Skip("expired"));
+    }
+    if recipient(app, j, bot, team).await? != (uid, email) {
+        return Err(Skip("membership_changed"));
+    }
+    let mut tx = app.scoped(j.ws, j.person).await?;
+    let previous: Option<String> = if j.event == "edit" {
+        Some(sqlx::query_scalar("SELECT provider_receipt FROM notification_outbox
+            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent'
+            ORDER BY commit_seq DESC LIMIT 1")
+            .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
+            .fetch_optional(&mut *tx).await?.ok_or(Skip("no_message"))?)
+    } else {
+        let newer:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM notification_outbox o JOIN notification_outbox n
+             ON n.workspace_id=o.workspace_id AND n.connector_id=o.connector_id AND n.recipient=o.recipient
+               AND n.item=o.item AND n.template_args->>'event'=o.template_args->>'event'
+               AND n.commit_seq>o.commit_seq AND n.status IN ('pending','claimed')
+             WHERE o.workspace_id=$1 AND o.id=$2)")
+            .bind(j.ws).bind(j.id).fetch_one(&mut *tx).await?;
+        if newer {
+            return Err(Skip("superseded"));
+        }
+        None
+    };
+    let mut message = render(app, &mut tx, j, previous.is_some()).await?;
+    reserve(
+        &mut tx,
+        j,
+        installation.get("rev"),
+        channel,
+        previous.is_none(),
+    )
+    .await?;
+    tx.commit().await?;
+    message["channel"] = json!(channel);
+    let method = if let Some(ts) = previous {
+        message["ts"] = json!(ts);
+        "chat.update"
+    } else {
+        message["client_msg_id"] = json!(j.id);
+        "chat.postMessage"
+    };
+    let reply = match app.slack.call(bot, method, message).await {
+        // Only a 5xx from the actual post permits another attempt following
+        // a complete, negative history lookup. A 5xx on lookup proves nothing.
+        Err(Retry("rate_limited", delay)) if method == "chat.postMessage" => {
+            return Err(Retry("post_rate_limited", delay));
+        }
+        Err(Retry("provider_error", delay)) if method == "chat.postMessage" => {
+            return Err(Retry("post_5xx", delay));
+        }
+        other => other?,
+    };
+    reply["ts"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(Retry("malformed_response", 0))
+}
+
+fn answer_value(app: &App, outbox: Id, rev: i64, body: &Value, index: usize) -> String {
+    let digest = sha256(body.to_string().as_bytes());
+    app.keys.sign_token(
+        "answer.",
+        &[
+            outbox.as_bytes().as_slice(),
+            &rev.to_be_bytes(),
+            &digest,
+            &(index as u32).to_be_bytes(),
+        ]
+        .concat(),
+    )
+}
+pub(crate) fn verify_answer(
+    app: &App,
+    value: &str,
+) -> Result<(Id, i64, [u8; 32], usize), ErrorCode> {
+    let bytes = app
+        .keys
+        .open_token::<60>("answer.", value)
+        .ok_or(Forbidden)?;
+    Ok((
+        Id::from_slice(&bytes[..16]).map_err(|_| Forbidden)?,
+        i64::from_be_bytes(bytes[16..24].try_into().unwrap()),
+        bytes[24..56].try_into().unwrap(),
+        u32::from_be_bytes(bytes[56..].try_into().unwrap()) as usize,
+    ))
+}
+
+async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<Value, Failure> {
+    let (kind, id) = j.item.split_once(':').ok_or(Skip("invalid_item"))?;
+    let id: Id = id.parse().map_err(|_| Skip("invalid_item"))?;
+    let mut buttons = vec![];
+    let (text, path, fallback) = if kind == "issue" {
+        let r=sqlx::query("SELECT number,title,assignee_id,status,scope FROM issues WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
+          .bind(j.ws).bind(id).fetch_optional(&mut **tx).await?.ok_or(Skip("removed"))?;
+        let assigned = r.get::<Option<Id>, _>("assignee_id") == Some(j.person);
+        let status = r.get::<&str, _>("status");
+        if r.get::<&str, _>("scope") != "workspace" {
+            if !existing {
+                return Err(Skip("private"));
+            }
+            return Ok(
+                json!({"text":"Private issue","blocks":[{"type":"section","text":{"type":"plain_text","text":"This issue is now private."}}]}),
+            );
+        }
+        if !existing
+            && ((j.event == "issue.assigned"
+                && (!assigned || matches!(status, "done" | "canceled")))
+                || (j.event == "issue.done" && status != "done"))
+        {
+            return Err(Skip("superseded"));
+        }
+        let label = match status {
+            "done" => "Completed",
+            "canceled" => "Canceled",
+            "in_progress" if assigned => "In progress",
+            "in_review" if assigned => "In review",
+            "backlog" if assigned => "Backlog",
+            _ if assigned => "Assigned to you",
+            _ => "Assignment changed",
+        };
+        (
+            format!(
+                "{label} · Z-{} · {}",
+                r.get::<i64, _>("number"),
+                r.get::<&str, _>("title")
+            ),
+            format!("issues/{id}"),
+            if status == "done" {
+                "Zack work completed"
+            } else {
+                "Zack assignment"
+            },
+        )
+    } else {
+        let r = sqlx::query(
+            "SELECT r.*,coalesce(r.deadline>now(),true) AS timely,
+            coalesce(claimant.owner_id,claimant.id) AS releaser,(r.issue_id IS NULL OR
+            (i.scope='workspace' AND i.archived_at IS NULL AND i.id IS NOT NULL)) AS public
+            FROM requests r LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
+            LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
+            WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL",
+        )
+        .bind(j.ws)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Skip("removed"))?;
+        let category = r.get::<&str, _>("kind");
+        let target = if category == "handoff" {
+            r.get::<Option<Id>, _>("releaser") == Some(j.person)
+        } else {
+            r.get::<Option<Id>, _>("target_id") == Some(j.person)
+        };
+        let state = r.get::<&str, _>("state");
+        let body = r.get::<Value, _>("body");
+        let fallback = match category {
+            "ask" => "Zack question",
+            "takeover" => "Zack takeover",
+            "handoff" => "Zack handoff",
+            "key" => "Zack key request",
+            _ => return Err(Skip("unsupported")),
+        };
+        let text = if target
+            && category == "ask"
+            && (state == "fallback" || (state == "pending" && r.get::<bool, _>("timely")))
+        {
+            if r.get::<bool, _>("public") {
+                let options = body["options"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if options.len() <= 24
+                    && options
+                        .iter()
+                        .all(|o| o.as_str().is_some_and(|s| s.chars().count() <= 75))
+                    && app.config.slack_signing_secret.is_some()
+                {
+                    for (i, label) in options.iter().enumerate() {
+                        buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
+                          "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
+                    }
+                }
+                body["question"]
+                    .as_str()
+                    .ok_or(Skip("invalid_question"))?
+                    .to_owned()
+            } else {
+                "A private question needs your answer.".into()
+            }
+        } else if target
+            && r.get::<bool, _>("timely")
+            && matches!(
+                (category, state),
+                ("handoff", "pending_release") | ("key" | "takeover", "pending")
+            )
+        {
+            format!("{fallback} needs your decision.")
+        } else if r.get::<Id, _>("requester_id") == j.person
+            && matches!(state, "answered" | "delivered")
+        {
+            let (summary, field) = if state == "delivered" {
+                ("Work you handed off is complete.", "need")
+            } else {
+                ("Your question was answered.", "question")
+            };
+            match body[field].as_str().filter(|_| r.get::<bool, _>("public")) {
+                Some(context) => format!("{summary} {context}"),
+                None => summary.to_owned(),
+            }
+        } else if existing {
+            format!("{fallback} updated.")
+        } else {
+            return Err(Skip("superseded"));
+        };
+        // The approval page belongs to the target, not the requester.
+        let path = if target {
+            format!("approve/{id}")
+        } else {
+            r.get::<Option<Id>, _>("issue_id")
+                .filter(|_| r.get::<bool, _>("public"))
+                .map(|issue| format!("issues/{issue}"))
+                .unwrap_or_default()
+        };
+        (text, path, fallback)
+    };
+    buttons.push(
+        json!({"type":"button","text":{"type":"plain_text","text":"Open in Zack"},
+        "action_id":"zack.open","url":format!("{}/{path}",app.core.public_origin)}),
+    );
+    let mut blocks = vec![];
+    let mut chars = text.chars();
+    loop {
+        let part: String = chars.by_ref().take(2900).collect();
+        if part.is_empty() {
+            break;
+        }
+        blocks.push(json!({"type":"section","text":{"type":"plain_text","text":part}}));
+    }
+    blocks[0]["block_id"] = json!(j.id);
+    blocks.push(json!({"type":"actions","elements":buttons}));
+    Ok(json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false}))
+}
+
+#[cfg(test)]
+#[tear_pbt::test]
+fn retry_budget_and_terminal_states() {
+    use tear_pbt::prelude::*;
+    property(
+        gens::vec(
+            gens::tuple((gens::u8_range(0..=4), gens::u8_range(0..=90))),
+            1..=24,
+        ),
+        |_, trace| {
+            let mut attempt = 0;
+            for (event, delay) in trace {
+                attempt += 1;
+                let failure = match event {
+                    0 | 1 => Retry("busy", delay.into()),
+                    2 => Quiet(60),
+                    3 => Skip("muted"),
+                    _ => Permanent("removed"),
+                };
+                let (state, _, wait) = disposition(failure, attempt, delay);
+                match failure {
+                    Retry(_, minimum) => {
+                        assert_eq!(state, "pending");
+                        assert!(
+                            wait >= minimum && wait >= (1_i64 << attempt).min(900) && wait <= 900,
+                            "retry after and backoff"
+                        );
+                    }
+                    Quiet(seconds) => {
+                        assert_eq!((state, wait), ("pending", seconds));
+                        attempt -= 1;
+                    }
+                    Skip(_) => {
+                        assert_eq!(state, "skipped");
+                        break;
+                    }
+                    _ => {
+                        assert_eq!(state, "parked");
+                        break;
+                    }
+                }
+            }
+        },
+    )
+    .runs(500)
+    .check();
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
