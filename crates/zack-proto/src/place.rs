@@ -22,6 +22,8 @@ pub fn computer() -> Option<String> {
     };
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
+        // Windows says it here. Asking the program would open a black window.
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
         .or_else(asked)?;
     let name: String = name.trim().chars().take(80).collect();
     (!name.is_empty()).then_some(name)

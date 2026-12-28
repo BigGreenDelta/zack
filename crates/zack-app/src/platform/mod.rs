@@ -5,6 +5,7 @@
 mod alone;
 mod bench;
 pub mod context;
+mod desk;
 pub mod frame;
 pub mod glass;
 mod install;
@@ -135,6 +136,8 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     }
     #[cfg(target_os = "linux")]
     std::thread::spawn(|| install::refresh(false));
+    #[cfg(windows)]
+    std::thread::spawn(install::tidy);
     let handle = app.handle();
     if cfg!(unix) {
         tidy::start(handle.clone(), dir.clone());
@@ -146,6 +149,11 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     let shell = handle.clone();
     app.on_window(move |w| {
         let w = w.clone();
+        #[cfg(windows)]
+        if let Some((at, size)) = w.placement().and_then(|p| place.fit(&p)) {
+            w.resize_instant(size);
+            w.set_position(at);
+        }
         let (place, updates, here) = (place.clone(), shell.clone(), here.clone());
         shell.update(move |s: &mut State, _: &mut Tx| {
             s.shell.leave = here;

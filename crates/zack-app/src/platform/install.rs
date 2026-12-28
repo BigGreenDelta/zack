@@ -43,7 +43,14 @@ pub(super) fn boot() {
 fn before_the_swap(args: &[OsString]) -> Result<(), String> {
     use rune_update::apply;
     let dir = crate::app::data_dir().ok_or("there is no data folder")?;
-    super::leave::hold(&dir)?;
+    #[cfg(target_os = "macos")]
+    let news = apply::parse_macos_apply_argv(args).map(|a| {
+        let note = rune_update::macos::receipt::APPLY_ERROR_RECEIPT;
+        [a.dest.join(a.exe_rel), a.updates.join(note)]
+    });
+    #[cfg(not(target_os = "macos"))]
+    let news = None;
+    super::leave::hold(&dir, news)?;
     #[cfg(target_os = "linux")]
     if let Some(a) = apply::parse_linux_apply_argv(args).filter(|a| a.unpacked) {
         return owned::hand_over(&a.dest, &a.ready_dir.join(&a.staged_name), &a.version);
@@ -88,7 +95,12 @@ pub(super) fn whole(exe: &Path) -> Result<(), String> {
 }
 /// The first thing beside this copy that the updater would take for its own.
 pub(super) fn alone(exe: &Path) -> Option<String> {
-    let other = owned::beside(&app(exe)?)?;
+    let app = app(exe)?;
+    let other = if cfg!(windows) {
+        super::bench::beside_on_windows(&update::dir()?, &app)?
+    } else {
+        owned::beside(&app)?
+    };
     let name = other.file_name().unwrap_or_default().to_string_lossy();
     Some(format!(
         "{name} is in the way beside Zack, so Zack does not replace itself"
@@ -408,13 +420,17 @@ mod os {
 }
 #[cfg(target_os = "linux")]
 pub(super) use os::refresh;
+#[cfg(windows)]
+pub(super) use os::tidy;
 
 #[cfg(windows)]
 mod os {
     use super::*;
+    use crate::platform::{bench, desk};
+    use crate::signin;
     use rune_update::win_install::{self as win, ProductSpec};
     use std::fs;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::Duration;
 
     const EXE: &str = "zack-app.exe";
@@ -427,6 +443,7 @@ mod os {
         desktop: bool,
         stay: bool,
         quiet: bool,
+        anyway: bool,
     }
     fn flags(args: &[OsString]) -> Result<Flags, String> {
         let mut f = Flags::default();
@@ -440,6 +457,8 @@ mod os {
                 "--desktop-shortcut" => f.desktop = true,
                 "--no-launch" => f.stay = true,
                 "--quiet" => f.quiet = true,
+                // The person read what stays and wants the app gone all the same.
+                "--anyway" => f.anyway = true,
                 // Zack never removes what a person wrote.
                 "--purge" => {}
                 _ => return Err(format!("unknown flag {}", a.display())),
@@ -472,16 +491,45 @@ mod os {
             use rune_update::dialog::{Kind, alert};
             alert(Kind::Error, "Zack", e);
         }
+        if first == "--uninstall-cleanup" {
+            forget();
+        }
         Some(done)
     }
+    /// This copy of the program was only there to remove the installed one. It cannot remove itself.
+    fn forget() {
+        use std::os::windows::process::CommandExt as _;
+        let exe = std::env::current_exe().unwrap_or_default();
+        let name = exe.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with(COPY) {
+            let mut run = signin::behind("cmd.exe");
+            run.raw_arg(r#"/d /c ping -n 4 127.0.0.1 >nul & del "%ZACK_COPY%""#);
+            let _ = run
+                .env("ZACK_COPY", &exe)
+                .current_dir(std::env::temp_dir())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+    const COPY: &str = "zack-uninstall-";
+
+    /// `package.sh` writes another last word into the setup. One that was cut off has lost its package,
+    /// but still knows what it is.
+    static KIND: [u8; 16] = *b"zack-app is: app";
 
     /// The setup is this program with the package behind it.
     fn install(f: Flags) -> Result<Option<String>, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let packed = win::read_overlay_from_path(&exe)?;
-        if packed.is_none() && f.payload.is_none() {
-            return Ok(None);
+        let packed = win::read_overlay_from_path(&exe);
+        if f.payload.is_none() && !matches!(packed, Ok(Some(_))) {
+            return match std::hint::black_box(&KIND).ends_with(b"set") {
+                true => Err("This download is not complete. Download it again.".into()),
+                false => Ok(None),
+            };
         }
+        let packed = packed?;
         let mut spec = update::product();
         if let Some(p) = &packed {
             spec.version.clone_from(&p.meta.version);
@@ -491,7 +539,7 @@ mod os {
         let root = at.root().to_path_buf();
         owned::may_take(&root, chosen.is_some())?;
         let (_alone, made) = owned::lock(&root).map_err(|e| e.to_string())?;
-        if !at.close_running(Duration::from_secs(10), true) {
+        if !close_app(&root) {
             return Err("Zack is still running. Quit it and start the installer again.".into());
         }
         let tree = root.with_file_name(format!(".new-{}", uuid::Uuid::new_v4().simple()));
@@ -513,7 +561,8 @@ mod os {
         // Made a moment ago, under a name nobody else has.
         win::remove_dir(&tree);
         done.map_err(|e| format!("Zack was not installed: {e}"))?;
-        win::register(&named(spec), &root, f.desktop)?;
+        owned::sweep_old(&root);
+        enter(spec, &root, f.desktop)?;
         if !f.stay {
             let mut start = Command::new(root.join(EXE));
             start.current_dir(win::folders::profile().unwrap_or(std::env::temp_dir()));
@@ -539,6 +588,8 @@ mod os {
             let name: Vec<_> = rel.iter().map(|p| p.to_string_lossy()).collect();
             out.push((name.join("/"), fs::read(top.join(&rel))?, false));
         }
+        // What comes first is written last, and that is the app.
+        out.sort_by_key(|(name, ..)| (name != EXE, !name.ends_with(".exe")));
         Ok(out)
     }
     /// The archive holds the files, or one folder with them.
@@ -548,28 +599,66 @@ mod os {
             .chain(below)
             .find(|d| d.join(EXE).is_file())
     }
-    /// With a shortcut name nothing else has. Rune writes over whatever is there.
-    fn named(spec: ProductSpec) -> ProductSpec {
-        let root = win::installed_root(&spec).or_else(|| win::default_root(&spec));
-        let taken = |name: &str| {
-            [win::folders::programs(), win::folders::desktop()]
-                .into_iter()
-                .flatten()
-                .map(|dir| dir.join(format!("{name}.lnk")))
-                .filter(|link| owned::there(link))
-                .any(|link| {
-                    let to = win::shortcut::target_of(&link);
-                    !root
-                        .as_ref()
-                        .is_some_and(|r| to.is_some_and(|to| win::same_path(&to, &r.join(EXE))))
-                })
+    /// Tells Windows about the installation: the Start menu, Apps & features, links, the search path.
+    fn enter(spec: ProductSpec, root: &Path, desktop: bool) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("{}: {e}", root.display());
+        let mut r = owned::Record::of(root).ok_or("the receipt is gone")?;
+        let exe = root.join(EXE);
+        let dirs = [
+            win::folders::programs(),
+            win::folders::desktop().filter(|_| desktop),
+        ];
+        let links = |name: &str| -> Vec<PathBuf> {
+            let dirs = dirs.iter().flatten();
+            dirs.map(|dir| dir.join(format!("{name}.lnk"))).collect()
         };
-        match NAMES.iter().find(|n| !taken(n)) {
-            Some(name) => spec.with_shortcut_basename(*name),
-            None => spec,
+        // A name that is free or Zack's.
+        let free = |link: &PathBuf| {
+            !owned::there(link) || r.desk.shortcuts.contains(link) && desk::leads(link, &exe)
+        };
+        let name = names()
+            .find(|name| links(name).iter().all(free))
+            .ok_or("every name for a shortcut is taken")?;
+        r.desk.shortcuts.extend(links(&name));
+        r.write(root).map_err(io)?;
+        // One that is there already may have a hotkey or a flag of the person by now.
+        for link in links(&name).iter().filter(|link| !owned::there(link)) {
+            let (id, clsid) = (&spec.app_id, spec.toast_activator());
+            let start = win::folders::profile().unwrap_or(root.into());
+            win::shortcut::create(link, &exe, id, Some(&clsid), &spec.name, &start)?;
+        }
+        win::registry::write_entry(&spec, root, 0)?;
+        win::refresh(&spec.with_shortcut_basename(name), root)?;
+        if let Err(e) = desk::claim(&desk::Hive::default(), root, EXE) {
+            eprintln!("zack-app: links or the search path: {e}");
+        }
+        win::folders::associations_changed();
+        Ok(())
+    }
+    fn names() -> impl Iterator<Item = String> {
+        let more = (2..100).map(|n| format!("Zack (app {n})"));
+        [crate::platform::NAME.into(), "Zack (app)".into()]
+            .into_iter()
+            .chain(more)
+    }
+
+    /// At the start of the installed app: what ran while its place was needed may have ended.
+    pub fn tidy() {
+        let exe = std::env::current_exe().unwrap_or_default();
+        if let Some(root) = exe
+            .parent()
+            .filter(|root| owned::Record::of(root).is_some())
+        {
+            owned::sweep_old(root);
         }
     }
-    const NAMES: [&str; 3] = [crate::platform::NAME, "Zack (app)", "Zack (app 2)"];
+
+    /// Only the window. Whoever has an agent open keeps it, and its `zack.exe` goes on running.
+    fn close_app(root: &Path) -> bool {
+        let app = root.join(EXE);
+        // Nothing lies below a file, so this names the one program.
+        win::close_for_install(&app, Some(&app), Duration::from_secs(10), true)
+    }
 
     fn uninstall(f: Flags) -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -594,14 +683,16 @@ mod os {
         }
         // A running program cannot be deleted, so a copy does it.
         let pid = std::process::id();
-        let copy = std::env::temp_dir().join(format!("zack-uninstall-{pid}.exe"));
+        let copy = std::env::temp_dir().join(format!("{COPY}{pid}.exe"));
         fs::copy(&exe, &copy).map_err(|e| e.to_string())?;
         let mut run = Command::new(copy);
         run.args(["--uninstall-cleanup", "--wait", &pid.to_string(), "--root"])
             .arg(&root)
             .current_dir(std::env::temp_dir());
-        if f.quiet {
-            run.arg("--quiet");
+        for (yes, flag) in [(f.quiet, "--quiet"), (f.anyway, "--anyway")] {
+            if yes {
+                run.arg(flag);
+            }
         }
         run.spawn().map_err(|e| e.to_string())?;
         Ok("Zack is being removed".into())
@@ -616,30 +707,102 @@ mod os {
             }
         }
         let root = f.root.ok_or("--root is missing")?;
-        if owned::Record::of(&root).is_none() {
+        let Some(record) = owned::Record::of(&root) else {
             return Err(format!(
                 "There is no Zack in {}. Nothing was changed.",
                 root.display()
             ));
-        }
+        };
         let alone = owned::lock(&root).map_err(|e| e.to_string())?;
-        if !win::close_running(&root, Duration::from_secs(10)) {
+        // The agents first. Only the command knows what it wrote for them, and it is in this folder.
+        let mut said = match disconnect(&root, &record) {
+            Ok(text) => text,
+            Err(why) if f.anyway => why,
+            Err(why) if f.quiet => return Err(why),
+            Err(why) => {
+                let ask =
+                    format!("{why}\n\nRemove the app all the same? What is named above stays.");
+                if !rune_update::dialog::confirm("Zack", &ask, "Remove the app", "Keep Zack") {
+                    return Ok("Zack is still installed".into());
+                }
+                why
+            }
+        };
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        if !close_app(&root) {
             return Err("Zack is still running. Quit it and try again.".into());
         }
-        for name in NAMES {
-            win::unregister(&update::product().with_shortcut_basename(name), &root);
+        // What the updater left beside the folder, such as a version that waits.
+        for left in update::dir()
+            .iter()
+            .flat_map(|d| bench::leftovers(d, &root))
+        {
+            let _ = match left.is_dir() {
+                true => {
+                    // An agent may still run the command of the version before.
+                    for rel in owned::leaves(&left) {
+                        let file = left.join(rel);
+                        if !file.is_file() {
+                            continue;
+                        }
+                        let _ = owned::discard(&file, root.parent());
+                    }
+                    win::remove_dir(&left)
+                }
+                false => fs::remove_file(left).is_ok(),
+            };
         }
-        // Rune's own note names what it left beside the folder: a downloaded update.
-        if let Some(ready) = win::read_stage_receipt(&root) {
-            win::remove_dir(&root.with_file_name(ready.dir));
-            win::clear_stage_receipt(&root, None);
-        }
+        // The files first. If one cannot go, Zack is still in Apps & features for another try.
         let left = owned::remove(&root)?;
+        desk::release(&desk::Hive::default(), &record.desk, &root.join(EXE));
+        // Shortcuts are done, so Rune gets a name that none has.
+        let spec = update::product().with_shortcut_basename(uuid::Uuid::new_v4().to_string());
+        win::unregister(&spec, &root);
         drop(alone);
+        owned::sweep_around(&root, &record);
         if left != owned::Left::default() && !f.quiet {
             use rune_update::dialog::{Kind, alert};
             alert(Kind::Info, "Zack", &gone(&root, &left));
         }
-        Ok(gone(&root, &left))
+        Ok(said + &gone(&root, &left))
+    }
+    /// Lets the command take back what it set up on this computer: the entries of agents, the helper
+    /// in the background and its start. Err is what stays and why.
+    fn disconnect(root: &Path, record: &owned::Record) -> Result<String, String> {
+        const CLI: &str = "zack.exe";
+        const LIMIT: Duration = Duration::from_secs(180);
+        match record.has(root, CLI) {
+            None => return Ok(String::new()),
+            Some(true) => {}
+            Some(false) => {
+                return Err(format!(
+                    "{} is missing or was changed, so what Zack set up for agents stays.",
+                    root.join(CLI).display()
+                ));
+            }
+        }
+        let data = crate::app::data_dir().ok_or("there is no data folder")?;
+        let mut run = signin::behind(root.join(CLI));
+        run.args(["setup", "uninstall", "--data"]).arg(data);
+        run.current_dir(std::env::temp_dir()).stdin(Stdio::null());
+        run.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let failed = |e: std::io::Error| format!("The agents are still connected: {e}");
+        let child = run.spawn().map_err(failed)?;
+        let (tell, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(child.wait_with_output()));
+        let done = done.recv_timeout(LIMIT);
+        let done =
+            done.map_err(|_| "The agents are still connected: the command does not answer")?;
+        let done = done.map_err(failed)?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+        let said = format!("{}\n{}", text(&done.stdout), text(&done.stderr));
+        let said = said.trim().to_owned();
+        match (done.status.success(), said.is_empty()) {
+            (true, _) => Ok(said),
+            (false, false) => Err(said),
+            (false, true) => Err(format!("The agents are still connected: {}", done.status)),
+        }
     }
 }

@@ -421,7 +421,7 @@ impl<'a> Tidy<'a> {
             .map(|p| p.display().to_string())
             .collect();
         let head = format!("Moved to the Trash: {}", moved.join(", "));
-        let head = Some(head).filter(|_| !moved.is_empty());
+        let head = (!moved.is_empty()).then_some(head);
         head.into_iter()
             .chain(self.stays.borrow().clone())
             .collect()

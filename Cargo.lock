@@ -4213,6 +4213,7 @@ dependencies = [
  "procwatch",
  "reqwest",
  "rune",
+ "rune-core",
  "rune-headless",
  "rune-highlights",
  "rune-markdown",

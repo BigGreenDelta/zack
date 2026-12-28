@@ -29,7 +29,8 @@ pub fn root(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     };
     dir("ZACK_HOME", "")
         .or_else(|| dir("XDG_CONFIG_HOME", "zack"))
-        .or_else(|| dir("HOME", ".config/zack"))
+        // Some shells on Windows set a HOME of their own, and other programs do not see it.
+        .or_else(|| dir("HOME", ".config/zack").filter(|_| !cfg!(windows)))
         .or_else(|| dir("APPDATA", "zack"))
 }
 pub fn file(root: &Path) -> PathBuf {
@@ -121,9 +122,6 @@ pub fn server(root: &Path) -> Option<String> {
 }
 /// The command that came with this app, else the one the installer linked.
 pub fn cli() -> Option<PathBuf> {
-    if !cfg!(unix) {
-        return None;
-    }
     let exe = std::env::current_exe().ok()?;
     let linked = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/zack"));
     cli_beside(&exe).or_else(|| linked().filter(|p| p.is_file()))
@@ -131,7 +129,8 @@ pub fn cli() -> Option<PathBuf> {
 /// The command in the same package. Another one belongs to another Zack.
 pub fn cli_beside(exe: &Path) -> Option<PathBuf> {
     let here = exe.parent()?;
-    let beside = [here.join("zack"), here.join("../Resources/bin/zack")];
+    let name = format!("zack{}", std::env::consts::EXE_SUFFIX);
+    let beside = [here.join(name), here.join("../Resources/bin/zack")];
     beside.into_iter().find(|path| path.is_file())
 }
 /// The command that the agents get. An AppImage takes its own along when its window closes, so a copy
