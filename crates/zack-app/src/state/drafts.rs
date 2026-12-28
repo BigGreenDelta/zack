@@ -450,10 +450,13 @@ impl State {
         }
         if let Some(d) = self.written(&open) {
             self.laid.push(laid(d));
+            // It waits closed now. The disk would have it a second time as one that is still open.
+            let open_proof = std::mem::take(&mut self.awaiting_proof);
             if self.stored() {
                 self.keep_drafts();
                 if let Err(why) = self.on_disk() {
                     self.laid.pop();
+                    self.awaiting_proof = open_proof;
                     self.say(format!("{why} The dialog stays open."), ToastAct::None);
                     self.ov = Some(open);
                     return false;

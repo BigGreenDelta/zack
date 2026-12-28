@@ -331,6 +331,8 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
     } else {
         format!("{}, {}", s.db.called(issue), s.db.name(from))
     };
+    // Enough to know which one it is. The card beside it has the rest.
+    let glance = spoken(q).split_whitespace().collect::<Vec<_>>().join(" ");
     let e = e
         .child(badge(s, from))
         .child(
@@ -338,7 +340,11 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
                 .grow(1.0)
                 .min_w(0.0)
                 .w(0.0)
-                .child(para(whole(s, q), style, ink).wrap_anywhere())
+                .child(
+                    para(whole(s, &glance), style, ink)
+                        .wrap_anywhere()
+                        .max_lines(3),
+                )
                 .child(cut(who, META.lh(20.0), t.ink3)),
         )
         .child(txt(at, num(META).lh(20.0), t.ink3));
@@ -462,7 +468,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         head.child(issue_chip(s, &a.issue, false))
     };
     // The words have a key of their own for every version.
-    let words = upper.text("question", &whole(s, &a.q), QUESTION, t.ink);
+    let words = upper.text("question", &whole(s, &spoken(&a.q)), QUESTION, t.ink);
     let words = s.watch(a, col().child(words.role("heading")));
     let question = col().key("asked").mb(6.0).child(words);
     let mut top = if fit.short {
@@ -472,7 +478,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     }
     .child(match &a.suggested {
         Some(x) => changes(upper, x, room),
-        None => upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
+        None => upper.text("context", &whole(s, &spoken(&a.cx)), CONTEXT, t.ink2),
     });
     top = match a.kind {
         AskKind::Handoff => top

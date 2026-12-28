@@ -1345,6 +1345,27 @@ pub fn team(s: &State) -> El {
                 .children(rows);
         }
     }
+    if d.agents.is_empty() {
+        // Without this a new workspace opens an empty strip.
+        let connect = row()
+            .key("team-connect")
+            .h(40.0)
+            .px(14.0)
+            .items_center()
+            .role("button")
+            .label("Connect an agent")
+            .hover_fill(t.hover)
+            .child(txt("Connect an agent", MEDIUM, t.ink))
+            .on_press(on(Act::Go(Screen::Agents)));
+        e = e
+            .child(
+                txt("No agent is connected yet.", BODY, t.ink3)
+                    .px(14.0)
+                    .pt(8.0)
+                    .pb(4.0),
+            )
+            .child(focusable(connect, t));
+    }
     let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
         if s.team {
             s.run(Act::Team, tx);

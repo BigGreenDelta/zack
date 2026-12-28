@@ -294,6 +294,29 @@ fn old_sessions_do_not_fill_the_roster() {
     assert_eq!(no_sign("12m"), "No sign for 12m");
 }
 
+/// Whoever has just connected an agent wants to give it something to do.
+#[test]
+fn a_connected_agent_is_there_before_its_first_session() {
+    let mut all = rows();
+    all.retain(|r| r.kind != "agent_session");
+    let me = Some(U1.parse().unwrap());
+    let db = project(all.clone(), today(), me);
+    let agent = db.agent("codex-hetzner").expect("it is connected");
+    assert_eq!(
+        (agent.state, agent.on.as_str()),
+        (AgentState::Waiting, "Z-42")
+    );
+    assert_eq!(agent.machine, "hetzner-01");
+    assert_eq!(agent.wake, "At its next start");
+    all.retain(|r| r.kind != "request");
+    let db = project(all.clone(), today(), me);
+    assert_eq!(db.agents[0].state, AgentState::Idle);
+    // Without a connection there is nobody to give it to.
+    let actor = all.iter_mut().find(|r| r.id == A1).unwrap();
+    actor.data["targets"] = json!([]);
+    assert!(project(all, today(), me).agents.is_empty());
+}
+
 /// These bytes are shared with the server and the CLI. Changing them locks out every installation.
 #[test]
 fn the_installation_proof_is_the_frozen_contract() {

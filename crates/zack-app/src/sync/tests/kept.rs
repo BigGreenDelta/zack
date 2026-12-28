@@ -372,7 +372,7 @@ fn evidence_waits_with_its_change() {
         d.contains(WORDS) && d.contains("Retitled")
     });
     let mut ui = died(&device, ui);
-    assert!(ui.state.ov.is_none());
+    assert!(ui.state.ov.is_none(), "{:?}", ui.state.ov);
     run(&mut ui, Act::Palette);
     assert!(on_screen(
         &mut ui,
@@ -414,6 +414,27 @@ fn evidence_waits_with_its_change() {
     assert_eq!(ui.state.draft.title.text, "From a bot");
     run(&mut ui, Act::Create);
     assert!(open(&ui.state) && ui.state.evidence.text == WORDS);
+}
+/// The disk has a closed form as closed from the first moment. Whoever dies right then finds it once,
+/// and nothing opens by itself.
+#[test]
+fn a_closed_form_for_evidence_is_never_there_as_an_open_one() {
+    let (_fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    run(&mut ui, Act::Open("Z-42".into()));
+    ui.update(|s, _| s.title_edit = TextEdit::new("Retitled"));
+    run(&mut ui, Act::Close);
+    give(&mut ui, WORDS);
+    // No action follows, so nothing is written after the form has closed.
+    ui.update(|s, _| assert!(s.lay_all()));
+    let mut ui = died(&device, ui);
+    assert!(ui.state.ov.is_none(), "{:?}", ui.state.ov);
+    let kept = stored(&device);
+    assert_eq!(kept.matches("Retitled").count(), 1, "{kept}");
+    run(&mut ui, Act::Palette);
+    let at = first_of(&ui.state, "Continue evidence: Retitled");
+    run(&mut ui, Act::PaletteRun(at));
+    assert_eq!(ui.state.evidence.text, WORDS);
 }
 fn first_of(s: &State, text: &str) -> String {
     let rows = s.results();
