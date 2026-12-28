@@ -24,14 +24,14 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON};
-use zack_server::{
-    ServerConfig, auth::proof_message, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT,
-};
+use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proof};
+use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
 #[path = "flows/key_doors.rs"]
 mod key_doors;
+#[path = "flows/phone.rs"]
+mod phone;
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -469,7 +469,7 @@ fn prove(
         Utc::now().timestamp().to_string(),
         keys::b64(&keys::random::<16>()),
     );
-    let message = proof_message(method, target, body, token, &time, &nonce);
+    let message = proof::message(method, target, body, token, &time, &nonce);
     let proof = keys::b64(key.sign(message.as_bytes()).as_ref());
     [
         ("x-zack-timestamp", time),
@@ -556,7 +556,7 @@ async fn health_tells_the_truth() {
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
     // A queued write can occupy every request slot. Readiness still checks the database.
@@ -605,7 +605,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -734,7 +734,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "request.ask",
     "request.takeover",
     "request.wait",
-    "request.ack",
     "key.list",
     "key.get",
     "connector.list",
@@ -1335,7 +1334,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2918, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2904, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
@@ -2437,7 +2436,7 @@ async fn proofs_are_fresh_exact_and_single_use() {
         .is(401);
     let mut old = prove(&device.key, "GET", path, b"", token);
     old[0].1 = (Utc::now().timestamp() - 61).to_string();
-    let message = proof_message("GET", path, b"", token, &old[0].1, &old[1].1);
+    let message = proof::message("GET", path, b"", token, &old[0].1, &old[1].1);
     old[2].1 = keys::b64(device.key.sign(message.as_bytes()).as_ref());
     send(path, old).await.is(401);
 }
@@ -2466,24 +2465,51 @@ async fn fresh_and_cached_tokens_need_only_one_slot() {
 async fn v1_api_tokens_still_work() {
     let lab = Lab::new().await;
     let (owner, _) = lab.owner().await;
-    let token = lab.v1_token(owner).await;
-    let ask = |token: String| {
+    let agent: Id = sqlx::query_scalar(
+        "INSERT INTO actors(workspace_id,name,handle,kind,owner_id) VALUES($1,'old','old','agent',$2) RETURNING id",
+    )
+    .bind(lab.ws)
+    .bind(owner)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let token = lab.v1_token(agent).await;
+    let ask = |token: &str| {
         let request =
             Request::get("/api/v1/ops").header("authorization", format!("Bearer {token}"));
         lab.send(request.body(Body::empty()).unwrap())
     };
-    ask(token.clone()).await.is(200);
-    let mut wrong = token.clone();
-    wrong.pop();
-    wrong.push('!');
-    ask(wrong).await.is(401);
-    ask("zk_short".into()).await.is(401);
-    sqlx::query("UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1")
-        .bind(lab.ws)
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    ask(token).await.is(401);
+    ask(&token).await.is(200);
+    let last = if token.ends_with('0') { '1' } else { '0' };
+    let near = format!("{}{last}", &token[..token.len() - 1]);
+    let odd = format!("{}!", &token[..token.len() - 1]);
+    for bad in [&near, &odd, "zk_", "zk_short", "ghp_x"] {
+        ask(bad).await.is(401);
+    }
+    // Every way out closes the door, also for the agents of a removed person.
+    for (off, on) in [
+        (
+            "UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1",
+            "UPDATE api_tokens SET revoked_at=NULL WHERE workspace_id=$1",
+        ),
+        (
+            "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND kind='agent'",
+            "UPDATE actors SET enabled=true WHERE workspace_id=$1",
+        ),
+        (
+            "INSERT INTO removed_logins(workspace_id,email) SELECT $1,verified_email FROM actors WHERE workspace_id=$1 AND role='owner'",
+            "DELETE FROM removed_logins WHERE workspace_id=$1",
+        ),
+    ] {
+        for (sql, status) in [(off, 401), (on, 200)] {
+            sqlx::query(sql)
+                .bind(lab.ws)
+                .execute(&lab.pool)
+                .await
+                .unwrap();
+            ask(&token).await.is(status);
+        }
+    }
 }
 
 /// A client learns which connection its own credential stands for, whatever its kind.
@@ -3529,8 +3555,15 @@ async fn home_shows_only_what_this_person_may_see() {
     let key = p.batch["id"].as_str().unwrap();
 
     let link = |kind: &str, id: &dyn std::fmt::Display| format!("href=\"/{kind}/{id}\"");
-    let page = lab.get("/", &p.cookie).await.is(200);
-    check_page("home, signed in", &page);
+    let front = async |cookie: &str| {
+        let mut all = lab.get("/", cookie).await.is(200);
+        check_page("home, signed in", &all);
+        for path in ["/find", "/find?show=wiki"] {
+            all.body += &lab.get(path, cookie).await.is(200).body;
+        }
+        all
+    };
+    let page = front(&p.cookie).await;
     for text in [
         link("approve", &key),
         link("approve", &open),
@@ -3576,7 +3609,7 @@ async fn home_shows_only_what_this_person_may_see() {
         let card = lab.get(&format!("/approve/{id}"), &p.cookie).await.is(200);
         assert!(card.body.contains("name=\"action\""), "{id}");
     }
-    let page = lab.get("/", &theirs).await.is(200);
+    let page = front(&theirs).await;
     assert!(page.body.contains("NOORSECRET for noor") && page.body.contains("NOORSECRET issue"));
     assert!(!page.body.contains("MARASECRET") && !page.body.contains(key));
 
@@ -3645,7 +3678,7 @@ async fn home_shows_only_what_this_person_may_see() {
         .unwrap();
     lab.put_page(noor, "mine", "Shared by noor", "workspace", "x")
         .await;
-    let page = lab.get("/", &p.cookie).await.is(200);
+    let page = lab.get("/find?show=wiki", &p.cookie).await.is(200);
     assert!(page.body.contains(&link("wiki", &mine)));
     let page = lab.get(&format!("/wiki/{mine}"), &p.cookie).await.is(200);
     assert!(page.body.contains("MARASECRET text"));
@@ -3694,13 +3727,22 @@ async fn read_only_pages_stay_small_whatever_they_hold() {
     }
     let home = lab.get("/", &cookie).await.is(200);
     check_page("home, hostile", &home);
-    assert_eq!(home.body.matches(" more in the Zack app.").count(), 3);
+    assert!(home.body.contains(" more in the Zack app."));
+    for path in ["/find", "/find?show=wiki", "/find?q=body"] {
+        check_page("find, hostile", &lab.get(path, &cookie).await.is(200));
+    }
     let open = lab.get(&format!("/issues/{issue}"), &cookie).await.is(200);
     check_page("issue, hostile", &open);
-    assert!(open.body.contains("older in the Zack app."));
+    assert!(open.body.contains(" older</a>"));
     let wiki = lab.get("/wiki/p25", &cookie).await.is(200);
     check_page("wiki page, hostile", &wiki);
     assert!(wiki.body.contains("This is not all of it."));
+    // Whoever asks for all of it gets a longer page.
+    for path in ["/wiki/p25".to_owned(), format!("/issues/{issue}")] {
+        let short = lab.get(&path, &cookie).await.is(200).body.len();
+        let all = lab.get(&format!("{path}?all=1"), &cookie).await.is(200);
+        assert!(all.body.len() > 3 * short && all.body.contains("</html>"));
+    }
 }
 
 #[tokio::test]

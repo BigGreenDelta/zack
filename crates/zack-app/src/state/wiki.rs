@@ -434,7 +434,7 @@ impl State {
                 Arc::make_mut(p).facts.clone_from(&old.facts);
             }
         }
-        self.db.pages = pages;
+        self.db.pages = pages.into();
     }
     fn keep(&mut self, k: Kept) {
         if let Some(live) = &mut self.live {
