@@ -360,6 +360,33 @@ async fn desktop_writes() {
         .insert(q.clone(), rune::TextEdit::new("July"));
     act!(Act::Reply(q.clone()));
     assert!(ui.state.ask(&q).is_none());
+    let card = format!("d-{q}");
+    let card = ui.state.db.quiet.iter().find(|c| c.id == card).unwrap();
+    assert!(card.text.contains("July"));
+    assert!(
+        card.receipt == zack_app::model::Receipt::None,
+        "no undo of a later change"
+    );
+    ui.state.apply(Act::Undo { sure: true });
+    until(&mut ui, "the refusal", |s| {
+        let said = s.toast.as_ref().map_or("", |t| &t.text);
+        said.contains("An answer is final") && s.ask(&q).is_none()
+    })
+    .await;
+    let input = json!({"id":q,"expected":"2","reason":"Changed my mind"});
+    let request = stack
+        .browser(Method::POST, "/api/v1/op/request.stop")
+        .header(CONTENT_TYPE, JSON)
+        .header("idempotency-key", format!("owner-{}", Id::new_v4()));
+    let refused = stack.send(request.body(input.to_string())).await.is(409);
+    let refused = refused.json()["error"].take();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("An answer is final")
+    );
+    assert!(refused["next_step"].as_str().unwrap().contains("comment"));
     ui.state.question.text = "Still needed?".into();
     act!(Act::Ask(id.clone()));
     let q = ui.state.db.inbox[0].id.clone();
@@ -729,7 +756,13 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         chrono::Local::now().date_naive(),
         Some(text(&actor["actor"]).parse().unwrap()),
     );
-    until(ui, what, |s| s.db == expected).await;
+    // An answered card stays until its receipt arrives. Only the app knows it that long.
+    until(ui, what, |s| {
+        let mut db = s.db.clone();
+        db.quiet.retain(|q| expected.quiet.contains(q));
+        db == expected
+    })
+    .await;
 }
 
 /// Keep the window and its undo stack, but start sync with an empty connection pool.
