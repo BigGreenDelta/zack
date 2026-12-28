@@ -470,7 +470,7 @@ impl Dir {
     pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8], mode: u32) -> Result<()> {
         self.replace(name, bytes, mode, || Ok(()))
     }
-    fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (entry_name(from)?, entry_name(to)?);
         let fd = self.handle.as_raw_fd();
         // SAFETY: both names end with NUL and the handle is open.

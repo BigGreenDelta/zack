@@ -27,6 +27,11 @@ sqlx = { workspace = true, optional = true }
 # `zack migrate-v1`. The only command that talks to a database.
 migration = ["dep:zack-core", "dep:sqlx"]
 
+# `tests/export.rs` prepares a workspace for a real server.
+[dev-dependencies]
+sqlx = { workspace = true }
+zack-core = { workspace = true }
+
 [[bin]]
 name = "zack"
 path = "src/main.rs"
