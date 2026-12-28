@@ -1180,7 +1180,7 @@ impl State {
 
     fn send_answer(&mut self, ask: &Ask, choice: usize, text: Option<&str>, min: u16) {
         if ask.kind == AskKind::Review {
-            let Some(issue) = self.remote(&ask.issue) else {
+            let Some(issue) = ask.remote.clone() else {
                 return;
             };
             let Some(text) = text else {
@@ -1218,11 +1218,9 @@ impl State {
                     .collect();
                 json!({"type": "answer", "text": on.join(", ")})
             }
-            (_, AskKind::Single | AskKind::Review, c) => {
-                json!({"type": "answer", "text": ask.opts[c].label})
-            }
+            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
             // `resolve` answers these.
-            (_, AskKind::Proposal | AskKind::Notice, _) => return,
+            (_, AskKind::Proposal | AskKind::Notice | AskKind::Review, _) => return,
         };
         self.send(
             "request.answer",
