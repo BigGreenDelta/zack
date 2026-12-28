@@ -4,7 +4,7 @@
 use crate::{
     adapters::{Homes, Launch, Outcome},
     dir::{Dir, effective_uid},
-    door::{Edit, Form, Ours, Rules, edit_file, put, take},
+    door::{Edit, Form, Ours, Rules, Spot, edit_file, is_there, put, take},
     error::{Context, Error, Result},
     jsonc,
     receipt::{Receipt, digest},
@@ -450,9 +450,17 @@ pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
             kept: vec![],
         };
         for (path, form) in files {
-            if !path.exists() {
+            if !is_there(&path) {
                 continue;
             }
+            let spot = match Spot::of(&path) {
+                Ok(spot) => spot,
+                Err(e) => {
+                    let text = format!("{} was not checked: {e}", path.display());
+                    cleaned.kept.push(text);
+                    continue;
+                }
+            };
             let count = Cell::new(0);
             let known = Cell::new(true);
             let saved = RefCell::new(None);
@@ -465,18 +473,17 @@ pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
                     }
                 },
                 ready: &|text| {
-                    let place = fs::canonicalize(&path).at(path.display())?;
                     let bytes = text.unwrap_or_default().as_bytes();
                     if known.get() {
-                        return receipt.copy(&place, bytes);
+                        return receipt.copy(spot.place(), bytes);
                     }
                     if saved.borrow().is_none() {
-                        saved.replace(Some(save_beside(receipt, &place, bytes)?));
+                        saved.replace(Some(save_beside(receipt, spot.place(), bytes)?));
                     }
                     Ok(())
                 },
             };
-            let edited = edit_file(receipt, &path, &rules, |text, _| {
+            let edited = edit_file(receipt, &spot, &rules, |text, _| {
                 let (text, n, as_written) = match form {
                     Form::Text => without_blocks(text, &written),
                     _ => {

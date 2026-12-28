@@ -1,9 +1,11 @@
 //! Puts an unpacked release in its place and takes it away again. `install.sh` calls this after
 //! it checked the signature. Everything here is on the receipt first.
 use crate::{
-    adapters::{self, Homes, Outcome},
+    adapters::{Homes, Outcome},
     commands, connect,
-    door::{Edit, Form, Ours, Rules, edit_file, shift, take, tree_digest, writable},
+    door::{
+        Edit, Form, Ours, Rules, Spot, edit_file, is_there, shift, take, tree_digest, writable,
+    },
     error::{Context, Error, Result},
     profile::Store,
     receipt::{Line, Receipt, State, What, digest},
@@ -74,6 +76,10 @@ fn is_sealed(app: &Path) -> bool {
     check.is_ok_and(|out| out.status.success())
 }
 const STAGING: &str = ".zack-new-";
+/// An app that nobody needs any more has this name in a folder of `STAGING`. It was looked at
+/// before it got the name, and it got it in one step. So whoever stops halfway leaves no half app
+/// in its place, and the next run deletes the rest without asking whose it is.
+const OVER: &str = "over.app";
 fn unique() -> String {
     format!("{STAGING}{}", uuid::Uuid::new_v4().simple())
 }
@@ -216,16 +222,20 @@ fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path) -> Result<()> {
         }
         let now = tree_digest(&new).at(new.display())?;
         receipt.expect(What::App, &app, &now)?;
-        let swapped = match state {
-            State::Gone => Ok(()),
-            _ => shift(&app, &staging.join("old.app")),
+        let ours = |now: &str| receipt.wrote(&app, now);
+        let away = match state {
+            State::Gone => Ok(true),
+            _ => shift(&app, &staging.join("old.app"), &ours),
         };
-        swapped.and_then(|()| shift(&new, &app)).map_err(|e| {
-            Error::invalid(format!(
-                "{} cannot be replaced, so it stays as it is: {e}",
-                app.display()
-            ))
-        })
+        let why = match away.and_then(|away| Ok(away && shift(&new, &app, &ours)?)) {
+            Ok(true) => return Ok(()),
+            Ok(false) => "somebody changed it just now".into(),
+            Err(e) => e.to_string(),
+        };
+        Err(Error::invalid(format!(
+            "{} cannot be replaced, so it stays as it is: {why}",
+            app.display()
+        )))
     })();
     clear_staging(receipt)?;
     receipt.settled(&app)?;
@@ -241,14 +251,16 @@ fn clear_staging(receipt: &Receipt) -> Result<()> {
         }
         let (app, old) = (staging.with_file_name("Zack.app"), staging.join("old.app"));
         if old.exists() && app.symlink_metadata().is_err() {
-            let _ = shift(&old, &app);
+            let _ = shift(&old, &app, &|_| true);
         }
+        let over = staging.join(OVER);
         if app.exists() {
-            let ours = |now: &str| receipt.wrote(&app, now);
-            let _ = take(&old, Ours::Tree(&ours));
+            let _ = shift(&old, &over, &|now| receipt.wrote(&app, now));
         }
-        // This one never was in its place. Nobody but `ditto` wrote here.
-        let _ = take(&staging.join("Zack.app"), Ours::Tree(&|_| true));
+        // The other one never was in its place. Nobody but `ditto` wrote there.
+        for rest in [over, staging.join("Zack.app")] {
+            let _ = take(&rest, Ours::Tree);
+        }
         if let Ok(true) = take(&staging, Ours::Empty) {
             receipt.note(|list| list.unfinished.remove(&staging))?;
         }
@@ -270,7 +282,7 @@ fn on_path(receipt: &Receipt, shell: &Path, bin: &Path) -> Result<()> {
     }
     let command = bin.join("zack");
     let command = command.display();
-    commands::print_line(&match add_line(receipt, &adapters::real(shell), bin) {
+    commands::print_line(&match add_line(receipt, shell, bin) {
         Ok(()) => format!("New terminals know the zack command. In this one it is {command}"),
         Err(e) => format!(
             "{} stays as it is, because it cannot be changed: {e}. The command is {command}",
@@ -284,12 +296,20 @@ fn add_line(receipt: &Receipt, shell: &Path, bin: &Path) -> Result<()> {
         .filter(|b| !b.contains(['"', '$', '`', '\\', '\n']));
     let bin = bin.ok_or_else(|| Error::invalid("the folder of the command has a special name"))?;
     let line = format!("export PATH=\"{bin}:$PATH\" {MARK}");
-    let created = !shell.exists();
-    let known = receipt.list().lines.get(shell).cloned();
     if let Some(dir) = shell.parent() {
         receipt.folder(dir)?;
     }
-    edit_file(receipt, shell, &PLAIN, |text, _| {
+    let spot = Spot::of(shell)?;
+    let created = !is_there(spot.place());
+    // The person may have moved the file behind a link since.
+    let known = {
+        let now = |old: &Path| Spot::of(old).is_ok_and(|now| now.place() == spot.place());
+        let list = receipt.list();
+        let mut lines = list.lines.iter();
+        let same = lines.find(|(old, _)| now(old));
+        same.map(|(old, line)| (old.clone(), line.clone()))
+    };
+    edit_file(receipt, &spot, &PLAIN, |text, _| {
         // Also a line that the person has changed since is enough.
         let there = text.lines().any(|l| l == line);
         if there || known.is_some() && text.contains(MARK) {
@@ -303,9 +323,14 @@ fn add_line(receipt: &Receipt, shell: &Path, bin: &Path) -> Result<()> {
         };
         let ours = Line {
             text: format!("{end}\n{line}\n"),
-            created: known.as_ref().map_or(created, |k| k.created),
+            created: known.as_ref().map_or(created, |(_, k)| k.created),
         };
-        let noted = receipt.note(|list| list.lines.insert(shell.into(), ours.clone()));
+        let noted = receipt.note(|list| {
+            if let Some((old, _)) = &known {
+                list.lines.remove(old);
+            }
+            list.lines.insert(spot.place().into(), ours.clone())
+        });
         noted.map_err(|e| e.to_string())?;
         Ok(Edit::Write(
             format!("{text}{}", ours.text),
@@ -341,11 +366,11 @@ fn take_line(
     say: &mut dyn FnMut(bool, String),
 ) -> Result<()> {
     let at = shell.display();
-    if shell.exists() {
+    if is_there(shell) {
         // What the line does, for a person who wrote another one from it.
         let path = line.text.split('"').nth(1).unwrap_or(MARK);
         let path = path.strip_suffix(":$PATH").unwrap_or(path);
-        let edited = edit_file(receipt, shell, &PLAIN, |text, _| {
+        let without = |text: &str, _: &_| {
             let same = |l: &&str| l.contains(MARK) || l.contains(path);
             Ok(match without_line(text, &line.text) {
                 Some(text) => Edit::Write(text, Outcome::Updated),
@@ -354,7 +379,8 @@ fn take_line(
                     None => Edit::Write(text.into(), Outcome::Unchanged),
                 },
             })
-        });
+        };
+        let edited = Spot::of(shell).and_then(|spot| edit_file(receipt, &spot, &PLAIN, without));
         match edited {
             Err(e) => {
                 say(
@@ -392,7 +418,7 @@ fn remember(receipt: &Receipt, store: &Store, origin: &str) -> Result<()> {
 async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
-    let mut stays = connect::leave(store, homes, &receipt).await?;
+    let mut stays = connect::leave(store, homes, &receipt).await?.stays;
     if stays {
         return Err(Error::invalid(
             "Zack stays for now, because it is not disconnected yet. See above, then run this again",
@@ -408,12 +434,12 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
         take_line(&receipt, shell, line, &mut say)?;
     }
     clear_staging(&receipt)?;
-    for left in &receipt.list().unfinished {
-        say(true, format!("{} is still there", left.display()));
-    }
     let files = receipt.list().files.clone();
     for (app, _) in files.iter().filter(|(_, placed)| placed.what == What::App) {
         take_app(&receipt, app, &mut say)?;
+    }
+    for left in &receipt.list().unfinished {
+        say(true, format!("{} is still there", left.display()));
     }
     receipt.take(What::Server, &mut say)?;
     if !connect::sweep(store.home())? {
@@ -449,12 +475,30 @@ fn take_app(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) ->
     if app.extension().is_none() && receipt.state(app) == State::Ours {
         // It takes its icons and menu entries along.
         let _ = Command::new(app).arg("--uninstall-linux").output();
-    } else if is_zack(app) && is_sealed(app) {
+    } else if app.is_dir() && !app.is_symlink() {
+        return take_bundle(receipt, app, say);
+    }
+    receipt.take_one(app, "app", say)
+}
+fn take_bundle(receipt: &Receipt, app: &Path, say: &mut dyn FnMut(bool, String)) -> Result<()> {
+    if is_zack(app) && is_sealed(app) {
         // A later one from the disk image is as Zack made it, too.
         let now = tree_digest(app).at(app.display())?;
         receipt.expect(What::App, app, &now)?;
     }
-    receipt.take_one(app, "app", say)
+    let staging = app.with_file_name(unique());
+    receipt.note(|list| list.unfinished.insert(staging.clone()))?;
+    let ours = |now: &str| receipt.wrote(app, now);
+    let moved = fs::create_dir(&staging).and_then(|()| shift(app, &staging.join(OVER), &ours));
+    clear_staging(receipt)?;
+    match moved {
+        // One that somebody changed is named there, and it is theirs from now on.
+        Ok(_) => receipt.take_one(app, "app", say),
+        Err(e) => {
+            say(true, format!("The app is still in {}: {e}", app.display()));
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

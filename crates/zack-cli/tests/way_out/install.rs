@@ -4,7 +4,7 @@ use super::{
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
-use std::{fs, os::unix::fs::symlink};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 const APP: &str = "apps/Zack.app";
 impl Life {
@@ -259,6 +259,35 @@ fn two_installs_at_once_and_one_that_died_leave_one_whole_app() {
     assert!(life.left().is_empty(), "{:?}", life.left());
 }
 
+/// Stopped for real, in the middle of writing the command. No name is a guess: the list has it.
+#[test]
+fn half_of_a_file_is_on_the_list_before_it_is_on_the_disk() {
+    for again in [&[][..], &["--uninstall"]] {
+        let mut life = Life::new("Linux", &[]);
+        let big = life.home.with_extension("big");
+        fs::write(&big, vec![b'x'; 1 << 20]).unwrap();
+        // The system ends a program that writes a longer file than this.
+        let line = "ulimit -f 64; exec \"$0\" setup install \"$1\" --bin \"$HOME/.local/bin\" \
+                    --apps \"$HOME/apps\" --shell \"$HOME/.profile\" --origin http://127.0.0.1:1";
+        let zack = env!("CARGO_BIN_EXE_zack");
+        let ended = life.run(Command::new("sh").args(["-c", line, zack]).arg(&big));
+        fs::remove_file(&big).unwrap();
+        assert!(!ended);
+        let half = life.left().into_iter().find(|p| p.ends_with(".tmp"));
+        let half = half.unwrap_or_else(|| panic!("{}", life.story));
+        assert!(life.read(".config/zack/receipt.json").contains(&half));
+        if again.is_empty() {
+            life.ok(again);
+        } else {
+            assert!(life.no(again).contains("Run the install line once"));
+            life.ok(&[]);
+        }
+        assert!(!life.home.join(&half).exists(), "{}", life.story);
+        life.ok(&["--uninstall"]);
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
+}
+
 /// Some computers have the home folders on another disk, behind a link.
 #[test]
 fn a_home_behind_a_link_is_a_home() {
@@ -332,4 +361,38 @@ fn an_app_from_the_disk_image_is_replaced_and_a_changed_one_is_not() {
     let said = life.no(&[]);
     assert!(said.contains("is another app"), "{said}");
     assert!(life.home.join(info).exists());
+}
+
+/// A whole app takes a while to delete. Whoever is stopped halfway has no half app in its place,
+/// and the next run finishes without asking who changed it.
+#[test]
+fn half_of_a_deleted_app_is_finished_by_the_next_run() {
+    for update in [false, true] {
+        let mut life = Life::new("Darwin", &[]);
+        life.ok(&[]);
+        let app = life.home.join(APP);
+        let locked = |at: &Path| at.join("Contents/Resources");
+        // This folder cannot be emptied, so the deletion stops there.
+        chmod(&locked(&app), 0o555);
+        let args = if update { &[][..] } else { &["--uninstall"] };
+        let done = life.script(args);
+        assert_eq!(done, update, "{}", life.story);
+        let apps = fs::read_dir(life.home.join("apps")).unwrap();
+        let rest = apps.map(|e| e.unwrap().path());
+        let rest = rest.into_iter().find(|p| *p != app).unwrap();
+        assert_eq!(app.exists(), update);
+        assert!(rest.join("over.app").exists());
+        assert!(
+            life.read(".config/zack/receipt.json")
+                .contains(rest.to_str().unwrap())
+        );
+        if !update {
+            assert!(life.said.contains(rest.to_str().unwrap()), "{}", life.said);
+        }
+        chmod(&locked(&rest.join("over.app")), 0o755);
+        life.ok(&[]);
+        assert!(!rest.exists() && app.join("Contents/Info.plist").exists());
+        life.ok(&["--uninstall"]);
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
 }
