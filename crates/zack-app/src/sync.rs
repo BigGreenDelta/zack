@@ -1447,7 +1447,6 @@ async fn find(
             && same(&logins.borrow())
         {
             let items = answer["data"]["items"].as_array();
-            let items = items.or_else(|| answer["items"].as_array());
             let hit = |h: &Value| {
                 let (kind, id) = h["source"]["ref"].as_str()?.split_once(':')?;
                 Some((kind.to_owned(), id.to_owned()))

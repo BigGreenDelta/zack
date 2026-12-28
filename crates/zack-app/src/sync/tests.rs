@@ -352,7 +352,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}});
         let hits = [format!("issue:{I1}"), "page:unknown".into(), "x".into()];
         let items: Vec<Value> = hits.iter().map(|id| hit(id)).collect();
-        (200, json!({"data": {"items": items, "total_count": 3}}))
+        (
+            200,
+            json!({"data": {"items": items, "total_count": 3}, "seq": f.rev.to_string()}),
+        )
     } else if f.down {
         (503, json!({"error": {"code": "unavailable"}}))
     } else if f.refuse {

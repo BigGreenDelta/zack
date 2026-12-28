@@ -189,8 +189,9 @@ pub(crate) type Row = (String, Id, i64, String, Time, Option<String>, Vec<i64>);
 /// An object without ranks, its rank by exact words and its rank by meaning.
 pub(crate) type Found = (Row, Option<i64>, Option<i64>);
 
-/// The 100 best objects by exact words and the 100 best by meaning. A rank is given only after everything hidden is gone, so what is hidden can
-/// neither take a place nor push another object out of the list.
+/// The 100 best objects by exact words and the 100 best by meaning. A rank is given only
+/// after everything hidden is gone, so what is hidden can neither take a place nor push
+/// another object out of the list.
 ///
 /// Row security keeps Postgres from using a text index here. `search_postings` finds the
 /// words, and only what matched is looked up. A page stands before a fact with the same text.
