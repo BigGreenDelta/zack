@@ -46,7 +46,7 @@ static COMMANDS: &[Command] = &[
         act(s, tx, Act::NewProject)
     }),
     line("File"),
-    item("File", "Connect a Workspace…", "", |s, tx| {
+    item("File", "Use Another Server…", "", |s, tx| {
         act(s, tx, Act::Connect)
     }),
     item("View", "Search or Run…", "k", |s, tx| {
@@ -61,7 +61,8 @@ static COMMANDS: &[Command] = &[
             },
         );
     }),
-    item("View", "Collapse or Expand Sidebar", "b", |s, tx| {
+    // `[` does the same. ⌘B is bold.
+    item("View", "Collapse or Expand Sidebar", "", |s, tx| {
         act(s, tx, Act::Mini)
     }),
     item("View", "Theme…", "", |s, tx| act(s, tx, Act::ThemePicker)),
@@ -105,6 +106,12 @@ static COMMANDS: &[Command] = &[
 
 /// Commands never animate. The next frame shows the result.
 fn act(s: &mut State, tx: &mut Tx, a: Act) {
+    // The first screen has no workspace to do anything in.
+    let anywhere = matches!(a, Act::Connect | Act::ThemePicker | Act::OpenUrl(_));
+    if s.welcome.is_some() && !anywhere {
+        s.say("Sign in first", crate::state::ToastAct::None);
+        return s.arm(tx);
+    }
     s.pointer = false;
     tx.instant();
     s.run(a, tx);
@@ -189,12 +196,21 @@ mod tests {
             assert!(spec.parse::<rune::Shortcut>().is_ok(), "{spec}");
         }
     }
+    /// The menu bar takes its keys before any field does.
+    #[test]
+    fn no_command_takes_a_key_of_writing() {
+        for c in COMMANDS {
+            let (_, key) = split(c.key);
+            // Bold, italic, underline, code, strike, undo, redo, duplicate, and the clipboard.
+            let writes = !key.is_empty() && "biuesxzydacv".contains(key);
+            assert!(!writes, "{}", c.title);
+        }
+    }
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn without_a_menu_bar_the_keys_work_in_the_window() {
         let mut s = State::mock();
         assert!(press(&mut s, '3', false) && s.screen == Screen::Issues);
-        assert!(press(&mut s, 'b', false) && s.mini);
         assert!(press(&mut s, 'k', false) && matches!(s.ov, Some(Overlay::Palette { .. })));
         assert!(press(&mut s, 'k', false) && s.ov.is_none());
         assert!(press(&mut s, 'n', false) && matches!(s.ov, Some(Overlay::NewIssue)));
@@ -209,5 +225,15 @@ mod tests {
             assert_eq!(s.shell.zoom(), zoom, "{key}");
         }
         assert!(!press(&mut s, 'j', false));
+    }
+    #[test]
+    fn the_first_screen_opens_nothing_of_a_workspace() {
+        for c in COMMANDS.iter().filter(|c| matches!(c.menu, "File" | "Go")) {
+            let (mut s, mut tx) = (State::welcome(None, None), Tx::default());
+            (c.run)(&mut s, &mut tx);
+            assert!(s.welcome.is_some() && !s.holding(), "{}", c.title);
+            assert!(matches!(s.ov, None | Some(Overlay::Connect)), "{}", c.title);
+            assert_eq!(s.screen, Screen::Inbox, "{}", c.title);
+        }
     }
 }

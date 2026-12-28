@@ -173,6 +173,12 @@ def small(size, columns, gap, metal=0.0):
     return Image.fromarray((np.clip(img, 0, 1) * 255 + .5).astype(np.uint8), "RGBA")
 
 
+def square(pieces):
+    """Without the plate, up to all four corners, for systems that cut the corners themselves."""
+    ground, tiles, lit = pieces
+    return picture(over(over(ground, tiles, TILES), lit, ONE)).convert("RGB")
+
+
 def whole(pieces, day=False):
     """The finished icon on its plate, with a hairline along the edge, brighter above."""
     ground, tiles, lit = pieces

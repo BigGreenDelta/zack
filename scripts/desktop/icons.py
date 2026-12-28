@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws the app icon and makes every icon file from it.
 
-    python3 scripts/desktop/icons.py            write docs/brand and crates/zack-app/assets/icon
+    python3 scripts/desktop/icons.py            write docs/brand and the icons of the app and the web
     python3 scripts/desktop/icons.py --check    fail if a file is missing or not from this drawing
 
 A scaled picture of metal tiles is mud below 100 pixels, so those sizes are drawn for their pixels.
@@ -23,6 +23,7 @@ import icon_art as art  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 BRAND = ROOT / "docs/brand"
 OUT = "crates/zack-app/assets/icon"
+WEB = "crates/zack-server/src/web"
 # The name a Linux desktop looks the icon up by, the one `zack-app --install-linux` registers.
 LINUX = "zack-app"
 
@@ -212,7 +213,10 @@ def files():
     yield "docs/brand/app-icon-light-1024.png", png(art.whole(day, day=True))
     vector = svg(full)
     yield "docs/brand/app-icon.svg", vector
-    yield "docs/brand/favicon.ico", ico(full, FAVICON)
+    yield f"{WEB}/favicon.ico", ico(full, FAVICON)
+    yield f"{WEB}/apple-touch-icon.png", png(scaled(art.square(night), 180))
+    for size in (192, 512):
+        yield f"{WEB}/icon-{size}.png", png(scaled(full, size))
     yield f"{OUT}/zack.icns", icns(full)
     yield f"{OUT}/zack.ico", ico(full, ICO)
     yield f"{OUT}/notification-icon.png", png(drawn(144))

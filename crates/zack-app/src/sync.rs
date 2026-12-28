@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 use tokio::sync::{Notify, mpsc as chan, watch};
-use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
+use zack_proto::{Id, Seq};
 
 /// Worker to UI.
 pub enum News {
@@ -33,6 +33,8 @@ pub enum News {
         text: String,
     },
     Say(String),
+    /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
+    Refused(String),
     /// Text the last window of this login left behind, right after the first list.
     Drafts(Option<Value>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
@@ -41,8 +43,6 @@ pub enum News {
 enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>, Seen),
-    /// Never queued: a key value goes to the server now or not at all.
-    Key(KeyName, Secret),
     Retry(String, String),
     Keep(String, bool),
     Undo(Vec<String>),
@@ -104,10 +104,10 @@ impl Seen {
 /// The UI's end of the worker.
 pub struct Handle {
     pub origin: String,
-    /// Requests carry an installation proof, so the server takes key values from us.
-    pub bound: bool,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
+    /// What the last sign-in left open about the agents on this computer.
+    pub agents: Option<String>,
     tx: chan::UnboundedSender<Cmd>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
@@ -120,7 +120,10 @@ pub struct Handle {
 }
 impl Handle {
     fn submit(&mut self, cmd: Cmd) {
-        let urgent = matches!(&cmd, Cmd::Write(..) | Cmd::Retry(..) | Cmd::Undo(..));
+        let urgent = matches!(
+            &cmd,
+            Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..)
+        );
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
             if urgent {
@@ -205,9 +208,6 @@ impl Handle {
         self.submit(Cmd::Write(write, replaces, seen));
         key
     }
-    pub fn save_key(&mut self, name: KeyName, value: Secret) {
-        self.submit(Cmd::Key(name, value));
-    }
     pub fn retry(&mut self, key: String) -> String {
         let new_key = uuid::Uuid::new_v4().to_string();
         self.submit(Cmd::Retry(key, new_key.clone()));
@@ -253,7 +253,7 @@ impl Handle {
 
 pub const MISMATCH: &str =
     "Credentials do not match this workspace identity — reconnect or restart Zack";
-pub const SIGNED_OUT: &str = "Not signed in. Run zack connect again.";
+pub const SIGNED_OUT: &str = "Your sign-in has ended. What you changed waits on this device.";
 pub const UNCONFIRMED: &str = "The server did not confirm this sign-in.";
 
 /// What a proof in the store stands for: whoami named exactly this workspace, actor and connection,
@@ -290,7 +290,7 @@ pub fn canonical_origin(url: &str) -> Result<String, String> {
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map_or_else(|| "this".into(), |u| u.origin().ascii_serialization());
     let bad = |why: &str| format!("Cannot use {shown} as the Zack URL. {why}");
-    let example = "Example: https://zack.artesiana.de";
+    let example = "Example: https://zack.example.com";
     let parsed = parsed.ok_or_else(|| bad(example))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(bad("Leave out user name and password."));
@@ -304,7 +304,7 @@ pub fn canonical_origin(url: &str) -> Result<String, String> {
     Ok(parsed.origin().ascii_serialization())
 }
 /// Never follows a redirect, and speaks plain HTTP to this machine only.
-fn http_client(origin: &str) -> Result<reqwest::Client, String> {
+pub fn http_client(origin: &str) -> Result<reqwest::Client, String> {
     let url = Url::parse(origin).map_err(|e| e.to_string())?;
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -337,7 +337,8 @@ pub struct Login {
     pub profile: Option<Profile>,
 }
 impl Login {
-    /// The profile file `zack connect` writes. The app reads it and never writes it.
+    /// A profile file: the person's own, which `signin` writes and renews, or one named by a flag,
+    /// which belongs to the CLI and is only read here.
     pub fn from_profile(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let v: Value =
@@ -540,10 +541,11 @@ pub fn start(
         return Err(format!("{} belongs to another login", file.display()));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
+    let profile = login.profile.as_ref();
+    let agents = profile.and_then(|p| crate::signin::still_open(&p.path));
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
-    let bound = login.key.is_some();
     let hurry = Arc::new(Notify::new());
     let hurried = hurry.clone();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -560,8 +562,8 @@ pub fn start(
         .map_err(|e| e.to_string())?;
     Ok(Handle {
         origin,
-        bound,
         legacy: legacy.unwrap_or_default(),
+        agents,
         tx,
         hurry,
         rx,
@@ -581,7 +583,6 @@ struct Worker {
     seen: u64,
     cmds: chan::UnboundedReceiver<Cmd>,
     hurry: Arc<Notify>,
-    deferred: Vec<Cmd>,
     rejected: Vec<News>,
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, String>,
@@ -668,7 +669,6 @@ impl Worker {
             seen: 0,
             cmds,
             hurry,
-            deferred: Vec::new(),
             rejected: Vec::new(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
@@ -719,12 +719,30 @@ impl Worker {
     /// Take over what the profile file has now, once the server confirmed whose it is. Every request
     /// comes after this. False when the credentials are not those of this replica. Shows nothing yet.
     async fn admit(&mut self) -> Res<bool> {
+        let file = self.login.profile.as_ref().map(|p| p.path.clone());
+        if let Some(file) = &file {
+            let http = self.http.clone();
+            self.receiving(crate::signin::renew(&http, file, None))
+                .await;
+        }
         let Some(new) = self.login.reload().filter(|_| self.owned()) else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
             let http = self.http.clone();
-            let confirmed = self.receiving(new.confirm(&http)).await;
+            let mut new = new;
+            let mut confirmed = self.receiving(new.confirm(&http)).await;
+            // The clock may be wrong, or the server ended this token early.
+            if matches!(&confirmed, Err(Fail::No(e)) if signed_out(e))
+                && let Some(file) = &file
+            {
+                self.receiving(crate::signin::renew(&http, file, Some(&new.token)))
+                    .await;
+                if let Some(next) = self.login.reload().filter(|n| n.token != new.token) {
+                    new = next;
+                    confirmed = self.receiving(new.confirm(&http)).await;
+                }
+            }
             if matches!(confirmed, Ok(None) | Err(Fail::No(_))) {
                 self.disprove(&new);
             }
@@ -895,28 +913,18 @@ impl Worker {
                 () = self.hurry.notified() => {
                     // All of them, whatever is on screen by now: nobody tells us about them again.
                     while let Ok(c) = self.cmds.try_recv() {
-                        self.meanwhile(c).await;
+                        self.meanwhile(c);
                     }
                 }
             }
         }
     }
-    /// A command that arrives while a request is on its way.
-    async fn meanwhile(&mut self, c: Cmd) {
-        match c {
-            // A key needs its own live authorization after this round.
-            Cmd::Key(..) => self.deferred.push(c),
-            // Behind a closed window too, what somebody typed goes to the disk and waits for no answer.
-            Cmd::Write(p, replaces, seen) if !self.shown => {
-                self.seen += 1;
-                self.write_down(p, replaces, seen);
-            }
-            Cmd::Drafts(_) | Cmd::Settle(_) => Box::pin(self.take(c)).await,
-            _ if !self.shown => self.deferred.push(c),
-            _ => {
-                Box::pin(self.take(c)).await;
-                self.stale = true;
-            }
+    /// A command that arrives while a request is on its way. It is on the disk at once, and the round
+    /// after this one asks the server.
+    fn meanwhile(&mut self, c: Cmd) {
+        if self.note(c) && self.shown {
+            self.stay_open(&Ok(self.login.reload().is_some()));
+            self.stale = true;
         }
     }
 
@@ -943,10 +951,6 @@ impl Worker {
                 }
             }
             self.link();
-            for cmd in std::mem::take(&mut self.deferred) {
-                self.take(cmd).await;
-                self.stale = true;
-            }
             // An edit may have arrived after the last flush, during the pull.
             if self.seen != seen {
                 continue;
@@ -1137,100 +1141,92 @@ impl Worker {
         self.undrafted.is_none()
     }
 
-    async fn take(&mut self, c: Cmd) {
-        if let Cmd::Drafts(d) = c {
-            self.undrafted = Some(d);
-            self.store_rest();
-            return;
-        }
-        if let Cmd::Settle(answer) = c {
-            let stored = self.store_rest();
-            let why = self.unsaved.take();
-            let _ = answer.send(match why {
-                None if stored => Ok(()),
-                why => Err(why.unwrap_or_else(|| UNSAVED.into())),
-            });
-            return;
+    /// What a command changes is on the disk before this returns, and the next command waits until
+    /// then. The store belongs to whoever did it, also after the login ended, and nothing leaves it
+    /// before the server confirmed that login. So nobody is asked first, and no command waits in the
+    /// memory of this process for an answer. False if there is nothing for the server in it.
+    fn note(&mut self, c: Cmd) -> bool {
+        match c {
+            Cmd::Drafts(d) => {
+                self.undrafted = Some(d);
+                self.store_rest();
+                return false;
+            }
+            Cmd::Settle(answer) => {
+                let stored = self.store_rest();
+                let why = self.unsaved.take();
+                let _ = answer.send(match why {
+                    None if stored => Ok(()),
+                    why => Err(why.unwrap_or_else(|| UNSAVED.into())),
+                });
+                return false;
+            }
+            Cmd::Vault(open) => self.vault_open = open,
+            Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
+            Cmd::Undo(keys) => self.undo(keys),
+            Cmd::Retry(key, new_key) => {
+                let done = self.store.retry(&key, &new_key);
+                self.noted(done);
+            }
+            // Text the disk refused was never there. Then there is nothing to take away either.
+            Cmd::Keep(key, kept) => {
+                let done = self.store.keep(&key, kept).map(|found| found || kept);
+                self.noted(done);
+            }
         }
         self.seen += 1;
-        // The store belongs to whoever typed this, also after the login ended, and nothing leaves it
-        // before the server confirmed that login. So a write is on the disk before anybody is asked.
-        let left = if let Cmd::Write(p, replaces, seen) = c {
-            self.write_down(p, replaces, seen);
-            None
-        } else {
-            Some(c)
-        };
-        // The next round asks the server before it sends anything. A key value leaves at once, and a
-        // locked window first needs the right login back.
-        let admitted = if self.locked || matches!(left, Some(Cmd::Key(..))) {
-            self.admit().await
-        } else {
-            Ok(self.login.reload().is_some())
-        };
-        let Some(c) = left else {
-            if !matches!(admitted, Ok(true)) {
-                self.lock(refusal(&admitted).into());
-                self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
-            }
-            return;
-        };
-        match (&admitted, &c) {
-            (Ok(true), _) => {}
-            (Err(Fail::Later(_) | Fail::Reset), Cmd::Key(name, _)) if !self.locked => {
-                let why = refusal(&admitted);
-                return self.tell(News::Say(format!("{name} was not saved. {why}")));
-            }
-            _ => {
-                self.lock(format!("Not saved. {}", refusal(&admitted)));
-                self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
-                return;
-            }
-        }
-        let write = match c {
-            Cmd::Vault(open) => {
-                self.vault_open = open;
-                return;
-            }
-            Cmd::Key(name, value) => {
-                return match self.save_key(name, value).await {
-                    Ok(text) => self.tell(News::Say(text)),
-                    Err(text) => {
-                        self.disprove(&self.login.clone());
-                        self.lock(text);
-                    }
-                };
-            }
-            Cmd::Undo(mut keys) => {
-                if keys.is_empty() {
-                    return;
-                }
-                keys.retain(|k| {
-                    let at = self.unstored.iter().position(|(p, ..)| p.key == *k);
-                    at.map(|n| self.unstored.remove(n)).is_none()
-                });
-                if keys.is_empty() {
-                    return self.tell(News::Say("Unsent changes cancelled".into()));
-                }
-                let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-                    Ok(true) => "Undo queued",
-                    Ok(false) => "Unsent changes cancelled",
-                    Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
-                    Err(_) => "Undo failed. Check disk space and try again.",
-                };
-                return self.tell(News::Say(msg.into()));
-            }
-            Cmd::Write(..) | Cmd::Settle(_) | Cmd::Drafts(_) => return,
-            Cmd::Retry(key, new_key) => self.store.retry(&key, &new_key),
-            // Text the disk refused was never there. Then there is nothing to take away either.
-            Cmd::Keep(key, kept) => self.store.keep(&key, kept).map(|found| found || kept),
-        };
-        match write {
-            Err(_) => self.tell(News::Say(UNSAVED.into())),
+        true
+    }
+    fn noted(&mut self, done: rusqlite::Result<bool>) {
+        match done {
+            Err(_) => self.refused(UNSAVED),
             Ok(false) => self.tell(News::Say(
                 "That edit is no longer waiting for retry.".into(),
             )),
             Ok(true) => {}
+        }
+    }
+    /// The disk did not take it. Whoever leaves now hears it before the window is gone.
+    fn refused(&mut self, why: &str) {
+        self.unsaved = Some(why.into());
+        self.tell(News::Refused(why.into()));
+    }
+    fn undo(&mut self, mut keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+        keys.retain(|k| {
+            let at = self.unstored.iter().position(|(p, ..)| p.key == *k);
+            at.map(|n| self.unstored.remove(n)).is_none()
+        });
+        if keys.is_empty() {
+            return self.tell(News::Say("Unsent changes cancelled".into()));
+        }
+        let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
+            Ok(true) => "Undo queued",
+            Ok(false) => "Unsent changes cancelled",
+            Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
+            Err(_) => return self.refused("Undo failed. Check disk space and try again."),
+        };
+        self.tell(News::Say(msg.into()));
+    }
+    async fn take(&mut self, c: Cmd) {
+        if !self.note(c) {
+            return;
+        }
+        // A locked window first needs the right login back. Otherwise the next round asks the server.
+        let admitted = if self.locked {
+            self.admit().await
+        } else {
+            Ok(self.login.reload().is_some())
+        };
+        self.stay_open(&admitted);
+    }
+    /// Closes the window unless this login may have it.
+    fn stay_open(&mut self, admitted: &Res<bool>) {
+        if !matches!(admitted, Ok(true)) {
+            self.lock(refusal(admitted).into());
+            self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
         }
     }
 
@@ -1263,8 +1259,7 @@ impl Worker {
                     }
                     let rev = own_revision(&p, &v);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
-                    self.leases_dirty |=
-                        p.op.starts_with("key.") || p.input["reply"]["type"] == "release_with_key";
+                    self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(p.key.clone(), e.into());
@@ -1414,7 +1409,6 @@ impl Worker {
         let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
-        // Private key.set has its own typed, memory-only path.
         if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
             let message = if fields["title"]
@@ -1435,56 +1429,6 @@ impl Worker {
         let (login, http) = (self.login.clone(), self.http.clone());
         self.receiving(login.post(&http, &p.op, Some(attempt), restores, body))
             .await
-    }
-
-    /// One try, held in memory only. Returns what to tell the person, as an error when the server
-    /// refused the login itself.
-    async fn save_key(&mut self, name: KeyName, value: Secret) -> Result<String, String> {
-        let what = name.to_string();
-        // Checked before the value is written into a request at all, and again for its address.
-        if let Err(e) = canonical_origin(&self.login.origin) {
-            return Ok(format!("{what} was not saved. {e}"));
-        }
-        // Revision 0 only ever adds. Replacing a key would end the access of every agent using it.
-        let input = KeySetInput {
-            r#ref: name,
-            expected: Rev::from(0),
-            value,
-        };
-        // Room for the longest value with every byte escaped, so growing leaves no copy behind.
-        let mut body = Vec::with_capacity(64 * 1024);
-        if serde_json::to_writer(&mut body, &input).is_err() {
-            return Ok(format!("{what} was not saved"));
-        }
-        drop(input);
-        let key = uuid::Uuid::new_v4().to_string();
-        let (login, http) = (self.login.clone(), self.http.clone());
-        Ok(
-            match self
-                .receiving(login.post(&http, "key.set", Some(&key), None, body))
-                .await
-            {
-                Ok(_) => format!("{what} is in the vault"),
-                Err(Fail::No(e)) => match e["code"].as_str() {
-                    Some("stale_revision") => {
-                        format!("{what} already exists. Nothing was changed.")
-                    }
-                    Some("forbidden") => match self.recheck().await {
-                        Ok(()) => format!("{what} was not saved, you may not write there."),
-                        Err(Fail::Lost(why)) => return Err(format!("{what} was not saved. {why}")),
-                        Err(_) => format!("{what} was not saved. {UNCONFIRMED}"),
-                    },
-                    Some("unauthenticated") => {
-                        return Err(format!("{what} was not saved. {SIGNED_OUT}"));
-                    }
-                    _ => format!(
-                        "{what} was not saved: {}",
-                        e["message"].as_str().unwrap_or("the server refused it")
-                    ),
-                },
-                Err(_) => format!("No answer for {what}. Look in the vault before you try again."),
-            },
-        )
     }
 
     /// Whether the server confirmed this login for the rows the store has.
@@ -1577,7 +1521,11 @@ impl Worker {
                         return Err(invalid());
                     }
                     self.leases_dirty |= deltas.iter().any(|d| match d {
-                        Delta::Upsert(row) => row.kind == "key_collection",
+                        // A release in the browser changes the request only.
+                        Delta::Upsert(row) => {
+                            row.kind == "key_collection"
+                                || row.kind == "request" && row.data["kind"] == "key"
+                        }
                         Delta::Remove { kind, .. } => kind == "key_collection",
                     });
                     if saved_restores.is_some() && page.restores != saved_restores {
@@ -2550,16 +2498,27 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .flatten()
                 .filter_map(|v| v["ref"].as_str())
         };
+        // The page in the browser cuts long texts and sends here for the rest of them.
+        let work = || {
+            let done = b["success"]
+                .as_str()
+                .map(|text| format!("Finished when: {text}"));
+            [s(&b["need"]), s(&b["reason"]), done.unwrap_or_default()]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
         let (q, cx, opts, keys) = match kind {
             AskKind::Handoff if refs().next().is_none() => (
                 s(&card["summary"]),
-                s(&b["need"]),
+                work(),
                 vec![opt("Approve".into(), ""), opt("Decline".into(), "")],
                 vec![],
             ),
             AskKind::Handoff => (
                 s(&card["summary"]),
-                s(&b["need"]),
+                work(),
                 vec![
                     opt("Release with key".into(), &format!("{to} starts now")),
                     opt("Release without key".into(), "Work only, no access"),
@@ -2577,7 +2536,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                     .collect();
                 (
                     s(&card["summary"]),
-                    "Values stay in the vault, the agent only gets references.".into(),
+                    format!("{to} {}.", zack_proto::receives(refs().count())),
                     vec![
                         opt("Approve".into(), ""),
                         opt("Decline".into(), "The issue stays blocked"),

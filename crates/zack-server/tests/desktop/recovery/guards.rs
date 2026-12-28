@@ -546,8 +546,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
             s.db.contact(&contact).is_some_and(|c| !c.notes.is_empty())
         })
         .await;
-        proxy.abort();
-        assert!(proxy.await.unwrap_err().is_cancelled());
+        disconnect(&mut ui, proxy, &login, &file).await;
         ui.state
             .apply(Act::Contact(ContactAct::Open(contact.clone())));
         ui.state
@@ -642,14 +641,7 @@ fn paragraph(ui: &mut Window, index: usize, text: &str) {
 /// Then fail every read-back, restart, and save a different paragraph.
 #[tokio::test]
 async fn words_survive_every_wait_and_a_restart_before_read_back() {
-    for point in [
-        "/whoami",
-        "/key.set",
-        "/page.save",
-        "answer",
-        "/sync",
-        "/sync?since=0&",
-    ] {
+    for point in ["/whoami", "/page.save", "answer", "/sync", "/sync?since=0&"] {
         let stack = Stack::new().await;
         stack.issue("Alpha").await;
         let page = Id::new_v4();
@@ -673,10 +665,6 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
                 drop(ui);
                 ui = window(&login, &file);
             }
-            "/key.set" => ui.state.live.as_mut().unwrap().save_key(
-                "payments/TEST_KEY".parse().unwrap(),
-                zack_proto::Secret::new("placeholder".into()).unwrap(),
-            ),
             _ => {
                 if point == "/sync?since=0&" {
                     // Invalidate the delta so the worker must make a second request.
@@ -693,7 +681,7 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
             s.db.page("notes").is_some() && rules.lock().unwrap().waiting > 0
         })
         .await;
-        if matches!(point, "/whoami" | "/key.set") {
+        if point == "/whoami" {
             paragraph(&mut ui, 0, "Mine first");
         }
         edit_title(&mut ui, "Z-1", "During wait");

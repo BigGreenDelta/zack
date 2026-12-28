@@ -53,6 +53,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
+| `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` makes the Mac download the main button. Until then `/download` leads with the command, which opens without a warning |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
@@ -132,7 +133,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
-   Rehearse the domain move too, with a spare name such as `zack-next.artesiana.de`: attach it to one service, move it to the other, and time the DNS change and certificate. I could not verify whether Railway accepts a name on the new service while the old one still holds it.
+   Rehearse the domain move too, with a spare name such as `zack-next.example.com`: attach it to one service, move it to the other, and time the DNS change and certificate. I could not verify whether Railway accepts a name on the new service while the old one still holds it.
 
    Lower the TTL of the `zack` CNAME at Cloudflare to 60 s a day ahead.
 
@@ -191,7 +192,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
    - A member without access cannot see a private item, using the runtime login.
    - Ten pages and ten issues match v1 by eye.
 
-9. **Switch.** Move `zack.artesiana.de` from `web` to `zack-v2`, port 3000. Update the CNAME and the verification TXT record at Cloudflare. Set `ZACK_PUBLIC_ORIGIN` to `https://zack.artesiana.de` and let the service restart. Check health on the public name, sign in again, and watch the logs for 15 minutes.
+9. **Switch.** Move `zack.example.com` from `web` to `zack-v2`, port 3000. Update the CNAME and the verification TXT record at Cloudflare. Set `ZACK_PUBLIC_ORIGIN` to `https://zack.example.com` and let the service restart. Check health on the public name, sign in again, and watch the logs for 15 minutes.
 
    v1 sessions and agent OAuth connections do not carry over. People sign in again and agents run `zack connect`. v1 paths that v2 does not serve, such as `/cli/*`, `/install.ps1` and `/mcp.readonly`, stop working. Tell people before step 5.
 
@@ -346,13 +347,15 @@ A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-re
 | File | Content |
 |---|---|
 | `Zack.dmg` | macOS 13 or newer, Apple silicon and Intel. `Zack.app` and a link to Applications |
-| `Zack-macos.zip` | The same `Zack.app`, for scripts and for updates |
-| `Zack-linux-x64.tar.gz` | `Zack/bin`, `Zack/share`. `Zack/bin/zack-app --install-linux` installs it for one person in `~/.local/lib/zack-app/app`, `--uninstall-linux` removes it |
+| `Zack-macos.zip` | The same `Zack.app`, for `/install.sh` and for updates |
+| `Zack-linux-x64.tar.gz` | `Zack/bin`, `Zack/share`. `Zack/bin/zack-app --install-linux` installs it for one person in `~/.local/lib/zack-app/app`, `--uninstall-linux` removes it. `/install.sh` uses this archive |
 | `Zack-linux-x64.AppImage` | The app in one file |
 | `Zack-linux-x64.tar.zst`, `latest.json` | For the updater only |
-| `zack-<target>` | The bare command that `/install.sh` downloads |
+| `zack-<target>` | The bare command, which `/install.sh` uses on a Linux machine without a screen |
 | `SHA256SUMS` | Checksums of all of them |
-| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, raw and in OpenSSH's format, which a stock Mac can check |
+| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, for OpenSSL 3 and for `ssh-keygen`, because a stock Mac has no OpenSSL that knows Ed25519 |
+
+Publish a release with these files before you deploy a server whose pages name them.
 
 The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both. Windows is not part of the release yet: its package is built and tested there and published with a later version.
 
@@ -387,6 +390,6 @@ base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 - **A draft that broke off** while its files were uploaded is never continued. Delete the draft, keep the tag, and run the failed job again.
 - Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
-- `/download` offers exactly what the workflow builds: the app and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow. `zack-cli` refuses to compile outside Unix, so Windows gets the app first.
+- `/download` offers exactly what the workflow builds: the app for Mac and Linux, and the command for Linux x86-64 and both kinds of Mac. It says that Windows comes with the next version. There is no Linux ARM64 build. A test compares the page with the workflow. `zack-cli` refuses to compile outside Unix, so Windows gets the app first.
 - For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
 - On Linux the app needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and, on X11, `libxkbcommon-x11`.
