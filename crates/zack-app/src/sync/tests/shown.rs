@@ -214,6 +214,8 @@ fn a_reply_belongs_to_the_version_it_was_written_for() {
     d.enter();
     d.ignored(REREAD);
     assert_eq!(d.ui.state.reply["i2"].text, "yes");
+    let said = d.toast().to_owned();
+    assert!(words(&mut d.ui).contains(&said), "the reason is cut");
     d.enter();
     d.ignored(REREAD);
     // The key still down from before sends nothing either, however long it is held.
@@ -494,12 +496,11 @@ fn a_held_key_types_and_moves_but_runs_nothing_twice() {
         d.wait(1.0 / 30.0);
     }
     assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel: 0 })));
-    // Moving and typing go on.
+    // Moving and typing go on. The list starts over at its end.
+    let rows = d.ui.state.result_count();
     d.hold(PhysicalKeyCode::ArrowDown, Key::Down);
-    assert!(!matches!(
-        d.ui.state.ov,
-        Some(Overlay::Palette { sel: 0 }) | None
-    ));
+    assert!(rows > 1 && rows < 60);
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Palette { sel }) if sel == 60 % rows));
     d.hold(PhysicalKeyCode::KeyA, Key::Text("a".into()));
     assert!(d.ui.state.query.text.len() > 20);
 }
