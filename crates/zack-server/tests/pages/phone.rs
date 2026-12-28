@@ -3,7 +3,7 @@
 use super::*;
 
 /// The targets of all links that start like this, in the order of the page.
-fn links(page: &Res, start: &str) -> Vec<String> {
+pub(super) fn links(page: &Res, start: &str) -> Vec<String> {
     let href = format!("href=\"{start}");
     page.body
         .match_indices(&href)
@@ -14,12 +14,12 @@ fn links(page: &Res, start: &str) -> Vec<String> {
         .collect()
 }
 /// The link with this text.
-fn link(page: &Res, text: &str) -> Option<String> {
+pub(super) fn link(page: &Res, text: &str) -> Option<String> {
     let end = page.body.find(&format!("\">{text}</a>"))?;
     let start = page.body[..end].rfind("href=\"")? + 6;
     Some(page.body[start..end].replace("&amp;", "&"))
 }
-fn unescaped(text: &str) -> String {
+pub(super) fn unescaped(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -27,9 +27,10 @@ fn unescaped(text: &str) -> String {
         .replace("&amp;", "&")
 }
 /// What a browser would send for the form with this action: its hidden and filled fields.
-fn filled(page: &Res, action: &str) -> Vec<(String, String)> {
+pub(super) fn filled(page: &Res, action: &str) -> Vec<(String, String)> {
     let start = format!("<form method=\"post\" action=\"{action}\"");
-    let at = page.body.find(&start).expect(action);
+    // The last one: a question has a form for its options before the one for own words.
+    let at = page.body.rfind(&start).expect(action);
     let form = &page.body[at..];
     let form = &form[..form.find("</form>").unwrap()];
     let value = |tag: &str, name: &str| {
@@ -63,7 +64,10 @@ fn filled(page: &Res, action: &str) -> Vec<(String, String)> {
     }
     out
 }
-fn with(mut fields: Vec<(String, String)>, changes: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(super) fn with(
+    mut fields: Vec<(String, String)>,
+    changes: &[(&str, &str)],
+) -> Vec<(String, String)> {
     for (name, value) in changes {
         fields.retain(|(n, _)| n != name);
         fields.push(((*name).into(), (*value).into()));
@@ -71,7 +75,7 @@ fn with(mut fields: Vec<(String, String)>, changes: &[(&str, &str)]) -> Vec<(Str
     fields
 }
 impl Lab {
-    async fn press(&self, path: &str, cookie: &str, fields: &[(String, String)]) -> Res {
+    pub(super) async fn press(&self, path: &str, cookie: &str, fields: &[(String, String)]) -> Res {
         let fields: Vec<_> = fields
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -93,7 +97,7 @@ impl Lab {
         }
         panic!("no end after {first}");
     }
-    async fn text(&self, sql: &str, id: Id) -> String {
+    pub(super) async fn text(&self, sql: &str, id: Id) -> String {
         sqlx::query_scalar(sql)
             .bind(id)
             .fetch_one(&self.pool)
@@ -101,8 +105,9 @@ impl Lab {
             .unwrap()
     }
 }
-fn place(reply: &Res) -> String {
-    reply.header("location").trim_end_matches("#saved").into()
+pub(super) fn place(reply: &Res) -> String {
+    let path = reply.header("location").split(['?', '#']).next().unwrap();
+    path.into()
 }
 
 #[tokio::test]
@@ -116,14 +121,19 @@ async fn an_issue_lives_its_whole_life_on_a_phone() {
     assert_eq!(link(&home, "New").as_deref(), Some("/issues/new"));
     let new = lab.get("/issues/new", &cookie).await.is(200);
     check_page("new issue", &new);
+    assert!(new.body.contains("If empty, the first line of the details"));
     assert!(new.body.contains(" autofocus") && new.body.contains("Codex, agent of mara"));
 
     let blank = filled(&new, "/issues/new");
-    let empty = with(blank.clone(), &[("title", "  "), ("text", "Kept <text>")]);
+    let empty = with(
+        blank.clone(),
+        &[("title", "  "), ("text", " \r\n"), ("priority", "low")],
+    );
     let page = lab.press("/issues/new", &cookie, &empty).await.is(400);
     check_page("new issue, no title", &page);
     assert!(
-        page.body.contains("Give the issue a title.") && page.body.contains("Kept &lt;text&gt;")
+        page.body.contains("Give the issue a title.")
+            && page.body.contains("<option value=\"low\" selected>")
     );
     let old = with(blank.clone(), &[("csrf", "AAAA"), ("title", "Late one")]);
     let page = lab.press("/issues/new", &cookie, &old).await.is(403);
@@ -170,6 +180,7 @@ async fn an_issue_lives_its_whole_life_on_a_phone() {
     let form = lab.get(&edit, &cookie).await.is(200);
     check_page("edit issue", &form);
     let fields = filled(&form, &edit);
+    let second = filled(&lab.get(&edit, &cookie).await.is(200), &edit);
     lab.exec("UPDATE issues SET body='Rewritten by the agent',rev=rev+1 WHERE workspace_id=$1")
         .await;
     let change = with(
@@ -183,10 +194,12 @@ async fn an_issue_lives_its_whole_life_on_a_phone() {
         assert!(page.body.contains(text), "{text}");
     }
     // The same field on both sides asks first and keeps what was typed.
-    let clash = with(fields, &[("text", "Mine")]);
+    let clash = with(second, &[("text", "Mine")]);
     let page = lab.press(&edit, &cookie, &clash).await.is(409);
     check_page("edit issue, clash", &page);
-    assert!(page.body.contains("Somebody else changed the text") && page.body.contains(">\nMine<"));
+    assert!(
+        page.body.contains("Somebody else changed the details") && page.body.contains(">\nMine<")
+    );
     assert_eq!(lab.text(body, id).await, "Rewritten by the agent");
     let sure = filled(&page, &edit);
     lab.press(&edit, &cookie, &sure).await.is(303);
@@ -200,8 +213,18 @@ async fn an_issue_lives_its_whole_life_on_a_phone() {
         lab.press(&say, &cookie, &words),
         lab.press(&say, &cookie, &words)
     );
-    a.is(303);
-    b.is(303);
+    let (a, b) = (a.is(303), b.is(303));
+    assert_eq!(a.header("location"), b.header("location"));
+    // It opens at the comment, which says that it was sent.
+    let sent = a
+        .header("location")
+        .strip_suffix("#saved")
+        .unwrap()
+        .to_owned();
+    let page = lab.get(&sent, &cookie).await.is(200);
+    check_page("comment, sent", &page);
+    let said = page.body.split(" id=\"saved\"").nth(1).unwrap();
+    assert!(said.find("role=\"status\">Sent<") < said.find("On it &lt;now&gt;"));
     let comments = "SELECT count(*) FROM comments WHERE workspace_id=$1";
     assert_eq!(lab.count(comments).await, 1);
     let nothing = with(words.clone(), &[("text", " ")]);
@@ -274,7 +297,11 @@ async fn nobody_writes_through_these_forms_but_the_person_who_opened_them() {
         let open = lab.get(&seen, &theirs).await.is(200);
         let fields = with(
             filled(&open, &action),
-            &[("text", "Typed & kept"), ("status", "done")],
+            &[
+                ("title", "Typed title"),
+                ("text", "Typed <and> kept"),
+                ("status", "done"),
+            ],
         );
         // Somebody else, whatever they send.
         let reply = lab.press(&action, &cookie, &fields).await.is(404);
@@ -302,7 +329,7 @@ async fn nobody_writes_through_these_forms_but_the_person_who_opened_them() {
         check_page("signed out while writing", &gone);
         assert!(gone.body.contains("Send sign-in code"));
         if !action.ends_with("status") {
-            assert!(gone.body.contains("Typed &amp; kept"), "{action}");
+            assert!(gone.body.contains("Typed &lt;and> kept"), "{action}");
         }
     }
     assert_eq!(lab.count(counts).await, before);
@@ -632,7 +659,7 @@ async fn a_long_change_is_approved_at_its_end() {
     // It already shows what changes first, not the whole text twice.
     assert!(card.body.contains("<h2>Text</h2>") && card.body.contains("<ins>New 0 "));
     assert!(!card.body.contains("becomes") && !card.body.contains("Line 60 "));
-    let mut at = link(&card, "Read the whole change");
+    let mut at = link(&card, "Read all of it");
     let (mut all, mut last) = (String::new(), None);
     while let Some(part) = at {
         // Nothing to approve before the end.
@@ -675,6 +702,14 @@ async fn one_answer_leads_to_the_next_question() {
     }
     let home = lab.get("/", &cookie).await.is(200);
     assert!(home.body.contains("Needs you <span class=\"n\">2</span>"));
+    // The bar says so on every page.
+    for path in ["/", "/issues", "/issues/new", "/wiki", "/search"] {
+        let page = lab.get(path, &cookie).await.is(200);
+        assert!(
+            page.body.contains("Inbox <b>2<i> waiting</i></b>"),
+            "{path}"
+        );
+    }
     let path = links(&home, "/approve/").remove(0);
     let page = lab.get(&path, &cookie).await.is(200);
     check_page("question", &page);
@@ -697,10 +732,29 @@ async fn one_answer_leads_to_the_next_question() {
         .await;
     check_page("long question, all of it", &all);
     assert!(!page.body.contains("THE END") && all.body.contains("THE END"));
-    let no = with(filled(&page, &next), &[("action", "option:0")]);
+    assert!(!page.body.contains("value=\"option:"));
+    let no = with(filled(&all, &next), &[("action", "option:0")]);
     lab.press(&next, &cookie, &no).await.is(303);
     let page = lab.get(&next, &cookie).await.is(200);
     assert!(link(&page, "Next decision").is_none());
+    let bar = lab.get("/issues", &cookie).await.is(200);
+    assert!(bar.body.contains(">Inbox</a>") && !bar.body.contains(" waiting</i>"));
+    // Both are still found, by the question and by the answer.
+    for (words, found) in [
+        ("second%3F", &path),
+        ("LEFT", &next),
+        ("about%20think", &next),
+    ] {
+        let page = lab
+            .get(&format!("/search?q={words}"), &cookie)
+            .await
+            .is(200);
+        check_page("search, decisions", &page);
+        let hits = links(&page, "/approve/");
+        assert_eq!(hits, std::slice::from_ref(found), "{words}");
+    }
+    let nothing = lab.get("/search?q=left%20second", &cookie).await.is(200);
+    assert!(links(&nothing, "/approve/").is_empty());
 }
 
 #[tokio::test]
@@ -730,8 +784,10 @@ async fn files_are_fetched_once() {
     let old = lab.get("/assets/style-000000000000.css", "").await.is(200);
     assert_eq!(old.header("cache-control"), "no-store");
     lab.get("/assets/nothing.css", "").await.is(404);
-    // Signing in needs no script.
-    assert!(!lab.get("/", "").await.body.contains("<script"));
+    // Signing in needs no script. It is there to clear away drafts of somebody else.
+    let door = lab.get("/", "").await.is(200);
+    assert!(door.body.contains(">Send sign-in code</button>"));
+    check_page("sign in", &door);
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ const SIGN_IN: SignIn = SignIn {
     path: PATH,
     intro: INTRO,
     front: false,
+    form: None,
 };
 
 /// `mail api-key` becomes `MAIL_API_KEY`.

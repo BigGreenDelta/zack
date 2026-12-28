@@ -30,6 +30,8 @@ use zack_server::{
 };
 use zack_vault::VaultRoot;
 
+#[path = "pages/forms.rs"]
+mod forms;
 #[path = "pages/phone.rs"]
 mod phone;
 #[path = "flows/visibility.rs"]
@@ -4279,7 +4281,7 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     let (owner, cookie) = lab.owner().await;
     let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let notice = "This change is too long for one card.";
+    let notice = "This is too long for one card.";
     let id = Id::new_v4();
     let page = |expected: &str, title: &str, markdown: &str| {
         json!({ "id": id, "expected": expected, "slug": "refunds", "title": title,

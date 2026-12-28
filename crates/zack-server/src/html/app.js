@@ -1,21 +1,34 @@
 // Zack works without this file. It keeps typed text through a reload or a lost connection,
 // and it stops a second tap while the first one is on its way.
 (() => {
-  const store = sessionStorage, prefix = "draft ";
-  const alert = document.querySelector("[role=alert]");
+  const store = sessionStorage, me = document.body.dataset.me, mine = `draft ${me} `;
+  // A draft is for the person who typed it. Whoever is signed in now, the others are gone first.
+  if (me) for (const key of Object.keys(store)) {
+    if (key.startsWith("draft ") && !key.startsWith(mine)) store.removeItem(key);
+  }
   // The server marks the page after a form it has taken. Any other page may only mean that the
   // connection was lost on the way.
   if (location.hash === "#saved") {
     store.removeItem(store.getItem("sent"));
-    history.replaceState(null, "", location.pathname + location.search);
+    document.getElementById("saved")?.scrollIntoView();
+    const here = new URL(location.href);
+    for (const name of ["said", "at"]) here.searchParams.delete(name);
+    history.replaceState(null, "", here.pathname + here.search);
   }
 
   for (const form of document.querySelectorAll("form[data-keep]")) {
-    const key = prefix + form.getAttribute("action") + " " + form.dataset.keep;
-    const fields = [...form.elements].filter(e => e.name && e.name !== "csrf" && e.type !== "submit");
-    const typed = fields.filter(e => e.matches("textarea,input.t"));
+    const key = mine + form.getAttribute("action") + " " + form.dataset.keep;
+    // The id of the write and what the person saw first are kept with the text.
+    const fields = [...form.elements].filter(e => e.name && !["csrf", "by"].includes(e.name) && e.type !== "submit");
+    const shown = fields.filter(e => e.type !== "hidden");
+    const value = e => e.type === "checkbox" ? e.checked : e.value;
+    const keep = () => {
+      try { store.setItem(key, JSON.stringify(Object.fromEntries(fields.map(e => [e.name, value(e)])))); } catch {}
+    };
     const kept = JSON.parse(store.getItem(key) || "null");
-    if (kept && !alert && typed.some(e => e.name in kept && kept[e.name] !== e.value)) {
+    // What the server gave back is newer than any draft.
+    if ("sent" in form.dataset) keep();
+    else if (kept && shown.some(e => e.name in kept && kept[e.name] !== value(e))) {
       for (const e of fields) if (e.name in kept) {
         if (e.type === "checkbox") e.checked = kept[e.name]; else e.value = kept[e.name];
       }
@@ -29,12 +42,9 @@
       note.append(drop);
       form.prepend(note);
     }
-    form.addEventListener("input", () => {
-      const now = {};
-      for (const e of fields) now[e.name] = e.type === "checkbox" ? e.checked : e.value;
-      try { store.setItem(key, JSON.stringify(now)); } catch {}
-    });
+    form.addEventListener("input", keep);
     form.addEventListener("submit", () => store.setItem("sent", key));
+    document.querySelector("[data-drop]")?.addEventListener("click", () => store.removeItem(key));
   }
   document.addEventListener("submit", event => {
     const form = event.target;

@@ -1,6 +1,6 @@
 //! Editing a wiki page on a phone: one part of a long text at a time. What somebody else
 //! wrote in the meantime stays, and so does what was typed here.
-use super::{home::*, lists::*, long::*, write::*, *};
+use super::{form::*, home::*, lists::*, long::*, write::too_long, *};
 use zack_proto::{Page, PageSaveInput};
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -10,7 +10,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 
 /// The parts of a text as a field shows them.
 fn pieces(text: &str) -> Vec<std::ops::Range<usize>> {
-    parts(text, |piece| exact(piece).len())
+    parts(text, |piece| typed(piece).len())
 }
 /// The part to edit that holds this place of the text.
 pub(super) fn part_at(text: &str, at: usize) -> usize {
@@ -32,69 +32,98 @@ async fn load(app: &App, caller: &Caller, id: Id, rev: Option<Rev>) -> Result<Pa
 /// The form for one part of `page`.
 struct Sheet<'a> {
     page: &'a Page,
-    /// Which part of how many, for the links.
-    number: usize,
-    of: usize,
-    /// The place in the text this form replaces.
+    /// The version and the place in it this form replaces.
+    rev: i64,
     range: std::ops::Range<usize>,
     title: &'a str,
     text: &'a str,
-    status: u16,
-    message: Option<&'a str>,
-    /// What is stored there now, when both sides changed it.
-    theirs: Option<&'a str>,
-    /// The place is gone, so this text can only be copied.
+    /// The form that came back, and why.
+    back: Option<(&'a Entry, Why)>,
+    /// What is stored now of title and text, where both sides changed it.
+    theirs: [Option<&'a str>; 2],
+    /// The place is gone, so what was typed can only be copied.
     lost: bool,
 }
 impl Sheet<'_> {
     fn show(self, app: &App, caller: &Caller) -> Response {
         let id = self.page.id;
         let path = format!("/pages/{id}/edit");
+        let why = self.back.as_ref();
         let mut main = format!(
             "{}<div class=\"bar\"><p><a href=\"/wiki/{id}\">← Back to the page</a></p></div><article class=\"card\"><h1>Edit {}</h1>",
-            note(self.message),
+            why.map_or(String::new(), |(_, why)| why.note()),
             fit(&self.page.title, 300)
         );
-        let field = format!(
-            "<textarea class=\"t long\" name=\"text\" rows=\"12\"{}>\n{}</textarea>",
-            if self.lost { " readonly" } else { "" },
-            exact(self.text)
+        let copy = if self.lost { " readonly" } else { "" };
+        let fields = format!(
+            "<label class=\"f\">Title<small>Up to 180 characters</small><input class=\"t\" type=\"text\" name=\"title\" value=\"{}\"{copy}></label><label class=\"f\">Text<textarea class=\"t long\" name=\"text\" rows=\"12\"{copy}>\n{}</textarea></label>",
+            exact(self.title),
+            typed(self.text)
         );
+        let of = pieces(&self.page.markdown).len();
+        let number = part_at(&self.page.markdown, self.range.start);
         if self.lost {
             let _ = write!(
                 main,
-                "<label class=\"f\">Your text{field}</label></article>"
+                "{fields}<p class=\"next\"><a href=\"{path}\">Open the page as it is now</a></p>"
             );
-            return shell(self.status, "Edit page", Tab::Wiki, &main);
-        }
-        let _ = write!(
-            main,
-            "<form method=\"post\" action=\"{path}\" data-keep=\"part {0}\"><input type=\"hidden\" name=\"csrf\" value=\"{1}\"><input type=\"hidden\" name=\"rev\" value=\"{2}\"><input type=\"hidden\" name=\"part\" value=\"{3}-{4}\"><label class=\"f\">Title<input class=\"t\" type=\"text\" name=\"title\" value=\"{5}\" maxlength=\"180\" required></label><label class=\"f\">Text{6}</label><p class=\"fine\"># Heading, - list, **bold**, [[page-name]] links a page.</p><button class=\"p\">Save page</button></form>",
-            self.number,
-            csrf(app, &holder(caller), &path),
-            self.page.rev.get(),
-            self.range.start,
-            self.range.end,
-            exact(self.title),
-            field
-        );
-        if let Some(theirs) = self.theirs {
+        } else {
+            // Both sides first, the button that decides between them after that.
+            let clash = self.theirs.iter().any(Option::is_some);
+            if clash {
+                main.push_str("<h2>Stored now</h2>");
+                for (name, theirs) in ["Title", "Text"].into_iter().zip(self.theirs) {
+                    let Some(theirs) = theirs else { continue };
+                    let _ = write!(
+                        main,
+                        "<p class=\"fine\">{name}</p><pre class=\"wrap\">{}</pre>",
+                        if theirs.trim().is_empty() {
+                            "Nothing, it was removed".into()
+                        } else {
+                            fit(theirs, 6_000)
+                        }
+                    );
+                    if !fits(theirs, 6_000) {
+                        let _ = write!(
+                            main,
+                            "<p class=\"fine\">This is only the beginning. <a href=\"/wiki/{id}\">Read all of it</a> before you replace it.</p>"
+                        );
+                    }
+                }
+                main.push_str("<h2>Yours</h2>");
+            }
+            let sent = why.is_some_and(|(_, why)| why.sent);
             let _ = write!(
                 main,
-                "<h2>What is stored now</h2><pre class=\"wrap\">{}</pre>{}",
-                fit(theirs, 4_000),
-                if fits(theirs, 4_000) {
-                    String::new()
-                } else {
-                    format!(
-                        "<p class=\"fine\">This is only the beginning. <a href=\"/wiki/{id}\">Read all of it</a> before you replace it.</p>"
-                    )
+                "<form method=\"post\" action=\"{path}\" autocomplete=\"off\" data-keep=\"part {number}\"{}>{}{}{}{fields}<p class=\"fine\"># Heading, - list, **bold**, [[page-name]] links a page.</p><button class=\"p\">{}</button></form>",
+                if why.is_some() { " data-sent" } else { "" },
+                opening(
+                    app,
+                    caller,
+                    &path,
+                    why.and_then(|(entry, why)| why.once(entry))
+                ),
+                hidden("rev", &self.rev.to_string()),
+                hidden("part", &format!("{}-{}", self.range.start, self.range.end)),
+                match (sent, clash) {
+                    (true, _) => "Send as another one",
+                    (_, true) => "Replace theirs",
+                    _ => "Save page",
                 }
             );
+            if clash {
+                let _ = write!(
+                    main,
+                    "<p class=\"more\"><a href=\"/wiki/{id}\" data-drop>Keep what is stored</a></p>"
+                );
+            }
         }
-        main.push_str(&turn(&path, self.number, self.of));
+        if why.is_none() {
+            main.push_str(&turn(&path, number, of));
+        }
         main.push_str("</article>");
-        shell(self.status, "Edit page", Tab::Wiki, &main)
+        let status = self.back.map_or(200, |(_, why)| why.status);
+        shell(status, "Edit page", Tab::Wiki, &main)
     }
 }
 async fn edit(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
@@ -108,17 +137,15 @@ async fn edit(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
         async |caller, look| {
             let page = load(&app, &caller, id, None).await?;
             let parts = pieces(&page.markdown);
-            let (number, range) = pick(&parts, &look.part);
+            let (_, range) = pick(&parts, &look.part);
             let sheet = Sheet {
                 page: &page,
-                number,
-                of: parts.len(),
+                rev: page.rev.get(),
                 range: range.clone(),
                 title: &page.title,
                 text: &page.markdown[range],
-                status: 200,
-                message: None,
-                theirs: None,
+                back: None,
+                theirs: [None, None],
                 lost: false,
             };
             Ok(sheet.show(&app, &caller))
@@ -136,15 +163,23 @@ fn closed(old: &str, mine: &str, last: bool) -> String {
         _ => format!("{mine}{tail}"),
     }
 }
+/// Back to the page, at the place that was changed.
+fn saved(id: Id, old: &str, new: &str) -> Response {
+    let Some(at) = passage(old, new) else {
+        return redirect(&format!("/wiki/{id}#saved"));
+    };
+    let parts = leaves(new);
+    let part = parts.iter().position(|p| at < p.end);
+    let part = part.unwrap_or(parts.len() - 1);
+    let at = at.max(parts[part].start);
+    redirect(&format!("/wiki/{id}?part={}&at={at}#saved", part + 1))
+}
 async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
-    let run = async {
-        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        let path = format!("/pages/{id}/edit");
-        let keep = |e: &Entry| e.text.clone();
-        let (caller, entry) = match entry(&app, request, &path, keep).await? {
-            Ok(sent) => sent,
-            Err(reply) => return Ok(reply),
-        };
+    let Ok(id) = id.parse::<Id>() else {
+        return missing();
+    };
+    let path = format!("/pages/{id}/edit");
+    taken(&app, request, &path, &path, async |caller, entry| {
         let rev = entry.rev.parse().ok().and_then(|n| Rev::new(n).ok());
         let place = entry
             .part
@@ -156,93 +191,122 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
         let title = tidy(&entry.title).replace('\n', " ");
         let title = title.trim();
         let mine = tidy(&entry.text);
+        let key = entry.key(caller, &path);
         for _ in 0..3 {
-            let now = load(&app, &caller, id, None).await?;
+            let now = load(&app, caller, id, None).await?;
             // A version from before the page was shared may be closed to this person.
             let base = if rev == now.rev {
                 Some(now.clone())
             } else {
-                match load(&app, &caller, id, Some(rev)).await {
+                match load(&app, caller, id, Some(rev)).await {
                     Ok(base) => Some(base),
                     Err(ErrorCode::NotFound) => None,
                     Err(code) => return Err(code),
                 }
             };
             let base = base.filter(|b| b.markdown.get(place.clone()).is_some());
-            let merged = match &base {
-                Some(base) => {
-                    let old = &base.markdown[place.clone()];
-                    let last = place.end == base.markdown.len();
-                    let whole = closed(old, &mine, last);
-                    merge(&base.markdown, &now.markdown, place.clone(), &whole)
-                }
-                None => Merge::Lost,
-            };
-            let sheet = |range: std::ops::Range<usize>, status, message| {
-                let parts = pieces(&now.markdown);
-                Sheet {
-                    page: &now,
-                    number: parts.iter().position(|p| range.start < p.end).unwrap_or(0) + 1,
-                    of: parts.len(),
-                    range,
+            // As it was sent, for the version it was opened on, so nothing moves.
+            let again = |why| {
+                let form = Sheet {
+                    page: base.as_ref().unwrap_or(&now),
+                    rev: rev.get(),
+                    range: place.clone(),
                     title,
                     text: &mine,
-                    status,
-                    message: Some(message),
-                    theirs: None,
+                    back: Some((entry, why)),
+                    theirs: [None, None],
                     lost: false,
-                }
-            };
-            // Without a valid token nothing is written, wherever the text would go.
-            let valid = csrf_valid(&app, &holder(&caller), &path, &entry.csrf);
-            let refused = if valid { 409 } else { 403 };
-            let markdown = match merged {
-                Merge::Clean(text) => text,
-                Merge::Clash(here) => {
-                    let mut sheet = sheet(
-                        here.clone(),
-                        refused,
-                        "Somebody else changed the same lines while you were writing. Nothing was saved. Save again to replace theirs, which you see below.",
-                    );
-                    sheet.theirs = Some(&now.markdown[here]);
-                    return Ok(sheet.show(&app, &caller));
-                }
-                Merge::Lost => {
-                    let mut sheet = sheet(
-                        0..0,
-                        refused,
-                        "This page changed too much while you were writing, so nothing was saved. Copy your text, then open the page again.",
-                    );
-                    sheet.lost = true;
-                    return Ok(sheet.show(&app, &caller));
-                }
-            };
-            // Errors show the form for the version it was opened on, so nothing moves.
-            let again = |status, message| {
-                let base = base.as_ref().unwrap_or(&now);
-                let parts = pieces(&base.markdown);
-                let form = Sheet {
-                    page: base,
-                    of: parts.len(),
-                    number: part_at(&base.markdown, place.start),
-                    ..sheet(place.clone(), status, message)
                 };
-                form.show(&app, &caller)
+                form.show(&app, caller)
             };
-            if !valid {
-                return Ok(again(403, STALE_FORM));
+            if let Some(why) = late(&app, caller, &path, entry) {
+                return Ok(again(why));
             }
-            if title.is_empty() || title.chars().count() > 180 {
-                return Ok(again(
-                    400,
-                    "The page needs a title with at most 180 characters.",
-                ));
+            if title.is_empty() {
+                return Ok(again(Why::new(400, "Give the page a title.")));
             }
+            if let Some(wrong) = too_long("title", title, 180) {
+                return Ok(again(Why::new(400, wrong)));
+            }
+            let first = before(&app, caller, &key).await?;
+            let lost = || {
+                let why = "This page changed too much while you were writing, so nothing was saved. Copy your text, then open the page again.";
+                let form = Sheet {
+                    page: &now,
+                    rev: now.rev.get(),
+                    range: 0..0,
+                    title,
+                    text: &mine,
+                    back: Some((entry, Why::new(409, why))),
+                    theirs: [None, None],
+                    lost: true,
+                };
+                form.show(&app, caller)
+            };
+            let Some(base) = &base else {
+                return Ok(lost());
+            };
+            let old = &base.markdown[place.clone()];
+            let whole = closed(old, &mine, place.end == base.markdown.len());
+            // `here` is the place in the page as it is now, `text` what belongs there.
+            let (here, text, clash) = if whole == old {
+                let parts = pieces(&now.markdown);
+                let here = parts[part_at(&now.markdown, place.start) - 1].clone();
+                let text = now.markdown[here.clone()].to_owned();
+                (here, text, false)
+            } else {
+                match merge(&base.markdown, &now.markdown, place.clone(), &whole) {
+                    Merge::Clean(here) => (here, whole, false),
+                    Merge::Clash(here) => (here, whole, true),
+                    Merge::Lost => return Ok(lost()),
+                }
+            };
             // A new title of somebody else stays, unless this form changed it too.
-            let kept = base.as_ref().is_some_and(|b| b.title.trim() == title);
-            let title = if kept { &now.title } else { title };
+            let (shown, stored) = (base.title.trim(), now.title.trim());
+            let renamed = title != shown && title != stored;
+            let both = renamed && stored != shown;
+            let title = if renamed { title } else { &now.title };
+            let markdown = [
+                &now.markdown[..here.start],
+                &text,
+                &now.markdown[here.end..],
+            ]
+            .concat();
             if markdown == now.markdown && title == now.title {
-                return Ok(redirect(&format!("/wiki/{id}#saved")));
+                return Ok(saved(id, &base.markdown, &markdown));
+            }
+            let theirs = &now.markdown[here.clone()];
+            // Now the difference is on the page, so the next answer is about what is stored now.
+            let differs = |why, title_too: bool, text_too: bool| {
+                let form = Sheet {
+                    page: &now,
+                    rev: now.rev.get(),
+                    range: here.clone(),
+                    title,
+                    text: if text == theirs { &text } else { &mine },
+                    back: Some((entry, why)),
+                    theirs: [
+                        title_too.then_some(now.title.as_str()),
+                        text_too.then_some(theirs),
+                    ],
+                    lost: false,
+                };
+                form.show(&app, caller)
+            };
+            let sent = || Why::sent(format!("/wiki/{id}"), "Open the page");
+            if first.is_some() {
+                return Ok(differs(sent(), renamed, text != theirs));
+            }
+            if both || clash {
+                let what = match (both, clash) {
+                    (true, true) => "the title and this part of the page",
+                    (true, false) => "the title",
+                    _ => "this part of the page",
+                };
+                let message = format!(
+                    "Somebody else changed {what} while you were writing. Nothing was saved. Compare both, then decide."
+                );
+                return Ok(differs(Why::new(409, message), both, clash));
             }
             let mut input = serde_json::json!({
                 "id": id, "expected": now.rev, "slug": now.slug, "title": title,
@@ -253,23 +317,25 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
             }
             let input: PageSaveInput =
                 serde_json::from_value(input).map_err(|_| ErrorCode::InvalidInput)?;
-            let key = once(&entry.csrf, &format!("page {}", now.rev.get()));
-            match send(&app, &caller, Input::PageSave(Box::new(input)), key).await {
-                Ok(_) => return Ok(redirect(&format!("/wiki/{id}#saved"))),
+            match send(&app, caller, Input::PageSave(Box::new(input)), key.clone()).await {
+                Ok(_) => return Ok(saved(id, &now.markdown, &markdown)),
+                Err(ErrorCode::IdempotencyConflict) => {
+                    return Ok(differs(sent(), renamed, text != theirs));
+                }
                 Err(ErrorCode::StaleRevision) => {}
                 Err(ErrorCode::NotFound) => return Err(ErrorCode::NotFound),
                 Err(ErrorCode::TooLarge) => {
-                    return Ok(again(
+                    return Ok(again(Why::new(
                         413,
                         "The page is too long now. Move a part of it to a new page.",
-                    ));
+                    )));
                 }
-                Err(code) => return Ok(again(code.http_status(), LOST)),
+                Err(code) => return Ok(again(Why::new(code.http_status(), LOST))),
             }
         }
         Err(ErrorCode::Unavailable)
-    };
-    run.await.unwrap_or_else(unread)
+    })
+    .await
 }
 
 #[cfg(test)]

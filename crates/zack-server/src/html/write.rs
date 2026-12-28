@@ -1,10 +1,8 @@
 //! What a person writes on a phone: a new issue, its fields, its status and a comment.
 //!
-//! A form is sent once however often it is tapped, because its token names the write. What
-//! somebody typed always comes back with an error. A field is only written when it was
-//! changed here, so an agent that works on the same issue is not overwritten and does not
-//! get in the way.
-use super::{home::*, lists::*, long::*, *};
+//! A field is only written when it was changed here, so an agent that works on the same issue
+//! is not overwritten and does not get in the way. What holds for all forms is in `form`.
+use super::{form::*, home::*, lists::*, long::*, *};
 use sqlx::postgres::PgRow;
 use zack_core::access::open_sql;
 use zack_proto::{
@@ -28,76 +26,6 @@ const TITLE: usize = 180;
 /// What Core takes for the text of an issue and of a comment.
 const TEXT: usize = 4_000;
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(super) struct Entry {
-    pub csrf: String,
-    pub title: String,
-    pub text: String,
-    project: String,
-    assignee: String,
-    priority: String,
-    private: String,
-    status: String,
-    /// The status the page showed.
-    was: String,
-    /// Digests of the fields as the page showed them.
-    seen: String,
-    // For a wiki page.
-    pub rev: String,
-    pub part: String,
-}
-/// A form of ours: who sent it, or the answer for somebody who is not signed in. `keep`
-/// picks what must not get lost then.
-pub(super) async fn entry(
-    app: &Arc<App>,
-    request: Request,
-    path: &str,
-    keep: impl Fn(&Entry) -> String,
-) -> Result<Result<(Caller, Entry), Response>, ErrorCode> {
-    let (parts, body) = posted(app, request).await?;
-    if let Some(caller) = person(app, &parts).await? {
-        return Ok(Ok((caller, fields(&parts.headers, &body).await?)));
-    }
-    let form: Form = fields(&parts.headers, &body).await?;
-    if matches!(form.action.as_str(), "email" | "verify") {
-        return Ok(Err(front(path).post(app, &parts, &form).await));
-    }
-    let entry: Entry = fields(&parts.headers, &body).await?;
-    Ok(Err(asleep(app, &parts, path, &keep(&entry))))
-}
-/// The key of a write. The same form gives the same one.
-pub(super) fn once(csrf: &str, step: &str) -> String {
-    let digest = sha256(format!("{step}\n{csrf}").as_bytes());
-    format!("page:{}", hex::encode(digest))
-}
-/// The id of what a form creates. The same form gives the same one.
-fn born(app: &App, csrf: &str) -> Id {
-    let tag = app.keys.mac("born", &[csrf.as_bytes()]);
-    uuid::Builder::from_random_bytes(tag[..16].try_into().expect("a 32 byte tag")).into_uuid()
-}
-pub(super) async fn send(
-    app: &App,
-    caller: &Caller,
-    input: Input,
-    key: String,
-) -> Result<api::Reply, ErrorCode> {
-    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
-    let deadline = Deadline::now() + DEADLINE;
-    api::run(
-        app,
-        caller,
-        op,
-        input,
-        Some(key),
-        deadline,
-        api::Source::Rest(None),
-    )
-    .await
-}
-pub(super) const STALE_FORM: &str =
-    "This page was open too long. Your text is still here, send it again.";
-pub(super) const LOST: &str = "Zack could not save this. Your text is still here, send it again.";
 /// Somebody else decides about their agent.
 fn waits() -> Response {
     let main = format!(
@@ -130,16 +58,16 @@ fn options(all: &[Choice], chosen: &str, none: &str, limit: usize) -> String {
     out
 }
 /// Who can take an issue: this person, their agents, then everybody else and their agents.
-async fn people(tx: &mut Tx<'_>, viewer: &Viewer, chosen: &str) -> Result<Vec<Choice>, ErrorCode> {
+async fn people(tx: &mut Tx<'_>, viewer: &Viewer, chosen: &[Id]) -> Result<Vec<Choice>, ErrorCode> {
     let rows: Vec<(Id, String, Option<String>)> = sqlx::query_as(
         "SELECT a.id,a.name,o.name FROM actors a
          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND a.kind='agent'
-         WHERE a.workspace_id=$1 AND (a.enabled AND a.archived_at IS NULL OR a.id=$3)
-         ORDER BY a.id=$3 DESC NULLS LAST,a.id=$2 DESC,coalesce(a.owner_id=$2,false) DESC,a.kind='agent',lower(a.name),a.id LIMIT 100",
+         WHERE a.workspace_id=$1 AND (a.enabled AND a.archived_at IS NULL OR a.id=ANY($3))
+         ORDER BY a.id=ANY($3) DESC,a.id=$2 DESC,coalesce(a.owner_id=$2,false) DESC,a.kind='agent',lower(a.name),a.id LIMIT 100",
     )
     .bind(viewer.workspace)
     .bind(viewer.actor)
-    .bind(chosen.parse::<Id>().ok())
+    .bind(chosen)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -160,16 +88,16 @@ async fn people(tx: &mut Tx<'_>, viewer: &Viewer, chosen: &str) -> Result<Vec<Ch
 async fn projects(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    chosen: &str,
+    chosen: &[Id],
 ) -> Result<Vec<Choice>, ErrorCode> {
     let rows: Vec<(Id, String)> = sqlx::query_as(
-        "SELECT p.id,p.name FROM projects p WHERE p.workspace_id=$1 AND (p.archived_at IS NULL OR p.id=$2)
-         ORDER BY p.id=$2 DESC NULLS LAST,
+        "SELECT p.id,p.name FROM projects p WHERE p.workspace_id=$1 AND (p.archived_at IS NULL OR p.id=ANY($2))
+         ORDER BY p.id=ANY($2) DESC,
            (SELECT max(i.updated_at) FROM issues i WHERE i.workspace_id=$1 AND i.project_id=p.id AND i.scope='workspace') DESC NULLS LAST,
            lower(p.name),p.id LIMIT 100",
     )
     .bind(viewer.workspace)
-    .bind(chosen.parse::<Id>().ok())
+    .bind(chosen)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -247,100 +175,221 @@ impl Values {
         self.each()
             .map(|text| hex::encode(&sha256(text.trim().as_bytes())[..6]))
     }
-    /// Why Core would refuse this.
-    fn wrong(&self) -> Option<&'static str> {
-        if self.title.is_empty() {
-            Some("Give the issue a title.")
-        } else if self.title.chars().count() > TITLE {
-            Some("The title is too long. It can have 180 characters.")
-        } else if self.text.chars().count() > TEXT {
-            Some("The text is too long. It can have 4,000 characters.")
+    fn base(&self) -> String {
+        self.digests().join(".")
+    }
+    /// Without a title the first line of the details is the title.
+    fn named(mut self) -> Self {
+        let marks = |c: char| c.is_whitespace() || "#*->".contains(c);
+        let text = self.text.trim_start();
+        let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+        let first = first.trim_start_matches(marks).trim_end();
+        if !self.title.is_empty() || first.is_empty() {
+            return self;
+        }
+        if first.chars().count() <= TITLE {
+            self.title = first.into();
+            self.text = rest.trim_start_matches('\n').into();
         } else {
-            None
+            // It goes on in the details, so nothing is lost.
+            let start = runs(first, TITLE - 1).next().unwrap_or_default();
+            self.title = format!("{}…", start.trim_end());
+        }
+        self
+    }
+    /// Why Core would refuse this.
+    fn wrong(&self) -> Option<String> {
+        if self.title.is_empty() {
+            Some("Give the issue a title.".into())
+        } else {
+            too_long("title", &self.title, TITLE).or_else(|| too_long("text", &self.text, TEXT))
         }
     }
 }
-const NAMES: [&str; 5] = ["title", "text", "project", "assignee", "priority"];
+/// Nothing is cut silently. Whoever wrote too much gets all of it back and the numbers.
+pub(super) fn too_long(name: &str, text: &str, limit: usize) -> Option<String> {
+    let count = text.trim_end().chars().count();
+    let digits = |n: usize| match (n / 1_000, n % 1_000) {
+        (0, n) => n.to_string(),
+        (thousands, rest) => format!("{thousands},{rest:03}"),
+    };
+    (count > limit).then(|| {
+        format!(
+            "The {name} is too long. It can have {} characters and has {}. Nothing was saved.",
+            digits(limit),
+            digits(count)
+        )
+    })
+}
+const NAMES: [&str; 5] = ["title", "details", "project", "assignee", "priority"];
 
-/// The fields for title, text, assignee, project and priority. With an `issue` they change it.
-async fn sheet(
-    app: &App,
-    caller: &Caller,
-    issue: Option<(Id, i64, &Values)>,
-    values: &Values,
-    status: u16,
-    message: Option<&str>,
-) -> Result<Response, ErrorCode> {
-    let p = caller.principal;
-    let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let viewer = Viewer::load(&mut tx, p).await?;
-    let people = people(&mut tx, &viewer, &values.assignee).await?;
-    let projects = projects(&mut tx, &viewer, &values.project).await?;
-    drop(tx);
-    let path = match issue {
-        Some((id, ..)) => format!("/issues/{id}/edit"),
-        None => "/issues/new".into(),
-    };
-    let priority = PRIORITIES.map(|(code, name)| {
-        let on = if code == values.priority {
-            " selected"
-        } else {
-            ""
+/// The form for an issue. Without an `issue` it makes a new one.
+struct Sheet<'a> {
+    issue: Option<(Id, i64)>,
+    values: &'a Values,
+    /// Digests of what the person had in front of them.
+    seen: String,
+    /// The form that came back, and why.
+    back: Option<(&'a Entry, Why)>,
+    /// What is stored now, and the names of the fields where that is something else.
+    theirs: Option<(&'a Values, Vec<&'static str>)>,
+}
+impl Sheet<'_> {
+    async fn show(self, app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
+        let values = self.values;
+        let stored = self.theirs.as_ref().map(|(stored, _)| *stored);
+        let ids = |field: fn(&Values) -> &String| {
+            let both = [Some(values), stored].into_iter().flatten();
+            both.filter_map(|v| field(v).parse().ok())
+                .collect::<Vec<Id>>()
         };
-        format!("<option value=\"{code}\"{on}>{name}</option>")
-    });
-    let mut main = note(message);
-    if let Some((id, number, _)) = issue {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let viewer = Viewer::load(&mut tx, p).await?;
+        let people = people(&mut tx, &viewer, &ids(|v| &v.assignee)).await?;
+        let projects = projects(&mut tx, &viewer, &ids(|v| &v.project)).await?;
+        drop(tx);
+        let path = match self.issue {
+            Some((id, _)) => format!("/issues/{id}/edit"),
+            None => "/issues/new".into(),
+        };
+        let mut main = String::new();
+        if let Some((_, why)) = &self.back {
+            main.push_str(&why.note());
+        }
+        if let Some((id, number)) = self.issue {
+            let _ = write!(
+                main,
+                "<div class=\"bar\"><p><a href=\"/issues/{id}\">← Z-{number}</a></p></div>"
+            );
+        }
         let _ = write!(
             main,
-            "<div class=\"bar\"><p><a href=\"/issues/{id}\">← Z-{number}</a></p></div>"
+            "<article class=\"card\"><h1>{}</h1>",
+            match self.issue {
+                Some((_, number)) => format!("Edit Z-{number}"),
+                None => "New issue".into(),
+            }
         );
-    }
-    let _ = write!(
-        main,
-        "<article class=\"card\"><h1>{}</h1><form method=\"post\" action=\"{path}\" data-keep=\"issue\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
-        match issue {
-            Some((_, number, _)) => format!("Edit Z-{number}"),
-            None => "New issue".into(),
-        },
-        csrf(app, &holder(caller), &path)
-    );
-    if let Some((.., shown)) = issue {
+        // Both sides first, the button that decides between them after that.
+        if let Some((stored, names)) = &self.theirs {
+            let named = |all: &[Choice], id: &str| {
+                let one = all.iter().find(|one| one.id == id);
+                one.map_or("Nothing".into(), |one| fit(&one.name, 200))
+            };
+            main.push_str("<h2>Stored now</h2><dl>");
+            for name in names {
+                let value = match *name {
+                    "title" => esc(&stored.title),
+                    "details" if stored.text.trim().is_empty() => "Nothing".into(),
+                    "details" => esc(&stored.text),
+                    "project" => named(&projects, &stored.project),
+                    "assignee" => named(&people, &stored.assignee),
+                    _ => words(&stored.priority),
+                };
+                let _ = write!(
+                    main,
+                    "<dt>{}</dt><dd class=\"wrap\">{value}</dd>",
+                    words(name)
+                );
+            }
+            main.push_str("</dl><h2>Yours</h2>");
+        }
+        let why = self.back.as_ref();
         let _ = write!(
             main,
-            "<input type=\"hidden\" name=\"seen\" value=\"{}\">",
-            shown.digests().join(".")
+            "<form method=\"post\" action=\"{path}\" autocomplete=\"off\" data-keep=\"issue\"{}>{}",
+            if why.is_some() { " data-sent" } else { "" },
+            opening(
+                app,
+                caller,
+                &path,
+                why.and_then(|(entry, why)| why.once(entry))
+            )
         );
-    }
-    let more = format!(
-        "<label class=\"f\">Project<select class=\"t\" name=\"project\">{}</select></label><label class=\"f\">Priority<select class=\"t\" name=\"priority\">{}</select></label>",
-        options(&projects, &values.project, "No project", 3_000),
-        priority.concat()
-    );
-    let _ = write!(
-        main,
-        "<label class=\"f\">Title<input class=\"t\" type=\"text\" name=\"title\" value=\"{}\" maxlength=\"{TITLE}\" required enterkeyhint=\"{}\"{}></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\" maxlength=\"{TEXT}\">\n{}</textarea></label><label class=\"f\">Assignee<select class=\"t\" name=\"assignee\">{}</select></label>",
-        exact(&values.title),
-        if issue.is_some() { "next" } else { "go" },
-        if issue.is_some() { "" } else { " autofocus" },
-        exact(&values.text),
-        options(&people, &values.assignee, "Nobody", 3_500)
-    );
-    if issue.is_some() {
-        let _ = write!(main, "{more}<button class=\"p\">Save changes</button>");
-    } else {
+        if self.issue.is_some() {
+            main.push_str(&hidden("seen", &self.seen));
+        }
+        // A long text leaves less room for names. The chosen ones are always there.
+        let room = 11_000_usize.saturating_sub(main.len() + typed(&values.text).len());
+        let priority = PRIORITIES.map(|(code, name)| {
+            let on = if code == values.priority {
+                " selected"
+            } else {
+                ""
+            };
+            format!("<option value=\"{code}\"{on}>{name}</option>")
+        });
+        let more = format!(
+            "<label class=\"f\">Project<select class=\"t\" name=\"project\">{}</select></label><label class=\"f\">Priority<select class=\"t\" name=\"priority\">{}</select></label>",
+            options(
+                &projects,
+                &values.project,
+                "No project",
+                (room * 2 / 5).clamp(500, 3_000)
+            ),
+            priority.concat()
+        );
+        let new = self.issue.is_none();
         let _ = write!(
             main,
-            "<details><summary>Project, priority, private</summary>{more}<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"{}><span>Private: only you and the agents you allow can read it</span></label></details><button class=\"p\">Create issue</button>",
-            if values.private { " checked" } else { "" }
+            "<label class=\"f\">Title<small>{}</small><input class=\"t\" type=\"text\" name=\"title\" value=\"{}\" enterkeyhint=\"next\"{}></label><label class=\"f\">Details<small>Up to 4,000 characters</small><textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label><label class=\"f\">Assignee<select class=\"t\" name=\"assignee\">{}</select></label>",
+            if new {
+                "Up to 180 characters. If empty, the first line of the details"
+            } else {
+                "Up to 180 characters"
+            },
+            exact(&values.title),
+            if new && why.is_none() {
+                " autofocus"
+            } else {
+                ""
+            },
+            typed(&values.text),
+            options(
+                &people,
+                &values.assignee,
+                "Nobody",
+                (room * 3 / 5).clamp(500, 3_500)
+            )
         );
+        let sent = why.is_some_and(|(_, why)| why.sent);
+        if let Some((id, _)) = self.issue {
+            let _ = write!(
+                main,
+                "{more}<button class=\"p\">{}</button>",
+                match (&self.theirs, sent) {
+                    (_, true) => "Send as another one",
+                    (Some(_), _) => "Replace theirs",
+                    _ => "Save changes",
+                }
+            );
+            if self.theirs.is_some() {
+                let _ = write!(
+                    main,
+                    "<p class=\"more\"><a href=\"/issues/{id}\" data-drop>Keep what is stored</a></p>"
+                );
+            }
+        } else {
+            let _ = write!(
+                main,
+                "<details><summary>Project, priority, private</summary>{more}<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"{}><span>Private: only you and the agents you allow can read it</span></label></details><button class=\"p\">{}</button>",
+                if values.private { " checked" } else { "" },
+                if sent {
+                    "Send as another one"
+                } else {
+                    "Create issue"
+                }
+            );
+        }
+        main.push_str("</form></article>");
+        let (title, tab) = match self.issue {
+            Some(_) => ("Edit issue", Tab::Issues),
+            None => ("New issue", Tab::New),
+        };
+        let status = self.back.map_or(200, |(_, why)| why.status);
+        Ok(shell(status, title, tab, &main))
     }
-    main.push_str("</form></article>");
-    let (title, tab) = match issue {
-        Some(_) => ("Edit issue", Tab::Issues),
-        None => ("New issue", Tab::New),
-    };
-    Ok(shell(status, title, tab, &main))
 }
 fn code<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_value(Value::String(text.into())).ok()
@@ -355,67 +404,89 @@ async fn blank(State(app): AppRef, request: Request) -> Response {
             priority: "none".into(),
             ..Values::default()
         };
-        sheet(&app, &caller, None, &values, 200, None).await
+        let sheet = Sheet {
+            issue: None,
+            values: &values,
+            seen: String::new(),
+            back: None,
+            theirs: None,
+        };
+        sheet.show(&app, &caller).await
     })
     .await
 }
 async fn create(State(app): AppRef, request: Request) -> Response {
-    let run = async {
-        let path = "/issues/new";
-        let keep = |e: &Entry| format!("{}\n\n{}", e.title, e.text);
-        let (caller, entry) = match entry(&app, request, path, keep).await? {
-            Ok(sent) => sent,
-            Err(reply) => return Ok(reply),
+    let path = "/issues/new";
+    taken(&app, request, path, path, async |caller, entry| {
+        let typed = Values::of(entry);
+        let again = async |why| {
+            let sheet = Sheet {
+                issue: None,
+                values: &typed,
+                seen: String::new(),
+                back: Some((entry, why)),
+                theirs: None,
+            };
+            sheet.show(&app, caller).await
         };
-        let values = Values::of(&entry);
-        let again = async |status, message| {
-            sheet(&app, &caller, None, &values, status, Some(message)).await
-        };
-        if !csrf_valid(&app, &holder(&caller), path, &entry.csrf) {
-            return again(403, STALE_FORM).await;
+        if let Some(why) = late(&app, caller, path, entry) {
+            return again(why).await;
         }
+        let values = typed.clone().named();
         if let Some(wrong) = values.wrong() {
-            return again(400, wrong).await;
+            return again(Why::new(400, wrong)).await;
         }
-        let id = born(&app, &entry.csrf);
-        let text = values.text.trim_end();
-        let input = IssueCreateInput {
-            id,
-            fields: Fields {
-                title: values.title.clone(),
-                body: Some(text.to_owned()).filter(|t| !t.trim().is_empty()),
-                project: values.project.parse().ok(),
-                side: None,
-                priority: code::<Priority>(&values.priority),
-                assignee: values.assignee.parse().ok(),
-                parent: None,
-                labels: None,
-                milestone: None,
-                cycle: None,
-                scope: values.private.then_some(Scope::Private),
-                stand: None,
-                due_on: None,
-                planned_on: None,
-            },
-            mode: Mode::Commit,
-            evidence: None,
-        };
-        let key = once(&entry.csrf, "create");
-        match send(&app, &caller, Input::IssueCreate(Box::new(input)), key).await {
-            Ok(reply) if reply.staged() => Ok(waits()),
-            Ok(_) => Ok(redirect(&format!("/issues/{id}#saved"))),
-            // Sent before, then changed with the back button. The first one is there.
-            Err(ErrorCode::IdempotencyConflict | ErrorCode::StaleRevision) => {
-                again(
-                    409,
-                    "This issue was already created. Send it again to create another one.",
-                )
-                .await
+        let (id, key) = (entry.born(caller, path), entry.key(caller, path));
+        let first = before(&app, caller, &key).await?;
+        // Within one sign-in Core gives the same answer to the same words.
+        if first.is_none_or(|first| first.here) {
+            let text = values.text.trim_end();
+            let input = IssueCreateInput {
+                id,
+                fields: Fields {
+                    title: values.title.clone(),
+                    body: Some(text.to_owned()).filter(|t| !t.trim().is_empty()),
+                    project: values.project.parse().ok(),
+                    side: None,
+                    priority: code::<Priority>(&values.priority),
+                    assignee: values.assignee.parse().ok(),
+                    parent: None,
+                    labels: None,
+                    milestone: None,
+                    cycle: None,
+                    scope: values.private.then_some(Scope::Private),
+                    stand: None,
+                    due_on: None,
+                    planned_on: None,
+                },
+                mode: Mode::Commit,
+                evidence: None,
+            };
+            match send(&app, caller, Input::IssueCreate(Box::new(input)), key).await {
+                Ok(reply) if reply.staged() => return Ok(waits()),
+                Ok(_) => return Ok(redirect(&format!("/issues/{id}#saved"))),
+                Err(ErrorCode::IdempotencyConflict | ErrorCode::StaleRevision) => {}
+                Err(code) => {
+                    let why = Why::new(code.http_status(), refusal(code, values.private));
+                    return again(why).await;
+                }
             }
-            Err(code) => again(code.http_status(), refusal(code, values.private)).await,
         }
-    };
-    run.await.unwrap_or_else(unread)
+        // Sent before. The first one is there, and it may have been changed since.
+        let why = match stored(&app, caller, id).await {
+            Ok(row) => {
+                let now = Values::stored(&row);
+                if now.digests() == values.digests() && now.private == values.private {
+                    return Ok(redirect(&format!("/issues/{id}#saved")));
+                }
+                Why::sent(format!("/issues/{id}"), "Open the first one")
+            }
+            Err(ErrorCode::NotFound) => Why::sent("/issues".into(), "Open the issues"),
+            Err(code) => return Err(code),
+        };
+        again(why).await
+    })
+    .await
 }
 fn refusal(code: ErrorCode, private: bool) -> &'static str {
     match code {
@@ -462,8 +533,14 @@ async fn edit(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
         let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
         let row = stored(&app, &caller, id).await?;
         let values = Values::stored(&row);
-        let issue = Some((id, row.get("number"), &values));
-        sheet(&app, &caller, issue, &values, 200, None).await
+        let sheet = Sheet {
+            issue: Some((id, row.get("number"))),
+            values: &values,
+            seen: values.base(),
+            back: None,
+            theirs: None,
+        };
+        sheet.show(&app, &caller).await
     })
     .await
 }
@@ -488,46 +565,69 @@ fn changed(entry: &mut Values, seen: &str, now: &Values) -> (Vec<&'static str>, 
     (mine, both)
 }
 async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
-    let run = async {
-        let issue = issue_path(&id).ok_or(ErrorCode::NotFound)?;
-        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        let path = format!("{issue}/edit");
-        let keep = |e: &Entry| format!("{}\n\n{}", e.title, e.text);
-        let (caller, entry) = match entry(&app, request, &path, keep).await? {
-            Ok(sent) => sent,
-            Err(reply) => return Ok(reply),
-        };
+    let (Some(issue), Ok(id)) = (issue_path(&id), id.parse::<Id>()) else {
+        return missing();
+    };
+    let path = format!("{issue}/edit");
+    taken(&app, request, &path, &path, async |caller, entry| {
+        let typed = Values::of(entry);
+        let key = entry.key(caller, &path);
         // An agent may write between the read and the write. Then look again.
         for _ in 0..3 {
-            let row = stored(&app, &caller, id).await?;
+            let row = stored(&app, caller, id).await?;
             let now = Values::stored(&row);
-            let mut values = Values::of(&entry);
-            let (mine, both) = changed(&mut values, &entry.seen, &now);
-            let shown = Some((id, row.get("number"), &now));
-            let again = async |status, message: &str| {
-                sheet(&app, &caller, shown, &values, status, Some(message)).await
+            let number = row.get("number");
+            // As it was sent, and still compared with what the person saw first.
+            let again = async |why| {
+                let sheet = Sheet {
+                    issue: Some((id, number)),
+                    values: &typed,
+                    seen: entry.seen.clone(),
+                    back: Some((entry, why)),
+                    theirs: None,
+                };
+                sheet.show(&app, caller).await
             };
-            if !csrf_valid(&app, &holder(&caller), &path, &entry.csrf) {
-                return again(403, STALE_FORM).await;
+            if let Some(why) = late(&app, caller, &path, entry) {
+                return again(why).await;
             }
+            let mut values = typed.clone();
+            let (mine, both) = changed(&mut values, &entry.seen, &now);
             if let Some(wrong) = values.wrong() {
-                return again(400, wrong).await;
+                return again(Why::new(400, wrong)).await;
+            }
+            let first = before(&app, caller, &key).await?;
+            // The same words, or no change at all. What waits for somebody else gets its first
+            // answer from Core again.
+            if mine.is_empty() {
+                return Ok(redirect(&format!("{issue}#saved")));
+            }
+            // Now the difference is on the page, so the next answer is about what is stored now.
+            let differs = async |why, names| {
+                let sheet = Sheet {
+                    issue: Some((id, number)),
+                    values: &values,
+                    seen: now.base(),
+                    back: Some((entry, why)),
+                    theirs: Some((&now, names)),
+                };
+                sheet.show(&app, caller).await
+            };
+            if first.is_some_and(|first| !(first.here && first.staged)) {
+                return differs(Why::sent(issue.clone(), "Open the issue"), mine).await;
             }
             if !both.is_empty() {
                 let message = format!(
-                    "Somebody else changed the {} while you were writing. Your version is below. Save again to replace theirs.",
+                    "Somebody else changed the {} while you were writing. Nothing was saved. Compare both, then decide.",
                     both.join(" and the ")
                 );
-                return again(409, &message).await;
-            }
-            if mine.is_empty() {
-                return Ok(redirect(&format!("{issue}#saved")));
+                return differs(Why::new(409, message), both).await;
             }
             let has = |name| mine.contains(&name);
             let text = Some(values.text.trim_end().to_owned()).filter(|t| !t.trim().is_empty());
             let patch = Patch {
                 title: has("title").then(|| values.title.clone()),
-                body: has("text").then_some(text),
+                body: has("details").then_some(text),
                 project: has("project").then(|| values.project.parse().ok()),
                 side: None,
                 priority: code::<Priority>(&values.priority).filter(|_| has("priority")),
@@ -542,24 +642,28 @@ async fn save(State(app): AppRef, Path(id): Path<String>, request: Request) -> R
                 planned_on: None,
                 renew_backlog: None,
             };
-            let rev: i64 = row.get("rev");
             let input = IssueUpdateInput {
                 id,
-                expected: Rev::new(rev)?,
+                expected: Rev::new(row.get("rev"))?,
                 patch,
                 evidence: None,
             };
-            let key = once(&entry.csrf, &format!("edit {rev}"));
-            match send(&app, &caller, Input::IssueUpdate(Box::new(input)), key).await {
+            match send(&app, caller, Input::IssueUpdate(Box::new(input)), key.clone()).await {
                 Ok(reply) if reply.staged() => return Ok(waits()),
                 Ok(_) => return Ok(redirect(&format!("{issue}#saved"))),
+                Err(ErrorCode::IdempotencyConflict) => {
+                    return differs(Why::sent(issue.clone(), "Open the issue"), mine).await;
+                }
                 Err(ErrorCode::StaleRevision) => {}
-                Err(code) => return again(code.http_status(), refusal(code, now.private)).await,
+                Err(code) => {
+                    let why = Why::new(code.http_status(), refusal(code, now.private));
+                    return again(why).await;
+                }
             }
         }
         Err(ErrorCode::Unavailable)
-    };
-    run.await.unwrap_or_else(unread)
+    })
+    .await
 }
 
 // Its status
@@ -572,157 +676,232 @@ const STEPS: [(&str, &str); 6] = [
     ("done", "Done"),
     ("canceled", "Canceled"),
 ];
-/// The buttons below an issue. Closing it is one tap, and so is taking that back.
-pub(super) fn steps(app: &App, caller: &Caller, id: Id, status: &str, open: bool) -> String {
+/// The buttons below an issue. Closing it is one tap, and so is taking that back. `before` is
+/// the status a closed one had.
+pub(super) fn steps(
+    app: &App,
+    caller: &Caller,
+    id: Id,
+    (status, rev): (&str, i64),
+    before: Option<&str>,
+) -> String {
     let path = format!("/issues/{id}/status");
     let mut out = format!(
-        "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"was\" value=\"{}\">",
-        csrf(app, &holder(caller), &path),
-        esc(status)
+        "<form method=\"post\" action=\"{path}\" autocomplete=\"off\">{}{}",
+        opening(app, caller, &path, None),
+        hidden("rev", &rev.to_string())
     );
-    if open {
-        out.push_str("<button class=\"p\" name=\"status\" value=\"done\">Mark as done</button><details><summary>Move to another status</summary><div class=\"moves\">");
-        for (code, name) in STEPS {
-            if code != status && code != "done" {
-                let _ = write!(
-                    out,
-                    "<button name=\"status\" value=\"{code}\">{name}</button>"
-                );
-            }
-        }
-        out.push_str("</div></details>");
-    } else {
-        out.push_str("<button name=\"status\" value=\"todo\">Open it again</button>");
+    if matches!(status, "done" | "canceled") {
+        let to = before.unwrap_or("todo");
+        let _ = write!(
+            out,
+            "<button name=\"status\" value=\"{}\">Open it again<small>Back to {}</small></button>",
+            esc(to),
+            words(to).to_lowercase()
+        );
+        return out + "</form>";
     }
-    out + "</form>"
+    out.push_str("<button class=\"p\" name=\"status\" value=\"done\">Mark as done</button><details><summary>Move to another status</summary><div class=\"moves\">");
+    for (code, name) in STEPS {
+        if code != status && code != "done" {
+            let _ = write!(
+                out,
+                "<button name=\"status\" value=\"{code}\">{name}</button>"
+            );
+        }
+    }
+    out + "</div></details></form>"
 }
 async fn step(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
-    let run = async {
-        let issue = issue_path(&id).ok_or(ErrorCode::NotFound)?;
-        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        let path = format!("{issue}/status");
-        let (caller, entry) = match entry(&app, request, &issue, |_| String::new()).await? {
-            Ok(sent) => sent,
-            Err(reply) => return Ok(reply),
-        };
-        let again = async |status, message| {
+    let (Some(issue), Ok(id)) = (issue_path(&id), id.parse::<Id>()) else {
+        return missing();
+    };
+    let path = format!("{issue}/status");
+    taken(&app, request, &issue, &path, async |caller, entry| {
+        let again = async |status, message: &str| {
             let written = Written {
-                status: Some(status),
-                message: Some(message),
+                why: Some(Why::new(status, message)),
                 ..Written::default()
             };
-            issue_page(&app, &caller, id, &Look::default(), written).await
+            issue_page(&app, caller, id, &Look::default(), written).await
         };
-        if !csrf_valid(&app, &holder(&caller), &path, &entry.csrf) {
+        if let Some(why) = late(&app, caller, &path, entry) {
             return again(
-                403,
-                "This page was open too long. Nothing was changed, tap again.",
+                why.status,
+                "Nothing was changed yet. This is how the issue is now, tap again.",
             )
             .await;
         }
-        let to: Status = code(&entry.status).ok_or(ErrorCode::InvalidInput)?;
-        for _ in 0..3 {
-            let row = stored(&app, &caller, id).await?;
-            let (now, rev): (&str, i64) = (row.get("status"), row.get("rev"));
-            // The second tap, or somebody else was faster.
-            if now == entry.status {
-                return Ok(redirect(&issue));
-            }
-            if now != entry.was {
-                return again(409, "The status changed while this page was open. This is the current one, your tap changed nothing.").await;
-            }
+        let row = stored(&app, caller, id).await?;
+        let (now, rev): (&str, i64) = (row.get("status"), row.get("rev"));
+        let key = entry.key(caller, &path);
+        let first = before(&app, caller, &key).await?;
+        // The second tap, or somebody else was faster.
+        if now == entry.status {
+            return Ok(redirect(&issue));
+        }
+        if first.is_some() {
+            return again(
+                409,
+                "You already sent this, and the issue changed after that. This is how it is now, your tap changed nothing.",
+            )
+            .await;
+        }
+        let moved = "The issue changed while this page was open. This is how it is now, your tap changed nothing.";
+        if entry.rev != rev.to_string() {
+            return again(409, moved).await;
+        }
+        let Some(to) = code::<Status>(&entry.status) else {
+            return again(400, "Pick a status.").await;
+        };
+        // A closed one opens as Todo. It goes on from there to where it was.
+        let closed = matches!(now, "done" | "canceled");
+        let open = !matches!(to, Status::Done | Status::Canceled);
+        let mut ways = vec![to];
+        if closed && open && to != Status::Todo {
+            ways.insert(0, Status::Todo);
+        }
+        let mut expected = Rev::new(rev)?;
+        for (n, status) in ways.into_iter().enumerate() {
             let input = IssueTransitionInput {
                 id,
-                expected: Rev::new(rev)?,
-                status: to,
+                expected,
+                status,
                 evidence: None,
             };
-            let key = once(&entry.csrf, &format!("{} {rev}", entry.status));
-            match send(&app, &caller, Input::IssueTransition(Box::new(input)), key).await {
-                Ok(_) => return Ok(redirect(&issue)),
-                Err(ErrorCode::StaleRevision) => {}
+            let key = if n == 0 {
+                key.clone()
+            } else {
+                format!("{key}/{n}")
+            };
+            let reply = send(&app, caller, Input::IssueTransition(Box::new(input)), key).await;
+            match reply {
+                Ok(api::Reply {
+                    data: Output::Public(saved),
+                    ..
+                }) => {
+                    expected = serde_json::from_value(saved["rev"].clone())
+                        .map_err(|_| ErrorCode::Unavailable)?;
+                }
+                Ok(_) => return Err(ErrorCode::Unavailable),
+                Err(ErrorCode::StaleRevision | ErrorCode::IdempotencyConflict) => {
+                    return again(409, moved).await;
+                }
                 Err(ErrorCode::InvalidTransition) => {
-                    return again(409, match to {
+                    return again(409, match status {
                         Status::Done => "This issue needs a review first. Move it to In review, then mark it as done.",
+                        Status::InProgress if n > 0 => "The issue is open again as Todo. Another open issue blocks it, so it cannot be in progress.",
                         Status::InProgress => "Another open issue blocks this one. Close that one first.",
-                        _ => "An issue cannot go from here to that status. Nothing was changed.",
+                        _ => "An issue cannot go from here to that status. This is how it is now.",
                     })
                     .await;
                 }
                 Err(code) => {
                     return again(
                         code.http_status(),
-                        "Zack could not save this. Nothing was changed, tap again.",
+                        "Zack could not save this. This is how the issue is now, tap again.",
                     )
                     .await;
                 }
             }
         }
-        Err(ErrorCode::Unavailable)
-    };
-    run.await.unwrap_or_else(unread)
+        Ok(redirect(&issue))
+    })
+    .await
 }
 
 // A comment
 
-pub(super) fn comment_form(app: &App, caller: &Caller, id: Id, text: &str) -> String {
+/// `came` is a comment that did not arrive, and the id of that write.
+pub(super) fn comment_form(
+    app: &App,
+    caller: &Caller,
+    id: Id,
+    came: Option<(&str, Option<&str>)>,
+) -> String {
     let path = format!("/issues/{id}/comments");
+    let (text, once) = came.unwrap_or_default();
+    let again = came.is_some() && once.is_none();
     format!(
-        "<form method=\"post\" action=\"{path}\" data-keep=\"comment\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"f\">Your comment<textarea class=\"t\" name=\"text\" rows=\"2\" maxlength=\"{TEXT}\" required>\n{}</textarea></label><button>Send comment</button></form>",
-        csrf(app, &holder(caller), &path),
-        exact(text)
+        "<form method=\"post\" action=\"{path}\" autocomplete=\"off\" data-keep=\"comment\"{}>{}<label class=\"f\">Your comment<small>Up to 4,000 characters</small><textarea class=\"t\" name=\"text\" rows=\"2\" required>\n{}</textarea></label><button>{}</button></form>",
+        if came.is_some() { " data-sent" } else { "" },
+        opening(app, caller, &path, once),
+        typed(text),
+        if again {
+            "Send as another one"
+        } else {
+            "Send comment"
+        }
     )
 }
+/// The words of a comment this person may read.
+async fn said(app: &App, caller: &Caller, id: Id) -> Result<Option<String>, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    sqlx::query_scalar(&format!(
+        "SELECT c.body FROM comments c WHERE c.workspace_id=$1 AND c.id=$5 AND c.archived_at IS NULL AND {open}",
+        open = open_sql("'comment'", "c.id")
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)
+}
 async fn remark(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
-    let run = async {
-        let issue = issue_path(&id).ok_or(ErrorCode::NotFound)?;
-        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        let path = format!("{issue}/comments");
-        let keep = |e: &Entry| e.text.clone();
-        let (caller, entry) = match entry(&app, request, &issue, keep).await? {
-            Ok(sent) => sent,
-            Err(reply) => return Ok(reply),
-        };
-        let text = tidy(&entry.text);
-        let again = async |status, message| {
-            let written = Written {
-                status: Some(status),
-                message: Some(message),
-                text: text.clone(),
-            };
-            issue_page(&app, &caller, id, &Look::default(), written).await
-        };
-        if !csrf_valid(&app, &holder(&caller), &path, &entry.csrf) {
-            return again(403, STALE_FORM).await;
-        }
-        if text.trim().is_empty() {
-            return again(400, "Write a comment first.").await;
-        }
-        if text.trim().chars().count() > TEXT {
-            return again(
-                400,
-                "The comment is too long. It can have 4,000 characters.",
-            )
-            .await;
-        }
-        let input = IssueCommentInput {
-            id: born(&app, &entry.csrf),
-            issue: id,
-            body: text.trim().into(),
-            evidence: None,
-            link_pr: None,
-        };
-        let key = once(&entry.csrf, "comment");
-        match send(&app, &caller, Input::IssueComment(Box::new(input)), key).await {
-            Ok(_) => Ok(redirect(&format!("{issue}#saved"))),
-            Err(ErrorCode::NotFound) => Err(ErrorCode::NotFound),
-            Err(ErrorCode::IdempotencyConflict) => {
-                again(409, "Your first version of this comment was already sent. Send again to add this one too.").await
-            }
-            Err(code) => again(code.http_status(), LOST).await,
-        }
+    let (Some(issue), Ok(id)) = (issue_path(&id), id.parse::<Id>()) else {
+        return missing();
     };
-    run.await.unwrap_or_else(unread)
+    let path = format!("{issue}/comments");
+    taken(&app, request, &issue, &path, async |caller, entry| {
+        let text = tidy(&entry.text);
+        let again = async |why: Why| {
+            let once = why.once(entry);
+            let written = Written {
+                text: Some((&text, once)),
+                why: Some(why),
+            };
+            issue_page(&app, caller, id, &Look::default(), written).await
+        };
+        if let Some(why) = late(&app, caller, &path, entry) {
+            return again(why).await;
+        }
+        let body = text.trim();
+        if body.is_empty() {
+            return again(Why::new(400, "Write a comment first.")).await;
+        }
+        if let Some(wrong) = too_long("comment", body, TEXT) {
+            return again(Why::new(400, wrong)).await;
+        }
+        let (new, key) = (entry.born(caller, &path), entry.key(caller, &path));
+        let there = format!("{issue}?said={new}#saved");
+        let first = before(&app, caller, &key).await?;
+        if first.is_none_or(|first| first.here) {
+            let input = IssueCommentInput {
+                id: new,
+                issue: id,
+                body: body.into(),
+                evidence: None,
+                link_pr: None,
+            };
+            match send(&app, caller, Input::IssueComment(Box::new(input)), key).await {
+                Ok(_) => return Ok(redirect(&there)),
+                Err(ErrorCode::IdempotencyConflict | ErrorCode::StaleRevision) => {}
+                Err(ErrorCode::NotFound) => return Err(ErrorCode::NotFound),
+                Err(code) => return again(Why::new(code.http_status(), LOST)).await,
+            }
+        }
+        match said(&app, caller, new).await? {
+            Some(said) if said == body => Ok(redirect(&there)),
+            Some(_) => again(Why::sent(format!("/comments/{new}"), "Open the first one")).await,
+            None => again(Why::sent(issue.clone(), "Open the issue")).await,
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -737,7 +916,7 @@ mod tests {
             priority: "none".into(),
             ..Values::default()
         };
-        let seen = shown.digests().join(".");
+        let seen = shown.base();
         // An agent rewrote the text, this person only the title.
         let now = Values {
             text: "Text of the agent".into(),
@@ -756,7 +935,7 @@ mod tests {
         };
         assert_eq!(
             changed(&mut form, &seen, &now),
-            (vec!["text"], vec!["text"])
+            (vec!["details"], vec!["details"])
         );
         assert_eq!(form.text, "Mine");
         // Both wrote the same, and a space at the end is no change.
@@ -765,6 +944,36 @@ mod tests {
             ..shown
         };
         assert_eq!(changed(&mut form, &seen, &now), (vec![], vec![]));
+    }
+    #[test]
+    fn the_first_line_becomes_the_title() {
+        let named = |title: &str, text: &str| {
+            let values = Values {
+                title: title.into(),
+                text: text.into(),
+                ..Values::default()
+            };
+            let Values { title, text, .. } = values.named();
+            (title, text)
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(named("One", "a\nb"), pair("One", "a\nb"));
+        assert_eq!(
+            named("", "\n # Buy ink \n\n- a\n"),
+            pair("Buy ink", "- a\n")
+        );
+        assert_eq!(named("", "Buy ink"), pair("Buy ink", ""));
+        assert_eq!(named("", " \n"), pair("", " \n"));
+        // A long one stays in the details as a whole.
+        let long = "word ".repeat(60);
+        let (title, text) = named("", &long);
+        assert!(title.ends_with("word…") && title.chars().count() <= TITLE);
+        assert_eq!(text, long);
+        assert_eq!(
+            too_long("text", &"é".repeat(4_001), TEXT).unwrap(),
+            "The text is too long. It can have 4,000 characters and has 4,001. Nothing was saved."
+        );
+        assert_eq!(too_long("title", &"é".repeat(180), TITLE), None);
     }
     #[test]
     fn the_chosen_option_is_always_there() {
