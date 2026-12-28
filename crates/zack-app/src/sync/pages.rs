@@ -88,6 +88,14 @@ fn original(input: &Value) -> Value {
     out
 }
 
+/// What a save says about its page, and nothing about the way it took.
+fn words(input: &Value) -> Value {
+    let some = FIELDS
+        .iter()
+        .filter_map(|f| Some((f.to_string(), input.get(*f)?.clone())));
+    Value::Object(some.collect())
+}
+
 /// Put an edit on top of what the server has now. False when both changed the same place, and then
 /// nothing about the edit changes.
 fn rebase(p: &mut Pending, now: &Value) -> bool {
@@ -136,6 +144,7 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
     let why = match remote["code"].as_str() {
         Some("stale_revision") => None,
         Some("not_found") => Some("This page is no longer there".to_string()),
+        Some("cursor_expired") => Some("The workspace went back to an earlier state".to_string()),
         _ => Some(
             remote["message"]
                 .as_str()
@@ -174,66 +183,103 @@ fn page_of(reply: &Value) -> Option<&Value> {
     (d["type"] == "page").then(|| &d["value"])
 }
 
+/// `p` with what somebody wrote into the same page after it. The window wrote on without what may
+/// have been merged in here meanwhile.
+fn grown(p: &Pending, more: &Value) -> Pending {
+    let mut out = p.clone();
+    out.input = original(&p.input);
+    out.base_rev = out.input["expected"].as_str().unwrap_or("0").into();
+    for f in FIELDS.iter().chain(&["archived"]) {
+        if let Some(v) = more.get(*f) {
+            out.input[*f] = v.clone();
+        }
+    }
+    out
+}
+
+/// The request a save goes out with.
+pub(super) struct Attempt {
+    pub key: String,
+    pub restores: Option<String>,
+    /// No earlier request can have arrived.
+    pub first: bool,
+}
+
 impl Worker {
+    /// Whether two edits of a page may become one. Each piece of evidence is about the edit it came
+    /// with, and what a request may have carried does not change any more.
+    fn free(&self, p: &Pending) -> bool {
+        is_save(p) && p.input.get("evidence").is_none() && self.unsent.contains(&p.key)
+    }
     /// Join an edit with the last one of the same page, if that one has not left yet. A page typed
-    /// into for an hour without a connection is one edit.
-    pub(super) fn join(&mut self, p: &Pending) -> bool {
+    /// into for an hour without a connection is one edit. `replaces` goes with it.
+    pub(super) fn join(&mut self, p: &Pending, replaces: Option<&str>) -> bool {
         let last = self.store.pending().ok().and_then(|l| {
             l.into_iter()
                 .rfind(|q| is_save(q) && q.input["id"] == p.input["id"])
         });
-        // Each piece of evidence is about the edit it came with.
-        let proven = |p: &Pending| p.input.get("evidence").is_some();
-        let free = |q: &Pending| self.unsent.contains(&q.key) && !proven(q) && !proven(p);
-        let Some(mut q) = last.filter(|q| is_save(p) && free(q)) else {
+        let Some(q) = last.filter(|q| p.input.get("evidence").is_none() && self.free(q)) else {
             return false;
         };
-        // The window wrote on without what may have been merged in here meanwhile.
-        q.input = original(&q.input);
-        q.base_rev = q.input["expected"].as_str().unwrap_or("0").into();
-        for f in FIELDS.iter().chain(&["archived"]) {
-            if let Some(v) = p.input.get(*f) {
-                q.input[*f] = v.clone();
+        let new = grown(&q, &p.input);
+        self.store
+            .amend(&q, &new, replaces, None)
+            .unwrap_or_default()
+    }
+    /// `p` did not leave after all. What was typed while it was tried is part of it again.
+    pub(super) fn join_next(&mut self, p: &Pending) {
+        let all = self.store.pending().unwrap_or_default();
+        let mut same = all
+            .into_iter()
+            .filter(|q| is_save(q) && q.input["id"] == p.input["id"])
+            .skip_while(|q| q.key != p.key);
+        let (Some(first), Some(next)) = (same.next(), same.next()) else {
+            return;
+        };
+        if self.free(&first) && self.free(&next) {
+            let new = grown(&first, &next.input);
+            if let Err(e) = self.store.amend(&first, &new, None, Some(&next)) {
+                tracing::warn!("local queue: {e}");
             }
         }
-        self.store.swap(&q, false).is_ok()
     }
 
     /// Send a page. `known` has the pages as the server returned them during this round.
     pub(super) async fn save_page(
         &mut self,
         p: &mut Pending,
-        mut attempt: String,
+        mut attempt: Attempt,
         known: &mut HashMap<String, Value>,
     ) -> Res<Value> {
         let id = p.input["id"].as_str().unwrap_or_default().to_string();
         let stale = || Fail::No(json!({"code": "stale_revision"}));
         let mut now = known.get(&id).cloned();
         // The same words again when we do not know whether they arrived.
-        let sure = !self.uncertain.contains(&p.key);
-        if now.is_none() && sure && p.input["archived"] == false {
+        if now.is_none() && attempt.first && p.input["archived"] == false {
             now = self.away.get(&id).cloned();
         }
         let mut named = false;
         for _ in 0..5 {
             if let Some(now) = now.take() {
-                if !rebase(p, &now) {
+                let mut new = p.clone();
+                if !rebase(&mut new, &now) {
                     return Err(stale());
                 }
-                let new = self.store.swap(p, true).map_err(sql)?;
-                attempt = new.unwrap_or(attempt);
+                self.changed(p, new, &mut attempt)?;
             }
             let mut sent = p.clone();
             for k in ["base", "own"] {
                 sent.input.as_object_mut().and_then(|o| o.remove(k));
             }
-            match self.call(&sent, &attempt).await {
+            match self
+                .call(&sent, &attempt.key, attempt.restores.as_deref())
+                .await
+            {
                 Err(Fail::No(e))
                     if e["code"] == "stale_revision" && p.input["base"].is_object() =>
                 {
                     let body = json!({"ref": format!("page:{id}")}).to_string();
-                    let found = self.login.post(&self.http, "page.get", None, body.into());
-                    match found.await {
+                    match self.read("page.get", body).await {
                         // It is in the archive, and only one save ahead of what we know: the one that
                         // put it there. Its reply was lost, or came to a window that is gone.
                         Err(Fail::No(gone))
@@ -241,10 +287,10 @@ impl Worker {
                                 && p.input["archived"] == false
                                 && follows(&p.base_rev, &e["current_rev"]) =>
                         {
-                            p.base_rev = e["current_rev"].as_str().unwrap_or("0").into();
-                            p.input["expected"] = json!(p.base_rev);
-                            let new = self.store.swap(p, true).map_err(sql)?;
-                            attempt = new.unwrap_or(attempt);
+                            let mut new = p.clone();
+                            new.base_rev = e["current_rev"].as_str().unwrap_or("0").into();
+                            new.input["expected"] = json!(new.base_rev);
+                            self.changed(p, new, &mut attempt)?;
                         }
                         found => now = Some(found?["data"].take()),
                     }
@@ -266,9 +312,9 @@ impl Worker {
                     named = true;
                     let tag = &uuid::Uuid::new_v4().simple().to_string()[..4];
                     let slug = p.input["slug"].as_str().unwrap_or_default();
-                    p.input["slug"] = json!(format!("{slug}-{tag}"));
-                    let new = self.store.swap(p, true).map_err(sql)?;
-                    attempt = new.unwrap_or(attempt);
+                    let mut new = p.clone();
+                    new.input["slug"] = json!(format!("{slug}-{tag}"));
+                    self.changed(p, new, &mut attempt)?;
                 }
                 reply => {
                     if let Some(page) = reply.as_ref().ok().and_then(page_of) {
@@ -284,66 +330,73 @@ impl Worker {
         // Somebody saves faster than we can follow. Next round.
         Err(Fail::Later("the page keeps changing".into()))
     }
-
-    /// The next pull may take a while. Until then the page stays as the reply has it.
-    pub(super) fn remember(&mut self, p: &Pending, reply: &Value) {
-        let Some(page) = page_of(reply) else { return };
-        let text = |k: &str| page[k].as_str().unwrap_or_default().to_string();
-        let row = (p.input["archived"] != true).then(|| Row {
-            kind: "page".into(),
-            id: text("id"),
-            rev: text("rev"),
-            data: page.clone(),
-        });
-        self.fresh.insert(text("id"), row);
-        if p.input["archived"] != true {
-            return;
-        }
-        // Only this window hears the revision of the archive. Who takes it back needs it, also after
-        // a restart, so it goes to the disk before the queue lets go of this save. Nothing behind
-        // this save has left yet.
-        for mut q in self.store.pending().unwrap_or_default() {
-            if q.key != p.key
-                && q.input["id"] == p.input["id"]
-                && q.input["archived"] == false
-                && rebase(&mut q, page)
-                && let Err(e) = self.store.swap(&q, false)
-            {
-                tracing::warn!("restore: {e}");
-            }
-        }
+    /// What goes out next instead of `p` is on the disk first. When it was taken back or written on
+    /// meanwhile, the queue decides what becomes of it.
+    fn changed(&mut self, p: &mut Pending, new: Pending, attempt: &mut Attempt) -> Res<()> {
+        let key = self.store.swap(p, &new, true).map_err(sql)?;
+        attempt.key = key.ok_or_else(|| Fail::No(json!({"code": "stale_revision"})))?;
+        *p = new;
+        Ok(())
     }
-    /// The replica with our own latest saves.
-    pub(super) fn rows(&self) -> rusqlite::Result<Vec<Row>> {
-        let mut rows = self.store.rows()?;
-        let number = |r: &Row| r.rev.parse::<u64>().unwrap_or(0);
-        for (id, new) in &self.fresh {
-            let at = rows.iter().position(|r| r.kind == "page" && r.id == *id);
-            match (at, new) {
-                // A repeated request answers with what it did the first time.
-                (Some(n), Some(new)) if number(&rows[n]) >= number(new) => {}
-                (Some(n), Some(new)) => rows[n] = new.clone(),
-                (Some(n), None) => {
-                    rows.remove(n);
+    async fn read(&mut self, op: &str, body: String) -> Res<Value> {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        self.receiving(login.post(&http, op, None, None, body.into()))
+            .await
+    }
+
+    /// The server took this save. True when somebody took it back meanwhile.
+    pub(super) fn settle_page(&mut self, p: &Pending, reply: &Value) -> Res<bool> {
+        let page = page_of(reply);
+        let text = |k: &str| page.map_or("", |p| p[k].as_str().unwrap_or_default());
+        let row = page.map(|data| Row {
+            kind: "page".into(),
+            id: text("id").into(),
+            rev: text("rev").into(),
+            data: data.clone(),
+        });
+        let mut follow = vec![];
+        if let Some(page) = page.filter(|_| p.input["archived"] == true) {
+            // Only this window hears the revision of the archive. Who takes it back needs it, also
+            // after a restart. Nothing behind this save has left yet.
+            for q in self.store.pending().map_err(sql)? {
+                let mut new = q.clone();
+                if q.key != p.key
+                    && q.input["id"] == p.input["id"]
+                    && q.input["archived"] == false
+                    && rebase(&mut new, page)
+                {
+                    follow.push((q, new));
                 }
-                (None, Some(new)) => rows.push(new.clone()),
-                (None, None) => {}
             }
         }
-        Ok(rows)
+        let event = reply["event_id"].as_str();
+        let was = words(&original(&p.input));
+        self.store
+            .settle_page(p, event, &was, row.as_ref(), &follow)
+            .map_err(sql)
     }
 
     /// The server did not take this edit of a page. False when it is not one we could show again.
     pub(super) fn keep(&mut self, p: &Pending, e: &Value) -> Res<bool> {
-        let Some(k) = kept(p, e) else {
+        if kept(p, e).is_none() {
             return Ok(false);
-        };
-        let own = Pending {
-            input: original(&p.input),
-            ..p.clone()
-        };
-        self.store.conflict(&own, e).map_err(sql)?;
-        self.tell(News::Kept(k));
+        }
+        let mut shown = None;
+        let held = self.store.hold_back(&p.key, |input| {
+            // Another window may have written on.
+            let own = Pending {
+                input: original(&input),
+                ..p.clone()
+            };
+            shown = kept(&own, e);
+            let local = json!({"op": p.op, "input": own.input});
+            (p.key.clone(), shown.is_some().then(|| (local, e.clone())))
+        });
+        if held.map_err(sql)?
+            && let Some(k) = shown
+        {
+            self.tell(News::Kept(k));
+        }
         Ok(true)
     }
     /// A later edit of a page that already has a kept one belongs to it.
@@ -354,24 +407,32 @@ impl Worker {
                 && local["input"]["id"] == p.input["id"]
                 && local["input"]["base"].is_object()
         });
-        let Some((key, local, remote)) = first else {
+        // Evidence is about the edit it came with, and only about that.
+        let Some((key, local, remote)) = first.filter(|_| p.input.get("evidence").is_none()) else {
             return Ok(false);
         };
-        let mut input = local["input"].clone();
-        for f in FIELDS {
-            if let Some(v) = p.input.get(f) {
-                input[f] = v.clone();
+        let mut shown = None;
+        let held = self.store.hold_back(&p.key, |more| {
+            let mut input = local["input"].clone();
+            for f in FIELDS {
+                if let Some(v) = more.get(f) {
+                    input[f] = v.clone();
+                }
             }
-        }
-        let q = Pending {
-            key,
-            input,
-            ..p.clone()
-        };
-        self.store.settle(&p.key, None, None).map_err(sql)?;
-        if !self.keep(&q, &remote)? {
-            // Typed back to what it was.
-            self.store.forget(&q.key).map_err(sql)?;
+            let q = Pending {
+                key: key.clone(),
+                input,
+                ..p.clone()
+            };
+            shown = kept(&q, &remote);
+            // Nothing is left to keep when it was typed back to what it was.
+            let local = json!({"op": q.op, "input": q.input});
+            (key, shown.is_some().then_some((local, remote)))
+        });
+        if held.map_err(sql)?
+            && let Some(k) = shown
+        {
+            self.tell(News::Kept(k));
         }
         Ok(true)
     }
@@ -412,13 +473,8 @@ impl Worker {
             to["title"] = json!(text.title);
             to["markdown"] = json!(text.md);
         }
-        let p = Pending {
-            key: k.key.clone(),
-            op: "page.save".into(),
-            input,
-            base_rev: String::new(),
-        };
-        self.store.conflict(&p, &remote)
+        let local = json!({"op": "page.save", "input": input});
+        self.store.hold(&k.key, &local, &remote)
     }
 
     pub(super) fn asked(&mut self, ask: PageCmd) {
@@ -452,10 +508,7 @@ impl Worker {
                 body["cursor"] = json!(c);
             }
             let sent = if reached {
-                let body = body.to_string().into();
-                self.login
-                    .post(&self.http, "page.history", None, body)
-                    .await
+                self.read("page.history", body.to_string()).await
             } else {
                 Err(Fail::Later(String::new()))
             };
