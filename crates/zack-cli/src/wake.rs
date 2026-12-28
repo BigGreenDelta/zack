@@ -104,6 +104,9 @@ struct Desk {
     /// Wake-ups in a row that the client did not take.
     #[serde(default)]
     failed: u32,
+    /// The session was started again for these and has not read them yet.
+    #[serde(default)]
+    started: Vec<Id>,
 }
 impl Desk {
     fn new(seat: Seat) -> Self {
@@ -114,6 +117,7 @@ impl Desk {
             log: vec![],
             paused: None,
             failed: 0,
+            started: vec![],
         }
     }
     fn tired(&self, now: Time) -> bool {
@@ -400,7 +404,7 @@ impl Waker {
     async fn round(&self) -> Result<Duration> {
         let mut sessions: BTreeMap<Id, (Seat, Vec<Ask>)> = BTreeMap::new();
         for desk in self.desks()? {
-            if desk.wake.is_some() || !desk.receipts.is_empty() {
+            if desk.wake.is_some() || !desk.receipts.is_empty() || !desk.started.is_empty() {
                 sessions.insert(desk.seat.id(), (desk.seat, vec![]));
             }
         }
@@ -436,7 +440,8 @@ impl Waker {
                 return Ok(wait);
             }
         }
-        let owed = self.report(&mut desk).await?;
+        self.ended(&mut desk)?;
+        let owed = self.report(&mut desk).await? || !desk.started.is_empty();
         let idle = if owed { BEAT } else { 20 * BEAT };
         // Some may have been part of the wake-up that just ended, or read in the meantime.
         let mut now = vec![];
@@ -556,9 +561,25 @@ impl Waker {
             }
         }
         desk.receipt(&wake.requests, state);
+        if wake.route == Route::Resume {
+            desk.started.extend(&wake.requests);
+        }
         desk.wake = None;
         desk.failed = 0;
         self.save(desk)
+    }
+    /// A session that was started again and stopped without reading the answer needs a person, for
+    /// example because its client may not call Zack without asking.
+    fn ended(&self, desk: &mut Desk) -> Result<()> {
+        if desk.started.is_empty() || !self.free(&desk.seat)? {
+            return Ok(());
+        }
+        let mut unread = vec![];
+        for id in std::mem::take(&mut desk.started) {
+            unread.extend(self.asks.get(id)?);
+        }
+        self.leave(desk, &unread)?;
+        Ok(())
     }
     fn leave(&self, desk: &mut Desk, asks: &[Ask]) -> Result<Duration> {
         for ask in asks {

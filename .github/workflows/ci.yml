@@ -123,6 +123,56 @@ jobs:
           path: ${{ runner.temp }}/zack-app.png
           if-no-files-found: ignore
 
+  # Real clients at pinned versions, a real server and a scripted model.
+  day:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: zack
+          POSTGRES_PASSWORD: zack
+          POSTGRES_DB: zack_v2
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U zack -d zack_v2"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p zack-cli -p zack-server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: day-test-binaries
+          path: |
+            target/debug/zack
+            target/debug/zack-server
+          retention-days: 3
+      - run: npm install --global @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0 @opencode/cli@2.6.7
+      - name: An answer goes to the session that asked, once
+        run: python3 -I scripts/day-test/run.py --keep
+        env:
+          TMPDIR: ${{ runner.temp }}
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: day-test
+          path: |
+            ${{ runner.temp }}/zack-day-*/*.jsonl
+            ${{ runner.temp }}/zack-day-*/*.log
+            ${{ runner.temp }}/zack-day-*/*.screen
+            ${{ runner.temp }}/zack-day-*/lab/.operator/server.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   # The image builds from a filtered context (.dockerignore), so a file the
   # build reads can be present in the other jobs and missing in production.
   image:
@@ -144,7 +194,7 @@ jobs:
   # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed.
   check:
-    needs: [lint, test, image]
+    needs: [lint, test, image, day]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -152,7 +202,7 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULTS: lint=${{ needs.lint.result }} test=${{ needs.test.result }} image=${{ needs.image.result }}
+          RESULTS: lint=${{ needs.lint.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }}
         run: |
           echo "$RESULTS"
-          [ "$RESULTS" = "lint=success test=success image=success" ]
+          [ "$RESULTS" = "lint=success test=success image=success day=success" ]

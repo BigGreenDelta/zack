@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""The day on which nobody has to look: an agent asks through Zack, a person answers, and exactly
+the session that asked goes on, once.
+
+    run.py [--keep] [CASE...]
+
+Real server, real Postgres, real `zack`, real Claude Code, Codex and OpenCode in homes of their own.
+Only the model is a script (model.py). Needs target/debug, a database (see scripts/lab-env.sh) and the
+clients in PATH. A client that is missing fails its cases, except with DAY_TEST_SKIP=codex,opencode.
+"""
+import contextlib, fcntl, json, os, pathlib, pty, re, select, shutil, signal, socket, struct, subprocess, sys
+import tempfile, termios, threading, time, urllib.parse, http.client, uuid
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+BIN = pathlib.Path(os.environ.get("ZACK_BIN_DIR", REPO / "target/debug")).resolve()
+WAIT = float(os.environ.get("DAY_TEST_WAIT", "90"))
+OFFLINE = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1,localhost"}
+KEY = "sk-ant-mock-000000000000000000000000"
+CASES = {}
+
+
+def case(needs):
+    def add(work):
+        CASES[work.__name__] = (needs, work)
+        return work
+    return add
+
+
+class Wrong(Exception):
+    pass
+
+
+def until(what, look, seconds=None):
+    end = time.monotonic() + (seconds or WAIT)
+    while True:
+        found = look()
+        if found:
+            return found
+        if time.monotonic() > end:
+            raise Wrong(f"never came: {what}")
+        time.sleep(0.25)
+
+
+def lines(path):
+    with contextlib.suppress(FileNotFoundError):
+        return [json.loads(l) for l in path.read_text().splitlines() if l.endswith("}")]
+    return []
+
+
+class Terminal:
+    """A client in a terminal of its own. `close` is what closing the window does."""
+
+    def __init__(self, day, name, command, env, cwd):
+        self.log = day.dir / f"{name}.screen"
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(cwd)
+            os.execvpe(command[0], command, env)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
+        self.over = False
+        day.open.append(self)
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        with open(self.log, "ab", 0) as out:
+            while not self.over:
+                if not select.select([self.fd], [], [], 0.2)[0]:
+                    continue
+                try:
+                    got = os.read(self.fd, 65536)
+                except OSError:
+                    return
+                out.write(got)
+                # Where is the cursor, and what are you?
+                if b"\x1b[6n" in got:
+                    os.write(self.fd, b"\x1b[1;1R")
+                if b"\x1b[c" in got:
+                    os.write(self.fd, b"\x1b[?1;2c")
+
+    def text(self):
+        raw = self.log.read_bytes().decode("utf8", "ignore")
+        return re.sub(r"\x1b\[[0-9;?>=]*[a-zA-Z]|\x1b\][^\x07]*\x07", " ", raw)
+
+    def say(self, text):
+        os.write(self.fd, text.encode())
+        time.sleep(0.5)
+        os.write(self.fd, b"\r")
+
+    def close(self):
+        if self.over:
+            return
+        self.over = True
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.pid, signal.SIGHUP)
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            with contextlib.suppress(ChildProcessError):
+                if os.waitpid(self.pid, os.WNOHANG)[0] == 0:
+                    time.sleep(0.1)
+                    continue
+            break
+        else:
+            os.killpg(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        os.close(self.fd)
+
+
+class Machine:
+    """One home with one connection, one listener and its clients."""
+
+    def __init__(self, day, who):
+        self.day, self.who = day, who
+        self.agent = day.env["agents"][f"agent-{who}"]
+        self.home = pathlib.Path(self.agent["home"])
+        self.work = pathlib.Path(self.agent["workdir"])
+        self.codex_home = day.dir / f"codex-{who}"
+        self.listener = None
+        self.path = f"{day.tools}:{os.environ['PATH']}"
+        # What a service manager hands on: next to nothing. The clients read the rest from their files.
+        self.env = {"PATH": self.path, "HOME": str(self.home), "LANG": "C.UTF-8", "TERM": "xterm-256color",
+                    "ZACK_HOME": self.agent["zack_home"], **OFFLINE}
+        self.zack = {"command": str(BIN / "zack"), "args": ["mcp"], "env": {"ZACK_HOME": self.agent["zack_home"]}}
+        self.claude_files()
+        self.codex_files()
+        self.opencode_files()
+
+    def claude_files(self):
+        known = {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}
+        state = {"hasCompletedOnboarding": True, "theme": "dark", "projects": {str(self.work): known},
+                 "customApiKeyResponses": {"approved": [KEY[-20:]], "rejected": []}, "mcpServers": {"zack": self.zack}}
+        (self.home / ".claude.json").write_text(json.dumps(state))
+        (self.home / ".claude").mkdir(exist_ok=True)
+        (self.home / ".claude/settings.json").write_text(json.dumps({
+            "permissions": {"allow": ["mcp__zack"]},
+            "env": {"ANTHROPIC_BASE_URL": self.day.model, "ANTHROPIC_API_KEY": KEY, "DISABLE_AUTOUPDATER": "1",
+                    "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", **OFFLINE}}))
+
+    def codex_files(self):
+        self.codex_home.mkdir(exist_ok=True)
+        (self.codex_home / "config.toml").write_text(f'''model = "gpt-5.5"
+model_provider = "mock"
+approval_policy = "never"
+sandbox_mode = "read-only"
+[model_providers.mock]
+name = "mock"
+base_url = "{self.day.model}/v1"
+wire_api = "responses"
+[projects."{self.work}"]
+trust_level = "trusted"
+[tui]
+screen_reader_detection_done = true
+[mcp_servers.zack]
+command = "{BIN / 'zack'}"
+args = ["mcp"]
+env = {{ ZACK_HOME = "{self.agent['zack_home']}" }}
+default_tools_approval_mode = "approve"
+[notice.model_migrations]
+"gpt-5.5" = "gpt-6-sol"
+''')
+
+    def opencode_files(self):
+        folder = self.home / ".config/opencode"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "opencode.json").write_text(json.dumps({
+            "$schema": "https://opencode.ai/config.json", "model": "fixture/local",
+            "provider": {"fixture": {"npm": "@ai-sdk/anthropic", "name": "fixture",
+                                     "options": {"baseURL": f"{self.day.model}/v1", "apiKey": "local"},
+                                     "models": {"local": {"name": "local"}}}},
+            "mcp": {"zack": {"type": "local", "command": [self.zack["command"], "mcp"], "enabled": True,
+                             "environment": self.zack["env"]}}}))
+
+    # -- The listener --
+    def listen(self):
+        log = open(self.day.dir / f"listener-{self.who}.log", "ab")
+        self.listener = subprocess.Popen([str(BIN / "zack"), "daemon", "--foreground"], env=self.env, cwd=self.home,
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        until("the listener", lambda: self.status().get("online"))
+
+    def status(self):
+        path = pathlib.Path(self.agent["zack_home"]) / f"daemon-{self.agent['profile_id']}.sock"
+        with contextlib.suppress(OSError, ValueError), socket.socket(socket.AF_UNIX) as line:
+            line.settimeout(5)
+            line.connect(str(path))
+            line.sendall(b'{"type":"status"}\n')
+            return json.loads(line.makefile().readline())
+        return {}
+
+    def kill(self):
+        """As the power supply would do it."""
+        self.listener.kill()
+        self.listener.wait()
+
+    # -- Clients --
+    def claude(self, name, *args):
+        return Terminal(self.day, name, ["claude", *args], self.env, self.work)
+
+    def codex(self, name, *args):
+        return Terminal(self.day, name, ["codex", *args], {**self.env, "CODEX_HOME": str(self.codex_home)}, self.work)
+
+    def run(self, *command, **env):
+        done = subprocess.run(command, env={**self.env, **env}, cwd=self.work, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=WAIT)
+        if done.returncode:
+            raise Wrong(f"{command[0]} ended with {done.returncode}: {(done.stdout + done.stderr)[-800:]}")
+        return done.stdout
+
+
+def schema():
+    """Migrates an empty database, as the first start of a server does."""
+    url = os.environ.get("DATABASE_URL", "postgres://zack:zack@127.0.0.1:54517/zack_v2")
+    env = {"PATH": "/usr/bin:/bin", "NO_COLOR": "1", "DATABASE_URL": url, "MIGRATIONS_DIR": str(REPO / "migrations"),
+           "ZACK_WORKSPACE_ID": str(uuid.uuid4()), "ZACK_DEV_MODE": "1", "ZACK_BIND_ADDR": "127.0.0.1:0"}
+    server = subprocess.Popen([str(BIN / "zack-server")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    out = []
+    timer = threading.Timer(60, server.kill)
+    timer.start()
+    for line in server.stdout:
+        out.append(line)
+        if "listening" in line:
+            break
+    timer.cancel()
+    server.terminate()
+    server.wait()
+    return "".join(out)
+
+
+class Day:
+    def __init__(self, folder):
+        self.dir = folder
+        self.open = []
+        self.log = folder / "model.jsonl"
+        port = folder / "model.port"
+        self.fake = subprocess.Popen([sys.executable, "-I", str(HERE / "model.py"), str(self.log), str(port)],
+                                     start_new_session=True)
+        until("the model", lambda: port.exists() and port.read_text().strip())
+        self.model = f"http://127.0.0.1:{port.read_text().strip()}"
+        # The clients by their plain names and nothing else, as in a normal PATH.
+        self.tools = folder / "bin"
+        self.tools.mkdir()
+        self.missing = set()
+        for name in ("claude", "codex", "opencode"):
+            found = os.environ.get(f"DAY_TEST_{name.upper()}") or shutil.which(name)
+            if found:
+                (self.tools / name).symlink_to(os.path.realpath(found))
+            else:
+                self.missing.add(name)
+        self.lab = folder / "lab"
+        said = schema()
+        started = subprocess.run([str(REPO / "scripts/lab-env.sh"), "start", str(self.lab)], stdout=subprocess.DEVNULL)
+        if started.returncode:
+            raise Wrong(f"The server did not start:\n{said[-2000:]}")
+        self.env = json.loads((self.lab / "env.json").read_text())
+        self.cookie = json.loads((self.lab / ".operator/state.json").read_text())["cookie"]
+        self.a, self.b = Machine(self, "a"), Machine(self, "b")
+
+    def close(self):
+        for terminal in self.open:
+            with contextlib.suppress(Exception):
+                terminal.close()
+        # Everything that a client left behind has one of our homes in its environment.
+        for entry in pathlib.Path("/proc").iterdir():
+            if entry.name.isdigit() and int(entry.name) != os.getpid():
+                with contextlib.suppress(OSError):
+                    if f"={self.dir}/".encode() in (entry / "environ").read_bytes():
+                        os.kill(int(entry.name), signal.SIGTERM)
+        self.fake.kill()
+        subprocess.run([str(REPO / "scripts/lab-env.sh"), "stop", str(self.lab)], check=False)
+
+    # -- The owner, in the browser --
+    def http(self, method, path, body=None):
+        origin = urllib.parse.urlsplit(self.env["origin"])
+        link = http.client.HTTPConnection(origin.hostname, origin.port, timeout=40)
+        headers = {"Origin": self.env["origin"], "Cookie": self.cookie, "Content-Type": "application/json",
+                   "Idempotency-Key": f"owner-{uuid.uuid4()}"}
+        link.request(method, path, body and json.dumps(body), headers)
+        reply = link.getresponse()
+        data = json.loads(reply.read())
+        if reply.status not in (200, 202):
+            raise Wrong(f"{path}: HTTP {reply.status} {data}")
+        return data
+
+    def owner(self, op, data):
+        return self.http("POST", f"/api/v1/op/{op}", data)["data"]
+
+    def request(self, id):
+        return (self.owner("request.list", {"id": id})["items"] or [None])[0]
+
+    def answer(self, id, text="Yes"):
+        now = self.request(id)
+        self.owner("request.answer", {"id": id, "expected": now["rev"], "result": {"type": "text", "text": text}})
+
+    def receipt(self, id):
+        """What the card in the app shows, read the way the app reads it."""
+        cursor = None
+        while True:
+            page = self.http("GET", "/api/v1/sync?since=0&limit=500" + (f"&cursor={cursor}" if cursor else ""))
+            for row in page["objects"]:
+                if row["kind"] == "agent_session":
+                    for receipt in row["data"].get("receipts", []):
+                        if receipt["request"] == id:
+                            return {**receipt, "actor": row["data"]["actor"], "session": row["data"]}
+            if not page["more"]:
+                return None
+            cursor = urllib.parse.quote(page["cursor"])
+
+    # -- What the model saw --
+    def wakes(self, id):
+        """Turns that began with the line for this request, by session."""
+        return [l for l in lines(self.log) if l["call"] and l["call"].get("op") == "request.list"
+                and l["call"]["input"].get("id") == id]
+
+    def ask(self, id=None, to=None):
+        """The words that make the model ask the owner."""
+        id = id or str(uuid.uuid4())
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+        owner = self.owner("directory", {"actor": self.a.agent["actor"]})["items"][0]["owner"]
+        call = {"name": "zack_request", "arguments": {
+            "op": "request.ask", "idempotency_key": f"ask-{uuid.uuid4()}",
+            "input": {"id": id, "to": to or owner, "question": "Publish the price page?", "options": ["Yes", "No"],
+                      "deadline": soon}}}
+        return id, "DO " + json.dumps(call)
+
+    def asked(self, id):
+        return until("the question", lambda: self.request(id))
+
+    def once(self, id, state, client):
+        """Exactly one turn, and the card tells what happened."""
+        until("the wake-up", lambda: self.wakes(id))
+        card = until("the receipt", lambda: (r := self.receipt(id)) and r.get("working_at") and r)
+        # A second one would come within the time the listener needs to look again.
+        time.sleep(6)
+        count = len(self.wakes(id))
+        if count != 1:
+            raise Wrong(f"{count} turns for one answer")
+        if (card["state"], card["client"]) != (state, client):
+            raise Wrong(f"the card says {card['state']} in {card['client']}, expected {state} in {client}")
+        return card
+
+    def never(self, id, seconds=12):
+        time.sleep(seconds)
+        if self.wakes(id):
+            raise Wrong("a session was woken that nobody may wake")
+
+
+@case("claude")
+def claude_idle(day):
+    """The window is open and quiet."""
+    id, words = day.ask()
+    day.a.claude("claude-idle", words)
+    day.asked(id)
+    time.sleep(3)
+    day.answer(id)
+    day.once(id, "delivered", "Claude Code")
+
+
+@case("claude")
+def claude_closed(day):
+    """The window was closed long before the answer."""
+    id, words = day.ask()
+    window = day.a.claude("claude-closed", words)
+    day.asked(id)
+    time.sleep(3)
+    window.close()
+    time.sleep(2)
+    day.answer(id)
+    day.once(id, "resumed", "Claude Code")
+
+
+@case("claude")
+def two_sessions(day):
+    """Two sessions of one connection. One is closed, and only that one asked."""
+    other = day.a.claude("two-other", "Hello")
+    id, words = day.ask()
+    window = day.a.claude("two-asker", words)
+    day.asked(id)
+    time.sleep(3)
+    window.close()
+    time.sleep(2)
+    day.answer(id)
+    day.once(id, "resumed", "Claude Code")
+    if id in other.text():
+        raise Wrong("the other window got the answer")
+
+
+@case("claude")
+def after_clear(day):
+    """After /clear the window shows another session. The one that asked is closed."""
+    id, words = day.ask()
+    window = day.a.claude("clear", words)
+    day.asked(id)
+    time.sleep(3)
+    window.say("/clear")
+    time.sleep(3)
+    first = day.receipt(id)
+    window.say("Hello")
+    time.sleep(3)
+    day.answer(id)
+    day.once(id, "resumed", "Claude Code")
+    del first
+
+
+@case("claude")
+def listener_killed(day):
+    """The listener dies at every step of a wake-up. Nothing is lost, and nothing happens twice."""
+    for delay in (0.3, 1.0, 1.5, 2.0, 3.0):
+        id, words = day.ask()
+        window = day.a.claude(f"killed-{delay}", words)
+        day.asked(id)
+        time.sleep(3)
+        window.close()
+        time.sleep(1)
+        day.answer(id)
+        time.sleep(delay)
+        day.a.kill()
+        time.sleep(1)
+        day.a.listen()
+        day.once(id, "resumed", "Claude Code")
+
+
+@case("codex")
+def codex_with_daemon(day):
+    """The Codex terminal uses its own background process."""
+    id, words = day.ask()
+    day.a.codex("codex-daemon", words)
+    day.asked(id)
+    time.sleep(3)
+    day.answer(id)
+    day.once(id, "delivered", "Codex")
+
+
+@case("codex")
+def codex_without_daemon(day):
+    id, words = day.ask()
+    day.b.run("codex", "exec", "--skip-git-repo-check", words, CODEX_HOME=str(day.b.codex_home))
+    day.asked(id)
+    day.answer(id)
+    day.once(id, "resumed", "Codex")
+
+
+@case("opencode")
+def opencode(day):
+    """OpenCode's own server holds the session."""
+    day.a.run("opencode", "service", "start")
+    session = json.loads(day.a.run("opencode", "api", "POST", "/api/session", "--data", "{}"))
+    session = (session.get("data") or session)["id"]
+    id, words = day.ask()
+    body = json.dumps({"text": words})
+    day.a.run("opencode", "api", "POST", f"/api/session/{session}/prompt", "--data", body)
+    day.asked(id)
+    time.sleep(3)
+    day.answer(id)
+    day.once(id, "delivered", "OpenCode")
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--keep"]
+    skip = set(filter(None, os.environ.get("DAY_TEST_SKIP", "").split(",")))
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="zack-day-"))
+    day, failed = None, []
+    try:
+        day = Day(folder)
+        day.a.listen()
+        day.b.listen()
+        for name, (needs, work) in CASES.items():
+            if args and name not in args or needs in skip:
+                continue
+            began = time.monotonic()
+            try:
+                if needs in day.missing:
+                    raise Wrong(f"{needs} is not installed")
+                work(day)
+                print(f"pass  {name}  {time.monotonic() - began:.0f} s", flush=True)
+            except (Wrong, subprocess.SubprocessError) as why:
+                failed.append(name)
+                print(f"FAIL  {name}  {why}", flush=True)
+            finally:
+                for window in day.open:
+                    window.close()
+                day.open.clear()
+    finally:
+        if day:
+            day.close()
+        if failed or "--keep" in sys.argv:
+            print(f"Everything about it is in {folder}")
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
