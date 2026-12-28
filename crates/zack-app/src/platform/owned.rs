@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The receipt, at the top of the installed folder.
-pub const RECORD: &str = "zack-files.json";
+pub use zack_proto::place::APP_LIST as RECORD;
 /// Rune's own note next to it. It is on the receipt like every other file.
 pub const NOTE: &str = "install.json";
 
