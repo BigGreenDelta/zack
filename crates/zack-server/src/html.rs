@@ -2499,6 +2499,7 @@ mod tests {
             gone_on: false,
             by: None,
             expires: None,
+            typed: String::new(),
         };
         let press = |d: &Decision, action: &str, minutes| {
             command(
