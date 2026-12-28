@@ -2546,6 +2546,8 @@ fn the_palette_shows_what_the_server_found_by_meaning() {
         let f = f.lock().unwrap();
         f.seen.iter().filter(|s| s.line.contains(SYNC)).count()
     };
+    // The hint of the fresh stream causes one more pull. Typing is counted after it.
+    wait(&mut ui, "the pull after the hint", |_| pulls(&fake) > 1);
     let before = pulls(&fake);
     // Words that no title has. Fast typing asks once.
     for text in ["pay", "payment", "payment never arrives"] {
