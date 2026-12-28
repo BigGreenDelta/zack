@@ -2885,6 +2885,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales
         } else {
@@ -3086,6 +3087,11 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .flatten()
             .map(&s)
             .collect();
+        let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
+        let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
+        let work = all("issue").filter(|i| r.data["issue"] == i.id.as_str());
+        let words = words.map(|c| &c.data["at"]);
+        let words = words.chain(work.map(|i| &i.data["updated_at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
@@ -3102,6 +3108,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
+            heard: words.chain([&r.data["last_seen"]]).filter_map(when).max(),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3129,6 +3136,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+            heard: None,
         });
     }
 
@@ -3168,6 +3176,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             Some("handoff" | "takeover") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
             _ if b["notice"] == true => AskKind::Notice,
+            _ if b["several"] == true => AskKind::Multi,
             _ => AskKind::Single,
         };
         let from = person(&d["from"]);
@@ -3296,6 +3305,40 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         if let Some(ask) = suggestion::card(r, &by, actor, person) {
             asks.push((s(&r.data["expires_at"]), ask, false));
         }
+    }
+    for r in all("issue").filter(|r| r.data["status"] == "backlog") {
+        let d = &r.data;
+        let due = d["expires_at"].as_str();
+        let due = due.and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+        let left = due.map(|t| t.to_utc() - Utc::now());
+        let soon = left.is_some_and(|t| t > Duration::zero() && t <= Duration::days(2));
+        let from = person([&d["assignee"], &d["creator"]][usize::from(d["assignee"].is_null())]);
+        let boss = db.person(&from).map(|w| &w.boss);
+        if !soon || d["renew_backlog"] == true || from != db.me && boss != Some(&db.me) {
+            continue;
+        }
+        let at = clock(&d["expires_at"]).unwrap_or_default();
+        let ask = Ask {
+            id: format!("backlog-{}", r.id),
+            issue: number(&json!(r.id)),
+            kind: AskKind::Backlog,
+            from,
+            to: db.me.clone(),
+            at: String::new(),
+            q: format!("Keep “{}”?", s(&d["title"])),
+            cx: format!("Without an answer it is canceled at {at}."),
+            key: String::new(),
+            collection: String::new(),
+            opts: ["Keep", "Let it go"]
+                .map(|x| Opt::new(x, Does::Answer))
+                .into(),
+            suggested: None,
+            keys: vec![],
+            minutes: None,
+            remote: remote(r),
+            target: None,
+        };
+        asks.push((s(&d["expires_at"]), ask, false));
     }
     // Nearest deadline first, open-ended questions last.
     asks.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
@@ -3456,6 +3499,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .filter(|p| slugs.values().any(|x| x == p)),
             id: slug,
             name: s(&d["title"]),
+            private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),

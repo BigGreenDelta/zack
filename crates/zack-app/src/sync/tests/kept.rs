@@ -83,7 +83,7 @@ fn run(ui: &mut Window, act: Act) {
 }
 /// The next frame takes the key.
 fn press(ui: &mut Window, key: Key) {
-    let mods = Mods::default();
+    let mods = sends(ui, &key);
     ui.key(KeyEvent { key, mods });
     ui.frame(1.0 / 60.0);
 }

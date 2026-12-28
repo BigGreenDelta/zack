@@ -20,6 +20,8 @@ pub enum Do {
     New(Option<String>),
     Menu(String),
     Rename(String),
+    /// Keep the open page from everybody else, or show it to them.
+    Private,
     Move(String, Option<String>),
     Archive(String),
     /// Close or open the list of versions.
@@ -132,6 +134,8 @@ pub enum Did {
 pub struct Wiki {
     /// The page in the editor, by its key: names and addresses may go to another page.
     pub page: String,
+    /// The page that was made here last, by its key.
+    pub made: Option<String>,
     /// Counts the pages opened.
     pub opened: u64,
     pub ed: Editor,
@@ -215,6 +219,9 @@ fn address(id: &str) -> &str {
     id.split('~').next().unwrap_or(id)
 }
 
+fn scope(private: bool) -> &'static str {
+    if private { "private" } else { "workspace" }
+}
 /// "Renamed, 3 lines added, 1 removed".
 fn changes(old: &Version, new: &Version) -> String {
     let mut lines: HashMap<&str, i64> = HashMap::new();
@@ -345,6 +352,7 @@ impl State {
         let kept = std::mem::take(&mut old.kept);
         let mut asleep = std::mem::take(&mut old.asleep);
         let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
+        let made = old.made.take();
         let untold = std::mem::take(&mut old.untold);
         let stranded = std::mem::take(&mut old.stranded);
         let changed = std::mem::take(&mut old.changed);
@@ -377,6 +385,7 @@ impl State {
         );
         self.wiki = Wiki {
             page: key,
+            made,
             opened,
             kept,
             asleep,
@@ -614,7 +623,7 @@ impl State {
             && i.rev == "0"
         {
             input["purpose"] = json!("knowledge");
-            input["scope"] = json!("workspace");
+            input["scope"] = json!(scope(self.db.page(page).is_some_and(|p| p.private)));
         }
         if let Some(k) = self.wiki.from.take() {
             input["from"] = json!({"page": k.page, "key": k.key});
@@ -631,6 +640,20 @@ impl State {
                 q.back.push(to.clone());
             }
         }
+        self.send("page.save", remote, input);
+    }
+    /// The switch below the title of a new page.
+    fn flip_page(&mut self) {
+        self.wiki_save();
+        let page = self.page.clone();
+        let Some(p) = self.db.page_mut(&page) else {
+            return;
+        };
+        p.private = !p.private;
+        let slug = address(&page);
+        let input = json!({"title": p.name, "markdown": p.md, "slug": slug,
+            "scope": scope(p.private), "base": {"title": p.name, "markdown": p.md, "slug": slug}});
+        let remote = p.remote.clone();
         self.send("page.save", remote, input);
     }
     /// The page has another address now. Everything on screen that names it follows.
@@ -1000,6 +1023,9 @@ impl State {
         self.db.pages.push(Page {
             id: slug.clone(),
             name: title.into(),
+            private: parent
+                .and_then(|p| self.db.page(p))
+                .is_some_and(|p| p.private),
             parent: parent.map(Into::into),
             editor: "you, now".into(),
             md: md.clone(),
@@ -1025,6 +1051,7 @@ impl State {
                 self.wiki_save();
                 let slug = self.new_page(parent.as_deref(), "", String::new());
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
+                self.wiki.made.clone_from(&key);
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
                 if self.awaiting_proof.is_empty() {
                     self.say(self.created("Page"), ToastAct::Undo);
@@ -1035,6 +1062,7 @@ impl State {
                 self.wiki.title = TextEdit::new(String::new());
                 self.wiki.want = Some(TITLE.into());
             }
+            Do::Private => self.flip_page(),
             Do::Menu(page) => {
                 let Some(p) = self.db.page(&page) else { return };
                 let item = |icon, text: &str, act| MenuItem {

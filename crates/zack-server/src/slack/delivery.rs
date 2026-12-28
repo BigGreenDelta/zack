@@ -723,6 +723,8 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .map(|o| o.as_str().map(crate::spelled))
                     .collect();
                 if let Some(labels) = labels
+                    // The page takes several answers, a button only one.
+                    && body["several"] != true
                     && labels.len() <= 24
                     && labels.iter().all(|s| s.chars().count() <= 75)
                     && !crate::hides(&body)

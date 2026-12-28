@@ -2,6 +2,7 @@
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use zack_app::model::*;
 use zack_app::signin::Step;
+use zack_app::state::wiki::Do;
 use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
@@ -369,7 +370,7 @@ fn typing_never_triggers_shortcuts() {
     assert_eq!(ui.s().reply["i1"].text, "czV1[?");
     assert!(ui.s().ov.is_none() && !ui.s().mini);
     assert_eq!(ui.s().db.inbox.len(), 4);
-    ui.key(Key::Enter);
+    ui.press(Key::Enter, cmd(true));
     assert_eq!(ui.s().db.inbox.len(), 3);
 }
 
@@ -818,23 +819,14 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Question { issue },
     ];
     let enter = || (Key::Enter, Mods::default());
-    let send = || {
-        let cmd = true;
-        let mods = Mods {
-            cmd,
-            ..Mods::default()
-        };
-        (Key::Enter, mods)
-    };
+    let send = || (Key::Enter, cmd(true));
     // A new dialog needs its keys here, and a place in the list above.
     let keys = |ov: &Overlay| match ov {
         Overlay::NewIssue | Overlay::NewProject => vec![enter(), send()],
-        Overlay::Palette { .. }
-        | Overlay::Peek { .. }
-        | Overlay::Menu(_)
-        | Overlay::Evidence
-        | Overlay::Connect
-        | Overlay::Question { .. } => vec![enter()],
+        Overlay::Palette { .. } | Overlay::Peek { .. } | Overlay::Menu(_) | Overlay::Connect => {
+            vec![enter()]
+        }
+        Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
     };
     let open = |ov: &Overlay| {
@@ -892,7 +884,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         for (key, mods) in keys(ov) {
             let mut ui = open(ov);
             if matches!(ov, Overlay::Evidence) {
-                // The source comes first, and Enter sends from the note.
+                // The source comes first, and the note sends as well.
                 ui.click("proof-note");
             }
             ui.press(key, mods);
@@ -1243,7 +1235,7 @@ impl Ui {
     fn type_into(&mut self, key: &str, text: &str) {
         self.click(key);
         self.keys(text);
-        self.key(Key::Enter);
+        self.press(Key::Enter, cmd(key == "contact-note"));
         self.0.frame(1.0 / 60.0);
     }
 }
@@ -1871,11 +1863,7 @@ fn the_button_shows_the_key_that_works_where_you_type() {
         // And it is the truth: Enter alone goes on writing.
         ui.key(Key::Enter);
         assert!(ui.s().ov.is_some());
-        let cmd = Mods {
-            cmd: true,
-            ..Mods::default()
-        };
-        ui.press(Key::Enter, cmd);
+        ui.press(Key::Enter, cmd(true));
         assert!(ui.s().ov.is_none(), "{title}");
     }
 }
@@ -2062,4 +2050,95 @@ fn the_collapsed_mark_turns_into_the_panel_icon_under_the_pointer() {
     ui.0.update(|s, _| s.mini = true);
     ui.rest();
     assert_eq!(seen(&ui), None);
+}
+
+fn cmd(cmd: bool) -> Mods {
+    Mods {
+        cmd,
+        ..Mods::default()
+    }
+}
+
+/// One rule for every text of several lines.
+#[test]
+fn enter_is_a_new_line_and_ctrl_enter_sends() {
+    type Text = fn(&State) -> &str;
+    let issue = Ui::new().s().db.issues[0].id.clone();
+    let all: [(&str, Vec<Act>, Text); 4] = [
+        ("reply", vec![], |s| {
+            s.reply.get("i1").map_or("", |e| &e.text)
+        }),
+        ("comment", vec![Act::Open(issue.clone())], |s| {
+            &s.comment.text
+        }),
+        (
+            "question-input",
+            vec![Act::Status(vec![issue], St::Needs)],
+            |s| &s.question.text,
+        ),
+        ("new-details", vec![Act::New("Ship it".into())], |s| {
+            &s.draft.desc.text
+        }),
+    ];
+    for (field, open, text) in all {
+        let mut ui = Ui::new();
+        for act in open {
+            ui.run(act);
+        }
+        ui.0.frame(1.0);
+        ui.click(field);
+        ui.keys("one");
+        ui.key(Key::Enter);
+        ui.keys("two");
+        assert_eq!(text(ui.s()), "one\ntwo", "{field}");
+        let inbox = ui.s().db.inbox.len();
+        ui.press(Key::Enter, cmd(true));
+        ui.0.frame(1.0);
+        let gone = text(ui.s()).is_empty() || ui.s().ov.is_none() && field != "reply";
+        assert!(gone || ui.s().db.inbox.len() < inbox, "{field}");
+    }
+}
+
+#[test]
+fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
+    let mut ui = Ui::new();
+    ui.run(Act::New("Ask the bank".into()));
+    let other = ui.s().db.who.iter().find(|w| !ui.s().db.is_mine(&w.id));
+    let other = other.unwrap().id.clone();
+    ui.run(Act::DraftSet(Prop::Who, other));
+    ui.click("private");
+    let s = ui.s();
+    assert!(s.draft.private && s.db.is_mine(&s.draft.who));
+    ui.run(Act::Create);
+    ui.0.frame(1.0);
+    assert!(ui.s().db.issues[0].private);
+    assert!(
+        ui.0.elements()
+            .iter()
+            .any(|e| { e.role == "image" && e.accessible_name.as_deref() == Some("Private") })
+    );
+
+    ui.run(Act::Close);
+    ui.run(Act::NewProject);
+    ui.keys("Shop for Lena");
+    ui.words("Company");
+    ui.click("new-Kind");
+    ui.keys("2");
+    ui.words("Product");
+    ui.run(Act::CreateProject);
+    assert!(ui.s().db.projects.last().unwrap().product);
+}
+
+#[test]
+fn a_new_page_can_be_private() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Wiki));
+    assert!(!ui.has("private"), "only a new one asks");
+    ui.run(Act::Wiki(Do::New(None)));
+    ui.0.frame(0.0);
+    ui.click("private");
+    let page = |ui: &Ui| ui.s().db.page(&ui.s().page).unwrap().clone();
+    assert!(page(&ui).private);
+    ui.click("private");
+    assert!(!page(&ui).private);
 }

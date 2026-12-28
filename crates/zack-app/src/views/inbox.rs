@@ -78,7 +78,7 @@ impl Fit {
         // The field for an answer in own words has its place as well, until the text is so large that
         // the question or an answer would have to go for it.
         let reply = match a.kind {
-            AskKind::Proposal | AskKind::Notice => 0.0,
+            AskKind::Proposal | AskKind::Notice | AskKind::Backlog => 0.0,
             _ if s.shell.zoom() < 1.3 => 48.0,
             _ => 0.0,
         };
@@ -498,6 +498,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         AskKind::Keys => "asks for keys",
         AskKind::Proposal => "suggests",
         AskKind::Notice => "waits in its own window",
+        AskKind::Backlog => "has it in the backlog",
         _ => "asks",
     };
     let ago = match a.at.as_str() {
@@ -593,7 +594,10 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let focused = edit.focused;
     let card = |body: El| surface(s).role("article").label("Decision").child(body);
     // Neither takes words of one's own, but the keyboard can still be with an older reply.
-    let mute = matches!(a.kind, AskKind::Proposal | AskKind::Notice);
+    let mute = matches!(
+        a.kind,
+        AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+    );
     let line = interrupted(s, tight).map(|e| {
         e.key("interrupted")
             .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -608,10 +612,17 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         if a.kind == AskKind::Proposal {
             return sheen(t, card(body));
         }
+        if a.kind == AskKind::Backlog {
+            return card(body);
+        }
     } else {
         let input = line.unwrap_or_else(|| {
-            let key = if focused { "Enter" } else { "R" };
-            field(t, input, focused).child(cap(t, Cap::T(key), false))
+            let key = if focused { "cmd ret" } else { "R" };
+            // In a low window it stays one line high, so no answer has to give way.
+            let most = if low { 20.0 } else { 160.0 };
+            field(t, lines(input, most), focused)
+                .py(7.0)
+                .children(caps(t, key))
         });
         body = body.child(input.mt(12.0));
     }

@@ -115,7 +115,7 @@ impl State {
         json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text,
             "project": self.db.lasting_project(&d.project), "prio": d.prio,
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
-            "target": d.target, "proof": d.proof})
+            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof})
     }
     fn draft_of(&self, d: &Value) -> Draft {
         let s = |k: &str| d[k].as_str().unwrap_or_default();
@@ -129,6 +129,8 @@ impl State {
             who: person("who"),
             lead: person("lead"),
             target: s("target").into(),
+            kind: d["tier"].as_str().unwrap_or("firma").into(),
+            private: d["private"] == true,
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
         }
@@ -453,6 +455,7 @@ impl State {
         // Somebody who is gone keeps their place, so the dialog can say so.
         let lead = input["lead_id"].as_str().unwrap_or_default();
         d.lead = self.db.person(lead).map_or(lead, |w| &w.id).into();
+        d.kind = input["tier"].as_str().unwrap_or("firma").into();
         let day = input["target_date"].as_str().unwrap_or_default();
         if let Ok(day) = day.parse::<chrono::NaiveDate>() {
             d.target = day.format("%b %d %Y").to_string();

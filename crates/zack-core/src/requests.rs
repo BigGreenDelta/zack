@@ -967,9 +967,9 @@ pub async fn inbox_list(
            SELECT 'proposal',p.id,p.created_at FROM proposals p WHERE p.workspace_id=$1 AND p.reviewer_id=$2
              AND ($3 OR p.state='pending' AND p.expires_at>clock_timestamp())
            UNION ALL
-           SELECT 'issue',i.id,i.expires_at-interval '24 hours' FROM issues i
+           SELECT 'issue',i.id,i.expires_at-interval '48 hours' FROM issues i
            WHERE i.workspace_id=$1 AND i.status='backlog' AND i.archived_at IS NULL
-             AND i.expires_at>clock_timestamp() AND i.expires_at<=clock_timestamp()+interval '24 hours'
+             AND i.expires_at>clock_timestamp() AND i.expires_at<=clock_timestamp()+interval '48 hours'
              AND (COALESCE(i.assignee_id,i.creator_id)=$2 OR $4 AND (SELECT a.owner_id FROM actors a
                     WHERE a.workspace_id=$1 AND a.id=COALESCE(i.assignee_id,i.creator_id))=$2)
          ), counted AS (SELECT *,count(*) OVER () AS total FROM cards)
@@ -1374,6 +1374,7 @@ pub async fn request_ask(
             .is_some_and(|r| !options.contains(r))
         || input.fallback.as_ref().is_some_and(|f| f.trim().is_empty())
         || input.notice && (!options.is_empty() || input.fallback.is_some())
+        || input.several && (options.len() < 2 || options.join(", ").chars().count() > 4000)
     {
         return Err(InvalidInput);
     }
@@ -1402,6 +1403,7 @@ pub async fn request_ask(
         recommended: input.recommended,
         fallback: input.fallback,
         notice: input.notice,
+        several: input.several,
     };
     let new = New {
         id: input.id,

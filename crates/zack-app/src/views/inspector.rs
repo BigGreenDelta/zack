@@ -11,7 +11,9 @@ pub fn view(s: &State) -> El {
     let Some(i) = s.open.as_ref().and_then(|id| s.db.issue(id)) else {
         return el();
     };
-    let mut head = head(t).child(number(t, i, BODY, t.ink3));
+    let mut head = head(t)
+        .child(number(t, i, BODY, t.ink3))
+        .children(lock(t, i.private));
     if let Some((n, st)) = i.pr {
         head = head.child(pr_chip(t, n, st, true));
     }
@@ -144,12 +146,13 @@ pub fn view(s: &State) -> El {
             tx.instant();
             s.run(Act::Comment, tx);
         });
+    let input = field(t, lines(input, 160.0), s.comment.focused);
     let foot = col()
         .px(16.0)
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(field(t, input, s.comment.focused).children(caps(t, "ret")));
+        .child(input.py(7.0).children(caps(t, "cmd ret")));
     let label = format!("{} {}", i.number(), i.title);
     drawer(s, "inspector", label, [head, body, foot])
 }

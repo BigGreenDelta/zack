@@ -34,6 +34,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         wake: s(wake),
         access: s(access),
         target: None,
+        heard: None,
     }
 }
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
@@ -1056,6 +1057,7 @@ fn pages() -> Vec<Page> {
         Page {
             id: s("payments"),
             name: s("Payments"),
+            private: false,
             parent: None,
             editor: s("claude-macbook, 3h ago"),
             md: [r#"Shops take cards directly in Zack Checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
@@ -1115,6 +1117,7 @@ fn pages() -> Vec<Page> {
         Page {
             id: s("webhooks"),
             name: s("Stripe webhooks"),
+            private: false,
             parent: Some(s("payments")),
             editor: s("claude-macbook, 4m ago"),
             md: s(r#"Stripe calls `POST /hooks/stripe`. We check the `Stripe-Signature` header against the raw body and answer within 2 seconds.
@@ -1146,6 +1149,7 @@ The work happens in {Z-42}. Background: [[payments]].
         Page {
             id: s("refunds"),
             name: s("Refund policy"),
+            private: false,
             parent: Some(s("payments")),
             editor: s("Jonas, 6d ago"),
             md: s(r#"Full refunds within 14 days, no questions. After that the shop decides.
@@ -1167,6 +1171,7 @@ See [[payments]] for how the money moves.
         Page {
             id: s("import"),
             name: s("Contact import"),
+            private: false,
             parent: None,
             editor: s("codex-mini, 2d ago"),
             md: s(r#"Drop a CSV, check the columns, done. Files up to 50,000 rows import without freezing the window.
@@ -1200,6 +1205,7 @@ A row is a duplicate when its email matches. The rule is being decided in {Z-38}
         Page {
             id: s("regions"),
             name: s("Launch regions"),
+            private: false,
             parent: None,
             editor: s("Mara, 2h ago"),
             md: s(r#"Germany and Austria share one tax setup. Every other region adds about two days.
@@ -1218,6 +1224,7 @@ Decided in {Z-61}.
         Page {
             id: s("release"),
             name: s("Release runbook"),
+            private: false,
             parent: None,
             editor: s("opencode-studio, 5d ago"),
             md: s(r#"Merge to main, wait for the preview, tag. The tag deploys.

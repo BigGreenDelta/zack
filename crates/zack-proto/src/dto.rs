@@ -1678,6 +1678,9 @@ pub enum RequestBody {
         /// Something to know that cannot be answered here.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notice: bool,
+        /// More than one of the options can be the answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        several: bool,
     },
     Handoff {
         #[serde(
@@ -3342,6 +3345,9 @@ pub struct RequestAskInput {
     /// Something to know that cannot be answered here. It has no options and takes no answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notice: bool,
+    /// The person may pick more than one option. The answer names them all, with commas between.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub several: bool,
     pub deadline: Time,
 }
 pub type RequestAskOutput = Request;

@@ -1637,6 +1637,16 @@ fn queued(n: &News, count: usize) -> bool {
     matches!(n, News::Link { queued, .. } if *queued == count)
 }
 type Window = rune::Runtime<State>;
+/// Whoever wants to send from a field of several lines presses Ctrl or Cmd with Enter.
+fn sends(ui: &Window, key: &rune::Key) -> rune::Mods {
+    let all = ui.elements();
+    let field = all.iter().find(|e| e.focused).and_then(|e| e.key.clone());
+    let lines = field.is_some_and(|f| crate::keys::LINES.contains(&&*f));
+    rune::Mods {
+        cmd: lines && *key == rune::Key::Enter,
+        ..Default::default()
+    }
+}
 fn window(device: &Device) -> Window {
     window_of(device.start().unwrap())
 }
@@ -4709,4 +4719,80 @@ async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
     fake.lock().unwrap().denied.clear();
     assert!(worker.round().await);
     assert_eq!(fake.lock().unwrap().title, "Verify webhooks");
+}
+
+#[test]
+fn an_issue_asks_before_it_leaves_the_backlog() {
+    let me = Some(U1.parse().unwrap());
+    let inbox = |hours: i64, who: &str| {
+        let mut all = rows();
+        all.retain(|r| r.kind != "request");
+        let i = all.iter_mut().find(|r| r.id == I2).unwrap();
+        i.data["status"] = json!("backlog");
+        i.data["assignee"] = json!(who);
+        i.data["creator"] = json!(who);
+        i.data["expires_at"] = json!((Utc::now() + Duration::hours(hours)).to_rfc3339());
+        all
+    };
+    let cards = |rows| project(rows, today(), me).inbox;
+    assert!(cards(inbox(50, U1)).is_empty(), "too early");
+    assert!(cards(inbox(-1, U1)).is_empty(), "too late");
+    assert_eq!(cards(inbox(47, A1)).len(), 1, "my agent has it");
+    let card = cards(inbox(47, U1)).remove(0);
+    let labels: Vec<_> = card.opts.iter().map(|o| &*o.label).collect();
+    assert_eq!(
+        (&*card.issue, &labels[..]),
+        ("Z-44", &["Keep", "Let it go"][..])
+    );
+
+    // Kept, and not asked again before the server has said so.
+    let kept = Pending {
+        key: "kept".into(),
+        op: "issue.update".into(),
+        base_rev: "2".into(),
+        input: json!({"id": I2, "expected": "2", "patch": {"renew_backlog": true}}),
+    };
+    assert!(cards(overlay(inbox(47, U1), &[kept])).is_empty());
+
+    for (choice, status) in [(0, Stored::Backlog), (1, Stored::Canceled)] {
+        let mut s = State::new(
+            project(inbox(47, U1), today(), me),
+            crate::theme::Theme::Dark,
+            crate::theme::Accent::Steel,
+        );
+        let id = s.db.inbox[0].id.clone();
+        s.apply(Act::Choose(id, choice));
+        assert!(s.db.inbox.is_empty());
+        assert_eq!(s.db.issue("Z-44").unwrap().stored, status);
+    }
+}
+
+#[test]
+fn an_agent_that_says_nothing_is_quiet_and_not_working() {
+    let state = |min: i64| {
+        let mut all = rows();
+        let at = json!((Utc::now() - Duration::minutes(min)).to_rfc3339());
+        for r in &mut all {
+            match r.kind.as_str() {
+                "agent_session" => {
+                    (r.data["state"], r.data["last_seen"]) = (json!("working"), at.clone());
+                }
+                "issue" => r.data["updated_at"] = at.clone(),
+                _ => {}
+            }
+        }
+        project(all, today(), None).agents[0].quiet()
+    };
+    assert_eq!(state(2), None);
+    assert_eq!(state(6).as_deref(), Some("Quiet for 6 min"));
+    assert_eq!(state(130).as_deref(), Some("Quiet for 2 h"));
+}
+
+#[test]
+fn a_question_for_several_answers_is_drawn_with_ticks() {
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    ask.data["body"]["several"] = json!(true);
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.inbox[0].kind, AskKind::Multi);
 }

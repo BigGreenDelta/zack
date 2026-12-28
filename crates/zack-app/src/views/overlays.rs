@@ -625,7 +625,8 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             prio(t, d.prio),
             PRIORITY[d.prio as usize],
         ))
-        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)));
+        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)))
+        .child(private(t, d.private, Act::DraftMenu(Prop::Private)));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -666,6 +667,12 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
             Prop::Target,
             ic(&icons::CALENDAR, 14.0, t.ink3),
             date,
+        ))
+        .child(prop(
+            s,
+            Prop::Kind,
+            ic(&icons::PROJECT, 14.0, t.ink3),
+            tier(&d.kind),
         ));
     let body = col()
         .px(20.0)
@@ -727,7 +734,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "purpose" => "Purpose",
         "name" => "Name",
         "slug" => "Slug",
-        "tier" => "Tier",
+        "tier" => "Kind",
         "side" => "Side",
         "lead_id" => "Lead",
         "start_date" => "Start date",
@@ -757,6 +764,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                 .filter_map(|s| s.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
+            serde_json::Value::String(s) if field == "tier" => tier(s).into(),
             serde_json::Value::String(s) if field == "health" => Health::SET
                 .into_iter()
                 .find(|h| h.wire() == s)
@@ -1170,13 +1178,15 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .placeholder("Source, e.g. Z-1 or wiki:notes", t.ink3)
         .color(t.ink)
         .autofocus()
-        .on_edit(|s: &mut State| &mut s.source_ref);
+        .on_edit(|s: &mut State| &mut s.source_ref)
+        .on_submit(on(Act::SubmitEvidence));
     let note = text_input(&s.evidence, BODY)
         .key("proof-note")
         .label("Evidence")
         .placeholder("What supports this change?", t.ink3)
         .color(t.ink)
         .wrap()
+        .return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.evidence)
         .on_submit(on(Act::SubmitEvidence));
     let body = col()
@@ -1196,7 +1206,7 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         Kind::Primary,
         None,
         "Send",
-        "ret",
+        "cmd ret",
         Act::SubmitEvidence,
     ));
     dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
@@ -1211,6 +1221,7 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         .placeholder("What do you need to decide?", t.ink3)
         .color(t.ink)
         .wrap()
+        .return_inserts_newline(true)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
@@ -1224,7 +1235,7 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         Kind::Primary,
         None,
         "Ask",
-        "ret",
+        "cmd ret",
         Act::Ask(id),
     ));
     let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
@@ -1303,7 +1314,12 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         .gap(20.0)
         .children(wiki)
         .child(pair(0))
-        .child(pair(2));
+        .child(pair(2))
+        .child(txt(
+            concat!("Zack ", env!("CARGO_PKG_VERSION")),
+            META,
+            t.ink3,
+        ));
     dialog(s, size, "Keyboard shortcuts", 680.0, body)
 }
 
@@ -1345,7 +1361,8 @@ pub fn team(s: &State) -> El {
                     AgentState::Waiting if mine => Some(Act::Answer(a.on.clone())),
                     _ => Some(Act::Open(a.on.clone())),
                 };
-                line(&a.id, &a.on, act)
+                let quiet = a.quiet().map(|q| txt(q, META, t.ink3));
+                line(&a.id, &a.on, act).children(quiet)
             })
             .collect::<Vec<_>>()
     };

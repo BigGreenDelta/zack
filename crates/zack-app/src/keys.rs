@@ -46,7 +46,16 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-const LINES: [&str; 3] = ["new-details", "issue-desc", "block-edit"];
+pub const LINES: [&str; 8] = [
+    "new-details",
+    "issue-desc",
+    "block-edit",
+    "comment",
+    "contact-note",
+    "proof-note",
+    "question-input",
+    "reply",
+];
 /// Whether this key runs a command here. A held key may type and move, but it runs nothing twice:
 /// Enter would answer one question after the other.
 fn commands(s: &State, k: &K, e: &KeyEvent, tx: &Tx) -> bool {
@@ -401,7 +410,12 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     };
     let (opts, cut) = (s.offered(&ask).len(), s.cut(&ask));
     match k {
-        K::Char("r" | "R") if !matches!(ask.kind, AskKind::Proposal | AskKind::Notice) => {
+        K::Char("r" | "R")
+            if !matches!(
+                ask.kind,
+                AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+            ) =>
+        {
             tx.instant();
             tx.focus("reply", false);
             true

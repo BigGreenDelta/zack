@@ -189,6 +189,8 @@ pub struct Issue {
     pub remote: Option<Remote>,
     /// Of a draft: the ID the issue has once somebody approves it.
     pub becomes: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
 }
 impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
@@ -214,6 +216,7 @@ impl Issue {
             act: vec![],
             remote: None,
             becomes: String::new(),
+            private: false,
         }
     }
     pub fn canceled(&self) -> bool {
@@ -351,6 +354,20 @@ pub struct Agent {
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
+    /// The last word of it. The computer under it sends signs of its own.
+    pub heard: Option<chrono::DateTime<chrono::Utc>>,
+}
+impl Agent {
+    /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
+    pub fn quiet(&self) -> Option<String> {
+        let min = (chrono::Utc::now() - self.heard?).num_minutes();
+        let time = match min {
+            ..5 => return None,
+            5..60 => format!("{min} min"),
+            _ => format!("{} h", min / 60),
+        };
+        (self.state == AgentState::Working).then(|| format!("Quiet for {time}"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +380,17 @@ pub enum AskKind {
     Proposal,
     /// Something to know that cannot be answered here.
     Notice,
+    /// An issue that leaves the backlog soon: keep it or let it go.
+    Backlog,
+}
+/// The kind of a project in words.
+pub fn tier(k: &str) -> &str {
+    match k {
+        "firma" => "Company",
+        "produkt" => "Product",
+        "beratung" => "Consulting",
+        k => k,
+    }
 }
 /// What pressing an option does. The label is only what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,7 +461,7 @@ pub struct Opt {
     pub does: Does,
 }
 impl Opt {
-    fn new(label: &str, does: Does) -> Self {
+    pub fn new(label: &str, does: Does) -> Self {
         Self {
             label: label.into(),
             note: String::new(),
@@ -555,6 +583,8 @@ pub struct Fact {
 pub struct Page {
     pub id: String,
     pub name: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
     pub parent: Option<String>,
     pub editor: String,
     /// The exact Markdown. What nobody edits is saved back byte for byte.

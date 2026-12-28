@@ -45,6 +45,8 @@ pub enum Prop {
     Project,
     Lead,
     Target,
+    Kind,
+    Private,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Snooze {
@@ -433,6 +435,10 @@ pub struct Draft {
     pub who: String,
     pub lead: String,
     pub target: String,
+    /// Of a project, as the server calls it. [`tier`] has the word for it.
+    pub kind: String,
+    /// Only its owner and their agents see the issue.
+    pub private: bool,
 }
 
 /// What Undo brings back into its dialog.
@@ -663,6 +669,8 @@ fn draft() -> Draft {
         who: String::new(),
         lead: String::new(),
         target: String::new(),
+        kind: "firma".into(),
+        private: false,
     }
 }
 
@@ -1148,6 +1156,9 @@ impl State {
         if text.is_none() && ask.kind == AskKind::Proposal {
             return self.resolve(&ask, choice);
         }
+        if ask.kind == AskKind::Backlog {
+            return self.renew(&ask, choice == 0);
+        }
         let min = self.access_of(&ask);
         let ticked = ask.keys.iter().any(|k| k.on);
         let grant = text.is_none()
@@ -1224,6 +1235,19 @@ impl State {
         self.item = next;
         self.reply.remove(&ask.id);
     }
+    /// Keeps an issue in the backlog for another week, or cancels it, which can be undone.
+    fn renew(&mut self, ask: &Ask, keep: bool) {
+        let next = self.next_item(&ask.id);
+        if keep {
+            self.settled("Kept for another week", |_| {});
+            let patch = json!({"patch": {"renew_backlog": true}});
+            self.send("issue.update", ask.remote.clone(), patch);
+        } else {
+            self.set_status(vec![ask.issue.clone()], St::Canceled);
+        }
+        self.db.inbox.retain(|a| a.id != ask.id);
+        self.item = next;
+    }
     /// Puts the suggestion that was asked for in full on screen again, as long as it says the same.
     fn unfold(&mut self) {
         let Some((id, card)) = &self.full else { return };
@@ -1260,8 +1284,8 @@ impl State {
                 json!({"type": "answer", "text": on.join(", ")})
             }
             (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
-            // `resolve` answers these.
-            (_, AskKind::Proposal | AskKind::Notice, _) => return,
+            // `resolve` and `renew` answer these.
+            (_, AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => return,
         };
         self.send(
             "request.answer",
@@ -1385,6 +1409,13 @@ impl State {
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
+            Prop::Kind => (
+                "Kind",
+                ["firma", "produkt", "beratung"]
+                    .map(|k| item(Glyph::Icon(&icons::PROJECT), tier(k), k))
+                    .to_vec(),
+            ),
+            Prop::Private => ("", vec![]),
             Prop::Target if self.live.is_some() => {
                 let today = chrono::Local::now().date_naive();
                 let mut options = vec![item(Glyph::Icon(&icons::CALENDAR), "No date", "")];
@@ -1422,7 +1453,7 @@ impl State {
             }),
             _ => None,
         };
-        let (title, items) = self.pick_items(p, now, |v| match p {
+        let (title, mut items) = self.pick_items(p, now, |v| match p {
             Prop::Status => Act::Status(
                 ids.clone(),
                 St::ORDER
@@ -1434,6 +1465,10 @@ impl State {
             Prop::Who => Act::Assign(ids.clone(), v),
             _ => Act::Move(ids.clone(), v),
         });
+        let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
+        if p == Prop::Who && ids.iter().any(hidden) {
+            items.retain(|i| matches!(&i.glyph, Glyph::Badge(w) if self.db.is_mine(w)));
+        }
         let what = match &ids[..] {
             [one] => self.db.called(one),
             _ => format!("{} issues", ids.len()),
@@ -2437,6 +2472,7 @@ impl State {
                     wake: "Instantly".into(),
                     access: "issues".into(),
                     target: None,
+                    heard: None,
                 };
                 db.agents.insert(0, a);
             }
@@ -2726,6 +2762,11 @@ impl State {
             {
                 self.warn(SUGGESTED, ToastAct::None);
             }
+            Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
+                if self.ask(&id).is_some_and(|a| a.kind == AskKind::Backlog) =>
+            {
+                self.warn("Keep it or let it go.", ToastAct::None);
+            }
             Act::SnoozeMenu(id) => {
                 let item = |t: &str, z| MenuItem {
                     glyph: Glyph::None,
@@ -2788,7 +2829,7 @@ impl State {
                             json!({"reason":"Closed without an answer"}),
                         ),
                         AskKind::Keys => self.send_answer(&a, 1, None, self.access_of(&a)),
-                        AskKind::Proposal => {}
+                        AskKind::Proposal | AskKind::Backlog => {}
                         AskKind::Handoff => self.send(
                             "request.answer",
                             a.remote,
@@ -3373,6 +3414,13 @@ impl State {
                 self.draft.who = self.db.me.clone();
                 self.ov = Some(Overlay::NewIssue);
             }
+            Act::DraftMenu(Prop::Private) => {
+                self.draft.private = !self.draft.private;
+                // Nobody else can see it, so nobody else can have it.
+                if self.draft.private && !self.db.is_mine(&self.draft.who) {
+                    self.draft.who.clone_from(&self.db.me);
+                }
+            }
             Act::DraftMenu(p) => {
                 let d = &self.draft;
                 let now = match p {
@@ -3380,9 +3428,13 @@ impl State {
                     Prop::Who => d.who.clone(),
                     Prop::Project => d.project.clone(),
                     Prop::Lead => d.lead.clone(),
+                    Prop::Kind => d.kind.clone(),
                     _ => d.target.clone(),
                 };
-                let (title, items) = self.pick_items(p, Some(now), |v| Act::DraftSet(p, v));
+                let (title, mut items) = self.pick_items(p, Some(now), |v| Act::DraftSet(p, v));
+                if p == Prop::Who && d.private {
+                    items.retain(|i| matches!(&i.glyph, Glyph::Badge(w) if self.db.is_mine(w)));
+                }
                 self.menu(About::Nothing, title, &format!("new-{p:?}"), items);
             }
             Act::DraftSet(p, v) => match p {
@@ -3390,6 +3442,7 @@ impl State {
                 Prop::Who => self.draft.who = v,
                 Prop::Project => self.draft.project = v,
                 Prop::Lead => self.draft.lead = v,
+                Prop::Kind => self.draft.kind = v,
                 _ => self.draft.target = v,
             },
             Act::Create => {
@@ -3426,6 +3479,7 @@ impl State {
                         desc.clone()
                     },
                     side: self.side,
+                    private: d.private,
                     remote: remote.clone(),
                     ..Issue::new(&id, &title, stored)
                 };
@@ -3435,6 +3489,9 @@ impl State {
                     "title": title, "body": desc, "project": project,
                     "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
                 });
+                if d.private {
+                    fields["scope"] = json!("private");
+                }
                 // Unlike a patch, absent create fields must be omitted.
                 fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
                 let input = json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
@@ -3707,7 +3764,7 @@ impl State {
             lead: d.lead.clone(),
             target: d.target,
             goal: goal.clone(),
-            product: false,
+            product: d.kind == "produkt",
             from: self.db.timeline.today,
             to: day,
             ms: vec![],
@@ -3719,7 +3776,7 @@ impl State {
         self.ov = None;
         self.create(&name, |db| db.projects.push(project));
         let mut input = json!({"id": new, "expected": "0", "name": name,
-            "goal": goal, "lead_id": lead, "health": "unknown"});
+            "goal": goal, "lead_id": lead, "health": "unknown", "tier": d.kind});
         if let Some(date) = target {
             input["target_date"] = json!(date.to_string());
         }
@@ -4278,7 +4335,9 @@ fn answer(
                 }
             }
             // Answered in `State::resolve`, or not at all.
-            (AskKind::Proposal | AskKind::Notice, _) => return String::new(),
+            (AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => {
+                return String::new();
+            }
             (AskKind::Multi, _) => {
                 let on: Vec<&str> = a
                     .opts

@@ -420,7 +420,7 @@ async fn issues_are_created_changed_and_moved() {
     let left = s(&backlog["expires_at"]).parse::<Time>().unwrap() - chrono::Utc::now();
     assert!((167..=168).contains(&left.num_hours()));
     w.sql(
-        "UPDATE issues SET expires_at=now()+interval '2 hours' WHERE workspace_id=$1 AND number=2",
+        "UPDATE issues SET expires_at=now()+interval '47 hours' WHERE workspace_id=$1 AND number=2",
     )
     .await;
     assert_eq!(w.inbox(w.bob).await[0]["kind"], "decay");
@@ -1177,7 +1177,15 @@ async fn questions_reach_a_person_and_come_back() {
         .await,
         Forbidden
     );
-    let asked = w.ok(w.ada_agent, "request.ask", ask(json!({}))).await;
+    // Several answers need something to pick from.
+    let several = json!({"several":true,"options":["yes"],"fallback":"yes"});
+    assert_eq!(
+        w.err(w.ada_agent, "request.ask", ask(several)).await,
+        InvalidInput
+    );
+    let asked = w
+        .ok(w.ada_agent, "request.ask", ask(json!({"several":true})))
+        .await;
     let since = w.head().await;
     let card = w.inbox(w.ada).await.remove(0);
     assert_eq!(

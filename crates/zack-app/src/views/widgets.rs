@@ -341,6 +341,16 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
         "Shift V" if cfg!(target_os = "macos") => vec![pair(&icons::SHIFT, "V")],
         "Shift V" => vec![cap(t, Cap::T("Shift V"), false)],
         "ret" => vec![cap(t, Cap::I(&icons::REPLY), false)],
+        "cmd ret" if cfg!(target_os = "macos") => {
+            vec![
+                cap(t, Cap::I(&icons::CMD), false),
+                cap(t, Cap::I(&icons::REPLY), false),
+            ]
+        }
+        "cmd ret" => vec![
+            cap(t, Cap::T("Ctrl"), false),
+            cap(t, Cap::I(&icons::REPLY), false),
+        ],
         k => k.split(' ').map(|k| cap(t, Cap::T(k), false)).collect(),
     }
 }
@@ -406,6 +416,36 @@ pub(super) fn button_press(
         e = e.children(caps(t, keys));
     }
     focusable(e.role("button").label(label).on_press(press), t)
+}
+/// The switch that keeps something from everybody else.
+pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
+    let (ink, line) = if on_ {
+        (t.ink, t.accent.mark)
+    } else {
+        (t.ink3, t.line)
+    };
+    let e = row()
+        .key("private")
+        .h(26.0)
+        .px(9.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .border(1.0, line)
+        .hover_fill(t.hover)
+        .child(ic(&icons::LOCK, 14.0, ink))
+        .child(txt("Private", META_M, ink))
+        .role("switch")
+        .label("Private")
+        .checked(on_);
+    focusable(e.on_press(on(act)), t)
+}
+pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
+    on_.then(|| {
+        ic(&icons::LOCK, 12.0, t.ink3)
+            .role("image")
+            .label("Private")
+    })
 }
 /// 22 high, inside a row or card. Only "Approve" on drafts.
 pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
@@ -577,6 +617,11 @@ pub fn issue_chip(s: &State, id: &str, title: bool) -> El {
     )
 }
 /// Border, focus halo and padding around a text input.
+/// A field for text of several lines. Enter begins a new one, and Ctrl/Cmd+Enter sends. Its key is one
+/// of `keys::LINES`.
+pub fn lines(input: El, most: f32) -> El {
+    input.wrap().return_inserts_newline(true).max_h(most)
+}
 pub fn field(t: &Tokens, input: El, focused: bool) -> El {
     let e = row()
         // A click beside the text goes into the text too.
