@@ -653,6 +653,12 @@ impl Doc {
     pub fn markdown(&self) -> String {
         let mut out = String::new();
         let mut above: Option<&Block> = None;
+        // Only a list that starts at 1 may begin right below text.
+        let first = |b: &Block| {
+            ["1.", "1)"]
+                .iter()
+                .any(|m| b.lead.trim_start().starts_with(m))
+        };
         for (n, b) in self.blocks.iter().enumerate() {
             // An empty item right below the text it is nested in would underline or continue that
             // text.
@@ -666,14 +672,13 @@ impl Doc {
             let joins = above.is_some_and(|a| {
                 let open = matches!(a.kind, Kind::Text | Kind::Quote) || a.kind.is_item();
                 let mark = b.lead.trim_start();
-                let first = mark.starts_with("1.") || mark.starts_with("1)");
                 let apart = match b.kind {
                     Kind::Heading(_) => mark.starts_with('#'),
                     Kind::Code(_) => b.fence().is_some(),
                     Kind::Quote => a.kind != Kind::Quote,
                     Kind::Rule => a.kind != Kind::Text,
                     Kind::Bullet | Kind::Check(_) | Kind::Number if a.kind.is_item() => true,
-                    Kind::Number => first && !b.text.is_empty(),
+                    Kind::Number => first(b) && !b.text.is_empty(),
                     Kind::Bullet | Kind::Check(_) => !b.text.is_empty(),
                     Kind::Text | Kind::Table | Kind::Raw => false,
                 };
@@ -702,8 +707,13 @@ impl Doc {
             let below = self.blocks.get(n + 1).filter(|x| x.depth > b.depth);
             if b.made && b.kind.is_item() && b.text.is_empty() && below.is_some() {
                 out.push('\n');
-                // A line right below `[ ]` would underline it.
-                if matches!(b.kind, Kind::Check(_)) && below.is_some_and(|x| !x.kind.is_item()) {
+                // For Markdown `[ ]` is text. A line right below would underline it, and an empty item
+                // or a number other than 1 would go on with it.
+                let apart = |x: &Block| match x.kind {
+                    Kind::Number => x.text.is_empty() || !first(x),
+                    _ => x.text.is_empty() || !x.kind.is_item(),
+                };
+                if matches!(b.kind, Kind::Check(_)) && below.is_some_and(apart) {
                     out.push('\n');
                 }
             } else {

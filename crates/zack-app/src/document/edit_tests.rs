@@ -772,3 +772,17 @@ fn a_choice_stands_where_its_block_was() {
     e.settle(0, Pick::Theirs);
     assert_eq!(e.doc.markdown(), "Top\n\nEnd\n\ntheirs");
 }
+
+/// For Markdown the box of an empty task is text, and an empty number or one that is not the first goes
+/// on with it.
+#[test]
+fn what_is_nested_in_an_empty_task_stays_there() {
+    for below in ["1. ", "1. one", "2. two", "10. ten", "- ", "- one", "words"] {
+        let mut d = Doc::parse(&format!("- [ ] task\n\n  {below}"));
+        let was = seen(&d);
+        assert_eq!(was.len(), 2, "{below:?}");
+        d.blocks[0].set_plain("");
+        let again = seen(&Doc::parse(&d.markdown()));
+        assert_eq!(again[1..], was[1..], "{:?}", d.markdown());
+    }
+}

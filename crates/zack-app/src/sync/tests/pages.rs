@@ -168,6 +168,31 @@ fn a_window_stays_while_the_disk_refuses_the_last_word() {
     assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
 }
 
+/// The disk refuses the last word, and somebody signs in again over the open page. The new login waits
+/// for the word.
+#[test]
+fn a_new_login_replaces_no_page_the_disk_refuses() {
+    use crate::signin::Step;
+    let (_fake, device, mut ui) = open_window();
+    let disk = full_disk(&device);
+    type_words(&mut ui, "Typed ");
+    let login = device.login();
+    ui.update(|s, _| {
+        s.welcome = State::welcome(Some(login.origin.clone()), None).welcome;
+        s.signed_in(login, &[], None);
+    });
+    let step = ui.state.welcome.as_ref().map(|w| w.step.clone());
+    assert!(
+        matches!(&step, Some(Step::Failed(why)) if why.contains("disk space")),
+        "{step:?}"
+    );
+    assert!(ui.state.wiki.ed.doc.markdown().starts_with("Typed "));
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_kept")
+        .unwrap();
+    ui.update(|s, _| s.wiki_keep().unwrap());
+    assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
+}
+
 /// A full disk for a while is no reason to lose the page or to say it is saved.
 #[test]
 fn a_page_the_disk_refuses_is_saved_once_there_is_room() {

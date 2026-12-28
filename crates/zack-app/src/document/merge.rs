@@ -115,6 +115,11 @@ struct Change {
     /// More than other words in a block that stayed what and where it was. Then this is how far it
     /// can be felt: in the whole list it stands in, or everywhere when others may refer to it.
     built: Option<Range<usize>>,
+    /// Other blocks of the old page are equal to one of these.
+    twin: bool,
+    /// Rebuilt with blocks that are there more than once. The same page comes out when an equal one
+    /// went the other way, so nobody can say which of them is which.
+    mixed: bool,
 }
 /// The changes of a side, as small as they get. An insertion has an empty `old`.
 fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
@@ -150,6 +155,19 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
     };
     let gone = loose(old, &was);
     let moved: HashSet<String> = loose(new, &now).intersection(&gone).cloned().collect();
+    let mut count: [HashMap<String, usize>; 2] = Default::default();
+    for (count, blocks) in count.iter_mut().zip([old, new]) {
+        for f in blocks.iter().map(face).filter(|f| !f.is_empty()) {
+            *count.entry(f).or_default() += 1;
+        }
+    }
+    let many = |b: &Block, sides: &[usize]| {
+        let f = face(b);
+        let all = sides.iter().filter_map(|n| count[*n].get(&f));
+        all.sum::<usize>() > 1
+    };
+    let twin = |x: &[Block]| x.iter().any(|b| many(b, &[0]));
+    let mixed = |x: &[Block], y: &[Block]| x.iter().chain(y).any(|b| many(b, &[0, 1]));
     let end = (old.len(), new.len());
     for (a, b) in pairs.into_iter().chain([end]) {
         let (l, r) = (&old[x..a], &new[y..b]);
@@ -160,6 +178,8 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
                 let built = shape(o) != shape(w) || o.kind == Kind::Raw;
                 out.push(Change {
                     side,
+                    twin: twin(std::slice::from_ref(o)),
+                    mixed: built && mixed(std::slice::from_ref(o), std::slice::from_ref(w)),
                     built: built.then(|| reach(at.clone(), std::slice::from_ref(w))),
                     old: at,
                     new: y + n..y + n + 1,
@@ -168,6 +188,8 @@ fn changes(side: usize, old: &[Block], new: &[Block]) -> Vec<Change> {
         } else {
             out.push(Change {
                 side,
+                twin: twin(l),
+                mixed: mixed(l, r),
                 old: x..a,
                 new: y..b,
                 built: Some(reach(x..a, r)),
@@ -186,9 +208,11 @@ fn around<'a>(all: impl Iterator<Item = &'a Change>) -> Option<Range<usize>> {
 fn questions(all: &[Change]) -> Vec<Range<usize>> {
     let built = |side: usize| all.iter().any(|c| c.side == side && c.built.is_some());
     let felt = |o: &Change| {
-        let others = all.iter().filter(|c| c.side != o.side);
-        let mut reach = others.filter_map(|c| c.built.as_ref());
-        reach.any(|r| o.old.start <= r.end && r.start <= o.old.end)
+        let mut others = all.iter().filter(|c| c.side != o.side);
+        others.any(|c| {
+            let near = |r: &Range<usize>| o.old.start <= r.end && r.start <= o.old.end;
+            c.mixed && o.twin || c.built.as_ref().is_some_and(near)
+        })
     };
     let hit = |c: &&Change| c.built.is_none() && felt(c);
     let mut ask = vec![];

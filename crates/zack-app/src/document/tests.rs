@@ -562,6 +562,8 @@ fn what_nobody_can_decide_is_asked() {
         ("A|B|C", "B|C|A", "B|C", "B|C"),
         // Each takes out one of three equal lines. Maybe both meant the same one.
         ("A|A|A|B|C", "A|A|B|C!", "A|A|B|C", "A|A"),
+        // The last A went to the top, or the first B to the end. One of the two B has new words.
+        ("B|A|B|A", "A|B|A|B", "B!|A|B|A", "B!|A|B|A"),
         // Both moved it somewhere else.
         ("A|B|C|D", "B|C|A|D", "B|C|D|A", "B|C|D|A"),
         ("A|B|C|D|E", "D|A|B|C|E", "A|B|C|E|D", "A|B|C|E|D"),
