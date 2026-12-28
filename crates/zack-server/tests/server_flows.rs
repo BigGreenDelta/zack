@@ -3015,7 +3015,7 @@ async fn the_agent_carries_the_tool_it_was_last_at_work_in() {
     let ask = json!({"id":id,"to":mara,"question":"Ship it?",
         "deadline":Utc::now() + TimeDelta::minutes(60)});
     device
-        .op(&lab, "request.ask", ask, "tool-ask-000001")
+        .op(&lab, "request.ask", ask, "tool-ask-00000001")
         .await
         .is(200);
     let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
