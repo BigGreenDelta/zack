@@ -356,13 +356,16 @@ fn glass_moves_with_keys_and_pointer() {
 #[test]
 fn a_key_stands_after_its_words() {
     let ui = scene("peek-dark");
+    let all = ui.0.elements();
     for (words, key) in [("Next", "J"), ("Previous", "K"), ("Close", "Space")] {
-        let [x, y, w, h] = ui.words(words);
-        let after = |e: &rune::ElementInfo| {
-            let same = e.rect[1] < y + h && e.rect[1] + e.rect[3] > y;
-            e.text.as_deref() == Some(key) && same && (0.0..24.0).contains(&(e.rect[0] - x - w))
+        let after = |w: &rune::ElementInfo, k: &rune::ElementInfo| {
+            let ([x, y, wide, high], at) = (w.rect, k.rect);
+            let same = at[1] < y + high && at[1] + at[3] > y;
+            same && (0.0..24.0).contains(&(at[0] - x - wide))
         };
-        assert!(ui.0.elements().iter().any(after), "{words}, then {key}");
+        let of = |text: &'static str| all.iter().filter(move |e| e.text.as_deref() == Some(text));
+        let found = of(words).any(|w| of(key).any(|k| after(w, k)));
+        assert!(found, "{words}, then {key}");
     }
     let mut ui = Ui::new();
     ui.run(Act::Go(Screen::Wiki));
