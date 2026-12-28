@@ -200,19 +200,15 @@ fn a_held_key_moves_but_never_acts() {
 }
 
 #[test]
-fn a_plain_answer_can_be_undone() {
+fn an_answer_is_final_in_the_sample_as_well() {
     let mut ui = Ui::new();
     ui.keys("j");
     ui.keys("2");
     assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Working, 3));
+    assert_eq!(ui.s().toast.as_ref().unwrap().act, ToastAct::None);
     ui.keys("z");
-    assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Needs, 4));
-    // The question is back, and it takes a new answer after a moment like any other.
-    ui.keys("1");
-    assert_eq!(ui.s().db.inbox.len(), 4);
-    ui.rest();
-    ui.keys("1");
-    assert_eq!(ui.s().db.inbox.len(), 3);
+    assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Working, 3));
+    assert_eq!(ui.label("toast"), "This is final and has no undo.");
 }
 
 #[test]
@@ -252,6 +248,85 @@ fn shift_v_changes_theme_and_accent_live() {
     assert_eq!(ui.s().t.accent_name, Accent::Indigo);
     ui.key(Key::Escape);
     assert!(!ui.has("theme-popover"));
+}
+
+#[test]
+fn the_team_of_a_new_workspace_says_how_to_connect_an_agent() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, tx| {
+        s.db.agents.clear();
+        s.run(Act::Team, tx);
+    });
+    ui.rest();
+    assert_eq!(ui.label("team-connect"), "Connect an agent");
+    ui.click("team-connect");
+    ui.rest();
+    assert!(!ui.s().team);
+    assert_eq!(ui.s().screen, Screen::Agents);
+}
+
+#[test]
+fn a_long_question_leaves_room_for_the_others_in_the_list() {
+    let mut ui = Ui::new();
+    let part = "**What I found**\n1. Friday costs orders.\n2. Monday is safe.\n\n";
+    ui.0.update(|s, _| s.db.inbox[0].q = part.repeat(12));
+    ui.rest();
+    let all = ui.0.elements();
+    let rows: Vec<[f32; 4]> = all
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("item-")))
+        .map(|e| e.rect)
+        .collect();
+    assert_eq!(rows.len(), ui.s().db.inbox.len());
+    assert!(rows.iter().all(|r| r[3] < 120.0), "{rows:?}");
+}
+
+/// A row leaves out the signs of Markdown where they are nothing else. The card shows every letter
+/// that somebody agrees to: "# " before a line can be what keeps a command from running.
+#[test]
+fn a_row_leaves_signs_out_and_a_card_never_does() {
+    use zack_app::views::widgets::glance;
+    let short = glance("## Costs\n**Friday:** none, (**really**)");
+    assert_eq!(short, "Costs Friday: none, (really)");
+    for same in [
+        "2**10**2",
+        "a ** b ** c",
+        "#318 is red",
+        "**open",
+        "Delete src/**/*.rs and dist/**/*.js?",
+        "Run `rm -rf ./**` and `rm -rf /tmp/**`?",
+        "(a)**(b) + (c)**(d)",
+        "Card ****-****",
+        "Deploy this? # DRY_RUN=true",
+    ] {
+        assert_eq!(glance(same), same);
+    }
+    let mut ui = Ui::new();
+    let raw = "Deploy with **this** file?\n# DRY_RUN=true\nrm -rf ./**";
+    let a = &mut ui.0.state.db.inbox[0];
+    (a.q, a.cx) = (raw.into(), raw.replace("Deploy", "Context"));
+    let id = a.id.clone();
+    ui.0.update(|s, tx| s.run(Act::Item(id), tx));
+    ui.0.frame(0.5);
+    let all = ui.0.elements();
+    let drawn = |t: &str| all.iter().any(|e| e.text.as_deref() == Some(t));
+    assert!(drawn(raw), "the question");
+    assert!(drawn(&raw.replace("Deploy", "Context")), "the context");
+}
+
+/// An agent may ask about no issue. Then none is blocked when the question is closed.
+#[test]
+fn closing_a_question_names_only_an_issue_that_is_there() {
+    for (about, said) in [
+        ("Z-42", "Closed without an answer. Z-42 is blocked."),
+        ("", "Closed without an answer."),
+    ] {
+        let mut state = State::mock();
+        state.db.inbox[0].issue = about.into();
+        let mut ui = Ui::of(state, 1440.0, 900.0);
+        ui.keys("e");
+        assert_eq!(ui.s().toast.as_ref().unwrap().text, said);
+    }
 }
 
 #[test]
@@ -1274,6 +1349,34 @@ fn a_name_in_the_palette_finds_the_person_first() {
         ui.keys(typed);
         assert!(ui.first_result().starts_with(first), "{typed}");
         ui.key(Key::Escape);
+    }
+}
+
+/// The field for a note grows with its words. A message stands above it, also at twice the text size,
+/// where the window has half the room.
+#[test]
+fn a_message_never_lies_on_a_long_note() {
+    for size in [(1440.0, 900.0), (720.0, 450.0), (960.0, 600.0)] {
+        for lines in [1, 6, 20] {
+            let mut ui = scene("contacts-open");
+            ui.0.set_viewport(size, 1.0);
+            let note = vec!["Wants a call."; lines].join("\n");
+            ui.0.update(|s, _| s.contacts.note = rune::TextEdit::new(note));
+            ui.0.update(|s, _| s.say("Moved to Offer", ToastAct::Undo));
+            ui.rest();
+            let all = ui.0.elements();
+            let at = |key: &str| {
+                all.iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+                    .rect
+            };
+            let (toast, field) = (at("toast"), at("contact-note"));
+            assert!(
+                toast[1] >= 0.0 && toast[1] + toast[3] <= field[1],
+                "{size:?} {lines}: {toast:?} {field:?}"
+            );
+        }
     }
 }
 

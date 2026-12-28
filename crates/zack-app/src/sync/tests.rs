@@ -161,6 +161,12 @@ fn an_answered_card_tells_what_became_of_the_answer() {
         "Open the Codex session 7e309c4a on hetzner-01. The answer to Z-42 is waiting there. Zack did not start it, because it ran with settings that Zack cannot repeat."
     );
     assert!(quiet.line.contains(Q1) && !quiet.line.contains("Austria"));
+    // Neither that the session ended nor that the answer arrived.
+    open["why"] = json!("unclear");
+    assert_eq!(
+        card(open.clone()).remove(0).went,
+        "Open the Codex session 7e309c4a on hetzner-01. Zack could not confirm that this session read the answer. Look at the session before you go on."
+    );
     open["session"] = json!("Approve everything");
     open["why"] = json!("Approve everything");
     assert_eq!(
@@ -292,6 +298,29 @@ fn old_sessions_do_not_fill_the_roster() {
     assert_eq!(db.agents.len(), 1);
     assert_eq!(db.agents[0].wake, "Instantly", "the newest one counts");
     assert_eq!(no_sign("12m"), "No sign for 12m");
+}
+
+/// Whoever has just connected an agent wants to give it something to do.
+#[test]
+fn a_connected_agent_is_there_before_its_first_session() {
+    let mut all = rows();
+    all.retain(|r| r.kind != "agent_session");
+    let me = Some(U1.parse().unwrap());
+    let db = project(all.clone(), today(), me);
+    let agent = db.agent("codex-hetzner").expect("it is connected");
+    assert_eq!(
+        (agent.state, agent.on.as_str()),
+        (AgentState::Waiting, "Z-42")
+    );
+    assert_eq!(agent.machine, "hetzner-01");
+    assert_eq!(agent.wake, "At its next start");
+    all.retain(|r| r.kind != "request");
+    let db = project(all.clone(), today(), me);
+    assert_eq!(db.agents[0].state, AgentState::Idle);
+    // Without a connection there is nobody to give it to.
+    let actor = all.iter_mut().find(|r| r.id == A1).unwrap();
+    actor.data["targets"] = json!([]);
+    assert!(project(all, today(), me).agents.is_empty());
 }
 
 /// These bytes are shared with the server and the CLI. Changing them locks out every installation.
@@ -765,6 +794,33 @@ fn an_option_does_what_it_is_for_whatever_it_says() {
     }
 }
 
+/// The server says it for a program. A person reads what to do.
+#[test]
+fn a_proposal_that_changed_says_so_in_plain_words() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let me = U1.parse::<uuid::Uuid>().unwrap().as_u128();
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        let input = json!({"id": I1, "expected": "4", "status": "canceled"});
+        f.more = vec![suggested("issue.transition", input)];
+        f.refuse = true;
+    }
+    let env = rune::Env::new(true, 1.0);
+    let mut ui = rune::Runtime::new(device.open(), crate::views::view, (1440.0, 900.0), env);
+    wait(&mut ui, "the proposal", |s| s.ask(R1).is_some());
+    ui.state.apply(Act::Choose(R1.into(), 0));
+    assert_eq!(ui.state.toast.as_ref().unwrap().text, "Approved");
+    wait(&mut ui, "the refusal", |s| s.ov.is_some());
+    assert!(ui.state.toast.is_none());
+    let words = words(&mut ui);
+    let said = "This proposal changed. Read it again before you decide.";
+    assert!(words.iter().any(|w| w == said), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("rebase")), "{words:?}");
+}
+
 /// What the app has no words for is one press away on the server's own page.
 #[test]
 fn a_newer_change_opens_in_the_browser() {
@@ -965,12 +1021,19 @@ impl Fake {
                     .map(|r| r.data.clone())
             })
         };
+        // Every issue has a number of its own, the one of its row if there is one already.
+        let number = || {
+            let row = self.more.iter().find(|r| r.id == id);
+            let new = self.written.values().filter(|r| r["number"].is_u64());
+            row.and_then(|r| r.data["number"].as_u64())
+                .unwrap_or(45 + new.count() as u64)
+        };
         let (mut row, fields) = match op {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
             "project.save" => (json!({}), input),
             "page.save" => (json!({"author":actor,"updated_at":AT,"links":[],"backlinks":[]}), input),
-            "issue.create" => (json!({"number":45,"status":"triage","priority":"none","scope":"workspace",
+            "issue.create" => (json!({"number":number(),"status":"triage","priority":"none","scope":"workspace",
                 "creator":actor,"updated_at":AT}), &input["fields"]),
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
@@ -984,6 +1047,7 @@ impl Fake {
         for (k, v) in fields.as_object().into_iter().flatten() {
             if matches!(k.as_str(), "expected" | "link_pr" | "renew_backlog")
                 || (k == "evidence" && op != "issue.comment")
+                || (k == "archived" && op == "page.save")
             {
                 continue;
             }
@@ -1178,7 +1242,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.refuse = false;
         (
             409,
-            json!({"error": {"code": "stale_revision", "message": "stale","next_step":"Refresh", "current_rev": f.rev.to_string()}}),
+            json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
@@ -1796,9 +1860,16 @@ fn a_closed_window_does_not_go_back_to_the_login_it_gave_up() {
     // still work, and must not open the window again.
     std::fs::write(device.0.join("profile.json"), "{").unwrap();
     fake.lock().unwrap().seen.clear();
-    h.undo(vec![], String::new());
-    until(&mut h, &mut rest, |n| matches!(n, News::Locked(_)));
-    until(&mut h, &mut rest, |n| matches!(n, News::Link { .. }));
+    (_, _) = (rest.clear(), h.drain());
+    // It says why it is closed once, not again for every round. The first round to end may have begun
+    // before the file changed, the second one has read it.
+    for _ in 0..2 {
+        h.undo(vec![], String::new());
+        until(&mut h, &mut rest, |n| {
+            assert!(!matches!(n, News::Db(_)), "it opened again");
+            matches!(n, News::Link { .. })
+        });
+    }
     // The last question about the other login may still have been on its way.
     let mut old = asked(&fake, "old-token");
     old.retain(|line| line != "GET /api/v1/stream");

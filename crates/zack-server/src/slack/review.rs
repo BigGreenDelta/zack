@@ -997,3 +997,48 @@ async fn worker_retries_after_a_transient_pool_timeout() {
     worker.await.unwrap();
     assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
 }
+/// A message says what a question holds, and nobody answers there what cannot be seen.
+#[tokio::test]
+async fn hidden_characters() {
+    let l = setup().await;
+    for (n, (question, option, answers)) in [
+        ("Deploy ➡\u{fe0e}?", "Go ➡\u{fe0e}", true),
+        ("Deploy?", "Ye\u{200b}s", false),
+        ("Deploy\u{202e}no?", "Yes", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = Id::new_v4();
+        l.op(l.agent, "request.ask", json!({"id":id,"to":l.a.actor,"question":question,"options":[option,"No"],"deadline":Utc::now()+chrono::Duration::hours(1)})).await;
+        let mut msg = l.last().await;
+        let text = msg.to_string();
+        assert_eq!(text.contains("zack.answer"), answers, "{question}");
+        let seen = zack_proto::card::spelled(question);
+        assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
+        if answers {
+            let label = &msg["blocks"][1]["elements"][0]["text"]["text"];
+            assert_eq!(label, "Go ➡\\u{fe0e}");
+            assert_eq!(l.press(&msg, "UA", "0").await.1["status"], "answered");
+            let said: String =
+                sqlx::query_scalar("SELECT outcome->>'text' FROM requests WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&l.db)
+                    .await
+                    .unwrap();
+            assert_eq!(said, option);
+            continue;
+        }
+        // A message from before the rule still has its buttons.
+        let outbox: Id = serde_json::from_value(msg["blocks"][0]["block_id"].clone()).unwrap();
+        let body: Value = sqlx::query_scalar("SELECT body FROM requests WHERE id=$1")
+            .bind(id)
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+        let value = answer_value(&l.app, outbox, 1, &body, 0);
+        msg["blocks"][1]["elements"][0] = json!({"action_id":"zack.answer.0","value":value});
+        let pressed = l.press(&msg, "UA", &n.to_string()).await;
+        assert_eq!(pressed.1["status"], "stale", "{question}");
+    }
+}

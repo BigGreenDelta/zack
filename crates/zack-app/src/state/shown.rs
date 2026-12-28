@@ -5,6 +5,7 @@ use rune::text::{RichLayoutOptions, measure_with};
 use rune::{Color, El, TextStyle};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
+use zack_proto::card::{deceiving, spelled};
 
 /// The moment. The second half of a double click and a key typed ahead were meant for whatever was
 /// there before.
@@ -19,6 +20,7 @@ const COVERED: &str = "Not counted. Something covers the question.";
 const UNREAD: &str = "Not counted. The question is out of sight. Scroll up to read it.";
 const BROKEN: &str = "Not counted. Your reply was interrupted. Press Esc to go on.";
 const CUT: &str = "Not counted. This window is too small to show all of the question.";
+pub const HIDDEN: &str = zack_proto::card::HIDDEN;
 pub const REST: &str = "Not counted. You have not seen all of the question. Read on first.";
 const END: &str = "Not counted. The end of the question has only just come into sight.";
 const DRAFT: &str = "This question may have changed. Read it, then press Enter to send.";
@@ -407,7 +409,20 @@ impl State {
     }
     /// Not all of this question can be read here.
     pub fn cut(&self, a: &Ask) -> bool {
-        self.sight.cut && self.item.as_ref() == Some(&a.id)
+        self.sight.cut && self.item.as_ref() == Some(&a.id) || self.hides(a)
+    }
+    /// Something that this question asks to agree to cannot be seen. The change in a suggestion has its
+    /// own card, which says so itself, and only a handoff shows what the agent did.
+    pub fn hides(&self, a: &Ask) -> bool {
+        let issue = self.db.issue(&a.issue);
+        let issue = issue.filter(|_| a.kind == AskKind::Handoff);
+        let stand = issue.and_then(|i| i.stand.as_ref());
+        let texts = [&a.q, &a.cx, &a.key, &a.collection].into_iter();
+        let mut texts = texts
+            .chain(a.opts.iter().flat_map(|o| [&o.label, &o.note]))
+            .chain(a.keys.iter().flat_map(|k| [&k.name, &k.right]))
+            .chain(stand.into_iter().flat_map(|s| [&s.done, &s.next]));
+        !matches!(a.kind, AskKind::Proposal | AskKind::Notice) && texts.any(|t| deceiving(t))
     }
     /// The answers that stand on the card. What cannot be read cannot be approved.
     pub fn offered(&self, a: &Ask) -> Vec<Opt> {
@@ -496,8 +511,8 @@ impl State {
             if self.reply.get(id).is_none_or(|t| t.text.trim().is_empty()) {
                 return None;
             }
-            if self.ask(id).is_some_and(|a| self.cut(a)) {
-                return Some(CUT);
+            if let Some(a) = self.ask(id).filter(|a| self.cut(a)) {
+                return Some(if self.hides(a) { HIDDEN } else { CUT });
             }
             let bound = self.sight.drafts.get(id);
             if !bound.is_some_and(|(c, from)| *c == card && now >= *from) {
@@ -643,6 +658,8 @@ impl Sheet<'_> {
     /// is too long breaks inside. Layout reports where it went and when it moved, which tells what of
     /// it was in sight. `slot` names its place on the card. A new version starts unseen.
     pub fn text(&self, slot: &str, words: &str, style: TextStyle, ink: Color) -> El {
+        // Whatever nobody would see is spelled out.
+        let words = &*spelled(words);
         let mut h = DefaultHasher::new();
         words.hash(&mut h);
         let part = self.part;

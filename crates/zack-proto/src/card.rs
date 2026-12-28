@@ -2,6 +2,7 @@
 //! page in the browser both ask here, so both hold to one rule: what a card cannot show in full
 //! cannot be approved from it.
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A longer value is cut on the short card, and a card with more lines than this ends early.
@@ -11,7 +12,7 @@ const LINES: usize = 20;
 pub const OUTDATED: &str = "This was suggested for an older version, so it cannot be approved any more. Reject it and ask for a new one.";
 pub const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
-pub const HIDDEN: &str = "This change has characters that nobody can see, so it cannot be approved. Reject it and ask for a clean text.";
+pub const HIDDEN: &str = "There are characters in this that nobody can see, so nobody can agree to it. Ask for a clean text.";
 pub const TOO_LARGE: &str =
     "This change is too large to show in full here, so it cannot be approved here.";
 
@@ -169,8 +170,8 @@ impl Card {
     /// The line for two values that differ. If nobody could tell their words apart, it shows what is
     /// stored.
     fn put(&mut self, field: &str, before: Option<(&Value, String)>, after: &Value, word: String) {
-        self.hides |= holds(after, &deceiving);
-        let looks = |s: &str| s.replace(JOINS, "");
+        self.hides |= hides(after);
+        let looks = |s: &str| s.replace(shapes, "");
         let (before, after) = match before {
             Some((old, was)) if looks(&was) == looks(&word) => (Some(raw(old)), raw(after)),
             before => (before.map(|b| b.1), word),
@@ -183,40 +184,47 @@ impl Card {
     }
 }
 
-/// Whether nobody sees this character, or it ends a line or turns the text around. With one of them
-/// a name can look like another. A joiner is fine inside an emoji and in scripts that need it.
-pub fn hidden(before: char, c: char) -> bool {
-    match c {
-        '\u{200C}' | '\u{200D}' => before.is_ascii(),
-        '\u{00AD}'
-        | '\u{034F}'
-        | '\u{061C}'
-        | '\u{115F}'
-        | '\u{1160}'
-        | '\u{180E}'
-        | '\u{200B}'
-        | '\u{200E}'
-        | '\u{200F}'
-        | '\u{2028}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}'
-        | '\u{2800}'
-        | '\u{3164}'
-        | '\u{FEFF}'
-        | '\u{FFA0}'
-        | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0000}'..='\u{E0FFF}' => true,
-        c => c.is_control(),
-    }
-}
-/// A new name with such a character is refused. Text that is there is shown without them.
+/// A new name like this is refused: something in it cannot be seen, or it breaks the line.
 pub fn deceives(name: &str) -> bool {
-    let mut last = ' ';
-    name.chars()
-        .any(|c| hidden(std::mem::replace(&mut last, c), c))
+    name.contains(['\n', '\r', '\t']) || deceiving(name)
 }
-/// The same for a text, which has lines and tabs.
-fn deceiving(text: &str) -> bool {
-    deceives(&text.replace(['\n', '\r', '\t'], " "))
+/// Whether a text holds something that nobody sees, or that turns it around. Then nobody agrees to it.
+pub fn deceiving(text: &str) -> bool {
+    signs(text).any(|(_, sign)| sign == Sign::Deceiving)
+}
+/// The same for any text in a value, like the body of a question.
+pub fn hides(v: &Value) -> bool {
+    holds(v, &deceiving)
+}
+/// The text with every sign spelled out that nobody would see, for places that keep the rest as it is.
+pub fn spelled(text: &str) -> Cow<'_, str> {
+    spell(text, |c, out| out.extend(c.escape_unicode()))
+}
+/// The same for a value that is printed as JSON. It still means the same value.
+pub fn spelled_json(json: &str) -> Cow<'_, str> {
+    spell(json, |c, out| {
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    })
+}
+fn spell(text: &str, how: impl Fn(char, &mut String)) -> Cow<'_, str> {
+    if signs(text).all(|(_, sign)| sign == Sign::Plain) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    for (c, sign) in signs(text) {
+        match sign {
+            Sign::Plain => out.push(c),
+            _ => how(c, &mut out),
+        }
+    }
+    out.into()
+}
+/// The text without what nobody sees, for a page that somebody only reads.
+pub fn cleaned(text: &str) -> String {
+    let seen = signs(text).filter(|(_, sign)| *sign != Sign::Deceiving);
+    seen.map(|(c, _)| c).collect()
 }
 /// Whether any text in a value is like that.
 fn holds(v: &Value, is: &impl Fn(&str) -> bool) -> bool {
@@ -528,7 +536,7 @@ fn text(s: &str) -> String {
 fn raw(v: &Value) -> String {
     let mut out = String::new();
     for c in drawn(&v.to_string()).chars() {
-        if JOINS.contains(&c) {
+        if shapes(c) {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -556,13 +564,157 @@ fn tell(names: &[Named], kind: &str, id: &str) -> Option<String> {
     })
 }
 
-/// These two shape an emoji. Anywhere else they hide something.
-const JOINS: [char; 2] = ['\u{200d}', '\u{fe0f}'];
+/// What a character is to somebody who reads the text around it. Every place that draws a text, or
+/// lets a person agree to one, asks here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sign {
+    /// It can be seen, or it does its work in an emoji or a script that needs it.
+    Plain,
+    /// It may be right here, and nobody would notice it. It is spelled out, so it was seen.
+    Marked,
+    /// It has no work here. It is spelled out, and nobody agrees to the text.
+    Deceiving,
+}
+fn signs(text: &str) -> impl Iterator<Item = (char, Sign)> {
+    let mut rest = text.chars();
+    let mut before = None;
+    // Whether the last sign gave an emoji its colours, and how much of a flag is still to come.
+    let (mut coloured, mut flag) = (false, 0);
+    std::iter::from_fn(move || {
+        let c = rest.next()?;
+        // Nearly every character ends here.
+        if matches!(c, ' '..='~' | '\n' | '\t') {
+            (before, coloured, flag) = (Some(c), false, 0);
+            return Some((c, Sign::Plain));
+        }
+        let next = rest.clone().next();
+        let sign = if flag > 0 {
+            flag -= 1;
+            Sign::Plain
+        } else {
+            sign(before, coloured, c, next)
+        };
+        if c == '🏴' {
+            let tags = FLAGS.iter().find(|tags| rest.as_str().starts_with(**tags));
+            flag = tags.map_or(0, |tags| tags.chars().count());
+        }
+        coloured = c == '\u{fe0f}' && sign == Sign::Plain && before.is_some_and(emoji);
+        before = Some(c);
+        Some((c, sign))
+    })
+}
+/// `before` and `next` are the characters around it.
+fn sign(before: Option<char>, coloured: bool, c: char, next: Option<char>) -> Sign {
+    use Sign::*;
+    let was = |is: fn(char) -> bool| before.is_some_and(is);
+    let comes = |is: fn(char) -> bool| next.is_some_and(is);
+    match c {
+        '\u{200d}' if (coloured || was(emoji)) && comes(emoji) => Plain,
+        '\u{200d}' if (coloured || was(emoji)) && comes(either) => Marked,
+        '\u{200c}' | '\u{200d}' => match (before.and_then(script), next.and_then(script)) {
+            (Some(a), Some(b)) if a == b => Plain,
+            (None, None) if !was(shaped) && !comes(shaped) => Deceiving,
+            _ => Marked,
+        },
+        '\u{fe0f}' if was(emoji) || was(either) => Plain,
+        '\u{fe0f}' if was(|c| matches!(c, '0'..='9' | '#' | '*')) && next == Some('\u{20e3}') => {
+            Plain
+        }
+        '\u{fe0e}' if was(emoji) || was(either) => Marked,
+        '\u{fe00}'..='\u{fe02}' | '\u{e0100}'..='\u{e01ef}' if was(ideograph) => Marked,
+        '\u{180b}'..='\u{180f}' if was(mongolian) => Marked,
+        // The end of a line in a text from Windows.
+        '\r' if next == Some('\n') => Plain,
+        '\r' => Marked,
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'
+        | '\u{1160}'
+        | '\u{17b4}'
+        | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}' => Deceiving,
+        c if c.is_control() => Deceiving,
+        _ => Plain,
+    }
+}
+/// Signs without a shape of their own that can be right where they stand.
+fn shapes(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200c}' | '\u{200d}' | '\u{fe0f}' | '\u{e0020}'..='\u{e007f}'
+    )
+}
+/// The script of a letter, if its letters join or stack, so that a joiner between two of them works.
+fn script(c: char) -> Option<u32> {
+    let known = match c {
+        '\u{600}'..='\u{6ff}'
+        | '\u{750}'..='\u{77f}'
+        | '\u{870}'..='\u{8ff}'
+        | '\u{fb50}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{fefc}' => 1,
+        '\u{700}'..='\u{74f}' => 2,
+        '\u{7c0}'..='\u{7ff}' => 3,
+        '\u{840}'..='\u{85f}' => 4,
+        '\u{1000}'..='\u{109f}' => 5,
+        '\u{1780}'..='\u{17ff}' => 6,
+        '\u{1800}'..='\u{18af}' => 7,
+        // From Devanagari to Sinhala each script has a block of the same size.
+        '\u{900}'..='\u{dff}' => 0x100 + u32::from(c) / 0x80,
+        _ => return None,
+    };
+    // The signs that take a vowel away or put a dot under a letter belong to it.
+    let stacks = matches!(c, '\u{1039}' | '\u{103a}' | '\u{17d2}' | '\u{dca}')
+        || known >= 0x100 && matches!(u32::from(c) % 0x80, 0x3c | 0x4d);
+    (c.is_alphabetic() || stacks).then_some(known)
+}
+/// A letter of any script of which this does not know whether a joiner works there.
+fn shaped(c: char) -> bool {
+    script(c).is_some()
+        || c.is_alphabetic()
+            && matches!(c, '\u{590}'..='\u{109f}' | '\u{1700}'..='\u{1cff}' | '\u{a800}'..='\u{abff}'
+                | '\u{fb1d}'..='\u{fdff}' | '\u{10a00}'..='\u{11fff}' | '\u{1e900}'..='\u{1e95f}')
+}
+fn mongolian(c: char) -> bool {
+    script(c) == Some(7)
+}
+fn ideograph(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// The regions that have a flag: England, Scotland and Wales, in signs that nobody sees.
+const FLAGS: [&str; 3] = [
+    "\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
 /// The first and the last sign of each range of emoji, after Unicode. Arrows, geometric forms, letters
 /// and digits are left out, although some of them can be drawn as one.
 const EMOJI: &str = "⌚⌛⌨⌨⏏⏏⏩⏳⏸⏺☀☄☎☎☑☑☔☕☘☘☝☝☠☠☢☣☦☦☪☪☮☯☸☺♀♀♂♂♈♓♟♠♣♣♥♦♨♨♻♻♾♿⚒⚗⚙⚙⚛⚜⚠⚡⚧⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛈⛎⛏⛑⛑⛓⛔⛩⛪⛰⛵⛷⛺⛽⛽✂✂✅✅✈✍✏✏✒✒✔✔✖✖✝✝✡✡✨✨✳✴❄❄❇❇❌❌❎❎❓❕❗❗❣❤➕➗➰➰➿➿⭐⭐⭕⭕🀄🀄🃏🃏🌀🌡🌤🎓🎖🎗🎙🎛🎞🏰🏳🏵🏷📽📿🔽🕉🕎🕐🕧🕯🕰🕳🕺🖇🖇🖊🖍🖐🖐🖕🖖🖤🖥🖨🖨🖱🖲🖼🖼🗂🗄🗑🗓🗜🗞🗡🗡🗣🗣🗨🗨🗯🗯🗳🗳🗺🙏🚀🛅🛋🛒🛕🛗🛜🛥🛩🛩🛫🛬🛰🛰🛳🛼🟠🟫🟰🟰🤌🤺🤼🥅🥇🧿🩰🩼🪀🪉🪏🫆🫎🫜🫟🫩🫰🫸";
+/// The same for those that can be drawn as an emoji or as a plain sign.
+const EITHER: &str = "©©®®‼‼⁉⁉™™ℹℹ↔↙↩↪ⓂⓂ▪▫▶▶◀◀◻◾➡➡⤴⤵⬅⬇⬛⬜〰〰〽〽㊗㊗㊙㊙🅰🅱🅾🅿🈂🈂🈚🈚🈯🈯🈷🈷";
 fn emoji(c: char) -> bool {
-    let mut ends = EMOJI.chars();
+    within(EMOJI, c)
+}
+fn either(c: char) -> bool {
+    within(EITHER, c)
+}
+fn within(ranges: &str, c: char) -> bool {
+    let mut ends = ranges.chars();
     while let (Some(first), Some(last)) = (ends.next(), ends.next()) {
         if (first..=last).contains(&c) {
             return true;
@@ -576,59 +728,20 @@ fn emoji(c: char) -> bool {
 pub fn drawn(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut before = None;
-    // Whether an emoji ends here, with or without the sign that gives it its colours.
-    let mut drew = false;
-    let mut rest = s.chars().peekable();
-    while let Some(c) = rest.next() {
-        let next = rest.peek().copied();
+    let mut rest = signs(s).peekable();
+    while let Some((c, sign)) = rest.next() {
+        let next = rest.peek().map(|(c, _)| *c);
         let edge = |c: Option<char>| c.is_none_or(|c| matches!(c, ' ' | '\n' | '\t'));
-        let spelled = match c {
-            ' ' if edge(before) || edge(next) => {
-                out.push('␣');
-                false
-            }
-            ' ' => {
-                out.push(' ');
-                false
-            }
-            '\n' => {
-                out.push_str("↵\n");
-                false
-            }
-            '\t' => {
-                out.push('⇥');
-                false
-            }
-            '␣' | '↵' | '⇥' => true,
-            '\\' => next == Some('u'),
-            '\u{fe0f}' => !before.is_some_and(emoji),
-            '\u{200d}' => !(drew && next.is_some_and(emoji)),
-            '\u{ad}'
-            | '\u{34f}'
-            | '\u{61c}'
-            | '\u{115f}'
-            | '\u{1160}'
-            | '\u{17b4}'
-            | '\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{2800}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0e}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e0fff}' => true,
-            c => c.is_control() || c.is_whitespace(),
-        };
-        if spelled {
-            out.extend(c.escape_unicode());
-        } else if !matches!(c, ' ' | '\n' | '\t') {
-            out.push(c);
+        match c {
+            ' ' if edge(before) || edge(next) => out.push('␣'),
+            ' ' => out.push(' '),
+            '\n' => out.push_str("↵\n"),
+            '\t' => out.push('⇥'),
+            '␣' | '↵' | '⇥' => out.extend(c.escape_unicode()),
+            '\\' if next == Some('u') => out.extend(c.escape_unicode()),
+            c if sign != Sign::Plain || c.is_whitespace() => out.extend(c.escape_unicode()),
+            c => out.push(c),
         }
-        drew = emoji(c) || c == '\u{fe0f}' && !spelled;
         before = Some(c);
     }
     out
@@ -735,6 +848,50 @@ mod tests {
         let mut card = Card::new(Base::Same);
         card.note("Why", "Good\u{202E}");
         assert_eq!(card.offer(true, 9_000), never());
+    }
+    /// One table of characters for all that draw a text or let somebody agree to it. The tests of the
+    /// pages and of the app read the same file.
+    #[test]
+    fn every_sign_is_seen_or_refused() {
+        let table: Value = serde_json::from_str(include_str!("../tests/signs.json")).unwrap();
+        let of = |sort: &str| list(&table[sort]).map(str::to_owned).collect::<Vec<_>>();
+        for text in of("plain") {
+            assert!(!deceiving(&text), "{text:?}");
+            assert_eq!(spelled(&text), text);
+        }
+        for text in of("marked") {
+            assert!(
+                !deceiving(&text) && spelled(&text).contains("\\u{"),
+                "{text:?}"
+            );
+            assert!(drawn(&text).contains("\\u{"), "{text:?}");
+        }
+        for text in of("deceiving") {
+            assert!(deceiving(&text) && deceives(&text), "{text:?}");
+            assert!(spelled(&text).contains("\\u{") && drawn(&text).contains("\\u{"));
+            assert!(!deceiving(&cleaned(&text)), "{text:?}");
+        }
+        // Whatever refuses a text also shows why, for every character there is.
+        for c in '\0'..=char::MAX {
+            for text in [format!("a{c}b"), format!("€{c}1"), format!("👩{c}ש")] {
+                let shown = drawn(&text) != text;
+                assert!(shown || !deceiving(&text), "{text:?}");
+                assert_eq!(
+                    deceiving(&text),
+                    deceiving(&format!("x {text}")),
+                    "{text:?}"
+                );
+            }
+        }
+        // Printed as JSON every one of them can be seen, and the value is the same.
+        let printed = table.to_string();
+        let seen = spelled_json(&printed);
+        assert!(!deceiving(&seen) && seen.contains("\\u202e") && seen.contains("\\udb40\\udc67"));
+        assert_eq!(serde_json::from_str::<Value>(&seen).unwrap(), table);
+        // What is spelled out already stays as it is.
+        for text in of("deceiving").iter().chain(&of("marked")) {
+            assert_eq!(spelled(&drawn(text)), drawn(text));
+        }
     }
     #[test]
     fn a_text_shows_what_nobody_would_see() {
@@ -913,7 +1070,7 @@ mod tests {
                     .map(|(id, name)| named(kind, id, name, "same"))
             })
             .collect();
-        let looks = |s: &str| s.replace(JOINS, "");
+        let looks = |s: &str| s.replace(shapes, "");
         let (mut fields, mut never) = (0, vec![]);
         for (op, all) in written() {
             for name in all {

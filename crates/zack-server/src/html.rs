@@ -154,12 +154,14 @@ fn files() -> Router<Arc<App>> {
         })
 }
 
-/// Text for a page. It shows what it says: whatever nobody would see is left out.
+/// Text for a page. Whatever nobody would see is spelled out, so the page shows all that is there.
 pub(crate) fn esc(text: &str) -> String {
+    tagless(&crate::spelled(text))
+}
+/// Escaped, and otherwise as it is.
+fn tagless(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut last = ' ';
     for c in text.chars() {
-        let before = std::mem::replace(&mut last, c);
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -167,9 +169,7 @@ pub(crate) fn esc(text: &str) -> String {
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
             '\n' => out.push(c),
-            '\u{2028}' | '\u{2029}' => out.push(' '),
             c if c.is_control() => out.push(' '),
-            c if crate::hidden(before, c) => {}
             c => out.push(c),
         }
     }
@@ -177,7 +177,7 @@ pub(crate) fn esc(text: &str) -> String {
 }
 /// Escaped and cut, so no stored text can push a page over its limit.
 fn cut(text: &str, max: usize) -> String {
-    esc(&short(text, max))
+    tagless(&short(&crate::spelled(text), max))
 }
 fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -1103,6 +1103,9 @@ impl Decision {
         if matches!(offer, Offer::Never(_)) {
             return offer;
         }
+        if self.hides() {
+            return Offer::Never(card::HIDDEN.into());
+        }
         // The words of a change are escaped before they are counted, as they are when drawn.
         if lines(&self.card.shown(true)).len() > ROOM || self.size(true) > WHOLE {
             return Offer::Never(card::TOO_LARGE.into());
@@ -1111,6 +1114,17 @@ impl Decision {
             return Offer::ShowAll;
         }
         offer
+    }
+    /// Whether something that a person agrees to cannot be seen. The change itself has its own card.
+    fn hides(&self) -> bool {
+        let mut texts = [&self.question]
+            .into_iter()
+            .chain(&self.context)
+            .chain(&self.options)
+            .chain(&self.keys)
+            .map(String::as_str)
+            .chain(self.stand().map(|(_, text)| text));
+        self.kind != Kind::Proposal && texts.any(crate::deceiving)
     }
     /// The bytes of everything that a person agrees to.
     fn size(&self, full: bool) -> usize {
@@ -1770,6 +1784,10 @@ fn withheld(status: u16) -> Response {
         "You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.",
     )
 }
+/// What the form of a card is good for. One from the short view does not pass for a look at all of it.
+fn view(path: &str, full: bool) -> String {
+    format!("{path}{}", if full { "?all=1" } else { "" })
+}
 /// `full` is the view behind "Show all".
 fn card(
     app: &App,
@@ -1836,6 +1854,11 @@ fn card(
     for (label, text) in d.stand() {
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
     }
+    // Without its buttons a question still says what they would have been.
+    if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
+        let all = fit(&d.options.join(" · "), part(PART)).0;
+        let _ = write!(rows, "<dt>Answers</dt><dd>{all}</dd>");
+    }
     let shown = d.card.shown(full && offer == Offer::Approve);
     // Only a change that nobody can approve here has more than this.
     let mut room = Bounded::new(ROOM);
@@ -1880,7 +1903,7 @@ fn card(
     }
     let form = format!(
         "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">{}",
-        csrf(app, &holder(caller), &path),
+        csrf(app, &holder(caller), &view(&path, full)),
         d.rev,
         if full {
             "<input type=\"hidden\" name=\"all\" value=\"1\">"
@@ -1895,7 +1918,7 @@ fn card(
         Offer::ShowAll => {
             let _ = write!(out, "<p role=\"status\">{SHOW_ALL}</p>{all}");
         }
-        Offer::Never(_) if !d.keys.is_empty() => {
+        Offer::Never(why) if why == card::TOO_LARGE && !d.keys.is_empty() => {
             let _ = write!(out, "<p role=\"status\">{TOO_MANY_KEYS}</p>");
         }
         Offer::Never(why) => {
@@ -2089,8 +2112,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             .post(&app, &parts, &form)
             .await);
         };
-        let valid = csrf_valid(&app, &holder(&caller), &path, &form.csrf);
-        if valid && form.action == "signout" {
+        let full = form.all.is_some();
+        let from = |full| csrf_valid(&app, &holder(&caller), &view(&path, full), &form.csrf);
+        let valid = from(full);
+        if form.action == "signout" && (valid || from(!full)) {
             return Ok(sign_out(&app, &caller, &path).await);
         }
         let handoff = deciding_handoff(&app, &caller, id).await?;
@@ -2113,7 +2138,6 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if current.withheld {
             return Ok(withheld(403));
         }
-        let full = form.all.is_some();
         let again =
             |status, message| Ok(card(&app, &caller, &current, full, status, Some(message)));
         if !valid {
@@ -2414,8 +2438,11 @@ mod tests {
     fn text_is_escaped_and_cut() {
         assert_eq!(
             esc("<b a='1'>&\u{202E}\u{7}"),
-            "&lt;b a=&#39;1&#39;&gt;&amp; "
+            "&lt;b a=&#39;1&#39;&gt;&amp;\\u{202e}\\u{7}"
         );
+        assert_eq!(esc("one\r\ntwo"), "one \ntwo");
+        // What is spelled out is cut like the rest.
+        assert_eq!(cut("a\u{200b}", 5), "a\\u{2…");
         assert_eq!(cut("ééé", 2), "éé…");
         assert_eq!(cut("<<", 2), "&lt;&lt;");
     }

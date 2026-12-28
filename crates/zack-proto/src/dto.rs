@@ -235,6 +235,8 @@ pub enum NotStarted {
     Stopped,
     /// It got the news and ended without reading the answer.
     Unread,
+    /// The answer was on its way to it, and nobody can say whether it read it.
+    Unclear,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

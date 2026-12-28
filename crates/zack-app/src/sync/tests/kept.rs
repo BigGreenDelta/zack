@@ -372,7 +372,7 @@ fn evidence_waits_with_its_change() {
         d.contains(WORDS) && d.contains("Retitled")
     });
     let mut ui = died(&device, ui);
-    assert!(ui.state.ov.is_none());
+    assert!(ui.state.ov.is_none(), "{:?}", ui.state.ov);
     run(&mut ui, Act::Palette);
     assert!(on_screen(
         &mut ui,
@@ -415,6 +415,27 @@ fn evidence_waits_with_its_change() {
     run(&mut ui, Act::Create);
     assert!(open(&ui.state) && ui.state.evidence.text == WORDS);
 }
+/// The disk has a closed form as closed from the first moment. Whoever dies right then finds it once,
+/// and nothing opens by itself.
+#[test]
+fn a_closed_form_for_evidence_is_never_there_as_an_open_one() {
+    let (_fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    run(&mut ui, Act::Open("Z-42".into()));
+    ui.update(|s, _| s.title_edit = TextEdit::new("Retitled"));
+    run(&mut ui, Act::Close);
+    give(&mut ui, WORDS);
+    // No action follows, so nothing is written after the form has closed.
+    ui.update(|s, _| assert!(s.lay_all()));
+    let mut ui = died(&device, ui);
+    assert!(ui.state.ov.is_none(), "{:?}", ui.state.ov);
+    let kept = stored(&device);
+    assert_eq!(kept.matches("Retitled").count(), 1, "{kept}");
+    run(&mut ui, Act::Palette);
+    let at = first_of(&ui.state, "Continue evidence: Retitled");
+    run(&mut ui, Act::PaletteRun(at));
+    assert_eq!(ui.state.evidence.text, WORDS);
+}
 fn first_of(s: &State, text: &str) -> String {
     let rows = s.results();
     let mut items = rows.iter().flatten();
@@ -444,7 +465,15 @@ fn submit(ui: &mut Window) {
     ui.update(|s, _| s.source_ref = TextEdit::new("Z-1"));
     run(ui, Act::SubmitEvidence);
 }
-/// What reached the server for this operation.
+/// The server has refused the text of the open page, and the evidence is back with it. An edit is kept
+/// before that too, while its evidence is still missing, and a slow machine tells the window so late
+/// that the form is already sent.
+fn refused(ui: &mut Window) {
+    let back = |s: &State| s.kept().is_some_and(|k| k.proof.is_some());
+    wait(ui, "the refusal", back);
+}
+/// What reached the server for this operation. All of it is settled, too: a change sent while another
+/// one is on its way follows that one, and does not say any more what it was written for.
 fn arrived(ui: &mut Window, fake: &Mutex<Fake>, op: &str, count: usize) -> Vec<Value> {
     let bodies = || -> Vec<Value> {
         let f = fake.lock().unwrap();
@@ -452,7 +481,8 @@ fn arrived(ui: &mut Window, fake: &Mutex<Fake>, op: &str, count: usize) -> Vec<V
         hits.map(|s| s.body.clone()).collect()
     };
     let end = Instant::now() + Wait::from_secs(10);
-    while ui.state.queued > 0 || bodies().len() != count {
+    let settled = |s: &State| s.queued == 0 && s.live.as_ref().is_some_and(|l| l.confirmed());
+    while !settled(&ui.state) || bodies().len() != count {
         ui.update(|s, tx| _ = s.poll(0.0, tx));
         let said = ui.state.toast.as_ref().map(|t| t.text.clone());
         let queued = ui.state.queued;
@@ -538,7 +568,7 @@ fn refused_evidence_for_a_page_is_still_typed() {
     rewrite(&mut ui, Some(0), "FirstWords");
     give(&mut ui, WORDS);
     submit(&mut ui);
-    wait(&mut ui, "the refusal", |s| s.kept().is_some());
+    refused(&mut ui);
     fake.lock().unwrap().denied.clear();
     run(&mut ui, Act::Wiki(Do::Again));
     assert_eq!(ui.state.evidence.text, WORDS);
@@ -548,6 +578,180 @@ fn refused_evidence_for_a_page_is_still_typed() {
     assert!(sent["markdown"].as_str().unwrap().contains("FirstWords"));
     rewrite(&mut ui, Some(0), "SecondWords");
     assert_eq!(ui.state.evidence.text, "");
+}
+
+/// Refuses this operation for the agent from now on.
+fn refuse(fake: &Mutex<Fake>, op: &'static str) {
+    let denied = ("bot".into(), op, 400, "invalid_input");
+    fake.lock().unwrap().denied.push(denied);
+}
+/// Both fields of the form that is open.
+fn given(ui: &Window) -> [&str; 2] {
+    let s = &ui.state;
+    assert!(matches!(s.ov, Some(Overlay::Evidence)), "no form");
+    [&s.evidence.text, &s.source_ref.text]
+}
+/// Another title, saved by itself as after a pause.
+fn retitle(ui: &mut Window, title: &str) {
+    ui.update(|s, tx| {
+        s.wiki.title = TextEdit::new(title);
+        s.wiki_titled(tx);
+        s.keep_text().unwrap();
+    });
+}
+
+/// The source had a typo. The evidence waits with the text of its page, whatever is written there and
+/// however often the app starts, until it is sent or thrown away. Nothing sends it by itself.
+#[test]
+fn refused_evidence_stays_while_its_page_is_written_on() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    refuse(&fake, "page.save");
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    ui.update(|s, _| s.source_ref = TextEdit::new("Z-98765"));
+    run(&mut ui, Act::SubmitEvidence);
+    refused(&mut ui);
+    let why = ui.state.kept().unwrap().why.clone().unwrap();
+    fake.lock().unwrap().denied.clear();
+    let both = [WORDS, "Z-98765"];
+    // Nobody opens the form before the third start, so nothing else keeps what was typed in it.
+    for title in ["One", "Another", ""] {
+        ui = died(&device, ui);
+        wait(&mut ui, "why", |s| toasted(s, &why));
+        a_page(&mut ui);
+        let k = ui.state.kept().unwrap();
+        assert_eq!(k.why.as_ref(), Some(&why));
+        assert_eq!(k.proof, Some(both.map(String::from)), "before {title}");
+        if !title.is_empty() {
+            retitle(&mut ui, title);
+        }
+    }
+    assert_eq!(arrived(&mut ui, &fake, "page.save", 1).len(), 1);
+
+    // Thrown away, and that taken back.
+    for back in [true, false] {
+        run(&mut ui, Act::Wiki(Do::Again));
+        assert_eq!(given(&ui), both);
+        run(&mut ui, Act::DropDraft);
+        if back {
+            run(&mut ui, Act::Undo { sure: true });
+            assert_eq!(given(&ui), both);
+            run(&mut ui, Act::CloseOverlay);
+        }
+        ui.update(|s, _| s.keep_text().unwrap());
+        ui = died(&device, ui);
+        a_page(&mut ui);
+    }
+    assert_eq!(ui.state.kept().unwrap().mine.title, "Another");
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(given(&ui), ["", ""]);
+    give(&mut ui, "Other reasons");
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "page.save", 2).remove(1);
+    assert_eq!(sent["title"], "Another");
+    assert!(sent["markdown"].as_str().unwrap().contains("FirstWords"));
+    assert_eq!(sent["evidence"]["note"], "Other reasons");
+}
+
+/// Sent without a connection, and the page is written on before anybody hears that it was refused.
+#[test]
+fn evidence_refused_after_a_start_without_a_connection_is_still_there() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    fake.lock().unwrap().down = true;
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    let mut ui = died_offline(&device, ui);
+    a_page(&mut ui);
+    retitle(&mut ui, "Later");
+    assert_eq!(
+        ui.state.kept().unwrap().proof,
+        None,
+        "that one is on its way"
+    );
+    let mut ui = died_offline(&device, ui);
+    refuse(&fake, "page.save");
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the refusal", |s| {
+        let mut all = s.wiki.kept.values();
+        all.any(|k| k.proof.is_some())
+    });
+    a_page(&mut ui);
+    let k = ui.state.kept().unwrap();
+    assert!(k.mine.title == "Later" && k.mine.md.contains("FirstWords"));
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(given(&ui), [WORDS, "Z-1"]);
+}
+
+/// The same for an issue and a project: after a start the form is there again, and says why.
+#[test]
+fn refused_evidence_for_an_issue_or_a_project_says_why_after_a_start() {
+    for op in ["issue.update", "project.save"] {
+        let (fake, device) = with_an_agent();
+        let mut ui = desk(&device);
+        refuse(&fake, op);
+        if op == "issue.update" {
+            run(&mut ui, Act::Open("Z-42".into()));
+            ui.update(|s, _| s.title_edit = TextEdit::new("Retitled"));
+            run(&mut ui, Act::Close);
+        } else {
+            let project = ui.state.db.projects[0].id.clone();
+            run(&mut ui, Act::OpenProject(project));
+            run(&mut ui, Act::Health(crate::model::Health::Risk));
+        }
+        give(&mut ui, WORDS);
+        submit(&mut ui);
+        wait(&mut ui, "the refusal", |s| s.ov.is_some());
+        let mut ui = died(&device, ui);
+        wait(&mut ui, "the form", |s| s.ov.is_some());
+        assert_eq!(given(&ui), [WORDS, "Z-1"], "{op}");
+        let why = "Not saved: This credential is refused.";
+        assert!(toasted(&ui.state, why), "{op}");
+    }
+}
+
+/// Two versions of a page were settled. An agent still has to say what supports the result, and what it
+/// had typed for that is there. When nothing of its own text is left, that is said, with a way back.
+#[test]
+fn evidence_outlives_the_choice_between_two_versions() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    refuse(&fake, "page.save");
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    refused(&mut ui);
+    fake.lock().unwrap().denied.clear();
+    let both = Some([WORDS, "Z-1"].map(String::from));
+    let page = ui.state.kept().unwrap().page.clone();
+    let settled = |ui: &mut Window| {
+        ui.state.wiki.kept.get_mut(&page).unwrap().why = None;
+    };
+    settled(&mut ui);
+    retitle(&mut ui, "Mine");
+    let k = ui.state.kept().unwrap();
+    assert!(k.why.is_some() && k.proof == both);
+    assert!(ui.state.ov.is_none(), "nobody asked for a form");
+
+    settled(&mut ui);
+    let base = ui.state.kept().unwrap().base.clone();
+    ui.update(|s, tx| {
+        let id = s.wiki.ed.doc.blocks[0].id;
+        s.wiki.ed.doc = crate::document::Doc::parse(&base.md);
+        s.wiki.title = TextEdit::new(&base.title);
+        s.wiki_typed(Spot::from(id), tx);
+        s.keep_text().unwrap();
+    });
+    assert!(ui.state.kept().is_none());
+    assert!(toasted(&ui.state, "Your evidence for"));
+    run(&mut ui, Act::Undo { sure: true });
+    assert_eq!(ui.state.kept().unwrap().proof, both);
 }
 
 /// The evidence for a new project waits with its form, also when the server refused both.
@@ -675,6 +879,10 @@ fn added(ui: &mut Window, fake: &Mutex<Fake>, titles: &[&str]) -> Vec<String> {
     let add = |title: &&str| {
         run(ui, Act::New((*title).into()));
         run(ui, Act::Create);
+        // At once where it stays, and with nothing that nobody wrote.
+        let new = ui.state.db.issues.iter().find(|i| i.title == **title);
+        let new = new.map(|i| (i.stored, i.desc.as_str()));
+        assert_eq!(new, Some((Stored::Triage, "")), "{title}");
         wait(ui, title, |s| {
             s.db.issues.iter().any(|i| i.title == **title)
         });
@@ -996,4 +1204,204 @@ fn a_field_on_a_screen_is_on_the_disk_after_the_next_action() {
     lands(&device, "the contact", |d| {
         ["TypedComment", "TypedAnswer", "TypedContact"].map(|w| d.contains(w)) == [true; 3]
     });
+}
+/// The caret stands in this field, at the end, and a person types. Then they pause, and no action of
+/// any kind follows. The app hears every handler, as the real one does.
+fn types_and_pauses(ui: &mut Window, key: &'static str, words: &str) {
+    ui.poll = Some(State::poll);
+    ui.frame(0.0);
+    ui.update(|_, tx| tx.focus(key, false));
+    ui.frame(1.0 / 60.0);
+    types(ui, words);
+    for _ in 0..90 {
+        ui.frame(1.0 / 60.0);
+    }
+    ui.poll = None;
+}
+/// The app can end at any moment. What somebody typed is there again, although nothing happened after
+/// the last letter: no click, no Esc and no other screen.
+#[test]
+fn what_somebody_types_outlives_a_crash_without_another_action() {
+    let answer = |s: &State| s.reply.values().next().map(|e| e.text.clone());
+    for (n, (name, open, field)) in DIALOGS.into_iter().enumerate() {
+        let (_fake, device, mut ui) = open_window();
+        ui.hooks.on_key_capture = Some(crate::keys::capture);
+        wait(&mut ui, "a list", |s| s.current);
+        run(&mut ui, open());
+        let key = ["new-title", "newp-title", "question-input"][n];
+        types_and_pauses(&mut ui, key, WORDS);
+        assert_eq!(field(&mut ui.state).text, WORDS, "{name}");
+        lands(&device, name, |d| d.contains(WORDS));
+        let mut ui = died(&device, ui);
+        wait(&mut ui, name, |s| s.ov.is_some());
+        assert_eq!(field(&mut ui.state).text, WORDS, "{name}");
+    }
+
+    let (_fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
+    types_and_pauses(&mut ui, "contact-note", "TypedNote");
+    lands(&device, "the note", |d| d.contains("TypedNote"));
+    run(&mut ui, Act::Open("Z-42".into()));
+    types_and_pauses(&mut ui, "comment", "TypedComment");
+    lands(&device, "the comment", |d| d.contains("TypedComment"));
+    run(&mut ui, Act::Go(crate::state::Screen::Inbox));
+    types_and_pauses(&mut ui, "reply", "TypedAnswer");
+    lands(&device, "the answer", |d| d.contains("TypedAnswer"));
+    let mut ui = died(&device, ui);
+    assert_eq!(answer(&ui.state).as_deref(), Some("TypedAnswer"));
+    run(&mut ui, Act::Open("Z-42".into()));
+    assert_eq!(ui.state.comment.text, "TypedComment");
+    run(&mut ui, Act::OpenProject("checkout".into()));
+    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
+    assert_eq!(ui.state.contacts.note.text, "TypedNote");
+}
+/// A title, a description and the details of a contact are saved once their field is left. A crash
+/// leaves it too: the next start saves the words, once, and says so.
+#[test]
+fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Open("Z-42".into()));
+    types_and_pauses(&mut ui, "issue-title", " TypedTitle");
+    types_and_pauses(&mut ui, "issue-desc", " TypedText");
+    lands(&device, "the issue", |d| {
+        d.contains("TypedTitle") && d.contains("TypedText")
+    });
+    assert!(sent::<Value>(&fake, "issue.update").is_empty(), "too early");
+    let mut ui = died(&device, ui);
+    wait(&mut ui, "the issue", |s| {
+        s.queued == 0 && !sent::<Value>(&fake, "issue.update").is_empty()
+    });
+    assert!(toasted(&ui.state, "Z-42 edited"));
+    lands(&device, "nothing twice", str::is_empty);
+    let all: Vec<Value> = sent(&fake, "issue.update");
+    assert_eq!(all.len(), 1, "{all:?}");
+    let [title, body] = ["title", "body"].map(|k| all[0]["patch"][k].as_str().unwrap());
+    assert!(title.ends_with(" TypedTitle") && title.starts_with(|c: char| c != ' '));
+    assert!(body.contains("TypedText"), "{body}");
+    assert_eq!(all[0]["expected"], "4", "the version it was typed on");
+
+    run(&mut ui, Act::OpenProject("checkout".into()));
+    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
+    types_and_pauses(&mut ui, "contact-name", " TypedName");
+    lands(&device, "the contact", |d| d.contains("TypedName"));
+    assert!(sent::<Value>(&fake, "contact.save").is_empty(), "too early");
+    let mut ui = died(&device, ui);
+    wait(&mut ui, "the contact", |s| {
+        s.queued == 0 && !sent::<Value>(&fake, "contact.save").is_empty()
+    });
+    lands(&device, "nothing twice", str::is_empty);
+    let all: Vec<Value> = sent(&fake, "contact.save");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["name"], "Lena Vogt TypedName");
+    assert!(
+        all[0].get("company").is_none(),
+        "only what was typed: {all:?}"
+    );
+    // The next start has nothing left to do.
+    let ui = died(&device, ui);
+    assert_eq!(sent::<Value>(&fake, "contact.save").len(), 1);
+    drop(ui);
+}
+/// The answer to the last save is still on its way, for up to half a minute, and the person types on
+/// in the same field. The disk does not wait for the network.
+#[test]
+fn what_is_typed_after_a_save_is_on_the_disk_before_its_answer() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    run(&mut ui, Act::Open("Z-42".into()));
+    fake.lock().unwrap().hold = Some("issue.update");
+    types_and_pauses(&mut ui, "issue-desc", " SecondLastWord");
+    ui.update(|s, _| s.commit_inspector());
+    wait(&mut ui, "the first save on its way", |_| {
+        !fake.lock().unwrap().hung.is_empty()
+    });
+    types_and_pauses(&mut ui, "issue-desc", " NowAfter");
+    lands(&device, "the words after the save", |d| {
+        d.contains("SecondLastWord NowAfter")
+    });
+    fake.lock().unwrap().hold = None;
+    let mut ui = died(&device, ui);
+    let last = |f: &Mutex<Fake>| sent::<Value>(f, "issue.update").pop();
+    wait(&mut ui, "both saves", |s| {
+        s.queued == 0 && last(&fake).is_some_and(|w| w["patch"].to_string().contains("NowAfter"))
+    });
+    lands(&device, "nothing twice", str::is_empty);
+}
+/// The words are what the issue says by now, because another window saved them. Nothing is sent, and
+/// they do not wait for a later start, when the issue may say something newer.
+#[test]
+fn a_field_that_needs_no_save_any_more_is_forgotten_at_once() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    let issue = ui.state.db.issue("Z-42").unwrap();
+    let (r, title) = (issue.remote.clone().unwrap(), issue.title.clone());
+    let lena = ui.state.db.contact(C1).unwrap().name.clone();
+    drop(ui);
+    let fields = json!([
+        {"issue": r.id, "on": [r.id, r.rev], "patch": {"title": title}, "seen": null},
+        {"contact": C1, "fields": [lena, null, null, null], "seen": null}]);
+    let local = json!({"op": "drafts", "input": {"fields": fields}, "joins": null});
+    let db = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    let row = "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES('drafts',?1,'{}')";
+    db.execute(row, [local.to_string()]).unwrap();
+    drop(db);
+    let mut ui = window(&device);
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    wait(&mut ui, "a list", |s| {
+        s.db.issue("Z-42").is_some() && s.current
+    });
+    lands(&device, "nothing", str::is_empty);
+    for op in ["issue.update", "contact.save"] {
+        assert!(sent::<Value>(&fake, op).is_empty(), "{op}");
+    }
+}
+/// The source of refused evidence is corrected in the open form. The newest words win over those the
+/// refusal brought.
+#[test]
+fn corrected_evidence_outlives_a_crash_in_its_open_form() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    refuse(&fake, "page.save");
+    rewrite(&mut ui, Some(0), "FirstWords");
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    refused(&mut ui);
+    run(&mut ui, Act::Wiki(Do::Again));
+    assert_eq!(given(&ui), [WORDS, "Z-1"]);
+    let form = format!("{:?}", ui.state.ov);
+    types_and_pauses(&mut ui, "proof-note", " corrected");
+    assert_eq!(format!("{:?}", ui.state.ov), form);
+    let typed = ui.state.evidence.text.clone();
+    assert!(typed.contains("corrected"), "{typed}");
+    lands(&device, "the correction", |d| d.contains("corrected"));
+    let mut ui = died(&device, ui);
+    if ui.state.ov.is_none() {
+        wait(&mut ui, "the refusal", |s| {
+            s.ov.is_some() || s.kept().is_some_and(|k| k.proof.is_some())
+        });
+    }
+    if ui.state.ov.is_none() {
+        run(&mut ui, Act::Wiki(Do::Again));
+    }
+    assert_eq!(given(&ui), [&*typed, "Z-1"]);
+}
+/// Somebody who only looks at a field, or has stopped typing, wakes nothing.
+#[test]
+fn a_caret_alone_writes_nothing_and_wakes_nothing() {
+    let (_fake, device, mut ui) = open_window();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    wait(&mut ui, "a list", |s| s.current);
+    run(&mut ui, Act::Open("Z-42".into()));
+    types_and_pauses(&mut ui, "comment", "TypedComment");
+    lands(&device, "the comment", |d| d.contains("TypedComment"));
+    let idle = |s: &State| !s.waits_for_drafts();
+    assert!(idle(&ui.state), "it was written and asks again");
+    ui.poll = Some(State::poll);
+    for _ in 0..90 {
+        ui.frame(1.0 / 60.0);
+        assert!(idle(&ui.state));
+    }
 }

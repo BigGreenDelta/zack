@@ -476,11 +476,10 @@ pub struct Ask {
     pub target: Option<serde_json::Value>,
 }
 
-/// What a past entry offers: nothing, Undo, or the Vault because key changes have no undo.
+/// What a past entry offers: nothing, because a decision is final, or the Vault for a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     None,
-    Undo,
     Key,
 }
 

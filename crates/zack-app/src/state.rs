@@ -209,6 +209,12 @@ impl Conflict {
             _ => false,
         }
     }
+    /// Until when somebody put the question away in the meantime. It cannot be read again before that.
+    pub(crate) fn snoozed(&self, s: &State) -> Option<String> {
+        let row = s.live.as_ref()?.current(self)?;
+        let until = sync::ahead(&row["snoozed_until"])?;
+        self.agrees().then_some(until)
+    }
     pub(crate) fn copy_text(&self, s: &State) -> Option<String> {
         if let Some(fields) = self.remaining(s) {
             let mut draft = self.write.clone();
@@ -389,6 +395,16 @@ pub struct Toast {
     pub act: ToastAct,
     /// Something did not happen, or not all of it. That never looks like a confirmation.
     pub warning: bool,
+    /// The decision that it says is made. It goes if that one does not count.
+    pub of: Option<String>,
+}
+
+/// What the newest change was, if it has no undo. The first Z after it was meant for it, so that one
+/// says so instead of taking back something older.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Final {
+    Key,
+    Decision,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -398,6 +414,8 @@ enum Timer {
     AgentConnects,
     Lease,
     SavePage,
+    /// What was typed since the last action goes to the disk.
+    Drafts,
     /// Another try to save what is on screen before the workspace closes.
     Close,
 }
@@ -494,8 +512,8 @@ pub struct State {
     pub sel: BTreeSet<String>,
     /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
-    /// News took the field away in which somebody was writing: when, or the last key since.
-    cut_off: Option<f64>,
+    /// Somebody was writing when news took the field away or a dialog came over it.
+    cut_off: Option<caret::CutOff>,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
@@ -550,8 +568,6 @@ pub struct State {
     pub source_ref: TextEdit,
     pub evidence: TextEdit,
     awaiting_proof: Vec<(String, String, Value, Option<sync::Seen>)>,
-    /// The evidence sent last for a page, which page, and whether it was refused.
-    page_proof: Option<(String, [String; 2], bool)>,
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
@@ -567,6 +583,8 @@ pub struct State {
     refused_proofs: VecDeque<Pending>,
     /// Dialogs of the last window, as [`drafts`] wrote them down.
     returning: VecDeque<Value>,
+    /// Edits of the last window whose field nobody left. Each is saved once its object is here.
+    unfinished: Vec<Value>,
     /// The store said what it had. Only then may something else take its place.
     drafts_known: bool,
     /// What this window last gave the store. `None` if there was nothing.
@@ -602,7 +620,7 @@ pub struct State {
     /// Handled cards that were put away. Their receipts still arrive.
     dismissed: HashSet<String>,
     /// The newest change was a key change, which has no undo.
-    guard: bool,
+    guard: Option<Final>,
     seq: u32,
     ids: u64,
     pending: Vec<(f64, Timer)>,
@@ -715,7 +733,6 @@ impl State {
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
             awaiting_proof: vec![],
-            page_proof: None,
             refused_proof: None,
             proof: None,
             draft: draft(),
@@ -726,6 +743,7 @@ impl State {
             refused_comments: VecDeque::new(),
             refused_proofs: VecDeque::new(),
             returning: VecDeque::new(),
+            unfinished: vec![],
             drafts_known: false,
             drafts_last: None,
             closing: None,
@@ -744,7 +762,7 @@ impl State {
             shell: Default::default(),
             undo: vec![],
             dismissed: HashSet::new(),
-            guard: false,
+            guard: None,
             seq: demo::LAST_NUMBER,
             ids: 0,
             pending: vec![],
@@ -909,6 +927,7 @@ impl State {
             text: text.into(),
             act,
             warning: false,
+            of: None,
         });
         self.pending.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
         self.timers.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
@@ -944,7 +963,7 @@ impl State {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.guard = false;
+        self.guard = None;
     }
     /// Another workspace in the same window, which keeps its looks. Returns the one before.
     fn become_other(&mut self, other: Self) -> Self {
@@ -969,8 +988,15 @@ impl State {
     /// Security effects are no undo steps.
     fn secure(&mut self, f: impl Fn(&mut Db)) {
         self.finally(f);
-        self.guard = true;
+        self.guard = Some(Final::Key);
         self.sure = None;
+    }
+    /// An answer or another decision. An agent may already work with it, so the server takes none back
+    /// and no undo is offered. Sample data promises nothing else.
+    fn settled(&mut self, msg: impl Into<String>, f: impl Fn(&mut Db)) {
+        self.finally(f);
+        self.guard = Some(Final::Decision);
+        self.say(msg, ToastAct::None);
     }
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
@@ -1048,10 +1074,16 @@ impl State {
         } else {
             live.send_seen(op, base, input, None, seen)
         };
-        // Pages have an undo of their own, and the answer to a suggestion belongs to no step.
-        if !self.guard
-            && !page
-            && op != "proposal.resolve"
+        // What was just said is about this decision.
+        if matches!(op, "proposal.resolve" | "request.answer" | "key.grant")
+            && let Some(toast) = &mut self.toast
+        {
+            toast.of = Some(key.clone());
+        }
+        // Pages have an undo of their own, and what is final belongs to no step.
+        let last = ["request.", "key.", "proposal."];
+        if !page
+            && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
             step.sent.push(key);
@@ -1155,7 +1187,7 @@ impl State {
             });
             self.say(msg, ToastAct::Vault);
         } else {
-            self.change(msg, |db| {
+            self.settled(msg, |db| {
                 effects(db);
             });
         }
@@ -1167,8 +1199,7 @@ impl State {
         self.reply.remove(id);
     }
 
-    /// Answers a suggestion by what the pressed option does. The server keeps no undo for either
-    /// answer, so none is offered.
+    /// Answers a suggestion by what the pressed option does.
     fn resolve(&mut self, ask: &Ask, choice: usize) {
         let (told, did, decision) = match ask.opts.get(choice).map(|o| o.does) {
             Some(Does::Approve) => ("Approved", "You approved it.", "approve"),
@@ -1180,13 +1211,11 @@ impl State {
             Some(Does::Open | Does::Answer) | None => return,
         };
         let next = self.next_item(&ask.id);
-        self.kept = None;
         // The record itself changes only once the server has accepted the answer.
-        self.finally(|db| {
+        self.settled(told, |db| {
             db.issues.retain(|i| i.id != format!("draft-{}", ask.id));
             settle(db, ask, did.into(), Receipt::None);
         });
-        self.say(told, ToastAct::None);
         self.send(
             "proposal.resolve",
             ask.remote.clone(),
@@ -1416,38 +1445,54 @@ impl State {
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
         self.commit_contact();
-        let Some(id) = self.open.clone() else { return };
-        let Some(i) = self.db.issue(&id) else { return };
-        let title = self.title_edit.text.trim().to_string();
-        let desc = self.desc_edit.text.trim_end().to_string();
-        let Some((old_title, old_desc, remote)) = &self.inspector_base else {
+        let Some(edit) = self.edited_issue() else {
             return;
         };
+        let seen = self.inspector_seen.take();
+        // From here on it is a change, and the disk has it as nothing else.
+        self.inspector_base = None;
+        self.save_issue(&edit, seen);
+        self.load_inspector();
+    }
+    /// The change that leaving the title and the description of the open issue would make.
+    fn edited_issue(&self) -> Option<Value> {
+        let i = self.db.issue(self.open.as_ref()?)?;
+        let (old_title, old_desc, remote) = self.inspector_base.as_ref()?;
+        let (title, desc) = (self.title_edit.text.trim(), self.desc_edit.text.trim_end());
         let mut patch = json!({});
-        if !title.is_empty() && title != *old_title {
+        if !title.is_empty() && title != old_title {
             patch["title"] = json!(title);
         }
-        if desc != *old_desc {
+        if desc != old_desc {
             patch["body"] = json!(desc);
         }
-        if patch == json!({}) {
+        let on = remote.as_ref().map(|r| json!([r.id, r.rev]));
+        let seen = self.inspector_seen.as_ref().map(sync::Seen::written);
+        (patch != json!({}))
+            .then(|| json!({"issue": i.lasting(), "on": on, "patch": patch, "seen": seen}))
+    }
+    /// Saves such a change. The words may be from the last window.
+    fn save_issue(&mut self, edit: &Value, seen: Option<sync::Seen>) {
+        let Some(i) = edit["issue"].as_str().and_then(|id| self.db.issue(id)) else {
             return;
-        }
-        let name = i.called();
-        let remote = remote.clone();
+        };
+        let (id, name, patch) = (i.id.clone(), i.called(), &edit["patch"]);
         self.change(format!("{name} edited"), |db| {
             if let Some(i) = db.issue_mut(&id) {
-                if patch.get("title").is_some() {
-                    i.title = title;
+                if let Some(title) = patch["title"].as_str() {
+                    i.title = title.into();
                 }
-                if patch.get("body").is_some() {
-                    i.desc = desc;
+                if let Some(desc) = patch["body"].as_str() {
+                    i.desc = desc.into();
                 }
             }
         });
-        let seen = self.inspector_seen.take();
+        let on = edit["on"][0].as_str().zip(edit["on"][1].as_str());
+        let remote = on.map(|(id, rev)| Remote {
+            id: id.into(),
+            rev: rev.into(),
+        });
         self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
-        self.load_inspector();
     }
     /// Asks for what stands behind the open issue, once for each of its versions.
     fn look(&mut self) {
@@ -1567,6 +1612,20 @@ impl State {
         });
     }
 
+    /// A decision that did not count is not said to be made, neither in the message nor under Handled.
+    fn take_back(&mut self, write: &Pending) {
+        if self.toast.as_ref().and_then(|t| t.of.as_ref()) == Some(&write.key) {
+            self.toast = None;
+        }
+        if write.decision_kind().is_none() {
+            return;
+        }
+        let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
+        let old = self.undo.iter_mut().filter_map(|step| step.db.as_mut());
+        for db in old.chain([&mut self.db]) {
+            db.quiet.retain(|q| q.id != card || q.made.is_none());
+        }
+    }
     /// The store says it again whenever the workspace opens.
     fn keep_conflict(&mut self, write: Conflict) {
         if !matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == write.key)
@@ -1741,14 +1800,15 @@ impl State {
             self.toast = None;
             return;
         }
-        if self.guard && !sure {
-            self.guard = false;
-            return self.warn(
-                "Key changes have no undo. The Vault shows who has access.",
-                ToastAct::Vault,
-            );
+        if let Some(last) = self.guard.take().filter(|_| !sure) {
+            return match last {
+                Final::Key => self.warn(
+                    "Key changes have no undo. The Vault shows who has access.",
+                    ToastAct::Vault,
+                ),
+                Final::Decision => self.warn("This is final and has no undo.", ToastAct::None),
+            };
         }
-        self.guard = false;
         let Some(step) = self.undo.pop() else {
             return;
         };
@@ -1850,6 +1910,7 @@ impl State {
         s.live = self.live.take();
         s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
+        s.cut_off = self.cut_off.take();
         *self = s;
     }
 
@@ -1885,6 +1946,13 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
+        self.run_from(act, false, tx);
+    }
+    /// The same for a press on a row, which is in sight.
+    pub fn run_on_row(&mut self, act: Act, tx: &mut Tx) {
+        self.run_from(act, true, tx);
+    }
+    fn run_from(&mut self, act: Act, pressed: bool, tx: &mut Tx) {
         if self.stops(&act, tx) {
             return;
         }
@@ -1931,8 +1999,8 @@ impl State {
             tx.copy(u.clone());
         }
         self.menu_lost = false;
-        self.cut_off = None;
-        let rows = self.layout();
+        let (cut_off, dialog) = (self.cut_off.take(), self.dialog_name());
+        let (rows, beside) = (self.layout(), self.beside());
         let before = (
             self.screen,
             self.open.clone(),
@@ -1968,10 +2036,31 @@ impl State {
             self.wiki.want = None;
         }
         self.wiki_done(tx);
+        self.person_did(cut_off, dialog, tx);
         // What somebody left half-typed anywhere is on the disk from here on.
         self.refresh_drafts();
         if let Some(Overlay::Menu(m)) = &self.ov {
             tx.scroll_into_view(m.anchor.clone());
+        } else if !beside
+            && self.beside()
+            && let Some(row) = self.cursor_row()
+        {
+            // The list gets narrower and what stands above its rows higher. Whoever opened it, the
+            // row stays in sight. On a page of a project only the page grows, so a pressed row
+            // stays where it is.
+            if pressed && self.screen == Screen::Projects && self.is_list() {
+                tx.keep_on_screen(row);
+            } else {
+                tx.scroll_into_view(row);
+            }
+        } else if beside
+            && !self.beside()
+            && self.screen == Screen::Projects
+            && rows == self.layout()
+            && let Some(id) = &before.1
+        {
+            // The page goes back by as much as it grew, or it would creep with every issue.
+            tx.keep_on_screen(format!("row-{id}"));
         } else if !self.pointer
             && rows != self.layout()
             && let Some(row) = self.cursor_row()
@@ -2019,14 +2108,17 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
-        let writing = self.writing();
+        let caret = self.before_caret();
         let heard = self.hear();
         changed |= heard;
+        changed |= self.finish_fields();
+        self.keep_typing();
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
         self.follow_menu(heard, tx);
-        self.after_caret(writing, tx);
+        self.after_caret(caret, tx);
+        changed |= self.keep_hint();
         self.arm(tx);
         changed
     }
@@ -2117,6 +2209,7 @@ impl State {
                     original,
                 } => {
                     self.forget_write(&write.key);
+                    self.take_back(&write);
                     let question = if undo {
                         DeliveryQuestion::CheckUndo
                     } else {
@@ -2138,6 +2231,7 @@ impl State {
                     restored,
                 } => {
                     self.forget_write(&write.key);
+                    self.take_back(&write);
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
@@ -2214,7 +2308,9 @@ impl State {
                             );
                         }
                     } else {
-                        self.warn(text, ToastAct::Retry(write.key));
+                        // An undo that was refused is refused again.
+                        let retry = (write.op != "event.undo").then_some(write.key);
+                        self.warn(text, retry.map_or(ToastAct::None, ToastAct::Retry));
                     }
                 }
                 sync::News::Unreadable(file) => {
@@ -2251,7 +2347,9 @@ impl State {
     fn fire(&mut self, t: Timer) -> bool {
         match t {
             Timer::Toast(id) => {
-                let mine = self.toast.as_ref().is_some_and(|x| x.id == id);
+                let hint = self.hint();
+                let over = |x: &Toast| x.id == id && Some(&*x.text) != hint;
+                let mine = self.toast.as_ref().is_some_and(over);
                 if mine {
                     self.kept = None;
                     self.toast = None;
@@ -2261,6 +2359,10 @@ impl State {
             Timer::SavePage => {
                 self.wiki_save();
                 true
+            }
+            Timer::Drafts => {
+                self.refresh_drafts();
+                false
             }
             Timer::Close => {
                 if let Some(why) = self.closing.clone() {
@@ -2648,7 +2750,7 @@ impl State {
                     Snooze::Tomorrow => "Snoozed until tomorrow",
                     Snooze::Monday => "Snoozed until Monday",
                 };
-                self.change(msg, |db| {
+                self.settled(msg, |db| {
                     if let Some(n) = db.inbox.iter().position(|a| a.id == id) {
                         let a = db.inbox.remove(n);
                         db.snoozed.push(a);
@@ -2664,16 +2766,13 @@ impl State {
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
                 if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
-                    self.change("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                    self.settled("Dismissed", |db| db.inbox.retain(|x| x.id != id));
                     self.send("request.stop", a.remote, json!({"reason":"Seen"}));
                     self.item = next;
                 } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
-                    self.change(
-                        format!(
-                            "Closed without an answer. {} is blocked.",
-                            self.db.called(&a.issue)
-                        ),
+                    self.settled(
+                        format!("Closed without an answer.{}", blocks(&self.db, &a.issue)),
                         |db| {
                             db.inbox.retain(|x| x.id != id);
                             if let Some(i) = db.issue_mut(&a.issue) {
@@ -2700,7 +2799,7 @@ impl State {
                     self.item = next;
                 } else {
                     self.dismissed.insert(id.clone());
-                    self.change("Dismissed", |db| db.quiet.retain(|x| x.id != id));
+                    self.settled("Dismissed", |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
             }
@@ -2904,11 +3003,11 @@ impl State {
                 };
                 self.question.clear();
                 let to = self.person_id(&me);
-                self.change(format!("{name} waits for your answer"), |db| {
+                self.settled(format!("{name} waits for your answer"), |db| {
                     if let Some(i) = db.issue_mut(&id) {
                         log(i, &me, &format!("asked: {text}"));
                     }
-                    db.inbox.insert(0, ask);
+                    db.inbox.insert(0, ask.clone());
                 });
                 self.item = self.db.inbox.first().map(|a| a.id.clone());
                 let input = json!({"id": new.id, "to": to, "question": text, "issue": issue,
@@ -2919,18 +3018,10 @@ impl State {
             Act::Discard(id) => {
                 let remote = self.remote(&id);
                 self.open = None;
-                let drop = |db: &mut Db| {
+                self.settled("Draft discarded", |db| {
                     db.inbox.retain(|a| format!("draft-{}", a.id) != id);
                     db.issues.retain(|i| i.id != id);
-                };
-                if self.live.is_some() {
-                    // The server keeps no undo for a rejection.
-                    self.kept = None;
-                    self.finally(drop);
-                    self.say("Draft discarded", ToastAct::None);
-                } else {
-                    self.change("Draft discarded", drop);
-                }
+                });
                 self.repair();
                 self.send("proposal.resolve", remote, json!({"decision": "reject"}));
             }
@@ -3214,11 +3305,6 @@ impl State {
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
                         input["evidence"] = proof.clone();
-                        if op == "page.save" {
-                            let note = [&self.evidence, &self.source_ref].map(|e| e.text.clone());
-                            let id = input["id"].as_str().unwrap_or_default();
-                            self.page_proof = Some((id.into(), note, false));
-                        }
                         let kept = (op == "page.save").then(|| self.wiki.sent(&input));
                         let kept = kept.flatten().or_else(|| self.refused_proof.take());
                         live.send_seen(&op, base, input, kept, seen);
@@ -3326,19 +3412,22 @@ impl State {
                 self.seq += 1;
                 let (id, remote) = self.new_issue_id();
                 let desc = d.desc.text.trim().to_string();
+                // A workspace puts it where the server will have it, or it jumps a moment later.
+                let live = self.live.is_some();
+                let stored = if live { Stored::Triage } else { Stored::Todo };
                 let issue = Issue {
                     project: d.project.clone(),
                     prio: d.prio,
                     who: d.who.clone(),
                     up: "now".into(),
-                    desc: if desc.is_empty() {
+                    desc: if desc.is_empty() && !live {
                         "No details yet.".into()
                     } else {
                         desc.clone()
                     },
                     side: self.side,
                     remote: remote.clone(),
-                    ..Issue::new(&id, &title, Stored::Todo)
+                    ..Issue::new(&id, &title, stored)
                 };
                 self.create(&issue.new_name("Issue"), |db| db.issues.insert(0, issue));
                 self.go_to(id);
@@ -3552,7 +3641,7 @@ impl State {
         self.seq += 1;
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
-        self.change(format!("Approved as {new}"), |db| {
+        self.settled(format!("Approved as {new}"), |db| {
             db.inbox.retain(|a| format!("draft-{}", a.id) != id);
             if let Some(i) = db.issue_mut(id) {
                 i.id = new.clone();
@@ -4037,6 +4126,13 @@ pub fn wiki_links(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a question without an answer holds up. An agent may ask about no issue at all.
+fn blocks(db: &Db, issue: &str) -> String {
+    match db.called(issue) {
+        name if name.is_empty() => name,
+        name => format!(" {name} is blocked."),
+    }
+}
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.
 /// Returns the toast.
 fn answer(
@@ -4161,7 +4257,7 @@ fn answer(
                     .map(|k| k.name.as_str())
                     .collect();
                 if c != 0 || on.is_empty() {
-                    msg = format!("Declined. {issue} is blocked.");
+                    msg = format!("Declined.{}", blocks(db, &a.issue));
                     result = "You declined the keys.".into();
                     note = "declined the deploy keys".into();
                     stored = None;
@@ -4224,7 +4320,7 @@ fn answer(
         }
         log(i, me, &note);
     }
-    let receipt = if grant { Receipt::Key } else { Receipt::Undo };
+    let receipt = if grant { Receipt::Key } else { Receipt::None };
     settle(db, a, result, receipt);
     msg
 }
@@ -4258,14 +4354,8 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {
-            // Undo takes back the newest change, which by now can be another one.
-            let receipt = match card.receipt {
-                Receipt::Undo => Receipt::None,
-                other => other,
-            };
             new.quiet.push(Quiet {
                 at: String::new(),
-                receipt,
                 ..card.clone()
             });
         }

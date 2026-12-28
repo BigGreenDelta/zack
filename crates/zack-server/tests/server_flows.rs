@@ -4379,6 +4379,14 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     let refused = send(press("approve")).await.is(413);
     check_page("approve, refused change", &refused);
     assert!(refused.body.contains(notice));
+    // Nor does the word that all of it was seen.
+    let claims = [
+        ("csrf", &*csrf),
+        ("rev", &rev),
+        ("action", "approve"),
+        ("all", "1"),
+    ];
+    lab.submit(&path, &cookie, &claims).await.is(403);
     let revs = "SELECT rev FROM pages WHERE workspace_id=$1";
     let open = "SELECT count(*) FROM proposals WHERE workspace_id=$1 AND state='pending'";
     assert_eq!((lab.count(revs).await, lab.count(open).await), (1, 1));
