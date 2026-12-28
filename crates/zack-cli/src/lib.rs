@@ -642,9 +642,9 @@ mod tests {
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1",
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env A -- cmd",
             "migrate-v1 --from local --dry-run",
-            "migrate-v1-rest --from local",
-            "migrate-v1-rest --from local --apply 5d41",
-            "migrate-v1-rest --from local --before-deploy",
+            "migrate-v1-rest --from local --target zack@7",
+            "migrate-v1-rest --from local --target zack@7 --apply 5d41",
+            "migrate-v1-rest --from local --target zack@7 --before-deploy",
             "op cycle.save",
         ] {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();
@@ -657,6 +657,10 @@ mod tests {
             "daemon --install-service --foreground",
             "migrate-v1 --from local",
             "migrate-v1 --from local --dry-run --apply",
+            "migrate-v1-rest --from local",
+            "migrate-v1-rest --from local --apply 5d41",
+            "migrate-v1-rest --from local --before-deploy",
+            "migrate-v1-rest --from local --target zack@7 --apply",
         ] {
             let args = std::iter::once("zack").chain(args.split_whitespace());
             assert!(Cli::try_parse_from(args).is_err());
