@@ -8,8 +8,10 @@ use super::*;
 
 /// What moves with its person: table, column, and which rows. Their agents move as a whole, and
 /// with them what those keep. A question or a handoff is between those who take part in it.
-const PRIVATE: [(&str, &str, &str); 17] = [
+const PRIVATE: [(&str, &str, &str); 18] = [
     ("actors", "owner_id", "kind='agent'"),
+    // All of them ended with the removal. What they asked for names them.
+    ("connections", "actor_id", "true"),
     ("contacts", "creator_id", "scope='private'"),
     ("issues", "creator_id", "scope='private'"),
     ("key_batches", "target_actor_id", "true"),
@@ -38,6 +40,7 @@ async fn hand(
     to: Id,
     all: bool,
 ) -> Result<(), ErrorCode> {
+    agree(tx, "DEFERRED").await?;
     for (table, column, which) in PRIVATE {
         let which = if all { "true" } else { which };
         sqlx::query(&format!(
@@ -61,8 +64,23 @@ async fn hand(
         .await
         .map_err(db)?;
     }
+    agree(tx, "IMMEDIATE").await?;
     // Others see a different world now, and so does whoever comes back.
     zack_core::sync::bump_epoch(tx, workspace).await
+}
+
+/// When a request and its connection have to name the same person.
+async fn agree(tx: &mut Tx<'_>, when: &str) -> Result<(), ErrorCode> {
+    sqlx::query(&format!(
+        "SET CONSTRAINTS requests_workspace_id_requester_connection_id_requester_id_fkey,
+           requests_workspace_id_claimant_connection_id_claimed_by_fkey,
+           key_batches_workspace_id_target_connection_id_target_actor_fkey,
+           key_leases_workspace_id_target_connection_id_target_actor__fkey {when}"
+    ))
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 /// Puts everything aside, until `open`. `email` is the address that signed them in.
@@ -196,14 +214,13 @@ mod tests {
     use super::*;
 
     /// What names somebody without being theirs alone.
-    const SHARED: [&str; 24] = [
+    const SHARED: [&str; 23] = [
         "actor_public_keys.actor_id",
         "actor_public_keys.verified_by",
         "api_tokens.actor_id",
         "audit_events.actor_id",
         "auth_challenges.actor_id",
         "comments.author_id",
-        "connections.actor_id",
         "contact_notes.author_id",
         "contacts.owner_id",
         "files.created_by",

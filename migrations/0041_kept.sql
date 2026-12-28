@@ -18,6 +18,16 @@ CREATE TABLE kept (
 );
 CREATE INDEX kept_closed ON kept(workspace_id,actor_id) WHERE opened_at IS NULL;
 
+-- A request and the connection it came from name the same person. Both move in one transaction, so
+-- they have to agree at the end of it and not after every statement.
+ALTER TABLE requests
+    ALTER CONSTRAINT requests_workspace_id_requester_connection_id_requester_id_fkey DEFERRABLE,
+    ALTER CONSTRAINT requests_workspace_id_claimant_connection_id_claimed_by_fkey DEFERRABLE;
+ALTER TABLE key_batches
+    ALTER CONSTRAINT key_batches_workspace_id_target_connection_id_target_actor_fkey DEFERRABLE;
+ALTER TABLE key_leases
+    ALTER CONSTRAINT key_leases_workspace_id_target_connection_id_target_actor__fkey DEFERRABLE;
+
 -- Which workspace a server belongs to depends on which ones have people. Row security would answer
 -- "none" without a word. Whoever sets this for one transaction sees the ids and nothing inside.
 CREATE POLICY listing ON workspaces FOR SELECT
