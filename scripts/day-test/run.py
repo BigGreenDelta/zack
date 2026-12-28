@@ -750,9 +750,10 @@ def main():
                     raise Wrong(f"{needs} is not installed")
                 work(day)
                 print(f"pass  {name}  {time.monotonic() - began:.0f} s", flush=True)
-            except (Wrong, subprocess.SubprocessError) as why:
+            except Exception as why:
+                # One broken case must not hide the others.
                 failed.append(name)
-                print(f"FAIL  {name}  {why}", flush=True)
+                print(f"FAIL  {name}  {why if isinstance(why, Wrong) else repr(why)}", flush=True)
             finally:
                 for window in day.open:
                     window.close()
