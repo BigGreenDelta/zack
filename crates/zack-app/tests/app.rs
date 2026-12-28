@@ -627,14 +627,14 @@ fn everything_in_the_theme_popover_works_without_a_mouse() {
     let before = ui.s().t.text();
     ui.key(Key::Enter);
     assert_eq!(ui.s().t.text(), before, "Enter alone changes nothing");
-    ui.keys("3");
+    ui.keys("4");
     let mut stops = vec![];
     for _ in 0..12 {
         ui.key(Key::Tab);
         stops.push(focus(&mut ui));
     }
     for key in [
-        "theme-dark",
+        "theme-black",
         "accent-steel",
         "accent-any",
         "contrast",
