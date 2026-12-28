@@ -6,7 +6,7 @@
 run.py needs a lab, which is made for Unix. Here a few lines stand in for the server. OUT gets the logs, TOOLS is where
 npm put the clients. Exits with 1 if a case fails.
 """
-import contextlib, ctypes, json, os, pathlib, re, subprocess, sys, threading, time, uuid
+import contextlib, ctypes, json, os, pathlib, re, sqlite3, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from winpty import PtyProcess
 
@@ -220,6 +220,29 @@ def log():
     return [json.loads(l) for l in path.read_text().splitlines() if l.endswith("}")] if path.exists() else []
 
 
+def history():
+    """OpenCode tells a model nothing about its session, so this reads what it wrote down itself: by session, in order."""
+    file = next(HOME.rglob("opencode*.db"), None)
+    if not file:
+        return []
+    with contextlib.closing(sqlite3.connect(f"{file.as_uri()}?mode=rw", uri=True, timeout=10)) as base:
+        found = base.execute("""SELECT session_id, seq, -1, type, data FROM session_message WHERE type != 'assistant' UNION ALL
+            SELECT m.session_id, m.seq, p.ordinal, p.type, p.data FROM session_part p JOIN session_message m ON m.id = p.message_id
+            ORDER BY 1, 2, 3""").fetchall()
+    lines = []
+    for session, _, _, kind, data in found:
+        said = str(json.loads(data).get("text", "")) if kind in ("user", "synthetic") else ""
+        lines.append({"session": session, "said": said, "wake": said.startswith("Zack: "), "heard": data if kind == "tool" else None})
+    return lines
+
+
+def seen():
+    """What the sessions were told and what their tools said. A client also asks a model for a title and the like."""
+    if CLIENT == "opencode":
+        return history()
+    return [l for l in log() if not l["wake"] or (l["call"] or {}).get("op") == "request.list"]
+
+
 def question(id):
     return {"id": id, "to": ident(9), "question": "Publish the price page?", "options": ["Yes", "No"],
             "deadline": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))}
@@ -241,28 +264,37 @@ def asked(id, window=None):
             raise
         window.pty.write("\r")
         until("the question", lambda: id in server.asked, 60)
-    turn = until("the turn", lambda: next((l for l in log() if l["call"] and id in json.dumps(l["call"])), None))
+    holds = (lambda l: id in l["said"]) if CLIENT == "opencode" else (lambda l: id in json.dumps(l["call"]))
+    until("the turn", lambda: any(map(holds, seen())))
     time.sleep(3)
-    return turn["session"]
+    sessions = {l["session"] for l in seen() if holds(l)}
+    if len(sessions) != 1 or None in sessions:
+        raise Wrong(f"one session should have asked: {sessions}")
+    return sessions.pop()
 
 
-def once(id, *states, session=None, since=None):
-    """Exactly one turn in the session that asked, it reads the answer, and the card says how it got there.
-    `since`: any wake-up after that line of the log, because a text for many names none of them."""
-    wakes = lambda: [l for l in log()[since or 0:] if l["wake"] and (l["call"] or {}).get("op") == "request.list"
-                     and (since or id in l["said"])]
+def once(id, *states, session, since=None):
+    """Exactly one turn, in the session that asked, which reads the answer there, and the card says how it got there.
+    `since`: any wake-up after that time, because a text for many names none of them."""
+    wakes = lambda: [l for l in seen() if l["wake"] and (id in l["said"] if since is None else l["at"] >= since)]
     first = until("the wake-up", wakes, 90)[0]
-    until("the answer in the session", lambda: any(f"Yes to {id[:8]}" in (l["heard"] or "") for l in log()))
+    if first["session"] != session:
+        raise Wrong(f"session {first['session']} was woken, and {session} had asked")
+    until("the answer in the session", lambda: heard(id, session, first))
     card = until("the word on the card", lambda: [r["state"] for r in server.told(id) if r["state"] != "working"])
     time.sleep(6)
     count = len(wakes())
     if count != 1:
         raise Wrong(f"{count} turns for one answer")
-    if session and first["session"] and first["session"] != session:
-        raise Wrong(f"session {first['session']} was woken, and {session} had asked")
     if len(card) != 1 or card[0] not in states:
         raise Wrong(f"the card says {card}, expected one of {states}")
     return card[0]
+
+
+def heard(id, session, wake):
+    """Whether a tool told this session the answer after the wake-up."""
+    lines = seen()
+    return any(l["session"] == session and f"Yes to {id[:8]}" in (l["heard"] or "") for l in lines[lines.index(wake):])
 
 
 def start():
@@ -396,13 +428,13 @@ def claude():
             asked(id, state["third"])
             ids.append(id)
         state["third"].close()
-        before = len(log())
+        before = time.time()
         server.answer(*ids)
         said = once(ids[0], "resumed", session=state["session"], since=before)
+        wake = next(l for l in seen() if l["wake"] and l["at"] >= before)
         for id in ids:
-            until("all answers", lambda: any(f"Yes to {id[:8]}" in (l["heard"] or "") for l in log()))
+            until("all answers", lambda: heard(id, state["session"], wake))
         return said
-
 
     @case
     def unknown_start():
@@ -550,37 +582,43 @@ def opencode():
     program = exe("@opencode")
     state = {}
 
+    def asks(window):
+        """The window asks, and then there is another session in the same folder that is newer."""
+        id, text = words()
+        window.say(text)
+        session = asked(id, window)
+        if state.setdefault("session", session) != session:
+            raise Wrong(f"the window shows {session} and not {state['session']}")
+        before = {l["session"] for l in history()}
+        run(program, "run", "Hello", seconds=90)
+        until("another session", lambda: {l["session"] for l in history()} - before)
+        return id
+
     @case
     def open_window():
         state["window"] = Window("open", [program])
         time.sleep(15)
-        id, text = words()
-        state["window"].say(text)
-        asked(id, state["window"])
+        id = asks(state["window"])
         server.answer(id)
-        return once(id, "delivered")
+        return once(id, "delivered", session=state["session"])
 
     @case
     def closed_window():
         """Its service still has the session."""
-        id, text = words()
-        state["window"].say(text)
-        asked(id, state["window"])
+        id = asks(state["window"])
         state["window"].close()
         server.answer(id)
-        return once(id, "delivered")
+        return once(id, "delivered", session=state["session"])
 
     @case
     def closed_without_service():
-        id, text = words()
-        window = Window("second", [program, "--continue"])
+        window = Window("second", [program, "--session", state["session"]])
         time.sleep(15)
-        window.say(text)
-        asked(id, window)
+        id = asks(window)
         window.close()
         run(program, "service", "stop")
         server.answer(id)
-        said = once(id, "resumed")
+        said = once(id, "resumed", session=state["session"])
         if run(program, "service", "status").stdout.strip() != "stopped":
             raise Wrong("Zack started a background service that nobody asked for")
         return said
