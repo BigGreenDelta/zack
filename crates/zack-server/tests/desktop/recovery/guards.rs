@@ -988,58 +988,122 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
 }
 
 #[tokio::test]
-async fn retry_project_status_keeps_the_new_goal_after_restart() {
-    let stack = Stack::new().await;
-    let project = Id::new_v4();
-    let save = |expected: &str, health: &str, goal: &str| {
-        json!({"id":project,"expected":expected,"name":"Shop","slug":"shop",
-        "tier":"firma","health":health,"archived":false,"goal":goal})
-    };
-    stack
-        .op("project.save", save("0", "unknown", "Original"))
+async fn retry_only_my_fields_after_restart_and_after_undoing_keep() {
+    for undo_keep in [false, true] {
+        let stack = Stack::new().await;
+        let (project, contact, note, page) =
+            (Id::new_v4(), Id::new_v4(), Id::new_v4(), Id::new_v4());
+        let shop = |expected: &str, health: &str, goal: &str| {
+            json!({"id":project,"expected":expected,"name":"Shop","slug":"shop",
+            "tier":"firma","health":health,"archived":false,"goal":goal})
+        };
+        let document = |expected: &str, title: &str, body: &str| json!({"id":page,"expected":expected,"slug":"notes","title":title,"markdown":body,"purpose":"knowledge","scope":"workspace"});
+        stack
+            .op("project.save", shop("0", "unknown", "Original"))
+            .await;
+        stack.op("contact.save",json!({"id":contact,"expected":"0","project":project,"name":"Alex","company":"Old"})).await;
+        stack
+            .op(
+                "note.save",
+                json!({"id":note,"contact":contact,"expected":"0","text":"First"}),
+            )
+            .await;
+        stack.op("page.save", document("0", "Notes", "First")).await;
+        let (login, rules) = intercept(&stack).await;
+        let home = Temp::new();
+        let file = home.0.join("db");
+        let mut ui = window(&login, &file);
+        until(&mut ui, "snapshot", |s| s.db.project("shop").is_some()).await;
+        rules.lock().unwrap().block = Some("/sync");
+        stack
+            .op("project.save", shop("1", "on_track", "Their goal"))
+            .await;
+        stack
+            .op(
+                "contact.save",
+                json!({"id":contact,"expected":"1","name":"New name","company":"Theirs"}),
+            )
+            .await;
+        stack
+            .op(
+                "note.save",
+                json!({"id":note,"expected":"1","text":"Theirs","kind":"meeting"}),
+            )
+            .await;
+        stack
+            .op("page.save", document("1", "Their title", "Theirs"))
+            .await;
+        ui.state.apply(Act::OpenProject("shop".into()));
+        ui.state.apply(Act::Health(Health::Off));
+        let live = ui.state.live.as_mut().unwrap();
+        live.send(
+            "contact.save",
+            "1".into(),
+            json!({"id":contact,"expected":"1","name":"Alex","company":"Mine"}),
+        );
+        live.send(
+            "note.save",
+            "1".into(),
+            json!({"id":note,"expected":"1","text":"Mine","kind":"note"}),
+        );
+        live.send("page.save", "1".into(), document("1", "Notes", "Mine"));
+        until(&mut ui, "waiting", |s| s.offline && s.queued == 4).await;
+        let cache = Store::open(Some(&file)).unwrap();
+        rules.lock().unwrap().block = None;
+        wake(&mut ui);
+        until(&mut ui, "four refusals", |s| {
+            !s.offline && s.queued == 0 && cache.conflicts().unwrap().len() == 4
+        })
         .await;
-    let (login, rules) = intercept(&stack).await;
-    let home = Temp::new();
-    let file = home.0.join("db");
-    let mut ui = window(&login, &file);
-    until(&mut ui, "snapshot", |s| s.db.project("shop").is_some()).await;
-    rules.lock().unwrap().block = Some("/sync");
-    stack
-        .op("project.save", save("1", "on_track", "Their goal"))
+        drop(ui);
+        let mut ui = window(&login, &file);
+        for (op, label) in [
+            ("project.save", "Status: now On track, yours Off track"),
+            ("contact.save", "Company: now Theirs, yours Mine"),
+            ("note.save", "Note: now Theirs, yours Mine"),
+            ("page.save", "Use mine"),
+        ] {
+            until(
+                &mut ui,
+                op,
+                |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op==op),
+            )
+            .await;
+            ui.frame(0.);
+            assert!(
+                ui.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(label)),
+                "{op}"
+            );
+            let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+                unreachable!()
+            };
+            let key = p.key.clone();
+            if undo_keep {
+                ui.state.apply(Act::CloseOverlay);
+                ui.state.apply(Act::Undo { sure: true });
+                assert!(matches!(&ui.state.ov,Some(Overlay::Conflict(p)) if p.key==key));
+            }
+            ui.state.apply(Act::Retry(key));
+        }
+        until(&mut ui, "all answers", |s| {
+            s.queued == 0
+                && cache.conflicts().unwrap().is_empty()
+                && cache.pending().unwrap().is_empty()
+                && s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "3"
+        })
         .await;
-    ui.state.apply(Act::OpenProject("shop".into()));
-    ui.state.apply(Act::Health(Health::Off));
-    until(&mut ui, "waiting", |s| s.offline && s.queued == 1).await;
-    rules.lock().unwrap().block = None;
-    wake(&mut ui);
-    until(&mut ui, "conflict", |s| {
-        matches!(&s.ov, Some(Overlay::Conflict(_)))
-    })
-    .await;
-    drop(ui);
-
-    let mut ui = window(&login, &file);
-    until(&mut ui, "saved conflict", |s| {
-        matches!(&s.ov, Some(Overlay::Conflict(_)))
-            && s.db.project("shop").is_some_and(|p| p.health == Health::On)
-    })
-    .await;
-    ui.frame(0.);
-    let compared = ui
-        .elements()
-        .iter()
-        .any(|e| e.text.as_deref() == Some("Status: now On track, yours Off track"));
-    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
-        unreachable!()
-    };
-    ui.state.apply(Act::Retry(p.key.clone()));
-    until(&mut ui, "retry", |s| {
-        s.queued == 0 && s.db.project("shop").unwrap().remote.as_ref().unwrap().rev == "3"
-    })
-    .await;
-    assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND health='off_track' AND goal='Their goal'").await,1);
-    assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
-    assert!(compared);
+        assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND health='off_track' AND goal='Their goal'").await,1);
+        assert_eq!(stack.count("SELECT count(*) FROM contacts WHERE workspace_id=$1 AND company='Mine' AND name='New name'").await,1);
+        assert_eq!(stack.count("SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND text='Mine' AND kind='meeting'").await,1);
+        let saved = stack
+            .op("page.get", json!({"ref":format!("page:{page}")}))
+            .await;
+        assert_eq!(saved["markdown"], "Mine");
+        assert_eq!(saved["title"], "Their title");
+        assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
+    }
 }
 
 #[tokio::test]
