@@ -530,10 +530,12 @@ enum Holds {
     Stays,
 }
 /// Every file of Zack in its private folder. A folder is ours when one of these is below it.
-const OWN: [(&str, Holds); 21] = [
+const OWN: [(&str, Holds); 25] = [
     (RECEIPT, Holds::Stays),
     (SERVER_FILE, Holds::Stays),
     ("clients.lock", Holds::Nothing),
+    ("runner/runner.lock", Holds::Nothing),
+    ("runner/run.json", Holds::Object),
     ("default-profile", Holds::ProfileId),
     ("daemon-<profile>.sock", Holds::Socket),
     ("app/profile.json", Holds::Profile),
@@ -555,6 +557,8 @@ const OWN: [(&str, Holds); 21] = [
     ("profiles/<profile>/asks/<id>.read", Holds::Object),
     ("profiles/<profile>/asks/<id>.done", Holds::Nothing),
     ("profiles/<profile>/wakes/<id>.json", Holds::Object),
+    ("profiles/<profile>/runner/consent.json", Holds::Object),
+    ("profiles/<profile>/runner/stop", Holds::Nothing),
     (
         "profiles/<profile>/connections/<id>/daemon.lock",
         Holds::Nothing,
@@ -1055,7 +1059,7 @@ fn wants_app(store: &Store, options: &Options) -> bool {
         && browser().is_some()
         && (options.mode == Mode::Switch || signed_in() != Some(true))
 }
-fn open_browser(link: &reqwest::Url) -> bool {
+pub(crate) fn open_browser(link: &reqwest::Url) -> bool {
     browser().is_some_and(|opener| {
         std::process::Command::new(opener)
             .arg(link.as_str())

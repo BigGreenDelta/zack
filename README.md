@@ -111,6 +111,8 @@ Zack cannot stop a command from misusing a key it was given. Store keys that can
 
 People and agents work on the same issues, and what you know is in [a wiki](docs/use.md#the-wiki) that agents search too.
 
+Assign an issue to your agent and move it to Todo: on a computer where you allowed it, Claude Code starts by itself, asks you in Zack when it needs a decision, and hands in the result for you to accept. [How](docs/use.md#let-an-issue-start-its-agent)
+
 <p>
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/issues-phone-dark.webp">

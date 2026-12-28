@@ -8,7 +8,7 @@ Real server, real Postgres, real `zack`, real Claude Code, Codex and OpenCode in
 Only the model is a script (model.py). Needs target/debug, the clients in PATH and a loopback database
 of its own, because it migrates that. There is no default. A client that is missing fails its cases, except with DAY_TEST_SKIP=codex,opencode.
 """
-import argparse, contextlib, fcntl, json, os, pathlib, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys
+import argparse, base64, contextlib, fcntl, json, os, pathlib, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys
 import tempfile, termios, threading, time, urllib.parse, http.client, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -336,6 +336,19 @@ class Day:
         if reply.status not in (200, 202):
             raise Wrong(f"{path}: HTTP {reply.status} {data}")
         return data
+
+    def browser(self, method, path, fields=None):
+        """A page as the owner sees it, or a form that they send."""
+        origin = urllib.parse.urlsplit(self.env["origin"])
+        link = http.client.HTTPConnection(origin.hostname, origin.port, timeout=40)
+        headers = {"Origin": self.env["origin"], "Sec-Fetch-Site": "same-origin", "Cookie": self.cookie,
+                   "Content-Type": "application/x-www-form-urlencoded"}
+        link.request(method, path, fields and urllib.parse.urlencode(fields), headers)
+        reply = link.getresponse()
+        page = reply.read().decode()
+        if reply.status not in (200, 303):
+            raise Wrong(f"{path}: HTTP {reply.status}")
+        return page
 
     def owner(self, op, data):
         return self.http("POST", f"/api/v1/op/{op}", data)["data"]
@@ -771,6 +784,245 @@ def opencode(day):
     time.sleep(3)
     day.answer(id)
     day.once(id, "delivered", "opencode")
+
+
+class Shop:
+    """A repository on the first computer whose issues start by themselves."""
+
+    def __init__(self, day):
+        self.day, self.agent = day, day.a.agent["actor"]
+        name = f"till-{uuid.uuid4().hex[:8]}"
+        self.repo = day.dir.resolve() / name
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Agent")
+        self.git("config", "user.email", "agent@example.test")
+        self.git("commit", "-q", "--allow-empty", "-m", "Begin")
+        self.project = str(uuid.uuid4())
+        day.owner("project.save", {"id": self.project, "expected": "0", "name": name, "slug": name, "tier": "firma",
+                                   "health": "unknown", "archived": False})
+        # The words of the command, then the click of the person.
+        said = self.zack("on", "--project", name)
+        link = urllib.parse.urlsplit(re.search(r"http\S+", said)[0])
+        self.fields = dict(urllib.parse.parse_qsl(link.query))
+        if self.fields["folder"] != str(self.repo):
+            raise Wrong(f"the page shows {self.fields['folder']}")
+        self.path = f"{link.path}?{link.query}"
+        self.press("allow")
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True)
+        if done.returncode:
+            raise Wrong(f"git {args[0]}: {done.stderr}")
+        return done.stdout.strip()
+
+    def zack(self, *args):
+        done = subprocess.run([str(BIN / "zack"), "runner", *args], env=self.day.a.env, cwd=self.repo, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=WAIT)
+        if done.returncode:
+            raise Wrong(f"zack runner {args[0]}: {done.stderr}")
+        return done.stdout
+
+    def press(self, action):
+        page = self.day.browser("GET", self.path)
+        token = re.search(r'name="csrf" value="([^"]+)"', page)[1]
+        self.day.browser("POST", "/runner", {"csrf": token, "action": action, **self.fields})
+
+    def issue(self, steps):
+        """What a person does: write it down, assign it, move it to Todo. `steps` gets its number and folder."""
+        id = str(uuid.uuid4())
+        fields = {"title": "Round up", "project": self.project, "assignee": self.agent}
+        new = self.day.owner("issue.create", {"id": id, "mode": "commit", "fields": fields})["value"]
+        return self.give(id, steps(new["number"], self.repo.with_name(f"{self.repo.name}.zack") / f"z-{new['number']}"))
+
+    def give(self, id, steps):
+        body = "STEPS " + base64.b64encode(json.dumps(steps).encode()).decode() + " END"
+        now = self.get(id)
+        self.day.owner("issue.update", {"id": id, "expected": now["rev"], "patch": {"body": body}})
+        return self.move(id, "todo")
+
+    def get(self, id):
+        return self.day.owner("issue.get", {"ref": f"issue:{id}"})
+
+    def move(self, id, status):
+        return self.day.owner("issue.transition", {"id": id, "expected": self.get(id)["rev"], "status": status})
+
+    def sessions(self, number):
+        """The sessions that were started for this issue, in order."""
+        begun = [l["session"] for l in lines(self.day.log) if f"gave you issue Z-{number} (" in l["said"]]
+        return list(dict.fromkeys(begun))
+
+    def clients(self, number):
+        """The clients that run for this issue now."""
+        found = []
+        for entry in pathlib.Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError):
+                words = (entry / "cmdline").read_bytes()
+                if b"--session-id" in words and f"gave you issue Z-{number} (".encode() in words:
+                    found.append(int(entry.name))
+        return found
+
+    def commit(self, folder, name):
+        return [{"name": "Write", "arguments": {"file_path": f"{folder}/{name}", "content": "9.99\n"}},
+                {"name": "Bash", "arguments": {"command": f"git add {name}", "description": "Stage"}},
+                {"name": "Bash", "arguments": {"command": f"git commit -m {name}", "description": "Commit"}}]
+
+    def hand_in(self, number):
+        """The revision is that after the claim: created, described, given, claimed."""
+        proof = {"note": "The commit is on the branch", "source_ref": f"project:{self.project}"}
+        return self.zack_step("issue.transition", {"expected": "4", "status": "in_review", "evidence": proof})
+
+    def asks(self, ask):
+        """A question on the only issue of this project."""
+        data = json.loads(self.day.ask(ask)[1][3:])["arguments"]["input"]
+        only, = self.day.owner("issue.list", {"filter": {"project": self.project}})["items"]
+        return self.zack_step("request.ask", {**data, "issue": only["id"]})
+
+    def zack_step(self, op, data):
+        return {"name": "zack_write", "arguments": {"op": op, "idempotency_key": f"step-{uuid.uuid4()}", "input": data}}
+
+
+@case("claude")
+def runner_works(day):
+    """Given, started, asked, answered, handed in, sent back. One session for each time a person said go."""
+    shop, ask = Shop(day), str(uuid.uuid4())
+
+    def steps(number, folder):
+        return [shop.zack_step("request.ask", {**json.loads(day.ask(ask)[1][3:])["arguments"]["input"], "issue": None}), None,
+                *shop.commit(folder, "price"), shop.hand_in(number)]
+
+    def filled(number, folder):
+        found = steps(number, folder)
+        for step in filter(None, found):
+            data = step["arguments"].get("input")
+            if data and "issue" in data:
+                data["issue"] = found_id()
+            elif data:
+                data["id"] = found_id()
+        return found
+
+    def found_id():
+        return next(i["id"] for i in day.owner("issue.list", {"filter": {"project": shop.project}})["items"])
+
+    issue = shop.issue(filled)
+    id, number = issue["id"], issue["number"]
+    day.asked(ask)
+    until("the end of the turn", lambda: not shop.clients(number))
+    if shop.get(id)["status"] != "in_progress":
+        raise Wrong("it is not in progress while it waits")
+    day.answer(ask)
+    until("the result", lambda: shop.get(id)["status"] == "in_review")
+    cards = [c for c in day.owner("inbox.list", {})["items"] if c["kind"] == "review" and c["id"] == id]
+    if len(cards) != 1:
+        raise Wrong(f"{len(cards)} result cards")
+    folder = shop.repo.with_name(f"{shop.repo.name}.zack") / f"z-{number}"
+    until("the end of the worktree", lambda: not folder.exists())
+    if shop.git("show", f"zack/z-{number}:price") != "9.99" or shop.git("status", "--porcelain"):
+        raise Wrong("the commit is not on the branch, or the person's folder changed")
+    if len(shop.sessions(number)) != 1 or len(day.wakes(ask)) != 1:
+        raise Wrong(f"sessions {shop.sessions(number)}, wake-ups {len(day.wakes(ask))}")
+
+    # Sent back: the next one finds the commit of the first.
+    shop.give(id, [{"name": "Bash", "arguments": {"command": "git log --oneline", "description": "Look"}}])
+    until("a card that it ended without a result", lambda: "ended without handing in" in json.dumps(day.owner("inbox.list", {})))
+    time.sleep(8)
+    if len(shop.sessions(number)) != 2 or shop.get(id)["status"] != "in_progress":
+        raise Wrong(f"it did not start exactly once more: {shop.sessions(number)}")
+    if not (folder / "price").exists():
+        raise Wrong("the earlier commit is not there")
+
+
+@case("claude")
+def runner_stops(day):
+    """A person takes the issue back, or stops the computer. The client ends and nothing starts again."""
+    shop = Shop(day)
+    think = lambda number, folder: [{"think": 120}]
+    first = shop.issue(think)
+    until("the first client", lambda: shop.sessions(first["number"]))
+    second = shop.issue(think)
+    time.sleep(8)
+    if shop.sessions(second["number"]):
+        raise Wrong("two at a time")
+    shop.move(first["id"], "backlog")
+    until("the end of the first", lambda: not shop.clients(first["number"]))
+    until("the second client", lambda: shop.sessions(second["number"]))
+    shop.zack("stop")
+    if shop.clients(second["number"]):
+        raise Wrong("it still runs after zack runner stop")
+    third = shop.issue(think)
+    time.sleep(8)
+    if shop.sessions(third["number"]) or "Off" not in shop.zack("status"):
+        raise Wrong("this computer is not off")
+    # The switch of the page, and the project's own.
+    shop.press("on")
+    until("the third client", lambda: shop.sessions(third["number"]))
+    shop.press("off")
+    until("the end of the third", lambda: not shop.clients(third["number"]))
+
+
+@case("claude")
+def runner_stops_early(day):
+    """Stopped while git still fetches. The client never starts, and what a client left behind ends with it."""
+    shop = Shop(day)
+    slow, asks = shop.repo.with_name(f"{shop.repo.name}-fetch"), [str(uuid.uuid4()) for _ in range(2)]
+    marks = [shop.repo.with_name(f"{shop.repo.name}-left-{n}") for n in (1, 2, 3)]
+    leaves = [{"name": "Bash", "arguments": {"command": f"(trap '' TERM; while sleep 1; do date +%s%N > {mark}; done) >/dev/null 2>&1 & echo ok",
+                                             "description": "Serve"}} for mark in marks]
+    # The runner itself allows no more than a commit.
+    settings = day.a.home / ".claude/settings.json"
+    with rewritten(settings, lambda old: old.replace('"mcp__zack"', '"mcp__zack", "Bash"')):
+        # One in its first turn, and one each time an answer has started it again.
+        first = shop.issue(lambda number, folder: [leaves[0], shop.asks(asks[0]), None, leaves[1], shop.asks(asks[1]), None,
+                                                   leaves[2], {"think": 120}])
+        for ask in asks:
+            day.asked(ask)
+            time.sleep(3)
+            day.answer(ask)
+        until("what all three turns left", lambda: all(mark.exists() for mark in marks))
+    shop.move(first["id"], "backlog")
+    time.sleep(12)
+    then = [mark.read_text() for mark in marks]
+    time.sleep(3)
+    if [mark.read_text() for mark in marks] != then:
+        raise Wrong("what the client started still runs")
+
+    shop.git("config", "remote.origin.url", "ssh://nowhere.invalid/till")
+    shop.git("config", "core.sshCommand", f"sh -c 'touch {slow}; sleep 6; exit 1' #")
+    second = shop.issue(lambda number, folder: [{"think": 120}])
+    until("the fetch", slow.exists)
+    shop.zack("stop")
+    time.sleep(8)
+    if shop.sessions(second["number"]) or shop.clients(second["number"]):
+        raise Wrong("it started after zack runner stop")
+    until("the card", lambda: f"Z-{second['number']}: It was stopped" in json.dumps(day.owner("inbox.list", {})))
+
+
+@case("claude")
+def runner_killed(day):
+    """The listener dies on the way, wherever that is. Nothing starts twice, and nobody waits for nothing."""
+    seed = os.environ.get("ZACK_SEED") or str(os.getpid())
+    print(f"      ZACK_SEED={seed}", flush=True)
+    dice, shop = random.Random(seed), Shop(day)
+    for low, high in ((0, 0.3), (0.3, 0.8), (0.8, 2), (2, 5)):
+        ids = {}
+
+        def steps(number, folder):
+            ids["id"] = next(i["id"] for i in day.owner("issue.list", {"filter": {"project": shop.project}})["items"] if i["number"] == number)
+            last = shop.hand_in(number)
+            last["arguments"]["input"]["id"] = ids["id"]
+            return [*shop.commit(folder, f"price-{number}"), last]
+
+        issue = shop.issue(steps)
+        time.sleep(dice.uniform(low, high))
+        day.a.kill()
+        time.sleep(1)
+        day.a.listen()
+        said = lambda: f"Z-{issue['number']}: It ended without handing in" in json.dumps(day.owner("inbox.list", {}))
+        until("a result or a card", lambda: shop.get(issue["id"])["status"] == "in_review" or said())
+        time.sleep(6)
+        if len(shop.sessions(issue["number"])) > 1:
+            raise Wrong(f"started twice: {shop.sessions(issue['number'])}")
+    shop.zack("stop")
 
 
 def main():

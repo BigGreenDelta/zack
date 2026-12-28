@@ -328,6 +328,11 @@ impl Store {
     pub async fn lock_clients(&self) -> Result<Lock> {
         wait_lock(&self.root, "clients.lock", LOCK_WAIT).await
     }
+    /// One computer works on one issue, whichever profile it came from. Git can take its time.
+    pub async fn lock_runner(&self) -> Result<Lock> {
+        let place = self.root.private_child("runner")?;
+        wait_lock(&place, "runner.lock", 2 * LOCK_WAIT).await
+    }
     /// `None` when another process holds the listener role.
     pub fn try_lock_daemon(&self, id: &str) -> Result<Option<Lock>> {
         let dir = self.make_profile_dir(id)?;

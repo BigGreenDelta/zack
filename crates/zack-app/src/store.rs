@@ -1048,6 +1048,8 @@ impl Store {
             // Old queues have no saved base. Never guess what the user saw.
             if let Some(old) = before {
                 if replacement(&p.op) == Some("issue")
+                    // A yes or a no to finished work counts only for what was read.
+                    && !(p.op == "issue.transition" && old["status"] == "in_review")
                     && fields
                         .iter()
                         .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
@@ -1376,6 +1378,12 @@ impl Store {
             None => db.execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
         }
         .map(drop)
+    }
+
+    /// Drop a write that made no sense without an earlier one that was refused.
+    pub fn forget(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM pending WHERE key=?1", [key])?;
+        Ok(())
     }
 
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {

@@ -218,6 +218,38 @@ fn an_answer_is_final_in_the_sample_as_well() {
 }
 
 #[test]
+fn a_free_answer_on_a_shared_issue_says_who_reads_it() {
+    const LINE: &str = "Everyone who can see Z-38 can read this.";
+    let shown = |ui: &Ui, line: &str| {
+        let all = ui.0.elements();
+        // What was just removed is still in the list while it fades.
+        all.iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(line))
+    };
+    let mut ui = Ui::new();
+    ui.keys("j");
+    assert!(shown(&ui, LINE), "a choice becomes a comment as well");
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(shown(&ui, LINE));
+    ui.0.update(|s, _| {
+        s.db.issue_mut("Z-38").unwrap().private = true;
+    });
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, LINE), "a private issue has no other readers");
+
+    // The answer to a handoff is no comment.
+    let mut ui = Ui::new();
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, "Everyone who can see Z-42 can read this."));
+}
+
+#[test]
 fn the_palette_searches_while_you_type() {
     let mut ui = Ui::new();
     ui.press(
