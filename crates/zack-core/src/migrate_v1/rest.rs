@@ -7,15 +7,15 @@
 //! is there changes, and neither does who may read it.
 
 use super::{
-    Item, Mapper, MigrationReport, archive, code, compile, derived, digest, fail, insert, list,
-    open, text, time, uuid,
+    Item, Mapper, MigrationReport, Source, archive, code, compile, derived, digest, fail, insert,
+    list, open, text, time, uuid,
 };
 use crate::access::{object, scope_tx};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
 use chrono::Duration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Executor, PgConnection, PgPool};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use zack_proto::*;
 
@@ -35,6 +35,22 @@ const ADDED: &[&str] = &[
     "doc#verified",
     "request",
     "doc_suggestion",
+    COPY,
+];
+/// The digest of the copy of v1 that a workspace was completed from, by the import or by a repair.
+const COPY: &str = "copy";
+pub(super) const IMPORT: &str = "import";
+pub(super) const REPAIR: &str = "repair";
+/// The migrations this command builds on.
+const NEEDED: [(i64, &str); 2] = [
+    (
+        9,
+        include_str!("../../../../migrations/0009_import_audience.sql"),
+    ),
+    (
+        25,
+        include_str!("../../../../migrations/0025_legacy_records.sql"),
+    ),
 ];
 
 /// The relation of a page to the one above it.
@@ -59,10 +75,11 @@ pub struct Archived {
     pub written: u64,
     pub already_there: u64,
 }
-/// The v1 copy as a whole. The same copy gives the same digest, so an apply can be held against the
-/// dry run before it. This also covers what the first import never recorded.
+/// The v1 copy as a whole: the name of its database, and every table with its columns, its rows and
+/// their number. An apply names the digest of the dry run before it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Copy {
+    pub database: String,
     pub tables: u64,
     pub rows: u64,
     pub digest: String,
@@ -77,6 +94,8 @@ pub struct RestReport {
     pub kinds: BTreeMap<String, Kind>,
     /// Imported rows of shared pages that only the owner of the page reads. No run changes that.
     pub held_back: BTreeMap<String, u64>,
+    /// How many of them the migrations add, when they were only tried.
+    pub newly_held_back: Option<BTreeMap<String, u64>>,
     pub archive: BTreeMap<String, Archived>,
     /// Neither taken over nor archived: rows by reason and v1 table.
     pub not_possible: BTreeMap<String, BTreeMap<String, u64>>,
@@ -406,37 +425,64 @@ impl Mapper<'_> {
     }
 }
 
-/// Complete a workspace that was imported before. A dry run does the whole work and takes it back,
-/// so its report is what a real run would do. Keys are not touched and none is needed.
+/// What a run may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run<'a> {
+    /// The whole work, taken back at the end, so the report is what a real run would do.
+    Preview,
+    /// The same on a database that does not have the migrations yet. They run first and lock
+    /// everything until the end, so this is for a copy of it.
+    BeforeDeploy,
+    /// Keep the result, if the copy of v1 still has the digest that the preview reported.
+    Apply(&'a str),
+}
+
+/// Complete a workspace that was imported before. Keys are not touched and none is needed.
 pub async fn migrate_v1_rest(
     source_dsn: &str,
     pool: &PgPool,
-    dry_run: bool,
+    run: Run<'_>,
 ) -> Result<RestReport, String> {
+    let dry_run = !matches!(run, Run::Apply(_));
     let mut connection = super::connect(source_dsn).await?;
     let mut snapshot = open(&mut connection).await?;
     let mut read = MigrationReport::default();
     let source = super::read(&mut snapshot, &mut read).await?;
     let mapped = super::map(&source, &mut read, None)?;
     let workspace = read.workspace;
+    // The same snapshot as every row below.
+    let copy = copy(&mut snapshot, &source).await?;
     let mut report = RestReport {
         workspace,
         dry_run,
-        copy: Some(copy(&mut snapshot, &source.tables).await?),
+        copy: Some(copy.clone()),
         blockers: std::mem::take(&mut read.blockers),
         ..RestReport::default()
     };
 
+    if let Run::Apply(expected) = run
+        && expected != copy.digest
+    {
+        report.blockers = vec![format!(
+            "this is not the copy that was previewed: the preview had {expected}, this one has {}",
+            copy.digest
+        )];
+        return Ok(report);
+    }
+
     let what = "opening the workspace";
     let mut tx = pool.begin().await.map_err(|e| fail(what, &e))?;
+    scope_tx(&mut tx, workspace, None)
+        .await
+        .map_err(code(what))?;
+    if !migrated(&mut tx, workspace, run, &mut report).await? {
+        return Ok(report);
+    }
     // Work waits for this transaction. It must not wait for somebody else's in turn.
     sqlx::query("SET LOCAL lock_timeout='15s'")
         .execute(&mut *tx)
         .await
         .map_err(|e| fail(what, &e))?;
-    scope_tx(&mut tx, workspace, None)
-        .await
-        .map_err(code(what))?;
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
         .bind(workspace)
         .execute(&mut *tx)
@@ -452,6 +498,10 @@ pub async fn migrate_v1_rest(
     .map_err(|e| fail(what, &e))?;
     if known.is_empty() {
         return Err("this v1 workspace was never imported here, run migrate-v1 first".into());
+    }
+    if let Some(why) = another_copy(&mut tx, workspace, &copy, &[IMPORT, REPAIR]).await? {
+        report.blockers = vec![why];
+        return Ok(report);
     }
     // The texts and times below have to belong to the rows that were imported.
     // What a run of this command recorded has no counterpart in the first import.
@@ -487,6 +537,7 @@ pub async fn migrate_v1_rest(
     if changes == 0 {
         tx.rollback().await.map_err(|e| fail(what, &e))?;
     } else {
+        completed(&mut tx, workspace, &copy, REPAIR).await?;
         record(&mut tx, workspace, mapped.lead, changes).await?;
         tx.commit()
             .await
@@ -496,25 +547,130 @@ pub async fn migrate_v1_rest(
     Ok(report)
 }
 
-async fn copy(snapshot: &mut PgConnection, tables: &HashSet<String>) -> Result<Copy, String> {
+/// Are the migrations there? A preview on a copy of the database may run them itself.
+async fn migrated(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    run: Run<'_>,
+    report: &mut RestReport,
+) -> Result<bool, String> {
+    let what = "looking for the migrations";
+    let there: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE success AND version=ANY($1)",
+    )
+    .bind(NEEDED.map(|(version, _)| version))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| fail(what, &e))?;
+    let missing = NEEDED.iter().filter(|(v, _)| !there.contains(v));
+    if run != Run::BeforeDeploy {
+        for (version, _) in missing {
+            report.blockers.push(format!(
+                "this database does not have migration {version:04} yet, deploy first"
+            ));
+        }
+        return Ok(report.blockers.is_empty());
+    }
+    let before = held_back(tx, workspace).await?;
+    for (version, sql) in missing {
+        tx.execute(*sql)
+            .await
+            .map_err(|e| fail(&format!("trying migration {version:04}"), &e))?;
+    }
+    let mut new = held_back(tx, workspace).await?;
+    for (what, rows) in &mut new {
+        *rows = rows.saturating_sub(before[what]);
+    }
+    report.newly_held_back = Some(new);
+    Ok(true)
+}
+
+/// Once completed, a workspace takes nothing from another copy of v1, whatever differs in it. Only the
+/// import itself may come again with a newer one, until a repair has ended that.
+pub(super) async fn another_copy(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    copy: &Copy,
+    by: &[&str],
+) -> Result<Option<String>, String> {
+    let from: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2 AND source_table=$3 AND source_id=ANY($4)
+         ORDER BY source_id DESC LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(workspace.to_string())
+    .bind(COPY)
+    .bind(by)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| fail("reading earlier imports", &e))?;
+    let from = from.map(hex::encode).filter(|d| *d != copy.digest);
+    Ok(from.map(|from| {
+        format!(
+            "this workspace was already repaired from copy {from}, this one is {}",
+            copy.digest
+        )
+    }))
+}
+pub(super) async fn completed(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    copy: &Copy,
+    by: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+         VALUES($1,$2,$3,$4,$5,decode($6,'hex'))
+         ON CONFLICT(workspace_id,source_instance,source_table,source_id) DO UPDATE SET digest=excluded.digest",
+    )
+    .bind(workspace)
+    .bind(workspace.to_string())
+    .bind(COPY)
+    .bind(by)
+    .bind(object("workspace", workspace).to_string())
+    .bind(&copy.digest)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| fail("recording the copy", &e))?;
+    Ok(())
+}
+
+pub(super) async fn copy(snapshot: &mut PgConnection, source: &Source) -> Result<Copy, String> {
+    let what = "taking the digest of the copy";
     let mut whole = Sha256::new();
-    let mut copy = Copy::default();
-    let mut tables: Vec<_> = tables.iter().collect();
+    let mut part = |bytes: &[u8]| {
+        whole.update((bytes.len() as u64).to_be_bytes());
+        whole.update(bytes);
+    };
+    let database: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(|e| fail(what, &e))?;
+    part(database.as_bytes());
+    let mut copy = Copy {
+        database,
+        ..Copy::default()
+    };
+    let mut tables: Vec<_> = source.tables.iter().collect();
     tables.sort();
     for table in tables {
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));
-        let (rows, digest): (i64, Vec<u8>) = sqlx::query_as(&format!(
-            "SELECT count(*),sha256(coalesce(string_agg(h,''::bytea ORDER BY h),''))
+        let (columns, rows, digest): (String, i64, Vec<u8>) = sqlx::query_as(&format!(
+            "SELECT (SELECT coalesce(string_agg(quote_ident(column_name),',' ORDER BY ordinal_position),'')
+                FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1),
+                count(*),sha256(coalesce(string_agg(h,''::bytea ORDER BY h),''))
              FROM (SELECT sha256(convert_to(t::text,'UTF8')) AS h FROM {quoted} t) x"
         ))
+        .bind(table)
         .fetch_one(&mut *snapshot)
         .await
-        .map_err(|e| fail("taking the digest of the copy", &e))?;
+        .map_err(|e| fail(what, &e))?;
         copy.tables += 1;
         copy.rows += rows.unsigned_abs();
-        whole.update(table.as_bytes());
-        whole.update([0]);
-        whole.update(digest);
+        part(table.as_bytes());
+        part(columns.as_bytes());
+        part(&rows.to_be_bytes());
+        part(&digest);
     }
     copy.digest = hex::encode(whole.finalize());
     Ok(copy)
@@ -561,7 +717,7 @@ pub(super) async fn fill(
     plan: Plan<'_>,
     report: &mut RestReport,
 ) -> Result<(), String> {
-    held_back(tx, workspace, report).await?;
+    report.held_back = held_back(tx, workspace).await?;
     let instance = workspace.to_string();
     let known: HashSet<(String, String)> = sqlx::query_as::<_, (String, String)>(
         "SELECT source_table,source_id FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
@@ -606,15 +762,13 @@ pub(super) async fn fill(
     archive::write(tx, snapshot, workspace, plan.archive, &known, report).await
 }
 
-async fn held_back(
-    tx: &mut crate::Tx<'_>,
-    workspace: Id,
-    report: &mut RestReport,
-) -> Result<(), String> {
+async fn held_back(tx: &mut crate::Tx<'_>, workspace: Id) -> Result<BTreeMap<String, u64>, String> {
+    let mut held = BTreeMap::new();
     for (table, what) in [
         ("page_versions", "versions"),
         ("page_aliases", "names"),
         ("memory_facts", "facts"),
+        ("memory_edges", "links"),
     ] {
         let rows: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM {table} WHERE workspace_id=$1 AND NOT audience_verified"
@@ -623,9 +777,9 @@ async fn held_back(
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| fail("counting what is held back", &e))?;
-        report.held_back.insert(what.into(), rows.unsigned_abs());
+        held.insert(what.into(), rows.unsigned_abs());
     }
-    Ok(())
+    Ok(held)
 }
 
 enum Outcome {

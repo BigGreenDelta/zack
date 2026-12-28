@@ -174,9 +174,12 @@ pub enum Command {
         /// Connection string of the v1 copy the workspace was imported from.
         #[arg(long)]
         from: String,
-        /// Keep the result.
-        #[arg(long)]
-        apply: bool,
+        /// Keep the result. Takes the digest of the v1 copy from the dry run before.
+        #[arg(long, value_name = "DIGEST")]
+        apply: Option<String>,
+        /// Dry run on a copy of a v2 database that does not have the migrations yet. Locks it.
+        #[arg(long, conflicts_with = "apply")]
+        before_deploy: bool,
     },
     /// Dispatch a named operation with JSON on stdin.
     Op {
@@ -480,7 +483,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 .at("MCP transport")?;
         }
         Command::MigrateV1 { from, apply, .. } => return migrate_v1(&from, apply).await,
-        Command::MigrateV1Rest { from, apply } => return migrate_v1_rest(&from, apply).await,
+        Command::MigrateV1Rest {
+            from,
+            apply,
+            before_deploy,
+        } => return migrate_v1_rest(&from, apply.as_deref(), before_deploy).await,
         Command::Op {
             name,
             idempotency_key,
@@ -583,8 +590,8 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
 #[cfg(feature = "migration")]
 use migrate::{migrate_v1, migrate_v1_rest};
 #[cfg(not(feature = "migration"))]
-async fn migrate_v1_rest(from: &str, apply: bool) -> Result<u8> {
-    migrate_v1(from, apply).await
+async fn migrate_v1_rest(from: &str, apply: Option<&str>, _before_deploy: bool) -> Result<u8> {
+    migrate_v1(from, apply.is_some()).await
 }
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1(_from: &str, _apply: bool) -> Result<u8> {
@@ -617,7 +624,8 @@ mod tests {
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env A -- cmd",
             "migrate-v1 --from local --dry-run",
             "migrate-v1-rest --from local",
-            "migrate-v1-rest --from local --apply",
+            "migrate-v1-rest --from local --apply 5d41",
+            "migrate-v1-rest --from local --before-deploy",
             "op cycle.save",
         ] {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();

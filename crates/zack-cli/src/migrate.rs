@@ -9,6 +9,7 @@ use base64::{
 };
 use serde_json::json;
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
+use zack_core::migrate_v1::rest::Run;
 use zeroize::Zeroizing;
 
 fn setting(name: &str) -> Option<Zeroizing<String>> {
@@ -77,11 +78,16 @@ pub async fn migrate_v1(from: &str, apply: bool) -> Result<u8> {
 }
 
 /// Prints the report as one line of JSON. Status 1 means that something blocked the run.
-pub async fn migrate_v1_rest(from: &str, apply: bool) -> Result<u8> {
+pub async fn migrate_v1_rest(from: &str, apply: Option<&str>, before_deploy: bool) -> Result<u8> {
     let Some(pool) = target(true).await? else {
         return Err(Error::invalid("DATABASE_URL is missing."));
     };
-    let report = zack_core::migrate_v1::rest::migrate_v1_rest(from, &pool, !apply)
+    let run = match apply {
+        Some(digest) => Run::Apply(digest),
+        None if before_deploy => Run::BeforeDeploy,
+        None => Run::Preview,
+    };
+    let report = zack_core::migrate_v1::rest::migrate_v1_rest(from, &pool, run)
         .await
         .map_err(|why| Error::Network(format!("The run stopped and wrote nothing: {why}.")))?;
     commands::print_line(&json!(report).to_string())?;
@@ -89,8 +95,11 @@ pub async fn migrate_v1_rest(from: &str, apply: bool) -> Result<u8> {
         eprintln!("Nothing was written. The report names what blocks the run.");
         return Ok(1);
     }
-    if !apply {
-        eprintln!("Dry run, everything was taken back. Run it again with --apply to keep it.");
+    if let (None, Some(copy)) = (apply, &report.copy) {
+        eprintln!(
+            "Dry run, everything was taken back. To keep it, run it again with --apply {}",
+            copy.digest
+        );
     }
     Ok(0)
 }

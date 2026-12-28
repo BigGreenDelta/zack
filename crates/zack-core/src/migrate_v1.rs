@@ -1320,6 +1320,7 @@ pub async fn migrate_v1(
     let workspace = report.workspace;
     report.rest.workspace = workspace;
     report.rest.dry_run = dry_run;
+    report.rest.copy = Some(rest::copy(&mut snapshot, &source).await?);
 
     if let (false, true, Some(pool)) = (dry_run, report.blockers.is_empty(), target_pool) {
         apply(pool, &mut snapshot, &mut report, lead, items, plan).await?;
@@ -1622,6 +1623,10 @@ async fn apply(
     .map_err(begin)?;
 
     let (items, rotations) = compare(&mut tx, report, items).await?;
+    if let Some(copy) = &report.rest.copy {
+        let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
+        report.blockers.extend(other);
+    }
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
@@ -1685,6 +1690,9 @@ async fn apply(
     if rows == 0 {
         tx.rollback().await.map_err(begin)?;
     } else {
+        if let Some(copy) = &report.rest.copy {
+            rest::completed(&mut tx, workspace, copy, rest::IMPORT).await?;
+        }
         rest::record(&mut tx, workspace, lead, rows).await?;
         tx.commit()
             .await
