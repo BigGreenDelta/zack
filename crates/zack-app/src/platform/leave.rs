@@ -549,4 +549,27 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(here.alone().unwrap_err().contains("data folder"));
     }
+    /// Another Zack that has the key from any program is no news. Another program is, once.
+    #[test]
+    fn a_key_somebody_else_has_is_said_quietly() {
+        use super::super::anywhere::refused;
+        use rune::ShortcutError::{Conflict, PermissionDenied, Unsupported};
+        let dir = Dir::new();
+        let (mut s, mut tx) = (State::mock(), Tx::default());
+        s.shell.leave = dir.enter(false, 0).unwrap();
+        // Nobody else has it.
+        for why in [vec![], vec![Unsupported], vec![PermissionDenied]] {
+            refused(&mut s, &why, &mut tx);
+            assert!(s.toast.is_none(), "{why:?}");
+        }
+        let other = dir.enter(false, 0).unwrap();
+        refused(&mut s, &[Conflict], &mut tx);
+        assert!(s.toast.is_none());
+        drop(other);
+        refused(&mut s, &[Conflict], &mut tx);
+        let said = s.toast.as_ref().unwrap();
+        assert!(said.text.ends_with("Z is taken by another program") && !said.warning);
+        // The next window still opens.
+        assert!(dir.enter(false, 0).is_ok());
+    }
 }

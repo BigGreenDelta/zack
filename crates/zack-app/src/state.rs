@@ -1701,6 +1701,17 @@ impl State {
     pub(crate) fn deciding(&self) -> bool {
         matches!(self.ov, Some(Overlay::Conflict(_)))
     }
+    /// The workspace is there, and nothing in it has to be finished or decided first.
+    pub(crate) fn free(&self) -> bool {
+        use Overlay::*;
+        let passing = matches!(
+            self.dialog(),
+            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Theme | Keys)
+        );
+        let here = self.live.is_none() || !self.db.who.is_empty();
+        let shut = self.welcome.is_some() || self.locked.is_some();
+        passing && here && !shut && self.broken().is_none()
+    }
     /// What came from a menu, a dialog, a link or a draft names an issue by its lasting ID. From here on
     /// it has the one of this moment.
     fn named(&self, act: Act) -> Act {
