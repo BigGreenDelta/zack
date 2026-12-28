@@ -256,33 +256,22 @@ impl World {
             _ => panic!("{op}: unexpected secret"),
         }
     }
-    async fn batch(
-        &self,
-        who: Principal,
-        outer: &str,
-        items: &[(&str, &str, Value)],
-    ) -> Result<Vec<Value>, (usize, ErrorCode)> {
-        let items = items
-            .iter()
-            .map(|(op, key, input)| {
-                let bytes = input.to_string();
-                let input = operation(op).unwrap().parse(bytes.as_bytes(), who.private);
-                (input.unwrap(), key.to_string())
-            })
-            .collect();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        // Servers run this on any thread.
-        fn sendable<T: Send>(work: T) -> T {
-            work
-        }
-        let done = sendable(self.core.dispatch_batch(who, outer, items, deadline)).await?;
-        Ok(done
-            .into_iter()
-            .map(|o| match o {
-                Output::Public(v) => v,
-                _ => panic!("unexpected secret"),
-            })
-            .collect())
+    /// An edge as version 0.1 let people draw it. One with an owner is private.
+    async fn draw(&self, [from, to, source]: [&str; 3], owner: Option<Id>) -> Id {
+        sqlx::query_scalar(
+            "INSERT INTO memory_edges(workspace_id,from_id,to_id,predicate,source_ref,source_rev,scope,owner_id)
+             SELECT $1,a.id,b.id,'explains',$4,1,CASE WHEN $5::uuid IS NULL THEN 'workspace' ELSE 'private' END,$5
+             FROM memory_entities a,memory_entities b WHERE a.workspace_id=$1 AND a.kind||':'||a.object_id=$2
+               AND b.workspace_id=$1 AND b.kind||':'||b.object_id=$3 RETURNING id",
+        )
+        .bind(self.ws)
+        .bind(from)
+        .bind(to)
+        .bind(source)
+        .bind(owner)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
     }
     async fn page(
         &self,
@@ -1313,29 +1302,25 @@ async fn handoffs_are_claimed_released_and_delivered() {
         "Review the parser"
     );
 
-    // A person takes over one step. Delivery waits for them.
     let progress =
         json!({"id":made["id"],"expected":"3","reply":{"type":"progress","text":"Half way"}});
     w.ok(winner, "request.answer", progress).await;
-    let child = w
-        .ok(
-            winner,
-            "request.takeover",
-            json!({"id":id(),"parent":made["id"],"instruction":"Sign in","where":"Console"}),
-        )
-        .await;
+    // Version 0.1 let a person take over one step. That can be read, and nothing waits for it.
+    let step: Id = sqlx::query_scalar(
+        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,parent_id,body)
+         VALUES($1,'takeover',$2,$3,'pending',$4,$5) RETURNING id",
+    )
+    .bind(w.ws)
+    .bind(winner.actor)
+    .bind(w.bob.actor)
+    .bind(s(&made["id"]).parse::<Id>().unwrap())
+    .bind(json!({"type":"takeover","instruction":"Sign in","where":"Console"}))
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    let step = json!({ "id": step });
+    assert_eq!(w.request(w.bob, &step).await["body"]["where"], "Console");
     let deliver = |text: &str| json!({"id":made["id"],"expected":"4","result":{"type":"text","text":text},"evidence":proof(s(&source["id"]))});
-    assert_eq!(
-        w.err(winner, "request.deliver", deliver("Good")).await,
-        InvalidTransition
-    );
-    assert_eq!(w.inbox(w.bob).await[0]["kind"], "takeover");
-    let done = json!({"id":child["id"],"expected":"1","reply":{"type":"approve"}});
-    assert_eq!(
-        w.ok(w.bob, "request.answer", done).await["state"],
-        "answered"
-    );
-
     let mut unproven = deliver("Good");
     unproven["evidence"]["quote"] = "made up".into();
     assert_eq!(
@@ -1375,6 +1360,7 @@ async fn handoffs_are_claimed_released_and_delivered() {
         "woke by hint, not by timeout"
     );
     assert_eq!(delivered["state"], "delivered");
+    assert_ne!(w.request(w.bob, &step).await["state"], "pending");
     let item = &woken["items"][0];
     assert_eq!(
         (&item["kind"], &item["outcome"]["text"]),
@@ -2138,10 +2124,8 @@ async fn a_brief_stays_small() {
     );
 
     let all = w.ok(w.ada, "ops", json!({"limit":100})).await;
-    let public = list_ops(None, None, false).len();
-    assert_eq!(all["total_count"], public);
-    let one = w.ok(w.ada, "ops", json!({"name":"issue.get"})).await;
-    assert_eq!(one["items"][0]["name"], "issue.get");
+    assert_eq!(all["total_count"], OPERATIONS.len());
+    assert_eq!(all["items"][0]["input_schema"], json!({}));
     let page = w.ok(w.ada, "ops", json!({"limit":2})).await;
     let next = w
         .ok(w.ada, "ops", json!({"limit":2,"cursor":page["cursor"]}))
@@ -2888,274 +2872,23 @@ async fn a_session_catches_up_after_its_frames_are_gone() {
 }
 
 #[tokio::test]
-async fn a_batch_happens_completely_or_not_at_all() {
+async fn every_operation_describes_itself() {
     let w = World::new().await;
-    let (one, two) = (w.issue(w.ada, "One").await, w.issue(w.ada, "Two").await);
-    let rename = |issue: &Value, rev: &str, title: &str| json!({"id":issue["id"],"expected":rev,"patch":{"title":title}});
-    let state = async || {
-        (
-            w.head().await,
-            w.count("SELECT count(*) FROM audit_events WHERE workspace_id=$1")
-                .await,
-            w.count("SELECT count(*) FROM operation_receipts WHERE workspace_id=$1")
-                .await,
-            w.count("SELECT sum(rev)::bigint FROM issues WHERE workspace_id=$1")
-                .await,
-        )
-    };
-    let keys: Vec<String> = (0..8).map(|_| id()).collect();
-    let before = state().await;
-    let mut hints = w.core.subscribe_hints();
-    let failed = w
-        .batch(
-            w.ada,
-            &keys[0],
-            &[
-                ("issue.update", &keys[1], rename(&one, "1", "Uno")),
-                ("issue.update", &keys[2], rename(&two, "7", "Due")),
-            ],
-        )
-        .await;
-    assert_eq!(failed, Err((1, StaleRevision)));
-    assert_eq!(state().await, before, "nothing of the first item is left");
-    assert_eq!(w.get(w.ada, "Z-1").await["title"], "One");
-    assert!(hints.try_recv().is_err());
-
-    // The same keys work once the input is right, and everything is one commit with one hint.
-    let good = [
-        ("issue.update", keys[1].as_str(), rename(&one, "1", "Uno")),
-        ("issue.update", &keys[2], rename(&two, "1", "Due")),
-        (
-            "issue.comment",
-            &keys[3],
-            json!({"id":id(),"issue":one["id"],"body":"Renamed"}),
-        ),
-    ];
-    let done = w.batch(w.ada, &keys[0], &good).await.unwrap();
-    assert_eq!(
-        (&done[0]["value"]["title"], &done[2]["body"]),
-        (&json!("Uno"), &json!("Renamed"))
-    );
-    let head = w.head().await;
-    assert_eq!(head.get(), before.0.get() + 1);
-    assert_eq!(hints.try_recv().unwrap().through, head);
-    assert!(hints.try_recv().is_err());
-    let after = state().await;
-    assert_eq!((after.1, after.2), (before.1 + 3, before.2 + 4));
-    let epoch = snapshot(&w, w.ada, 100).await.epoch;
-    let page = sync::sync_page(&w.core.pool, w.ada, before.0, Some(epoch), None, None).await;
-    let frames = page.unwrap().frames.unwrap();
-    assert_eq!((frames.len(), frames[0].event_ids.len()), (1, 3));
-    assert_eq!(frames[0].origin_keys.as_ref().unwrap(), &keys[1..4]);
-
-    assert_eq!(
-        w.batch(w.ada, &keys[0], &good).await.unwrap(),
-        done,
-        "a retry answers the same"
-    );
-    assert_eq!(state().await, after);
-    assert_eq!(
-        w.batch(w.ada, &keys[0], &good[..2]).await,
-        Err((0, IdempotencyConflict))
-    );
-
-    // An event undone inside a batch does not mark what follows as its inverse.
-    let event = w.last_event(w.ada, "issue.comment").await;
-    w.batch(
-        w.ada,
-        &keys[4],
-        &[
-            ("event.undo", &keys[5], json!({"event_id":event["id"]})),
-            ("issue.update", &keys[6], rename(&one, "2", "Eins")),
-        ],
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        w.last_event(w.ada, "issue.update").await.get("inverse_of"),
-        None
-    );
-
-    // Reviews, reads, shared keys and wrong sizes are refused by name.
-    let before = state().await;
-    let plain = || {
-        (
-            "issue.comment",
-            keys[7].as_str(),
-            json!({"id":id(),"issue":two["id"],"body":"x"}),
-        )
-    };
-    let draft = json!({"id":id(),"fields":{"title":"Maybe"},"mode":"draft"});
-    let ask = json!({"id":id(),"to":w.bob.actor,"question":"?","deadline":soon(5)});
-    let other = id();
-    for second in [
-        ("issue.create", other.as_str(), draft.clone()),
-        ("request.ask", &other, ask),
-        ("issue.get", &other, json!({"ref":"Z-1"})),
-        (
-            "issue.comment",
-            &keys[7],
-            json!({"id":id(),"issue":two["id"],"body":"y"}),
-        ),
-    ] {
-        assert_eq!(
-            w.batch(w.ada, &id(), &[plain(), second]).await,
-            Err((1, InvalidInput))
-        );
-    }
-    // An agent without a grant only suggests, which nobody can see before it ran.
-    let suggest = ("issue.update", other.as_str(), rename(&two, "2", "Dos"));
-    assert_eq!(
-        w.batch(w.ada_agent, &id(), &[plain(), suggest]).await,
-        Err((1, InvalidInput))
-    );
-    assert_eq!(w.batch(w.ada, &id(), &[]).await, Err((0, InvalidInput)));
-    let many: Vec<String> = (0..21).map(|_| id()).collect();
-    let many: Vec<_> = many
-        .iter()
-        .map(|k| ("issue.comment", k.as_str(), plain().2))
-        .collect();
-    assert_eq!(w.batch(w.ada, &id(), &many).await, Err((0, InvalidInput)));
-    assert_eq!(state().await, before);
-    let alone = w
-        .batch(w.ada, &id(), &[("issue.create", &other, draft)])
-        .await
-        .unwrap();
-    assert_eq!(
-        alone[0]["type"], "proposal",
-        "one item may ask for a review"
-    );
-}
-
-#[tokio::test]
-async fn a_reserved_batch_key_accepts_only_its_own_payload() {
-    let w = World::new().await;
-    let issue = w.issue(w.ada, "One").await;
-    let keys: Vec<String> = (0..4).map(|_| id()).collect();
-    let say = |key: usize, text: &str| {
-        (
-            "issue.comment",
-            keys[key].as_str(),
-            json!({"id":Id::from_u128(key as u128 + w.ws.as_u128()),"issue":issue["id"],"body":text}),
-        )
-    };
-    let state = async || {
-        (
-            w.head().await,
-            w.count("SELECT count(*) FROM comments WHERE workspace_id=$1")
-                .await,
-            w.count("SELECT count(*) FROM operation_receipts WHERE workspace_id=$1")
-                .await,
-        )
-    };
-    let reserve = async |key: &str, digest: Vec<u8>| {
-        sqlx::query(
-            "INSERT INTO operation_receipts(workspace_id,caller_connection_id,idempotency_key,op,keyed_digest,safe_result_ref,original_seq)
-             VALUES($1,$2,$3,'apply',$4,'{}',0)",
-        )
-        .bind(w.ws)
-        .bind(w.ada.connection)
-        .bind(key)
-        .bind(digest)
-        .execute(&w.admin)
-        .await
-        .unwrap();
-    };
-    // The digest an outer key has for exactly these two items.
-    let good = [say(1, "first"), say(2, "second")];
-    let digest = |items: &[(&str, &str, Value)]| {
-        use hmac::Mac;
-        let root = VaultRoot::new(1, ROOT);
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(root.key_bytes()).unwrap();
-        let mut part = |bytes: &[u8]| {
-            mac.update(&(bytes.len() as u64).to_be_bytes());
-            mac.update(bytes);
-        };
-        part(b"apply");
-        for (op, key, input) in items {
-            let input = operation(op)
-                .unwrap()
-                .parse(input.to_string().as_bytes(), true)
-                .unwrap();
-            let Input::IssueComment(input) = input else {
-                unreachable!()
-            };
-            part(op.as_bytes());
-            part(key.as_bytes());
-            part(&serde_json::to_vec(&input).unwrap());
-        }
-        mac.finalize().into_bytes().to_vec()
-    };
-    reserve(&keys[0], digest(&good)).await;
-
-    // Another payload under the reserved key changes nothing, whatever part of it differs.
-    let before = state().await;
-    for changed in [
-        vec![say(1, "first"), say(2, "edited")],
-        vec![say(1, "first")],
-        vec![say(2, "second"), say(1, "first")],
-        vec![say(1, "first"), say(3, "second")],
-    ] {
-        assert_eq!(
-            w.batch(w.ada, &keys[0], &changed).await,
-            Err((0, IdempotencyConflict))
-        );
-    }
-    assert_eq!(state().await, before);
-
-    // The reserved payload itself still runs, once.
-    let done = w.batch(w.ada, &keys[0], &good).await.unwrap();
-    assert_eq!(
-        (&done[0]["body"], &done[1]["body"]),
-        (&json!("first"), &json!("second"))
-    );
-    let after = state().await;
-    assert_eq!((after.1, after.2), (before.1 + 2, before.2 + 2));
-    assert_eq!(w.batch(w.ada, &keys[0], &good).await.unwrap(), done);
-    assert_eq!(state().await, after, "a replay writes nothing");
-    assert_eq!(
-        w.batch(w.ada, &keys[0], &[say(1, "first"), say(2, "edited")])
-            .await,
-        Err((0, IdempotencyConflict))
-    );
-
-    // A digest nobody can check, as older servers left it, binds nothing that arrives now.
-    let foreign = id();
-    reserve(&foreign, vec![0]).await;
-    assert_eq!(
-        w.batch(w.ada, &foreign, &[say(3, "third")]).await,
-        Err((0, IdempotencyConflict))
-    );
-    assert_eq!(state().await.1, after.1);
-}
-
-#[tokio::test]
-async fn every_operation_describes_itself_in_one_message() {
-    let w = World::new().await;
-    assert_eq!(OPERATIONS.len(), 58);
     for op in OPERATIONS {
         let page = w.ok(w.ada, "ops", json!({"name":op.name})).await;
-        assert_eq!(page["items"][0]["name"], op.name);
-        let size = serde_json::to_vec(&page).unwrap().len();
-        assert!(size < 7_500, "{} takes {size} bytes", op.name);
-        // An MCP result carries it as escaped text, which must fit into 8,000 bytes too.
-        let escaped = json!(page.to_string()).to_string().len();
-        assert!(escaped < 7_700, "{} takes {escaped} bytes", op.name);
-        assert_eq!(
-            page["items"][0]["input_schema"],
-            json!(op.spec().input_schema)
-        );
-        // Every reference that is left has its definition.
+        let said = &page["items"][0];
+        assert_eq!(said["name"], op.name);
+        assert_eq!(said["input_schema"], json!(op.input(false)));
+        assert_eq!(said["output_schema"], json!({}));
+        let ask = json!({"name":op.name,"output":true});
+        let page = w.ok(w.ada, "ops", ask).await;
         let output = &page["items"][0]["output_schema"];
+        assert_eq!(*output, json!(op.output()));
+        // Every reference has its definition.
         for reference in output.to_string().split("\"#/$defs/").skip(1) {
             let name = reference.split('"').next().unwrap();
             assert!(output["$defs"][name].is_object(), "{}: {name}", op.name);
         }
-        assert!(
-            page["items"][0]["output_schema"]
-                .as_object()
-                .is_some_and(|o| !o.is_empty())
-        );
     }
 }
 
@@ -3277,7 +3010,7 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
     w.ok(w.ada_agent, "request.ask", ask).await;
     let waiting = async || {
         let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
-        assert_eq!((&brief["open"], &brief["unread"]), (&json!([]), &json!([])));
+        assert!(brief.get("open").is_none() && brief.get("unread").is_none());
         assert!(brief.to_string().len() < sync::BRIEF_BYTES);
         brief["lines"].to_string()
     };
@@ -3626,23 +3359,18 @@ fn upserts(frame: &Frame) -> Vec<(Id, u64, Value)> {
 #[tokio::test]
 async fn a_frame_keeps_its_whole_commit() {
     let w = World::new().await;
-    // Since zero would ask for a snapshot.
-    w.issue(w.ada, "Before").await;
+    let (a, b) = (w.issue(w.ada, "A one").await, w.issue(w.ada, "B one").await);
+    let (a, b) = (s(&a["id"]).to_owned(), s(&b["id"]).to_owned());
     let before = w.head().await;
     let epoch = snapshot(&w, w.bob, 100).await.epoch;
-    let (a, b) = (id(), id());
-    let create = |id: &str, title: &str| json!({"id":id,"fields":{"title":title},"mode":"commit"});
-    let keys = [id(), id(), id()];
-    w.batch(
-        w.ada,
-        &keys[0],
-        &[
-            ("issue.create", &keys[1], create(&a, "A one")),
-            ("issue.create", &keys[2], create(&b, "B one")),
-        ],
-    )
-    .await
-    .unwrap();
+    let mut tx = w.admin.begin().await.unwrap();
+    let mut frame = sync::Frame::default();
+    for issue in [&a, &b] {
+        frame.upsert("issue", issue.parse().unwrap(), Rev::from(1));
+    }
+    frame.stage(&mut tx, w.ada).await.unwrap();
+    sync::next_seq(&mut tx, w.ws).await.unwrap();
+    tx.commit().await.unwrap();
     let batch = w.head().await;
     assert_eq!(batch.get(), before.get() + 1, "one commit");
     let rename =
@@ -3677,7 +3405,7 @@ async fn a_frame_keeps_its_whole_commit() {
     assert_eq!(titles(&frames[0]), [(a.clone(), 2, "A two".to_owned())]);
     assert!(!next.more);
 
-    // Taking B back removes it in its own commit. The batch still says that it was there.
+    // Taking B back removes it in its own commit. The first one still says that it was there.
     let page_of = w.ok(w.ada, "event.list", json!({"limit":100})).await;
     let made = page_of["items"].as_array().unwrap().iter();
     let made = made
@@ -3812,28 +3540,6 @@ async fn a_frame_keeps_the_references_around_a_page() {
     assert_eq!(old.err(), Some(CursorExpired));
 }
 
-#[tokio::test]
-async fn a_record_that_its_own_commit_removed_expires_nobody() {
-    let w = World::new().await;
-    let (one, two) = (w.issue(w.ada, "One").await, w.issue(w.ada, "Two").await);
-    let place = |v: &Value| format!("issue:{}", s(&v["id"]));
-    let link = |rev: &str, remove: bool| json!({"from":place(&one),"to":place(&two),"predicate":"explains","source_ref":place(&one),"expected":rev,"remove":remove});
-    let before = snapshot(&w, w.bob, 100).await;
-    let keys = [id(), id(), id()];
-    w.batch(
-        w.ada,
-        &keys[0],
-        &[
-            ("graph.link", &keys[1], link("0", false)),
-            ("graph.link", &keys[2], link("1", true)),
-        ],
-    )
-    .await
-    .unwrap();
-    let caught_up = delta(&w, w.bob, &before).await.unwrap();
-    assert_eq!(caught_up.rows, before.rows);
-}
-
 /// What the only frame after `since` says about one record: the revision that came or went.
 async fn said(w: &World, who: Principal, since: Seq, record: &str) -> Vec<(&'static str, i64)> {
     let epoch = snapshot(w, who, 500).await.epoch;
@@ -3854,70 +3560,6 @@ async fn said(w: &World, who: Principal, since: Seq, record: &str) -> Vec<(&'sta
         }
     }
     found
-}
-
-#[tokio::test]
-async fn a_frame_says_only_how_its_commit_left_an_edge() {
-    let w = World::new().await;
-    let (a, b) = (id(), id());
-    let (at_a, at_b) = (format!("page:{a}"), format!("page:{b}"));
-    for (page, slug) in [(&a, "page-a"), (&b, "page-b")] {
-        let page = text(page, "0", slug, "Text", "workspace");
-        w.ok(w.ada, "page.save", page).await;
-    }
-    let everyone = [w.ada, w.ada_agent, w.bob, w.bob_agent];
-    let mut all = Followers::new(&w, &everyone).await;
-    // Each step is one commit. Removals name the revision they take away, additions none.
-    type Step<'a> = (&'a [(&'a str, bool)], (&'a str, i64));
-    let steps: [Step<'_>; 6] = [
-        (&[("0", false), ("1", true), ("0", false)], ("upsert", 3)),
-        (&[("3", true), ("0", false), ("5", true)], ("remove", 6)),
-        (&[("0", false), ("7", true)], ("remove", 8)),
-        (&[("0", false)], ("upsert", 9)),
-        (&[("9", true), ("0", false)], ("upsert", 11)),
-        (
-            &[("11", true), ("0", false), ("13", true), ("0", false)],
-            ("upsert", 15),
-        ),
-    ];
-    let mut drawn = String::new();
-    for (step, (left, rev)) in steps {
-        let since = w.head().await;
-        let keys: Vec<String> = step.iter().map(|_| id()).collect();
-        let calls: Vec<(&str, &str, Value)> = step
-            .iter()
-            .zip(&keys)
-            .map(|((rev, remove), key)| {
-                let input = edge(&at_a, &at_b, &at_a, rev, *remove);
-                ("graph.link", key.as_str(), input)
-            })
-            .collect();
-        let done = w.batch(w.ada, &id(), &calls).await.unwrap();
-        assert_eq!(w.head().await.get(), since.get() + 1, "one commit");
-        for edge in &done {
-            drawn = s(&edge["id"]).to_owned();
-            assert_eq!(edge["id"], done[0]["id"], "one edge");
-        }
-        for who in everyone {
-            assert_eq!(
-                said(&w, who, since, &drawn).await,
-                [(left, rev)],
-                "{step:?}"
-            );
-        }
-        // Edges and both pages are those of a fresh snapshot.
-        all.follow(&format!("{step:?}")).await;
-        let place = ("memory_edge".to_owned(), drawn.parse().unwrap());
-        for reader in 0..4 {
-            let (kept, backlinks) = if left == "upsert" {
-                (true, json!([at_a]))
-            } else {
-                (false, json!([]))
-            };
-            assert_eq!(all.all[reader].1.rows.contains_key(&place), kept);
-            assert_eq!(all.around(reader, &b).1, backlinks);
-        }
-    }
 }
 
 /// Who saw a record go and cannot see it come back drops it. Everybody else gets it.
@@ -4003,15 +3645,14 @@ async fn a_frame_settles_each_record_for_each_reader() {
 #[tokio::test]
 async fn unmarked_history_ends_in_a_fresh_snapshot() {
     let w = World::new().await;
-    let (one, two) = (w.issue(w.ada, "One").await, w.issue(w.ada, "Two").await);
-    let place = |v: &Value| format!("issue:{}", s(&v["id"]));
-    let link =
-        |rev: &str, remove: bool| edge(&place(&one), &place(&two), &place(&one), rev, remove);
+    let one = w.issue(w.ada, "One").await;
+    let rename =
+        |rev: &str| json!({"id":one["id"],"expected":rev,"patch":{"title":format!("After {rev}")}});
     let unmarked =
         "SELECT count(*) FROM sync_log WHERE workspace_id=$1 AND NOT audiences ? 'format'";
     assert_eq!(w.count(unmarked).await, 0);
     let before = snapshot(&w, w.bob, 100).await;
-    w.ok(w.ada, "graph.link", link("0", false)).await;
+    w.ok(w.ada, "issue.update", rename("1")).await;
     let legacy = w.head().await;
     // A replica that had already replayed the frame, before the upgrade.
     let applied = delta(&w, w.bob, &before).await.unwrap();
@@ -4064,7 +3705,7 @@ async fn unmarked_history_ends_in_a_fresh_snapshot() {
         // Without a write in between it is not sent back for another one.
         assert_eq!(delta(&w, *who, replica).await.unwrap(), *replica);
     }
-    w.ok(w.ada, "graph.link", link("1", true)).await;
+    w.ok(w.ada, "issue.update", rename("2")).await;
     for replica in [&before, &applied, &later] {
         expired(replica).await;
     }
@@ -4215,23 +3856,8 @@ async fn kept_versions_equal_the_live_records() {
         (w.ada, "fact.record", fact(&diary, json!(diary))),
         (
             w.ada,
-            "graph.link",
-            json!({"from":format!("issue:{}", s(&shared["id"])),"to":"wiki:guide","predicate":"explains","source_ref":format!("page:{page}"),"expected":"0","remove":false}),
-        ),
-        (
-            w.ada,
-            "graph.link",
-            json!({"from":format!("page:{diary}"),"to":format!("page:{page}"),"predicate":"explains","source_ref":format!("page:{diary}"),"expected":"0","remove":false}),
-        ),
-        (
-            w.ada,
             "issue.comment",
             json!({"id":id(),"issue":private["id"],"body":"See [[guide]] and [[diary]]"}),
-        ),
-        (
-            w.ada,
-            "graph.link",
-            json!({"from":format!("issue:{}", s(&shared["id"])),"to":format!("project:{project}"),"predicate":"explains","source_ref":format!("page:{page}"),"expected":"0","remove":false}),
         ),
         (
             w.ada_agent,
@@ -4347,9 +3973,6 @@ impl<'a> Followers<'a> {
 fn text(page: &str, rev: &str, slug: &str, markdown: &str, scope: &str) -> Value {
     json!({"id":page,"expected":rev,"slug":slug,"title":slug,"markdown":markdown,"purpose":"knowledge","scope":scope})
 }
-fn edge(from: &str, to: &str, source: &str, rev: &str, remove: bool) -> Value {
-    json!({"from":from,"to":to,"predicate":"explains","source_ref":source,"expected":rev,"remove":remove})
-}
 /// What the frames after `since` say about one page, by commit.
 async fn told(w: &World, who: Principal, since: Seq, page: &str) -> Vec<(Seq, Value)> {
     let epoch = snapshot(w, who, 500).await.epoch;
@@ -4362,69 +3985,6 @@ async fn told(w: &World, who: Principal, since: Seq, page: &str) -> Vec<(Seq, Va
         found.extend(rows.into_iter().map(|(_, _, data)| (frame.seq, data)));
     }
     found
-}
-
-#[tokio::test]
-async fn a_drawn_edge_reaches_the_pages_at_its_ends() {
-    let w = World::new().await;
-    let (a, b) = (id(), id());
-    let (at_a, at_b) = (format!("page:{a}"), format!("page:{b}"));
-    // Since zero would ask for a snapshot.
-    w.issue(w.ada, "Before").await;
-    let since = w.head().await;
-    for (page, slug) in [(&a, "page-a"), (&b, "page-b")] {
-        w.ok(
-            w.ada,
-            "page.save",
-            text(page, "0", slug, "Text", "workspace"),
-        )
-        .await;
-    }
-    let mut all = Followers::new(&w, &[w.ada, w.ada_agent, w.bob, w.bob_agent]).await;
-
-    // One end by its name, the other by its id.
-    let drawn = w
-        .ok(
-            w.ada,
-            "graph.link",
-            edge("wiki:page-a", &at_b, &at_a, "0", false),
-        )
-        .await;
-    let linked = w.head().await;
-    all.follow("link").await;
-    for reader in 0..4 {
-        // Links come from the text alone, so a drawn edge only shows at its target.
-        assert_eq!(all.around(reader, &a), (json!([]), json!([])));
-        assert_eq!(all.around(reader, &b), (json!([]), json!([at_a])));
-    }
-    w.ok(
-        w.ada,
-        "graph.link",
-        edge(&at_a, "wiki:page-b", &at_a, s(&drawn["rev"]), true),
-    )
-    .await;
-    all.follow("unlink").await;
-    for reader in 0..4 {
-        assert_eq!(all.around(reader, &b), (json!([]), json!([])));
-    }
-
-    // Each commit keeps saying what it left behind, whatever came later.
-    let lists: Vec<_> = told(&w, w.bob, since, &b)
-        .await
-        .into_iter()
-        .map(|(seq, data)| (seq.get(), data["backlinks"].clone()))
-        .collect();
-    let at = linked.get();
-    assert_eq!(
-        lists,
-        [
-            (at - 1, json!([])),
-            (at, json!([at_a])),
-            (at + 1, json!([]))
-        ]
-    );
-    let ends = told(&w, w.bob, linked, &a).await;
-    assert_eq!(ends.len(), 1, "both ends are named");
 }
 
 #[tokio::test]
@@ -4510,11 +4070,6 @@ async fn a_written_text_reaches_the_pages_it_names() {
     all.follow("draft").await;
     let made = w.last_event(w.ada, "page.save").await;
     assert_eq!(all.around(1, &a).1, json!([format!("page:{later}")]));
-    let cites = format!("page:{later}");
-    w.ok(w.ada, "graph.link", edge(&at_c, &at_a, &cites, "0", false))
-        .await;
-    all.follow("cite the draft").await;
-    assert_eq!(all.around(1, &a).1.as_array().unwrap().len(), 2);
     w.undo(w.ada, &made).await.unwrap();
     all.follow("undo the page").await;
     assert_eq!(all.around(1, &a).1, json!([]));
@@ -4727,23 +4282,11 @@ async fn issues_and_comments_reach_the_pages_they_name() {
     all.follow("transition").await;
     assert_eq!(all.around(1, &b).1, json!([at, comment]));
 
-    // What is withdrawn takes its edges along, also the one that only cites it.
-    let two = w
-        .issue_with(
-            w.ada,
-            json!({"title":"Two","body":"See [[Z-1]] and [[page-a]]"}),
-        )
-        .await;
+    // What is withdrawn takes its edges along.
+    let two = json!({"title":"Two","body":"See [[Z-1]] and [[page-a]]"});
+    w.issue_with(w.ada, two).await;
     all.follow("a text between issues").await;
-    let cites = format!("issue:{}", s(&two["id"]));
     let made = w.last_event(w.ada, "issue.create").await;
-    w.ok(
-        w.ada,
-        "graph.link",
-        edge(&at, &format!("page:{a}"), &cites, "0", false),
-    )
-    .await;
-    all.follow("a citation").await;
     w.undo(w.ada, &made).await.unwrap();
     all.follow("undo the issue").await;
     let said = w.last_event(w.ada, "issue.comment").await;
@@ -4798,14 +4341,6 @@ async fn private_edges_tell_nobody_else() {
     let since = w.head().await;
     let list = |all: &Followers<'_>, reader: usize| all.around(reader, &b).1;
 
-    let drawn = w
-        .ok(
-            w.ada,
-            "graph.link",
-            edge(&at_diary, &at_b, &at_diary, "0", false),
-        )
-        .await;
-    all.follow("private link").await;
     w.ok(
         w.ada,
         "page.save",
@@ -4825,13 +4360,6 @@ async fn private_edges_tell_nobody_else() {
     }
     w.ok(
         w.ada,
-        "graph.link",
-        edge(&at_diary, &at_b, &at_diary, s(&drawn["rev"]), true),
-    )
-    .await;
-    all.follow("private unlink").await;
-    w.ok(
-        w.ada,
         "page.save",
         text(&diary, "2", "diary", "Text", "private"),
     )
@@ -4845,41 +4373,29 @@ async fn private_edges_tell_nobody_else() {
         let page = sync::sync_page(&w.core.pool, who, since, Some(epoch), None, None).await;
         page.unwrap().frames.unwrap()
     };
-    assert_eq!(frames(w.ada).await.len(), 5);
+    assert_eq!(frames(w.ada).await.len(), 3);
     for who in [w.bob, w.bob_agent] {
         assert_eq!(json!(frames(who).await), json!([]));
         let brief = w.ok(who, "prime", json!({"since":since})).await;
         assert_eq!(brief["changes"], json!([]));
     }
 
-    // In one commit with a shared edge the page is there for everybody, with what each may read.
-    let keys = [id(), id(), id()];
-    w.batch(
-        w.ada,
-        &keys[0],
-        &[
-            (
-                "graph.link",
-                &keys[1],
-                edge(&at_diary, &at_b, &at_diary, "0", false),
-            ),
-            (
-                "graph.link",
-                &keys[2],
-                edge(&at_a, &at_b, &at_a, "0", false),
-            ),
-        ],
-    )
-    .await
-    .unwrap();
-    all.follow("both at once").await;
+    // Next to a shared edge the page is there for everybody, with what each may read.
+    for (page, rev, slug, scope) in [
+        (&diary, "3", "diary", "private"),
+        (&a, "1", "page-a", "workspace"),
+    ] {
+        let page = text(page, rev, slug, "See [[page-b]]", scope);
+        w.ok(w.ada, "page.save", page).await;
+    }
+    all.follow("both").await;
     assert_eq!(list(&all, 0).as_array().unwrap().len(), 3);
     assert_eq!(list(&all, 2), json!([at_a]));
     let bob = json!(frames(w.bob).await).to_string();
     assert!(bob.contains(&b) && !bob.contains(&diary), "{bob}");
 
     // Published, the page leads there for everybody. Withdrawn, for its owner alone again.
-    for (rev, scope, seen) in [("3", "workspace", true), ("4", "private", false)] {
+    for (rev, scope, seen) in [("4", "workspace", true), ("5", "private", false)] {
         w.ok(
             w.ada,
             "page.save",
@@ -4895,42 +4411,21 @@ async fn private_edges_tell_nobody_else() {
     }
 }
 
+/// Published ends do not publish the relation that was drawn between them in private.
 #[tokio::test]
-async fn a_private_edge_leaves_as_quietly_as_it_came() {
+async fn an_old_private_edge_stays_private() {
     let w = World::new().await;
     let issue = w.issue(w.ada, "Shared").await;
     let page = id();
     w.page(w.ada, &page, "0", "Diary", "private").await;
-    let link = |rev: &str, remove: bool| {
-        json!({"from":format!("page:{page}"),"to":format!("issue:{}", s(&issue["id"])),"predicate":"explains",
-        "source_ref":format!("page:{page}"),"expected":rev,"remove":remove})
-    };
-    let key = id();
-    let edge = w
-        .again(w.ada, "graph.link", &key, &link("0", false))
-        .await
-        .unwrap();
-    let place = (
-        "memory_edge".to_owned(),
-        s(&edge["id"]).parse::<Id>().unwrap(),
-    );
-    // Published ends do not publish the relation that was drawn between them in private.
+    let (at_page, at_issue) = (format!("page:{page}"), format!("issue:{}", s(&issue["id"])));
+    let ends = [at_page.as_str(), &at_issue, &at_page];
+    let edge = w.draw(ends, Some(w.ada.actor)).await;
     w.page(w.ada, &page, "1", "Diary", "workspace").await;
-    let (ada, bob) = (
-        snapshot(&w, w.ada, 100).await,
-        snapshot(&w, w.bob, 100).await,
-    );
-    assert!(ada.rows.contains_key(&place) && !bob.rows.contains_key(&place));
-    let since = w.head().await;
-    w.ok(w.ada, "graph.link", link(s(&edge["rev"]), true)).await;
-    for (who, told) in [(w.ada, true), (w.bob, false)] {
-        let page = sync::sync_page(&w.core.pool, who, since, Some(ada.epoch), None, None)
-            .await
-            .unwrap();
-        assert_eq!(json!(page).to_string().contains(s(&edge["id"])), told);
+    let place = ("memory_edge".to_owned(), edge);
+    for (who, seen) in [(w.ada, true), (w.bob, false)] {
+        assert_eq!(snapshot(&w, who, 100).await.rows.contains_key(&place), seen);
     }
-    let events = w.ok(w.bob, "event.list", json!({"limit":100})).await;
-    assert!(!events.to_string().contains(s(&edge["id"])));
 }
 
 #[tokio::test]
@@ -5211,9 +4706,13 @@ async fn contacts_keep_who_what_and_next() {
     // Search finds a contact by what was said, and the graph knows what it mentions.
     let found = w.ok(w.ada, "search", json!({"query":"invoices"})).await;
     assert!(found.to_string().contains(s(&anna["id"])), "{found}");
-    let around = json!({"ref":format!("contact:{}", s(&anna["id"])),"direction":"out"});
-    let shown = w.ok(w.ada, "graph.get", around).await.to_string();
-    assert!(shown.contains(s(&offer["id"])), "{shown}");
+    let known = format!(
+        "SELECT count(*) FROM memory_edges e JOIN memory_entities a ON a.id=e.from_id JOIN memory_entities b ON b.id=e.to_id
+         WHERE e.workspace_id=$1 AND a.object_id='{}' AND b.object_id='{}'",
+        s(&anna["id"]),
+        s(&offer["id"])
+    );
+    assert_eq!(w.count(&known).await, 1);
 
     // Corrections: whoever wrote it, and people for their agents.
     let mut fix = changed(&call, json!({"text":"They want e-invoices"}));
@@ -5550,10 +5049,6 @@ async fn reads(w: &World, who: Principal, page: &str, words: &[&str]) -> String 
         ("fact.list", json!({"page":page,"history":true})),
         ("page.get", json!({"ref":format!("page:{page}")})),
         ("page.history", json!({"page":page})),
-        (
-            "graph.get",
-            json!({"ref":format!("page:{page}"),"direction":"both"}),
-        ),
         ("prime", json!({"since":"1"})),
     ];
     asked.extend(words.iter().map(|word| ("search", json!({"query":word}))));
@@ -5587,12 +5082,8 @@ async fn what_rests_on_a_contact_hides_with_it() {
     // One fact cites the contact, the next one only cites that fact.
     let first = fact(&at_anna, "Obsidian pays yearly").await;
     let second = fact(&format!("fact:{first}"), "Vermilion therefore too").await;
-    w.ok(
-        w.ada,
-        "graph.link",
-        edge(&at_anna, &format!("page:{page}"), &at_anna, "0", false),
-    )
-    .await;
+    let drawn = [&at_anna, &format!("page:{page}"), &at_anna].map(String::as_str);
+    w.draw(drawn, None).await;
     // Notes cannot be cited by a fact today. An import or a later version may still bring one.
     let third = fact(&at_anna, "Celadon was imported").await;
     let on_note = format!("contact_note:{}", s(&said["id"]));

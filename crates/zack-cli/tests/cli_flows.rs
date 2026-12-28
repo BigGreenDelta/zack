@@ -30,7 +30,6 @@ use zack_cli::{
     dir::{Access, Accounts, Dir},
     door,
     error::Error,
-    export,
     keys::{Scrubber, dangerous_env},
     profile::{Profile, Store},
     proof::ProofKey,
@@ -1084,8 +1083,13 @@ fn copy_of(bench: &Bench, path: &Path) -> PathBuf {
     let dir = bench.store.root().join("config-backup");
     dir.join(path.file_name().unwrap())
 }
-fn launch(id: &str, code: bool) -> Launch {
-    Launch::new(Path::new("/opt/zack/bin/zack"), id, code).unwrap()
+/// `old`: the entry of a version that had two sets of tools.
+fn launch(id: &str, old: bool) -> Launch {
+    let mut launch = Launch::new(Path::new("/opt/zack/bin/zack"), id).unwrap();
+    if old {
+        launch.args.insert(1, "--code".into());
+    }
+    launch
 }
 const CLAUDE: &str = "{\n  \"zeta\": 1,\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\", \"env\": {\"A\": \"b\"} }\n  },\n  \"alpha\": [1,2]\n}\n";
 const CODEX: &str = "# my settings\nmodel = \"gpt\" # keep\n\n[mcp_servers.other] # neighbour\ncommand = 'x'\n\n[profiles.fast]\nnotes = \"\"\"\n[mcp_servers.zack]\n\"\"\"\n";
@@ -1181,14 +1185,14 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
         ),
     )
     .unwrap();
-    let reports = install_clients(&homes, &bench.store, &launch("other-0a1b2c3d", true));
+    let reports = install_clients(&homes, &bench.store, &launch("other-0a1b2c3d", false));
     assert!(
         reports.iter().all(|r| r.outcome == Outcome::Updated),
         "{reports:?}"
     );
     let codex = fs::read_to_string(&files[1].0).unwrap();
     assert!(codex.starts_with(CODEX) && codex.contains("startup_timeout_sec = 9 # mine\n"));
-    assert!(codex.contains("args = [\"mcp\", \"--code\", \"--profile\", \"other-0a1b2c3d\"]"));
+    assert!(codex.contains("args = [\"mcp\", \"--profile\", \"other-0a1b2c3d\"]"));
     for (path, _) in &files {
         let text = fs::read_to_string(path).unwrap();
         assert!(!text.contains(PROFILE) && !text.contains("at-0") && !text.contains("token"));
@@ -1329,8 +1333,8 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
             // Claude Code has no file yet.
             fs::create_dir_all(bench.home.0.join(".claude")).unwrap();
             // The second connect changes the entry that the first one wrote.
-            for code in [false, true] {
-                let launch = launch(PROFILE, code);
+            for old in [true, false] {
+                let launch = launch(PROFILE, old);
                 let reports = install_clients(&homes, &bench.store, &launch);
                 assert!(reports.iter().all(|r| r.ok()), "{reports:?}");
             }
@@ -1412,8 +1416,8 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
     ];
     let read = || files.each_ref().map(|p| fs::read_to_string(p).unwrap());
     let before = read();
-    for code in [false, true] {
-        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, code));
+    for old in [true, false] {
+        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, old));
         assert_eq!(reports.len(), 5);
         assert!(
             reports
@@ -1426,17 +1430,17 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
 
     // Our own entry is recorded. Once someone changes it, it is theirs.
     fs::write(&files[2], "{}").unwrap();
-    let cursor = |code| {
-        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, code));
+    let cursor = |old| {
+        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, old));
         reports
             .into_iter()
             .find(|r| r.name == "Cursor")
             .unwrap()
             .outcome
     };
-    assert_eq!(cursor(false), Outcome::Installed);
+    assert_eq!(cursor(true), Outcome::Installed);
     assert_eq!(mode(&bench.store.root().join("receipt.json")), 0o600);
-    assert_eq!(cursor(true), Outcome::Updated);
+    assert_eq!(cursor(false), Outcome::Updated);
     let ours = fs::read_to_string(&files[2]).unwrap();
     fs::write(
         &files[2],
@@ -1447,12 +1451,12 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
 }
 
 #[test]
-fn switching_the_surface_keeps_comments_inside_argv() {
+fn an_entry_with_the_old_flag_becomes_the_normal_one_and_keeps_its_comments() {
     let bench = Bench::new();
     let homes = Homes::at(&bench.home.0);
     let codex = bench.home.write(".codex/config.toml", "");
     let opencode = bench.home.write(".config/opencode/opencode.jsonc", "{}");
-    install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    install_clients(&homes, &bench.store, &launch(PROFILE, true));
     let with = |path: &Path, note: &str| {
         let id = format!("\"{PROFILE}\"");
         let text = fs::read_to_string(path).unwrap();
@@ -1460,14 +1464,14 @@ fn switching_the_surface_keeps_comments_inside_argv() {
     };
     with(&codex, "# my profile");
     with(&opencode, "// my profile");
-    let reports = install_clients(&homes, &bench.store, &launch(PROFILE, true));
+    let reports = install_clients(&homes, &bench.store, &launch(PROFILE, false));
     assert!(
         reports.iter().all(|r| r.outcome == Outcome::Updated),
         "{reports:?}"
     );
     for (path, note) in [(&codex, "# my profile"), (&opencode, "// my profile")] {
         let text = fs::read_to_string(path).unwrap();
-        assert!(text.contains(note) && text.contains("\"--code\""), "{text}");
+        assert!(text.contains(note) && !text.contains("--code"), "{text}");
     }
 }
 
@@ -1500,7 +1504,6 @@ fn base_skill_is_installed_byte_for_byte() {
     let claude = home.0.join(".claude/skills/zack/SKILL.md");
     for path in [&claude, &home.0.join(".gemini/config/skills/zack/SKILL.md")] {
         let bytes = fs::read(path).unwrap();
-        assert_eq!(bytes.len(), 847);
         assert_eq!(bytes, zack_proto::BASE_SKILL_MD.as_bytes());
     }
     let again = install_skills(&homes, &bench.store);
@@ -1900,14 +1903,8 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         json!({"jsonrpc":"2.0","id":4,"method":"resources/list"}),
         json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
     ];
-    for (args, bytes, catalog) in [
-        (&["mcp"][..], 2918, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
-        (
-            &["mcp", "--code"],
-            830,
-            zack_proto::MCP_CODE_TOOLS_LIST_JSON,
-        ),
-    ] {
+    // The entries of older versions carry the flag.
+    for args in [&["mcp"][..], &["mcp", "--code"]] {
         // No profile exists. The handshake still works.
         let lines = rpc(&bench, args, &[&[init("2025-06-18")][..], &rest].concat()).await;
         let hello: Value = serde_json::from_str(&lines[0]).unwrap();
@@ -1920,7 +1917,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
             .strip_prefix(r#"{"jsonrpc":"2.0","id":"a","result":"#)
             .unwrap();
         let list = list.strip_suffix('}').unwrap();
-        assert_eq!((list.len(), list), (bytes, catalog));
+        assert_eq!(list, zack_proto::MCP_TOOLS_LIST_JSON);
         assert_eq!(lines[2], r#"{"jsonrpc":"2.0","id":3,"result":{}}"#);
         assert!(lines[3].contains("-32601") && lines[4].contains("-32600"));
         assert_eq!(lines.len(), 5);
@@ -1930,7 +1927,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         &["mcp"],
         &[
             init("1999-01-01"),
-            tool(2, "zack_issue", json!({"op":"issue.list","input":{}})),
+            tool(2, "zack_read", json!({"op":"issue.list","input":{}})),
         ],
     )
     .await;
@@ -1985,7 +1982,7 @@ async fn large_results_go_to_a_private_file() {
     let list = |id, limit| {
         tool(
             id,
-            "zack_issue",
+            "zack_read",
             json!({"op":"issue.list","input":{"limit":limit}}),
         )
     };
@@ -2052,7 +2049,7 @@ impl Session {
 }
 fn listing(id: u32, rows: usize) -> Value {
     let input = json!({"op":"issue.list","input":{"limit":rows}});
-    tool(id, "zack_issue", input)
+    tool(id, "zack_read", input)
 }
 fn rows(call: &Call) -> Answer {
     let count = call.json()["limit"].as_u64().unwrap();
@@ -2142,13 +2139,10 @@ async fn offloads_follow_their_client_and_expire_on_small_calls() {
 }
 
 #[tokio::test]
-async fn grouped_tools_forward_and_keep_private_values_out() {
+async fn tools_forward_and_keep_private_values_out() {
     let bench = Bench::new();
     let mock = bench
         .mock(|call| match &*call.target {
-            "/api/v1/op/ops" => {
-                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":58}))
-            }
             "/api/v1/op/issue.get" => refused(404, "not_found"),
             _ => ok(json!({"a":1})),
         })
@@ -2156,38 +2150,28 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
     bench.sign_in(&mock.origin, 900);
     let credential = json!({"op":"request.deliver","input":{"id":Id::nil(),"expected":"1",
         "result":{"type":"credential","value":CANARY},"evidence":{"note":"n","source_ref":"Z-1"}}});
+    let call = |id, name, op: &str, input: Value| tool(id, name, json!({"op":op,"input":input}));
+    let write = json!({"op":"label.save","input":{},"idempotency_key":"stable-key-000001"});
     let lines = rpc(
         &bench,
         &["mcp"],
         &[
-            tool(1, "zack_issue", json!({"op":"issue.list","input":{}})),
-            tool(
-                2,
-                "zack_issue",
-                json!({"op":"page.get","input":{"ref":"Z-1"}}),
-            ),
-            tool(3, "zack_key", json!({"op":"key.set","input":{}})),
-            tool(4, "zack_request", credential),
-            tool(
-                5,
-                "zack_issue",
-                json!({"op":"issue.get","input":{"ref":"Z-1"}}),
-            ),
+            call(1, "zack_read", "issue.list", json!({})),
+            // Whoever allows the reading tool for good allows no change with it.
+            call(2, "zack_read", "issue.comment", json!({})),
+            call(3, "zack_write", "key.set", json!({})),
+            tool(4, "zack_write", credential),
+            call(5, "zack_read", "issue.get", json!({"ref":"Z-1"})),
             tool(
                 6,
-                "zack_workspace",
+                "zack_write",
                 json!({"op":"label.save","input":{},"extra":1}),
             ),
-            tool(
-                7,
-                "zack_project",
-                json!({"op":"label.save","input":{},"idempotency_key":"stable-key-000001"}),
-            ),
-            tool(
-                8,
-                "zack_workspace",
-                json!({"op":"ops","input":{"limit":100}}),
-            ),
+            call(7, "zack_read", "ops", json!({"name":"key.set"})),
+            tool(8, "zack_write", write),
+            call(9, "zack_read", "ops", json!({"name":"request.deliver"})),
+            // Nobody tells an agent about this one, and it works.
+            call(10, "zack_write", "session.beat", json!({})),
         ],
     )
     .await;
@@ -2195,31 +2179,23 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
         result(&lines, 1),
         (r#"{"data":{"a":1},"seq":"7"}"#.into(), false)
     );
-    for id in 2..=6 {
+    for id in 2..=7 {
         let (text, failed) = result(&lines, id);
         let error: Value = serde_json::from_str(&text).unwrap();
         assert!(failed && error["error"]["next_step"].is_string(), "{text}");
         assert!(!text.contains(CANARY));
     }
+    assert!(result(&lines, 2).0.contains("zack_write"));
     assert_eq!(
         mock.op("label.save")[0].headers["idempotency-key"],
         "stable-key-000001"
     );
-    assert_eq!(
-        mock.op("request.deliver").len() + mock.op("key.set").len() + mock.op("page.get").len(),
-        0
-    );
-    let ops: Value = serde_json::from_str(&result(&lines, 8).0).unwrap();
-    assert_eq!(ops["count"], 55);
-    let full = fs::read_to_string(ops["file"].as_str().unwrap()).unwrap();
-    let full: Value = serde_json::from_str(&full).unwrap();
-    let specs = full["data"]["items"].as_array().unwrap();
-    assert!(specs.iter().all(|s| s["channel"] != "private"));
-    let deliver = specs
-        .iter()
-        .find(|s| s["name"] == "request.deliver")
-        .unwrap();
-    assert!(!deliver["input_schema"].to_string().contains("credential"));
+    for op in ["request.deliver", "key.set", "issue.comment", "ops"] {
+        assert!(mock.op(op).is_empty(), "{op}");
+    }
+    let (deliver, failed) = result(&lines, 9);
+    assert!(!failed && deliver.contains("evidence") && !deliver.contains("credential"));
+    assert!(!result(&lines, 10).1);
 
     let unknown = rpc(
         &bench,
@@ -2234,173 +2210,12 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
     assert!(unknown.iter().any(|l| l.contains("-32602")) && unknown.len() == 2);
 }
 
-#[tokio::test]
-async fn code_mode_batches_reads_and_applies_writes() {
-    let bench = Bench::new();
-    let mock = bench
-        .mock(|call| match (&*call.target, &*call.method) {
-            ("/api/v1/op/request.wait", _) => ok(json!({"seconds":call.json()["seconds"]})),
-            ("/api/v1/op/page.get", _) => refused(404, "not_found"),
-            ("/api/v1/op/request.ask", _) => {
-                Answer::Json(202, json!({"data":{"card":1},"seq":"8"}))
-            }
-            ("/mcp/code", "POST") if call.json()["method"] == "initialize" => Answer::Json(
-                200,
-                json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}),
-            ),
-            ("/mcp/code", "POST") if call.json().get("id").is_none() => {
-                Answer::Json(202, json!({}))
-            }
-            ("/mcp/code", "POST") => Answer::Json(
-                200,
-                json!({"jsonrpc":"2.0","id":1,"result":{"content":[
-                {"type":"text","text":"{\"results\":[1,2]}"}],"isError":false}}),
-            ),
-            _ => ok(json!({"target":call.target})),
-        })
-        .await;
-    bench.sign_in(&mock.origin, 900);
-    let read = |op: &str, input: Value| json!({"op":op,"input":input});
-    let write = read("label.save", json!({}));
-    let key = "outer-key-0000001";
-    let lines = rpc(&bench, &["mcp", "--code"], &[
-        tool(1, "execute", json!({"reads":[read("prime", json!({})),read("page.get", json!({"ref":"Z-1"})),
-            read("request.wait", json!({"since":"0","seconds":12}))]})),
-        tool(2, "execute", json!({"reads":[read("prime", json!({})),write]})),
-        tool(3, "apply", json!({"writes":[write],"idempotency_key":key})),
-        tool(4, "apply", json!({"writes":[read("request.ask", json!({}))],"idempotency_key":"outer-key-0000002"})),
-        tool(5, "apply", json!({"writes":[write,write],"idempotency_key":"outer-key-0000003"})),
-        tool(6, "apply", json!({"writes":[write]})),
-        tool(7, "execute", json!({"reads":[]})),
-    ]).await;
-    let results: Value = serde_json::from_str(&result(&lines, 1).0).unwrap();
-    assert_eq!(results["results"][0]["data"]["target"], "/api/v1/op/prime");
-    assert_eq!(results["results"][1]["error"]["code"], "not_found");
-    assert_eq!(
-        results["results"][2]["data"]["seconds"], 8,
-        "a wait fits inside the 10 s deadline"
-    );
-    assert_eq!(
-        mock.op("prime").len(),
-        1,
-        "a batch with a write reads nothing"
-    );
-    assert_eq!(mock.op("label.save").len(), 1);
-    assert_eq!(mock.op("label.save")[0].headers["idempotency-key"], key);
-    assert_eq!(result(&lines, 4).0, r#"{"pending":{"card":1}}"#);
-    assert_eq!(result(&lines, 5), (r#"{"results":[1,2]}"#.into(), false));
-    let batch = mock
-        .to("/mcp/code")
-        .into_iter()
-        .filter(|c| c.method == "POST")
-        .nth(2)
-        .unwrap()
-        .json();
-    assert_eq!(
-        batch["params"]["arguments"]["writes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    for id in [2, 6, 7] {
-        assert!(result(&lines, id).1);
-    }
-}
-
-#[tokio::test]
-async fn a_large_batch_result_is_read_before_its_session_ends() {
-    let bench = Bench::new();
-    let uri = format!("zack://results/{}", Id::from_u128(70));
-    let full = json!({"results":(0..40).map(|n| json!({"data":{"id":n,"title":"ü".repeat(200)},"seq":"8"})).collect::<Vec<_>>()});
-    let text = full.to_string();
-    let (at, open) = (uri.clone(), Mutex::new(true));
-    let broken = Arc::new(Mutex::new(false));
-    let fail = broken.clone();
-    let mock = bench
-        .mock(move |call| {
-            let mut open = open.lock().unwrap();
-            if call.method == "DELETE" {
-                *open = false;
-                return Answer::Json(200, json!({}));
-            }
-            let body = call.json();
-            let reply = |result: Value| Answer::Json(200, json!({"jsonrpc":"2.0","id":body["id"],"result":result}));
-            match body["method"].as_str().unwrap() {
-                "initialize" => {
-                    *open = true;
-                    reply(json!({"protocolVersion":"2025-06-18"}))
-                }
-                "tools/call" => {
-                    let preview = json!({"file":at,"count":40,"fields":["data"],"preview_rows":[]});
-                    reply(json!({"content":[{"type":"text","text":preview.to_string()}],"isError":false}))
-                }
-                "resources/read" if *open && !*fail.lock().unwrap() => {
-                    // Two pages, cut where the server would cut them.
-                    let asked = body["params"]["uri"].as_str().unwrap();
-                    let half = text.len() / 2;
-                    let half = (half..).find(|i| text.is_char_boundary(*i)).unwrap();
-                    let mut content = json!({"uri":asked,"_meta":{"total_bytes":text.len()}});
-                    if asked.contains("cursor=") {
-                        content["text"] = json!(text[half..]);
-                    } else {
-                        content["text"] = json!(text[..half]);
-                        content["_meta"]["next"] = json!(format!("{at}?cursor={half}&limit=262144"));
-                    }
-                    reply(json!({"contents":[content]}))
-                }
-                "resources/read" => Answer::Json(200, json!({"jsonrpc":"2.0","id":body["id"],
-                    "error":{"code":-32002,"message":"Resource not found"}})),
-                _ => Answer::Json(202, json!({})),
-            }
-        })
-        .await;
-    bench.sign_in(&mock.origin, 900);
-    let write = json!({"op":"label.save","input":{}});
-    let apply = json!({"writes":[write,write],"idempotency_key":"outer-key-0000001"});
-    let lines = rpc(
-        &bench,
-        &["mcp", "--code"],
-        &[tool(1, "apply", apply.clone())],
-    )
-    .await;
-    let (shown, failed) = result(&lines, 1);
-    assert!(!failed, "{shown}");
-    let preview: Value = serde_json::from_str(&shown).unwrap();
-    assert_eq!(preview["count"], 40);
-    let file = Path::new(preview["file"].as_str().unwrap());
-    assert!(file.starts_with(bench.store.dir(PROFILE).unwrap().join("offloads")));
-    assert_eq!(mode(file), 0o600);
-    let stored: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
-    assert_eq!(stored, full);
-    let steps: Vec<String> = mock
-        .to("/mcp/code")
-        .iter()
-        .map(|c| match &*c.method {
-            "POST" => c.json()["method"].as_str().unwrap().to_owned(),
-            other => other.to_owned(),
-        })
-        .collect();
-    assert_eq!(
-        steps[2..],
-        ["tools/call", "resources/read", "resources/read", "DELETE"]
-    );
-
-    // The writes went through, so a failed read says how to get the result safely.
-    *broken.lock().unwrap() = true;
-    let lines = rpc(&bench, &["mcp", "--code"], &[tool(1, "apply", apply)]).await;
-    let (shown, failed) = result(&lines, 1);
-    assert!(failed && shown.contains("same idempotency_key"), "{shown}");
-    assert_eq!(mock.to("/mcp/code").last().unwrap().method, "DELETE");
-}
-
 // Connect
 
 fn options(url: &str, home: &Temp, second: Duration) -> connect::Options {
     connect::Options {
         url: Some(url.into()),
         mode: connect::Mode::Connect,
-        code: false,
         daemon: true,
         label: Some("test laptop".into()),
         exe: BIN.into(),
@@ -2718,7 +2533,7 @@ async fn briefing_cursor_moves_only_after_output_succeeded() {
     assert!(!command.stdout(full).status().await.unwrap().success());
     assert_eq!(bench.store.load(PROFILE).unwrap().briefing_seq, Seq::ZERO);
     let output = bench.zack(&["prime", "--since", "last"], "").await;
-    assert!(output.stdout.len() < 1500 && out(&output).contains("\"through\":\"12\""));
+    assert!(output.stdout.len() < 1200 && out(&output).contains("\"through\":\"12\""));
     assert_eq!(
         bench.store.load(PROFILE).unwrap().briefing_seq,
         Seq::from(12)
@@ -2797,9 +2612,7 @@ async fn word_commands_reach_their_operations() {
 async fn namespace_help_lists_its_operations_without_side_effects() {
     let bench = Bench::new();
     // No profile exists, so help that needed one would fail.
-    for noun in [
-        "request", "issue", "project", "page", "fact", "proposal", "graph", "skill",
-    ] {
+    for noun in ["request", "issue", "project", "page", "fact", "proposal"] {
         let verbs: Vec<&str> = zack_proto::OPERATIONS
             .iter()
             .filter_map(|op| op.name.strip_prefix(noun)?.strip_prefix('.'))
@@ -2818,13 +2631,11 @@ async fn namespace_help_lists_its_operations_without_side_effects() {
             assert!(text.contains(&format!("  {noun}.{verb} ")), "{text}");
         }
         assert!(text.contains("--json <object>|-"));
-        assert_eq!(text.contains("--idempotency-key"), noun != "skill");
+        assert!(text.contains("--idempotency-key"));
     }
     let request = out(&bench.zack(&["request", "--help"], "").await);
     assert!(
-        request.starts_with(
-            "zack request list|ask|handoff|claim|answer|takeover|deliver|stop|wait|ack "
-        )
+        request.starts_with("zack request list|ask|handoff|claim|answer|deliver|stop|wait|ack ")
     );
     assert_eq!(
         out(&bench.zack(&["help", "request"], "").await).trim_end(),
@@ -2840,84 +2651,36 @@ async fn namespace_help_lists_its_operations_without_side_effects() {
 }
 
 #[tokio::test]
-async fn ops_can_be_listed_by_name_kind_and_limit() {
+async fn ops_names_all_and_explains_one() {
     let bench = Bench::new();
     let run = async |args: &[&str]| bench.zack(&[&["ops"], args].concat(), "").await;
-    let output = run(&["--names"]).await;
-    assert!(output.status.success() && output.stderr.is_empty());
-    let text = out(&output);
-    let rows: Vec<Vec<&str>> = text
-        .lines()
-        .map(|l| l.split_whitespace().collect())
-        .collect();
-    let expected: Vec<Vec<&str>> = zack_proto::OPERATIONS
-        .iter()
-        .map(|op| {
-            let kind = match op.kind {
-                zack_proto::Kind::Read => "read",
-                zack_proto::Kind::Write => "write",
-                zack_proto::Kind::Destructive => "destructive",
-            };
-            vec![op.name, kind, op.group.unwrap_or("-")]
-        })
-        .collect();
-    assert_eq!((rows.len(), &rows), (58, &expected));
-    assert!(text.len() < 3_000, "{} bytes", text.len());
-
-    let output = run(&["--names", "--kind", "destructive", "--limit", "2"]).await;
-    let text = out(&output);
-    let names: Vec<_> = text
-        .lines()
-        .map(|l| l.split_whitespace().next().unwrap())
-        .collect();
-    assert_eq!(names, ["event.undo", "request.stop"]);
-    assert_eq!(err(&output), "Showing 2 of 4 operations.\n");
-
-    let limited: Value = serde_json::from_str(&out(&run(&["--limit", "3"]).await)).unwrap();
-    assert_eq!(limited.as_array().unwrap().len(), 3);
-    let spec = json!(zack_proto::list_ops(Some("issue.update"), None, false));
-    let named = run(&["--name", "issue.update"]).await;
-    assert_eq!(out(&named), format!("{spec}\n"));
-    assert_eq!(err(&named), "");
-    let all = json!(zack_proto::list_ops(None, None, false));
-    assert_eq!(out(&run(&[]).await), format!("{all}\n"));
-    for bad in [&["--limit", "0"][..], &["--name", "nope"]] {
-        assert_eq!(run(bad).await.status.code(), Some(2));
+    let names: Vec<_> = zack_proto::OPERATIONS.iter().map(|op| op.name).collect();
+    // Older texts say `--names`.
+    for args in [&[][..], &["--names"]] {
+        let output = run(args).await;
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert_eq!(out(&output).lines().collect::<Vec<_>>(), names);
     }
-}
-
-#[tokio::test]
-async fn remote_op_names_follow_every_page() {
-    let bench = Bench::new();
-    let mock = bench
-        .mock(|call| {
-            let second = call.target.contains("cursor=next");
-            let specs = zack_proto::list_ops(None, None, false);
-            let limit = if call.target.contains("limit=1") && !call.target.contains("limit=100") {
-                1
-            } else {
-                30
-            };
-            let (from, to) = if second { (30, 58) } else { (0, limit) };
-            let mut page = json!({"items":specs[from..to],"total_count":58});
-            if !second {
-                page["cursor"] = "next".into();
-            }
-            ok(page)
-        })
-        .await;
+    let destructive = out(&run(&["--kind", "destructive"]).await);
+    assert_eq!(
+        destructive.lines().collect::<Vec<_>>(),
+        ["event.undo", "request.stop", "key.revoke", "key.receive"]
+    );
+    let op = zack_proto::operation("issue.update").unwrap();
+    for (args, output) in [
+        (&["--name", "issue.update"][..], false),
+        (&["--name", "issue.update", "--output"], true),
+    ] {
+        assert_eq!(
+            out(&run(args).await),
+            format!("{}\n", op.told(false, output))
+        );
+    }
+    assert_eq!(run(&["--name", "nope"]).await.status.code(), Some(2));
+    let mock = bench.mock(|_| ok(json!({"items":[]}))).await;
     bench.sign_in(&mock.origin, 900);
-    let local = bench.zack(&["ops", "--names"], "").await;
-    let remote = bench.zack(&["ops", "--names", "--remote"], "").await;
-    assert_eq!(out(&remote), out(&local), "{}", err(&remote));
-    assert_eq!(mock.calls.lock().unwrap().len(), 2);
-    let one = bench
-        .zack(&["ops", "--names", "--remote", "--limit", "1"], "")
-        .await;
-    assert_eq!(out(&one).lines().count(), 1);
-    assert_eq!(err(&one), "Showing 1 of 58 operations.\n");
-    bench.zack(&["ops", "--remote", "--limit", "7"], "").await;
-    assert_eq!(mock.to("/api/v1/ops?limit=7").len(), 1);
+    assert!(run(&["--remote"]).await.status.success());
+    assert_eq!(mock.to("/api/v1/ops?limit=100").len(), 1);
 }
 
 #[tokio::test]
@@ -2968,276 +2731,33 @@ async fn server_errors_reach_stderr_whole() {
     );
 }
 
-fn bundle(files: &[(&str, &str)]) -> Value {
-    let files: Vec<Value> = files
-        .iter()
-        .map(|(path, text)| {
-            json!({"path":path,"markdown":text,"sha256":hex::encode(Sha256::digest(text))})
-        })
-        .collect();
-    json!({"through":"7","as_of":"2026-01-01T00:00:00Z","files":files})
-}
-#[tokio::test]
-async fn skill_export_writes_checked_files_inside_its_directory() {
-    let bench = Bench::new();
-    let good = bundle(&[("SKILL.md", "entry\n"), ("references/a.md", "a\n")]);
-    let answer = Arc::new(Mutex::new(good.clone()));
-    let shared = answer.clone();
-    let mock = bench
-        .mock(move |_| ok(shared.lock().unwrap().clone()))
-        .await;
-    bench.sign_in(&mock.origin, 900);
-    let dir = bench.home.0.join("out/skill");
-    let to = dir.to_str().unwrap();
-    for args in [
-        ["op", "skill.export", "--out", to],
-        ["skill", "export", "--out", to],
-    ] {
-        let output = bench.zack(&args, "").await;
-        assert!(output.status.success(), "{}", err(&output));
-        let shown: Value = serde_json::from_str(&out(&output)).unwrap();
-        assert_eq!(shown["data"]["files"][1]["path"], "references/a.md");
-        assert!(shown["data"]["files"][1].get("markdown").is_none());
-        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), "entry\n");
-        assert_eq!(
-            fs::read_to_string(dir.join("references/a.md")).unwrap(),
-            "a\n"
-        );
-        assert_eq!(
-            fs::read_dir(&dir).unwrap().count(),
-            2,
-            "no temporary sibling remains"
-        );
-    }
-    assert_eq!(mock.op("skill.export")[0].json(), json!({}));
-    let plain = bench.zack(&["op", "skill.export"], "").await;
-    assert!(out(&plain).contains("markdown"));
-    let other = bench.zack(&["op", "page.get", "--out", to], "{}").await;
-    assert_eq!(other.status.code(), Some(2));
-
-    let refused = async |name: &str, why: &str| {
-        let dir = bench.home.0.join(name);
-        let args = ["op", "skill.export", "--out", dir.to_str().unwrap()];
-        let output = bench.zack(&args, "").await;
-        assert!(!output.status.success() && out(&output).is_empty());
-        assert!(err(&output).contains(why), "{}", err(&output));
-        assert!(!dir.join("SKILL.md").exists(), "{why}");
-    };
-    let absolute = bench.home.0.join("escaped");
-    for path in [
-        "../escaped",
-        "references/../../escaped",
-        absolute.to_str().unwrap(),
-        "./a",
-        "a//b",
-        "a\\b",
-        "",
-    ] {
-        *answer.lock().unwrap() = bundle(&[("SKILL.md", "x"), (path, "x")]);
-        refused("traversal", "does not stay inside").await;
-    }
-    assert!(!absolute.exists());
-    *answer.lock().unwrap() = bundle(&[("SKILL.md", "x"), ("skill.md", "y")]);
-    refused("twice", "twice").await;
-    let mut changed = good.clone();
-    changed["files"][1]["markdown"] = "tampered\n".into();
-    *answer.lock().unwrap() = changed;
-    refused("digest", "SHA-256").await;
-
-    // Links below the directory are never followed, neither as a parent nor as the file.
-    *answer.lock().unwrap() = good;
-    let outside = bench.home.0.join("outside");
-    fs::create_dir(&outside).unwrap();
-    fs::create_dir(bench.home.0.join("parent")).unwrap();
-    chmod(&bench.home.0.join("parent"), 0o755);
-    symlink(&outside, bench.home.0.join("parent/references")).unwrap();
-    refused("parent", "symbolic link").await;
-    let target = bench.home.write("target", "kept");
-    fs::create_dir_all(bench.home.0.join("leaf/references")).unwrap();
-    chmod(&bench.home.0.join("leaf"), 0o755);
-    symlink(&target, bench.home.0.join("leaf/references/a.md")).unwrap();
-    refused("leaf", "symbolic link").await;
-    assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
-    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
-}
-
-fn exported(files: &[(&str, &str)]) -> Reply {
-    Reply {
-        body: json!({"data":bundle(files),"seq":"7"}),
-        staged: false,
-    }
-}
-fn no_siblings(dir: &Path) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        assert!(!name.to_str().unwrap().ends_with(".tmp"), "{name:?}");
-        if entry.file_type().unwrap().is_dir() {
-            no_siblings(&entry.path());
-        }
-    }
-}
 #[test]
-fn export_writes_through_the_directory_it_opened() {
+fn a_handle_stays_with_the_directory_it_opened() {
     let home = Temp::new();
-    let files = [("SKILL.md", "entry\n"), ("a/b/c/deep.md", "deep\n")];
-    let out = home.0.join("out");
-    for _ in 0..2 {
-        export::write(&exported(&files), &out).unwrap();
-        for (path, text) in files {
-            assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
-            assert_eq!(mode(&out.join(path)), 0o644);
-        }
-        no_siblings(&out);
-    }
-
-    // A link at any depth stops the export before its first byte.
-    let outside = home.0.join("outside");
-    fs::create_dir_all(outside.join("b/c")).unwrap();
-    for (n, link) in ["a", "a/b", "a/b/c"].into_iter().enumerate() {
-        let out = home.0.join(format!("linked{n}"));
-        let link = out.join(link);
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        chmod(&out, 0o755);
-        symlink(&outside, &link).unwrap();
-        let why = export::write(&exported(&files), &out).unwrap_err();
-        assert!(why.to_string().contains("symbolic link"), "{why}");
-        assert!(!out.join("SKILL.md").exists());
-    }
-    assert_eq!(fs::read_dir(outside.join("b/c")).unwrap().count(), 0);
-
-    // The handle stays with the directory it opened, whatever takes over the path.
+    let (out, outside, moved) = (
+        home.0.join("out"),
+        home.0.join("outside"),
+        home.0.join("moved"),
+    );
+    fs::create_dir_all(out.join("a")).unwrap();
+    fs::create_dir(&outside).unwrap();
     let root = Dir::open(&fs::canonicalize(&out).unwrap()).unwrap();
     let nested = root.child("a").unwrap();
-    let moved = home.0.join("moved");
+    // Whatever takes over the path.
     fs::rename(&out, &moved).unwrap();
     symlink(&outside, &out).unwrap();
-    door::export(&root, "late.md", b"late").unwrap();
+    door::own::write(&root, "late.md", b"late").unwrap();
     nested.child_or_new("new", 0o777).unwrap();
-    door::export(&nested, "late.md", b"late").unwrap();
+    door::own::write(&nested, "late.md", b"late").unwrap();
     assert!(moved.join("late.md").exists() && moved.join("a/late.md").exists());
     assert!(moved.join("a/new").is_dir());
-    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     for name in ["../x", "/tmp/x", "a/x", "..", ".", ""] {
-        assert!(door::export(&root, name, b"x").is_err(), "{name}");
+        assert!(door::own::write(&root, name, b"x").is_err(), "{name}");
         assert!(root.child_or_new(name, 0o777).is_err(), "{name}");
         assert!(door::own::remove(&root, name).is_err(), "{name}");
     }
     assert!(Dir::open(&out).is_err(), "a link is no root");
-}
-
-#[test]
-fn export_roots_are_created_below_checked_directories_only() {
-    let home = Temp::new();
-    let files = [("SKILL.md", "entry\n"), ("references/a.md", "a\n")];
-    let refused = |out: &Path| {
-        let why = export::write(&exported(&files), out).unwrap_err();
-        why.to_string()
-    };
-    let empty = |dir: &Path| fs::read_dir(dir).unwrap().count() == 0;
-
-    // A link is refused as an ancestor and as the root itself, also when it leads to a
-    // directory of the same user.
-    let target = home.0.join("target");
-    fs::create_dir(&target).unwrap();
-    chmod(&target, 0o700);
-    let link = home.0.join("link");
-    symlink(&target, &link).unwrap();
-    symlink(home.0.join("nowhere"), home.0.join("dangling")).unwrap();
-    for out in [
-        "link",
-        "link/new",
-        "link/new/deep",
-        "link/../new",
-        "dangling/new",
-    ] {
-        let why = refused(&home.0.join(out));
-        assert!(why.contains("symbolic link"), "{out}: {why}");
-        assert!(empty(&target), "{out}: created through the link");
-    }
-    assert!(!home.0.join("nowhere").exists() && !home.0.join("new").exists());
-
-    // Whoever can write to an ancestor could swap what is below it.
-    let shared = home.0.join("shared");
-    let inner = shared.join("inner");
-    fs::create_dir_all(&inner).unwrap();
-    chmod(&inner, 0o700);
-    for wide in [0o770, 0o775, 0o720, 0o702, 0o777, 0o2770] {
-        chmod(&shared, wide);
-        for out in ["", "new", "new/deep", "inner", "inner/new/deep"] {
-            let why = refused(&shared.join(out));
-            assert!(why.contains("chmod go-w"), "{wide:o} {out}: {why}");
-            assert!(why.contains(shared.to_str().unwrap()), "{why}");
-            assert!(why.contains("export") && !why.contains("profile"), "{why}");
-        }
-        assert!(empty(&inner), "{wide:o}: created before the check");
-        assert_eq!(fs::read_dir(&shared).unwrap().count(), 1, "{wide:o}");
-    }
-    // Leaving a directory that would have to be created first is refused as well.
-    let why = refused(&home.0.join("missing/../shared/new"));
-    assert!(why.contains("does not exist"), "{why}");
-    assert!(!home.0.join("missing").exists());
-
-    // Nested missing roots appear below checked ancestors, and a second export accepts them.
-    for narrow in [0o700, 0o755, 0o1777] {
-        chmod(&shared, narrow);
-        let top = shared.join(format!("top{narrow:o}"));
-        let out = top.join("deep/skill");
-        for _ in 0..2 {
-            let shown = export::write(&exported(&files), &out).unwrap();
-            assert_eq!(shown["data"]["out"], out.to_str().unwrap());
-            for (path, text) in files {
-                assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
-            }
-            no_siblings(&out);
-        }
-        for dir in [&top, &top.join("deep"), &out] {
-            assert_eq!(mode(dir) & 0o022, 0, "{}", dir.display());
-        }
-    }
-    let back = inner.join("../inner/./back");
-    let shown = export::write(&exported(&files), &back).unwrap();
-    assert_eq!(shown["data"]["out"], inner.join("back").to_str().unwrap());
-    assert!(inner.join("back/SKILL.md").exists());
-}
-
-#[test]
-fn export_does_not_escape_while_its_directories_are_swapped() {
-    let home = Temp::new();
-    let out = home.0.join("out");
-    let files = [("SKILL.md", "entry\n"), ("references/a.md", "a\n")];
-    export::write(&exported(&files), &out).unwrap();
-    let outside = home.0.join("outside");
-    fs::create_dir(&outside).unwrap();
-    let (inside, aside) = (out.join("references"), home.0.join("aside"));
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let written = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                // The export may create the directory itself in between.
-                if fs::rename(&inside, &aside).is_err() {
-                    continue;
-                }
-                if symlink(&outside, &inside).is_ok() {
-                    std::thread::yield_now();
-                    fs::remove_file(&inside).unwrap();
-                }
-                if fs::rename(&aside, &inside).is_err() {
-                    fs::remove_dir_all(&aside).unwrap();
-                }
-            }
-        });
-        let end = Instant::now() + Duration::from_secs(2);
-        let mut written = 0;
-        while Instant::now() < end {
-            written += u32::from(export::write(&exported(&files), &out).is_ok());
-        }
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        written
-    });
-    assert!(written > 0, "no export got through");
-    let escaped: Vec<_> = fs::read_dir(&outside).unwrap().collect();
-    assert!(escaped.is_empty(), "{escaped:?}");
 }
 
 #[cfg(not(feature = "migration"))]
@@ -5000,7 +4520,7 @@ async fn a_repeated_question_moves_nothing() {
 }
 
 /// The server names the four newest answers of the connection. The older one of this session is
-/// there all the same, and nobody goes on with what nobody here is known to have asked.
+/// there all the same.
 #[tokio::test]
 async fn a_session_starts_with_its_own_answers_only() {
     let desk = Desk::new(CLAUDE_LINE).await;
@@ -5009,11 +4529,7 @@ async fn a_session_starts_with_its_own_answers_only() {
     let open = desk.answered(512, true, desk.seat(1));
     let pending = ("pending".into(), String::new());
     desk.states.lock().unwrap().insert(open.clone(), pending);
-    let line = |id: &str| {
-        format!(
-            "ANSWERED request {id} answered 2026-12-28 07:00 UTC \"A -> B?\" -> request.list with this id. If you asked it, go on with what waited for it"
-        )
-    };
+    let line = |id: &str| format!("ANSWERED request {id} answered \"A -> B?\"");
     let others: Vec<String> = (513..516)
         .map(|n| desk.answered(n, true, desk.seat(2)))
         .collect();
@@ -5035,24 +4551,16 @@ async fn a_session_starts_with_its_own_answers_only() {
         (first.len(), has(&first, &mine), has(&first, &open)),
         (2, 1, 0)
     );
-    assert!(
-        first[0].contains("go on with what waited for it"),
-        "{first:?}"
-    );
+    assert_eq!(first[0], format!("ANSWERED request {mine} answered"));
     let second = told(2).await;
     assert!(others.iter().all(|id| has(&second, id) == 1) && has(&second, &mine) == 0);
     for lines in [first, second, told(3).await] {
-        let line = lines.iter().find(|l| l.contains(&strange)).unwrap();
-        assert!(
-            line.contains("A -> B?") && line.contains("not known"),
-            "{line}"
-        );
-        assert!(!line.contains("If you asked it"), "{line}");
+        assert!(lines.contains(&line(&strange)), "{lines:?}");
     }
     // Without a session nobody can say that it asked.
     let mut brief = json!({"lines":[line(&mine)]});
     asks.own_lines(&client, None, &mut brief).await;
-    assert!(brief["lines"][0].as_str().unwrap().contains("not known"));
+    assert_eq!(brief["lines"][0], line(&mine));
 }
 
 /// Something stops the listener between two of its files. The person hears of it all the same, and
@@ -5253,7 +4761,7 @@ async fn an_answer_counts_as_read_when_it_is_written_out() {
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
         "protocolVersion":"2025-06-18","capabilities":{},
         "clientInfo":{"name":"claude-code","version":"1"}}});
-    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zack_request",
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zack_read",
         "arguments":{"op":"request.list","input":{"id":request}}}});
     let waits = || desk.asks().get(request.parse().unwrap()).unwrap().is_some();
 
@@ -5428,7 +4936,7 @@ async fn say(input: &mut tokio::process::ChildStdin, line: &Value) {
 }
 fn list(id: u32, request: &str) -> Value {
     let input = json!({"op":"request.list","input":{"id":request}});
-    let mut list = tool(id, "zack_request", input);
+    let mut list = tool(id, "zack_read", input);
     list["params"]["_meta"] = json!({"claudecode/toolUseId":"toolu_5"});
     list
 }

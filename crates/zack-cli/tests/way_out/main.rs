@@ -60,9 +60,13 @@ impl Home {
         Homes::at(&self.0)
     }
     /// The part of `zack connect` that touches files. Every client has to be connected.
-    fn connect(&self, code: bool) {
+    fn connect(&self, old: bool) {
         let (homes, store) = (self.homes(), self.store());
-        let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, code).unwrap();
+        let mut launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE).unwrap();
+        if old {
+            // As versions with two sets of tools wrote it.
+            launch.args.insert(1, "--code".into());
+        }
         let receipt = Receipt::of(&store).unwrap();
         let reports = adapters::install_clients(&homes, &receipt, &launch);
         assert!(reports.iter().all(|r| r.ok()), "{reports:?}");
@@ -532,7 +536,7 @@ fn a_link_that_leads_nowhere_stays_and_is_named() {
         symlink(target, home.at(CURSOR)).unwrap();
 
         let (homes, store) = (home.homes(), home.store());
-        let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, false).unwrap();
+        let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE).unwrap();
         {
             let receipt = Receipt::of(&store).unwrap();
             let reports = adapters::install_clients(&homes, &receipt, &launch);
@@ -996,7 +1000,7 @@ fn a_file_that_was_invalid_before_stays_byte_for_byte() {
         home.write(file, text);
     }
     let store = home.store();
-    let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, false).unwrap();
+    let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE).unwrap();
     let receipt = Receipt::of(&store).unwrap();
     let reports = adapters::install_clients(&home.homes(), &receipt, &launch);
     for (file, text) in broken {

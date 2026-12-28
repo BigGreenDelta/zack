@@ -24,16 +24,15 @@ use tokio::{
     sync::{Barrier, OnceCell},
     task::JoinSet,
 };
-use zack_proto::{BASE_SKILL_MD, Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON};
-use zack_server::{auth::proof_message, keys, mcp::INLINE_LIMIT};
+use zack_proto::{BASE_SKILL_MD, Id};
+use zack_server::{auth::proof_message, keys};
 
 const FORM: &str = "application/x-www-form-urlencoded";
 const JSON: &str = "application/json";
 const CANARY: &str = "CANARY_E2E_LIVE_99281";
 const OWNER: &str = "mara@example.test";
-/// The briefing and one operation have to fit an agent's context.
-const BRIEF_LIMIT: usize = 1_500;
-const OP_LIMIT: usize = 7_500;
+/// The briefing has to fit an agent's context.
+const BRIEF_LIMIT: usize = 1_200;
 
 /// The `zack` binary of this very source tree. Cargo offers a test only the binaries
 /// of its own package, so this asks for the other one and gets a cached answer.
@@ -557,7 +556,6 @@ async fn cli_connects_and_gets_its_briefing() {
     assert_eq!(cli.field("workspace_id"), stack.ws.to_string());
 
     let skill = fs::read(cli.home.0.join(".claude/skills/zack/SKILL.md")).unwrap();
-    assert_eq!(skill.len(), 847);
     assert_eq!(skill, BASE_SKILL_MD.as_bytes());
 
     let brief = cli.run(&["prime", "--since", "last"], "").await;
@@ -691,103 +689,6 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     assert_eq!(stack.stored(CANARY).await, Vec::<String>::new());
     // The same scan does find what is stored readably.
     assert!(!stack.stored("Send the release mail").await.is_empty());
-}
-
-#[tokio::test]
-async fn an_apply_batch_commits_or_rolls_back_as_one() {
-    let stack = Stack::new().await;
-    let cli = stack.cli("Codex").await;
-    let (first, second) = (stack.issue("First").await, stack.issue("Second").await);
-    let write = |issue: &Value, expected: &str| {
-        json!({ "op": "issue.update", "input": {
-            "id": issue["id"], "expected": expected, "patch": { "priority": "urgent" } } })
-    };
-    let apply = async |writes: Value, key: &str| {
-        let args = json!({ "writes": writes, "idempotency_key": key });
-        cli.tool(&stack, "/mcp/code", "apply", args).await
-    };
-    let state = || async {
-        let mut counts = vec![];
-        for sql in [
-            "SELECT sync_seq FROM workspaces WHERE id=$1",
-            "SELECT sum(rev)::bigint FROM issues WHERE workspace_id=$1",
-            "SELECT count(*) FROM issues WHERE workspace_id=$1 AND priority='urgent'",
-            "SELECT count(*) FROM audit_events WHERE workspace_id=$1",
-            "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1",
-        ] {
-            counts.push(stack.count(sql).await);
-        }
-        counts
-    };
-    let before = state().await;
-    assert_eq!(before[2], 0);
-    let key = "e2e-atomic-apply-01";
-    let stale = json!([write(&first, "1"), write(&second, "7")]);
-    let (result, failed) = apply(stale, key).await;
-    assert_eq!(result["isError"], true);
-    let error = &failed["error"];
-    assert_eq!(error["code"], "stale_revision", "{failed}");
-    assert_eq!(error["current_rev"], "1");
-    let message = text(&error["message"]);
-    assert!(
-        message.starts_with("writes[1] (issue.update):")
-            && message.ends_with("Nothing was applied."),
-        "{message}"
-    );
-    assert_eq!(state().await, before, "no row, event, receipt or sequence");
-
-    // The same two writes with the right revision, under the same unused key.
-    let good = json!([write(&first, "1"), write(&second, "1")]);
-    let (result, done) = apply(good.clone(), key).await;
-    assert_eq!(result["isError"], false, "{done}");
-    let after = state().await;
-    // One transaction is one step for every replica.
-    assert_eq!((after[0], after[2]), (before[0] + 1, 2));
-    assert_eq!(done["results"][0]["seq"], done["results"][1]["seq"]);
-    assert_eq!(apply(good, key).await.1, done, "a retry repeats the answer");
-    assert_eq!(state().await, after);
-}
-
-#[tokio::test]
-async fn catalogs_are_frozen_and_every_operation_fits() {
-    let stack = Stack::new().await;
-    let cli = stack.cli("Codex").await;
-    for (path, catalog, bytes) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_918),
-        ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830),
-    ] {
-        let reply = cli.rpc(&stack, path, "tools/list", json!({})).await;
-        let result = reply
-            .strip_prefix(r#"{"jsonrpc":"2.0","id":1,"result":"#)
-            .and_then(|r| r.strip_suffix('}'))
-            .unwrap();
-        println!("BYTES {path} tools/list: {}", result.len());
-        assert_eq!((result.len(), result), (bytes, catalog));
-    }
-
-    let (mut rest, mut mcp) = (vec![], vec![]);
-    for op in zack_proto::OPERATIONS {
-        let page = stack
-            .get(&format!("/api/v1/ops?name={}", op.name))
-            .await
-            .is(200);
-        assert_eq!(page.json()["data"]["items"][0]["name"], op.name);
-        rest.push((page.body.len(), op.name));
-        if op.group.is_none() {
-            continue;
-        }
-        let args = json!({ "op": "ops", "input": { "name": op.name } });
-        let (result, value) = cli.tool(&stack, "/mcp", "zack_workspace", args).await;
-        assert_eq!(value["data"]["items"][0]["name"], op.name, "offloaded");
-        mcp.push((result.to_string().len(), op.name));
-    }
-    assert_eq!((rest.len(), mcp.len()), (58, 55));
-    rest.sort();
-    mcp.sort();
-    println!("BYTES largest ops over REST: {:?}", &rest[rest.len() - 5..]);
-    println!("BYTES largest ops over MCP: {:?}", &mcp[mcp.len() - 5..]);
-    assert!(rest.last().unwrap().0 < OP_LIMIT);
-    assert!(mcp.last().unwrap().0 <= INLINE_LIMIT);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

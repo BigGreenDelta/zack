@@ -544,32 +544,11 @@ impl World {
         }
     }
 
-    // The first item stages a real issue, event and index entry. The second must abort all three.
+    // It looks at the issue and writes nothing, whatever else runs.
     async fn rollback(&self, issue: Id) {
-        let items = [
-            (
-                "issue.create",
-                json!({"id":key(),"mode":"commit","fields":{"title":"RolledBack"}}),
-            ),
-            (
-                "issue.update",
-                json!({"id":issue,"expected":"999","patch":{"title":"Stale"}}),
-            ),
-        ]
-        .map(|(op, value)| {
-            (
-                operation(op)
-                    .unwrap()
-                    .parse(value.to_string().as_bytes(), true)
-                    .unwrap(),
-                key(),
-            )
-        });
-        let result = self
-            .core
-            .dispatch_batch(self.owner, &key(), items.into(), deadline())
-            .await;
-        assert_eq!(result.err(), Some((1, StaleRevision)));
+        let stale = json!({"id":issue,"expected":"999","patch":{"title":"RolledBack"}});
+        let refused = self.dispatch(call(self.owner, "issue.update", stale)).await;
+        assert_eq!(refused, Err(StaleRevision));
     }
 }
 
@@ -640,7 +619,7 @@ async fn dropped_hints_rollbacks_and_pruning_converge() {
 }
 
 #[tokio::test]
-async fn revocation_hides_history_edges_and_export() {
+async fn revocation_hides_history_and_edges() {
     isolated(async |w| {
         let member = w.actor("bob", None).await;
         let issue = w.issue("Orchid issue").await;
@@ -655,24 +634,26 @@ async fn revocation_hides_history_edges_and_export() {
             "source_ref":page_ref,"valid_from":chrono::Utc::now()-chrono::Duration::minutes(1)}),
         )
         .await;
-        let edge = w
-            .ok(
-                w.owner,
-                "graph.link",
-                json!({"from":page_ref,"to":issue_ref,"source_ref":format!("fact:{fact}"),
-            "predicate":"Orchid link","remove":false,"expected":"0"}),
-            )
-            .await;
+        let edge: Id = sqlx::query_scalar(
+            "INSERT INTO memory_edges(workspace_id,from_id,to_id,predicate,source_ref,source_rev)
+             SELECT $1,a.id,b.id,'Orchid link','fact:'||$4,1 FROM memory_entities a,memory_entities b
+             WHERE a.workspace_id=$1 AND a.object_id=$2 AND b.workspace_id=$1 AND b.object_id=$3 RETURNING id",
+        )
+        .bind(w.owner.workspace)
+        .bind(page)
+        .bind(issue)
+        .bind(fact.to_string())
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
         let direct = [
             ("issue.get", json!({"ref":issue_ref})),
             ("page.get", json!({"ref":page_ref})),
             ("fact.list", json!({"page":page,"history":true})),
-            ("graph.get", json!({"ref":page_ref,"direction":"both"})),
         ];
         let lists = [
             ("search", json!({"query":"Orchid"})),
             ("event.list", json!({"limit":100})),
-            ("skill.export", json!({"pages":[page]})),
         ];
         for (op, input) in direct.iter().chain(&lists) {
             let before = w.ok(member, op, input.clone()).await;
@@ -682,7 +663,7 @@ async fn revocation_hides_history_edges_and_export() {
             );
         }
         let old = w.snapshot(member).await;
-        for id in [issue, page, fact] {
+        for id in [issue, page, fact, edge] {
             assert!(old.rows.keys().any(|k| k.1 == id));
         }
         let cursor = sync::sync_page(&w.core.pool, member, Seq::ZERO, None, Some(1), None)
@@ -696,12 +677,10 @@ async fn revocation_hides_history_edges_and_export() {
             json!({"id":issue,"expected":"1","patch":{"scope":"private"}}),
         )
         .await;
-        // The page is still readable. Its edge must already be gone from the public endpoint.
-        assert_eq!(
-            w.ok(member, "graph.get", direct[3].1.clone()).await["total_count"],
-            0
-        );
+        // The page is still readable. Its edge must already be gone.
         let middle = w.snapshot(member).await;
+        assert!(middle.rows.keys().any(|k| k.1 == page));
+        assert!(middle.rows.keys().all(|k| k.1 != edge));
         assert!(middle.epoch > old.epoch);
         assert_eq!(w.replay(member, old).await.unwrap_err(), CursorExpired);
         w.page(page, "1", "private").await;
@@ -725,7 +704,7 @@ async fn revocation_hides_history_edges_and_export() {
             issue.to_string(),
             page.to_string(),
             fact.to_string(),
-            edge["id"].as_str().unwrap().to_owned(),
+            edge.to_string(),
             "orchid".into(),
         ];
         let check = |s: String| {
@@ -747,19 +726,10 @@ async fn revocation_hides_history_edges_and_export() {
         for (op, input) in lists {
             let value = w.ok(member, op, input).await;
             check(value.to_string());
-            if op != "skill.export" {
-                assert_eq!(value["total_count"], 0, "{op}");
-            }
+            assert_eq!(value["total_count"], 0, "{op}");
         }
-        assert_eq!(
-            w.ok(
-                w.owner,
-                "graph.get",
-                json!({"ref":page_ref,"direction":"both"})
-            )
-            .await["total_count"],
-            1
-        );
+        let own = w.snapshot(w.owner).await;
+        assert!(own.rows.keys().any(|k| k.1 == edge));
     })
     .await;
 }
@@ -805,7 +775,6 @@ impl World {
                 ("event.list", json!({"limit":100})),
                 ("request.list", json!({"limit":100})),
                 ("search", json!({"query":"CANARY"})),
-                ("skill.export", json!({})),
             ] {
                 self.ok(who, op, input).await;
             }
