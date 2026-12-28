@@ -9,7 +9,7 @@ use crate::state::{Act, State};
 use crate::theme::Tokens;
 use rune::{El, Span, TextEdit, TextStyle, col, el, row as line, text_input};
 use rune_highlights::{Highlighter, Lang};
-use rune_mermaid::{DiagramStyle, FlowchartGeometry};
+use rune_mermaid::{DiagramStyle, FlowchartGeometry, Hover};
 use std::cell::RefCell;
 
 /// A block on its way to another place.
@@ -77,7 +77,7 @@ fn dress(s: &State, e: El, text: &str, style: TextStyle, at: Option<(usize, usiz
             }
             Style::Code => {
                 let size = (style.size - 2.0).max(11.0);
-                spans.push(Span::new(a, b).mono().size(size).bg(t.plate, 3.0));
+                spans.push(Span::new(a, b).mono().size(size).bg(t.plate, 1.5));
             }
             Style::Link(_) => spans.push(Span::new(a, b).color(t.accent.ink).underline(t.line2)),
             Style::Page(slug) => {
@@ -267,14 +267,24 @@ pub fn dispute(s: &State, at: Option<u64>) -> Vec<El> {
 }
 
 /// Space above and below what the block shows.
-fn space(b: &Block, first: bool) -> (f32, f32) {
-    match b.kind {
-        Part::Heading(_) => (if first { 0.0 } else { 16.0 }, 6.0),
+fn space(b: &Block, prev: Option<&Block>) -> (f32, f32) {
+    let (above, below): (f32, f32) = match b.kind {
+        Part::Heading(_) => (if prev.is_none() { 0.0 } else { 16.0 }, 6.0),
         ref k if k.is_item() => (1.0, 1.0),
         Part::Quote => (0.0, 12.0),
         _ if b.kind.is_verbatim() => (2.0, 14.0),
         _ => (0.0, 12.0),
-    }
+    };
+    // Items stand close together, what follows the list does not.
+    let list = prev.is_some_and(|p| p.kind.is_item() && p.depth >= b.depth);
+    let kind = |b: &Block| std::mem::discriminant(&b.kind);
+    let after = list && prev.is_some_and(|p| p.depth == b.depth && kind(p) != kind(b));
+    let apart = match b.kind {
+        ref k if !k.is_item() && list => 11.0,
+        _ if after => 8.0,
+        _ => 0.0,
+    };
+    (above.max(apart), below)
 }
 
 /// The marker in front of the text.
@@ -374,8 +384,8 @@ pub fn row(s: &State, b: &Block, n: usize) -> El {
     };
     let done = matches!(b.kind, Part::Check(true));
     let body = if done { body.opacity(0.6) } else { body };
-    let first = n == 0;
-    let (above, below) = space(b, first);
+    let prev = n.checked_sub(1).and_then(|n| s.wiki.ed.doc.blocks.get(n));
+    let (above, below) = space(b, prev);
     let picked = s.wiki.ed.picked.is_some() && s.wiki.ed.range().is_some_and(|r| r.contains(&n));
     let mut words = line().key(format!("words-{id}")).w_full().radius(4.0);
     if picked {
@@ -446,7 +456,7 @@ pub fn row(s: &State, b: &Block, n: usize) -> El {
 }
 
 /// A block of an earlier version. `new` when that version brought it.
-pub fn still(s: &State, b: &Block, new: bool) -> El {
+pub fn still(s: &State, b: &Block, prev: Option<&Block>, new: bool) -> El {
     let t = &s.t;
     let text = b.plain();
     let words = |style: TextStyle| {
@@ -459,7 +469,7 @@ pub fn still(s: &State, b: &Block, new: bool) -> El {
         k if k.is_verbatim() => plate(t).child(para(&text, CODE, t.ink)),
         _ => words(READ),
     };
-    let (above, below) = space(b, false);
+    let (above, below) = space(b, prev);
     let mut e = line()
         .ml(24.0 * b.depth as f32)
         .children(marker(s, b, false))
@@ -588,6 +598,8 @@ fn table(s: &State, b: &Block, here: bool) -> El {
     col().child(grid).child(tools)
 }
 
+/// Width a diagram has in the reading column.
+const ROOM: f32 = 582.0;
 fn figure(s: &State, b: &Block) -> El {
     let t = &s.t;
     let id = b.id;
@@ -615,9 +627,8 @@ fn figure(s: &State, b: &Block) -> El {
         style.note_fill = t.plate;
         style.note_border = t.line2;
         style.font = MEDIUM;
-        style.max_width = 614.0;
         // Tight ranks, so the words keep their full size inside the reading column.
-        let style = style.flowchart_geometry(
+        let mut style = style.flowchart_geometry(
             FlowchartGeometry::default()
                 .rect_min_size([48.0, 34.0])
                 .rect_padding([10.0, 7.0])
@@ -625,11 +636,29 @@ fn figure(s: &State, b: &Block) -> El {
                 .node_spacing(22.0)
                 .rank_spacing(23.0),
         );
-        match rune_mermaid::try_render(&b.plain(), &style) {
-            Ok(d) => col()
-                .items_center()
-                .mt(-6.0)
-                .child(d.role("image").label("Flow diagram")),
+        let ink = t.ink;
+        let mut draw = |wide: f32| {
+            style.max_width = wide;
+            rune_mermaid::try_render_drawing(&b.plain(), &style, Hover::Edges, ink)
+        };
+        // One a little too wide shrinks. A wider one keeps its size and scrolls from its start.
+        let drawn = match draw(8192.0) {
+            Ok(d) if d.size[0] > ROOM && d.size[0] < ROOM / 0.8 => draw(ROOM),
+            d => d,
+        };
+        match drawn {
+            Ok(d) => line()
+                .key(format!("diagram-{id}"))
+                .scroll_x()
+                .child(gap())
+                .child(
+                    d.el.px(16.0)
+                        .pt(6.0)
+                        .pb(16.0)
+                        .role("image")
+                        .label("Diagram"),
+                )
+                .child(gap()),
             // Never pretend: say that this is not the diagram, and why.
             Err(e) => {
                 words = Some(format!("Not a diagram yet: {e}"));

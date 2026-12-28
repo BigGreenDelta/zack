@@ -187,6 +187,16 @@ fn undo_gives_every_byte_back() {
     .check();
 }
 
+#[test]
+fn an_edit_leaves_odd_nesting_elsewhere_alone() {
+    let odd = "* *\n    code\n\nEnd";
+    let mut e = Editor::open(odd);
+    let last = e.doc.blocks.last().unwrap().id;
+    e.pick(last, last);
+    e.duplicate();
+    assert_eq!(e.doc.markdown(), format!("{odd}\n\nEnd"));
+}
+
 #[tear_pbt::test]
 fn blocks_far_from_an_edit_keep_their_bytes() {
     property(gens::tuple((page(), ops())), |_, (src, ops)| {

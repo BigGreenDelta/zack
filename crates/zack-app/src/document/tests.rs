@@ -268,6 +268,18 @@ fn a_fence_grows_around_what_is_typed_into_it() {
 }
 
 #[test]
+fn markup_that_becomes_words_stays_its_own_block() {
+    let mut d = Doc::parse("- one\n  more\n<!-- note -->\n\nEnd");
+    d.blocks[1].set_plain("words");
+    assert_eq!(d.markdown(), "- one\n  more\n\nwords\n\nEnd");
+    let mut above = Doc::parse("<!-- note -->\n    code\n");
+    above.blocks[0].set_plain("words");
+    assert_eq!(above.markdown(), "words\n\n    code\n");
+    d.blocks[1].set_plain("<!-- other -->");
+    assert_eq!(d.markdown(), "- one\n  more\n<!-- other -->\n\nEnd");
+}
+
+#[test]
 fn issue_lists_are_paragraphs_of_references() {
     let d = Doc::parse("{Z-1}\n{Z-22}\n\nSee {Z-1}\n\n{x}");
     assert_eq!(d.blocks[0].issues(), Some(vec!["Z-1", "Z-22"]));
@@ -303,10 +315,12 @@ fn edits_of_different_blocks_both_survive() {
         assume!(shape(&mine) == doc.blocks.len() && shape(&theirs) == doc.blocks.len());
         let (md, clashes) = merge(&src, &mine, &theirs);
         let both = edit(&[(a, "Mein"), (b, "Dein")]);
-        // Behind a fence nobody closed, the merge leaves a blank line.
+        // Behind a fence nobody closed, the merge leaves a blank line. So does an edit above an
+        // empty item, which could not stand there without one until the other edit filled it.
         let open = |n: usize| {
             let x = &doc.blocks[n];
             matches!(x.kind, Kind::Code(_)) && !x.tail.contains(['`', '~'])
+                || x.kind.is_item() && x.text.is_empty()
         };
         let open = open(a) || open(b);
         let lines = |s: &str| -> Vec<String> {

@@ -133,6 +133,34 @@ fn a_page_is_written_without_leaving_the_keyboard() {
     );
 }
 
+/// A slow machine hands over several keys before it draws again.
+#[test]
+fn keys_that_come_faster_than_frames_are_all_kept() {
+    let text = "Eins\n- one\n\ttwo\n\n\n[] do\n\n> said\n\n# Head\nend";
+    let want = "Eins\n\n- one\n  - two\n\n- [ ] do\n\n> said\n\n# Head\n\nend";
+    for at_once in [1, 2, 3, 7, 1000] {
+        let mut ui = Ui::of("");
+        ui.enter(0);
+        for keys in text.chars().collect::<Vec<_>>().chunks(at_once) {
+            for c in keys {
+                let key = match c {
+                    '\n' => Key::Enter,
+                    '\t' => Key::Tab,
+                    c => Key::Text(c.to_string()),
+                };
+                ui.0.key(KeyEvent {
+                    key,
+                    mods: Mods::default(),
+                });
+            }
+            ui.1 += 1.0 / 60.0;
+            ui.0.frame(ui.1);
+        }
+        ui.frames();
+        assert_eq!(ui.md(), want, "{at_once} keys a frame");
+    }
+}
+
 #[test]
 fn undo_goes_back_to_the_first_byte_and_redo_returns() {
     let mut ui = Ui::of(PAGE);
@@ -147,6 +175,29 @@ fn undo_goes_back_to_the_first_byte_and_redo_returns() {
         ui.cmd('y');
     }
     assert_eq!(ui.md(), after);
+}
+
+#[test]
+fn the_first_save_of_a_new_page_leaves_caret_and_menu_alone() {
+    for mark in ["/", "[["] {
+        let mut ui = Ui::of("");
+        ui.click("new-page");
+        ui.write("Zahlungen\nHello\n");
+        ui.write(mark);
+        for n in 0..90 {
+            ui.1 += 1.0 / 60.0;
+            if n == 20 {
+                // Every timer is due, the one that saves as well.
+                ui.0.update(|s, tx| _ = s.poll(f64::MAX, tx));
+            }
+            ui.0.frame(ui.1);
+            assert!(ui.0.find("caret-menu").is_some(), "{mark} frame {n}");
+        }
+        assert_eq!(ui.0.state.page, "zahlungen");
+        assert!(!ui.0.state.wiki_unsaved());
+        ui.write("x");
+        assert_eq!(ui.md(), format!("Hello\n\n{mark}x"));
+    }
 }
 
 #[test]

@@ -109,6 +109,8 @@ pub struct Before {
 pub struct Wiki {
     /// Slug of the page in the editor.
     pub page: String,
+    /// Counts the pages opened. The address of a page changes with its first title, this does not.
+    pub opened: u64,
     pub ed: Editor,
     pub title: TextEdit,
     /// What the server or its queue has of our text, or what a kept edit started from.
@@ -224,6 +226,7 @@ impl State {
         let mine = id.and_then(|id| kept.get(id)).cloned();
         self.wiki = Wiki {
             page: p.id.clone(),
+            opened: self.wiki.opened + 1,
             kept,
             ..Wiki::default()
         };

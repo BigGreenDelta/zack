@@ -512,6 +512,12 @@ fn leaves(s: &str) -> Vec<Leaf> {
     out
 }
 
+/// Markup that a person turned into words. It no longer stands on its own.
+fn became_words(b: &Block) -> bool {
+    let plain = matches!(b.kind, Kind::Text | Kind::Raw);
+    b.made && plain && Doc::parse(&format!("x\n{}", b.text)).blocks.len() == 1
+}
+
 impl Doc {
     pub fn parse(s: &str) -> Self {
         let mut doc = Self {
@@ -660,7 +666,8 @@ impl Doc {
                     Kind::Text | Kind::Table | Kind::Raw => false,
                 };
                 let next = a.tail.matches('\n').count() == 1;
-                open && !apart && a.made && !a.text.is_empty() && next
+                let near = !apart && !a.text.is_empty() && next;
+                near && (open && (a.made || became_words(b)) || became_words(a))
             });
             // What stood behind an empty block in the same line goes below it once that has words.
             if let Some(a) = above

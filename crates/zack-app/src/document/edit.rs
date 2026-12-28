@@ -1277,7 +1277,25 @@ impl Editor {
     }
     /// Blocks whose parent is gone move up until they have one.
     fn repair(&mut self, steps: usize) {
-        for n in 0..self.doc.blocks.len() {
+        // Only what the last steps changed, and what stood nested below that, can have another
+        // parent now. However odd the rest of the page is, it stays as it was written.
+        let all = self.doc.blocks.len();
+        let done = self.undo.get(steps..).unwrap_or_default();
+        let known = !done.is_empty() && self.undo.len() < STEPS;
+        let (from, to) = if known {
+            // Every step moves what stands below it, also what a step before it changed.
+            let (mut from, mut to) = (all, 0);
+            for s in done {
+                (from, to) = (from.min(s.at), to.max(s.at + s.old.len()));
+                to = to - s.old.len() + s.new.len();
+            }
+            let to = to.min(all);
+            let rest = self.doc.blocks[to..].iter();
+            (from, to + rest.take_while(|b| b.depth > 0).count())
+        } else {
+            (0, all)
+        };
+        for n in from..to {
             // Once to a parent and once to its column. An item behind another marker in the same line,
             // as in `* *`, has no column of its own to move to.
             for _ in 0..2 {

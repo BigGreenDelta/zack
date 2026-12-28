@@ -293,10 +293,15 @@ fn tree(s: &State) -> El {
 
 /// The reading column. Rows are as wide as the window, so a drag finds them beside the text too.
 fn column(e: El) -> El {
-    row()
-        .w_full()
-        .justify_center()
-        .child(e.grow(1.0).w(0.0).min_w(0.0).max_w(680.0).px(32.0))
+    row().w_full().justify_center().child(
+        col()
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0)
+            .max_w(680.0)
+            .px(32.0)
+            .child(e),
+    )
 }
 
 fn page(s: &State, p: &Page) -> El {
@@ -307,7 +312,7 @@ fn page(s: &State, p: &Page) -> El {
             .w_full()
             .virtual_rows(n + 2, 37.0, page_key, page_row);
     col()
-        .key(format!("doc-{}", p.id))
+        .key(format!("doc-{}", s.wiki.opened))
         .min_h(0.0)
         .role("document")
         .label(name(s, p))
@@ -585,10 +590,10 @@ fn version_page(s: &State) -> El {
                 let title = h.list.get(*n).map(|v| v.title.clone()).unwrap_or_default();
                 column(col().pt(36.0).pb(20.0).child(para(title, PAGE, s.t.ink)))
             }
-            Some(i) => doc
-                .blocks
-                .get(i)
-                .map_or_else(el, |b| block::still(s, b, new.contains(&i))),
+            Some(i) => doc.blocks.get(i).map_or_else(el, |b| {
+                let prev = i.checked_sub(1).and_then(|i| doc.blocks.get(i));
+                block::still(s, b, prev, new.contains(&i))
+            }),
         }
     };
     let rows = col()

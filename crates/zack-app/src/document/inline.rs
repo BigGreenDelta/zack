@@ -86,6 +86,15 @@ pub fn marks(text: &str) -> Vec<Mark> {
                 });
                 continue;
             }
+            // A backslash at the end of a line breaks it and is not part of the text.
+            Event::HardBreak if text[r.clone()].starts_with('\\') => {
+                out.push(Mark {
+                    all: r.start..r.start + 1,
+                    inner: r.start..r.start,
+                    style: Style::Escape,
+                });
+                continue;
+            }
             Event::Text(t) => {
                 if text[r.clone()].starts_with('&') && **t != text[r.clone()] {
                     out.push(Mark {
@@ -233,6 +242,7 @@ mod tests {
             "see https://a.b/c.",
             "https://a.b/c=https://a.b/c:Link(\"https://a.b/c\")",
         );
+        case("a\\\nb  \nc", "\\=:Escape");
         case("a &amp; b", "&amp;=:Entity(\"&\")");
         case("2 * 3 * 4 and snake_case_name", "");
         assert_eq!(
