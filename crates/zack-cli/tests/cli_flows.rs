@@ -18,7 +18,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Output, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use system::{CLOSE_FILE, CLOSE_FOLDER, EXE, chmod, mode, symlink, unlink_folder};
