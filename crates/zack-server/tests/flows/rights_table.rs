@@ -88,6 +88,7 @@ impl World {
             "machine",
             "session",
             "file",
+            "old file",
         ]
         .map(|name| (name, Id::new_v4()))
         .into();
@@ -113,7 +114,7 @@ impl World {
             ),
             (
                 "page.save",
-                json!({"id":id("page"),"expected":"0","slug":"hers","title":hers("page", ME),"markdown":hers("text", ME),"purpose":"knowledge","scope":"private"}),
+                json!({"id":id("page"),"expected":"0","slug":"hers","title":hers("page", ME),"markdown":format!("{} [plan](/api/v1/files/{})", hers("text", ME), id("old file")),"purpose":"knowledge","scope":"private"}),
             ),
             (
                 "fact.record",
@@ -178,6 +179,15 @@ impl World {
             .await
             .is(200);
         }
+        // A file of version 1. Only her page links to it.
+        sqlx::query(
+            "WITH f AS (INSERT INTO files(workspace_id,id,name,mime,size,data,owner_only,created_by)
+               VALUES($1,$2,'plan.txt','text/plain',octet_length($3),$3,false,$4))
+             INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+               VALUES($1,'v1','file',$2::text,'file:'||$2::text,'')",
+        )
+        .bind(lab.ws).bind(id("old file")).bind(hers("oldfile", ME).into_bytes()).bind(noor.id)
+        .execute(&lab.pool).await.unwrap();
         let collection = json!({"id":id("collection"),"expected":"0","slug":"hers","purpose":hers("keys", ME),"visible_to":[],"writers":[],"approvers":[noor.id]});
         lab.browser_op(&noor.cookie, "key.collection", &collection)
             .await
@@ -993,6 +1003,8 @@ GET /attachments/{file} hers: 404 200 404 404 401
 GET /attachments/{file} hers in the browser: 404 200 404 404 401
 PUT /attachments/{file} on her issue: 404 200 404 404 401
 DELETE /attachments/{file} hers: 404 200 404 404 401
+GET /api/v1/files/{file} hers: 404 200 404 404 401
+GET /api/v1/files/{file} hers in the browser: 404 200 404 404 401
 GET /originals/{page} hers: 404 200 404 404 401
 GET /originals/{page} hers in the browser: 404 200 404 404 401
 PUT /originals/{page} hers: 404 400 404 403 401
@@ -1432,6 +1444,10 @@ fn ways(w: &World) -> Vec<Way> {
         format!("/attachments/{}", id("file")),
         none(),
     );
+    for (by, what) in [(App, "hers"), (Page, "hers in the browser")] {
+        let path = format!("/api/v1/files/{}", id("old file"));
+        add("GET", "/api/v1/files/{file}", by, what, path, none());
+    }
     add(
         "GET",
         "/originals/{page}",
