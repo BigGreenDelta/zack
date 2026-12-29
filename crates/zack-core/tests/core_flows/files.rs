@@ -37,8 +37,46 @@ async fn files_follow_the_original_parent_even_if_someone_copies_the_link() {
     w.ok(w.bob, "file.get", get.clone()).await;
     w.narrow(&issue, "private").await;
     assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
-    w.policy(w.bob_agent, json!({"commit":false})).await;
-    assert_eq!(w.err(w.bob_agent, "file.add", small()).await, Forbidden);
+}
+
+#[tokio::test]
+async fn an_agent_waiting_for_approval_can_attach_to_suggestions_and_comments() {
+    let w = World::new().await;
+    w.policy(w.ada_agent, json!({"commit":false})).await;
+    let source = w.issue(w.ada, "Source").await;
+    let issue = w.issue(w.ada, "Shared").await;
+    let upload = w.ok(w.ada_agent, "file.add", small()).await;
+    let get = json!({"id":upload["id"]});
+    assert_eq!(w.err(w.ada_agent, "file.get", get.clone()).await, NotFound);
+    let suggestion = w
+        .ok(
+            w.ada_agent,
+            "issue.update",
+            json!({"id":issue["id"],"expected":"1","patch":{"body":upload["markdown"]},
+                "evidence":proof(s(&source["id"]))}),
+        )
+        .await;
+    assert_eq!(suggestion["type"], "proposal");
+    w.ok(w.ada_agent, "file.get", get.clone()).await;
+    w.ok(w.ada, "file.get", get.clone()).await;
+    // Even a comment from the same connection cannot publish the pending file.
+    let second = w.ok(w.ada_agent, "file.add", small()).await;
+    let body = format!("{} {}", s(&upload["markdown"]), s(&second["markdown"]));
+    w.ok(
+        w.ada_agent,
+        "issue.comment",
+        json!({"id":id(),"issue":issue["id"],"body":body}),
+    )
+    .await;
+    w.ok(w.bob, "file.get", json!({"id":second["id"]})).await;
+    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
+    w.ok(
+        w.ada,
+        "proposal.resolve",
+        json!({"id":suggestion["value"]["id"],"expected":"1","decision":"approve"}),
+    )
+    .await;
+    w.ok(w.bob, "file.get", get).await;
 }
 
 #[tokio::test]
