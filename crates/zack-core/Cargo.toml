@@ -21,3 +21,5 @@ base64.workspace = true
 hex.workspace = true
 zeroize.workspace = true
 tracing.workspace = true
+# The merge of two texts of a page reads Markdown as the app does. The same revision as there.
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
