@@ -35,7 +35,7 @@ Whatever opens a way in starts closed, or open to one person. [Access](docs/acce
 
 A report about one of these limits is welcome if you found a way to make it smaller.
 
-`zack disconnect` ends the sign-ins of a computer at the server, so a copied file stops working too. You can also sign out a computer or an agent from anywhere, on the start page of your server.
+`zack disconnect` ends the sign-ins of a computer at the server, so a copied file stops working too. You can also sign out a computer or an agent from anywhere, on the start page of your server, or press **Disconnect** at the agent in the app.
 
 ## In detail
 

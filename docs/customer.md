@@ -10,7 +10,7 @@ A customer calls because something does not work. They open a link and show you 
 
 **Your agent** may look too, if you tick that and the customer allows it on their page. Then its pictures go to the provider of that agent.
 
-**Stop:** either side presses **End**, or the customer closes the page.
+**Stop:** either side presses **End**, or the customer closes the page. You can also end it under **Access**.
 
 Before you start, an owner or admin sets the company name that customers read. The customer also sees the real address of your server. Tell them to check it, because somebody else can run a Zack too.
 

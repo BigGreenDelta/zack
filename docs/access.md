@@ -11,7 +11,7 @@
 </picture>
 </p>
 
-**End** closes it at the first press. Removing a computer asks once more.
+**End** closes it at the first press. To remove a computer, open the menu ⋯ of its row. That asks once more.
 
 Nothing is opened on this page without you. Whatever gives an agent or a person a way in starts closed, or open to you alone, and is opened in the browser or at the computer itself. An agent cannot do that.
 
