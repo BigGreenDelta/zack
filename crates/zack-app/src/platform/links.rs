@@ -571,8 +571,8 @@ mod tests {
             |s, tx| {
                 let first = crate::model::CrmKind::Contact;
                 let first = crate::model::RecordId::new(first, &*s.db.contacts[0].id);
-                s.run(Act::Crm(CrmAct::Open(first)), tx);
-                let name = Do::Edit("name".into());
+                s.run(Act::Crm(CrmAct::Open(first.clone())), tx);
+                let name = Do::Edit(first, "role".into());
                 s.run(Act::Crm(CrmAct::Record(name)), tx);
                 s.crm.record.text = rune::TextEdit::new("Mine");
             },

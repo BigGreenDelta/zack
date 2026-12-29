@@ -578,12 +578,12 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
         s.db.notes.retain(|n| !n.is_about(&silent));
     });
     let projects: Vec<_> = ui.s().db.projects.iter().map(|p| p.name.clone()).collect();
-    let check = |ui: &Ui, prefix: &str, marks: usize| {
+    let check = |ui: &Ui, contacts: bool, marks: usize| {
         let all = ui.0.elements();
         let mut seen: Vec<(String, Vec<f32>)> = vec![];
         let mut names = vec![];
         for r in all.iter().filter(|e| e.role == "option") {
-            let Some(key) = r.key.as_deref().filter(|k| k.starts_with(prefix)) else {
+            let Some(key) = r.key.as_deref().filter(|k| k.starts_with("row-")) else {
                 continue;
             };
             let inside = format!("{}/", r.path);
@@ -602,20 +602,20 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
             assert_eq!(at, &seen[0].1, "{key} beside {}", seen[0].0);
         }
         assert!(names.iter().all(|x| *x == names[0]), "{names:?}");
-        assert_eq!(names.is_empty(), prefix == "crm-");
+        assert_eq!(names.is_empty(), contacts);
     };
     for size in [SIZE, (960.0, 600.0)] {
         ui.0.set_viewport(size, 1.0);
         ui.keys("ga");
         ui.settle();
-        check(&ui, "row-", 2);
+        check(&ui, false, 2);
         let project = ui.s().db.contacts[0].project.clone();
         ui.0.update(|s, tx| {
             s.run(Act::OpenProject(project), tx);
             s.run(Act::Contact(ContactAct::Tab(true)), tx);
         });
         ui.settle();
-        check(&ui, "crm-", 1);
+        check(&ui, true, 1);
     }
 }
 

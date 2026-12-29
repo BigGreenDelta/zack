@@ -57,8 +57,8 @@ fn everything_that_can_be_opened_can_be_taken_away() {
     );
     assert_eq!(last(On::Project("checkout".into())), "Archive project");
     assert_eq!(last(On::Page("payments".into())), "Archive");
-    let lena = RecordId::new(CrmKind::Contact, "lena");
-    assert_eq!(last(On::Records(vec![lena])), "Remove");
+    let ott = s.db.companies[3].id.clone();
+    assert_eq!(last(On::Customers(vec![ott])), "Remove");
     let done = s.db.issues.iter().find(|i| i.st == St::Done).unwrap();
     assert!(!names(s, &one(&done.id)).contains(&"Cancel issue".into()));
 }

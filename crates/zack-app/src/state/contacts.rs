@@ -1,5 +1,5 @@
-//! The contacts of a project, which are the list of contacts with only its own, and what one typed
-//! line says about somebody.
+//! The contacts of a project, which are the list of customers with only its own, and what a typed
+//! line says about a day.
 use super::*;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc, Weekday};
 
@@ -19,17 +19,6 @@ pub struct Contacts {
     pub on: bool,
 }
 
-/// What one typed or pasted line says about a contact.
-#[derive(Debug, Default, PartialEq)]
-pub struct Line {
-    pub name: String,
-    pub company: String,
-    pub email: String,
-    pub phone: String,
-    /// What is not clearly one of the above. Nothing that was typed gets lost.
-    pub rest: Vec<String>,
-}
-
 pub(super) fn is_email(w: &str) -> bool {
     w.split_once('@').is_some_and(|(a, b)| {
         !a.is_empty() && !b.contains('@') && b.contains('.') && !b.starts_with('.')
@@ -46,7 +35,7 @@ fn is_date(p: &str) -> bool {
 }
 /// A phone number that cannot be read as anything else, without the word in front of it. A bare
 /// number could be an order or a postcode, so it takes a "+", a "0" or gaps.
-fn phone(p: &str) -> Option<&str> {
+pub(super) fn phone(p: &str) -> Option<&str> {
     const LABELS: [&str; 9] = [
         "tel", "phone", "telefon", "fon", "mobile", "mobil", "cell", "handy", "t",
     ];
@@ -78,131 +67,6 @@ fn phone(p: &str) -> Option<&str> {
         || (count >= 7 && number.contains([' ', '-', '/', '.']));
     (whole && shape && clear && (6..=15).contains(&count) && !is_date(number)).then_some(p.trim())
 }
-/// Whether a legal form stands behind the first word. The short ones are ordinary letters in some
-/// language, so they count only as a company writes them: "Example AG", "Example e.V.".
-fn is_company(p: &str) -> bool {
-    const FORMS: [&str; 11] = [
-        "gmbh", "mbh", "ohg", "gbr", "kgaa", "inc", "llc", "ltd", "corp", "plc", "srl",
-    ];
-    const SHORT: [&str; 12] = [
-        "AG", "KG", "UG", "SE", "SA", "BV", "NV", "OY", "AB", "eG", "eV", "eK",
-    ];
-    let words: Vec<&str> = p
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|w| !w.is_empty())
-        .collect();
-    (1..words.len()).any(|n| {
-        let bare = words[n].replace('.', "");
-        FORMS.contains(&bare.to_lowercase().as_str())
-            || SHORT.contains(&bare.as_str())
-            || (n > 1 && words[n - 1] == "&" && bare.eq_ignore_ascii_case("co"))
-    })
-}
-fn letters(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect()
-}
-
-/// Reads "Anna Berg, anna@example.com, Example GmbH" by rules alone. What they do not settle is
-/// left for a note instead of being guessed into a field.
-pub fn read_line(text: &str) -> Line {
-    let mut out = Line::default();
-    let mut words: Vec<String> = vec![];
-    for part in text.split([',', ';', '|', '\t', '<', '>', '\n']) {
-        // An address may stand among other words, a number behind them.
-        let mut left = vec![];
-        for w in part.split_whitespace() {
-            let mail = w
-                .trim_start_matches("mailto:")
-                .trim_matches(['(', ')', '"', '.', ':']);
-            if out.email.is_empty() && is_email(mail) {
-                out.email = mail.into();
-            } else {
-                left.push(w);
-            }
-        }
-        if out.phone.is_empty() {
-            for n in 0..left.len() {
-                let tail = left[n..].join(" ");
-                // Behind other words only what could be nothing else: not "Order 1234-5678".
-                let odd = n > 0 && tail.starts_with(|c: char| ('1'..='9').contains(&c));
-                let fax = n > 0 && letters(left[n - 1]) == "fax";
-                if let Some(p) = phone(&tail).filter(|_| !odd && !fax) {
-                    out.phone = p.into();
-                    left.truncate(n);
-                    break;
-                }
-            }
-        }
-        if !left.is_empty() {
-            words.push(left.join(" "));
-        }
-    }
-    // "Example, Inc." is one name.
-    if let Some(n) = (1..words.len())
-        .find(|n| is_company(&format!("x {}", words[*n])) && !words[*n].contains(' '))
-    {
-        let form = words.remove(n);
-        words[n - 1] = format!("{}, {form}", words[n - 1]);
-    }
-
-    let named = |w: &String| w.chars().any(char::is_alphabetic) && !w.contains('@');
-    // The address says which company it is, as long as somebody else is named beside it.
-    let (user, host) = out.email.split_once('@').unwrap_or_default();
-    let host = letters(host.rsplit('.').nth(1).unwrap_or_default());
-    let user = user.to_lowercase();
-    let theirs = |n: usize| {
-        !host.is_empty()
-            && letters(&words[n]) == host
-            && (n > 0
-                || words[1..].iter().any(|w| {
-                    let mut l = w.split_whitespace().map(letters);
-                    l.any(|x| x.chars().count() > 1 && user.contains(&x))
-                }))
-    };
-    let firm = words
-        .iter()
-        .position(|w| is_company(w))
-        .or_else(|| (0..words.len()).find(|n| theirs(*n)));
-    if let Some(n) = firm {
-        out.company = words.remove(n);
-    }
-    if let Some(n) = words.iter().position(named) {
-        out.name = words.remove(n);
-    }
-    out.rest = words;
-    if out.name.is_empty() {
-        out.name = match out.email.split_once('@') {
-            // A company alone is the contact itself.
-            _ if !out.company.is_empty() => std::mem::take(&mut out.company),
-            Some((a, _)) => a
-                .split(['.', '_', '-', '+'])
-                .filter(|x| !x.is_empty())
-                .map(|x| {
-                    let mut c = x.chars();
-                    c.next()
-                        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            None if !out.phone.is_empty() => std::mem::take(&mut out.phone),
-            None if !out.rest.is_empty() => out.rest.remove(0),
-            None => String::new(),
-        };
-    }
-    out
-}
-/// Every line is a contact of its own.
-pub fn read_lines(text: &str) -> Vec<Line> {
-    text.lines()
-        .map(read_line)
-        .filter(|l| !l.name.is_empty())
-        .collect()
-}
-
 fn weekday(w: &str) -> Option<Weekday> {
     use Weekday::*;
     const NAMES: [(Weekday, &str, &str); 7] = [
@@ -421,108 +285,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn line(text: &str) -> [String; 4] {
-        let l = read_line(text);
-        assert_eq!(l.rest, Vec::<String>::new(), "{text}");
-        [l.name, l.company, l.email, l.phone]
-    }
-
-    #[test]
-    fn one_line_fills_the_fields() {
-        let anna = ["Anna Berg", "Example GmbH", "anna@example.com", ""].map(String::from);
-        for text in [
-            "Anna Berg, anna@example.com, Example GmbH",
-            "Example GmbH; Anna Berg; anna@example.com",
-            "Anna Berg <anna@example.com>, Example GmbH",
-            "Anna Berg anna@example.com, Example GmbH",
-            "  Anna Berg\tExample GmbH\tmailto:anna@example.com ",
-        ] {
-            assert_eq!(line(text), anna, "{text}");
-        }
-        for (text, want) in [
-            ("Anna", ["Anna", "", "", ""]),
-            (
-                "Anna Berg, Example, anna@example.com",
-                ["Anna Berg", "Example", "anna@example.com", ""],
-            ),
-            (
-                "Example, Anna Berg, anna@example.com",
-                ["Anna Berg", "Example", "anna@example.com", ""],
-            ),
-            (
-                "Anna Berg 030 123456, Example & Co",
-                ["Anna Berg", "Example & Co", "", "030 123456"],
-            ),
-            (
-                "Anna, +49 30 123456 ext 9",
-                ["Anna", "", "", "+49 30 123456 ext 9"],
-            ),
-            (
-                "Anna, Acme GmbH, Tel. 555-0100 x42",
-                ["Anna", "Acme GmbH", "", "555-0100 x42"],
-            ),
-            (
-                "Anna, +49 (0)30 123456-78",
-                ["Anna", "", "", "+49 (0)30 123456-78"],
-            ),
-            ("Example GmbH", ["Example GmbH", "", "", ""]),
-            ("Jo Ray, Example, Inc.", ["Jo Ray", "Example, Inc.", "", ""]),
-            (
-                "Anna Berg, +49 30 123456, Example AG",
-                ["Anna Berg", "Example AG", "", "+49 30 123456"],
-            ),
-            (
-                "anna.berg@example.com",
-                ["Anna Berg", "", "anna.berg@example.com", ""],
-            ),
-            ("+49 30 123456", ["+49 30 123456", "", "", ""]),
-            (" , ;", ["", "", "", ""]),
-        ] {
-            assert_eq!(line(text), want.map(String::from), "{text}");
-        }
-        let l = read_line("Anna Berg, Head of Sales, Example GmbH, met at the fair");
-        assert_eq!(
-            (l.name.as_str(), l.company.as_str()),
-            ("Anna Berg", "Example GmbH")
-        );
-        assert_eq!(
-            l.rest,
-            ["Head of Sales", "met at the fair"],
-            "nothing gets lost"
-        );
-    }
-
-    #[test]
-    fn what_is_not_clear_goes_into_the_note() {
-        for (text, rest) in [
-            ("Anna, Example", "Example"),
-            ("Anna, Head of Sales", "Head of Sales"),
-            ("Anna, one@example.com, two@example.org", "two@example.org"),
-            ("Anna, +49 30 123456, +49 170 1234567", "+49 170 1234567"),
-            ("Anna, 2026-12-27", "2026-12-27"),
-            ("Anna, 27.12.2026", "27.12.2026"),
-            ("Anna, 101150", "101150"),
-            ("Anna, Order 1234-5678", "Order 1234-5678"),
-            ("Anna, Fax +49 30 123456", "Fax +49 30 123456"),
-            ("Anna, name@localhost", "name@localhost"),
-            ("Anna, sat se down", "sat se down"),
-        ] {
-            let l = read_line(text);
-            assert_eq!((&*l.name, &*l.company), ("Anna", ""), "{text}");
-            assert_eq!(l.rest, [rest], "{text}");
-        }
-    }
-
-    #[test]
-    fn every_line_is_a_contact() {
-        let l = read_lines("Anna\ta@example.com\r\n\n  \nBen Ray\tb@example.com\n");
-        let all: Vec<_> = l.iter().map(|l| (&*l.name, &*l.email)).collect();
-        assert_eq!(
-            all,
-            [("Anna", "a@example.com"), ("Ben Ray", "b@example.com")]
-        );
-    }
 
     #[test]
     fn a_step_ends_with_its_day() {

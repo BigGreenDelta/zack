@@ -295,7 +295,7 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(top)
-            .child(contacts::view(s, room));
+            .child(contacts::view(s, cx, room));
     }
     let facts = row()
         .flex_wrap()

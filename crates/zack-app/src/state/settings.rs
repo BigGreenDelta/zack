@@ -438,8 +438,8 @@ mod tests {
         let mut s = State::mock();
         let c = s.db.contacts[0].clone();
         let on = RecordId::new(CrmKind::Contact, &*c.id);
-        s.apply(Act::Crm(CrmAct::Open(on)));
-        s.apply(Act::Crm(CrmAct::Record(Rec::Edit("phone".into()))));
+        s.apply(Act::Crm(CrmAct::Open(on.clone())));
+        s.apply(Rec::Edit(on, "phone".into()).into());
         s.crm.record.text = rune::TextEdit::new("+49 30 1234567");
         s.crm.record.text.focused = true;
         let switch = |s: &mut State, off: Vec<Part>| {

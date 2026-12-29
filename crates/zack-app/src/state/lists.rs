@@ -118,6 +118,8 @@ pub enum Group {
     Label(String),
     Parent(String),
     Due(When),
+    /// A stage of the customers, by its ID.
+    Stage(String),
 }
 impl Group {
     /// In the key of an element.
@@ -129,7 +131,7 @@ impl Group {
     }
     pub fn by(&self) -> By {
         match self {
-            Group::All => By::None,
+            Group::All | Group::Stage(_) => By::None,
             Group::Status(_) => By::Status,
             Group::Priority(_) => By::Priority,
             Group::Who(_) => By::Who,
@@ -141,14 +143,15 @@ impl Group {
             Group::Due(_) => By::Due,
         }
     }
-    fn id(&self) -> &str {
+    pub(super) fn id(&self) -> &str {
         match self {
             Group::Who(x)
             | Group::Project(x)
             | Group::Milestone(x)
             | Group::Cycle(x)
             | Group::Label(x)
-            | Group::Parent(x) => x,
+            | Group::Parent(x)
+            | Group::Stage(x) => x,
             _ => "",
         }
     }
@@ -272,6 +275,8 @@ pub struct Lists {
     pub project: Shape,
     pub cycle: Shape,
     pub view: Shape,
+    /// The customers, all of them and those of a project. Their groups are the stages.
+    pub customers: Shape,
     /// Lanes somebody shut.
     pub shut: HashSet<Group>,
     pub aim: Option<Aim>,
@@ -320,6 +325,7 @@ impl State {
     }
     pub fn shape(&self) -> &Shape {
         match (self.screen, &self.proj) {
+            _ if self.on_customers() => &self.lists.customers,
             (Screen::Projects, Some(_)) => &self.lists.project,
             (Screen::Projects, None) => &self.lists.cycle,
             _ if self.saved().is_some() => &self.lists.view,
@@ -327,8 +333,9 @@ impl State {
         }
     }
     fn reshape(&mut self, f: impl FnOnce(&mut Shape)) {
-        let saved = self.saved().is_some();
+        let (saved, customers) = (self.saved().is_some(), self.on_customers());
         f(match (self.screen, &self.proj) {
+            _ if customers => &mut self.lists.customers,
             (Screen::Projects, Some(_)) => &mut self.lists.project,
             (Screen::Projects, None) => &mut self.lists.cycle,
             _ if saved => &mut self.lists.view,
@@ -349,6 +356,7 @@ impl State {
             ("", &self.lists.all),
             ("project.", &self.lists.project),
             ("cycle.", &self.lists.cycle),
+            ("customers.", &self.lists.customers),
         ];
         for (at, x) in all {
             let mut word = |w: String| {
@@ -384,6 +392,8 @@ impl State {
             (&mut self.lists.project, w)
         } else if let Some(w) = w.strip_prefix("cycle.") {
             (&mut self.lists.cycle, w)
+        } else if let Some(w) = w.strip_prefix("customers.") {
+            (&mut self.lists.customers, w)
         } else {
             (&mut self.lists.all, w)
         };
@@ -415,6 +425,7 @@ impl State {
             Group::Label(l) => format!("label:{}", d.label_ids.get(l).unwrap_or(l)),
             Group::Parent(p) => format!("parent:{}", d.lasting_issue(p)),
             Group::Due(w) => format!("due:{}", format!("{w:?}").to_lowercase()),
+            Group::Stage(x) => format!("stage:{x}"),
         }
     }
     /// The group of an issue in this division.
@@ -454,6 +465,24 @@ impl State {
     pub fn lane_of(&self, i: &Issue) -> Option<Group> {
         let by = self.shape().lanes;
         (by != By::None && by != self.shape().group).then(|| self.group_in(by, i))
+    }
+    /// The same for the `n`th row. Customers have no lanes.
+    pub fn lane_at(&self, n: usize) -> Option<Group> {
+        self.lane_of(self.db.issues.get(n).filter(|_| !self.on_customers())?)
+    }
+    /// The group of an issue or a customer on the screen.
+    pub fn group_at(&self, id: &str) -> Option<Group> {
+        match self.on_customers() {
+            true => Some(Group::Stage(self.db.customer_at(id)?.stage())),
+            false => self.db.issue(id).map(|i| self.group_of(i)),
+        }
+    }
+    /// The ID of the `n`th row, as [`State::groups`] counts them.
+    pub fn row_at(&self, n: usize) -> Option<&str> {
+        match self.on_customers() {
+            true => self.crm_deck().id(&self.db, n),
+            false => self.db.issues.get(n).map(|i| &*i.id),
+        }
     }
     /// Every group there can be, in its order.
     fn every_group(&self, by: By) -> Vec<Group> {
@@ -568,6 +597,10 @@ impl State {
             Group::Due(When::Week) => t!("lists.next_7_days").into(),
             Group::Due(When::Later) => t!("lists.later").into(),
             Group::Due(When::Never) => t!("lists.no_due_date").into(),
+            Group::Stage(x) => match d.stage(x) {
+                Some(x) => x.name.to_string(),
+                None => t!("crm_table.without").into(),
+            },
         }
     }
     fn sort(&self, pool: &mut [(usize, &Issue)], by: By) {
@@ -635,7 +668,7 @@ impl State {
     }
     /// How many issues above it stand in the same list, for each issue of it.
     pub fn depths(&self, list: &[usize]) -> Vec<u8> {
-        if !self.shape().nest {
+        if !self.shape().nest || self.on_customers() {
             return vec![0; list.len()];
         }
         let mut at: HashMap<&str, u8> = HashMap::new();
@@ -657,6 +690,9 @@ impl State {
     /// Where the issues of the screen stand in the database, in the groups that are drawn. A person, a
     /// project or a label without issues has no group.
     pub fn groups(&self) -> Vec<(Group, Vec<usize>)> {
+        if self.on_customers() {
+            return self.crm_deck().groups.clone();
+        }
         let shape = self.shape();
         let all = self.db.issues.iter().enumerate();
         let all = all.map(|(n, i)| (n, &**i));
@@ -701,6 +737,15 @@ impl State {
     /// Shut, so its issues are not drawn. On a board that is a column at its edge.
     pub fn folded(&self, g: &Group) -> bool {
         let done = *g == Group::Status(St::Done);
+        if let Group::Stage(x) = g {
+            // What is over stands folded until somebody opens it, and so does what has no stage as
+            // long as something else has one.
+            let folds = match self.db.stage(x) {
+                Some(x) => x.kind != StageKind::Open,
+                None => self.crm_deck().any_stage(),
+            };
+            return folds != self.shape().hidden.contains(&self.word(g));
+        }
         if !self.is_board() {
             return self.fold.contains(g);
         }
@@ -712,6 +757,9 @@ impl State {
     }
     /// Issues in the order they are drawn.
     pub fn ordered(&self) -> Vec<&Issue> {
+        if self.on_customers() {
+            return vec![];
+        }
         let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
         let all = open.flat_map(|(_, list)| list).map(|n| &*self.db.issues[n]);
         if self.lists.shut.is_empty() {
@@ -720,9 +768,21 @@ impl State {
         all.filter(|i| !self.shut(self.lane_of(i).as_ref()))
             .collect()
     }
-    /// The IDs of [`State::ordered`].
+    /// The IDs of the rows, issues or customers, in the order they are drawn.
+    pub(super) fn ids(&self) -> Vec<&str> {
+        if !self.on_customers() {
+            return self.ordered().into_iter().map(|i| &*i.id).collect();
+        }
+        let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
+        let all = open.flat_map(|(_, list)| list);
+        all.filter_map(|n| self.row_at(n)).collect()
+    }
     pub fn order(&self) -> Vec<String> {
-        self.ordered().into_iter().map(|i| i.id.clone()).collect()
+        self.ids().into_iter().map(String::from).collect()
+    }
+    /// An issue or a customer with this ID is there.
+    pub fn has_row(&self, id: &str) -> bool {
+        self.db.issue(id).is_some() || self.has_crm() && self.db.customer_at(id).is_some()
     }
 
     // ── Drag, and the order by hand ────────────────────────────────────────
@@ -786,6 +846,28 @@ impl State {
                 None
             }
             Group::Due(_) => Some(t!("linear-lists.refuses_no_date")),
+            // No issue has one.
+            Group::Stage(_) => Some(t!("crm_table.no_deal")),
+        }
+    }
+    /// The same for whatever is in the hand. Somebody who has a stage goes to another one, not to none.
+    pub fn refuses_it(&self, on: &Group, id: &str) -> Option<&'static str> {
+        match self.db.issue(id) {
+            Some(i) => self.refuses(on, i),
+            None => {
+                let home = self.stands_in(on, id);
+                let takes = matches!(on, Group::Stage(x) | Group::Project(x) if !x.is_empty());
+                (!home && !takes).then_some(t!("crm_table.no_deal"))
+            }
+        }
+    }
+    fn stands_in(&self, on: &Group, id: &str) -> bool {
+        match self.db.issue(id) {
+            Some(i) => self.holds(on, i),
+            None => self.db.customer_at(id).is_some_and(|c| match on {
+                Group::Project(p) => c.project(&self.db) == *p,
+                on => *on == Group::Stage(c.stage()),
+            }),
         }
     }
     /// Leaves the group of its first label for that of `to`.
@@ -805,16 +887,17 @@ impl State {
         if !self.sel.contains(id) {
             return vec![id.clone()];
         }
-        let marked = |i: &&Issue| self.sel.contains(&i.id) && !i.draft;
-        let all = self.ordered().into_iter().filter(marked);
-        all.map(|i| i.id.clone()).collect()
+        let draft = |id: &str| self.db.issue(id).is_some_and(|i| i.draft);
+        let all = self.ids().into_iter();
+        let all = all.filter(|id| self.sel.contains(*id) && !draft(id));
+        all.map(String::from).collect()
     }
     /// Whether letting go there would do something, and whether all of it can be done.
     pub fn may_drop(&self, aim: &Aim) -> bool {
         let ids = self.carried();
-        let all: Vec<_> = ids.iter().filter_map(|id| self.db.issue(id)).collect();
-        let changes = |i: &&Issue| aim.to.iter().any(|g| !self.holds(g, i));
-        let refuses = |i: &&Issue| aim.to.iter().any(|g| self.refuses(g, i).is_some());
+        let all: Vec<_> = ids.iter().filter(|id| self.has_row(id)).collect();
+        let changes = |id: &&String| aim.to.iter().any(|g| !self.stands_in(g, id));
+        let refuses = |id: &&String| aim.to.iter().any(|g| self.refuses_it(g, id).is_some());
         let beside = aim.at.as_ref().is_some_and(|(id, _)| !ids.contains(id));
         !all.is_empty() && (beside || all.iter().any(changes)) && !all.iter().any(refuses)
     }
@@ -959,12 +1042,15 @@ impl State {
                 i.due = None;
                 patch["due_on"] = Value::Null;
             }
-            Group::All => {}
+            Group::All | Group::Stage(_) => {}
         }
         None
     }
     /// Several fields of one or many issues and their place, as one undo step.
     fn move_to(&mut self, ids: Vec<String>, to: Vec<Group>, at: Option<Beside>) {
+        if self.are_customers(&ids) {
+            return self.crm_put(ids, &to);
+        }
         // Needs you and Blocked follow from a question or a relation, so that is asked first.
         for g in &to {
             if let Group::Status(st) = g
@@ -1547,7 +1633,8 @@ impl State {
             Do::Put(ids, to, at) => self.move_to(ids, to, at),
             Do::Step(by) => self.step(by),
             Do::PickAll(ids) => {
-                let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
+                let draft = |id: &String| self.db.issue(id).is_some_and(|i| i.draft);
+                let ready = |id: &String| self.has_row(id) && !draft(id);
                 let ids: Vec<_> = ids.into_iter().filter(ready).collect();
                 if ids.iter().all(|id| self.sel.contains(id)) {
                     self.sel.retain(|id| !ids.contains(id));
@@ -1588,7 +1675,7 @@ impl State {
                 }
             }
             Do::More(ids) => {
-                let on = actions::On::Issues(ids);
+                let on = self.on(ids);
                 let items = self.action_items(&on, 1);
                 self.menu(About::Nothing, on.title(), "bulk-more", items);
             }
@@ -1704,7 +1791,7 @@ impl State {
     }
     pub(super) fn set_board(&mut self, yes: bool) {
         self.reshape(|x| x.board = yes);
-        if !self.ordered().iter().any(|i| i.id == self.cur) {
+        if !self.ids().contains(&&*self.cur) {
             self.cur = self.first();
         }
     }

@@ -26,8 +26,8 @@ pub enum On {
     Milestone(String),
     Cycle(String),
     Page(String),
-    /// Contacts, companies and deals, on their page or in a list.
-    Records(Vec<RecordId>),
+    /// Customers, by the IDs of their rows.
+    Customers(Vec<String>),
     /// A saved view.
     View(String),
     Agent(String),
@@ -49,15 +49,8 @@ impl On {
             On::Milestone(_) => t!("linear-edit.this_milestone"),
             On::Cycle(_) => t!("linear-edit.this_cycle"),
             On::Page(_) => t!("actions.this_page"),
-            On::Records(all) => match &all[..] {
-                [one] => match one.kind {
-                    CrmKind::Contact => t!("actions.this_contact"),
-                    CrmKind::Company => t!("crm_app.this_company"),
-                    CrmKind::Deal => t!("crm_app.this_deal"),
-                    CrmKind::Task => t!("actions.this_issue"),
-                },
-                _ => t!("crm_app.selected"),
-            },
+            On::Customers(ids) if ids.len() > 1 => t!("crm_app.selected"),
+            On::Customers(_) => t!("crm_table.this_customer"),
             On::View(_) => t!("linear-lists.this_view"),
             On::Agent(_) => t!("linear-lists.this_agent"),
             On::Person(_) => t!("linear-lists.this_person"),
@@ -135,7 +128,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         }
         On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
         On::Page(id) => page(s, id),
-        On::Records(all) => records(s, all),
+        On::Customers(ids) => customers(s, ids),
         On::View(id) => view(s, id),
         On::Agent(id) => {
             let mut out = work(s, id);
@@ -269,7 +262,15 @@ fn group(s: &State, g: &Group, outer: Option<&Group>) -> Vec<Row> {
         false => s.group_of(i) == *g,
     };
     let all = s.db.issues.iter().map(|i| &**i).filter(|i| s.shows(i));
-    let ids: Vec<_> = all.filter(here).map(|i| i.id.clone()).collect();
+    let ids: Vec<_> = match g {
+        Group::Stage(_) => {
+            let mut all = s.groups().into_iter();
+            let all = all.find(|x| x.0 == *g).map(|x| x.1).unwrap_or_default();
+            let ids = all.into_iter().filter_map(|n| s.row_at(n));
+            ids.map(String::from).collect()
+        }
+        _ => all.filter(here).map(|i| i.id.clone()).collect(),
+    };
     if !ids.is_empty() && !s.folded(g) {
         let act_ = lists::Do::PickAll(ids).into();
         out.push(act(
@@ -484,42 +485,34 @@ fn page(s: &State, id: &str) -> Vec<Row> {
     out
 }
 
-fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
+fn customers(s: &State, ids: &[String]) -> Vec<Row> {
     let mut out = vec![];
-    if let [one] = all
-        && s.record() != Some(one)
-    {
-        let open = Act::Crm(CrmAct::Open(one.clone()));
+    let one = match ids {
+        [id] => s.db.customer_at(id).map(|c| (id, c)),
+        _ => None,
+    };
+    if let Some((id, _)) = &one {
+        let open = Act::Open(id.to_string());
         out.push(row(&icons::RIGHT, t!("actions.open"), "ret", 0, open));
+        if s.open.is_none() {
+            let pick = Act::Pick(id.to_string());
+            out.push(row(&icons::CHECK, t!("actions.select"), "X", 0, pick));
+        } else if s.open.as_ref() == Some(*id) {
+            let write = Act::Crm(CrmAct::Record(crm_record::Do::Write(
+                crm_record::Write::Note,
+            )));
+            out.push(row(&icons::PEN, t!("crm_app.write_down"), "N", 1, write));
+        }
     }
-    // What is written down goes to the record on screen.
-    if let [one] = all
-        && s.record() == Some(one)
-    {
-        let write = Act::Crm(CrmAct::Record(crm_record::Do::Write(
-            crm_record::Write::Note,
-        )));
-        out.push(row(&icons::PEN, t!("crm_app.write_down"), "N", 1, write));
+    out.extend(crm_lists::rows(ids));
+    if let Some((_, c)) = one {
+        out.extend(c.people.first().and_then(|p| help(s, 2, &p.id)));
+        let merge = c.named().filter(|r| r.kind != CrmKind::Deal);
+        let merge = merge.map(|r| crm_merge::does(crm_merge::Do::With(r)));
+        let name = t!("crm_bring.merge_with_row");
+        out.extend(merge.map(|act| row(&icons::COPY, name, "", 2, act)));
     }
-    out.extend(crm_lists::rows(all));
-    if let [one] = all
-        && one.kind == CrmKind::Contact
-    {
-        out.extend(help(s, 2, &one.id));
-    }
-    if let [one] = all
-        && one.kind != CrmKind::Task
-    {
-        let merge = crm_merge::does(crm_merge::Do::With(one.clone()));
-        out.push(row(
-            &icons::COPY,
-            t!("crm_bring.merge_with_row"),
-            "",
-            0,
-            merge,
-        ));
-    }
-    let gone = Act::Crm(CrmAct::Archive(all.to_vec()));
+    let gone = Act::Crm(CrmAct::Archive(ids.to_vec()));
     out.push(away(t!("contacts.remove"), gone));
     out
 }
@@ -623,7 +616,7 @@ fn app(s: &State) -> Vec<Row> {
         v.push(c(&icons::USERS, t!("actions.add_contact"), "", act));
     }
     if s.has_crm() {
-        v.extend(customers(s));
+        v.extend(about_customers(s));
     }
     let time = Act::Time(TimeAct::New);
     let keys = if s.screen == Time { "N" } else { "" };
@@ -645,8 +638,7 @@ fn app(s: &State) -> Vec<Row> {
         v.retain(|r| !matches!(r.act, Act::Go(Time) | Act::Time(_)));
     }
     // With a contact at hand the action for that one stands above in Cmd K.
-    let person = |r: &RecordId| r.kind == CrmKind::Contact;
-    if !matches!(current(s), On::Records(all) if matches!(&all[..], [one] if person(one))) {
+    if !matches!(current(s), On::Customers(all) if all.len() == 1) {
         v.extend(help(s, 0, ""));
     }
     v.extend(
@@ -660,18 +652,9 @@ fn app(s: &State) -> Vec<Row> {
             Act::FilterMenu,
         ));
     }
-    let layout = match s.crm_screen() {
-        Issues | My => {
-            let on = s.shape().board;
-            Some((on, Act::Board(!on)))
-        }
-        Customers => {
-            let on = s.crm_board();
-            Some((on, Act::Crm(CrmAct::Lists(crm_lists::Do::Board(!on)))))
-        }
-        _ => None,
-    };
-    if let Some((board, act)) = layout {
+    if matches!(s.crm_screen(), Issues | My | Customers) {
+        let board = s.shape().board;
+        let act = Act::Board(!board);
         let (icon, name) = if board {
             (&icons::LIST, t!("actions.show_as_list"))
         } else {
@@ -679,7 +662,7 @@ fn app(s: &State) -> Vec<Row> {
         };
         v.push(c(icon, name, "V", act));
     }
-    if s.is_list() {
+    if s.is_list() && !s.on_customers() {
         type To = fn(By) -> Act;
         let lanes = if s.is_board() {
             t!("linear-lists.rows_by")
@@ -829,12 +812,12 @@ fn app(s: &State) -> Vec<Row> {
 }
 
 /// Everything about customers that needs none of them.
-fn customers(s: &State) -> Vec<Row> {
+fn about_customers(s: &State) -> Vec<Row> {
     let go = |icon, name: &str, keys, to| {
         let name = t!("actions.go_to", name = name);
         row(icon, &name, keys, 0, Act::Go(to))
     };
-    let here = s.on_crm() && s.crm_screen() == Screen::Customers;
+    let here = s.on_customers();
     let add = Act::Crm(CrmAct::Add);
     let keys = if here { "N" } else { "" };
     use Screen::*;
@@ -863,26 +846,25 @@ pub fn by_key(s: &State, on: &On, keys: &str) -> Option<Act> {
     row.map(|r| r.act)
 }
 
-/// The issue or contact that is open or under the cursor.
-pub fn one(s: &State) -> On {
-    if s.open.is_none()
-        && let Some(on) = s.crm_meant()
-    {
-        return on;
+impl State {
+    /// These rows, which are all of one kind.
+    pub fn on(&self, ids: Vec<String>) -> On {
+        match self.are_customers(&ids) {
+            true => On::Customers(ids),
+            false => On::Issues(ids),
+        }
     }
-    On::Issues(vec![s.meant()])
+}
+/// The issue or the customer that is open or under the cursor.
+pub fn one(s: &State) -> On {
+    s.on(vec![s.meant()])
 }
 /// The same, or what is selected. On a page of its own it is what the page shows.
 pub fn current(s: &State) -> On {
     if s.open.is_none() && s.is_list() && !s.sel.is_empty() {
-        return On::Issues(s.sel.iter().cloned().collect());
+        return s.on(s.sel.iter().cloned().collect());
     }
-    if s.open.is_none()
-        && let Some(on) = s.crm_meant()
-    {
-        return on;
-    }
-    if s.open.is_some() || s.is_list() && s.db.issue(&s.cur).is_some() {
+    if s.open.is_some() || s.is_list() && s.has_row(&s.cur) {
         return one(s);
     }
     match (s.screen, &s.proj) {
@@ -897,11 +879,11 @@ pub fn menu(e: El, on: On) -> El {
     context::menu(e, move |s| {
         let marked = |id: &String| s.sel.contains(id);
         match &on {
-            On::Issues(ids) if ids.iter().all(marked) => {
-                entries(s, &On::Issues(s.sel.iter().cloned().collect()))
+            On::Issues(ids) | On::Customers(ids) if ids.iter().all(marked) => {
+                entries(s, &s.on(s.sel.iter().cloned().collect()))
             }
             // How the list is divided stands on the head of each group as well.
-            On::Group(_) | On::Cell(..) => {
+            On::Group(_) | On::Cell(..) if !s.on_customers() => {
                 let mut all = entries(s, &on);
                 all.push(Entry::Line);
                 all.extend(crate::views::issues::arranged(s));

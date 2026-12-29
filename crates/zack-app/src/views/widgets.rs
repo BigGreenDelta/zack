@@ -802,6 +802,10 @@ pub fn lines(input: El, most: f32) -> El {
 }
 /// Border, focus halo and padding around a text input.
 pub fn field(t: &Tokens, input: El, focused: bool) -> El {
+    field_after(t, None, input, focused)
+}
+/// The same with something in front of the text.
+pub fn field_after(t: &Tokens, front: Option<El>, input: El, focused: bool) -> El {
     let e = row()
         // A click beside the text goes into the text too.
         .role("textbox")
@@ -818,7 +822,7 @@ pub fn field(t: &Tokens, input: El, focused: bool) -> El {
     } else {
         e.border(1.0, t.line2)
     };
-    motion::still(e.child(input.grow(1.0).min_w(0.0)))
+    motion::still(e.children(front).child(input.grow(1.0).min_w(0.0)))
 }
 
 // ── Surfaces ───────────────────────────────────────────────────────────────

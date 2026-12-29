@@ -4999,7 +4999,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
 use crate::state::crm_lists;
-use crate::state::crm_record::{Do as Rec, Write as Writes};
+use crate::state::crm_record::{Adding, Do as Rec, Write as Writes};
 use rune::TextEdit;
 
 const C1: &str = "00000000-0000-4000-8000-00000000000b";
@@ -5021,6 +5021,9 @@ fn sent<T: serde::de::DeserializeOwned>(f: &Mutex<Fake>, op: &str) -> Vec<T> {
         serde_json::from_value(s.body.clone()).unwrap_or_else(|e| panic!("{op}: {e}: {}", s.body))
     })
     .collect()
+}
+fn lena_id() -> RecordId {
+    RecordId::new(CrmKind::Contact, C1)
 }
 fn customers(ui: &mut Window, a: CrmAct) {
     ui.update(|s, tx| s.run(Act::Crm(a), tx));
@@ -5055,7 +5058,7 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     fake.lock().unwrap().down = true;
     add_line(
         &mut ui,
-        "Anna Berg, anna@example.com, Example GmbH, met at a fair",
+        "Example GmbH, Anna Berg, anna@example.com, met at a fair",
     );
     let anna = |s: &State| {
         s.db.contacts
@@ -5065,9 +5068,9 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     };
     let id = anna(&ui.state).unwrap();
     open_person(&mut ui, &id);
-    on_page(&mut ui, Rec::Write(Writes::Task));
-    ui.update(|s, _| s.crm.record.note = TextEdit::new("Send the offer tomorrow"));
-    on_page(&mut ui, Rec::Save);
+    on_page(&mut ui, Rec::New(Adding::Step));
+    ui.update(|s, _| s.crm.record.line = TextEdit::new("Send the offer tomorrow"));
+    on_page(&mut ui, Rec::Added);
     // The view comes from the queue now, not from what was typed.
     wait(&mut ui, "all three queued", |s| s.queued == 3);
     wait(&mut ui, "the queue shown", |s| {
@@ -5103,7 +5106,7 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
 fn an_emptied_field_is_cleared_and_no_other_is_sent() {
     let (fake, _device, mut ui) = with_lena();
     open_person(&mut ui, C1);
-    on_page(&mut ui, Rec::Edit("role".into()));
+    on_page(&mut ui, Rec::Edit(lena_id(), "role".into()));
     ui.update(|s, _| {
         s.crm.record.text.clear();
         s.commit_inspector();
@@ -5151,7 +5154,7 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
     // Still waiting here: the second write never leaves. The first may have got through before the
     // line went dead, so it is sent once more under its key and then taken back.
     fake.lock().unwrap().down = true;
-    step(&mut ui, "Anna Berg, Example GmbH");
+    step(&mut ui, "Example GmbH, Anna Berg");
     wait(&mut ui, "both queued", |s| s.queued == 2);
     ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
     wait(&mut ui, "the second dropped", |s| s.queued < 2);
@@ -5167,7 +5170,7 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
     fake.lock().unwrap().seen.clear();
 
     // On the server already: both events are undone there, the newest first.
-    step(&mut ui, "Ben Ost, Other GmbH");
+    step(&mut ui, "Other GmbH, Ben Ost");
     wait(&mut ui, "both sent", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
@@ -5252,7 +5255,7 @@ fn a_new_contact_belongs_to_whoever_is_signed_in() {
     });
     assert_eq!(ui.state.db.me, "mara");
     ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
-    add_line(&mut ui, "Anna");
+    add_line(&mut ui, "Anna, anna@example.com");
     wait(&mut ui, "sent", |s| {
         s.queued == 0 && posts(&fake).len() == 1
     });
@@ -5267,8 +5270,10 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
     open_person(&mut ui, C1);
     fake.lock().unwrap().down = true;
     on_page(&mut ui, Rec::Write(Writes::Note));
-    ui.update(|s, _| s.crm.record.note = TextEdit::new("Wants a call"));
-    on_page(&mut ui, Rec::Save);
+    ui.update(|s, tx| {
+        s.comment = TextEdit::new("Wants a call");
+        s.run(Act::Comment, tx);
+    });
     wait(&mut ui, "queued", |s| s.queued == 1);
     let id = ui.state.db.notes_of(C1)[0].id.clone();
     on_page(&mut ui, Rec::Fix(id.clone()));
@@ -5431,11 +5436,9 @@ fn what_was_typed_about_a_contact_comes_back() {
     ui.update(|s, _| {
         let x = &mut s.crm.record;
         x.then = TextEdit::new("Call about the offer");
-        x.note = TextEdit::new("Wants flowers");
-        x.with = TextEdit::new("Lena");
-        x.when = TextEdit::new("2026-12-01");
+        s.comment = TextEdit::new("Wants flowers");
     });
-    on_page(&mut ui, Rec::Edit("phone".into()));
+    on_page(&mut ui, Rec::Edit(lena_id(), "phone".into()));
     ui.update(|s, _| s.crm.record.text = TextEdit::new("+49 30 1234567"));
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     drop(ui);
@@ -5445,16 +5448,8 @@ fn what_was_typed_about_a_contact_comes_back() {
     });
     open_person(&mut ui, C1);
     let x = &ui.state.crm.record;
-    let got = [&x.then, &x.note, &x.with, &x.when].map(|e| &*e.text);
-    assert_eq!(
-        got,
-        [
-            "Call about the offer",
-            "Wants flowers",
-            "Lena",
-            "2026-12-01"
-        ]
-    );
+    let got = [&x.then, &ui.state.comment].map(|e| &*e.text);
+    assert_eq!(got, ["Call about the offer", "Wants flowers"]);
     assert_eq!(x.write, Writes::Meeting);
     let phone = |s: &State| s.db.contact(C1).unwrap().phone.clone();
     assert_eq!(phone(&ui.state), "+49 30 1234567");
@@ -5463,7 +5458,7 @@ fn what_was_typed_about_a_contact_comes_back() {
     wait(&mut ui, "the saved contact", |s| s.current && s.queued == 0);
     assert_eq!(phone(&ui.state), "+49 30 1234567");
     // Once it is saved, the disk has nothing of it.
-    on_page(&mut ui, Rec::Save);
+    ui.update(|s, tx| s.run(Act::Comment, tx));
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     assert_eq!(kept(&device).1, 0);
 }
@@ -5487,23 +5482,23 @@ fn a_half_typed_note_waits_on_the_disk_for_its_contact() {
     };
     let type_note = |ui: &mut Window, id: &str, text: &str| {
         open_person(ui, id);
-        ui.update(|s, _| s.crm.record.note = TextEdit::new(text));
+        ui.update(|s, _| s.comment = TextEdit::new(text));
     };
     // To another contact, and out.
     let mut ui = start(None);
     type_note(&mut ui, C1, "TypedLena");
     open_person(&mut ui, C2);
-    assert_eq!(ui.state.crm.record.note.text, "");
+    assert_eq!(ui.state.comment.text, "");
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     let mut ui = start(Some(ui));
     open_person(&mut ui, C2);
-    assert_eq!(ui.state.crm.record.note.text, "");
+    assert_eq!(ui.state.comment.text, "");
     open_person(&mut ui, C1);
-    assert_eq!(ui.state.crm.record.note.text, "TypedLena");
+    assert_eq!(ui.state.comment.text, "TypedLena");
 
     // Closed, and the login ends.
     type_note(&mut ui, C2, "TypedTom");
-    customers(&mut ui, CrmAct::Close);
+    ui.update(|s, tx| s.run(Act::Close, tx));
     sign_out_at_the_server(&fake, &mut ui);
     wait(&mut ui, "the lock", |s| s.locked.is_some());
     assert!(!on_screen(&mut ui, "Typed"));
@@ -5511,8 +5506,8 @@ fn a_half_typed_note_waits_on_the_disk_for_its_contact() {
     let mut ui = start(Some(ui));
     for (id, text) in [(C2, "TypedTom"), (C1, "TypedLena")] {
         open_person(&mut ui, id);
-        assert_eq!(ui.state.crm.record.note.text, text);
-        on_page(&mut ui, Rec::Save);
+        assert_eq!(ui.state.comment.text, text);
+        ui.update(|s, tx| s.run(Act::Comment, tx));
     }
     // Saved is saved. Nobody offers it again.
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);

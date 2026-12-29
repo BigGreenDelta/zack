@@ -395,7 +395,7 @@ impl State {
         self.crm_bring_back(&d["crm"]);
         // Before 1.1 a project had an editor of its own for them.
         for half in list("contacts") {
-            crm_record::bring_back(self, crm_record::from_before(&half, self.today()));
+            crm_record::from_before(self, &half);
         }
         self.offer_comment();
     }
@@ -849,11 +849,14 @@ mod tests {
     use crate::document::edit::Spot;
     use crate::state::contacts::ContactAct;
     use crate::state::crm::CrmAct;
-    use crate::state::crm_record::{Do as Rec, Write};
+    use crate::state::crm_record::{Adding, Do as Rec, Write};
     use crate::state::wiki::Do;
 
     fn person(id: &str) -> Act {
-        Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Contact, id)))
+        Act::Crm(CrmAct::Open(contact(id)))
+    }
+    fn contact(id: &str) -> RecordId {
+        RecordId::new(CrmKind::Contact, id)
     }
     fn on_page(act: Rec) -> Act {
         Act::Crm(CrmAct::Record(act))
@@ -868,8 +871,8 @@ mod tests {
         fn(&mut State, TextEdit),
     );
     fn fields() -> Vec<Field> {
-        let field = |name: &str| vec![person("lena"), on_page(Rec::Edit(name.into()))];
-        let write = |write| vec![person("lena"), on_page(Rec::Write(write))];
+        let field = |name: &str| vec![person("lena"), on_page(Rec::Edit(contact("lena"), name.into()))];
+        let on = |act| vec![person("lena"), on_page(act)];
         let issue = || vec![Act::Open("Z-58".into())];
         let page = || vec![Act::OpenPage("payments".into())];
         let new = || vec![Act::New(String::new())];
@@ -883,8 +886,8 @@ mod tests {
                 let ask = s.db.inbox[0].id.clone();
                 s.reply.insert(ask, e);
             }),
-            ("name of a contact", field("name"), W, |s, e| {
-                s.crm.record.text = e;
+            ("name of a customer", vec![person("lena")], W, |s, e| {
+                s.title_edit = e;
             }),
             ("email", field("email"), "typed@example.com", |s, e| {
                 s.crm.record.text = e;
@@ -895,10 +898,15 @@ mod tests {
             ("website", field("website"), "shop.example", |s, e| {
                 s.crm.record.text = e;
             }),
-            ("step", write(Write::Task), W, |s, e| s.crm.record.note = e),
-            ("note", write(Write::Note), W, |s, e| s.crm.record.note = e),
-            ("who was there", write(Write::Meeting), W, |s, e| {
-                s.crm.record.with = e;
+            ("step", on(Rec::New(Adding::Step)), W, |s, e| {
+                s.crm.record.line = e;
+            }),
+            ("person", on(Rec::New(Adding::Person)), W, |s, e| {
+                s.crm.record.line = e;
+            }),
+            ("note", vec![person("lena")], W, |s, e| s.comment = e),
+            ("what comes next", on(Rec::Write(Write::Call)), W, |s, e| {
+                s.crm.record.then = e;
             }),
             (
                 "correction of a note",
@@ -992,15 +1000,11 @@ mod tests {
             Act::Contact(C::Tab(true)),
             Act::Contact(C::Start),
             Act::Go(Screen::Customers),
-            Act::Crm(CrmAct::Close),
             on_page(Rec::Write(Write::Call)),
-            on_page(Rec::Edit("role".into())),
+            on_page(Rec::Edit(contact("lena"), "role".into())),
             on_page(Rec::Fix("claude-mara Dec 22".into())),
             on_page(Rec::Forget("claude-mara Dec 22".into())),
-            Act::Crm(CrmAct::Archive(vec![RecordId::new(
-                CrmKind::Contact,
-                "tom",
-            )])),
+            Act::Crm(CrmAct::Archive(vec!["tom".into()])),
         ]
     }
     /// The word is in what goes to the disk, or it was saved.
@@ -1066,14 +1070,12 @@ mod tests {
         let mut s = State::mock();
         s.run(person("lena"), &mut tx);
         s.run(on_page(Rec::Write(Write::Meeting)), &mut tx);
-        s.crm.record.when = TextEdit::new("2026-12-25");
-        s.crm.record.with = TextEdit::new("Lena, Leo");
-        s.crm.record.note = TextEdit::new("About Lena");
+        s.comment = TextEdit::new("About Lena");
         s.crm.record.then = TextEdit::new("Call Lena");
         s.run(person("tom"), &mut tx);
-        assert!(!typed(&s.crm.record.note));
+        assert!(!typed(&s.comment));
         s.run(on_page(Rec::Write(Write::Note)), &mut tx);
-        s.crm.record.note = TextEdit::new("About Tom");
+        s.comment = TextEdit::new("About Tom");
         // Quit and start again. A window before 1.1 kept the same with other names.
         let before = json!({"contacts": [
             {"contact": "lena", "step": "Call Lena", "note": "About Lena", "with": "Lena, Leo",
@@ -1086,17 +1088,17 @@ mod tests {
             for _ in 0..2 {
                 next.run(person("lena"), &mut tx);
                 let x = &next.crm.record;
-                let got = [&x.note, &x.then, &x.with, &x.when].map(|e| e.text.as_str());
-                assert_eq!(got, ["About Lena", "Call Lena", "Lena, Leo", "2026-12-25"]);
+                let got = [&next.comment, &x.then].map(|e| e.text.as_str());
+                assert_eq!(got, ["About Lena", "Call Lena"]);
                 assert_eq!(x.write, Write::Meeting);
                 next.run(person("tom"), &mut tx);
-                assert_eq!(next.crm.record.note.text, "About Tom");
+                assert_eq!(next.comment.text, "About Tom");
                 assert_eq!(next.crm.record.write, Write::Note);
             }
-            next.run(on_page(Rec::Save), &mut tx);
+            next.run(Act::Comment, &mut tx);
             next.run(person("lena"), &mut tx);
             next.run(person("tom"), &mut tx);
-            assert_eq!(next.crm.record.note.text, "", "saved, and still offered");
+            assert_eq!(next.comment.text, "", "saved, and still offered");
             assert_eq!(next.drafts()["crm"]["record"].as_object().unwrap().len(), 1);
         }
     }
@@ -1111,7 +1113,7 @@ mod tests {
         let mut db = s.db.clone();
         db.notes.retain(|n| n.id != "mara Dec 9");
         s.replace_db(db.clone());
-        assert_eq!(s.crm.record.note.text, "Corrected");
+        assert_eq!(s.comment.text, "Corrected");
         db.contacts.clear();
         s.replace_db(db);
         assert!(has(&s, "Corrected"));

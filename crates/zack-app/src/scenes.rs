@@ -71,6 +71,7 @@ fn a_new_person(s: &State) -> RecordId {
     let one = all.find(|c| !c.companies.is_empty() && s.db.notes_of(&c.id).is_empty());
     RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
 }
+const SAMPLE_LINE: &str = "Hotel Lindenhof, Clara Voss, clara@lindenhof.example";
 fn deal_in(s: &State, stage: usize) -> RecordId {
     let stage = s.db.pipelines[0].stages[stage].id;
     let one = s.db.deals.iter().find(|d| d.stage == stage);
@@ -83,8 +84,7 @@ fn issues(s: &mut State) {
     at(s, [Act::Go(Screen::Issues)]);
 }
 fn customers(s: &mut State, board: bool) {
-    let board = Act::Crm(CrmAct::Lists(List::Board(board)));
-    at(s, [Act::Go(Screen::Customers), board]);
+    at(s, [Act::Go(Screen::Customers), Act::Board(board)]);
 }
 fn palette(s: &mut State, q: &str) {
     issues(s);
@@ -1434,7 +1434,8 @@ pub static SCENES: &[Scene] = &[
     }),
     ("speak-writing", |s| {
         contacts(s, [lena()]);
-        s.speech.now = Now::Writing(Field::Note("lena".into()));
+        let row = s.open.clone().unwrap_or_default();
+        s.speech.now = Now::Writing(Field::Comment(row));
     }),
     ("speak-page", |s| {
         at(s, [Act::OpenPage("payments".into())]);
@@ -1625,36 +1626,48 @@ pub static SCENES: &[Scene] = &[
     ("crm-bring-merge-typed", |s| {
         crm_bring::show(s, "merge-typed")
     }),
-    ("crm-record", |s| record(s, a_company, [])),
+    ("crm-record", |s| record(s, |s| deal_in(s, 3), [])),
+    ("crm-record-company", |s| record(s, a_company, [])),
     ("crm-record-contact", |s| record(s, a_person, [])),
-    ("crm-record-deal", |s| record(s, |s| deal_in(s, 3), [])),
-    ("crm-record-lost", |s| record(s, |s| deal_in(s, 6), [])),
     // Nothing happened yet, as with most of what an import brings.
     ("crm-record-new", |s| record(s, a_new_person, [])),
-    ("crm-record-fields", |s| {
-        let email = crm_record::Do::Edit("email".into());
-        record(s, a_person, [crm_record::Do::Rest, email]);
+    ("crm-record-person", |s| {
+        record(s, |s| deal_in(s, 3), []);
+        let who = s.record().and_then(|r| s.db.customer_at(&r.id));
+        let who = who.and_then(|c| Some(c.people.first()?.id.clone()));
+        at(s, who.map(|id| crm_record::Do::Who(id).into()));
     }),
-    ("crm-record-call", |s| {
+    ("crm-record-then", |s| {
         let call = crm_record::Do::Write(crm_record::Write::Call);
-        let reached = crm_record::Do::Outcome("connected");
-        record(s, a_person, [call, reached]);
-        let x = &mut s.crm.record;
-        x.note = TextEdit::new(t!("crm_app.sample_call_prices"));
-        x.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
+        record(s, |s| deal_in(s, 3), [call]);
+        s.comment = TextEdit::new(t!("crm_app.sample_call_prices"));
+        s.crm.record.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
+        s.crm.record.then.focused = true;
     }),
-    ("crm-record-meeting", |s| {
-        let meeting = crm_record::Do::Write(crm_record::Write::Meeting);
-        record(s, |s| deal_in(s, 1), [meeting]);
-    }),
-    ("crm-record-link", |s| {
-        let seek = crm_record::Seek::Of(CrmKind::Company);
-        record(s, a_person, [crm_record::Do::Seek(seek)]);
-        s.crm.record.find = TextEdit::new("haus");
-    }),
-    ("crm-record-stage", |s| {
+    ("crm-record-lost", |s| {
+        record(s, |s| deal_in(s, 3), []);
         let lost = s.db.pipelines[0].stages[6].id;
-        record(s, |s| deal_in(s, 3), [crm_record::Do::Stage(lost)]);
+        let row = s.open.clone().unwrap_or_default();
+        at(s, [List::Set("stage", vec![row], json!(lost)).into()]);
+    }),
+    ("crm-record-plus", |s| {
+        let on = deal_in(s, 3);
+        record(s, |s| deal_in(s, 3), [crm_record::Do::Plus(on)]);
+    }),
+    // The worst that a workspace can hold.
+    ("crm-record-worst", |s| {
+        let on = s.db.worst_customer();
+        record(s, |_| on.clone(), []);
+    }),
+    ("crm-add", |s| {
+        customers(s, false);
+        at(s, [Act::Crm(CrmAct::Add)]);
+        s.crm.lists.add = TextEdit::new(SAMPLE_LINE);
+    }),
+    ("crm-add-board", |s| {
+        customers(s, true);
+        at(s, [Act::Crm(CrmAct::Add)]);
+        s.crm.lists.add = TextEdit::new(SAMPLE_LINE);
     }),
     ("crm-there", |s| {
         let name = s.db.contacts[3].name.clone();
@@ -1669,7 +1682,8 @@ pub static SCENES: &[Scene] = &[
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| {
-        contacts(s, [CrmAct::Lists(List::Board(true))])
+        contacts(s, []);
+        at(s, [Act::Board(true)]);
     }),
     ("contacts-open", |s| contacts(s, [lena()])),
 ];

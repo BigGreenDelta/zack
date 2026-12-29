@@ -4,7 +4,7 @@ use rune::{Env, Runtime};
 use zack_app::model::*;
 use zack_app::state::contacts::ContactAct;
 use zack_app::state::crm::CrmAct;
-use zack_app::state::crm_lists::Do as List;
+use zack_app::state::lists::Group;
 use zack_app::state::{Act, PTab, Screen, State};
 use zack_app::views;
 
@@ -78,9 +78,6 @@ fn contacts(acts: impl IntoIterator<Item = CrmAct>) -> Vec<Act> {
 fn peek(id: &str) -> CrmAct {
     CrmAct::Open(RecordId::new(CrmKind::Contact, id))
 }
-fn board(on: bool) -> CrmAct {
-    CrmAct::Lists(List::Board(on))
-}
 
 /// The panel lies over the right side. Whatever is a list below it ends there and keeps its names.
 #[test]
@@ -96,12 +93,12 @@ fn a_list_ends_where_the_panel_over_it_begins() {
     ];
     // What is open, the panel over it, and what scrolls below.
     let screens = [
-        ("contacts", contacts([lena()]), "record", "crm-list"),
+        ("contacts", contacts([lena()]), "inspector", "issues"),
         (
             "contact board",
-            contacts([board(true), lena()]),
-            "record",
-            "crm-board",
+            [Act::Board(true)].into_iter().chain(contacts([lena()])).collect(),
+            "inspector",
+            "board",
         ),
         ("all issues", vec![all(), issue()], "inspector", "issues"),
         (
@@ -135,6 +132,9 @@ fn a_list_ends_where_the_panel_over_it_begins() {
                 }
                 for d in s.db.deals.iter_mut().map(Arc::make_mut) {
                     d.is.name = LONG.into();
+                }
+                for c in s.db.companies.iter_mut().map(Arc::make_mut) {
+                    c.is.name = LONG.into();
                 }
                 for p in &mut s.db.projects {
                     p.name = LONG.into();
@@ -563,8 +563,7 @@ fn a_list_alone_can_always_become_a_board() {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.1);
-            let on = rt.state.is_board() || rt.state.crm_board();
-            assert!(on, "{what}: a press does nothing");
+            assert!(rt.state.is_board(), "{what}: a press does nothing");
         }
     }
 }
@@ -616,7 +615,8 @@ fn the_header_of_contacts_ends_at_an_open_issue() {
     for size in SIZES {
         for on in [false, true] {
             let rt = ui(size, |s| {
-                go(contacts([board(on), peek("lena")]))(s);
+                go(contacts([peek("lena")]))(s);
+                s.apply(Act::Board(on));
                 s.apply(Act::Open("Z-58".into()));
             });
             let free = free(&rt);
@@ -833,13 +833,14 @@ fn the_row_of_an_opened_contact_is_in_sight() {
                 c.companies.clear();
                 c.into()
             }));
-            go(contacts([CrmAct::Lists(List::Fold(String::new()))]))(s);
+            go(contacts([]))(s);
+            s.apply(Act::Fold(Group::Stage(String::new())));
         });
         rt.update(|s, tx| {
             s.pointer = by_hand;
             s.run(Act::Crm(peek("more-39")), tx);
         });
-        frames(&mut rt, "record", 0.0);
-        seen(&rt, "crm-list", "crm-more-39", "a contact");
+        frames(&mut rt, "inspector", 0.0);
+        seen(&rt, "issues", "row-more-39", "a contact");
     }
 }

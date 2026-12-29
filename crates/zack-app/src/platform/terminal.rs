@@ -10,7 +10,7 @@ pub fn open(zack: &Path, args: &[&str]) -> bool {
 }
 /// Nobody waits for it, and nothing of it stays behind as a dead process.
 #[cfg(unix)]
-fn spawn(command: &mut Command) -> Option<()> {
+pub(super) fn spawn(command: &mut Command) -> Option<()> {
     let null = std::process::Stdio::null;
     let child = command.stdin(null()).stdout(null()).stderr(null());
     let mut child = zack_proto::fork::patiently(|| child.spawn()).ok()?;

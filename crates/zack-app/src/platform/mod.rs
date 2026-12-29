@@ -19,6 +19,7 @@ pub mod menu;
 pub mod moving;
 pub mod notify;
 mod owned;
+pub mod phone;
 pub(crate) mod shares;
 pub mod terminal;
 mod tidy;

@@ -1,43 +1,49 @@
-//! The customers of a team by stage, as a list and as a board, with the parts of the issue list: its
-//! heads, its columns and its cards. What more than one page about customers draws stands here too.
-use super::issues::{Head, ROOMY, blank_card, clamp, columns, layouts, lifts};
+//! The customers: the head of their page, the line that adds one, and what a row and a card say. The
+//! list, the board and all they do are the ones of the issues.
+use super::issues::{ROOMY, TIGHT, age, blank_card, blank_row, clamp, end_card, end_row, grip};
+use super::issues::{layouts, rows_or_cards};
 use super::widgets::*;
-use super::{Room, crm_import, crm_merge, crm_record};
-use crate::actions::{self, On};
+use super::{Room, crm_import, crm_merge};
 use crate::icons;
-use crate::model::{CrmKind, DealStage, RecordId, StageKind};
+use crate::model::{Customer, DealStage, Issue};
 use crate::state::crm::{CrmAct, Sheet};
 use crate::state::crm_field::{cash, stage_glyph};
-use crate::state::crm_lists::{Do, Group, next_task};
+use crate::state::crm_lists::{Do, Tab};
 use crate::state::{Act, Screen, State, ToastAct};
 use crate::theme::Tokens;
-use rune::{El, GrowthSpec, Tx, col, row, text_input};
+use rune::{Cx, El, Tx, col, row, text_input};
 
-/// The least width of an open column, as on the board of issues.
-const COLUMN: f32 = 216.0;
-/// How high a row is, and a card about, until it was seen.
-const ROW: f32 = 36.0;
-const CARD: f32 = 92.0;
+/// How high the line is that adds one. A row of the list is as high.
+pub(super) const ROW: f32 = 36.0;
+/// From here on a row has room for the project as well.
+const WIDE: f32 = 900.0;
+/// Somebody a card has not heard from for so many days is worth a word.
+const LONG: i64 = 14;
 
-fn act(a: Do) -> Act {
-    Act::Crm(CrmAct::Lists(a))
-}
-pub(super) fn view(s: &State, room: Room) -> El {
+pub(super) fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     match s.screen {
-        Screen::CrmImport => crm_import::view(s, room),
-        Screen::CrmMerge => crm_merge::view(s, room),
-        _ => {
-            let tools = tools(s, room.list() >= ROOMY).into_iter().collect();
-            let title = t!("crm_app.customers");
-            let head = header(&s.t, title, vec![], tools).pr(10.0 + room.covered);
-            let page = col().grow(1.0).min_h(0.0).child(head);
-            page.child(list(s, room))
-        }
+        Screen::CrmImport => return crm_import::view(s, room),
+        Screen::CrmMerge => return crm_merge::view(s, room),
+        _ => {}
     }
+    let tab = |tab: Tab| {
+        let act = Act::Crm(CrmAct::Lists(Do::Tab(tab)));
+        (tab.name().to_string(), s.crm_tab() == tab, act)
+    };
+    let mut tabs: Vec<_> = Tab::ALL.map(tab).into();
+    // Beside an open customer there is room for the one that is on.
+    if room.covered > 0.0 && room.list() < ROOMY {
+        tabs.retain(|x| x.1);
+    }
+    let tools = tools(s, room.list() >= WIDE).into_iter().collect();
+    let left = room.list() - 280.0;
+    let head = header_in(&s.t, t!("crm_app.customers"), tabs, tools, left);
+    let page = col().grow(1.0).min_h(0.0);
+    let page = page.child(head.pr(10.0 + room.covered));
+    page.children(list(s, cx, room))
 }
 pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
     match sheet {
-        Sheet::Record(x) => crm_record::sheet(s, size, x),
         Sheet::Import(x) => crm_import::sheet(s, size, x),
         Sheet::Merge(x) => crm_merge::sheet(s, size, x),
     }
@@ -45,10 +51,9 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
 /// What stands at the end of the header, here and in a project. `words`: there is room for them.
 pub(super) fn tools(s: &State, words: bool) -> Option<El> {
     let part = |i, name: &str, board| {
-        let now = s.crm_board() == board;
+        let now = s.is_board() == board;
         let ink = if now { s.t.ink } else { s.t.ink3 };
-        let icon = Some(ic(i, 14.0, ink));
-        (icon, name.to_string(), now, act(Do::Board(board)))
+        (Some(ic(i, 14.0, ink)), name.to_string(), now, Act::Board(board))
     };
     let parts = vec![
         part(&icons::LIST, t!("contacts.list"), false),
@@ -57,42 +62,43 @@ pub(super) fn tools(s: &State, words: bool) -> Option<El> {
     layouts(s, false, words, parts)
 }
 /// The line that adds one, and everybody below it. A project shows the same with only its own.
-pub(super) fn list(s: &State, room: Room) -> El {
-    let all = s.crm_list();
-    let body = if all.iter().all(|g| g.rows.is_empty()) {
-        scroll("crm-list").child(nothing_yet(s))
-    } else if s.crm_board() {
-        board(s, room.list(), &all)
-    } else {
-        rows(s, room.list())
-    };
-    let e = col().grow(1.0).min_h(0.0);
-    e.child(add_line(s)).child(body).mr(room.covered)
+pub(super) fn list(s: &State, cx: &mut Cx<State>, room: Room) -> Vec<El> {
+    if !s.has_customers() {
+        return vec![add_line(s).mr(room.covered), nothing(s).mr(room.covered)];
+    }
+    let line = (!s.is_board()).then(|| add_line(s).mr(room.covered));
+    let list = scroll("issues").role("listbox");
+    let list = list.label(t!("crm_app.customers"));
+    line.into_iter().chain(rows_or_cards(s, cx, room, list)).collect()
 }
 
 /// One line of typing adds one, several pasted ones add one each.
 fn add_line(s: &State) -> El {
+    let e = row().min_h(ROW).py(4.0).px(16.0).gap(10.0).items_center();
+    let e = e.border_sides([0.0, 0.0, 1.0, 0.0], s.t.line);
+    adding(s, e.child(ic(&icons::PLUS, 14.0, s.t.ink3)))
+}
+/// The same as the first card of a column, as long as somebody types in it.
+pub(super) fn add_card(s: &State) -> Option<El> {
+    let on = s.crm.lists.adding || !s.crm.lists.add.text.trim().is_empty();
+    let e = blank_card(&s.t).border(1.0, s.t.accent.mark);
+    on.then(|| adding(s, e.child(row().flex_wrap().gap(6.0).items_center())))
+}
+fn adding(s: &State, e: El) -> El {
     let t = &s.t;
     let local = &s.crm.lists;
     let input = text_input(&local.add, BODY)
         .key("crm-line")
         .label(t!("crm_app.new_customer"))
-        .placeholder(t!("crm_table.add_contact_hint"), t.ink3)
+        .placeholder(t!("crm_table.add_hint"), t.ink3)
         .color(t.ink)
         .wrap()
         .max_h(160.0)
         .on_edit(|s: &mut State| &mut s.crm.lists.add)
         .on_input_change(|s: &mut State, _| s.crm_add_typed())
-        .on_submit(on(act(Do::Add)));
-    let e = row()
-        .min_h(ROW)
-        .py(4.0)
-        .px(16.0)
-        .gap(10.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(ic(&icons::PLUS, 14.0, t.ink3))
-        .child(input.grow(1.0).min_w(0.0));
+        .on_focus_change(|s: &mut State, on, _| s.crm.lists.adding = on)
+        .on_submit(on(Do::Add.into()));
+    let e = e.child(input.grow(1.0).min_w(0.0));
     let typed = !local.add.text.trim().is_empty();
     if let Some((on, sure)) = local.already.as_ref().filter(|_| typed) {
         let name = s.db.record_name(on).unwrap_or_default();
@@ -100,246 +106,138 @@ fn add_line(s: &State) -> El {
         let there = cut(there, MEDIUM, t.needs.ink).key("crm-already");
         let anyway = (!sure).then(|| {
             let name = t!("crm_table.add_anyway");
-            ghost(t, name, t.ink2, act(Do::AddAnyway)).key("crm-anyway")
+            ghost(t, name, t.ink2, Do::AddAnyway.into()).key("crm-anyway")
         });
         let e = e.child(there.role("status")).children(anyway);
-        let open = ghost(t, t!("actions.open"), t.ink2, act(Do::Add));
-        return e.child(open).children(caps(t, "ret", false));
+        return e.child(ghost(t, t!("actions.open"), t.ink2, Do::Add.into()));
     }
-    match (typed, local.add.focused) {
+    match (typed, local.add.focused || s.is_board()) {
         (true, _) => e.children(caps(t, "ret", false)),
         (_, false) => e.children(caps(t, "N", false)),
         _ => e,
     }
 }
-fn nothing_yet(s: &State) -> El {
-    let (title, why) = (
-        t!("contacts.no_contacts_yet"),
-        t!("crm_table.no_contacts_why"),
-    );
+/// The page without a row: nobody is there yet, or nobody of this tab.
+pub(super) fn nothing(s: &State) -> El {
+    if s.has_customers() {
+        return empty(&s.t, t!("crm_table.none_here"), "", None);
+    }
     let bring = crm_import::offer(s).key("crm-empty-bring");
-    empty(&s.t, title, why, Some(bring))
+    let why = t!("crm_table.no_customers_why");
+    empty(&s.t, t!("crm_table.no_customers"), why, Some(bring))
 }
 
-// ── The list and the board ─────────────────────────────────────────────────
+// ── A row and a card ───────────────────────────────────────────────────────
 
-/// Where a deal stands: how far it is, or how it ended.
-pub(super) fn stage_ring(s: &State, stage: &DealStage) -> Option<El> {
-    glyph(s, &stage_glyph(stage.kind, stage.probability))
+/// Where a deal stands: how far it is, or how it ended. A dashed ring for none.
+pub(super) fn stage_ring(s: &State, stage: Option<&DealStage>) -> El {
+    let ring = stage.and_then(|x| glyph(s, &stage_glyph(&s.db, x)));
+    ring.unwrap_or_else(|| ic(&icons::RING_BACKLOG, 14.0, s.t.ink3))
 }
-fn head(s: &State, g: &Group) -> Head {
-    let stage = s.crm_stage(&g.key);
-    let mark = stage.and_then(|x| stage_ring(s, x));
-    Head {
-        key: format!("crm-group-{}", g.key),
-        mark: mark.unwrap_or_else(|| ic(&icons::RING_BACKLOG, 14.0, s.t.ink3)),
-        name: stage.map_or(t!("crm_table.without").into(), |x| x.name.to_string()),
-        count: g.rows.len(),
-        refuses: None,
-        fold: act(Do::Fold(g.key.clone())),
-    }
+/// The grey words behind the name: which deal it is, unless it is called the same, and the person.
+fn more(c: &Customer) -> Vec<String> {
+    let deal = c.deal.map(|d| &d.name).filter(|name| **name != c.name());
+    let person = c.person().map(|p| &p.name);
+    deal.into_iter().chain(person).cloned().collect()
 }
-fn rows(s: &State, width: f32) -> El {
-    let all = s.crm_list();
-    let mut lines: Vec<(usize, Option<usize>)> = vec![];
-    for (n, g) in all.iter().enumerate().filter(|(_, g)| !g.rows.is_empty()) {
-        lines.push((n, None));
-        if !s.crm_folded(&g.key) {
-            lines.extend((0..g.rows.len()).map(|k| (n, Some(k))));
-        }
-    }
-    let (keys, names) = (lines.clone(), all.clone());
-    let body = col()
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            lines.len(),
-            ROW,
-            move |_: &State, n| {
-                let (g, k) = keys[n];
-                match k {
-                    Some(k) => format!("crm-{}", names[g].rows[k].id).into(),
-                    None => format!("crm-head-{}", names[g].key).into(),
-                }
-            },
-            move |s: &State, n| {
-                let (g, k) = lines[n];
-                match k {
-                    Some(k) => line(s, &all[g].rows[k], width),
-                    None => {
-                        let folded = s.crm_folded(&all[g].key);
-                        let head = head(s, &all[g]).group(s, None, 0.0, 16.0, folded);
-                        col().pt(if n > 0 { 8.0 } else { 0.0 }).child(head)
-                    }
-                }
-            },
-        )
-        .virtual_overscan(0.5, 0.25);
-    let list = scroll("crm-list").role("listbox").pb(72.0);
-    list.label(t!("crm_app.customers")).child(body)
+/// How many more steps are open behind the first.
+fn further(s: &State, steps: &[&Issue]) -> Option<El> {
+    let more = steps.len().checked_sub(1).filter(|n| *n > 0)?;
+    let e = txt(format!("+{more}"), num(META), s.t.ink3);
+    Some(low(e).label(tn!("crm_table.more_steps", more)))
 }
-/// The company and its first person. A deal of a company that has another one says its own name.
-fn names(s: &State, r: &RecordId) -> (String, String) {
-    let own = s.db.record_name(r).unwrap_or_default().to_string();
-    let first = |kind| {
-        let first = s.linked(r, kind).into_iter().next()?;
-        s.db.record_name(&first).map(String::from)
-    };
-    match r.kind {
-        CrmKind::Deal => (own, first(CrmKind::Company).unwrap_or_default()),
-        CrmKind::Company => (own, first(CrmKind::Contact).unwrap_or_default()),
-        _ => (own, String::new()),
-    }
+fn label(c: &Customer, steps: &[&Issue]) -> String {
+    let step = steps.first().map(|i| i.title.clone());
+    let step = step.unwrap_or_else(|| t!("crm_table.no_next_step").into());
+    let name = [c.name().to_string()].into_iter();
+    let stage = c.stage.map(|x| x.name.to_string());
+    let all: Vec<_> = name.chain(more(c)).chain(stage).chain([step]).collect();
+    all.join(", ")
 }
-fn owner(s: &State, r: &RecordId) -> Option<El> {
-    let data = s.record_data(r)?;
-    let who = s.db.person_called(&data["owner"]);
-    (!who.is_empty()).then(|| badge(s, &who))
+fn private(s: &State, c: &Customer) -> Option<El> {
+    lock(&s.t, s.is_private(&c.main()))
 }
-/// What comes next, with its day.
-fn next(s: &State, r: &RecordId) -> El {
-    let e = row().gap(8.0).items_center();
-    match next_task(&s.db, &r.id) {
-        Some(i) => e
-            .child(issue_ring(&s.t, i))
-            .child(cut(&i.title, BODY, s.t.ink2).min_w(0.0).shrink())
-            .children(i.due.as_ref().map(|d| due_text(s, d, META))),
-        None => e.child(cut(t!("crm_table.no_next_step"), BODY, s.t.ink3)),
-    }
-}
-fn line(s: &State, r: &RecordId, width: f32) -> El {
+/// A row of the list.
+pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
     let t = &s.t;
-    let cur = s.crm_cur() == r.id;
-    let (name, more) = names(s, r);
-    let mut e = row()
-        .h(ROW)
-        .mx(8.0)
-        .px(8.0)
-        .pl(34.0)
-        .gap(10.0)
-        .items_center()
-        .radius(6.0);
-    if cur {
-        e = e.fill(t.cursor);
-    }
+    let main = c.main();
+    let steps = c.steps(&s.db);
     let who = row().gap(8.0).items_center().grow(1.0).w(0.0).min_w(0.0);
     let who = who
-        .child(cut(name, MEDIUM, t.ink).min_w(0.0).shrink())
-        .children(lock(t, s.is_private(r)))
-        .child(cut(more, BODY, t.ink3).min_w(0.0).shrink());
-    e = e.child(who);
+        .child(cut(c.name(), MEDIUM, t.ink))
+        .children(private(s, c))
+        .child(cut(more(c).join(" · "), BODY, t.ink3));
+    let mut e = blank_row(s, &main.id).child(who);
+    let next = steps.first();
+    let due = next.and_then(|i| i.due.as_ref().map(|d| due_text(s, d, META)));
     if width >= ROOMY {
-        e = e.child(next(s, r).grow(1.0).w(0.0).min_w(0.0));
+        let step = row().gap(8.0).items_center().grow(1.0).w(0.0).min_w(0.0);
+        e = e.child(match next {
+            Some(i) => step
+                .child(issue_ring(t, i))
+                .child(cut(&i.title, BODY, t.ink2))
+                .children(further(s, &steps))
+                .child(gap())
+                .children(due),
+            None => step.child(cut(t!("crm_table.no_next_step"), BODY, t.ink3)),
+        });
+    } else if width >= TIGHT {
+        e = e.children(due);
     }
-    e = e.child(row().w(20.0).children(owner(s, r)));
-    e = e.children(cur.then(|| tick(t).key("tick")));
-    interactive(s, e.role("option").held(t.pressed), r)
+    if width >= WIDE && s.crm_project().is_none() {
+        let p = s.db.project(&c.project(&s.db));
+        let p = p.map(|p| [bead(t, p.bead), low(cut(&p.name, META, t.ink3))]);
+        let e_ = row().w(92.0).gap(7.0).items_center();
+        e = e.child(e_.children(p.into_iter().flatten()));
+    }
+    if width >= TIGHT {
+        let owner = c.owner(&s.db);
+        let owner = (!owner.is_empty()).then(|| badge(s, &owner));
+        e = e.child(row().w(18.0).children(owner));
+        let last = c.contacted().map(|at| at.to_rfc3339());
+        e = e.child(age(t, &last.unwrap_or_default()));
+    }
+    let name = c.name();
+    let e = end_row(e, s, (&main.id, name), label(c, &steps));
+    grip(s, e, &main.id, Some(name.into()))
 }
-/// What a row and a card do.
-fn interactive(s: &State, e: El, r: &RecordId) -> El {
-    let (over, press) = (r.id.clone(), r.clone());
-    let e = e
-        .key(format!("crm-{}", r.id))
-        .label(s.db.record_name(r).unwrap_or_default())
-        .on_hover_change(move |s: &mut State, there, tx| {
-            tx.instant();
-            if there && s.ov.is_none() && s.lift.is_none() {
-                s.crm_go_to(&over);
-            }
-        })
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.pointer = true;
-            tx.instant();
-            s.crm_go_to(&press.id);
-            s.run_on_row(Act::Crm(CrmAct::Open(press.clone())), tx);
-        })
-        .focusable(false);
-    actions::menu(e, On::Records(vec![r.clone()]))
-}
-fn board(s: &State, width: f32, all: &[Group]) -> El {
-    let open = all.iter().filter(|g| !s.crm_folded(&g.key)).count();
-    let room = width - 24.0 - 66.0 * (all.len() - open) as f32;
-    let room = (room / open.max(1) as f32 - 8.0).max(COLUMN) - 36.0;
-    let column = |(n, g): (usize, &Group)| {
-        let mut e = col().key(format!("crm-column-{}", g.key)).radius(8.0);
-        if s.crm.lists.aim.as_ref() == Some(&g.key) {
-            e = e.fill(s.t.hover);
-        }
-        // Without a stage there is no deal to move there.
-        if !g.key.is_empty() {
-            e = takes(e, g.key.clone());
-        }
-        if s.crm_folded(&g.key) {
-            return head(s, g).rail(&s.t, e);
-        }
-        let (keys, all) = (s.crm_list(), s.crm_list());
-        let cards = col()
-            .growth(GrowthSpec::default())
-            .virtual_rows(
-                g.rows.len(),
-                CARD,
-                move |_: &State, k| format!("crm-{}", keys[n].rows[k].id).into(),
-                // The margin of the card becomes part of the row.
-                move |s: &State, k| col().child(card(s, &all[n].rows[k], room)),
-            )
-            .virtual_overscan(0.5, 0.25);
-        let cards = scroll(&format!("crm-cards-{}", g.key)).child(cards);
-        let stage = s.crm_stage(&g.key);
-        let folds = stage.is_none_or(|x| x.kind != StageKind::Open);
-        head(s, g).column(&s.t, e, folds, cards)
-    };
-    columns("crm-board").children(all.iter().enumerate().map(column))
-}
-/// Lets a deal fall on `e`.
-fn takes(e: El, stage: String) -> El {
-    let over = stage.clone();
-    e.accepts_payload(|s: &State, held| held.is::<String>() && s.lift.is_some())
-        .on_payload_hover(move |s: &mut State, h, tx| {
-            tx.instant();
-            let aim = &mut s.crm.lists.aim;
-            if !h.left() {
-                *aim = Some(over.clone());
-            } else if aim.as_ref() == Some(&over) {
-                *aim = None;
-            }
-        })
-        .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
-            s.pointer = true;
-            tx.instant();
-            s.run(act(Do::Drop(id.clone(), stage.clone())), tx);
-        })
-}
-fn card(s: &State, r: &RecordId, room: f32) -> El {
+/// A card of the board. `room` is what a line of it has.
+pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
     let t = &s.t;
-    let (name, more) = names(s, r);
-    let deal = s.db.deal(&r.id).filter(|_| r.kind == CrmKind::Deal);
-    let sum = deal.and_then(|d| Some(cash(d.cents?, &d.currency)));
-    let under: Vec<String> = [Some(more), sum].into_iter().flatten().collect();
-    let under: Vec<&str> = under
-        .iter()
-        .map(|x| &**x)
-        .filter(|x| !x.is_empty())
-        .collect();
-    let title = para(clamp(&name, room - 28.0, 2.0), MEDIUM, t.ink).max_lines(2);
-    let first = row().gap(8.0).items_start();
-    let first = first
-        .child(title.grow(1.0).min_w(0.0))
-        .children(owner(s, r));
+    let main = c.main();
+    let steps = c.steps(&s.db);
+    let sum = c.deal.and_then(|d| Some(cash(d.cents?, &d.currency)));
+    let under: Vec<String> = more(c).into_iter().chain(sum).collect();
+    let owner = c.owner(&s.db);
+    let title = para(clamp(c.name(), room - 28.0, 2.0), MEDIUM, t.ink).max_lines(2);
+    let first = row()
+        .gap(8.0)
+        .items_start()
+        .child(title.grow(1.0).w(0.0).min_w(0.0))
+        .children(private(s, c))
+        .children((!owner.is_empty()).then(|| badge(s, &owner)));
+    let step = row().mt(6.0).gap(8.0).items_start();
+    let ring = |e| row().h(20.0).items_center().child(e);
+    let step = match steps.first() {
+        Some(i) => {
+            let due = i.due.as_ref().map(|d| due_text(s, d, META));
+            let words = para(&i.title, BODY, t.ink2).max_lines(2);
+            step.child(ring(issue_ring(t, i)))
+                .child(words.grow(1.0).w(0.0).min_w(0.0))
+                .children(further(s, &steps).map(ring))
+                .children(due.map(ring))
+        }
+        None => step.child(cut(t!("crm_table.no_next_step"), BODY, t.ink3)),
+    };
+    let last = c.contacted().filter(|at| (s.now() - *at).num_days() >= LONG);
+    let last = last.map(|at| zack_i18n::worded(&ago(&at.to_rfc3339())).into_owned());
+    let last = last.map(|at| t!("crm_table.last_contact", at = at));
     let e = blank_card(t)
-        .gap(4.0)
         .child(first)
-        .children((!under.is_empty()).then(|| cut(under.join(" · "), num(BODY), t.ink3)))
-        .child(next(s, r));
-    let edge = if s.crm_cur() == r.id {
-        t.accent.mark
-    } else {
-        t.line
-    };
-    let e = e.border(1.0, edge);
-    let e = match deal {
-        Some(_) => lifts(s, e, &r.id),
-        None => e,
-    };
-    interactive(s, e, r)
+        .children((!under.is_empty()).then(|| cut(under.join(" · "), BODY, t.ink3)))
+        .child(step)
+        .children(last.map(|x| cut(x, META, t.ink3).mt(4.0)));
+    end_card(e, s, (&main.id, c.name()), label(c, &steps))
 }
 
 // ── What more than one page draws ──────────────────────────────────────────
@@ -371,19 +269,6 @@ pub(super) fn copy_it(words: String) -> impl Fn(&mut State, &mut Tx) + 'static {
         tx.copy(words.clone());
         s.say(t!("crm_bring.copied"), ToastAct::None);
     }
-}
-/// Two sheets that copy what stands beside them.
-pub(super) fn copy_button(t: &Tokens, words: String) -> El {
-    let e = row()
-        .size(24.0, 24.0)
-        .items_center()
-        .justify_center()
-        .radius(6.0)
-        .hover_fill(t.hover)
-        .child(ic(&icons::COPY, 14.0, t.ink3))
-        .role("button")
-        .label(t!("crm_bring.copy", words = words));
-    focusable(tip(e, t!("inbox.copy")).on_press(copy_it(words)), t)
 }
 /// Something that went wrong or was done, with what can be done about it.
 pub(super) fn callout(t: &Tokens, icon: El, words: &str, more: impl IntoIterator<Item = El>) -> El {

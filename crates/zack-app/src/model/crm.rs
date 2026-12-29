@@ -586,6 +586,103 @@ impl Contact {
     }
 }
 
+/// One row of the customers: a deal with the company and the people behind it, or a company or a
+/// person that has none. It is called like the company, else like the person.
+#[derive(Clone, Debug)]
+pub struct Customer<'a> {
+    pub deal: Option<&'a Rec<Deal>>,
+    pub stage: Option<&'a DealStage>,
+    pub firm: Option<&'a Rec<Company>>,
+    /// Those of the deal first.
+    pub people: Vec<&'a Contact>,
+}
+impl<'a> Customer<'a> {
+    /// The record whose ID the row has. Who is in charge stands there, and the labels.
+    pub fn main(&self) -> RecordId {
+        match (self.deal, self.firm) {
+            (Some(d), _) => RecordId::new(CrmKind::Deal, &*d.id),
+            (_, Some(c)) => RecordId::new(CrmKind::Company, &*c.id),
+            _ => RecordId::new(
+                CrmKind::Contact,
+                self.people.first().map_or("", |c| &c.id),
+            ),
+        }
+    }
+    /// Everything it is made of, its own record first.
+    pub fn records(&self) -> Vec<RecordId> {
+        let deal = self.deal.map(|d| RecordId::new(CrmKind::Deal, &*d.id));
+        let firm = self.firm.map(|c| RecordId::new(CrmKind::Company, &*c.id));
+        let people = self.people.iter();
+        let people = people.map(|c| RecordId::new(CrmKind::Contact, &*c.id));
+        deal.into_iter().chain(firm).chain(people).collect()
+    }
+    /// The company, else the person. A deal of nobody has only its own name.
+    pub fn named(&self) -> Option<RecordId> {
+        let mut all = self.records().into_iter();
+        let not_deal = all.clone().find(|r| r.kind != CrmKind::Deal);
+        not_deal.or_else(|| all.next())
+    }
+    pub fn name(&self) -> &'a str {
+        let person = || self.people.first().map(|c| &*c.name);
+        let deal = || self.deal.map(|d| &*d.name);
+        let firm = self.firm.map(|c| &*c.name);
+        firm.or_else(person).or_else(deal).unwrap_or_default()
+    }
+    /// Whom one talks to, where the name is the one of a company.
+    pub fn person(&self) -> Option<&'a Contact> {
+        self.people.first().copied().filter(|_| self.firm.is_some())
+    }
+    /// Empty without a stage.
+    pub fn stage(&self) -> String {
+        self.stage.map_or(String::new(), |x| x.id.to_string())
+    }
+    pub fn owner(&self, db: &Db) -> String {
+        match (self.deal, self.firm, self.people.first()) {
+            (Some(d), ..) => db.person_of(d.owner),
+            (_, Some(c), _) => db.person_of(c.owner),
+            (.., c) => c.map_or(String::new(), |c| c.owner.clone()),
+        }
+    }
+    /// Of the deal, else of the first person that has one.
+    pub fn project(&self, db: &Db) -> String {
+        let deal = self.deal.and_then(|d| d.is.project);
+        let deal = deal.map(|id| db.project_called(&json!(id)));
+        let person = || self.people.iter().find(|c| !c.project.is_empty());
+        let deal = deal.filter(|p| !p.is_empty());
+        deal.or_else(|| Some(person()?.project.clone()))
+            .unwrap_or_default()
+    }
+    /// The last call, mail or meeting with any of them.
+    pub fn contacted(&self) -> Option<DateTime<Utc>> {
+        let deal = self.deal.and_then(|d| d.contacted);
+        let firm = self.firm.and_then(|c| c.contacted);
+        let people = self.people.iter().map(|c| c.contacted);
+        people.chain([deal, firm]).max().flatten()
+    }
+    /// The open issues about it, the next one first. What names another deal belongs to that one.
+    pub fn steps(&self, db: &'a Db) -> Vec<&'a Issue> {
+        let own = self.deal.map(|d| &*d.id);
+        let mine = |i: &&Issue| {
+            let mut deals = i.about.iter().filter(|r| r.kind == CrmKind::Deal);
+            let open = !matches!(i.stored, Stored::Done | Stored::Canceled);
+            open && (deals.clone().next().is_none() || deals.any(|r| Some(&*r.id) == own))
+        };
+        let mut all: Vec<&Issue> = vec![];
+        for r in self.records() {
+            for i in db.tasks_of(&r.id).into_iter().filter(mine) {
+                if !all.iter().any(|x| x.id == i.id) {
+                    all.push(i);
+                }
+            }
+        }
+        all.sort_by_key(|i| {
+            let day = i.due.as_ref().map_or(i32::MAX, |d| d.day);
+            (day, i.due_time.clone())
+        });
+        all
+    }
+}
+
 /// Which records belong together, by the ID of either side.
 #[derive(Debug, Default)]
 pub struct Kin {
@@ -661,6 +758,63 @@ impl Db {
     pub fn deal_stage(&self, deal: &Deal) -> Option<&DealStage> {
         let all = &self.pipeline(&deal.pipeline)?.is.stages;
         all.iter().find(|s| s.id == deal.stage)
+    }
+    /// A stage of a pipeline in use, by its ID.
+    pub fn stage(&self, id: &str) -> Option<&DealStage> {
+        let mut all = self.open_pipelines().flat_map(|p| &p.is.stages);
+        all.find(|x| x.id.to_string() == id)
+    }
+    /// The customer whose row has this ID: one of a deal, else of a company, else of a person.
+    pub fn customer_at(&self, id: &str) -> Option<Customer<'_>> {
+        let (stage, people) = (None, vec![]);
+        if let Some(d) = self.deal(id) {
+            let all = d.companies.iter().flatten();
+            let firm = all
+                .filter_map(|c| self.company(&c.to_string()))
+                .next();
+            let all = d.contacts.iter().flatten();
+            let mut people: Vec<&Contact> =
+                all.filter_map(|c| self.contact(&c.to_string())).collect();
+            for c in firm.map(|c| self.people_of(&c.id)).unwrap_or_default() {
+                if !people.iter().any(|x| x.id == c.id) {
+                    people.push(c);
+                }
+            }
+            let stage = self.deal_stage(d);
+            let stage = stage.filter(|x| self.stage(&x.id.to_string()).is_some());
+            let deal = Some(d);
+            return Some(Customer { deal, stage, firm, people });
+        }
+        let deal = None;
+        if let Some(c) = self.company(id) {
+            let (firm, people) = (Some(c), self.people_of(id));
+            return Some(Customer { deal, stage, firm, people });
+        }
+        let people = [people, vec![self.contact(id)?]].concat();
+        let firm = None;
+        Some(Customer { deal, stage, firm, people })
+    }
+    /// The row that shows a record: a person stands with the company, and both with their open deal.
+    pub fn row_of(&self, r: &RecordId) -> Option<RecordId> {
+        let person = self.contact(&r.id).filter(|_| r.kind == CrmKind::Contact);
+        let mut own = person.into_iter().flat_map(|c| &c.companies);
+        let firm = own.find_map(|id| self.company(id));
+        let deal = |id: &str| {
+            let all = self.deals_of(id);
+            let open = |d: &&&Rec<Deal>| {
+                let stage = self.deal_stage(d);
+                stage.is_some_and(|x| x.kind == StageKind::Open)
+            };
+            let deal = all.iter().find(open).or(all.first())?;
+            Some(RecordId::new(CrmKind::Deal, &*deal.id))
+        };
+        self.record_name(r)?;
+        if r.kind == CrmKind::Deal || r.kind == CrmKind::Task {
+            return Some(r.clone());
+        }
+        let up = || firm.map(|c| RecordId::new(CrmKind::Company, &*c.id));
+        let own = deal(&r.id).or_else(|| deal(&firm?.id));
+        own.or_else(up).or_else(|| Some(r.clone()))
     }
     /// Own fields in use, in their order.
     pub fn own_fields(&self, of: CrmKind) -> impl Iterator<Item = &Rec<Field>> {

@@ -1215,7 +1215,6 @@ impl State {
                     "clicks" => self.clicks = true,
                     "light-icon" => self.settings.light = true,
                     "lestack" => self.settings.asked = true,
-                    w if w.starts_with("crm-lists:") => self.read_crm_lists(&w[10..]),
                     w => self.read_shape(w),
                 }
             }
@@ -1255,12 +1254,11 @@ impl State {
             .collect()
     }
     fn first(&self) -> String {
-        self.ordered()
-            .first()
-            .map_or_else(String::new, |i| i.id.clone())
+        self.ids().first().map_or_else(String::new, |id| (*id).into())
     }
     pub fn is_board(&self) -> bool {
-        self.shape().board && matches!(self.screen, Screen::Issues | Screen::My)
+        let board = matches!(self.screen, Screen::Issues | Screen::My) || self.on_customers();
+        self.shape().board && board
     }
     pub fn on_roadmap(&self) -> bool {
         self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
@@ -1284,6 +1282,7 @@ impl State {
     }
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
+            || self.on_customers()
             || (self.screen == Screen::Projects
                 && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
@@ -2106,11 +2105,21 @@ impl State {
         let seen = self.inspector_seen.take();
         // From here on it is a change, and the disk has it as nothing else.
         self.inspector_base = None;
-        self.save_issue(&edit, seen);
+        match serde_json::from_value(edit["record"]["kind"].clone()) {
+            Ok(kind) => {
+                let id = edit["record"]["id"].as_str().unwrap_or_default();
+                let on = RecordId::new(kind, id);
+                crm_record::finish(self, &on, edit["patch"].clone(), seen);
+            }
+            Err(_) => self.save_issue(&edit, seen),
+        }
         self.load_inspector();
     }
     /// The change that leaving the title and the description of the open issue would make.
     fn edited_issue(&self) -> Option<Value> {
+        if self.record().is_some() {
+            return crm_record::renames(self);
+        }
         let i = self.db.issue(self.open.as_ref()?)?;
         let (old_title, old_desc, remote) = self.inspector_base.as_ref()?;
         let (title, desc) = (self.title_edit.text.trim(), self.desc_edit.text.trim_end());
@@ -2585,6 +2594,8 @@ impl State {
     }
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
+        // A customer may have another row by now.
+        crm_lists::follow(self);
         let db = &self.db;
         let known = |id: &String| {
             db.inbox.iter().any(|a| a.id == *id) || db.quiet.iter().any(|q| q.id == *id)
@@ -2592,10 +2603,12 @@ impl State {
         if !self.item.as_ref().is_some_and(known) {
             self.item = db.inbox.first().map(|a| a.id.clone());
         }
-        self.sel.retain(|i| db.issue(i).is_some());
-        if self.open.as_ref().is_some_and(|i| db.issue(i).is_none()) {
-            self.open = None;
-        }
+        let crm = self.has_crm();
+        let here = |id: &String| {
+            db.issue(id).is_some() || crm && db.customer_at(id).is_some()
+        };
+        self.sel.retain(here);
+        self.open.take_if(|id| !here(id));
         if let Some(Overlay::Peek { id }) = &self.ov
             && db.issue(id).is_none()
         {
@@ -2608,11 +2621,11 @@ impl State {
         if db.page(&self.page).is_none() && !zack_proto::House::reserved(&self.page) {
             self.page = wiki::first_page(db).unwrap_or_default();
         }
-        if db.issue(&self.cur).is_none() {
+        if !here(&self.cur) {
             self.cur = self.first();
         }
-        self.follow_inspector();
         self.crm_follow();
+        self.follow_inspector();
         self.props_tidy();
         self.files_tidy();
         self.repair_project();
@@ -2643,8 +2656,7 @@ impl State {
         // What somebody types in goes away. The words are sent while Zack still knows where they
         // belong, and come back as a refused edit if the server has no place for them either.
         let open = self.open.as_ref().map(|id| self.db.lasting_issue(id));
-        let gone = |r: &RecordId| self.db.record_name(r).is_some() && db.record_name(r).is_none();
-        if open.is_some_and(|id| db.issue(&id).is_none()) || self.record().is_some_and(gone) {
+        if open.is_some_and(|id| db.issue(&id).is_none() && db.customer_at(&id).is_none()) {
             self.commit_inspector();
         }
         self.follow_page(&db);
@@ -2662,6 +2674,7 @@ impl State {
             self.cols
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
+        crm_lists::follow(self);
         self.tidy(place);
         self.repair();
         self.wiki_sync();
@@ -2756,8 +2769,6 @@ impl State {
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
         word(!lists.is_empty(), lists.trim().into());
-        let lists = self.crm_lists_word();
-        word(lists.is_some(), lists.unwrap_or_default());
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -2899,7 +2910,10 @@ impl State {
             self.open_page(&url, tx);
         }
         if let Act::OpenUrl(u) = &act {
-            self.open_page(u, tx);
+            match u.strip_prefix("tel:") {
+                Some(number) => self.call(number, tx),
+                None => self.open_page(u, tx),
+            }
         }
         let visit = match &act {
             Act::AddComputer => Some(vec!["computer", "add"]),
@@ -2920,7 +2934,7 @@ impl State {
         }
         self.menu_lost = false;
         let (cut_off, dialog) = (self.cut_off.take(), self.dialog_name());
-        let (rows, beside) = (self.layout(), self.beside());
+        let (rows, beside) = (self.layout(), self.open.is_some());
         let before = (
             self.screen,
             self.open.clone(),
@@ -2976,7 +2990,7 @@ impl State {
         } else if let Some(Overlay::Plan(x)) = &self.ov {
             tx.scroll_into_view(x.anchor());
         } else if !beside
-            && self.beside()
+            && self.open.is_some()
             && let Some(row) = self.cursor_row()
         {
             // The list gets narrower and what stands above its rows higher. Whoever opened it, the
@@ -2988,7 +3002,7 @@ impl State {
                 tx.scroll_into_view(row);
             }
         } else if beside
-            && !self.beside()
+            && self.open.is_none()
             && self.screen == Screen::Projects
             && rows == self.layout()
             && let Some(id) = &before.1
@@ -3018,7 +3032,11 @@ impl State {
         let Some((id, g)) = self.landing.take() else {
             return;
         };
-        if self.db.issue(&id).is_some_and(|i| self.holds(&g, i)) {
+        let there = match self.db.issue(&id) {
+            Some(i) => self.holds(&g, i),
+            None => self.group_at(&id) == Some(g),
+        };
+        if there {
             self.sound(Sound::Drop);
         }
     }
@@ -3206,6 +3224,13 @@ impl State {
         changed
     }
     /// Opens a page in the browser. When that does not work, the person gets the address.
+    /// The program for it takes the number. Where there is none, and in the sample, it is copied.
+    fn call(&mut self, number: &str, tx: &mut Tx) {
+        if self.live.is_none() || !crate::platform::phone::call(number) {
+            tx.copy(number.to_owned());
+            self.say(t!("crm_box.number_copied", number = number), ToastAct::None);
+        }
+    }
     fn open_page(&mut self, url: &str, tx: &mut Tx) {
         let link = url.to_owned();
         let opened = tx.open_url_then(url, move |s: &mut Self, result, _| {
@@ -4207,7 +4232,7 @@ impl State {
                 }
             }
             Act::Open(id) => {
-                if self.db.issue(&id).is_none() {
+                if !self.has_row(&id) {
                     return;
                 }
                 self.commit_inspector();
@@ -4225,13 +4250,17 @@ impl State {
                     }
                     self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
-                self.go_to(id.clone());
+                // An issue of a customer lies over the list, and the cursor waits at the customer.
+                if self.on_customers() == self.db.issue(&id).is_none() {
+                    self.go_to(id.clone());
+                }
                 if self.open.as_ref() != Some(&id) {
                     self.inspector_of = None;
                 }
                 self.open = Some(id);
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
+                crm_record::opened(self);
                 self.offer_comment();
                 self.load_inspector();
             }
@@ -4258,6 +4287,11 @@ impl State {
             }
             Act::Unselect => self.sel.clear(),
             Act::Peek(id) => self.ov = Some(Overlay::Peek { id }),
+            Act::PropMenu(p, ids) if self.are_customers(&ids) => {
+                if let Some(field) = crm_lists::field_of(p) {
+                    self.crm(CrmAct::Lists(crm_lists::Do::Ask(field, ids)));
+                }
+            }
             Act::PropMenu(p, ids) => {
                 let (anchor, what) = match &ids[..] {
                     [] => return,
@@ -4574,6 +4608,7 @@ impl State {
                 self.apply(Act::Open(id));
                 self.toast = None;
             }
+            Act::Comment if self.record().is_some() => crm_record::write_down(self),
             Act::Comment => {
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
@@ -4619,7 +4654,7 @@ impl State {
             Act::SortBy(by) => self.sort_by(by),
             Act::List(act) => self.list_act(act),
             Act::Fold(s) => {
-                if self.is_board() {
+                if self.is_board() || self.on_customers() {
                     self.list_act(lists::Do::Hide(s));
                 } else if !self.fold.remove(&s) {
                     self.fold.insert(s);
