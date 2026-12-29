@@ -102,9 +102,9 @@ fn agents(s: &State) -> El {
     let heads = [
         ("Agent", 0.25),
         ("State", 0.27),
-        ("Machine", 0.15),
-        ("Wake", 0.16),
-        ("Access", 0.17),
+        ("Machine", 0.18),
+        ("Wake", 0.15),
+        ("Access", 0.15),
         ("", 126.0),
     ];
     let rows = s.agents().into_iter().map(|a| {
@@ -133,13 +133,13 @@ fn agents(s: &State) -> El {
             ))
             .child(cell(0.27, state))
             .child(cell(
-                0.15,
+                0.18,
                 row()
                     .child(logo(t, &a.machine, &icons::MONITOR))
                     .child(cut(&a.machine, BODY, t.ink2)),
             ))
-            .child(cell(0.16, row().child(cut(&a.wake, BODY, t.ink2))))
-            .child(cell(0.17, row().child(cut(&a.access, BODY, t.ink3))))
+            .child(cell(0.15, row().child(cut(&a.wake, BODY, t.ink2))))
+            .child(cell(0.15, row().child(cut(&a.access, BODY, t.ink3))))
             .child(acts(126.0).children(revoke(
                 s,
                 format!("a:{}", a.id),
