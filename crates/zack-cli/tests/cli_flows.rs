@@ -7090,6 +7090,7 @@ async fn only_chosen_messages_of_a_thread_become_a_private_suggestion() {
         assert_eq!(done, "Nothing was sent.", "{typed:?}");
     }
     assert!(mock.op("page.save").is_empty());
+    fs::remove_file(home.join("calls")).unwrap();
 
     let (done, said) = choose("how\n1\n9\n2-3\n\nyes\n").await;
     assert!(done.contains("waits for you"), "{done}");
