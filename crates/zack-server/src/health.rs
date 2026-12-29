@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 23] = [
+const TABLES: [&str; 24] = [
     "actors",
     "connections",
     "auth_challenges",

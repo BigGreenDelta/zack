@@ -203,6 +203,7 @@ impl Lab {
         let app = Arc::new(App {
             calls: crate::calls::Desk::new(None),
             hub: crate::hub::Hub::new(None),
+            folders: crate::folders::computer::Desk::default(),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
             limiter: Default::default(),

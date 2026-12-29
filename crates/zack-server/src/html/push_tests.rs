@@ -110,6 +110,7 @@ impl Lab {
             core,
             calls: crate::calls::Desk::new(None),
             hub: crate::hub::Hub::new(None),
+            folders: crate::folders::computer::Desk::default(),
             slack: crate::slack::Api::new(),
             push,
             config: ServerConfig {
