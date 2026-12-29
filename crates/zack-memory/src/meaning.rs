@@ -310,7 +310,7 @@ async fn found_among(
             SELECT doc,max(words) AS words,bool_or(whole) AS whole,max(has) AS has FROM (
                 SELECT d.id AS doc,{SCORE} AS words,false AS whole,NULL::bigint AS has FROM q,counted c
                     JOIN search_documents d ON d.workspace_id=$1 AND d.id=c.doc
-                    WHERE c.has=(SELECT count(DISTINCT w) FROM asked) AND d.ts_multi @@ q.multi
+                    WHERE c.has=(SELECT count(DISTINCT w) FROM asked) AND (d.ts_multi @@ q.multi OR d.ts_ru @@ q.ru)
                 UNION ALL SELECT document_id,NULL,false,NULL FROM nearest
                 UNION ALL SELECT doc,NULL,true,NULL FROM unread
                 UNION ALL SELECT doc,NULL,false,has FROM partly
@@ -321,23 +321,25 @@ async fn found_among(
                 FROM q,texts t LEFT JOIN nearest n ON n.document_id=t.doc
                 JOIN LATERAL (SELECT * FROM search_documents WHERE workspace_id=$1 AND id=t.doc LIMIT 1) d ON true
                 JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-                WHERE $8='' OR NOT d.ts_multi @@ q.excluded
+                WHERE $8='' OR NOT d.ts_multi @@ q.excluded AND (d.ts_ru @@ q.excluded_ru) IS NOT TRUE
             UNION ALL
             SELECT kind,object_id,NULL,NULL,NULL,true,NULL,NULL,NULL,NULL,NULL FROM search_sources
                 WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
          ), visible AS MATERIALIZED (
             SELECT o.kind,o.id,o.rev,o.title,o.at,o.source_ref,k.doc,k.ordinal,k.whole,k.has,f.body AS folded,k.near AS close,
                 CASE WHEN k.near>=$11 AND k.digest={READ} THEN k.near END AS near,
-                coalesce(k.words,CASE WHEN f.ts @@ q.multi THEN ts_rank_cd(f.ts,q.multi) END) AS words,
+                coalesce(k.words,CASE WHEN f.ts @@ q.multi OR f.ru @@ q.ru
+                    THEN ts_rank_cd(f.ts,q.multi)+coalesce(ts_rank_cd(f.ru,q.ru),0) END) AS words,
                 coalesce(k.said,f.plain @@ q.plain) AS said,
                 {named} AS named
             FROM q,known k JOIN objects o ON o.kind=k.kind AND o.id=k.id AND (k.rev IS NULL OR o.rev=k.rev)
             LEFT JOIN LATERAL (
                 SELECT body,to_tsvector('german',title||' '||body)||to_tsvector('english',title||' '||body)||to_tsvector('simple',title||' '||body) AS ts,
-                    to_tsvector('simple',title||' '||body) AS plain
+                    to_tsvector('simple',title||' '||body) AS plain,zack_russian(title||' '||body) AS ru
                     FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL OFFSET 0
             ) f ON true
-            WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8='' OR NOT f.ts @@ q.excluded)
+            WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8=''
+                OR NOT f.ts @@ q.excluded AND (f.ru @@ q.excluded_ru) IS NOT TRUE)
             AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
             AND {open}
