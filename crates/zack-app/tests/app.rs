@@ -359,24 +359,115 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
 #[test]
 fn glass_moves_with_keys_and_pointer() {
     let mut ui = Ui::new();
-    ui.keys("V2");
+    ui.keys("V4");
     assert!(!ui.has("glass"), "nothing to turn where the system cannot");
     for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
         ui.0.set_window_backdrop_supported(kind, true);
     }
-    // Closed and opened again, now with the slider.
-    ui.keys("VV");
-    assert_eq!(ui.s().t.glass, 0, "Obsidian Dark starts solid");
+    // Closed and opened again.
+    ui.keys("VV2");
     ui.key(Key::Up);
-    assert_eq!(ui.s().t.glass, 10);
-    ui.key(Key::Down);
-    ui.key(Key::Down);
+    assert!(!ui.has("glass"), "Obsidian Dark has no glass to turn");
     assert_eq!(ui.s().t.glass, 0);
+    ui.keys("4");
+    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
+    ui.key(Key::Up);
+    assert_eq!(ui.s().t.glass, 70);
     // The middle of the slider is half.
     ui.click("glass");
     assert_eq!(ui.s().t.glass, 50);
-    ui.keys("4");
-    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
+    (0..6).for_each(|_| ui.key(Key::Down));
+    assert_eq!(ui.s().t.glass, 0);
+    assert!(
+        ui.has("glass"),
+        "what was turned off can be turned on again"
+    );
+}
+
+/// Every hint names its key after the words, and what is pressed together is one pill.
+#[test]
+fn a_key_stands_after_its_words() {
+    let ui = scene("peek-dark");
+    let all = ui.0.elements();
+    for (words, key) in [("Next", "J"), ("Previous", "K"), ("Close", "Space")] {
+        let after = |w: &rune::ElementInfo, k: &rune::ElementInfo| {
+            let ([x, y, wide, high], at) = (w.rect, k.rect);
+            let same = at[1] < y + high && at[1] + at[3] > y;
+            same && (0.0..24.0).contains(&(at[0] - x - wide))
+        };
+        let of = |text: &'static str| all.iter().filter(move |e| e.text.as_deref() == Some(text));
+        let found = of(words).any(|w| of(key).any(|k| after(w, k)));
+        assert!(found, "{words}, then {key}");
+    }
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Wiki));
+    ui.keys("?");
+    let all = ui.0.elements();
+    let bold = all.iter().find(|e| e.text.as_deref() == Some("B")).unwrap();
+    let pill = bold.path.rsplit_once('/').unwrap().0;
+    let ctrl = |e: &rune::ElementInfo| {
+        e.text.as_deref() == Some("Ctrl") && e.path.rsplit_once('/').is_some_and(|p| p.0 == pill)
+    };
+    assert!(cfg!(target_os = "macos") || all.iter().any(ctrl));
+}
+
+/// Finished work in every height: the fade over what the agent left begins between two lines, and the
+/// field says how it sends the work back and who will read that.
+#[test]
+fn finished_work_is_read_in_whole_lines_and_sent_back_by_a_key() {
+    for high in [500.0, 540.0, 580.0, 600.0, 700.0, 900.0] {
+        let mut ui = show("card-finished", Ui::of(State::demo(), 960.0, high));
+        for keys in ["r", "The test is missing"] {
+            ui.keys(keys);
+            ui.rest();
+        }
+        let all = ui.0.elements();
+        let key = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+        let bottom = |e: &rune::ElementInfo| e.rect[1] + e.rect[3];
+        if let Some(upper) = key(&ui.s().part()) {
+            let edge = bottom(upper) - zack_app::state::FADE;
+            let texts = all.iter().filter(|e| e.text.is_some());
+            let cut = texts
+                .filter(|e| e.path.starts_with(&upper.path))
+                .find(|e| e.rect[1] < edge - 0.5 && bottom(e) > edge + 0.5);
+            // Where all of it fits there is no fade.
+            let fits = bottom(key("open-work-2").unwrap()) <= bottom(upper);
+            assert!(fits || cut.is_none(), "{high}: {cut:?}");
+        }
+        let send = key("send-back").unwrap();
+        let of = |text: &str| {
+            let mut mine = all.iter().filter(|e| e.path.starts_with(&send.path));
+            mine.find(|e| e.text.as_deref() == Some(text))
+        };
+        let words = of("Send back").unwrap().rect;
+        // A Mac draws the key as a sign.
+        assert!(
+            of("Ctrl").map_or(cfg!(target_os = "macos"), |k| words[0] + words[2]
+                <= k.rect[0])
+        );
+        let readers = ui.words("Everyone who can see Z-42 can read this.");
+        assert!(
+            readers[1] + readers[3] <= key("foot").unwrap().rect[1],
+            "{high}"
+        );
+    }
+}
+
+/// What Enter opens in the still pictures is marked like in the window.
+#[test]
+fn the_palette_marks_what_enter_opens() {
+    for name in ["palette-1", "palette-2", "palette-3"] {
+        let ui = scene(name);
+        let all = ui.0.elements();
+        let rows = all
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("pal-")));
+        assert_eq!(
+            rows.filter(|e| e.fill == ui.s().t.selected).count(),
+            1,
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -585,6 +676,9 @@ fn every_scene_renders_named_and_without_warnings() {
             "{name}"
         );
         assert!(ui.0.duplicate_keys().is_empty(), "{name}");
+        // A key is drawn, the same on every screen.
+        let spelled = |e: &&rune::ElementInfo| e.text.as_deref() == Some("Enter");
+        assert_eq!(ui.0.elements().iter().filter(spelled).count(), 0, "{name}");
         for e in ui.0.elements().iter().filter(|e| e.focusable) {
             assert!(
                 e.accessible_name.as_ref().is_some_and(|n| !n.is_empty()),
@@ -774,6 +868,11 @@ fn every_text_is_whole(w: f32, h: f32, scale: f32) {
         of("card-answers"),
         &["example.com/0", "example.com/2"],
     );
+    show(
+        "finished",
+        of("card-finished"),
+        &["too old.", "All green", "Closes Z-42"],
+    );
     let keys = only(2, &|a| {
         for k in &mut a.keys {
             k.right = format!("vault/{word}/{}", k.name);
@@ -841,9 +940,9 @@ fn the_facts_scene_shows_superseded_facts() {
 }
 
 #[test]
-fn what_a_key_may_do_starts_under_where() {
+fn what_a_key_may_do_starts_under_its_machine() {
     let ui = scene("vault-dark");
-    let x = ui.words("Where")[0];
+    let x = ui.words("Machine")[0];
     for words in ["Mac Studio", "Test mode", "Never used"] {
         assert!((ui.words(words)[0] - x).abs() <= 0.5, "{words}");
     }
@@ -1299,6 +1398,7 @@ fn every_step_of_the_sign_in_names_the_way_on() {
     let ui = show(Step::Agents(vec![], Some(note.into())), None);
     ui.words("Connecting your agents");
     ui.words(note);
+    scene("welcome-agents").words("Agents connected");
 
     // Somebody who had a workspace here gets no sample.
     let ui = show(Step::Ready, Some("profile.json: broken"));
@@ -2123,7 +2223,7 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
         assert!(!left, "{id}: {}", ui.said());
     }
     assert!(ui.label("presence").contains(" 0 waiting for you"));
-    ui.words("2 active");
+    ui.words("2 working");
 }
 
 fn cmd(cmd: bool) -> Mods {
@@ -2180,7 +2280,9 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     let other = ui.s().db.who.iter().find(|w| !ui.s().db.is_mine(&w.id));
     let other = other.unwrap().id.clone();
     ui.run(Act::DraftSet(Prop::Who, other));
+    ui.words("Team");
     ui.click("private");
+    ui.words("Private");
     assert!(ui.s().draft.private && ui.s().draft.who == ui.s().db.me);
     // An agent may not be allowed to read it, and only the server knows.
     let only_me = |ui: &Ui| {
@@ -2320,5 +2422,121 @@ fn the_key_from_any_program_is_written_where_people_look() {
         ui.0.update(|s, _| s.shell.anywhere = true);
         ui.rest();
         assert_eq!(shown(&ui), 1);
+    }
+}
+
+/// Nobody has to take an issue out of a project they never chose.
+#[test]
+fn a_new_issue_has_a_project_only_inside_one() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Issues));
+    ui.run(Act::New("Ship it".into()));
+    assert_eq!(ui.label("new-Project"), "Project: none");
+    let all = ui.0.elements();
+    let chip = all.iter().find(|e| e.key.as_deref() == Some("new-Project"));
+    let mut inside = all
+        .iter()
+        .filter(|e| e.path.starts_with(&chip.unwrap().path));
+    let word = inside.find(|e| e.text.as_deref() == Some("Project"));
+    assert_eq!(word.unwrap().text_color, Some(ui.s().t.ink3));
+    ui.run(Act::Create);
+    let made = |ui: &Ui| {
+        let all = &ui.s().db.issues;
+        all.iter().find(|i| i.title == "Ship it").unwrap().clone()
+    };
+    assert_eq!(made(&ui).project, "");
+
+    let mut ui = Ui::new();
+    ui.run(Act::OpenProject("checkout".into()));
+    ui.run(Act::New("Ship it".into()));
+    assert_eq!(ui.label("new-Project"), "Project: Checkout");
+    ui.run(Act::Create);
+    assert_eq!(made(&ui).project, "checkout");
+}
+
+/// The ticks say that the agents are connected. The names stand in the middle under the title.
+#[test]
+fn connected_agents_are_ticks_and_names_in_the_middle() {
+    let ui = scene("welcome-agents");
+    let all = ui.0.elements();
+    let says = |e: &rune::ElementInfo| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| ["connected", "already connected"].contains(&t))
+    };
+    assert!(!all.iter().any(says));
+    let names = ["Claude Code", "Codex", "Cursor", "OpenCode"].map(|n| ui.words(n));
+    // The tick and the logo stand before each name.
+    let left = names[0][0] - 46.0;
+    let right = names.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max);
+    let title = ui.words("Agents connected");
+    let middle = |a: f32, b: f32| (a + b) / 2.0;
+    let off = middle(left, right) - middle(title[0], title[0] + title[2]);
+    assert!(off.abs() <= 1.0, "{off} beside the middle");
+}
+
+/// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
+#[test]
+fn revoke_is_a_quiet_button_with_an_edge() {
+    for name in ["vault-dark", "agents-connect"] {
+        let ui = scene(name);
+        let (all, t) = (ui.0.elements(), &ui.s().t);
+        let buttons = all.iter().filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with("revoke-")
+        });
+        let buttons: Vec<_> = buttons.collect();
+        assert!(!buttons.is_empty(), "{name}");
+        for b in buttons {
+            assert_eq!(
+                (b.border_color, b.fill),
+                (Some(t.line2), t.control),
+                "{name}"
+            );
+            let word = all
+                .iter()
+                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some("Revoke"));
+            assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
+        }
+    }
+}
+
+/// How many facts there are stands once, above them.
+#[test]
+fn a_wiki_page_counts_its_facts_in_one_place() {
+    let mut ui = scene("wiki-payments");
+    ui.words("Timeline and facts");
+    let says = |ui: &Ui, part: &str| {
+        let all = ui.0.elements();
+        all.iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains(part)))
+    };
+    assert!(!says(&ui, "Linked to timeline"));
+    ui.0.update(|s, _| {
+        for p in &mut s.db.pages {
+            std::sync::Arc::make_mut(p).facts.clear();
+        }
+    });
+    ui.0.frame(0.0);
+    assert!(!says(&ui, "facts"), "no block, no words about it");
+}
+
+/// The chosen part has the edge that chosen things have. Its fill alone is hard to see.
+#[test]
+fn the_chosen_part_of_a_switch_has_an_edge() {
+    for name in ["inbox-dark", "theme-light"] {
+        let ui = scene(name);
+        let all = ui.0.elements();
+        let time = all
+            .iter()
+            .find(|e| e.label.as_deref() == Some("Access time"));
+        let time = &time.unwrap().path;
+        let parts = all
+            .iter()
+            .filter(|e| e.role == "radio" && e.path.starts_with(time));
+        let edged: Vec<_> = parts.filter(|e| e.border_color.is_some()).collect();
+        assert_eq!(edged.len(), 1, "{name}");
+        assert_eq!(edged[0].label.as_deref(), Some("8 h"));
+        assert_eq!(edged[0].border_color, Some(ui.s().t.accent.mark), "{name}");
     }
 }

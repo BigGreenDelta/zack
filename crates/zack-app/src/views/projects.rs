@@ -223,6 +223,9 @@ fn next_milestone(s: &State, p: &Project, next: Option<&Milestone>) -> El {
     e.child(cut(&m.name, BODY, t.ink)).child(date)
 }
 
+fn share(done: usize, all: usize) -> String {
+    t!("projects.of_done", d = done, n = all)
+}
 fn roadmap(s: &State, width: f32) -> El {
     let t = &s.t;
     let tl = &s.db.timeline;
@@ -243,6 +246,8 @@ fn roadmap(s: &State, width: f32) -> El {
                 .child(title(NEXT_W, t!("projects.next_milestone"))),
         )
         .children(s.db.projects.iter().map(|p| {
+            let (d, n) = s.db.progress(&p.id);
+            let share = (n > 0).then(|| txt(share(d, n), num(META), t.ink3));
             let e = row()
                 .h(ROW_H)
                 .items_center()
@@ -256,7 +261,13 @@ fn roadmap(s: &State, width: f32) -> El {
                         .gap(8.0)
                         .items_center()
                         .child(bead(t, p.bead))
-                        .child(cut(&p.name, MEDIUM, t.ink)),
+                        .child(
+                            col()
+                                .min_w(0.0)
+                                .shrink()
+                                .child(cut(&p.name, MEDIUM, t.ink))
+                                .children(share),
+                        ),
                 )
                 .child(
                     row()
@@ -359,11 +370,6 @@ fn roadmap(s: &State, width: f32) -> El {
             // Without a start, or on its last day, a project is still long enough to take hold of.
             let long = ((to - p.from) as f32 * day_w).max(BAR_H);
             let inside = move |d: i32| (d - p.from) as f32 / (to - p.from) as f32;
-            let share = if total == 0 {
-                0.0
-            } else {
-                d as f32 / total as f32
-            };
             let bar = el()
                 .key(format!("bar-{}", p.id))
                 .pin(None, Some(top + 14.0), None, None)
@@ -374,30 +380,49 @@ fn roadmap(s: &State, width: f32) -> El {
                 .radius(6.0)
                 .fill(t.plate)
                 .border(1.0, t.line2)
-                .clip_rounded(6.0)
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .h(BAR_H)
-                        .w_frac(share)
-                        .fill(t.progress),
-                );
-            // A gap is a hole in the bar.
-            let holes = gaps(p, to, &dues, tl.today).into_iter().map(|(a, b)| {
+                .clip_rounded(6.0);
+            // A gap is a hole in the bar, with the outline of the bar all round. It says so in words where
+            // they fit whole into what is in sight of it, and once until something is due: a milestone
+            // in between ends no empty stretch.
+            let holes = gaps(p, to, &dues, tl.today);
+            let sight = move |(a, b): (i32, i32)| {
+                let from = (x(a) * wide).max(0.0);
+                (from, (x(b) * wide).min(edge) - from)
+            };
+            let empty = |a: &(i32, i32), b: &(i32, i32)| {
+                let due = |d: &(i32, &Issue)| (a.1..=b.0).contains(&d.0);
+                !dues.iter().any(due)
+            };
+            let widest = holes.chunk_by(empty).filter_map(|one| {
+                let wide = |h: &&(i32, i32)| sight(**h).1;
+                one.iter().max_by(|a, b| wide(a).total_cmp(&wide(b)))
+            });
+            let widest: Vec<(i32, i32)> = widest.copied().collect();
+            let holes = holes.into_iter().map(|(a, b)| {
                 let words = t!("projects.nothing_due_to", a = short(a), b = short(b));
+                let (from, room) = sight((a, b));
+                let need =
+                    rune::text::measure(t!("projects.nothing_due"), &[], META, None).0 + 2.0 * MARK;
+                let says = (need <= room && widest.contains(&(a, b))).then(|| {
+                    let e = row().pin(Some(from - x(a) * wide), Some(0.0), None, Some(0.0));
+                    let e = e.w(room).items_center().justify_center();
+                    e.child(txt(t!("projects.nothing_due"), META, t.ink3))
+                });
                 el().key(format!("gap-{a}"))
                     .pin(None, Some(1.0), None, Some(1.0))
                     .left_frac(inside(a))
                     .w_frac((b - a) as f32 / (to - p.from) as f32)
                     .fill(back)
+                    .border_sides([0.0, 1.0, 0.0, 1.0], t.line2)
+                    .children(says)
                     .role("image")
                     .label(&*words)
                     .help(words)
             });
-            let bar = bar.children(holes).role("button").label(t!(
-                "projects.of_done_2",
-                name = p.name,
-                d = d,
-                total = total
+            let bar = bar.children(holes).role("button").label(format!(
+                "{}, {}",
+                p.name,
+                share(d, total)
             ));
             chart = chart.child(focusable(
                 bar.on_press(on(Act::OpenProject(p.id.clone()))),
@@ -532,18 +557,6 @@ fn roadmap(s: &State, width: f32) -> El {
             .child(g)
             .child(txt(l, META, t.ink3))
     };
-    let share = el()
-        .size(16.0, 10.0)
-        .radius(3.0)
-        .fill(t.plate)
-        .border(1.0, t.line2)
-        .clip_rounded(3.0);
-    let share = share.child(el().absolute(0.0, 0.0).size(9.0, 10.0).fill(t.progress));
-    let hole = el()
-        .size(16.0, 10.0)
-        .radius(3.0)
-        .fill(back)
-        .border(1.0, t.line2);
     scroll("roadmap")
         .child(row().px(16.0).pt(12.0).pb(12.0).child(names).child(chart))
         .child(
@@ -555,9 +568,11 @@ fn roadmap(s: &State, width: f32) -> El {
                     diamond(t, true, 10.0),
                     t!("projects.milestone_reached"),
                 ))
-                .child(key(diamond(t, false, 10.0), t!("projects.milestone_ahead")))
-                .child(key(share, t!("projects.share_of_issues_done")))
-                .child(key(hole, t!("projects.nothing_due"))),
+                .child(key(diamond(t, false, 10.0), "Open milestone"))
+                .child(key(
+                    el().size(6.0, 6.0).radius(3.0).fill(t.ink2),
+                    "Issue due",
+                )),
         )
 }
 

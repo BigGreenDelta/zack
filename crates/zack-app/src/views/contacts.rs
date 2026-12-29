@@ -1,7 +1,7 @@
 //! Contacts of a project: one line to add, a list or a board by stage, and the drawer of one contact.
 use super::inspector::{drawer, line, prop_chip, section};
 use super::issues::{
-    Head, ROOMY, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
+    Head, ROOMY, SPACE, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
 };
 use super::widgets::*;
 use crate::actions::{self, On};
@@ -20,6 +20,9 @@ const BAR: f32 = 92.0;
 fn act(a: ContactAct) -> Act {
     Act::Contact(a)
 }
+
+/// From here on List and Board have their words, as beside the views of All Issues.
+const NAMED: f32 = 800.0;
 
 /// The end of the project's header. Without a contact there is only the menu that leads to the first.
 /// `width` is what the header has. Beside an open issue with little room only the tab that is on is
@@ -59,7 +62,7 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
         part(&icons::LIST, t!("contacts.list"), false),
         part(&icons::BOARD, t!("contacts.board"), true),
     ];
-    head.children(layouts(s, width < ROOMY, parts))
+    head.children(layouts(s, width < ROOMY, width >= NAMED, parts))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
@@ -111,9 +114,9 @@ fn add_line(s: &State, width: f32) -> El {
         .child(ic(&icons::PLUS, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0));
     if !s.contacts.add.text.trim().is_empty() {
-        e = e.children(caps(t, "ret"));
+        e = e.children(caps(t, "ret", false));
     } else if !s.contacts.add.focused {
-        e = e.children(caps(t, "N"));
+        e = e.children(caps(t, "N", false));
     }
     e
 }
@@ -126,6 +129,7 @@ fn stage_head(t: &crate::theme::Tokens, stage: Stage, count: usize) -> Head {
         mark: stage_mark(t, stage),
         name: stage.name().into(),
         count,
+        refuses: None,
         fold: act(ContactAct::Fold(stage)),
     }
 }
@@ -181,6 +185,7 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5], width: f32) -> El {
         .role("listbox")
         .label(t!("state.contacts"))
         .pb(72.0)
+        .gap(SPACE)
         .children(groups)
         .child(several_lists())
 }
@@ -501,7 +506,7 @@ fn next_step(s: &State, c: &Contact) -> El {
     let day = day.map(|d| tag(t, &worded(&d.format("%a, %b %-d").to_string())));
     field(t, input, edit.focused)
         .children(day)
-        .children(caps(t, "ret"))
+        .children(caps(t, "ret", false))
 }
 
 fn page_chip(s: &State, p: &Page) -> El {
@@ -566,7 +571,7 @@ fn note(s: &State, c: &Contact, n: &Note) -> El {
             .on_edit(|s: &mut State| &mut s.contacts.words)
             .on_submit(leave);
         let input = field(t, input, edit.focused).py(7.0);
-        words = words.child(input.mt(4.0).children(caps(t, "ret")));
+        words = words.child(input.mt(4.0).children(caps(t, "ret", false)));
         return entry(s, n, words);
     }
     // A link reads as its name in the sentence and can be opened below it.
@@ -666,7 +671,7 @@ fn composer(s: &State) -> El {
         .child(
             field(t, lines(input, 160.0), x.note.focused)
                 .py(7.0)
-                .children(caps(t, "cmd ret")),
+                .children(caps(t, "cmd ret", false)),
         )
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             if (s.contacts.foot - rect[3]).abs() > 0.5 {

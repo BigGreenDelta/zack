@@ -57,20 +57,34 @@ pub fn worded(en: &str) -> Cow<'_, str> {
         },
     }
 }
-/// The sentences that come with their place filled: from the server, a card and `zack connect`.
+/// The sentences that come with their places filled: from the server, a card and `zack connect`.
 fn filled(en: &str) -> Option<String> {
-    const SENTENCES: [Key; 3] = [
-        Key::named(KEYS, "card.it_may_call"),
+    const SENTENCES: [Key; 4] = [
+        Key::named(KEYS, "card.can_call"),
+        Key::named(KEYS, "card.receives_the_key"),
         Key::named(KEYS, "card.this_card_cannot_show_all"),
         Key::named(KEYS, "welcome.old_entries_removed"),
     ];
     SENTENCES.into_iter().find_map(|k| {
-        let (before, after) = I18N.text_in(0, k).split_once("{{what}}")?;
-        let what = en.strip_prefix(before)?.strip_suffix(after)?;
-        Some(rune_i18n::render(
-            I18N.text_in(now(), k),
-            &[("what", &what)],
-        ))
+        // What stands between the names of the places, and what the text has there.
+        let mut parts = I18N.text_in(0, k).split("{{");
+        let mut rest = en.strip_prefix(parts.next()?)?;
+        let mut found = vec![];
+        for part in parts {
+            let (name, after) = part.split_once("}}")?;
+            let at = match after {
+                "" => rest.len(),
+                _ => rest.find(after)?,
+            };
+            found.push((name, &rest[..at]));
+            rest = &rest[at + after.len()..];
+        }
+        let places: Vec<(&str, &dyn std::fmt::Display)> = found
+            .iter()
+            .map(|(name, what)| (*name, what as _))
+            .collect();
+        rest.is_empty()
+            .then(|| rune_i18n::render(I18N.text_in(now(), k), &places))
     })
 }
 /// A name inside a sentence: small in English, as it is in German, where it is mostly a noun.
@@ -265,9 +279,10 @@ mod tests {
             ("Someday", "Someday"),
             ("Sunny day", "Sunny day"),
             (
-                "It may call api.example.com. It never sees this key.",
-                "Er darf api.example.com aufrufen. Den Key sieht er nie.",
+                "Codex can call api.example.com without seeing the key.",
+                "Codex kann api.example.com aufrufen, ohne den Key zu sehen.",
             ),
+            ("Codex receives the key.", "Codex bekommt den Key."),
             ("", ""),
         ] {
             assert_eq!(worded(en), de);

@@ -960,7 +960,7 @@ fn inbox() -> Vec<Ask> {
             ],
             keys: vec![KeyAsk {
                 name: s("payments/STRIPE_RESTRICTED_KEY"),
-                right: s(t!("demo.it_may_call_api_stripe")),
+                right: s(t!("demo.codex_can_call_stripe")),
                 on: true,
             }],
             remote: None,
@@ -1024,17 +1024,17 @@ fn inbox() -> Vec<Ask> {
             keys: vec![
                 KeyAsk {
                     name: s("deploy/CLOUDFLARE_API_TOKEN"),
-                    right: s(t!("demo.it_may_call_api_cloudflare")),
+                    right: s(t!("demo.hermes_can_call_cloudflare")),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/NEON_BRANCH_KEY"),
-                    right: s(t!("demo.it_receives_this_value")),
+                    right: s(t!("demo.hermes_receives_the_key")),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/SENTRY_AUTH_TOKEN"),
-                    right: s(t!("demo.it_receives_this_value")),
+                    right: s(t!("demo.hermes_receives_the_key")),
                     on: true,
                 },
             ],
@@ -1128,6 +1128,7 @@ fn pages() -> Vec<Page> {
             id: s("webhooks"),
             name: s(t!("demo.stripe_webhooks")),
             parent: Some(s("payments")),
+            part_of: Some(s("payments")),
             editor: s(t!("demo.claude_macbook_4m_ago")),
             md: s(t!("demo.page_webhooks")),
             facts: vec![
@@ -1146,6 +1147,7 @@ fn pages() -> Vec<Page> {
             id: s("refunds"),
             name: s(t!("demo.refund_policy")),
             parent: Some(s("payments")),
+            part_of: Some(s("payments")),
             editor: s(t!("demo.jonas_6d_ago")),
             md: s(t!("demo.full_refunds_within_14_days")),
             facts: vec![

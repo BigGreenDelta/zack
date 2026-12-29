@@ -152,15 +152,17 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                 }))
                 .child(quiet(t, t!("overlays.cancel"), Act::SignInCancel)),
         ),
-        Step::Agents(found, note) => (
-            words(
-                t,
-                t!("welcome.connecting_your_agents"),
-                note.as_deref().unwrap_or_default(),
-            ),
-            col().gap(6.0).min_h(132.0).children(found.iter().map(|a| {
+        Step::Agents(found, note) => {
+            let done = !found.is_empty() && found.iter().all(|a| a.ok);
+            let title = match done {
+                true => t!("welcome.agents_connected"),
+                false => t!("welcome.connecting_your_agents"),
+            };
+            let list = found.iter().map(|a| {
+                // The tick says it all once every one of them has it.
+                let state = (!done).then(|| cut(outcome(&a.text), BODY, t.ink2));
                 row()
-                    .w(WIDTH)
+                    .max_w(WIDTH)
                     .gap(8.0)
                     .items_center()
                     .child(ic(
@@ -170,9 +172,13 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                     ))
                     .child(crate::marks::one(&[&a.name], 16.0, t.ink))
                     .child(txt(a.name.clone(), MEDIUM, t.ink))
-                    .child(cut(outcome(&a.text), BODY, t.ink2))
-            })),
-        ),
+                    .children(state)
+            });
+            (
+                words(t, title, note.as_deref().unwrap_or_default()),
+                col().gap(6.0).min_h(132.0).children(list),
+            )
+        }
         Step::Failed(why) => (
             words(
                 t,

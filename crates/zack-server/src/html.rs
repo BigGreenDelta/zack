@@ -1186,20 +1186,16 @@ impl Recipient {
         }
     }
     /// The one sentence that says who it is about. Escaped.
-    fn sentence(&self, keys: usize) -> String {
+    fn sentence(&self) -> String {
         let whose = self.whose();
-        let mut out = format!(
-            "<p><b>{}</b> {w0}</p>",
-            cut(&self.name, 120),
-            w0 = t!(
-                "html.on",
-                handle = cut(&self.handle, 120),
-                whose = whose,
-                computer = cut(&self.computer, 120),
-                is_empty = if whose.is_empty() { "" } else { "," },
-                keys = worded(zack_proto::may_use(keys))
-            )
+        let mut out = t!(
+            "html.for_who",
+            name = format!("<b>{}</b>", cut(&self.name, 120)),
+            handle = cut(&self.handle, 120),
+            whose = whose,
+            computer = cut(&self.computer, 120)
         );
+        out = format!("<p>{out}</p>");
         if let Some(person) = self.twin {
             let handle = cut(&self.handle, 120);
             let _ = write!(
@@ -1391,7 +1387,7 @@ fn release_question(receiver: &str) -> String {
 fn key_question(receiver: &str, keys: usize) -> String {
     tn!("html.let_use", keys, receiver = receiver)
 }
-fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
+fn proposal_question(op: &str, title: &str, status: Option<&str>, exists: bool) -> String {
     match op {
         "issue.create" => t!("suggestion.create_the_issue", new = title),
         "issue.update" => t!("html.change_this_issue").into(),
@@ -1406,6 +1402,7 @@ fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
         },
         "project.save" => t!("suggestion.save_the_project", new = title),
         "label.save" => t!("suggestion.save_the_label", new = title),
+        _ if exists => t!("suggestion.change_the_page", page = title),
         _ => t!("suggestion.publish_the_page", new = title),
     }
 }
@@ -1588,12 +1585,13 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             let refs = serde_json::from_value::<Vec<KeyRef>>(batch.get("refs"))
                 .map_err(|_| ErrorCode::Unavailable)?;
             let show = batch.get("show");
-            let says = zack_vault::leases::says(&mut tx, workspace, &refs, show).await?;
+            let to = batch.get("target_actor_id");
+            let says = zack_vault::leases::says(&mut tx, workspace, to, &refs, show).await?;
             let names = refs.iter().map(|r| r.r#ref.to_string());
             found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
             found.target = Some(Target {
-                actor: batch.get("target_actor_id"),
+                actor: to,
                 connection: batch.get("target_connection_id"),
             });
             found.gets = Some(Recipient {
@@ -1915,7 +1913,7 @@ async fn proposal(
         rev: row.get("rev"),
         state: row.get("state"),
         due: row.get("due"),
-        question: proposal_question(op, &title, input["status"].as_str()),
+        question: proposal_question(op, &title, input["status"].as_str(), exists),
         context: vec![],
         requester: row.get("author"),
         requester_tool: row.get("tool"),
@@ -2032,7 +2030,7 @@ fn card(
         out.push_str("</div>");
     }
     if let Some(gets) = d.gets.as_ref().filter(|_| !d.keys.is_empty()) {
-        out.push_str(&gets.sentence(d.keys.len()));
+        out.push_str(&gets.sentence());
     }
     let mut rows = String::new();
     if !d.keys.is_empty() {
@@ -2870,7 +2868,7 @@ mod tests {
             receiver_tool: None,
             gets: None,
             issue: None,
-            keys: vec![("pay/KEY".into(), "It receives this value.".into())],
+            keys: vec![("pay/KEY".into(), "Codex receives the key.".into())],
             minutes: Some(60),
             target: None,
             options: vec!["Yes".into()],

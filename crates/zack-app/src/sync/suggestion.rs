@@ -56,7 +56,11 @@ pub(super) fn card(
         "issue.update" | "issue.transition" => t!("suggestion.change", was = was),
         "project.save" => t!("suggestion.save_the_project", new = new),
         "label.save" => t!("suggestion.save_the_label", new = new),
-        _ => t!("suggestion.publish_the_page", new = new),
+        _ if fresh => t!("suggestion.publish_the_page", new = new),
+        _ => t!(
+            "suggestion.change_the_page",
+            page = if was.is_empty() { new } else { was }
+        ),
     };
 
     let base = match now {

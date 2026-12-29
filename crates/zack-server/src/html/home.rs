@@ -483,7 +483,7 @@ pub(super) async fn needs(
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
-                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
+                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces
            FROM requests r
            JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
            LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
@@ -506,7 +506,7 @@ pub(super) async fn needs(
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
                     WHEN 'label.save' THEN p.frozen_input->>'name'
-                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL
+                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
@@ -514,7 +514,7 @@ pub(super) async fn needs(
              AND p.state='pending' AND p.expires_at>now()
            UNION ALL
            SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
-                  i.title,NULL FROM issues i
+                  i.title,NULL,true FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
            WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
@@ -567,8 +567,8 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             "key" => key_question(&receiver, keys),
             "handoff" => release_question(&receiver),
             "ask" | "review" => title,
-            "approval" => approval_question(),
-            op => proposal_question(op, &title, Some(&title)),
+            "approval" => t!("html.approve_this_change").into(),
+            op => proposal_question(op, &title, Some(&title), row.get("replaces")),
         };
         let number = row.get::<Option<i64>, _>("number");
         Item {
