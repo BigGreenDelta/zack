@@ -35,8 +35,8 @@ pub const SCHEMA: &str = r#"
 pub const MAIN: &str = "main";
 /// The row of `conflicts` with text that was still being typed.
 const DRAFTS: &str = "drafts";
-/// The details of a contact, in the order of their fields.
-pub(crate) const CONTACT_FIELDS: [&str; 4] = ["name", "company", "email", "phone"];
+/// Append only: saved drafts use these positions.
+pub(crate) const CONTACT_FIELDS: [&str; 6] = ["name", "company", "email", "phone", "role", "website"];
 
 /// Whose replica this is. Cached rows and queued writes belong to exactly one of these.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,7 +393,7 @@ impl Pending {
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
             "milestone.save" | "cycle.save" | "label.save" | "view.save" => vec![&v["name"]],
-            "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
+            "contact.save" => CONTACT_FIELDS.into_iter().chain(["next_step"]).map(|k| &v[k]).collect(),
             "note.save" => vec![&v["text"]],
             "time.save" => vec![&v["note"]],
             "request.ask" => vec![&v["question"]],
@@ -438,7 +438,7 @@ impl Pending {
                 }
             }
             "contact.save" => {
-                for key in CONTACT_FIELDS {
+                for key in CONTACT_FIELDS.into_iter().chain(["next_step"]) {
                     if let Some(value) = fields.get_mut(key)
                         && let Some(text) = value.as_str().map(str::trim)
                     {

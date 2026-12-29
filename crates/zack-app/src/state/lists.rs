@@ -1796,7 +1796,7 @@ impl State {
 
     // ── Due date ───────────────────────────────────────────────────────────
 
-    pub(super) fn due_on(&self, d: NaiveDate) -> Due {
+    pub(crate) fn due_on(&self, d: NaiveDate) -> Due {
         Due {
             label: d.format("%b %-d").to_string(),
             day: self.db.timeline.today + (d - self.today()).num_days() as i32,

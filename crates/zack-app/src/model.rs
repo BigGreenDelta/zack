@@ -1060,7 +1060,7 @@ pub struct Note {
     pub who: String,
 }
 
-/// Somebody a project talks to. The next step is an ordinary issue.
+/// Somebody a project talks to. The next step is a follow-up here or a linked issue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contact {
     pub id: String,
@@ -1069,6 +1069,10 @@ pub struct Contact {
     pub company: String,
     pub email: String,
     pub phone: String,
+    pub role: String,
+    pub website: String,
+    pub next_step: String,
+    pub next_on: Option<NaiveDate>,
     pub stage: Stage,
     pub owner: String,
     /// Who added it.

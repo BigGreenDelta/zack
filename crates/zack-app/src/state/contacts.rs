@@ -22,7 +22,10 @@ pub enum ContactAct {
     MoreMenu(String),
     Private(String, bool),
     Archive(String),
-    /// The typed next step becomes an issue.
+    EditFollowUp,
+    SaveFollowUp,
+    ClearFollowUp,
+    /// Explicitly turn the typed step into an issue.
     SaveStep,
     Meeting(bool),
     DayMenu,
@@ -49,8 +52,10 @@ pub struct Contacts {
     pub company: TextEdit,
     pub email: TextEdit,
     pub phone: TextEdit,
-    /// The four fields as they were before anybody typed in them.
-    was: [String; 4],
+    pub role: TextEdit,
+    pub website: TextEdit,
+    /// The fields as they were before anybody typed in them.
+    was: [String; WIRE.len()],
     seen: Option<sync::Seen>,
     note_seen: Option<sync::Seen>,
     pub step: TextEdit,
@@ -85,6 +90,8 @@ impl Default for Contacts {
             company: TextEdit::default(),
             email: TextEdit::default(),
             phone: TextEdit::default(),
+            role: TextEdit::default(),
+            website: TextEdit::default(),
             was: Default::default(),
             seen: None,
             note_seen: None,
@@ -157,24 +164,29 @@ impl Contacts {
         self.on = false;
         self.shut();
     }
-    fn typed(&self) -> [String; 4] {
-        [&self.name, &self.company, &self.email, &self.phone].map(|e| e.text.trim().to_string())
+    pub(super) fn details(&self) -> [&TextEdit; WIRE.len()] {
+        [&self.name, &self.company, &self.email, &self.phone, &self.role, &self.website]
     }
-    fn edits(&mut self) -> [&mut TextEdit; 4] {
+    fn typed(&self) -> [String; WIRE.len()] {
+        self.details().map(|e| e.text.trim().to_string())
+    }
+    fn edits(&mut self) -> [&mut TextEdit; WIRE.len()] {
         [
             &mut self.name,
             &mut self.company,
             &mut self.email,
             &mut self.phone,
+            &mut self.role,
+            &mut self.website,
         ]
     }
     fn load(&mut self, c: &Contact) {
         self.was = fields(c).map(String::from);
         let new = self.was.clone().map(TextEdit::new);
-        [self.name, self.company, self.email, self.phone] = new;
+        [self.name, self.company, self.email, self.phone, self.role, self.website] = new;
     }
     /// Which fields somebody typed in.
-    fn touched(&self) -> [bool; 4] {
+    fn touched(&self) -> [bool; WIRE.len()] {
         let typed = self.typed();
         std::array::from_fn(|n| typed[n] != self.was[n].trim())
     }
@@ -189,7 +201,7 @@ impl Contacts {
                 .get_or_insert_default()
                 .follow(&latest, WIRE, touched);
         }
-        for n in (0..4).filter(|n| !touched[*n]) {
+        for n in (0..WIRE.len()).filter(|n| !touched[*n]) {
             let new = fields(c)[n];
             if self.was[n] != new {
                 self.was[n] = new.into();
@@ -199,11 +211,11 @@ impl Contacts {
     }
 }
 
-fn fields(c: &Contact) -> [&str; 4] {
-    [&c.name, &c.company, &c.email, &c.phone]
+fn fields(c: &Contact) -> [&str; WIRE.len()] {
+    [&c.name, &c.company, &c.email, &c.phone, &c.role, &c.website]
 }
 /// What the server takes, in characters.
-const MOST: [usize; 4] = [180, 160, 254, 60];
+const MOST: [usize; WIRE.len()] = [180, 160, 254, 60, 160, 2048];
 const NOTE: usize = 20_000;
 const TOO_LONG: &str = "That is too long for one note. 20,000 characters fit.";
 
@@ -549,7 +561,7 @@ impl State {
         for (n, c) in all.filter(|(_, c)| c.project == project) {
             let next = ahead.get(c.next.as_str()).copied();
             let due = next.and_then(|i| self.db.issues[i].due.as_ref());
-            let day = due.map_or(i32::MAX, |d| d.day);
+            let day = due.map(|d| d.day).or_else(|| c.next_on.map(|day| self.due_on(day).day)).unwrap_or(i32::MAX);
             lists[c.stage as usize].push(((day, c.name.to_lowercase(), &c.id), (n, next)));
         }
         lists.map(|mut l| {
@@ -579,7 +591,7 @@ impl State {
             .contacts
             .iter()
             .map(|c| &**c)
-            .filter(|c| hit(&format!("{} {} {}", c.name, c.company, c.email)))
+            .filter(|c| hit(&format!("{} {} {} {} {} {}", c.name, c.company, c.email, c.role, c.website, c.next_step)))
             .collect();
         found.sort_by_key(|c| !c.name.to_lowercase().starts_with(q));
         found
@@ -610,7 +622,7 @@ impl State {
             return;
         };
         let touched = self.contacts.touched();
-        for n in (0..4).filter(|n| touched[*n]) {
+        for n in (0..WIRE.len()).filter(|n| touched[*n]) {
             // The field shows what is kept, or the next save would bring the rest back.
             let kept = edit["fields"][n].as_str().unwrap_or_default();
             caret::put(self.contacts.edits()[n], kept);
@@ -622,10 +634,10 @@ impl State {
     pub(super) fn edited_contact(&self) -> Option<Value> {
         let c = self.db.contact(self.contacts.open.as_ref()?)?;
         let touched = self.contacts.touched();
-        if touched == [false; 4] {
+        if touched == [false; WIRE.len()] {
             return None;
         }
-        let mut fields: Vec<Value> = vec![Value::Null; 4];
+        let mut fields: Vec<Value> = vec![Value::Null; WIRE.len()];
         for (n, typed) in self.contacts.typed().iter().enumerate() {
             if touched[n] {
                 let kept = first(typed, MOST[n]);
@@ -648,7 +660,7 @@ impl State {
         let Some(c) = self.db.contact(id).cloned() else {
             return;
         };
-        let new: [Option<String>; 4] =
+        let new: [Option<String>; WIRE.len()] =
             std::array::from_fn(|n| edit["fields"][n].as_str().map(String::from));
         let mut patch = json!({});
         for (n, new) in new.iter().enumerate() {
@@ -665,7 +677,7 @@ impl State {
         }
         let name = brief(new[0].as_ref().unwrap_or(&c.name));
         self.save_contact(&c, t!("state.edited", name = name), patch, |c| {
-            let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone];
+            let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone, &mut c.role, &mut c.website];
             for (old, new) in all.into_iter().zip(new) {
                 if let Some(new) = new {
                     *old = new;
@@ -827,7 +839,7 @@ impl State {
                 t!("contacts.phone_number"),
                 t!("contacts.line"),
             ];
-            let most = MOST.into_iter().chain([NOTE]);
+            let most = MOST[..4].iter().copied().chain([NOTE]);
             let mut all = parts.iter().zip(names).zip(most);
             if let Some(((_, what), _)) = all.find(|((t, _), most)| t.chars().count() > *most) {
                 return self.warn(t!("contacts.that_is_too_long", what = what), ToastAct::None);
@@ -857,6 +869,10 @@ impl State {
                 company: line.company,
                 email: line.email,
                 phone: line.phone,
+                role: String::new(),
+                website: String::new(),
+                next_step: String::new(),
+                next_on: None,
                 stage: Stage::Lead,
                 owner: self.db.me.clone(),
                 creator: self.db.me.clone(),
@@ -909,6 +925,37 @@ impl State {
                 self.send_note(&c.id, n, None);
             }
         }
+    }
+
+    fn follow_up(&mut self, clear: bool) {
+        let Some(c) = self.contacts.open.as_deref().and_then(|id| self.db.contact(id)).cloned() else {
+            return;
+        };
+        if self.db.next_step(&c).is_some() {
+            return;
+        }
+        let (text, date) = if clear {
+            (String::new(), None)
+        } else {
+            let (text, date) = read_step(&self.contacts.step.text, self.today());
+            if text.is_empty() {
+                return;
+            }
+            if text.chars().count() > 500 {
+                return self.warn(t!("contacts.step_too_long"), ToastAct::None);
+            }
+            (text, date)
+        };
+        self.contacts.step.clear();
+        if c.next_step == text && c.next_on == date {
+            return;
+        }
+        let patch = json!({"next_step": (!clear).then_some(&text), "next_on": date, "next": null});
+        self.save_contact(&c, t!("state.edited", name = brief(&c.name)), patch, |c| {
+            c.next.clear();
+            c.next_step = text;
+            c.next_on = date;
+        });
     }
 
     fn add_step(&mut self) {
@@ -967,6 +1014,8 @@ impl State {
             db.issues.insert(0, issue.into());
             if let Some(c) = db.contact_mut(&on) {
                 c.next = id;
+                c.next_step.clear();
+                c.next_on = None;
             }
         });
         self.send(
@@ -974,7 +1023,12 @@ impl State {
             None,
             json!({"id": remote, "mode": "commit", "fields": input}),
         );
-        self.send_contact(&c, json!({ "next": remote }));
+        let mut patch = json!({ "next": remote });
+        if !c.next_step.is_empty() {
+            patch["next_step"] = Value::Null;
+            patch["next_on"] = Value::Null;
+        }
+        self.send_contact(&c, patch);
     }
 
     fn add_note(&mut self) {
@@ -1183,6 +1237,18 @@ impl State {
                 self.repair_contacts();
                 self.send_contact(&c, json!({"archived": true}));
             }
+            EditFollowUp => {
+                if let Some(c) = self.contacts.open.as_deref().and_then(|id| self.db.contact(id)) {
+                    let mut line = c.next_step.clone();
+                    if let Some(date) = c.next_on {
+                        line.push_str(&format!(" {date}"));
+                    }
+                    self.contacts.step = TextEdit::new(line);
+                    self.contacts.focus = Some("contact-step");
+                }
+            }
+            ClearFollowUp => self.follow_up(true),
+            SaveFollowUp => self.follow_up(false),
             SaveStep => self.add_step(),
             Meeting(on) => {
                 self.contacts.meeting = on;

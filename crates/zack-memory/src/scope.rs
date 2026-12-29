@@ -332,7 +332,7 @@ pub(crate) const OBJECTS: &str = r#"objects(kind,id,rev,title,body,at,changed_at
     SELECT 'comment',c.id,c.rev,i.title,c.body,c.created_at,c.updated_at,i.project_id,c.archived_at IS NOT NULL OR i.archived_at IS NOT NULL,NULL,NULL,NULL
         FROM comments c JOIN issues i ON i.workspace_id=$1 AND i.id=c.issue_id WHERE c.workspace_id=$1
     UNION ALL
-    SELECT 'contact',k.id,k.rev,k.name,concat_ws(E'\n',k.company,k.email,k.phone,n.text),greatest(k.updated_at,n.changed_at),
+    SELECT 'contact',k.id,k.rev,k.name,concat_ws(E'\n',k.company,k.email,k.phone,k.role,k.website,k.next_step,n.text),greatest(k.updated_at,n.changed_at),
         greatest(k.updated_at,n.changed_at),k.project_id,k.archived_at IS NOT NULL,NULL,NULL,NULL
         FROM contacts k LEFT JOIN (SELECT contact_id,string_agg(concat_ws(E'\n',text,array_to_string(attendees,', ')),E'\n' ORDER BY at DESC,id DESC) AS text,
             max(updated_at) AS changed_at FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL GROUP BY contact_id) n

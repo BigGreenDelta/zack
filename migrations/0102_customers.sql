@@ -32,6 +32,7 @@ CREATE TABLE companies (
     about text CHECK (length(about) <= 4000),
     lifecycle text CHECK (lifecycle IN ('subscriber','lead','marketing_lead','sales_lead','opportunity','customer','evangelist','other')),
     lead text CHECK (lead IN ('new','open','in_progress','open_deal','unqualified','attempted','connected','bad_timing')),
+    labels uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(labels) <= 50),
     fields jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(fields)='object'),
     source text CHECK (length(source) <= 80),
     -- The last thing that happened with them, and the last call, mail or meeting.
@@ -51,11 +52,10 @@ CREATE INDEX companies_by_parent ON companies(workspace_id,parent_id) WHERE pare
 -- the main one. `company` keeps its name for programs that know nothing else.
 ALTER TABLE contacts
     ALTER COLUMN project_id DROP NOT NULL,
-    ADD COLUMN title text CHECK (length(title) <= 160),
     ADD COLUMN emails text[] NOT NULL DEFAULT '{}' CHECK (cardinality(emails) <= 20),
     ADD COLUMN mobile text CHECK (length(mobile) <= 60),
     ADD COLUMN companies uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(companies) <= 20),
-    ADD COLUMN website text CHECK (length(website) <= 500),
+    ADD COLUMN labels uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(labels) <= 50),
     ADD COLUMN linkedin text CHECK (length(linkedin) <= 500),
     ADD COLUMN address text CHECK (length(address) <= 300),
     ADD COLUMN zip text CHECK (length(zip) <= 30),
@@ -116,6 +116,7 @@ CREATE TABLE deals (
     next text CHECK (length(next) <= 1000),
     about text CHECK (length(about) <= 4000),
     reason text CHECK (length(reason) <= 1000),
+    labels uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(labels) <= 50),
     fields jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(fields)='object'),
     source text CHECK (length(source) <= 80),
     position double precision NOT NULL DEFAULT 0,

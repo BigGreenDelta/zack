@@ -544,7 +544,9 @@ impl Book {
             let (owner, from) = self.owner("project", contact.project);
             let head = [
                 Some(contact.name),
+                contact.role,
                 contact.company,
+                contact.website,
                 contact.email,
                 contact.phone,
                 Some(word(&contact.stage)),
@@ -552,6 +554,12 @@ impl Book {
             ];
             let head: Vec<String> = head.into_iter().flatten().map(|v| plain(&v)).collect();
             let mut entry = format!("**{}**", head.join(" · "));
+            if let Some(step) = contact.next_step {
+                entry.push_str(&format!(" · next: {}", plain(&step)));
+                if let Some(day) = contact.next_on {
+                    entry.push_str(&format!(" ({day})"));
+                }
+            }
             let next = contact.next.map(|next| format!("issue:{next}"));
             let next = next.and_then(|next| self.to(&from, &next));
             entry.extend(next.map(|next| format!(" · next: {next}")));

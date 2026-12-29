@@ -198,6 +198,7 @@ record! {
         pub owner: Option<Id>,
         pub lifecycle: Option<Lifecycle>,
         pub lead: Option<LeadStatus>,
+        pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldValues>,
         /// Where it came from, like `hubspot`.
         pub source: Option<String>,
@@ -253,6 +254,8 @@ record! {
         pub owner: Option<Option<Id>>,
         pub lifecycle: Option<Option<Lifecycle>>,
         pub lead: Option<Option<LeadStatus>>,
+        #[schemars(length(max = 50))]
+        pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldPatch>,
         pub scope: Option<Scope>,
         pub archived: Option<bool>,
@@ -283,6 +286,7 @@ record! {
         pub about: Option<String>,
         pub reason: Option<String>,
         pub project: Option<Id>,
+        pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldValues>,
         pub source: Option<String>,
         /// Its place in the stage, set by hand.
@@ -356,6 +360,8 @@ record! {
         /// Why it was won or lost.
         pub reason: Option<Option<Short<1000>>>,
         pub project: Option<Option<Id>>,
+        #[schemars(length(max = 50))]
+        pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldPatch>,
         pub position: Option<f64>,
         pub scope: Option<Scope>,
@@ -720,6 +726,7 @@ impl ContactSaveInput {
     pub(crate) fn valid(&self) -> bool {
         patch(self.fields.as_ref())
             && apart(self.companies.as_ref(), 20)
+            && apart(self.labels.as_ref(), 50)
             && self.emails.as_ref().is_none_or(|e| e.len() <= 20)
     }
 }
@@ -728,6 +735,7 @@ impl CompanySaveInput {
         named(self.name.as_ref())
             && patch(self.fields.as_ref())
             && self.domains.as_ref().is_none_or(|d| d.len() <= 20)
+            && apart(self.labels.as_ref(), 50)
             && self.parent != Some(Some(self.id))
     }
 }
@@ -738,6 +746,7 @@ impl DealSaveInput {
             && self.currency.as_deref().is_none_or(is_currency)
             && apart(self.companies.as_ref(), 50)
             && apart(self.contacts.as_ref(), 50)
+            && apart(self.labels.as_ref(), 50)
             && self.probability.flatten().is_none_or(|p| p <= 100)
             && self.position.is_none_or(f64::is_finite)
     }
