@@ -4350,15 +4350,18 @@ async fn sweeps(url: String) {
     )
     .await;
     w.sql("INSERT INTO talks(workspace_id,run_id,steps,keys) SELECT workspace_id,id,'[]',0 FROM runs WHERE workspace_id=$1").await;
-    w.sql("UPDATE issues SET updated_at=now()-interval '31 days' WHERE workspace_id=$1 AND title='Source'").await;
-    sweep::run_sweep_once(&core).await.unwrap();
-    assert_eq!(w.count(talks).await, 2);
-    w.sql("UPDATE issues SET status='done',updated_at=now()-interval '29 days' WHERE workspace_id=$1 AND title='Source'").await;
-    sweep::run_sweep_once(&core).await.unwrap();
-    assert_eq!(w.count(talks).await, 2);
-    w.sql("UPDATE issues SET updated_at=now()-interval '31 days' WHERE workspace_id=$1 AND title='Source'").await;
-    sweep::run_sweep_once(&core).await.unwrap();
-    assert_eq!(w.count(talks).await, 1);
+    // From the last change of its status, whatever else was changed after that.
+    let closed = async |days: i32| {
+        w.sql(&format!("UPDATE audit_events SET created_at=now()-interval '{days} days' WHERE workspace_id=$1
+            AND subjects[1]=(SELECT 'issue:'||id FROM issues WHERE workspace_id=$1 AND title='Source')")).await;
+        sweep::run_sweep_once(&core).await.unwrap();
+        w.count(talks).await
+    };
+    assert_eq!(closed(31).await, 2);
+    w.sql("UPDATE issues SET status='done' WHERE workspace_id=$1 AND title='Source'")
+        .await;
+    assert_eq!(closed(29).await, 2);
+    assert_eq!(closed(31).await, 1);
     w.sql(
         "UPDATE issues SET status='todo',updated_at=now() WHERE workspace_id=$1 AND title='Source'",
     )
