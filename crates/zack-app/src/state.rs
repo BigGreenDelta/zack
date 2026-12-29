@@ -1798,7 +1798,8 @@ impl State {
             }
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
-            Some(Overlay::Plan(_)) => typed(&self.plan.text),
+            Some(Overlay::Plan(x)) => self.plan.touched(x),
+            Some(Overlay::ViewForm) => self.lists.form.touched(),
             Some(Overlay::Pad) => !self.pad.is_empty(),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
@@ -3166,6 +3167,7 @@ impl State {
                 | Act::Language(_)
                 | Act::Mini
                 | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
+                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
@@ -3814,9 +3816,13 @@ impl State {
             Act::FilterBy(n) => self.filter_by(n),
             Act::SetFilter(f) => self.set_filter(f),
             // A saved view without its filter is another list.
-            Act::ClearFilter if self.saved().is_some() => self.open_view(t!("state.all").into()),
+            Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
             Act::ClearFilter => self.set_filter(Filter::default()),
-            Act::SaveView => self.save_view(|_| ()),
+            Act::SaveView => {
+                if self.check_view() {
+                    self.save_view(self.as_view());
+                }
+            }
             Act::ProjectTab(t) => {
                 self.ptab = t;
                 self.cur = self.first();

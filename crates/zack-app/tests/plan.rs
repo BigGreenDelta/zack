@@ -4,7 +4,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::sync::Arc;
 use zack_app::actions::{self, On};
 use zack_app::model::*;
-use zack_app::state::plan::{Do, End, Sheet, Tier, read_day, read_days};
+use zack_app::state::plan::{Do, End, Part, Sheet, Tier, read_day, read_days};
 use zack_app::state::{Act, Overlay, PTab, Screen, State};
 use zack_app::{keys, views};
 
@@ -269,6 +269,69 @@ fn enter_takes_the_next_two_weeks_as_a_cycle() {
     ui.key(Key::Enter);
     assert!(ui.text("plan-said").contains("is before the start"));
     assert_eq!(own(ui.s()).from, c.from);
+}
+
+#[test]
+fn what_is_typed_in_a_form_outlives_whatever_opens_over_it() {
+    let mut ui = Ui::page("infra");
+    ui.click("new-milestone");
+    ui.write("Launch friday");
+    ui.run(Act::Palette);
+    assert!(matches!(ui.s().ov, Some(Overlay::Palette { .. })));
+    ui.run(Act::CloseOverlay);
+    ui.click("new-milestone");
+    assert_eq!(ui.s().plan.text.text, "Launch friday");
+    ui.key(Key::Enter);
+    assert!(ui.s().ov.is_none());
+    let new = ui.project("infra").milestones();
+    assert_eq!(new.filter(|m| m.name == "Launch").count(), 1);
+    // It was saved, so it is not offered again.
+    ui.click("new-milestone");
+    assert_eq!(ui.s().plan.text.text, "");
+    ui.run(Act::CloseOverlay);
+
+    // Whose cycle it is changes the proposal, not what somebody typed.
+    ui.plan(Do::NewCycle("infra".into()));
+    ui.write("Hardening");
+    ui.plan(Do::Own(false));
+    assert_eq!(ui.s().plan.text.text, "Hardening");
+    ui.key(Key::Enter);
+    let c = ui.s().db.cycles.last().unwrap();
+    assert_eq!((c.name.as_str(), c.project.as_str()), ("Hardening", ""));
+}
+
+#[test]
+fn a_new_name_of_somebody_else_is_not_overwritten_unseen() {
+    let mut ui = Ui::page("infra");
+    let id = ui.project("infra").ms[0].id.clone();
+    let theirs = |ui: &mut Ui, name: &str| {
+        let (id, name) = (id.clone(), name.to_string());
+        ui.0.update(move |s, _| {
+            let p = s.db.projects.row(|p| p.id == "infra").unwrap();
+            let m = p.ms.iter_mut().find(|m| m.id == id).unwrap();
+            m.name = name;
+        });
+    };
+    let name = |ui: &Ui| ui.s().milestone(&id).unwrap().1.name.clone();
+    let rename = || Do::EditMilestone(id.clone(), Part::Name);
+
+    // Enter without a new word says nothing about the name.
+    ui.plan(rename());
+    theirs(&mut ui, "Theirs");
+    ui.key(Key::Enter);
+    assert!(ui.s().ov.is_none());
+    assert_eq!(name(&ui), "Theirs");
+
+    // Two new names: it asks first.
+    ui.plan(rename());
+    ui.write("Mine");
+    theirs(&mut ui, "Theirs again");
+    ui.key(Key::Enter);
+    assert!(ui.s().ov.is_some());
+    assert_eq!(name(&ui), "Theirs again");
+    assert!(ui.toast().contains("Theirs again"));
+    ui.key(Key::Enter);
+    assert_eq!(name(&ui), "Mine");
 }
 
 #[test]

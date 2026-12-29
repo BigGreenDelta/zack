@@ -9,7 +9,7 @@ pub use zack_proto::Soon;
 use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum St {
     Needs,
     Working,
@@ -672,7 +672,7 @@ pub struct Collection {
 
 /// What a list shows. The parts combine: an issue has to fit all of them. Inside one part any of
 /// the named values is enough, only labels have to be there together.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     pub st: Vec<St>,
     pub project: Vec<String>,
@@ -729,7 +729,7 @@ impl Default for Shape {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedView {
     pub id: String,
     pub name: String,

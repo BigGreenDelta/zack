@@ -113,7 +113,11 @@ impl Ui {
         self.settle();
     }
     fn at(&self, key: &str) -> (f32, f32) {
-        self.0.find(key).unwrap_or_else(|| panic!("no {key}"))
+        self.0.find(key).unwrap_or_else(|| {
+            let all = self.0.elements();
+            let all: Vec<_> = all.iter().filter_map(|e| e.key.as_deref()).collect();
+            panic!("no {key} in {all:?}")
+        })
     }
     /// Takes `from` and holds it over the upper or lower quarter of `to`.
     fn hold(&mut self, from: &str, to: &str, low: bool) -> (f32, f32) {
@@ -361,7 +365,8 @@ fn a_board_has_rows_and_a_card_changes_both_at_once() {
     s.apply(Act::Board(true));
     s.apply(Do::Lanes(By::Who).into());
     let mut ui = Ui::new(s);
-    assert!(ui.has("lane-Who(\"leo\")") && ui.has("lane-Who(\"mara\")"));
+    ui.at("lane-Who(\"leo\")");
+    ui.at("lane-Who(\"mara\")");
     assert!(ui.has("row-Z-1") && ui.has("row-Z-4"));
     // To Working of Mara: the cell under the column, beside the card that is there.
     let (x, _) = ui.at("row-Z-3");
@@ -467,6 +472,72 @@ fn a_view_has_a_name_a_picture_and_its_own_look() {
     assert!(ui.s().db.views.iter().any(|x| x.id == v.id));
 }
 
+/// Somebody else took the view back for themselves and gave it a new filter while the form was open.
+#[test]
+fn the_form_of_a_view_changes_only_what_was_changed_in_it() {
+    let mut ui = Ui::new(workspace(60));
+    let id = ui.s().db.views[0].id.clone();
+    let theirs = |ui: &mut Ui, name: &str| {
+        let (id, name) = (id.clone(), name.to_string());
+        ui.0.update(move |s, _| {
+            let v = s.db.views.iter_mut().find(|v| v.id == id).unwrap();
+            (v.name, v.private, v.filter.prio) = (name, true, vec![1]);
+        });
+    };
+    let now = |ui: &Ui| {
+        ui.s()
+            .db
+            .views
+            .iter()
+            .find(|v| v.id == id)
+            .cloned()
+            .unwrap()
+    };
+    assert!(!now(&ui).private);
+
+    ui.run(Do::Form(Some(id.clone())));
+    theirs(&mut ui, "Theirs");
+    ui.run(Do::Icon("bolt"));
+    ui.press(Key::Enter, false);
+    let v = now(&ui);
+    assert_eq!((&*v.name, &*v.icon, v.private), ("Theirs", "bolt", true));
+    assert_eq!(v.filter.prio, [1]);
+
+    ui.run(Do::Form(Some(id.clone())));
+    ui.0.update(|s, _| s.lists.form.name = rune::TextEdit::new("Mine"));
+    theirs(&mut ui, "Theirs again");
+    ui.press(Key::Enter, false);
+    assert!(ui.s().ov.is_some());
+    assert_eq!(now(&ui).name, "Theirs again");
+    ui.press(Key::Enter, false);
+    let v = now(&ui);
+    assert_eq!((&*v.name, v.private), ("Mine", true));
+}
+
+#[test]
+fn the_form_of_a_view_comes_back_as_it_was_left() {
+    let mut ui = Ui::new(workspace(60));
+    ui.run(Act::FilterBy(5));
+    ui.run(Do::Form(None));
+    ui.0.update(|s, _| s.lists.form.name = rune::TextEdit::new("Hot"));
+    ui.run(Do::Private(true));
+    ui.run(Act::Palette);
+    ui.run(Act::CloseOverlay);
+    // Another list is another view.
+    let first = ui.s().filter.clone();
+    ui.run(Act::ClearFilter);
+    ui.run(Do::Form(None));
+    assert_ne!(ui.s().lists.form.name.text, "Hot");
+    ui.run(Act::CloseOverlay);
+    ui.run(Act::SetFilter(first.clone()));
+    ui.run(Do::Form(None));
+    let form = &ui.s().lists.form;
+    assert_eq!((&*form.name.text, form.private), ("Hot", true));
+    ui.press(Key::Enter, false);
+    let v = ui.s().saved().unwrap();
+    assert_eq!((&*v.name, v.private, &v.filter), ("Hot", true, &first));
+}
+
 #[test]
 fn what_is_active_can_be_kept_as_a_view() {
     let mut s = workspace(100);
@@ -532,6 +603,31 @@ fn a_right_click_has_actions_on_everything() {
     }
     let many = names(s, &On::Issues(vec!["Z-38".into(), "Z-42".into()]));
     assert!(many.contains(&"Archive 2 issues".to_string()));
+}
+
+#[test]
+fn all_of_a_group_inside_a_group_leaves_the_other_groups_alone() {
+    let mut s = workspace(100);
+    s.apply(Act::GroupBy(By::Project));
+    s.apply(Do::Lanes(By::Who).into());
+    let in_both = |s: &State, p: &str| {
+        let all = s.ordered().into_iter();
+        let all = all.filter(|i| i.project == p && i.who == "mara" && !i.draft);
+        all.map(|i| i.id.clone()).collect::<Vec<_>>()
+    };
+    let (here, there) = (in_both(&s, "checkout"), in_both(&s, "import"));
+    assert!(!here.is_empty() && !there.is_empty());
+    let cell = On::Cell(Group::Project("checkout".into()), Group::Who("mara".into()));
+    let all = actions::rows(&s, &cell).into_iter();
+    let mut all = all.filter(|r| r.name == "Select all here");
+    s.apply(all.next().unwrap().act);
+    let mut marked: Vec<_> = s.sel.iter().cloned().collect();
+    let mut want = here.clone();
+    (marked.sort(), want.sort());
+    assert_eq!(marked, want);
+    s.apply(Do::Archive(marked).into());
+    assert!(in_both(&s, "checkout").is_empty());
+    assert_eq!(in_both(&s, "import"), there);
 }
 
 #[test]

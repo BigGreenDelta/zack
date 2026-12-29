@@ -117,6 +117,8 @@ impl From<Do> for Act {
 pub struct Local {
     /// Text of the field in the window.
     pub find: TextEdit,
+    /// The name of the label when its form opened.
+    was: String,
     pub sub: TextEdit,
     /// The issue whose line for a new sub-issue is open.
     pub adding: Option<String>,
@@ -1101,7 +1103,8 @@ impl State {
             Kind::Rename(id) => self.db.labels.iter().find(|l| l.id == *id),
             _ => None,
         };
-        self.props.find = TextEdit::new(label.map_or("", |l| &l.name));
+        self.props.was = label.map_or(String::new(), |l| l.name.clone());
+        self.props.find = TextEdit::new(&self.props.was);
         let ids = ids.iter().map(|id| self.db.lasting_issue(id)).collect();
         self.ov = Some(Overlay::Props(Sheet {
             kind,
@@ -1313,6 +1316,17 @@ impl State {
         if !self.fits(&name, t!("linear-edit.a_label")) || self.taken(&name, id) {
             return;
         }
+        let form = matches!(&self.ov, Some(Overlay::Props(x)) if x.kind == Kind::Rename(id.into()));
+        let was = if form { &self.props.was } else { &old.name };
+        let was = was.clone();
+        // Nobody typed, or it is called that already.
+        if name == was || name == old.name {
+            return self.back_to_labels(id);
+        }
+        if self.asks(&was, &old.name, &name) {
+            self.props.was = old.name;
+            return;
+        }
         self.change(
             t!("linear-edit.renamed_to", a = old.name, name = name),
             |db| {
@@ -1330,7 +1344,10 @@ impl State {
             },
         );
         self.send("label.save", old.remote, json!({ "name": name }));
-        // Back to the list it was opened from.
+        self.back_to_labels(id);
+    }
+    /// Back to the list the form was opened from.
+    fn back_to_labels(&mut self, id: &str) {
         if let Some(Overlay::Props(x)) = &self.ov {
             self.open_sheet(Kind::Labels, x.ids.clone());
             if let Some(Overlay::Props(x)) = &mut self.ov {
