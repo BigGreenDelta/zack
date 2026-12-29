@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -238,18 +238,33 @@ impl Agents {
             .env(fork::HELD, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let failed = |e: std::io::Error| format!("{} does not start: {e}.", cli.display());
         let mut child = fork::patiently(|| command.spawn()).map_err(failed)?;
         let out = child.stdout.take().ok_or("The command has no output.")?;
+        let mut err = child.stderr.take().ok_or("The command has no output.")?;
         let (tx, lines) = chan::unbounded_channel();
+        let why = std::thread::spawn(move || {
+            let mut said = vec![];
+            let _ = err.read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        });
         std::thread::spawn(move || {
+            let mut told = false;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if let Ok(event) = serde_json::from_str(&line)
-                    && tx.send(event).is_err()
-                {
-                    return;
+                if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                    told |= event["event"] == "done" || event["event"] == "problem";
+                    if tx.send(event).is_err() {
+                        return;
+                    }
                 }
+            }
+            // One that fails before it gets to its events says why where a terminal shows it. What
+            // follows an empty line there is help for somebody who types.
+            let why = why.join().unwrap_or_default();
+            let why = why.trim().split("\n\n").next().unwrap_or_default();
+            if !told && !why.is_empty() {
+                let _ = tx.send(json!({"event":"problem","text":why}));
             }
         });
         Ok(Self { child, lines })
@@ -738,6 +753,21 @@ mod tests {
         let mut agents = Agents::start(&cli, &options).unwrap_or_else(|why| panic!("{why}"));
         let said = agents.next(Wait::from_secs(20)).await.unwrap();
         assert_eq!(said["event"], "done");
+        // One that fails says why, once, and without the help for somebody who types.
+        let event = "echo '{\"event\":\"problem\",\"text\":\"No room.\"}'";
+        for (says, want) in [
+            (
+                "printf 'Zack cannot\\nwrite there.\\n\\nUsage: zack\\n' >&2",
+                "Zack cannot write there.",
+            ),
+            (&*format!("{event}; echo 'No room.' >&2"), "No room."),
+        ] {
+            std::fs::write(&cli, format!("#!/bin/sh\n{says}\nexit 1\n")).unwrap();
+            let mut agents = Agents::start(&cli, &options).unwrap_or_else(|why| panic!("{why}"));
+            let said = agents.next(Wait::from_secs(20)).await;
+            assert_eq!(said.as_ref().and_then(problem).as_deref(), Some(want));
+            assert_eq!(agents.next(Wait::from_secs(20)).await, None);
+        }
         mode(0o600);
         let why = Agents::start(&cli, &options).err().unwrap();
         assert!(why.contains("command does not start: Permission"), "{why}");

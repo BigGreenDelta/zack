@@ -594,6 +594,13 @@ fn every_kind_of_suggestion_is_a_card_with_what_changes() {
             }
         }
     }
+    // A page that is there is changed. Only a new one is published.
+    let data = json!({"id": S1, "rev": "3", "purpose": "knowledge", "scope": "workspace", "updated_at": AT,
+        "links": [], "backlinks": [], "slug": "fees", "title": "Fees", "author": A1, "markdown": "One."});
+    let input = json!({"id": S1, "expected": "3", "slug": "fees", "title": "All fees", "markdown": "Two.",
+        "purpose": "knowledge", "scope": "workspace"});
+    let there = vec![row("page", S1, "3", data), suggested("page.save", input)];
+    assert_eq!(asks_among(there)[0].q, "Change the page “Fees”?");
     // No text can pass for another line of the card, or hide something.
     let mut sly = suggested(
         "issue.update",
@@ -604,7 +611,7 @@ fn every_kind_of_suggestion_is_a_card_with_what_changes() {
         lines(&asks(sly).remove(0)),
         [
             "Issue: Z-42",
-            "Reason: Typo↵\nStatus: todo → done",
+            "Reason: Typo\nStatus: todo → done",
             "Title: Verify webhooks → Pay\\u{202e}out"
         ]
     );
@@ -702,7 +709,7 @@ fn a_card_shows_every_change_that_approving_it_makes() {
     );
     assert_eq!(
         lines(&a)[2..],
-        ["Description: if paid:↵\n␣␣␣␣ship()↵\n␣␣␣␣notify() → if paid:↵\n␣␣␣␣ship()↵\nnotify()"]
+        ["Description: if paid:\n␣␣␣␣ship()\n␣␣␣␣notify() → if paid:\n␣␣␣␣ship()\nnotify()"]
     );
 }
 

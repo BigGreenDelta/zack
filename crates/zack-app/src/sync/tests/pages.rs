@@ -952,3 +952,136 @@ fn a_private_page_is_private_in_every_save() {
     let locks = all.iter().filter(|e| e.key.as_deref() == Some("lock"));
     assert_eq!(locks.count(), 2, "in the tree and at the page");
 }
+
+/// A page, its title and its address.
+fn titled(id: &str, title: &str, slug: &str) -> Row {
+    let data = json!({"id": id, "rev": "1", "purpose": "knowledge", "scope": "workspace", "updated_at": AT,
+        "links": [], "backlinks": [], "slug": slug, "title": title, "author": A1, "markdown": "One."});
+    row("page", id, "1", data)
+}
+fn part(id: &str, from: &str, to: &str) -> Row {
+    let data = json!({"id": id, "rev": "1", "from": format!("page:{from}"), "to": format!("page:{to}"),
+        "predicate": "part of", "source_ref": format!("page:{from}"), "removed": false});
+    row("memory_edge", id, "1", data)
+}
+/// Title and parent of every page, in the order of the list.
+fn placed(rows: Vec<Row>) -> Vec<(String, Option<String>)> {
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    let name = |id: &String| db.page(id).unwrap().name.clone();
+    let list = db.pages.iter();
+    list.map(|p| (p.name.clone(), p.parent.as_ref().map(name)))
+        .collect()
+}
+fn at(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+    list.iter()
+        .map(|(n, p)| ((*n).into(), p.map(Into::into)))
+        .collect()
+}
+
+/// The addresses are random, the titles and the links are not. The list goes by those.
+#[test]
+fn pages_stand_below_what_they_are_part_of_and_by_title() {
+    let pages = || {
+        vec![
+            titled(P1, "Zoo", "a1"),
+            titled(I1, "Übersicht", "b2"),
+            titled(I2, "team", "c3"),
+            titled(I9, "Äpfel", "d4"),
+            titled(R1, "Birnen", "e5"),
+            titled(S1, "Anbau", "f6"),
+        ]
+    };
+    let mut rows = pages();
+    rows.extend([part(S9, I9, P1), part(Q1, R1, P1), part(G1, S1, R1)]);
+    let zoo = Some("Zoo");
+    let want = [
+        ("team", None),
+        ("Übersicht", None),
+        ("Zoo", None),
+        ("Äpfel", zoo),
+        ("Birnen", zoo),
+    ];
+    let mut want = at(&want);
+    want.extend(at(&[("Anbau", Some("Birnen"))]));
+    assert_eq!(placed(rows), want);
+    // Other links place nothing, and neither does one that was taken back.
+    let mut rows = pages();
+    let (mut other, mut gone) = (part(S9, I9, P1), part(Q1, R1, P1));
+    other.data["predicate"] = json!("wikilink");
+    gone.data["removed"] = json!(true);
+    rows.extend([other, gone]);
+    assert!(placed(rows).iter().all(|p| p.1.is_none()));
+}
+
+/// A parent the reader may not see is not in the rows, with its link or without. The page is at the top
+/// then, with everything below it.
+#[test]
+fn a_page_below_one_that_is_not_there_stands_at_the_top() {
+    let pages = [titled(I1, "One", "a1"), titled(I2, "Two", "b2")];
+    let mut rows = pages.to_vec();
+    rows.extend([part(S9, I1, P1), part(Q1, I2, I1)]);
+    assert_eq!(placed(rows), at(&[("One", None), ("Two", Some("One"))]));
+}
+
+/// Links in a circle: one of them does not count, the same one whatever comes first, and no page is
+/// lost.
+#[test]
+fn links_that_make_a_loop_lose_no_page() {
+    let mut rows = vec![
+        titled(I1, "One", "a1"),
+        titled(I2, "Two", "b2"),
+        titled(P1, "Three", "c3"),
+        titled(R1, "Own", "d4"),
+    ];
+    rows.extend([
+        part(S9, I1, I2),
+        part(Q1, I2, P1),
+        part(G1, P1, I1),
+        part(S1, R1, R1),
+    ]);
+    let first = placed(rows.clone());
+    assert_eq!(first.len(), 4);
+    assert_eq!(
+        first.iter().filter(|p| p.1.is_none()).count(),
+        2,
+        "{first:?}"
+    );
+    rows.reverse();
+    assert_eq!(placed(rows), first);
+}
+
+/// Moving a page here changes its address, and that counts more than where the import put it.
+#[test]
+fn a_page_that_was_moved_stays_where_it_was_put() {
+    let mut rows = vec![
+        titled(I1, "One", "a1"),
+        titled(I2, "Two", "b2"),
+        titled(P1, "Moved", "b2/c3"),
+    ];
+    rows.push(part(S9, P1, I1));
+    let want = [("One", None), ("Two", None), ("Moved", Some("Two"))];
+    assert_eq!(placed(rows.clone()), at(&want));
+    // The address names nobody, so the link counts.
+    rows[2] = titled(P1, "Moved", "gone/c3");
+    let want = [("One", None), ("Moved", Some("One")), ("Two", None)];
+    assert_eq!(placed(rows.clone()), at(&want));
+    // Nothing takes the link back, so the page cannot go to the top. It says so and stays.
+    let mut s = State::new(
+        project(rows, today(), None),
+        crate::theme::Theme::Dark,
+        crate::theme::Accent::Steel,
+    );
+    let did = |s: &mut State, to: Option<&str>| {
+        let page = s.db.page_by(P1).unwrap().id.clone();
+        s.apply(Act::Wiki(Do::Move(page, to.map(Into::into))));
+        let p = s.db.page_by(P1).unwrap();
+        (p.id.clone(), p.parent.clone())
+    };
+    let first = did(&mut s, None);
+    assert_eq!(first, ("gone/c3".into(), Some("a1".into())));
+    assert!(s.toast.as_ref().is_some_and(|t| t.warning));
+    assert_eq!(did(&mut s, Some("b2")), ("b2/c3".into(), Some("b2".into())));
+    s.undo(true);
+    let p = s.db.page_by(P1).unwrap();
+    assert_eq!((&*p.id, p.parent.as_deref()), ("gone/c3", Some("a1")));
+}

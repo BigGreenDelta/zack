@@ -210,9 +210,12 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
         (lines, runner, started, left_out, theirs)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
-    for Line { name, ok, text, .. } in &lines {
+    for line in &lines {
+        let Line { name, ok, text, .. } = line;
+        // The app shows this in a line of a few words. What was cleaned up stands in the terminal.
+        let brief = text.replacen(&line.removed, "", 1);
         say(
-            json!({"event":"client","name":name,"ok":ok,"text":text}),
+            json!({"event":"client","name":name,"ok":ok,"text":brief}),
             format!("  {name:width$}  {text}"),
         )?;
     }
@@ -533,6 +536,8 @@ struct Line {
     name: &'static str,
     ok: bool,
     text: String,
+    /// The part of `text` that says what was cleaned up.
+    removed: String,
     /// It starts Zack from its next start on.
     new: bool,
     connected: bool,
@@ -604,12 +609,16 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             }
             let removed = mine().map(|r| r.removed).sum::<usize>()
                 + cleaned().map(|c| c.removed).sum::<usize>();
-            match removed {
-                0 => {}
-                1 => parts.push("1 old entry removed".into()),
-                n => parts.push(format!("{n} old entries removed")),
-            }
-            let mut text = parts.join(", ");
+            let removed = match removed {
+                0 => String::new(),
+                1 => "1 old entry removed".into(),
+                n => format!("{n} old entries removed"),
+            };
+            let removed = match parts.is_empty() || removed.is_empty() {
+                true => removed,
+                false => format!(", {removed}"),
+            };
+            let mut text = parts.join(", ") + &removed;
             let off: Vec<_> = mine().filter(|r| r.ok() && r.off).collect();
             let all_off = connected && off.len() == mine().count();
             for r in off {
@@ -638,6 +647,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 name,
                 ok: ok && (useful || !connected),
                 text,
+                removed,
                 // T3 Code reads its file at once, and the next thread has it.
                 new: useful && changed && !all_off && name != t3::NAME,
                 connected: useful && !all_off,

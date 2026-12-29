@@ -76,6 +76,18 @@ impl Stored {
             .into_iter()
             .find(|x| x.wire() == s)
     }
+    fn status(self) -> zack_proto::Status {
+        use zack_proto::Status::*;
+        match self {
+            Stored::Triage => Triage,
+            Stored::Backlog => Backlog,
+            Stored::Todo => Todo,
+            Stored::InProgress => InProgress,
+            Stored::InReview => InReview,
+            Stored::Done => Done,
+            Stored::Canceled => Canceled,
+        }
+    }
     /// The state without questions or relations.
     pub fn plain(self) -> St {
         match self {
@@ -607,6 +619,9 @@ pub struct Page {
     /// Only its owner and their agents see it.
     pub private: bool,
     pub parent: Option<String>,
+    /// Key of the page that a "part of" link puts this one below. Only the import makes such links, and
+    /// nothing in Zack takes one back.
+    pub part_of: Option<String>,
     pub editor: String,
     /// The exact Markdown. What nobody edits is saved back byte for byte.
     pub md: String,
@@ -623,8 +638,37 @@ impl Page {
     }
     /// Stands below `page` or is linked from it.
     pub(crate) fn names(&self, page: &str) -> bool {
-        self.parent.iter().chain(&self.back).any(|x| x == page)
+        let up = self.parent.iter().chain(&self.part_of);
+        up.chain(&self.back).any(|x| x == page)
     }
+}
+
+/// What a title is sorted by: no matter how it is written, Ä stands with A and ß is ss, as in a
+/// dictionary.
+fn sorts_as(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for c in title.trim().to_lowercase().chars() {
+        match c {
+            'à'..='å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+            'ç' | 'ć' | 'č' => out.push('c'),
+            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => out.push('e'),
+            'ì'..='ï' | 'ī' | 'į' => out.push('i'),
+            'ñ' | 'ń' | 'ň' => out.push('n'),
+            'ò'..='ö' | 'ø' | 'ō' | 'ő' => out.push('o'),
+            'ś' | 'š' | 'ş' => out.push('s'),
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' => out.push('u'),
+            'ý' | 'ÿ' => out.push('y'),
+            'ź' | 'ž' | 'ż' => out.push('z'),
+            'ł' => out.push('l'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            // An accent that is a character of its own.
+            '\u{300}'..='\u{36f}' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// How far a contact is. The words are also the columns of the board.
@@ -1005,6 +1049,84 @@ impl Db {
     pub fn page_by(&self, key: &str) -> Option<&Page> {
         self.pages.iter().map(|p| &**p).find(|p| p.key() == key)
     }
+    /// Whether `page` is somewhere below `top`.
+    pub fn stands_below(&self, page: &str, top: &str) -> bool {
+        let up = |id: &str| self.page(id)?.parent.clone();
+        let mut above = up(page);
+        for _ in 0..self.pages.len() {
+            match above {
+                Some(p) if p == top => return true,
+                Some(p) => above = up(&p),
+                None => return false,
+            }
+        }
+        false
+    }
+    /// The parent of every page. A page stands below the one its address names, because moving a page
+    /// here changes its address. Without such a page it stands below the one it is part of. A link that
+    /// would close a loop does not count, and a parent that is not here leaves the page at the top.
+    fn parents(&self) -> Vec<Option<String>> {
+        let list = &self.pages;
+        let (mut ids, mut keys) = (HashMap::new(), HashMap::new());
+        for (n, p) in list.iter().enumerate() {
+            ids.insert(&*p.id, n);
+            keys.insert(p.key(), n);
+        }
+        // An address is longer than the one of its parent, so these make no loop.
+        let named = |p: &Arc<Page>| ids.get(p.id.rsplit_once('/')?.0).copied();
+        let mut above: Vec<Option<usize>> = list.iter().map(named).collect();
+        let part = |n: usize| keys.get(list[n].part_of.as_deref()?).copied();
+        let mut linked: Vec<usize> = (0..list.len()).filter(|n| above[*n].is_none()).collect();
+        // Which link of a loop is left out must be the same in every window.
+        linked.sort_by_key(|n| list[*n].key());
+        for n in linked {
+            let to = part(n);
+            let mut up = to;
+            while let Some(x) = up.filter(|x| *x != n) {
+                up = above[x];
+            }
+            if up.is_none() {
+                above[n] = to;
+            }
+        }
+        let id = |n: usize| list[n].id.clone();
+        above.into_iter().map(|n| n.map(id)).collect()
+    }
+    /// Put every page below its parent, then sort.
+    pub fn place_pages(&mut self) {
+        let parents = self.parents();
+        for (p, up) in self.pages.iter_mut().zip(parents) {
+            if p.parent != up {
+                Arc::make_mut(p).parent = up;
+            }
+        }
+        self.sort_pages();
+    }
+    /// Every page right behind its parent, those with the same parent by title.
+    pub fn sort_pages(&mut self) {
+        let mut list: Vec<(String, Arc<Page>)> = self
+            .pages
+            .iter()
+            .map(|p| (sorts_as(&p.name), p.clone()))
+            .collect();
+        list.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
+        let ids: HashSet<&str> = list.iter().map(|p| &*p.1.id).collect();
+        let mut below: HashMap<Option<&str>, Vec<&str>> = HashMap::new();
+        for (_, p) in list.iter().rev() {
+            let parent = p.parent.as_deref().filter(|q| ids.contains(q));
+            below.entry(parent).or_default().push(&p.id);
+        }
+        let mut place: HashMap<String, usize> = HashMap::new();
+        let mut next = below.remove(&None::<&str>).unwrap_or_default();
+        while let Some(id) = next.pop() {
+            place.insert(id.into(), place.len());
+            next.extend(below.remove(&Some(id)).unwrap_or_default());
+        }
+        let at = |p: &Arc<Page>| place.get(&p.id).copied().unwrap_or(usize::MAX);
+        if !self.pages.is_sorted_by_key(at) {
+            self.pages.sort_by_key(at);
+        }
+    }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.pages.row(|p| p.id == id).map(Arc::make_mut)
     }
@@ -1069,6 +1191,22 @@ impl Db {
             && f.label.as_ref().is_none_or(|l| i.labels.contains(l))
             && (!f.draft || i.draft)
             && (!f.high || i.prio >= 3)
+    }
+
+    /// Whether an open issue has to be done before this one.
+    pub fn blocked(&self, i: &Issue) -> bool {
+        let open = |b: &&Arc<Issue>| b.stored.plain() != St::Done;
+        i.held
+            || self
+                .issues
+                .iter()
+                .filter(open)
+                .any(|b| b.blocks.contains(&i.id))
+    }
+    /// Whether the server lets a person put it there. The rule is the server's own.
+    pub fn takes(&self, i: &Issue, to: Stored) -> bool {
+        let (from, to) = (i.stored.status(), to.status());
+        !i.draft && zack_proto::fsm::issue::takes(from, to, self.blocked(i))
     }
 
     /// Shown state from stored status, open questions and relations. First match wins, see

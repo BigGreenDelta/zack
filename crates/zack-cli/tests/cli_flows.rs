@@ -4461,7 +4461,7 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     );
     assert!(events[0]["device_code"].is_string() && events[0]["link"].is_string());
     assert_eq!(events[2]["name"], "Claude Code");
-    assert_eq!(events[2]["text"], "connected, 13 old entries removed");
+    assert_eq!(events[2]["text"], "connected");
     assert!(
         !out(&output).contains("at-1"),
         "no token leaves the profile"
