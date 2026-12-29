@@ -902,7 +902,7 @@ pub(super) async fn wiki_post(
         let Some(caller) = person(&app, &parts).await? else {
             return Ok(front(&path).post(&app, &parts, &form).await);
         };
-        if form.action.is_empty() {
+        if matches!(form.action.as_str(), "" | "email" | "verify") {
             return Ok(redirect(&path));
         }
         if form.by != caller.principal.actor.to_string()

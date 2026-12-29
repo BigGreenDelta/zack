@@ -6049,6 +6049,10 @@ async fn wiki_review_uses_the_revision_and_person_of_the_form() {
         .await;
     let path = format!("/wiki/{id}");
     let form = lab.get(&path, &p.cookie).await.is(200);
+    for action in ["email", "verify"] {
+        let back = lab.submit(&path, &p.cookie, &[("action", action)]).await;
+        assert_eq!(back.is(303).header("location"), path);
+    }
     assert!(form.body.contains("Open until noon"));
     assert!(form.body.contains(&format!("href=\"{path}\">Hours</a>")));
     assert!(!form.body.contains(&format!("page:{id}")));
