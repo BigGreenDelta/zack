@@ -47,10 +47,10 @@ enum Transport {
 
 impl Mailer {
     /// A delivery check from the server machine. No account, code or invitation.
-    pub async fn test(&self, to: &str) -> Result<(), &'static str> {
+    pub async fn test(&self, to: &str) -> Result<(), String> {
         let to = to.trim();
         if crate::auth::address(to).is_err() || to.parse::<lettre::Address>().is_err() {
-            return Err(t!("mail.address"));
+            return Err(t!("mail.address").into());
         }
         let text = t!("mail.test_body");
         self.deliver(
@@ -79,9 +79,9 @@ impl Mailer {
         Ok(Some(Self(Arc::new(transport))))
     }
 
-    async fn deliver(&self, id: Id, ready: Ready) -> Result<(), &'static str> {
+    async fn deliver(&self, id: Id, ready: Ready) -> Result<(), String> {
         match self.0.as_ref() {
-            Transport::Smtp(relay) => relay.send(id, ready).await,
+            Transport::Smtp(relay) => relay.send(id, ready).await.map_err(String::from),
             Transport::Resend { key, from } => {
                 let Ready {
                     to,
@@ -103,12 +103,21 @@ impl Mailer {
                     .send()
                     .await
                     .map_err(|_| t!("mail.resend"))?;
-                if !response.status().is_success() {
-                    return Err(t!("mail.resend_refused"));
-                }
-                Ok(())
+                resend_result(response.status())
             }
         }
+    }
+}
+
+fn resend_result(status: reqwest::StatusCode) -> Result<(), String> {
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} (HTTP {})",
+            t!("mail.resend_refused"),
+            status.as_u16()
+        ))
     }
 }
 
@@ -212,6 +221,15 @@ fn list(origin: &str, name: &str, items: &[Item]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn resend_failures_keep_the_http_status() {
+        for code in [401, 422, 429] {
+            let error = resend_result(reqwest::StatusCode::from_u16(code).unwrap()).unwrap_err();
+            assert!(error.contains(&format!("HTTP {code}")));
+        }
+        assert!(resend_result(reqwest::StatusCode::OK).is_ok());
+    }
 
     #[test]
     fn mail_is_optional_and_smtp_never_falls_back_to_resend() {
