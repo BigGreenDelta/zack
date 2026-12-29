@@ -603,7 +603,7 @@ async fn undo_customer(
         .await?
         .pop()
         .ok_or(StaleRevision)?;
-    let now = json(&row.data)?;
+    let now = crm::hand::forgiving(json(&row.data)?, changes);
     let old = reverted(now.clone(), changes)?;
     let key = if kind == "contact_note" {
         "text"

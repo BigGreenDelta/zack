@@ -705,6 +705,9 @@ pub struct ContactDetail {
     pub contact: Contact,
     /// Newest first. A plain list holds only the last one.
     pub notes: List<ContactNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = never_null)]
+    pub next_task: Option<NextTask>,
 }
 record! {
     /// Time somebody spent. Without an end it is still running.

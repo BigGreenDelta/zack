@@ -488,6 +488,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                     "last",
                     "contacted",
                     "created",
+                    "next_task",
                 ],
             ),
             (

@@ -169,10 +169,10 @@ impl<'a> Query<'a> {
         setup: &'a Setup,
     ) -> Result<Self, ErrorCode> {
         let seen = Seen {
-            // The owner of a deal is a person, so for an agent it is the one behind it.
+            // The owner of a customer or a deal is a person, so for an agent it is the one behind it.
             me: match kind {
-                CrmKind::Deal => viewer.owner,
-                _ => viewer.actor,
+                CrmKind::Task => viewer.actor,
+                _ => viewer.owner,
             },
             now: setup.now,
             // Right for today. Where other days begin is a question for Postgres.

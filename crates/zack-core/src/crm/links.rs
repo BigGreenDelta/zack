@@ -1,9 +1,13 @@
 //! Which customers a record may name. A shared record never points at a private one, so whoever
 //! sees a record sees everything it names, and nothing has to be hidden when it is read.
-use crate::access::{Viewer, db, object, refuse, standing_sql, wrong};
+use crate::access::{
+    Get, Viewer, accountable, because, db, object, person, refuse, standing_sql, wrong,
+};
+use crate::contacts::some;
 use crate::sync::Audience;
-use crate::{Tx, human_of};
+use crate::{Tx, human_of, issue_live, issue_visible, rights};
 use sqlx::Row;
+use std::collections::HashMap;
 use zack_proto::{ErrorCode::*, *};
 
 /// The kinds that have an audience of their own, with their tables.
@@ -23,7 +27,7 @@ pub(crate) async fn circle(
     Ok(match scope {
         Scope::Workspace => Audience::workspace(),
         Scope::Private => {
-            let owner = crate::access::accountable(tx, workspace, creator).await?;
+            let owner = accountable(tx, workspace, creator).await?;
             Audience::private(owner, owner)
         }
     })
@@ -108,6 +112,38 @@ pub(crate) async fn fits(
     Ok(())
 }
 
+/// What of `about` a record with this audience may still name, for one that comes back.
+pub(crate) async fn fitting(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    scope: Option<Scope>,
+    about: &About,
+) -> Result<About, ErrorCode> {
+    let mut left = [vec![], vec![], vec![]];
+    let named = [about.contacts(), about.companies(), about.deals()];
+    for (n, ((kind, _), ids)) in KINDS.into_iter().zip(named).enumerate() {
+        for id in ids {
+            let one = |of: &str| (of == kind).then(|| vec![*id]);
+            let one = About {
+                contacts: one("contact"),
+                companies: one("company"),
+                deals: one("deal"),
+            };
+            match fits(tx, viewer, scope, &one, "about").await {
+                Ok(()) => left[n].push(*id),
+                Err(Unavailable) => return Err(Unavailable),
+                Err(_) => because(None),
+            }
+        }
+    }
+    let [contacts, companies, deals] = left.map(some);
+    Ok(About {
+        contacts,
+        companies,
+        deals,
+    })
+}
+
 /// Refuses to make a record private while shared ones point at it. Everybody sees those, so the
 /// answer can name the first one.
 pub(crate) async fn unnamed(
@@ -144,4 +180,121 @@ pub(crate) async fn unnamed(
             "Take the link away there first, or keep this record shared.",
         )),
     }
+}
+
+/// Whose a contact, a company or a deal is, and who sees it.
+#[derive(Clone, Copy)]
+pub(crate) struct Whose {
+    pub scope: Scope,
+    pub creator: Id,
+    pub owner: Option<Id>,
+}
+/// Whether this caller may leave the record like this. Everybody works on what is shared, an agent
+/// not on what somebody else looks after, and only the person it belongs to takes it private or
+/// publishes it. Answers whether the audience is a new one.
+pub(crate) async fn settle(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    old: Option<Whose>,
+    new: Whose,
+) -> Result<bool, ErrorCode> {
+    let workspace = viewer.workspace;
+    let turned = old.is_none_or(|o| o.scope != new.scope);
+    if let Some(old) = old {
+        if !rights::keeps(tx, viewer, old.owner).await? {
+            return Err(Forbidden);
+        }
+        if turned {
+            let owner = accountable(tx, workspace, old.creator).await?;
+            if !viewer.decides_audience(owner) {
+                return Err(Forbidden);
+            }
+        }
+    }
+    let private = new.scope == Scope::Private;
+    // An agent that reads nothing private would lock itself out of what it wrote.
+    if turned && private && !viewer.delegated {
+        return Err(Forbidden);
+    }
+    if let Some(owner) = new.owner {
+        let given = old.and_then(|o| o.owner) != Some(owner);
+        if given {
+            let found = person(tx, workspace, owner).await;
+            found.map_err(|_| wrong("owner"))?;
+        }
+        // Nobody looks after a record that is hidden from them.
+        if private
+            && (given || turned)
+            && accountable(tx, workspace, owner).await?
+                != accountable(tx, workspace, new.creator).await?
+        {
+            return Err(refuse(
+                InvalidTransition,
+                "A private record can only be looked after by the person it belongs to.".into(),
+                "Share it, or leave out the owner.",
+            ));
+        }
+    }
+    Ok(turned)
+}
+/// The labels that a save adds have to be there. One that was taken away since stands in nobody's way.
+pub(crate) async fn labelled(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    old: Option<&Vec<Id>>,
+    new: &Option<Vec<Id>>,
+) -> Result<(), ErrorCode> {
+    let added = new.iter().flatten();
+    let added: Vec<Id> = added
+        .filter(|id| !old.is_some_and(|o| o.contains(id)))
+        .copied()
+        .collect();
+    let found = crate::projects::labels(tx, workspace, &added).await?;
+    if found.len() == added.len() {
+        Ok(())
+    } else {
+        Err(wrong("labels"))
+    }
+}
+
+/// The open issue about each of these records that is due first, among those that the viewer sees.
+/// One without a day comes last.
+pub(crate) async fn next_tasks(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    kind: &str,
+    ids: &[Id],
+) -> Result<HashMap<Id, NextTask>, ErrorCode> {
+    let Some((_, table)) = KINDS.into_iter().find(|(k, _)| *k == kind) else {
+        return Err(Unavailable);
+    };
+    let rows = sqlx::query(&format!(
+        "SELECT DISTINCT ON (o.id) o.id AS about,i.id,i.title,i.task,i.due_on,i.due_time,i.assignee_id
+         FROM issues i CROSS JOIN LATERAL unnest(i.about_{table}) o(id)
+         WHERE i.workspace_id=$1 AND i.about_{table}<>'{{}}' AND i.about_{table} && $5 AND o.id=ANY($5)
+           AND i.status NOT IN ('done','canceled') AND {} AND {}
+         ORDER BY o.id,i.due_on NULLS LAST,i.due_time NULLS LAST,i.number",
+        issue_live!(),
+        issue_visible!()
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let task = |row: &sqlx::postgres::PgRow| {
+        let task = NextTask {
+            id: row.get("id"),
+            title: row.get("title"),
+            task: row.maybe("task")?,
+            due_on: row.get("due_on"),
+            due_time: row.get("due_time"),
+            assignee: row.get("assignee_id"),
+        };
+        Ok((row.get("about"), task))
+    };
+    rows.iter().map(task).collect()
 }
