@@ -1486,11 +1486,12 @@ impl Worker {
                         && queue[n..].iter().all(|q| q.op != "event.undo")
                 })
             });
-            // The answer can be here before the window shows it.
+            // The answer can be here before the window shows it. What is being undone says nothing.
             let own = self.own_revs.get(&(p.kind().into(), p.subject().into()));
             let own = own.filter(|own| {
                 let shown = old.as_ref().map_or(&p.base_rev, |r| &r.rev);
-                !seen.waited && replaces.is_none() && own.from.contains(shown)
+                let undone = queue.iter().any(|q| q.op == "event.undo");
+                !seen.waited && replaces.is_none() && !undone && own.from.contains(shown)
             });
             let said = match made.map(|n| &queue[n]) {
                 Some(q) => Some((&q.base_rev, &q.input)),
@@ -1797,6 +1798,7 @@ impl Worker {
                         self.tell(News::Say(t!("sync.saved").into()));
                     }
                     if p.op == "event.undo" {
+                        self.own_revs.values_mut().for_each(|own| own.said = None);
                         self.tell(News::Say(t!("state.undone").into()));
                     }
                 }
