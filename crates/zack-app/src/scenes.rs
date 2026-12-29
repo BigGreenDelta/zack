@@ -2,13 +2,15 @@
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
-    self, AgentState, Ask, AskKind, Clock, Closed, Db, Does, Filter, Heard, Opt, St, Suggested,
+    self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, Does, Filter, Heard, Opt, RecordId,
+    St, Suggested,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
 use crate::signin::{Agent, Step};
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
+use crate::state::crm::CrmAct;
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
@@ -1548,6 +1550,22 @@ pub static SCENES: &[Scene] = &[
         }
         let pages = plan::Do::Below(project, plan::Below::Pages);
         at(s, [Act::OpenProject("checkout".into()), pages.into()])
+    }),
+    ("crm-contacts", |s| at(s, [Act::Go(Screen::Contacts)])),
+    ("crm-companies", |s| at(s, [Act::Go(Screen::Companies)])),
+    ("crm-deals", |s| at(s, [Act::Go(Screen::Deals)])),
+    ("crm-tasks", |s| at(s, [Act::Go(Screen::Tasks)])),
+    ("crm-reports", |s| at(s, [Act::Go(Screen::Reports)])),
+    ("crm-setup", |s| at(s, [Act::Go(Screen::CrmSetup)])),
+    ("crm-import", |s| at(s, [Act::Go(Screen::CrmImport)])),
+    ("crm-merge", |s| at(s, [Act::Go(Screen::CrmMerge)])),
+    ("crm-record", |s| {
+        let on = RecordId::new(CrmKind::Company, &*s.db.companies[0].id);
+        at(s, [Act::Crm(CrmAct::Open(on))]);
+    }),
+    ("crm-peek", |s| {
+        let on = RecordId::new(CrmKind::Company, &*s.db.companies[0].id);
+        at(s, [Act::Go(Screen::Companies), Act::Crm(CrmAct::Peek(on))]);
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
