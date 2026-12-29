@@ -25,7 +25,7 @@ Anyone who can edit a shared page can check, fix or unfix it. Once someone unfix
 
 Open a wiki page to see who last checked it. Choose **Mark checked** after reading the current version. Editing the title or text puts a checked page back on the review list. Choose **Request review** to put it there yourself.
 
-A fact shows where it came from. Follow its source to open the original record when there is a link.
+An agent can still record facts on a fixed page if it has permission to do so. A fact shows where it came from. Follow its source to open the original record when there is a link.
 
 ## The map
 
