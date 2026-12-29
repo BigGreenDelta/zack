@@ -7,7 +7,12 @@ use crate::{
 };
 use chrono::{DateTime, Datelike, Local, Utc};
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::Write, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    path::PathBuf,
+    time::Duration,
+};
 use zack_proto::{
     Date, Id, IssueDetail, KeyCallInput, KeyName, ProjectDetail, Time, TimeEntry, TimeListOutput,
     csv,
@@ -82,20 +87,21 @@ async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
     if let Some(end) = end {
         entry["end"] = json!(end);
     }
-    let on = match place(client, &said, &mut entry).await {
-        Err(e)
-            if matches!(e.api_code(), Some(NotFound | InvalidInput))
-                && said
-                    .issue
-                    .as_deref()
-                    .is_some_and(|key| matches!(key.parse(), Ok(zack_proto::Ref::IssueKey(_)))) =>
-        {
-            // A word like ISO-9001 was just part of the note.
-            said = phrase::read_with(text, now.date_naive(), "", |_| false)
-                .map_err(|why| Error::invalid(why.text()))?;
-            place(client, &said, &mut entry).await?
+    let mut unknown = HashSet::new();
+    let on = loop {
+        match place(client, &said, &mut entry).await {
+            Err(e)
+                if matches!(e.api_code(), Some(NotFound | InvalidInput))
+                    && let Some(key) = &said.issue
+                    && matches!(key.parse(), Ok(zack_proto::Ref::IssueKey(_))) =>
+            {
+                // A word like ISO-9001 can precede the actual issue.
+                unknown.insert(key.clone());
+                said = phrase::read_with(text, now.date_naive(), "", |key| !unknown.contains(key))
+                    .map_err(|why| Error::invalid(why.text()))?;
+            }
+            other => break other?,
         }
-        other => other?,
     };
     if !said.note.is_empty() {
         entry["note"] = json!(said.note);

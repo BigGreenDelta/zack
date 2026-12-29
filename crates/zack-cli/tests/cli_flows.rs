@@ -3958,6 +3958,31 @@ async fn ops_names_all_and_explains_one() {
 }
 
 #[tokio::test]
+async fn a_time_note_can_name_an_issue_after_a_standard() {
+    let bench = Bench::new();
+    let id = Id::new_v4();
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/issue.get" if call.json()["ref"] == "MAR-1" => ok(json!({
+                "id": id, "rev": "1", "number": 7, "key": "MAR-1", "title": "Audit",
+                "status": "todo", "creator": id, "updated_at": "2026-01-01T00:00:00Z",
+                "relations": [], "comments": {"items": [], "total_count": 0}, "children": [], "prs": []
+            })),
+            "/api/v1/op/time.save" => ok(json!({})),
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench
+        .zack(&["time", "add", "1h", "ISO-9001", "MAR-1", "review"], "")
+        .await;
+    assert!(output.status.success(), "{}", err(&output));
+    let saved = mock.op("time.save")[0].json();
+    assert_eq!(saved["entry"]["issue"], json!(id));
+    assert_eq!(saved["entry"]["note"], "ISO-9001 review");
+}
+
+#[tokio::test]
 async fn a_time_note_can_look_like_an_issue_on_an_older_server() {
     let bench = Bench::new();
     let mock = bench
