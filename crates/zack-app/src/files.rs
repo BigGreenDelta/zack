@@ -20,6 +20,12 @@ pub(crate) struct Preview {
     pub note: Option<&'static str>,
 }
 
+impl Preview {
+    pub fn can_save(&self) -> bool {
+        self.size <= read::FILE
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Picture {
     pub pixels: Pixels,

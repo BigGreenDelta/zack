@@ -172,10 +172,14 @@ fn file(s: &State, link: Link) -> El {
         .child(ic(&icons::PAGE, 14.0, t.ink3))
         .child(cut(name, MEDIUM, if preview.is_some() { t.ink } else { t.ink3 }).grow(1.0));
     if let Some(f) = preview {
+        let line = line
+            .children(f.note.map(|note| txt(note, META, t.ink3)))
+            .child(txt(size(f.size), META, t.ink3));
+        if !f.can_save() {
+            return line;
+        }
         focusable(
-            line.children(f.note.map(|note| txt(note, META, t.ink3)))
-                .child(txt(size(f.size), META, t.ink3))
-                .hover_fill(t.hover)
+            line.hover_fill(t.hover)
                 .role("button")
                 .label(format!("Save {name}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| save(s, id, tx)),

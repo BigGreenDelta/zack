@@ -115,7 +115,10 @@ pub(super) async fn load(
 ) -> Option<Loaded> {
     // Check the current parent even on a hit. Completed file ids are immutable.
     let first = part(&session, id, 0, 1).await.ok()?;
-    checked(&first, 0, first.size, 1)?;
+    // Above the transfer limit we only show metadata from the access check.
+    if first.size <= FILE {
+        checked(&first, 0, first.size, 1)?;
+    }
     if let Some(size) = resident {
         return (size == first.size).then_some(Loaded::Checked);
     }
@@ -125,6 +128,10 @@ pub(super) async fn load(
         picture: None,
         note: None,
     };
+    if !preview.can_save() {
+        preview.note = Some("Over transfer limit");
+        return Some(Loaded::New(preview, None));
+    }
     if !matches!(
         first.mime.as_str(),
         "image/png" | "image/jpeg" | "image/gif" | "image/webp"

@@ -479,23 +479,34 @@ fn wiki_words_and_links_work_on_both_sides_of_a_file() {
 
 #[tokio::test]
 async fn an_oversized_picture_explains_why_only_the_file_row_is_shown() {
-    let mut first = part(&png(), 1);
-    first["size"] = json!(16 * 1024 * 1024 + 1);
-    let (connection, _login, requests) = server("file.get", vec![(200, first)]).await;
-    let mut s = issue(connection);
-    let id = Id::new_v4();
-    s.desc_edit = TextEdit::new(format!("![Map](/api/v1/files/{id})"));
-    s.files.visible("photo", id, true);
-    s.poll_files(1., &mut Tx::default());
-    let (_, rx) = s.files.loading.take().unwrap();
-    s.files.complete(id, rx.await.unwrap());
-    let rt = window(s);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Too large to preview"))
-    );
-    assert_eq!(requests.await.unwrap()[0]["limit"], 1);
+    for (size, note) in [
+        (16 * 1024 * 1024 + 1, "Too large to preview"),
+        (read::FILE + 1, "Over transfer limit"),
+    ] {
+        let mut first = part(&png(), 1);
+        first["size"] = json!(size);
+        let (connection, _login, requests) = server("file.get", vec![(200, first)]).await;
+        let mut s = issue(connection);
+        let id = Id::new_v4();
+        s.desc_edit = TextEdit::new(format!("![Map](/api/v1/files/{id})"));
+        s.files.visible("photo", id, true);
+        s.poll_files(1., &mut Tx::default());
+        let (_, rx) = s.files.loading.take().unwrap();
+        s.files.complete(id, rx.await.unwrap());
+        let rt = window(s);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(note))
+        );
+        assert_eq!(requests.await.unwrap()[0]["limit"], 1);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .any(|e| e.role == "button" && e.label.as_deref() == Some("Save map.png")),
+            size <= read::FILE
+        );
+    }
 }
 
 #[tokio::test]
