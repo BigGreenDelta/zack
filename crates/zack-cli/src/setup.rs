@@ -158,7 +158,9 @@ pub async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
     done
 }
 fn place(tidy: &Tidy, receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result<()> {
-    receipt.clear()?;
+    for text in receipt.clear()? {
+        commands::print_line(&text)?;
+    }
     if cfg!(windows) {
         return remember(receipt, store, new.origin.as_deref());
     }

@@ -243,6 +243,14 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);
         s.connect_studio();
     }),
+    ("agents-t3", |s| {
+        s.db.agents[0].t3 = Some(zack_proto::T3 {
+            environment: zack_proto::Id::nil(),
+            thread: "thread:one".into(),
+            label: s.db.agents[0].machine.clone(),
+        });
+        at(s, [Act::Go(Screen::Agents)]);
+    }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),
     ("projects-archive", |s| {

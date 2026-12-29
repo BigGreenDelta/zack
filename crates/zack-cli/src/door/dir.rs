@@ -24,7 +24,7 @@ mod sys {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     mod os {
-        use std::ffi::c_int;
+        use std::ffi::{c_char, c_int, c_long};
         #[cfg(not(any(
             target_arch = "x86",
             target_arch = "x86_64",
@@ -54,10 +54,42 @@ mod sys {
         pub const TRAVERSE: c_int = 0x20_0000 | O_DIRECTORY;
         /// Describes the entry itself, also when it is a link, without opening it.
         pub const DESCRIBE: c_int = 0x20_0000 | O_NOFOLLOW;
+        /// `RENAME_NOREPLACE` and `RENAME_EXCHANGE`
+        pub const IF_FREE: c_int = 1;
+        pub const EXCHANGE: c_int = 2;
+        /// `renameat2`. Older C libraries have no function for it.
+        const RENAME: c_long = if cfg!(target_arch = "x86_64") {
+            316
+        } else if cfg!(target_arch = "x86") {
+            353
+        } else if cfg!(target_arch = "arm") {
+            382
+        } else if cfg!(target_arch = "s390x") {
+            347
+        } else if cfg!(any(target_arch = "powerpc", target_arch = "powerpc64")) {
+            357
+        } else {
+            276
+        };
+        unsafe extern "C" {
+            fn syscall(number: c_long, ...) -> c_long;
+        }
+        /// # Safety
+        /// The descriptor is open and both names end with NUL.
+        pub unsafe fn rename(
+            dir: c_int,
+            old: *const c_char,
+            new: *const c_char,
+            how: c_int,
+        ) -> c_int {
+            let dir = c_long::from(dir);
+            // SAFETY: the five arguments of the call, each as wide as a register.
+            unsafe { syscall(RENAME, dir, old, dir, new, c_long::from(how)) as c_int }
+        }
     }
     #[cfg(target_vendor = "apple")]
     mod os {
-        use std::ffi::c_int;
+        use std::ffi::{c_char, c_int, c_uint};
         pub type Mode = u16;
         pub const O_CREAT: c_int = 0x200;
         pub const O_EXCL: c_int = 0x800;
@@ -69,6 +101,29 @@ mod sys {
         pub const TRAVERSE: c_int = 0x4000_0000 | O_DIRECTORY;
         /// `O_SYMLINK`
         pub const DESCRIBE: c_int = 0x20_0000 | O_NONBLOCK;
+        /// `RENAME_EXCL` and `RENAME_SWAP`
+        pub const IF_FREE: c_int = 4;
+        pub const EXCHANGE: c_int = 2;
+        unsafe extern "C" {
+            fn renameatx_np(
+                from: c_int,
+                old: *const c_char,
+                to: c_int,
+                new: *const c_char,
+                how: c_uint,
+            ) -> c_int;
+        }
+        /// # Safety
+        /// The descriptor is open and both names end with NUL.
+        pub unsafe fn rename(
+            dir: c_int,
+            old: *const c_char,
+            new: *const c_char,
+            how: c_int,
+        ) -> c_int {
+            // SAFETY: as the caller says.
+            unsafe { renameatx_np(dir, old, dir, new, how as c_uint) }
+        }
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     compile_error!("zack-cli knows the directory calls of Linux and macOS only");
@@ -82,6 +137,13 @@ mod sys {
         pub fn openat(dir: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
         pub fn mkdirat(dir: c_int, path: *const c_char, mode: Mode) -> c_int;
         pub fn renameat(from: c_int, old: *const c_char, to: c_int, new: *const c_char) -> c_int;
+        pub fn linkat(
+            from: c_int,
+            old: *const c_char,
+            to: c_int,
+            new: *const c_char,
+            flags: c_int,
+        ) -> c_int;
         pub fn unlinkat(dir: c_int, path: *const c_char, flags: c_int) -> c_int;
         pub fn readlinkat(dir: c_int, path: *const c_char, to: *mut u8, size: usize) -> isize;
         pub safe fn geteuid() -> u32;
@@ -121,6 +183,17 @@ fn entry_name(name: &OsStr) -> io::Result<CString> {
         ));
     }
     Ok(CString::new(bytes)?)
+}
+/// Not every file system can do more than a plain rename, for example one on the network.
+fn is_unknown(error: &io::Error) -> bool {
+    // EINVAL, ENOSYS and EOPNOTSUPP
+    let codes: &[i32] = match cfg!(target_vendor = "apple") {
+        true => &[22, 45, 78, 102],
+        false => &[22, 38, 95],
+    };
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
 }
 fn done(result: c_int) -> io::Result<()> {
     if result == 0 {
@@ -491,24 +564,13 @@ impl Dir {
             Err(e) => Err(e).at(path.display()),
         }
     }
-    /// `check` runs after the sibling `temp` is durable, right before the rename.
-    pub(super) fn replace_through(
-        &self,
-        temp: &OsStr,
-        name: &OsStr,
-        bytes: &[u8],
-        mode: u32,
-        check: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
-        let result = self
-            .create_new(temp, bytes, mode)
-            .and_then(|()| check())
-            .and_then(|()| self.rename(temp, name).at(self.path.join(name).display()));
-        if result.is_err() {
-            let _ = self.remove(temp);
-            return result;
-        }
-        self.handle.sync_all().at(self.path.display())
+    /// Writes a file that takes the place of `name` soon.
+    pub(super) fn prepare(&self, temp: &OsStr, _: &OsStr, bytes: &[u8], mode: u32) -> Result<()> {
+        self.create_new(temp, bytes, mode).inspect_err(|e| {
+            if !e.is_taken() {
+                let _ = self.remove(temp);
+            }
+        })
     }
     /// For `door::own`. Everything else on this computer goes through `door::put`.
     pub(super) fn replace(
@@ -520,7 +582,55 @@ impl Dir {
     ) -> Result<()> {
         let (name, unique) = (name.as_ref(), uuid::Uuid::new_v4().simple());
         let temp = OsString::from(format!(".{}.{unique}.tmp", name.display()));
-        self.replace_through(&temp, name, bytes, mode, check)
+        self.prepare(&temp, name, bytes, mode)?;
+        let done = check();
+        done.and_then(|()| self.rename(&temp, name).at(self.path.join(name).display()))
+            .inspect_err(|_| drop(self.remove(&temp)))?;
+        self.settle()
+    }
+    /// What the names of this directory are now is on the disk.
+    pub(super) fn settle(&self) -> Result<()> {
+        self.handle.sync_all().at(self.path.display())
+    }
+    fn rename_as(&self, from: &OsStr, to: &OsStr, how: c_int) -> io::Result<()> {
+        let (from, to) = (entry_name(from)?, entry_name(to)?);
+        // SAFETY: both names end with NUL and the handle is open.
+        done(unsafe { sys::rename(self.handle.as_raw_fd(), from.as_ptr(), to.as_ptr(), how) })
+    }
+    /// Puts `from` in the place of `name`. Whatever was there at that moment is `aside` then, a name
+    /// that nothing has. On an error the place is as it was, and `from` has either of its names.
+    pub(super) fn swap(&self, from: &OsStr, name: &OsStr, aside: &OsStr) -> io::Result<()> {
+        if !super::hook::is_plain() {
+            self.rename(from, aside)?;
+            match self.rename_as(aside, name, sys::EXCHANGE) {
+                Err(e) if is_unknown(&e) => self.rename(aside, from)?,
+                done => return done,
+            }
+        }
+        // For a moment nothing is in the place. Everything else could lose what somebody else saves.
+        self.rename(name, aside)?;
+        super::hook::between(&self.path.join(name));
+        self.rename_new(from, name)
+            .inspect_err(|_| drop(self.rename_new(aside, name)))
+    }
+    /// Only if nothing has the new name.
+    pub(super) fn rename_new(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        if !super::hook::is_plain() {
+            match self.rename_as(from, to, sys::IF_FREE) {
+                Err(e) if is_unknown(&e) => {}
+                done => return done,
+            }
+        }
+        let (old, new) = (entry_name(from)?, entry_name(to)?);
+        let fd = self.handle.as_raw_fd();
+        // SAFETY: both names end with NUL and the handle is open.
+        match done(unsafe { sys::linkat(fd, old.as_ptr(), fd, new.as_ptr(), 0) }) {
+            Ok(()) => self.remove(from),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            // It has no second names either.
+            Err(_) if self.entry(to).is_err() => self.rename(from, to),
+            Err(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        }
     }
     pub(super) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (entry_name(from)?, entry_name(to)?);

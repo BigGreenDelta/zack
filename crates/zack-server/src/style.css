@@ -79,9 +79,9 @@ button{margin-top:8px}}
 .rows li:first-child{border-top:0}
 .rows a,.rows div{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 0;color:var(--ink);text-decoration:none}
 .rows .chip{flex:none;font-size:12px;line-height:18px}
-.rows b,.rows small,.pick b,.pick small,.keys small{display:block;overflow-wrap:anywhere}
+.rows b,.rows small,.pick b,.pick small,.keys small,.c small{display:block;overflow-wrap:anywhere}
 .rows b,.pick b{font-weight:500}
-.rows small,.pick small,.keys small{font-size:13px;line-height:20px;color:var(--ink3)}
+.rows small,.pick small,.keys small,.c small{font-size:13px;line-height:20px;color:var(--ink3)}
 .say{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
 h3{font-size:15px;line-height:24px;font-weight:600;margin-top:16px}
 hr{border:0;border-top:1px solid var(--line);margin-top:16px}

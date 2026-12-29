@@ -316,6 +316,19 @@ fn receipts_and_lines_are_optional() {
         to_value(from_value::<SessionBeatInput>(told.clone()).unwrap()).unwrap(),
         told
     );
+    let mut thread = told;
+    thread["t3"] = json!({"environment":Id::nil(),"thread":"thread:a%3Ab","label":"build-01"});
+    assert_eq!(
+        to_value(from_value::<SessionBeatInput>(thread.clone()).unwrap()).unwrap(),
+        thread
+    );
+    // An id of T3 Code holds signs that would end a part of the link.
+    let thread: T3 = from_value(thread["t3"].take()).unwrap();
+    let nil = Id::nil();
+    assert_eq!(
+        thread.link(),
+        format!("https://app.t3.codes/threads/{nil}/thread%3Aa%253Ab")
+    );
     // The agent's own record carries one short word, and nothing at all where none is known.
     let agent = json!({"id":Id::nil(),"rev":"1","name":"build-01","handle":"build-01",
         "kind":"agent","capabilities":[],"enabled":true,"targets":[],"sessions":[],"keys":[]});

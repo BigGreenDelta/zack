@@ -276,10 +276,12 @@ impl Agents {
         });
         Ok(Self { child, lines })
     }
-    /// The command compares this person with the one that its agents act for.
-    fn tell(&mut self, person: &str) {
+    /// The command compares this person with the one that its agents act for. When they stay as they
+    /// are, it has no other way to hear what the person ticked.
+    fn tell(&mut self, person: &str, chosen: &Value) {
         if let Some(mut input) = self.child.stdin.take() {
-            let _ = writeln!(input, "{}", json!({ "person": person }));
+            let said = json!({ "person": person, "chosen": chosen });
+            let _ = writeln!(input, "{said}");
         }
     }
     async fn next(&mut self, limit: Wait) -> Option<Value> {
@@ -444,7 +446,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     };
     let (mut found, mut line) = (vec![], None);
     if let Some(agents) = &mut agents {
-        agents.tell(&person);
+        agents.tell(&person, &token["chosen"]);
         tell(News::Step(Step::Agents(vec![], None)));
         // The command says when it is done. If it hangs, the workspace opens anyway.
         let limit = tokio::time::Instant::now() + options.second * 40;
@@ -778,6 +780,67 @@ mod tests {
         mode(0o600);
         let why = Agents::start(&cli, &options).err().unwrap();
         assert!(why.contains("command does not start: Permission"), "{why}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The agents keep their sign-in when the same person comes again, so they fetch no answer of
+    /// their own. The app passes on what the person ticked.
+    #[tokio::test]
+    async fn the_command_hears_who_signed_in_and_what_was_ticked() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("zack-signin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let person = "00000000-0000-0000-0000-000000000002";
+        let chosen = json!({"t3":false,"accounts":[1]});
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let (own, ticked) = (origin.clone(), chosen.clone());
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let (mut head, mut byte) = (vec![], [0]);
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap().to_lowercase();
+                let length = head.split("content-length: ").nth(1).unwrap();
+                let length = length.lines().next().unwrap().parse().unwrap();
+                stream.read_exact(&mut vec![0; length]).unwrap();
+                let body = match head.starts_with("post /oauth/token") {
+                    true => json!({"access_token":"a","refresh_token":"r","expires_in":900,
+                        "connection_id":person,"actor_id":person,"workspace_id":person,
+                        "chosen":ticked}),
+                    false => json!({"device_code":"app","user_code":"BCDF-1234","linked":true,
+                        "verification_uri_complete":format!("{own}/connect/1"),"expires_in":60}),
+                };
+                let body = body.to_string();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json";
+                write!(
+                    stream,
+                    "{head}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let (cli, said) = (dir.join("command"), dir.join("said"));
+        let waits = json!({"event":"waiting","device_code":"agents","person":person,"name":"Ada"});
+        let script = format!(
+            "#!/bin/sh\necho '{waits}'\nread -r line\nprintf %s \"$line\" > '{}'\necho '{{\"event\":\"done\"}}'\n",
+            said.display()
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let options = Options {
+            origin,
+            root: dir.join("zack"),
+            cli: Some(cli),
+            browser: false,
+            second: Wait::from_millis(100),
+        };
+        sign_in(&options, &|_| {}).await.unwrap();
+        let said = std::fs::read(&said).unwrap();
+        let said: Value = serde_json::from_slice(&said).unwrap();
+        assert_eq!(said, json!({"person":person,"chosen":chosen}));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

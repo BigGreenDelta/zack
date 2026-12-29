@@ -310,6 +310,21 @@ fn old_sessions_do_not_fill_the_roster() {
     assert_eq!(no_sign("12m"), "No sign for 12m");
 }
 
+/// Whoever opens the machine of an agent in T3 Code lands in its thread.
+#[test]
+fn a_session_in_t3_code_leads_to_its_thread() {
+    let mut all = rows();
+    let session = all.iter_mut().find(|r| r.kind == "agent_session").unwrap();
+    session.data["t3"] = json!({"environment":I9,"thread":"thread:a","label":"hetzner"});
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    let t3 = db.agents[0].t3.as_ref().unwrap();
+    assert_eq!(t3.label, "hetzner");
+    assert_eq!(
+        t3.link(),
+        format!("https://app.t3.codes/threads/{I9}/thread%3Aa")
+    );
+}
+
 /// Whoever has just connected an agent wants to give it something to do.
 #[test]
 fn a_connected_agent_is_there_before_its_first_session() {

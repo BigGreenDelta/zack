@@ -284,6 +284,12 @@ fn insert(text: &str, object: &Node, members: &[Member], key: &str, value: &Valu
         ","
     };
     let value = pretty(value, &indent);
+    // Whoever writes one after the last value gets it back.
+    let trailing = if last.is_some() && has_comma(tail) {
+        ","
+    } else {
+        ""
+    };
     let kept_end = after + tail.len();
     let gap = &text[kept_end..close];
     let gap = if gap.contains('\n') {
@@ -292,7 +298,7 @@ fn insert(text: &str, object: &Node, members: &[Member], key: &str, value: &Valu
         format!("\n{outer}")
     };
     format!(
-        "{}{comma}{tail}\n{indent}{key}: {value}{gap}{}",
+        "{}{comma}{tail}\n{indent}{key}: {value}{trailing}{gap}{}",
         &text[..after],
         &text[close..]
     )
@@ -514,7 +520,7 @@ mod tests {
             ),
             (
                 "{\n  \"m\": {\n    \"x\": 1, /* c */\n  },\n}\n",
-                "{\n  \"m\": {\n    \"x\": 1, /* c */\n    \"zack\": {\n      \"command\": \"/z\"\n    }\n  },\n}\n",
+                "{\n  \"m\": {\n    \"x\": 1, /* c */\n    \"zack\": {\n      \"command\": \"/z\"\n    },\n  },\n}\n",
             ),
             (
                 "{\"m\": {\"zack\": 7, \"y\": 1}}",

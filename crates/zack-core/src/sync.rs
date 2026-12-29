@@ -1955,11 +1955,13 @@ async fn versioned(
                 return Ok(None);
             };
             crate::auth::known_receipts(tx, viewer, s).await?;
+            crate::auth::own_thread(tx, viewer, s).await?;
             // Heartbeats and acknowledgments move presence without a commit or a revision.
             if now.rev == s.rev {
                 **s = AgentSession {
                     receipts: std::mem::take(&mut s.receipts),
                     since: s.since,
+                    t3: s.t3.take(),
                     ..now
                 };
             } else if let Some(issue) = s.issue

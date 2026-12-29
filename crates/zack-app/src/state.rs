@@ -2888,6 +2888,7 @@ impl State {
                     access: "issues".into(),
                     target: None,
                     heard: None,
+                    t3: None,
                 };
                 db.agents.push(a);
             }

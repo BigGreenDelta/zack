@@ -4,7 +4,7 @@ use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
 use zack_core::{issue_acceptor, issue_live, rights};
-use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
+use zack_proto::{Fact, FactListInput, List, Page, T3, Vouched, VouchedBy};
 
 /// Rows per list.
 const ROWS: i64 = 30;
@@ -302,7 +302,9 @@ async fn computers(
     let rows = sqlx::query(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT c.id,a.id=$2 AS me,a.name,coalesce(c.host,c.device_label) AS place,c.client_id='zack-web' AS web,
-                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at
+                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at,
+                  (SELECT s.t3 FROM agent_sessions s WHERE s.workspace_id=c.workspace_id AND s.connection_id=c.id
+                    AND s.t3 IS NOT NULL AND s.archived_at IS NULL ORDER BY s.last_seen DESC,s.id LIMIT 1) AS t3
            FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
            LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
            LEFT JOIN api_tokens t ON t.workspace_id=c.workspace_id AND t.id=c.id
@@ -310,7 +312,7 @@ async fn computers(
              AND a.enabled AND a.archived_at IS NULL
              AND (f.revoked_at IS NULL AND f.expires_at>now() OR t.id IS NOT NULL AND t.revoked_at IS NULL)
            UNION ALL
-           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at
+           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at,NULL
            FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
            WHERE t.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND t.revoked_at IS NULL
              AND a.enabled AND a.archived_at IS NULL
@@ -349,8 +351,15 @@ async fn computers(
             )
         };
         let whose = if me { "" } else { t!("home.your_agent") };
+        // The thread there that was heard of last.
+        let t3: Option<serde_json::Value> = row.get("t3");
+        let t3 = t3.and_then(|t3| serde_json::from_value::<T3>(t3).ok());
+        let t3 = t3.map_or_else(String::new, |t3| {
+            let (link, label) = (esc(&t3.link()), cut(&t3.label, 100));
+            format!("<small><a href=\"{link}\" rel=\"noreferrer\">T3 · {label}</a></small>")
+        });
         let piece = format!(
-            "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
+            "<li><div><span><b>{title}</b><small>{whose}{used}</small>{t3}</span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;
