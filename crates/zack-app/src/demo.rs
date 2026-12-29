@@ -562,14 +562,12 @@ pub fn db() -> Db {
 
 /// The shops of the pilot. Every address ends in a domain that belongs to nobody.
 fn contacts() -> Vec<Contact> {
-    let one = |id: &str, name: &str, company: &str, stage, owner: &str, next: &str| Contact {
+    let one = |id: &str, name: &str, company: &str, owner: &str| Contact {
         project: s("checkout"),
         company: s(company),
         email: format!("{id}@example.com"),
-        stage,
         owner: s(owner),
         creator: s("leo"),
-        next: s(next),
         ..Contact::new(id, name)
     };
     let (vogt, keller) = (t!("demo.vogt_flowers"), t!("demo.keller_coffee_gmbh"));
@@ -581,34 +579,13 @@ fn contacts() -> Vec<Contact> {
     vec![
         Contact {
             phone: s("+49 30 5550 142"),
-            ..one(
-                "lena",
-                t!("demo.lena_vogt"),
-                vogt,
-                Stage::Talking,
-                "mara",
-                "Z-58",
-            )
+            ..one("lena", t!("demo.lena_vogt"), vogt, "mara")
         },
-        one(
-            "tom",
-            t!("demo.tom_keller"),
-            keller,
-            Stage::Offer,
-            "jonas",
-            "Z-59",
-        ),
-        one(
-            "sofia",
-            t!("demo.sofia_marin"),
-            marin,
-            Stage::Lead,
-            "leo",
-            "",
-        ),
-        one("studio", t!("demo.studio_falk"), "", Stage::Lead, "", ""),
-        one("paul", t!("demo.paul_ott"), ott, Stage::Won, "leo", ""),
-        one("nina", t!("demo.nina_roth"), roth, Stage::Lost, "mara", ""),
+        one("tom", t!("demo.tom_keller"), keller, "jonas"),
+        one("sofia", t!("demo.sofia_marin"), marin, "leo"),
+        one("studio", t!("demo.studio_falk"), "", ""),
+        one("paul", t!("demo.paul_ott"), ott, "leo"),
+        one("nina", t!("demo.nina_roth"), roth, "mara"),
     ]
 }
 

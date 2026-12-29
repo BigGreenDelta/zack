@@ -151,8 +151,16 @@ async fn contacts_reach_a_project_that_is_no_product() {
     theirs["role"] = json!("Buyer");
     theirs["expected"] = theirs["rev"].take();
     let fields = theirs.as_object_mut().unwrap();
-    // What only the server writes.
-    let read_only = ["rev", "creator", "source", "last", "contacted", "created"];
+    // What only the server writes, and the stage, which is on the deal.
+    let read_only = [
+        "rev",
+        "creator",
+        "source",
+        "last",
+        "contacted",
+        "created",
+        "stage",
+    ];
     fields.retain(|k, _| !read_only.contains(&k.as_str()));
     stack.op("contact.save", theirs).await;
     until(&mut ui, "their role", async |s| {
@@ -199,4 +207,52 @@ async fn contacts_reach_a_project_that_is_no_product() {
         ui.state.db.notes_of(&firm)[0].text,
         "Met at the fair in Berlin"
     );
+}
+
+/// Mails reach their customer over an address of the server. It is one click away in a window that
+/// was open before, and there is no entry for it as long as the server has none.
+#[tokio::test]
+async fn the_address_for_mails_is_copied_from_the_customers() {
+    let mut stack = Stack::new().await;
+    stack.op("crm.setup", json!({})).await;
+    let home = Temp::new();
+    let mut ui = window(&stack, &home).await;
+    until(&mut ui, "the settings", async |s| {
+        !s.db.crm_settings.is_empty()
+    })
+    .await;
+    let clip = rune::clipboard::memory();
+    ui.use_clipboard(&clip);
+    let run = |ui: &mut Window, act: crm_lists::Do| {
+        ui.update(|s, tx| s.run(Act::Crm(CrmAct::Lists(act)), tx));
+    };
+    let offered = |ui: &Window| {
+        let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
+            panic!("no menu");
+        };
+        menu.items.iter().any(|i| i.text == "Send mails along")
+    };
+    run(&mut ui, crm_lists::Do::More);
+    assert!(!offered(&ui));
+    ui.state.apply(Act::Close);
+
+    stack.env.extend([
+        ("ZACK_MAIL_DOMAIN", "in.example.com".into()),
+        ("ZACK_MAIL_WEBHOOK_SECRET", "whsec_dGVzdA==".into()),
+        ("RESEND_API_KEY", "test".into()),
+    ]);
+    stack.restart().await;
+    let setup = stack.op("crm.setup", json!({})).await;
+    let mail = text(&setup["settings"]["mail"]).to_owned();
+    assert!(mail.ends_with("@in.example.com"), "{mail}");
+    until(&mut ui, "the address", async |s| {
+        s.db.crm_settings[0].mail.as_ref() == Some(&mail)
+    })
+    .await;
+    run(&mut ui, crm_lists::Do::More);
+    assert!(offered(&ui));
+    ui.state.apply(Act::Close);
+    run(&mut ui, crm_lists::Do::Mail);
+    assert_eq!(clip.text().as_deref(), Some(&mail));
+    assert_eq!(ui.state.toast.as_ref().unwrap().text, "Copied");
 }

@@ -1053,7 +1053,6 @@ fn field_of_record<'a>(db: &'a Db, op: &str, field: &'a str) -> Option<&'a str> 
         "lifecycle" => t!("crm_app.field_lifecycle"),
         "minutes" => t!("crm_app.field_minutes"),
         "mobile" => t!("crm_app.field_mobile"),
-        "next" if op == "deal.save" => t!("contacts.next_step"),
         "no_mail" => t!("crm_app.field_no_mail"),
         "outcome" => t!("crm_app.field_outcome"),
         "parent" => t!("crm_app.field_parent"),
@@ -1141,12 +1140,14 @@ fn comparison(
         "start_date" => t!("overlays.start_date"),
         "target_date" => t!("state.target_date"),
         "archived" => t!("overlays.archived"),
+        // A person has these four only in what version 1.0 left in the queue.
         "stage" => t!("actions.stage"),
+        "next_on" => t!("overlays.date"),
+        "next" | "next_step" => t!("contacts.next_step"),
         "email" => t!("contacts.email"),
         "phone" => t!("contacts.phone"),
         "role" => t!("contacts.role"),
         "website" => t!("contacts.website"),
-        "next_on" => t!("overlays.date"),
         "company" => t!("model.company"),
         "text" => t!("contacts.note"),
         "at" => t!("overlays.date"),
@@ -1156,7 +1157,6 @@ fn comparison(
         "contact" => t!("contacts.contact_2"),
         "scope" => t!("overlays.visibility"),
         "owner" => t!("actions.owner"),
-        "next" | "next_step" => t!("contacts.next_step"),
         "issue" => t!("time.issue"),
         "start" => t!("time.start"),
         "end" => t!("time.end"),
@@ -1192,11 +1192,15 @@ fn comparison(
                 .unwrap_or(Health::Unknown)
                 .name()
                 .into(),
-            serde_json::Value::String(s) if field == "stage" => Stage::ALL
-                .into_iter()
-                .find(|t| t.wire() == s)
-                .map_or(s.as_str(), |t| t.name())
-                .into(),
+            serde_json::Value::String(s) if field == "stage" => match s.as_str() {
+                "lead" => t!("model.lead"),
+                "talking" => t!("model.talking"),
+                "offer" => t!("model.offer"),
+                "won" => t!("model.won"),
+                "lost" => t!("model.lost"),
+                other => other,
+            }
+            .into(),
             serde_json::Value::String(s) if matches!(field, "start_date" | "target_date") => {
                 s.parse::<chrono::NaiveDate>().map_or_else(
                     |_| s.clone(),

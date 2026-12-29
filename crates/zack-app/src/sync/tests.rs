@@ -1658,6 +1658,11 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         (400, json!({ "error": error }))
     } else if let Some(refusal) = f.checked_page(&line, &body) {
         refusal
+    } else if from_before(line.rsplit('/').next().unwrap(), &body)
+        && zack_proto::names(&head[zack_proto::KNOWS], zack_proto::NEWEST)
+    {
+        let error = json!({"code": "invalid_input", "message": "It is on the deal.", "next_step": "Read ops."});
+        (400, json!({ "error": error }))
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
         if let Some(t) = input["patch"]["title"].as_str() {

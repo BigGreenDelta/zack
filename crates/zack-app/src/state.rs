@@ -123,7 +123,8 @@ pub enum Glyph {
     None,
     Icon(&'static Icon),
     Ring(St),
-    Stage(Stage),
+    /// How a deal came to its end.
+    Ended(StageKind),
     /// How far something is, in percent.
     Far(u8),
     Prio(u8),
@@ -2840,47 +2841,65 @@ impl State {
     pub fn run_on_row(&mut self, act: Act, tx: &mut Tx) {
         self.run_from(act, true, tx);
     }
+    /// What the entry somebody chose in a menu or in Cmd K does.
+    fn entry(&self, act: &Act) -> Option<Act> {
+        match (act, &self.ov) {
+            (Act::MenuRun(n), Some(Overlay::Menu(m))) => m.items.get(*n).map(|i| i.act.clone()),
+            (Act::PaletteRun(id), _) => {
+                let mut all = self.results().into_iter().flatten();
+                all.find(|i| i.id() == *id).map(|i| i.act)
+            }
+            _ => None,
+        }
+    }
     fn run_from(&mut self, act: Act, pressed: bool, tx: &mut Tx) {
         self.time_touch();
         if self.stops(&act, tx) {
             return;
         }
-        if let Act::CopyDraft = act
+        // An entry of a menu or of Cmd K does what it stands for. Only here is there a clipboard, a
+        // browser and a dialog.
+        let entry = self.entry(&act);
+        let does = entry.as_ref().unwrap_or(&act);
+        if let Act::CopyDraft = does
             && let Some(Overlay::Conflict(p)) = &self.ov
             && let Some(text) = p.copy_text(self)
         {
             tx.copy(text);
         }
-        if let Act::CopyLink(id) = &act {
+        if let Act::CopyLink(id) = does {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
                 "zack://{}/{id}",
                 if draft { "proposal" } else { "issue" }
             ));
         }
-        if let Act::Voice(voice::Voice::Copy(words)) = &act {
+        if let Act::Voice(voice::Voice::Copy(words)) = does {
             tx.copy(words.clone());
         }
-        if let Act::Crm(crm::CrmAct::Lists(crm_lists::Do::Mail)) = act
+        if let Act::Crm(crm::CrmAct::Lists(crm_lists::Do::Mail)) = does
             && let Some(mail) = self.crm_mail()
         {
             tx.copy(mail);
         }
-        if let Act::CopyLine(id) = &act
+        if let Act::CopyLine(id) = does
             && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
         {
             tx.copy(q.line.clone());
         }
-        if let Act::CopyPrompt = act {
+        if let Act::CopyPrompt = does {
             tx.copy(self.connect_prompt());
         }
-        if let Act::Question(id) = act {
+        if let Act::Question(id) = does {
+            if entry.is_some() {
+                self.ov = None;
+            }
             // Exactly this one. Somebody can have answered it since the button was drawn, and then
             // the person hears that instead of getting the next one.
-            let link = crate::platform::links::Link::Ask(id);
+            let link = crate::platform::links::Link::Ask(id.clone());
             return crate::platform::links::follow(self, link, None, tx);
         }
-        match &act {
+        match does {
             Act::CopyLook => {
                 if let Some(text) = self.t.sheet() {
                     tx.copy(text);
@@ -2889,7 +2908,7 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
-            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
+            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(does, tx),
             Act::PickImport => self.import_dialog(tx),
             Act::Settings(settings::Do::CopyReport) => {
                 if let Some(text) = &self.settings.report {
@@ -2910,7 +2929,7 @@ impl State {
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
-        let page = match &act {
+        let page = match does {
             Act::Choose(id, n) => {
                 let release = || self.release_page(id).filter(|_| *n == 0);
                 self.page_of(id, *n).or_else(release)
@@ -2938,13 +2957,13 @@ impl State {
         if let Some(url) = page {
             self.open_page(&url, tx);
         }
-        if let Act::OpenUrl(u) = &act {
+        if let Act::OpenUrl(u) = does {
             match u.strip_prefix("tel:") {
                 Some(number) => self.call(number, tx),
                 None => self.open_page(u, tx),
             }
         }
-        let visit = match &act {
+        let visit = match does {
             Act::AddComputer => Some(vec!["computer", "add"]),
             // The name comes from the server, and nothing else of it may get into a command.
             Act::VisitComputer(name) if zack_proto::road::is_name(name) => Some(vec!["on", name]),
@@ -2958,7 +2977,7 @@ impl State {
                 self.say(t!("access.paste_into_a_terminal"), ToastAct::None);
             }
         }
-        if let Act::CopyAddress(u) = &act {
+        if let Act::CopyAddress(u) = does {
             tx.copy(u.clone());
         }
         self.menu_lost = false;

@@ -4,6 +4,7 @@ use tokio::sync::Notify;
 use zack_app::model::{CrmKind, RecordId};
 use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_record::{Do as Rec, Write};
+use zack_app::store::Pending;
 
 fn open_contact(ui: &mut Window, id: &str) {
     let on = RecordId::new(CrmKind::Contact, id);
@@ -547,6 +548,115 @@ async fn same_value_is_done_without_another_write_or_dialog() {
         stack.op("issue.get", json!({"ref":"Z-1"})).await["rev"],
         "2"
     );
+}
+
+/// The server refuses what version 1.0 kept on a person: how far it is with them and what comes next.
+/// The window sends none of it, whether there is a connection or not. What 1.0 itself left in the
+/// queue still counts, and moves the deal.
+#[tokio::test]
+async fn a_person_and_a_deal_are_saved_online_and_offline() {
+    let stack = Stack::new().await;
+    stack.op("crm.setup", json!({})).await;
+    let [project, firm, id, deal] = [(); 4].map(|()| Id::new_v4());
+    // Every contact of version 1.0 is in one.
+    stack.op("project.save",json!({"id":project,"expected":"0","name":"Fair","slug":"fair","tier":"firma","health":"unknown","archived":false})).await;
+    let with = |id: Id, name: &str| json!({"id": id, "expected": "0", "name": name});
+    stack.op("company.save", with(firm, "Flowers")).await;
+    let mut input = with(id, "Alex");
+    (input["companies"], input["project"]) = (json!([firm]), json!(project));
+    stack.op("contact.save", input).await;
+    let mut input = with(deal, "Terminals");
+    (input["companies"], input["cents"]) = (json!([firm]), json!(120_000));
+    input["contacts"] = json!([id]);
+    stack.op("deal.save", input).await;
+
+    let (mut login, _) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let cache = Store::open(Some(&file)).unwrap();
+    let mut ui = window(&login, &file);
+    let (person, terminals) = (id.to_string(), deal.to_string());
+    until(&mut ui, "the customer", |s| {
+        s.db.contact(&person).is_some() && s.db.deal(&terminals).is_some()
+    })
+    .await;
+    let edit = |ui: &mut Window, name: &str, amount: &str| {
+        open_contact(ui, &person);
+        let on = [
+            (CrmKind::Contact, &person, "name", name),
+            (CrmKind::Deal, &terminals, "cents", amount),
+        ];
+        for (kind, id, field, words) in on {
+            on_contact(ui, Rec::Edit(RecordId::new(kind, &**id), field.into()));
+            ui.state.crm.record.text = rune::TextEdit::new(words);
+        }
+        ui.state.apply(Act::Close);
+    };
+    let saved = async |name: &str, cents: u32| {
+        let sql = format!(
+            "SELECT count(*) FROM contacts c JOIN deals d ON c.id=ANY(d.contacts) \
+             WHERE c.workspace_id=$1 AND c.name='{name}' AND d.cents={cents}"
+        );
+        assert_eq!(stack.count(&sql).await, 1, "{name} {cents}");
+        assert!(cache.conflicts().unwrap().is_empty());
+    };
+
+    // The window has both as the server wrote them, and nothing waits.
+    let came_back = |s: &State, rev: &str| {
+        let person = s.db.contact(&person).and_then(|c| c.remote.as_ref());
+        let deal = s.db.deal(&terminals);
+        person.is_some_and(|r| r.rev == rev)
+            && deal.is_some_and(|d| d.rev == rev)
+            && !s.offline
+            && s.queued == 0
+    };
+
+    edit(&mut ui, "Alex Berg", "1500");
+    until(&mut ui, "both online", |s| came_back(s, "2")).await;
+    saved("Alex Berg", 150_000).await;
+
+    disconnect(&mut ui, proxy, &login, &file).await;
+    edit(&mut ui, "Alex Berger", "1700");
+    until(&mut ui, "offline", |s| s.offline && s.queued == 2).await;
+    let waits = cache.pending().unwrap();
+    let ops: Vec<_> = waits.iter().map(|p| &*p.op).collect();
+    assert_eq!(ops, ["contact.save", "deal.save"]);
+    for p in &waits {
+        for old in ["stage", "next", "next_step", "next_on"] {
+            assert!(p.input.get(old).is_none(), "{p:?}");
+        }
+    }
+    drop(ui);
+    let (_, proxy) = relay(&upstream, port).await;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "both sent", |s| came_back(s, "3")).await;
+    saved("Alex Berger", 170_000).await;
+
+    // Version 1.0 won this customer without a connection, then came the update.
+    const WON: &str = "SELECT count(*) FROM deals WHERE workspace_id=$1 AND state='won'";
+    assert_eq!(stack.count(WON).await, 0);
+    let rev = ui.state.db.contact(&person).unwrap().remote.clone();
+    let rev = rev.unwrap().rev;
+    disconnect(&mut ui, proxy, &login, &file).await;
+    drop(ui);
+    let left = Pending {
+        key: Id::new_v4().to_string(),
+        op: "contact.save".into(),
+        input: json!({"id": id, "expected": rev, "stage": "won"}),
+        base_rev: rev,
+    };
+    Store::open(Some(&file)).unwrap().push(&left).unwrap();
+    let (_, _proxy) = relay(&upstream, port).await;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "what 1.0 left", |s| {
+        !s.offline && s.queued == 0 && cache.pending().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(stack.count(WON).await, 1);
+    saved("Alex Berger", 170_000).await;
 }
 
 #[tokio::test]
