@@ -5896,6 +5896,12 @@ async fn imported_draft_bookmarks_follow_the_review_decision() {
             proposal,
         )
         .await;
+        let args = json!({"op":"proposal.list","input":{"state":"pending"}});
+        let (list, error) = agent.tool(&lab, "/mcp", "zack_read", args).await;
+        assert!(!error, "{list}");
+        let item = &list["data"]["items"][0];
+        assert_eq!(item["id"], json!(proposal));
+        assert!(item.get("expires_at").is_none());
         let path = format!("/approve/{proposal}");
         for link in &links {
             assert_eq!(lab.get(link, &other).await.is(404).body, missing);

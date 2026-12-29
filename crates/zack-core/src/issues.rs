@@ -2026,10 +2026,6 @@ pub async fn comment_edit(
 
 // ---- Proposals ----
 
-// The proposal wire format requires an RFC 3339 timestamp, including on older replicas.
-// Represent a missing v1 deadline by the end of year 9999 only on that boundary.
-pub(crate) const NO_DEADLINE: Time = Time::from_timestamp(253_402_300_799, 0).unwrap();
-
 fn proposal(row: &PgRow) -> Result<Proposal, ErrorCode> {
     let op: ProposalOp = row.code("op")?;
     let frozen: serde_json::Value = row.get("frozen_input");

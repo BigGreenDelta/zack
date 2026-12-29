@@ -1073,7 +1073,7 @@ pub fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
             .collect(),
         subject,
         target: None,
-        expires_at: (p.expires_at != crate::issues::NO_DEADLINE).then_some(p.expires_at),
+        expires_at: (p.expires_at != NO_DEADLINE).then_some(p.expires_at),
         url: format!("/requests/{}", p.id),
     })
 }
