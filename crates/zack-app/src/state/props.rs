@@ -274,7 +274,6 @@ const SHOWN: usize = 50;
 /// The most the server takes for a title or a name.
 const NAME: usize = 180;
 
-/// The verb for one or for several.
 fn holds(n: usize, all: usize) -> Has {
     match n {
         0 => Has::None,
