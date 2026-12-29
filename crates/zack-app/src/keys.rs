@@ -101,6 +101,9 @@ fn passes(e: &KeyEvent, tx: &Tx) -> bool {
 
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.voice_key(e, tx) {
+        return true;
+    }
     let k = key(e);
     if s.ov.is_none()
         && let Some(w) = &s.welcome

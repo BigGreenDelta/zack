@@ -20,6 +20,7 @@ mod drafts;
 pub mod lists;
 mod shown;
 mod target;
+pub mod voice;
 pub mod wiki;
 use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
@@ -27,6 +28,7 @@ pub(crate) use drafts::Unsent;
 use lists::{By, Group};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
+use voice::Voice;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -267,6 +269,8 @@ pub enum Act {
     Go(Screen),
     /// Documents, transcripts and recordings on their way into the wiki.
     Adding(Add),
+    /// The microphone and the model behind it.
+    Voice(Voice),
     OpenProject(String),
     OpenPage(String),
     Item(String),
@@ -561,6 +565,7 @@ pub struct State {
     pub facts: bool,
     pub wiki: wiki::Wiki,
     pub adding: Adding,
+    pub speech: voice::Speech,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
@@ -770,6 +775,8 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
+            adding: Adding::default(),
+            speech: voice::Speech::default(),
             vault_tab: false,
             vault_unavailable: false,
             ov: None,
@@ -2439,6 +2446,7 @@ impl State {
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
         changed |= self.hear_files(tx);
+        changed |= self.hear_voice(tx);
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
@@ -3041,6 +3049,7 @@ impl State {
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
+                | Act::Voice(_)
         ) || matches!(
             (&act, &self.ov),
             (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
@@ -4083,6 +4092,7 @@ impl State {
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),
             Act::Adding(a) => self.add(a),
+            Act::Voice(v) => self.voice(v),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault

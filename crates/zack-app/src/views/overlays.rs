@@ -1,10 +1,12 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
 use super::inspector::{empty_chip, prop_chip, stand};
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::look::file::Entry;
 use crate::model::*;
+use crate::state::voice::Place;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
@@ -697,14 +699,20 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Details", "Details", 3.0))
         .child(props);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
-        t,
-        Kind::Primary,
-        None,
-        "Create issue",
-        enter(d),
-        Act::Create,
-    ));
+    let speak = mic(s, Place::Draft).map(|e| e.ml(-6.0));
+    let bar = foot(s)
+        .children(speak)
+        .child(gap())
+        .children(discard(s))
+        .child(leave(t))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Create issue",
+            enter(d),
+            Act::Create,
+        ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {

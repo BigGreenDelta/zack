@@ -360,7 +360,7 @@ pub fn cap<'a>(t: &Tokens, c: impl IntoIterator<Item = Cap<'a>>, on_solid: bool)
 }
 /// Keys that are pressed at the same time, such as "cmd ret".
 fn chord(keys: &str) -> bool {
-    ["cmd ", "Shift ", "Alt "]
+    ["cmd ", "Ctrl ", "Shift ", "Alt "]
         .iter()
         .any(|k| keys.starts_with(k))
 }

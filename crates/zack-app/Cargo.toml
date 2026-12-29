@@ -28,6 +28,7 @@ chrono = { workspace = true, features = ["clock"] }
 reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zack-speech.workspace = true
 base64.workspace = true
 sha2.workspace = true
 ed25519-dalek.workspace = true

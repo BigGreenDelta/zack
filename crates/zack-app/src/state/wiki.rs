@@ -129,6 +129,8 @@ pub enum Did {
     },
     /// Own words that were on the list of what is not saved.
     Dropped(Kept),
+    /// Spoken into this field, which had the first text before and the second after.
+    Said(super::voice::Field, String, String),
 }
 
 #[derive(Default)]
@@ -839,6 +841,7 @@ impl State {
                 }
                 self.drop_page(&p.id);
             }
+            Did::Said(into, before, after) => self.unsay(&into, &before, &after)?,
             Did::Added(pages) => {
                 let mut stays = None;
                 // The ones below go first.
@@ -1486,6 +1489,14 @@ impl State {
     // ── The editor ─────────────────────────────────────────────────────────
 
     /// After every change: focus where the caret is, save in a moment.
+    /// Another module changed the text where the caret is.
+    pub(super) fn wiki_turned(&mut self) {
+        self.wiki_changed();
+    }
+    /// Takes the last change of this text back.
+    pub(super) fn unsay_page(&mut self) -> bool {
+        self.wiki_undo(false)
+    }
     fn wiki_changed(&mut self) {
         self.wiki.want = self.wiki.ed.focus.map(field_key);
         self.wiki_dirty();

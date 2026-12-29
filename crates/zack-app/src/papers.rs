@@ -83,6 +83,17 @@ fn tame(name: &str) -> String {
     format!("{}.{end}", if out.is_empty() { "document" } else { out })
 }
 
+/// What was heard in a recording, which stays where it is.
+pub fn written(name: &str, md: String) -> Paper {
+    Paper {
+        name: name.into(),
+        title: stem(name),
+        md,
+        pictures: (vec![], 0),
+        bytes: None,
+    }
+}
+
 /// Text in whatever way it was written: UTF-8, UTF-16, or what a page of the web says about itself.
 /// What says nothing and is no UTF-8 comes from an older Windows.
 pub fn words(bytes: &[u8]) -> String {

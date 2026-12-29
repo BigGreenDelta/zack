@@ -1,11 +1,13 @@
 //! Wiki & Memory: page tree, the page you write in, its facts and backlinks, its versions.
 use super::adding;
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
 use crate::state::adding::Add;
+use crate::state::voice::Place;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
@@ -139,6 +141,9 @@ fn screen(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         .child(cut(words, BODY, t.ink3).role("status").mr(6.0));
     if let Some((label, a)) = more {
         top = top.child(button(t, Kind::Quiet, None, label, "", act(a)));
+    }
+    if s.wiki.history.is_none() && s.changed_page().is_none() {
+        top = top.children(mic(s, Place::Page));
     }
     let e = button(
         t,

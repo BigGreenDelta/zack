@@ -1,7 +1,9 @@
 //! Issue inspector, 480 wide, over the list.
+use super::voice::mic;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
+use crate::state::voice::Place;
 use crate::state::{Act, Looked, Prop, State};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Icon, Side as Edge, col, el, row, text_input};
@@ -158,7 +160,12 @@ pub fn view(s: &State) -> El {
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(input.py(7.0).children(caps(t, "cmd ret", false)));
+        .child(
+            input
+                .py(7.0)
+                .children(mic(s, Place::Comment))
+                .children(caps(t, "cmd ret", false)),
+        );
     let foot = foot.children(mentions(s));
     let label = format!("{} {}", i.number(), i.title);
     drawer(s, "inspector", label, [head, body, foot])

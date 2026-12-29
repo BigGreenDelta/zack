@@ -1,13 +1,15 @@
 //! Documents on their way into the wiki: dropped or chosen, read on this computer, looked at, and
 //! then saved as pages with the file beside them.
 use super::*;
-use crate::papers::{self, Paper, Why};
+use crate::meetings::{self, Said};
+use crate::papers::{self, Paper};
 use crate::sync::{Moved, Text};
 use rune::FileDialogOptions;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use wiki::Did;
 use zack_proto::{Id, original};
+use zack_speech::{Engine, Stop, audio};
 
 /// Nobody drops more than this on purpose.
 const MOST: usize = 50;
@@ -31,19 +33,36 @@ pub enum Add {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
     Reading,
+    /// A recording that waits for the speech model.
+    Waits(PathBuf),
+    /// A recording is being written down, and how far that is, 0 to 1.
+    Hearing(f32),
     Ready(Box<Paper>),
     /// On its way to the server, for the page with this ID.
     Going(Id, Box<Paper>),
     /// Not a page, and why. Adding again tries it again when there is a paper.
     Failed(String, Option<Box<Paper>>),
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Item {
     pub id: u64,
     pub name: String,
     pub stage: Stage,
+    /// Ends the work on it.
+    stop: Stop,
 }
-type Heard = (u64, Result<Paper, Why>);
+/// What a reader says about the file with this number.
+#[derive(Debug)]
+pub enum Heard {
+    Read(Result<Paper, String>),
+    Waits(PathBuf),
+    Far(f32),
+}
+impl PartialEq for Item {
+    fn eq(&self, o: &Self) -> bool {
+        (self.id, &self.stage) == (o.id, &o.stage)
+    }
+}
 
 pub struct Adding {
     pub items: Vec<Item>,
@@ -55,8 +74,8 @@ pub struct Adding {
     pub over: bool,
     /// Pages of this round that are saved, by their key.
     done: Vec<(String, Text)>,
-    tell: mpsc::Sender<Heard>,
-    heard: mpsc::Receiver<Heard>,
+    tell: mpsc::Sender<(u64, Heard)>,
+    heard: mpsc::Receiver<(u64, Heard)>,
     /// A file that was asked for and is here now.
     fetched: Option<PathBuf>,
 }
@@ -80,10 +99,67 @@ impl Adding {
         let ready = |i: &&Item| matches!(i.stage, Stage::Ready(_) | Stage::Failed(_, Some(_)));
         self.items.iter().filter(ready).count()
     }
+    /// Recordings that nobody can write down yet.
+    pub fn waits(&self) -> bool {
+        let waits = |i: &Item| matches!(i.stage, Stage::Waits(_));
+        self.items.iter().any(waits)
+    }
+    /// Work that goes on without the dialog.
+    fn busy(&self) -> bool {
+        let hears = |i: &Item| matches!(i.stage, Stage::Hearing(_));
+        self.going() || self.waits() || self.items.iter().any(hears)
+    }
     pub fn going(&self) -> bool {
         let going = |i: &Item| matches!(i.stage, Stage::Going(..));
         self.items.iter().any(going)
     }
+}
+
+impl Drop for Adding {
+    /// Nobody wants to know any more what is in them.
+    fn drop(&mut self) {
+        self.items.iter().for_each(|i| i.stop.cancel());
+    }
+}
+
+/// Writes a recording down as a page. The sound itself stays where it is.
+fn recording(
+    path: &Path,
+    dir: &Path,
+    engine: &mut Option<Engine>,
+    stop: &Stop,
+    far: &dyn Fn(f32),
+) -> Result<Paper, String> {
+    let said = |e: zack_speech::Fail| e.to_string();
+    // Reading it is quick beside listening to it.
+    let wave = audio::read(path, stop, &|x| far(x * 0.05)).map_err(said)?;
+    let engine = match engine {
+        Some(e) => e,
+        none => none.insert(Engine::open(dir).map_err(said)?),
+    };
+    let turns = engine.write_down(&wave, dir, stop, &|x| far(0.05 + x * 0.95));
+    let turns: Vec<Said> = turns
+        .map_err(said)?
+        .into_iter()
+        .map(|t| Said {
+            who: t.who.map(|n| format!("Speaker {n}")).unwrap_or_default(),
+            at: Some(t.at),
+            words: t.words,
+        })
+        .collect();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let long = meetings::time((wave.len() / zack_speech::RATE) as u32);
+    let day = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let day = day.map(|d| chrono::DateTime::<chrono::Local>::from(d).format(", %Y-%m-%d"));
+    let day = day.map(|d| d.to_string()).unwrap_or_default();
+    let head = format!(
+        "Written down from {}{day}, {long} long.",
+        meetings::escaped(&name)
+    );
+    Ok(papers::written(
+        &name,
+        format!("{head}\n\n{}", meetings::page(&turns)),
+    ))
 }
 
 /// A web page or a table could do something when it opens. It is only shown in its folder.
@@ -103,7 +179,7 @@ impl State {
         if !matches!(add, Add::Choose) {
             return;
         }
-        let ends: Vec<&str> = original::endings().collect();
+        let ends: Vec<&str> = original::endings().chain(audio::KINDS).collect();
         let options = FileDialogOptions::new().filter("Documents", &ends);
         tx.open_files(options, |s: &mut Self, chosen, _| match chosen {
             Ok(Some(files)) => {
@@ -122,6 +198,8 @@ impl State {
             Add::Choose => {}
             Add::Leave(id) => {
                 let gone = |i: &Item| i.id == id && !matches!(i.stage, Stage::Going(..));
+                let left = self.adding.items.iter().filter(|i| gone(i));
+                left.for_each(|i| i.stop.cancel());
                 self.adding.items.retain(|i| !gone(i));
             }
             Add::Private => self.adding.private ^= true,
@@ -144,7 +222,7 @@ impl State {
             return false;
         }
         if !matches!(self.ov, Some(Overlay::Adding)) {
-            if !self.adding.going() {
+            if !self.adding.busy() {
                 self.adding = Adding::default();
                 self.adding.project = project;
             }
@@ -168,17 +246,72 @@ impl State {
                 id: self.ids,
                 name: name.to_string_lossy().into_owned(),
                 stage: Stage::Reading,
+                stop: Stop::new(),
             });
             read.push((self.ids, path));
         }
+        self.read_files(read);
+    }
+    /// The speech model is here now.
+    pub(super) fn write_recordings(&mut self) {
+        let mut read = vec![];
+        for i in &mut self.adding.items {
+            if let Stage::Waits(path) = &i.stage {
+                read.push((i.id, path.clone()));
+                i.stage = Stage::Hearing(0.0);
+            }
+        }
+        self.read_files(read);
+    }
+    fn read_files(&mut self, files: Vec<(u64, PathBuf)>) {
+        let stop = |id: &u64| {
+            let i = self.adding.items.iter().find(|i| i.id == *id);
+            i.map(|i| i.stop.clone()).unwrap_or_default()
+        };
+        let read: Vec<_> = files
+            .into_iter()
+            .map(|(id, p)| (stop(&id), id, p))
+            .collect();
+        let dir = self
+            .speech
+            .dir
+            .clone()
+            .filter(|_| self.speech.missing(true).is_empty());
+        let runs = self.speech.works();
         let tell = self.adding.tell.clone();
         // One after the other: fifty readers at once would take the whole computer.
         std::thread::spawn(move || {
-            for (id, path) in read {
-                if tell.send((id, papers::read(&path))).is_err() {
+            let mut engine = None;
+            for (stop, id, path) in read {
+                let say = |h| {
+                    let heard = tell.send((id, h)).is_ok();
+                    crate::app::wake();
+                    heard
+                };
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let read = match (&dir, audio::is_recording(&name)) {
+                    (_, false) => papers::read(&path).map_err(|why| why.text().into()),
+                    _ if !runs => {
+                        Err("This computer's processor is too old to write it down".into())
+                    }
+                    (None, true) => {
+                        say(Heard::Waits(path));
+                        continue;
+                    }
+                    (Some(dir), true) => {
+                        let last = std::cell::Cell::new(-1.0_f32);
+                        let far = |x: f32| {
+                            if x - last.get() >= 0.01 {
+                                last.set(x);
+                                say(Heard::Far(x));
+                            }
+                        };
+                        recording(&path, dir, &mut engine, &stop, &far)
+                    }
+                };
+                if !say(Heard::Read(read)) {
                     return;
                 }
-                crate::app::wake();
             }
         });
     }
@@ -310,16 +443,23 @@ impl State {
     }
     /// What the readers found since the last look.
     pub(super) fn hear_files(&mut self, tx: &mut Tx) -> bool {
-        let mut heard = false;
-        while let Ok((id, read)) = self.adding.heard.try_recv() {
+        let (mut heard, mut done) = (false, false);
+        while let Ok((id, said)) = self.adding.heard.try_recv() {
             heard = true;
             // It may have been taken off the list while it was read.
             if let Some(i) = self.adding.items.iter_mut().find(|i| i.id == id) {
-                i.stage = match read {
-                    Ok(p) => Stage::Ready(p.into()),
-                    Err(why) => Stage::Failed(why.text().into(), None),
+                done |= matches!(i.stage, Stage::Hearing(_)) && matches!(said, Heard::Read(_));
+                i.stage = match said {
+                    Heard::Far(x) => Stage::Hearing(x),
+                    Heard::Waits(path) => Stage::Waits(path),
+                    Heard::Read(Ok(p)) => Stage::Ready(p.into()),
+                    Heard::Read(Err(why)) => Stage::Failed(why, None),
                 };
             }
+        }
+        // Somebody closed the dialog and went on working while a recording was written down.
+        if done && self.free() && !matches!(self.dialog(), Some(Overlay::Adding)) {
+            self.ov = Some(Overlay::Adding);
         }
         if let Some(path) = self.adding.fetched.take() {
             heard = true;

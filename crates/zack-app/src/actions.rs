@@ -5,6 +5,7 @@ use crate::platform::context::{self, Entry};
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
+use crate::state::voice::{Voice, mb};
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use rune::{El, Icon};
@@ -269,6 +270,13 @@ fn app(s: &State) -> Vec<Row> {
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
     ]);
+    if s.speech.space > 0 {
+        let name = format!("Remove the speech model ({})", mb(s.speech.space));
+        v.push(Row {
+            also: "microphone dictation voice",
+            ..c(&icons::MIC, &name, "", Act::Voice(Voice::Remove))
+        });
+    }
     if s.demo {
         v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));
     }

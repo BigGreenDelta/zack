@@ -4,6 +4,7 @@ use super::widgets::*;
 use crate::icons;
 use crate::papers;
 use crate::state::adding::{Add, Item, Stage};
+use crate::state::voice::{Speech, Voice, mb};
 use crate::state::{Act, State};
 use rune::{El, col, el, row};
 use std::path::PathBuf;
@@ -66,13 +67,23 @@ fn item(s: &State, i: &Item) -> El {
     let t = &s.t;
     let (name, about, warns) = match &i.stage {
         Stage::Reading => (&i.name, "Reading…".to_owned(), false),
+        Stage::Waits(_) => (&i.name, "Waits for the speech models".to_owned(), false),
+        Stage::Hearing(x) => {
+            let far = (x * 100.0) as u32;
+            (&i.name, format!("Writing it down, {far} %"), false)
+        }
         Stage::Going(_, p) => (&p.title, "Adding…".to_owned(), false),
         Stage::Failed(why, _) => (&i.name, why.clone(), true),
         Stage::Ready(p) => {
             let size = p.bytes.as_ref().map(|b| papers::size(b.len() as u64));
             let kept = [Some(p.name.clone()), size, p.missing()];
             let kept: Vec<_> = kept.into_iter().flatten().collect();
-            (&p.title, kept.join(" · "), false)
+            // The sound of a meeting stays where it is, and the page has its words alone.
+            let kept = match p.bytes {
+                Some(_) => kept.join(" · "),
+                None => "Written down. The recording stays on this computer".into(),
+            };
+            (&p.title, kept, false)
         }
     };
     let icon = if warns { &icons::WARN } else { &icons::PAGE };
@@ -99,6 +110,59 @@ fn item(s: &State, i: &Item) -> El {
         ));
     }
     e
+}
+
+/// What recordings need before anybody can write them down, and how large that is.
+fn models(s: &State) -> El {
+    let t = &s.t;
+    let act = |v| Act::Voice(v);
+    let (words, key) = match &s.speech.fetching {
+        Some(f) => {
+            let words = format!("{} of {} are here.", mb(f.have), mb(f.all));
+            let stop = act(Voice::StopFetch);
+            (words, button(t, Kind::Secondary, None, "Stop", "", stop))
+        }
+        None => {
+            let size = Speech::size(&s.speech.missing(true));
+            let words = "Recordings are written down on this computer and never leave it. \
+                         The speech models for that come once, and Cmd K removes them again.";
+            let label = format!("Download {size}");
+            let fetch = act(Voice::Fetch(true));
+            let e = button(
+                t,
+                Kind::Secondary,
+                Some(&icons::ARROWDOWN),
+                &label,
+                "",
+                fetch,
+            );
+            (words.replace("Cmd K", cmd_k()), e)
+        }
+    };
+    row()
+        .key("models")
+        .mt(8.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(12.0)
+        .items_center()
+        .radius(8.0)
+        .fill(t.plate)
+        .child(
+            para(words, META, t.ink2)
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .role("status"),
+        )
+        .child(key)
+}
+fn cmd_k() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd K"
+    } else {
+        "Ctrl K"
+    }
 }
 
 /// The dialog itself takes more files as well.
@@ -137,7 +201,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             .child(txt("Drop files here", MEDIUM, t.ink))
             .child(choose("Choose files").autofocus())
             .child(txt(
-                "PDF, Word, slides, tables, web pages, notes, transcripts",
+                "PDF, Word, slides, tables, web pages, notes, transcripts, recordings",
                 META,
                 t.ink3,
             ));
@@ -145,6 +209,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     } else {
         body = body
             .child(col().mt(8.0).children(a.items.iter().map(|i| item(s, i))))
+            .children(a.waits().then(|| models(s)))
             .child(row().mt(8.0).child(choose("More files")));
     }
     let note = "They are read on this computer. The wiki keeps the text and the file.";

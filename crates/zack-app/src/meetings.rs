@@ -241,7 +241,7 @@ pub fn page(said: &[Said]) -> String {
     out
 }
 /// Spoken words are no Markdown.
-fn escaped(words: &str) -> String {
+pub fn escaped(words: &str) -> String {
     let mut out = String::with_capacity(words.len());
     for c in words.chars() {
         if matches!(c, '*' | '_' | '`' | '[' | ']' | '<' | '\\') {
