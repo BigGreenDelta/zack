@@ -49,6 +49,19 @@ Does your person already have a Zack server, for example from their team? Then s
 
    The question appears in the app that just opened, and in the browser at `http://localhost:3000`.
 
+## Use an existing API token on a headless machine
+
+On a server with a signed release, install the CLI without starting browser setup by piping the installer to `ZACK_NO_CONNECT=1 sh`, for example `curl -fsSL http://localhost:3000/install | ZACK_NO_CONNECT=1 sh` on Linux.
+
+With the CLI installed, run `zack login` to import the private v1 `config.json` or `zack login --profile sales` for `profile-sales.json`. A v1 browser session needs a new `zack connect` approval. A valid `zk_` API token can instead come from a protected file on the same machine.
+
+```sh
+zack login --url http://localhost:3000 --token-stdin < /run/secrets/zack_token
+zack contact list
+```
+
+Login verifies the account with the server and saves a local CLI profile. It leaves the old file alone and installs no client hooks. To run a one-off operation such as `zack contact list` with no current profile, supply `ZACK_URL` and `ZACK_TOKEN` together through your secret manager or keep your private v1 profile in place. Only `login` saves a copy. Never put a token in command arguments or chat.
+
 ## Write through the API
 
 For every write or deletion via `POST /api/v1/op/{name}`, send an `Idempotency-Key` header of 16–128 printable ASCII characters. Generate one UUID per logical change before sending it. Retry that change with the same key and the same input, including the record ID. A different contact or edit needs a fresh key.

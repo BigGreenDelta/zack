@@ -23,6 +23,7 @@ pub mod keep;
 pub mod keys;
 pub mod legacy;
 pub mod lestack;
+mod login;
 pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
@@ -87,6 +88,15 @@ fn file_id(text: &str) -> std::result::Result<Id, String> {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Save a Zack API token for CLI use. Defaults to ZACK_URL + ZACK_TOKEN or a v1 profile.
+    Login {
+        /// Zack server. Must match the server of a saved credential.
+        #[arg(long)]
+        url: Option<String>,
+        /// Read the token from standard input instead of the environment or a v1 profile.
+        #[arg(long)]
+        token_stdin: bool,
+    },
     /// Sign in and set up every agent client on this machine.
     Connect {
         /// Server to use. Default: the one this computer is connected to.
@@ -709,6 +719,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         let id = store.select(profile.as_deref())?;
         Client::open(store, &id)
     };
+    let operation = async || login::open(profile.as_deref()).await;
     let word_args = |noun: &str, op: OpArgs| {
         let mut args = op.args;
         if op.help {
@@ -720,6 +731,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
     };
     match cli.command {
+        Command::Login { url, token_stdin } => {
+            login::run(Store::from_env()?, profile.as_deref(), url, token_stdin).await?;
+        }
         Command::Connect {
             url,
             switch,
@@ -940,7 +954,12 @@ pub async fn run(cli: Cli) -> Result<u8> {
                         Error::invalid("--since takes \"last\" or a sequence number.")
                     })?),
                 };
-            commands::prime(&open()?, since, project, None).await?;
+            let client = if matches!(since, Since::Last) {
+                open()?
+            } else {
+                operation().await?
+            };
+            commands::prime(&client, since, project, None).await?;
         }
         Command::Wait {
             cursor,
@@ -960,7 +979,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let kinds = (!kinds.is_empty()).then_some(kinds);
             let input = json!({"query":query,"project":project,"kinds":kinds,"as_of":as_of,
                 "limit":limit,"cursor":cursor});
-            call(&open()?, "search", input, None).await?;
+            call(&operation().await?, "search", input, None).await?;
         }
         Command::Ops {
             name,
@@ -972,7 +991,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let kind = kind.map(Kind::from);
             let name = name.as_deref();
             match remote {
-                true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
+                true => {
+                    commands::print_reply(&operation().await?.get_ops(name, kind, output).await?)?
+                }
                 false => {
                     let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
                     // It works without a sign-in, which then has nothing to leave out.
@@ -986,11 +1007,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 }
             }
         }
-        Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
-        Command::Project(op) => commands::words(open, &word_args("project", op)).await?,
-        Command::Page(op) => commands::words(open, &word_args("page", op)).await?,
-        Command::Fact(op) => commands::words(open, &word_args("fact", op)).await?,
-        Command::Request(op) => commands::words(open, &word_args("request", op)).await?,
+        Command::Issue(op) => commands::words(operation, &word_args("issue", op)).await?,
+        Command::Project(op) => commands::words(operation, &word_args("project", op)).await?,
+        Command::Page(op) => commands::words(operation, &word_args("page", op)).await?,
+        Command::Fact(op) => commands::words(operation, &word_args("fact", op)).await?,
+        Command::Request(op) => commands::words(operation, &word_args("request", op)).await?,
         Command::Time(op) => match op.action.as_deref() {
             Some(verb) if time::knows(verb) => {
                 let mut args = op.args;
@@ -1003,7 +1024,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 let all = commands::namespace_help("time");
                 commands::print_line(&format!("{}{all}", time::HELP))?;
             }
-            _ => commands::words(open, &word_args("time", op)).await?,
+            _ => commands::words(operation, &word_args("time", op)).await?,
         },
         Command::Other(words) => {
             let mut words = words.into_iter();
@@ -1019,7 +1040,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             } else {
                 format!("{noun}.{}", args.remove(0))
             };
-            commands::words(open, &commands::Words { name, args }).await?;
+            commands::words(operation, &commands::Words { name, args }).await?;
         }
         Command::Keys { action } => return run_keys(&open()?, action).await,
         Command::Mcp { .. } => {
@@ -1050,7 +1071,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Op {
             name,
             idempotency_key,
-        } => commands::op(open, &name, idempotency_key.as_deref()).await?,
+        } => commands::op(operation, &name, idempotency_key.as_deref()).await?,
     }
     Ok(0)
 }
