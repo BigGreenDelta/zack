@@ -25,6 +25,15 @@ pub mod adding;
 pub(crate) mod caret;
 pub mod clips;
 pub mod contacts;
+pub mod crm;
+pub mod crm_import;
+pub mod crm_lists;
+pub mod crm_merge;
+pub mod crm_record;
+pub mod crm_report;
+pub mod crm_rules;
+pub mod crm_setup;
+pub mod crm_tasks;
 mod drafts;
 pub mod files;
 mod flick;
@@ -45,6 +54,7 @@ pub mod voice;
 pub mod wiki;
 use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
+use crm::{Crm, CrmAct};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group, Lists};
 use map::{Map, MapAct};
@@ -66,6 +76,16 @@ pub enum Screen {
     Time,
     Agents,
     Settings,
+    Contacts,
+    Companies,
+    Deals,
+    Tasks,
+    Reports,
+    /// The page of one contact, company or deal, see [`Crm::on`].
+    Record,
+    CrmSetup,
+    CrmImport,
+    CrmMerge,
 }
 /// The same thing twice: who may use what.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,7 +220,7 @@ impl Conflict {
             return None;
         }
         let mut fields = self.patch()?;
-        fields.retain(|key, mine| current[key] != *mine);
+        fields.retain(|key, mine| crate::store::field(current, key) != mine);
         if self.is_merged() {
             // Its words are asked about in the page. What comes here only moved or went away.
             fields.retain(|key, _| !matches!(key.as_str(), "title" | "markdown"));
@@ -243,7 +263,7 @@ impl Conflict {
         }
         let mut fields = self.remaining(s)?;
         for (key, value) in &mut fields {
-            *value = row[key].clone();
+            *value = crate::store::field(row, key).clone();
         }
         Some(Value::Object(fields))
     }
@@ -313,11 +333,15 @@ pub enum Overlay {
     Question {
         issue: String,
     },
+    /// A dialog about customers.
+    Crm(crm::Sheet),
 }
 
 #[derive(Clone, Debug)]
 pub enum Act {
     Go(Screen),
+    /// Everything about customers, see [`crm`].
+    Crm(CrmAct),
     /// Documents, transcripts and recordings on their way into the wiki.
     Adding(Add),
     /// The microphone and the model behind it.
@@ -802,6 +826,7 @@ pub struct State {
     /// How the issue lists look, and what is about to be dropped on them.
     pub lists: Lists,
     pub contacts: Contacts,
+    pub crm: Crm,
     pub props: props::Local,
     pub plan: plan::Local,
     pub past: history::Local,
@@ -1054,6 +1079,7 @@ impl State {
             landing: None,
             lists: Lists::default(),
             contacts: Contacts::default(),
+            crm: Crm::default(),
             props: props::Local::default(),
             plan: plan::Local::default(),
             past: history::Local::default(),
@@ -1193,6 +1219,7 @@ impl State {
                     "clicks" => self.clicks = true,
                     "light-icon" => self.settings.light = true,
                     "lestack" => self.settings.asked = true,
+                    "crm-folded" => self.crm.fold = true,
                     w => self.read_shape(w),
                 }
             }
@@ -1799,7 +1826,9 @@ impl State {
 
     fn menu(&mut self, about: About, title: &str, anchor: &str, items: Vec<MenuItem>) {
         let back = match self.ov.take() {
-            Some(o @ (Overlay::NewIssue | Overlay::NewProject)) => Some(Box::new(o)),
+            Some(o @ (Overlay::NewIssue | Overlay::NewProject | Overlay::Crm(_))) => {
+                Some(Box::new(o))
+            }
             _ => None,
         };
         let sel = items.iter().position(|i| i.on).unwrap_or(0);
@@ -2060,6 +2089,7 @@ impl State {
     pub fn commit_inspector(&mut self) {
         self.commit_contact();
         self.commit_project();
+        self.crm_commit();
         let Some(edit) = self.edited_issue() else {
             return;
         };
@@ -2571,6 +2601,7 @@ impl State {
         }
         self.follow_inspector();
         self.repair_contacts();
+        self.crm_follow();
         self.props_tidy();
         self.files_tidy();
         self.repair_project();
@@ -2605,6 +2636,11 @@ impl State {
             self.commit_inspector();
         }
         self.follow_page(&db);
+        // The very same rows keep what was worked out from them.
+        db.contacts.follow(&self.db.contacts);
+        db.companies.follow(&self.db.companies);
+        db.deals.follow(&self.db.deals);
+        db.notes.follow(&self.db.notes);
         let old = std::mem::replace(&mut self.db, db);
         self.map.forget();
         self.settle_lives();
@@ -2704,6 +2740,7 @@ impl State {
         word(self.settings.light, "light-icon".into());
         word(self.settings.asked, "lestack".into());
         word(self.people, "people".into());
+        word(self.crm.fold, "crm-folded".into());
         let language = self.language.id();
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
@@ -2893,6 +2930,8 @@ impl State {
         self.landed();
         let field = self.field();
         if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
+            tx.focus_when_shown(key, false);
+        } else if let Some(key) = self.crm.focus.take() {
             tx.focus_when_shown(key, false);
         } else if confirm {
             tx.focus_when_shown("keep", true);
@@ -3276,6 +3315,7 @@ impl State {
                     self.look_for_lestack();
                     self.wiki_told();
                 }
+                sync::News::Answer(key, said) => self.crm_answered(&key, said),
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Computers(found) => self.computers = found,
                 sync::News::AgentsHere(found) => self.agents_here = found,
@@ -3940,6 +3980,11 @@ impl State {
                 self.ov = None;
                 self.say(t!("company.time_is_off"), ToastAct::None);
             }
+            Act::Go(v) if v.crm() && self.crm_shut().is_some() => {
+                self.ov = None;
+                let why = self.crm_shut().unwrap_or_default();
+                self.say(why, ToastAct::None);
+            }
             Act::Go(v) => {
                 self.commit_inspector();
                 self.leave_time();
@@ -3954,8 +3999,10 @@ impl State {
                 if v == Screen::Settings {
                     self.settings_opened();
                 }
+                self.crm_went();
             }
             Act::Settings(act) => self.settings_act(act),
+            Act::Crm(act) => self.crm(act),
             Act::OpenProject(p) => {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
@@ -5618,6 +5665,9 @@ impl State {
             group(app, cmds);
         }
         group(t!("state.contacts"), contacts);
+        for (title, items) in self.crm_results(&q, &hit) {
+            group(title, items);
+        }
         group(t!("state.drafts"), laid);
         let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
         projects.sort_by_key(|p| !whole(&p.name));

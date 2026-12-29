@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 mod access;
 mod archive;
+mod crm;
 mod filed;
 mod files;
 mod pages;
@@ -1147,6 +1148,8 @@ struct Fake {
     checked: bool,
     /// A server from before this app: it says nothing of what it knows, and refuses the rest.
     older: bool,
+    /// It has everything but companies and deals.
+    no_crm: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
@@ -1226,6 +1229,17 @@ impl Fake {
                 });
                 page.unwrap().data.clone()
             }
+            "crm.report" => {
+                let none = json!({"count": 0, "money": []});
+                json!({"from": "2026-01-01", "to": "2026-12-31", "won": none, "lost": none,
+                    "created": none, "open": none, "weighted": [], "months": [], "stages": [],
+                    "people": [], "reasons": []})
+            }
+            "crm.save" => {
+                let (what, edit) = input.as_object().unwrap().iter().next().unwrap();
+                let row = self.saved_object(&format!("crm.{what}"), edit, actor);
+                json!({ what: row })
+            }
             _ => self.saved_object(op, input, actor),
         };
         let reply = json!({"data":data,"event_id":event,"seq":seq});
@@ -1262,6 +1276,11 @@ impl Fake {
         let (mut row, fields) = match op {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
+            "company.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"scope":"workspace","archived":false})), input),
+            "deal.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"stage_since":AT,"position":1.0,
+                "currency":"EUR","scope":"workspace","archived":false})), input),
+            "crm.view" => (previous().unwrap_or_else(|| json!({"owner":actor,"layout":"list","position":1.0,"visibility":"workspace","archived":false})), input),
+            "crm.field" => (previous().unwrap_or_else(|| json!({"position":1.0,"archived":false})), input),
             "project.save" => (json!({}), input),
             "view.save" => (json!({"owner":actor}), input),
             "page.save" => (json!({"author":actor,"updated_at":AT,"links":[],"backlinks":[]}), input),
@@ -1285,6 +1304,10 @@ impl Fake {
                 || (k == "evidence" && op != "issue.comment")
                 || (k == "archived" && op == "page.save")
             {
+                continue;
+            }
+            if k == "fields" && op != "crm.field" {
+                crate::model::merge(&mut row, &json!({ "fields": v }));
                 continue;
             }
             row[k] = v.clone();
@@ -1326,6 +1349,12 @@ impl Fake {
         {
             contact.rev = row["rev"].as_str().unwrap().into();
             contact.data = row.clone();
+        }
+        if matches!(op, "company.save" | "deal.save") || op.starts_with("crm.") {
+            let kind = store::replacement(op).unwrap();
+            self.more.retain(|r| !r.is(kind, id));
+            let rev = row["rev"].as_str().unwrap();
+            self.more.push(self::row(kind, id, rev, row.clone()));
         }
         self.written.insert(id.to_owned(), row.clone());
         match op {
@@ -1631,10 +1660,19 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         head,
         body: serde_json::from_slice(&body).unwrap_or_default(),
     }));
-    let ahead = f.ahead;
+    let (ahead, no_crm) = (f.ahead, f.no_crm);
     let knows = match f.older {
         true => String::new(),
-        false => format!("{}: {}\r\n", zack_proto::KNOWS, zack_proto::knows()),
+        false => {
+            let mut knows = zack_proto::knows();
+            if no_crm {
+                let all = knows
+                    .split(',')
+                    .filter(|w| *w != "crm" && *w != zack_proto::NEWEST);
+                knows = all.collect::<Vec<_>>().join(",");
+            }
+            format!("{}: {knows}\r\n", zack_proto::KNOWS)
+        }
     };
     drop(f);
     if status == 0 {
@@ -3876,6 +3914,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         tx,
         query: watch::channel(String::new()).0,
         lives: watch::channel(None).0,
+        asks: chan::unbounded_channel().0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -4881,6 +4920,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         tx,
         query: watch::channel(String::new()).0,
         lives: watch::channel(None).0,
+        asks: chan::unbounded_channel().0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -5017,8 +5057,8 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     wait(&mut ui, "all four queued", |s| s.queued == 4);
     wait(&mut ui, "the queue shown", |s| {
         s.db.contact(&id).is_some_and(|c| {
-            let me = c
-                .notes
+            let notes = s.db.notes_of(&c.id);
+            let me = notes
                 .first()
                 .is_some_and(|n| n.who == s.db.me && n.text == "met at a fair");
             me && c.company == "Example GmbH"
@@ -5235,7 +5275,7 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
         s.run(Act::Contact(ContactAct::SaveNote), tx);
     });
     wait(&mut ui, "queued", |s| s.queued == 1);
-    let id = ui.state.db.contact(C1).unwrap().notes[0].id.clone();
+    let id = ui.state.db.notes_of(C1)[0].id.clone();
     ui.update(|s, tx| {
         s.run(Act::Contact(ContactAct::FixNote(id.clone())), tx);
         s.contacts.words = TextEdit::new("Wants a call in May");
@@ -5243,7 +5283,7 @@ fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
     });
     wait(&mut ui, "both queued", |s| s.queued == 2);
     wait(&mut ui, "the new words", |s| {
-        let notes = &s.db.contact(C1).unwrap().notes;
+        let notes = s.db.notes_of(C1);
         notes.len() == 1 && notes[0].text == "Wants a call in May" && notes[0].who == s.db.me
     });
 
