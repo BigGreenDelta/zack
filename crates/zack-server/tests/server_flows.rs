@@ -3369,6 +3369,9 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let old = row(old);
     assert_eq!(old["filter"], json!({"status": ["todo"]}));
     assert!(old.get("icon").is_none() && old.get("display").is_none());
+    // Naming the newest addition alone does not include the fields of key-call.
+    let partial = device.read_knowing(&lab, sync, zack_proto::NEWEST).await;
+    assert!(row(partial.is(200).json())["filter"].get("ready").is_none());
     let new = row(device.read(&lab, sync).await.is(200).json());
     assert_eq!(
         new["filter"],
