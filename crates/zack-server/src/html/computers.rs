@@ -48,11 +48,16 @@ fn row(token: &str, computer: &Computer) -> String {
         state(computer)
     );
     if !computer.removed {
-        if computer.agents_allowed && computer.agents_asked == 0 {
+        let agents = computer.agents_allowed && computer.agents_asked == 0;
+        let close = !computer.closed && computer.stop != Stop::Asked;
+        if agents {
             row += &button("agents", "", t!("road.no_agents"));
         }
-        if !computer.closed && computer.stop != Stop::Asked {
+        if close {
             row += &button("close", "", t!("road.close"));
+        }
+        if agents || close {
+            let _ = write!(row, "<p class=\"fine\">{}</p>", t!("road.shares_end"));
         }
         let _ = write!(
             row,

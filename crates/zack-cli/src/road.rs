@@ -288,7 +288,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
         Do::Close(None) => {
             say(store, id, exe, json!({"close":true})).await?;
             print_line(
-                "Closed. Nobody gets to this computer until you run zack computer open here.",
+                "Closed. Nobody gets to this computer until you run zack computer open here. Shared folders of this computer end too.",
             )
         }
         Do::Open => {
@@ -324,7 +324,9 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                 true => {
                     "Your agents may work here now, from your other computers. To end that: zack computer agents off"
                 }
-                false => "No agent comes to this computer any more.",
+                false => {
+                    "No agent comes to this computer any more. Shared folders of this computer end too."
+                }
             })
         }
         Do::Remove(name) => {

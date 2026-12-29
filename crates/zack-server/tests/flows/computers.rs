@@ -305,6 +305,14 @@ impl Computer {
         let file = self.cli.profile_path().with_file_name("road.json");
         serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
     }
+    /// How often a word to stop ended all shared folders of this computer.
+    fn ends(&self) -> i64 {
+        let file = self.cli.profile_path();
+        let list = fs::read(file.with_file_name("shares").join("folders.json"));
+        let list: Value = list.map_or(Value::Null, |list| serde_json::from_slice(&list).unwrap());
+        assert!(list["folders"].as_array().is_none_or(Vec::is_empty));
+        list["ends"].as_i64().unwrap_or_default()
+    }
     /// The first one gets it with its first line, from what the system is called.
     fn name(&self) -> String {
         let key = trust::public(&self.key()).to_string();
@@ -845,9 +853,12 @@ async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
     let mut open = open.stdin(Stdio::piped()).spawn().unwrap();
     let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
     self::echo(&mut input, &mut output, "one\n").await;
-    // On the phone it can only be taken away, and whoever is there has to go.
+    // On the phone it can only be taken away, and whoever is there has to go. Shared folders end too.
+    let ends = b.ends();
     let page = stack.get("/computers").await.is(200);
     assert!(page.body.contains("Agents may work there"), "{}", page.body);
+    let words = "Shared folders of this computer end too.";
+    assert!(page.body.contains(words), "{}", page.body);
     let id: Id = sqlx::query_scalar("SELECT id FROM machines WHERE workspace_id=$1 AND name='b'")
         .bind(stack.ws)
         .fetch_one(&stack.pool)
@@ -859,7 +870,15 @@ async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
     let ended = tokio::time::timeout(Duration::from_secs(20), open.wait()).await;
     assert!(!ended.expect("it ends").unwrap().success());
     b_refuses(&a, &b).await;
-    assert!(b.own()["agents_allowed"] == false);
+    assert!(b.own()["agents_allowed"] == false && b.own()["shares_end"] == false);
+    assert!(b.ends() > ends);
+    let ends = b.ends();
+    let said = b.says(&["computer", "agents", "off"]).await;
+    assert!(
+        said.contains("Shared folders of this computer end too."),
+        "{said}"
+    );
+    assert!(b.ends() > ends);
     assert!(
         b.says(&["computer", "log"])
             .await

@@ -97,7 +97,7 @@ Open **Folders** in the browser, from the app under Keys or at `/folders` of you
 
 - **Google Drive:** press "Sign in with Google", choose a folder and give it a name. An owner or admin sets Google up once for everybody, and the page says what to press there.
 - **A shared link:** paste the link of a Drive folder that is set to "Anyone with the link". It needs no setup.
-- **Your computer:** run `zack share .` in the folder and say yes in the browser. Your computer hands it out for seven days (`--days 30` for longer) and says on its screen when somebody elsewhere reads. `zack share` lists what is shared and when it was last read, `zack share --stop .` ends one, `zack share --stop` all. Hidden files and files with keys, such as `.env` or `id_rsa`, never leave it.
+- **Your computer:** run `zack share .` in the folder and say yes in the browser. Your computer hands it out for seven days (`--days 30` for longer) and says on its screen when somebody elsewhere reads. `zack share` lists what is shared and when it was last read, `zack share --stop .` ends one, `zack share --stop` all. So do `zack computer agents off` and `zack computer close`. Hidden files and files with keys, such as `.env` or `id_rsa`, never leave it.
 
 A new folder is open to you and your agents only. Choose "Others may ask for it", and colleagues see its name. When one of their agents needs something, you get a question with the files that fit. Tick what it may read and for how long. The page of the folder shows who has access, with a button to end it, and who read what.
 

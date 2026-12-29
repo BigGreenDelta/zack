@@ -55,6 +55,9 @@ const WORDS: u64 = 1024 * 1024;
 #[derive(Default, Serialize, Deserialize)]
 struct Shares {
     folders: Vec<Shared>,
+    /// How often all of them ended with a word to stop. A `zack share` from before it opens nothing.
+    #[serde(default)]
+    ends: u32,
 }
 #[derive(Serialize, Deserialize)]
 struct Shared {
@@ -68,6 +71,16 @@ impl Shares {
         let now = Time::from(std::time::SystemTime::now());
         let open = |one: &Shared| one.path == path && one.until > now;
         self.folders.iter().any(open)
+    }
+    /// Opens a folder, unless all of them ended since `ends` was read.
+    fn open(&mut self, folder: &str, until: Time, ends: u32) -> bool {
+        if self.ends != ends {
+            return false;
+        }
+        self.folders.retain(|one| one.path != folder);
+        let path = folder.to_owned();
+        self.folders.push(Shared { path, until });
+        true
     }
 }
 fn place(client: &Client) -> Result<Dir> {
@@ -87,10 +100,14 @@ fn save(dir: &Dir, file: &str, what: &impl Serialize) -> Result<()> {
     own::write(dir, file, &bytes)
 }
 
-/// Changes the list. The listener and `zack share` do it at the same time.
-fn change<T>(dir: &Dir, how: impl FnOnce(&mut Shares) -> T) -> Result<T> {
+fn locked(dir: &Dir) -> Result<std::fs::File> {
     let lock = dir.private_file(LOCK, Access::Lock)?;
     lock.lock().at(LOCK)?;
+    Ok(lock)
+}
+/// Changes the list. The listener and `zack share` do it at the same time.
+fn change<T>(dir: &Dir, how: impl FnOnce(&mut Shares) -> T) -> Result<T> {
+    let _lock = locked(dir)?;
     let mut shares: Shares = load(dir, LIST)?;
     let done = how(&mut shares);
     save(dir, LIST, &shares)?;
@@ -168,6 +185,8 @@ pub async fn add(client: &Client, folder: &Path, name: Option<&str>, days: u32) 
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
     };
+    let dir = place(client)?;
+    let ends = load::<Shares>(&dir, LIST)?.ends;
     if !in_zack(client, &folder).await? {
         let profile = client.profile();
         let page = format!("{}/folders/new", profile.origin);
@@ -192,11 +211,12 @@ pub async fn add(client: &Client, folder: &Path, name: Option<&str>, days: u32) 
     }
     let until = std::time::SystemTime::now() + Duration::from_secs(u64::from(days) * 24 * 60 * 60);
     let until = Time::from(until);
-    change(&place(client)?, |shares| {
-        shares.folders.retain(|one| one.path != folder);
-        let path = folder.clone();
-        shares.folders.push(Shared { path, until });
-    })?;
+    let fine = no_stop(client.store().profile_dir(client.id()));
+    if !fine || !change(&dir, |shares| shares.open(&folder, until, ends))? {
+        return Err(Error::invalid(
+            "Meanwhile the shared folders of this computer ended. Nothing is shared. Run it again.",
+        ));
+    }
     let until = minute(until);
     Ok(format!(
         "Shared: {folder}\nIt ends {until}. Stop it before: zack share --stop"
@@ -296,8 +316,9 @@ pub async fn run(client: Arc<Client>) -> Error {
             Ok(Some(job)) => {
                 attempt = 0;
                 // Read again: a stop or the end may have come while the question was open.
-                let profile = client.store().profile_dir(client.id());
-                let refused = refusal(&job, &shares(), lets_agents(profile));
+                // A word to stop is on the disk before the list is empty, so it is looked at first.
+                let fine = no_stop(client.store().profile_dir(client.id()));
+                let refused = refusal(&job, &shares(), fine);
                 if refused.is_none() && job.elsewhere {
                     sign(&client, &job.root, &mut said);
                 }
@@ -328,22 +349,33 @@ fn drop_stopped(client: &Client, before: &Shares, shared: &[String]) {
     }
 }
 /// What this computer itself says against it.
-fn refusal(job: &Job, shares: &Shares, agents: bool) -> Option<Outcome> {
-    if job.elsewhere && !agents {
+fn refusal(job: &Job, shares: &Shares, fine: bool) -> Option<Outcome> {
+    if job.elsewhere && !fine {
         return Some(Outcome::NoAgents);
     }
     (!shares.has(&job.root)).then_some(Outcome::Unshared)
 }
-/// The switch "agents may use this computer". Read for each question, so an off counts at once.
-/// Without one, or when it cannot be read, it is off.
-fn lets_agents(profile: Result<Dir>) -> bool {
+/// Whether no word to stop is still on its way to the list. The yes for a folder is one of its own and
+/// needs no computer that lets agents in, but what this computer says about that has to be readable.
+fn no_stop(profile: Result<Dir>) -> bool {
     match profile.and_then(|dir| Own::load(&dir)) {
-        Ok(own) => own.is_some_and(|own| own.agents_allowed),
+        Ok(own) => !own.is_some_and(|own| own.shares_end),
         Err(e) => {
             eprintln!("Computers: {e}");
             false
         }
     }
+}
+/// No agent works on this computer any more, or it is closed: every folder ends as well. Only a new
+/// `zack share` opens one again.
+pub fn end_all(profile: &Dir) -> Result<()> {
+    let dir = profile.private_child("shares")?;
+    let _lock = locked(&dir)?;
+    // One that cannot be read ends too.
+    let before = load::<Shares>(&dir, LIST).unwrap_or_default();
+    let ends = before.ends.wrapping_add(1);
+    let folders = vec![];
+    save(&dir, LIST, &Shares { folders, ends })
 }
 /// Says on this computer that somebody elsewhere reads in the folder.
 fn sign(client: &Client, folder: &str, said: &mut HashMap<String, Instant>) {
@@ -598,7 +630,10 @@ fn small_text(dir: &Dir, name: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::road::trust::{FILE, new_secret};
+    use crate::road::{
+        gate::keep,
+        trust::{FILE, new_secret},
+    };
     use zack_proto::Id;
 
     /// A folder of its own for each test, with one file outside of what is shared.
@@ -629,7 +664,7 @@ mod tests {
             elsewhere: false,
             want,
         };
-        match refusal(&job, &shares(list, 60), false) {
+        match refusal(&job, &shares(list, 60), true) {
             Some(why) => Err(why),
             None => work(&job),
         }
@@ -644,6 +679,7 @@ mod tests {
         };
         Shares {
             folders: list.iter().map(one).collect(),
+            ends: 0,
         }
     }
     fn names(body: Done<Vec<u8>>) -> Vec<String> {
@@ -651,12 +687,17 @@ mod tests {
         listing.entries.into_iter().map(|one| one.path).collect()
     }
 
-    /// The switch of this computer as the listener finds it on the disk.
+    /// The yes for one folder is its own. A word to stop ends all of them, and only a new yes opens one.
     #[test]
-    fn agents_of_other_computers_need_the_switch() {
-        let (top, shared) = folder("switch");
+    fn a_word_to_stop_ends_every_folder_until_a_new_yes() {
+        let (top, shared) = folder("stop");
         let root = shown(&shared).unwrap();
-        let list = shares(std::slice::from_ref(&root), 60);
+        let dir = Dir::open(&top).unwrap();
+        let place = dir.private_child("shares").unwrap();
+        let until = shares(std::slice::from_ref(&root), 60).folders[0].until;
+        let list = || load::<Shares>(&place, LIST).unwrap();
+        // `zack share`, after the browser said yes.
+        let share = |ends| change(&place, |shares| shares.open(&root, until, ends)).unwrap();
         let served = |elsewhere: bool| {
             let path = "Harbor.md".into();
             let job = Job {
@@ -665,28 +706,49 @@ mod tests {
                 elsewhere,
                 want: Want::Read { path },
             };
-            match refusal(&job, &list, lets_agents(Dir::open(&top))) {
+            match refusal(&job, &list(), no_stop(Dir::open(&top))) {
                 Some(why) => Err(why),
                 None => work(&job),
             }
         };
         let rent = || Ok(b"The rent is 900.".to_vec());
-        let both = |elsewhere| assert_eq!((served(true), served(false)), (elsewhere, rent()));
-        // Nobody ever set it.
-        both(Err(Outcome::NoAgents));
-        let dir = Dir::open(&top).unwrap();
+        // This computer has no others, and nobody ever let agents work on it.
+        assert!(share(0));
+        assert_eq!((served(true), served(false)), (rent(), rent()));
         let mut own = Own::new(&new_secret(), Id::nil(), String::new());
         own.save(&dir).unwrap();
-        both(Err(Outcome::NoAgents));
+        assert_eq!(served(true), rent());
+
+        // The word is on the disk, and the list is not empty yet.
+        own.shares_end = true;
+        own.save(&dir).unwrap();
+        assert_eq!(served(true), Err(Outcome::NoAgents));
+        // It cannot be emptied, so it stays like that.
+        std::fs::rename(top.join("shares"), top.join("away")).unwrap();
+        std::fs::write(top.join("shares"), "in the way").unwrap();
+        own = keep(own, &dir);
+        assert!(own.shares_end && Own::load(&dir).unwrap().unwrap().shares_end);
+        std::fs::remove_file(top.join("shares")).unwrap();
+        std::fs::rename(top.join("away"), top.join("shares")).unwrap();
+        assert_eq!(served(true), Err(Outcome::NoAgents));
+        own = keep(own, &dir);
+        assert!(!own.shares_end && !Own::load(&dir).unwrap().unwrap().shares_end);
+        assert!(list().folders.is_empty());
+        assert_eq!(served(true), Err(Outcome::Unshared));
+
+        // Agents may work here again. That opens no folder, and neither does a `zack share` from before.
         own.agents_allowed = true;
         own.save(&dir).unwrap();
-        both(rent());
-        own.agents_allowed = false;
-        own.save(&dir).unwrap();
-        both(Err(Outcome::NoAgents));
-        // It cannot be read.
+        assert!(!share(0));
+        assert_eq!(served(true), Err(Outcome::Unshared));
+        assert!(share(list().ends));
+        assert_eq!(served(true), rent());
+        // What this computer says cannot be read.
         own::write(&dir, FILE, b"{").unwrap();
-        both(Err(Outcome::NoAgents));
+        assert_eq!(
+            (served(true), served(false)),
+            (Err(Outcome::NoAgents), rent())
+        );
         std::fs::remove_dir_all(top).unwrap();
     }
 

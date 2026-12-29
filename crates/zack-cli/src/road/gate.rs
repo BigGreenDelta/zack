@@ -14,6 +14,7 @@ use crate::{
     error::{Error, Result},
     os,
     proof::random_hex,
+    share,
 };
 use iroh::{
     Endpoint,
@@ -181,8 +182,22 @@ impl Road {
         let mut new = own.clone().ok_or_else(not_yet)?;
         let done = change(&mut new);
         new.save(&self.dir)?;
-        *own = Some(new);
+        *own = Some(keep(new, &self.dir));
         Ok(done)
+    }
+    /// Whether the shared folders ended with the last word to stop.
+    fn ended(&self) -> Result<()> {
+        match self.own().is_some_and(|own| own.shares_end) {
+            false => Ok(()),
+            true => Err(Error::invalid(
+                "Zack could not end the shared folders of this computer. No other computer gets anything from them, and Zack tries again.",
+            )),
+        }
+    }
+    /// The same word on a computer that has no others. It can share folders too.
+    fn end_alone(&self) -> Result<()> {
+        share::end_all(&self.dir)?;
+        Own::load(&self.dir).map(drop)
     }
     fn list(&self) -> Option<Computers> {
         held(&self.list).as_ref().map(|(_, list)| list.clone())
@@ -271,6 +286,10 @@ impl Road {
         let mut tasks = JoinSet::new();
         let mut failures = 0;
         loop {
+            if self.ended().is_err() {
+                // What did not work before.
+                let _ = self.change(|_| ());
+            }
             let wait = if self.own().is_none() {
                 SELDOM
             } else {
@@ -294,6 +313,11 @@ impl Road {
                         }
                     }
                 }
+            };
+            let wait = if self.ended().is_err() {
+                wait.min(OFTEN)
+            } else {
+                wait
             };
             if let Err(e) = self.stand(&mut tasks).await {
                 eprintln!("Computers: {e}");
@@ -776,7 +800,13 @@ impl Road {
     }
     /// Closes this computer, or opens it again. Only a person at a terminal of it gets to the second.
     pub async fn close(&self, closed: bool) -> Result<()> {
-        let set = |own: &mut Own| (own.closed, own.opened) = (closed, !closed);
+        if closed && self.own().is_none() {
+            return self.end_alone();
+        }
+        let set = |own: &mut Own| {
+            (own.closed, own.opened) = (closed, !closed);
+            own.shares_end |= closed;
+        };
         self.change(set)?;
         self.enforce();
         // Without the server it counts here all the same. It hears of it later.
@@ -788,11 +818,17 @@ impl Road {
         }
         let _ = self.report().await;
         self.look();
-        Ok(())
+        self.ended()
     }
     /// Whether agents may work here. Those that are here have to go with a no.
     pub async fn agents(&self, allowed: bool) -> Result<()> {
-        let set = |own: &mut Own| (own.agents_allowed, own.agents_opened) = (allowed, allowed);
+        if !allowed && self.own().is_none() {
+            return self.end_alone();
+        }
+        let set = |own: &mut Own| {
+            (own.agents_allowed, own.agents_opened) = (allowed, allowed);
+            own.shares_end |= !allowed;
+        };
         self.change(set)?;
         self.enforce();
         let _ = self.refresh(Duration::ZERO).await;
@@ -804,7 +840,7 @@ impl Road {
         self.enforce();
         let _ = self.report().await;
         self.look();
-        Ok(())
+        self.ended()
     }
     /// The switch on the computer that is to be reached: this one may come in.
     pub async fn allow(&self, name: &str) -> Result<()> {
@@ -834,6 +870,22 @@ impl Road {
         let target = format!("{ROUTE}/{route}");
         self.client.post(&target, &json!({"id":id})).await?;
         self.refresh(Duration::ZERO).await
+    }
+}
+/// Ends the shared folders if a word to stop said so. The disk has that word already, so none of them is
+/// handed out before this is done, or when it fails.
+pub fn keep(own: Own, dir: &Dir) -> Own {
+    if !own.shares_end {
+        return own;
+    }
+    let mut done = own.clone();
+    done.shares_end = false;
+    match share::end_all(dir).and_then(|()| done.save(dir)) {
+        Ok(()) => done,
+        Err(e) => {
+            eprintln!("Folders: {e}");
+            own
+        }
     }
 }
 /// `age`: for how long there was no news of the server.

@@ -53,6 +53,9 @@ pub struct Own {
     /// The last word to let no agents in that this computer carried out.
     #[serde(default)]
     pub agents_heard: i64,
+    /// The shared folders of this computer end, and that is not done yet. Until then none is handed out.
+    #[serde(default)]
+    pub shares_end: bool,
     /// Zack has the system start the listener without a sign-in. `zack disconnect` takes that back.
     #[serde(default)]
     pub lingers: bool,
@@ -101,6 +104,7 @@ impl Own {
             agents_allowed: false,
             agents_opened: false,
             agents_heard: 0,
+            shares_end: false,
             lingers: false,
         }
     }
@@ -193,6 +197,11 @@ impl Own {
                 self.agents_heard = me.agents_asked;
             }
         }
+        // Every word to stop takes the shared folders along.
+        self.shares_end |= self.closed && !before.0
+            || self.heard != before.1
+            || agents.0 && !self.agents_allowed
+            || self.agents_heard != agents.1;
         changed
             || before != (self.closed, self.heard, self.opened)
             || agents != (self.agents_allowed, self.agents_heard, self.agents_opened)
@@ -418,17 +427,23 @@ mod tests {
         assert_eq!(own.may_go(all.key(first), true), None);
         own.agents_allowed = true;
         assert_eq!(own.may_go(all.key(first), true), Some(Level::Work));
+        // Only a stop ends the shared folders.
+        own.hear(&all.list(web));
+        assert!(!own.shares_end);
         // It can only take that away, and the same word does not count twice.
         all.0[web].1.agents_asked = 9;
         assert!(own.hear(&all.list(web)));
         assert_eq!(own.may_go(all.key(first), true), None);
+        assert!(std::mem::take(&mut own.shares_end));
         own.agents_allowed = true;
         own.hear(&all.list(web));
+        assert!(!own.shares_end);
         assert_eq!(own.may_go(all.key(first), true), Some(Level::Work));
         // An older file, from before somebody here switched it off.
         all.0[web].1.agents_allowed = false;
         all.0[web].1.agents_asked = 0;
         assert!(own.hear(&all.list(web)));
+        assert!(std::mem::take(&mut own.shares_end));
         assert_eq!(own.may_go(all.key(first), true), None);
         // Somebody here switches it on, and the server hears of that later.
         (own.agents_allowed, own.agents_opened) = (true, true);
@@ -451,6 +466,7 @@ mod tests {
         // An older file, from before somebody closed this computer.
         all.0[web].1.closed = true;
         assert!(own.hear(&all.list(web)));
+        assert!(std::mem::take(&mut own.shares_end));
         assert_eq!(own.may_go(all.key(first), false), None);
         // Somebody here opens it, and the server hears of that later.
         (own.closed, own.opened) = (false, true);
@@ -458,7 +474,7 @@ mod tests {
         assert_eq!(own.may_go(all.key(first), false), Some(Level::Work));
         all.0[web].1.closed = false;
         own.hear(&all.list(web));
-        assert!(!own.opened && !own.closed);
+        assert!(!own.opened && !own.closed && !own.shares_end);
         // Its own removal counts here as well.
         own.removed.insert(*all.key(web));
         assert_eq!(own.may_go(all.key(first), false), None);

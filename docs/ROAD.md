@@ -22,6 +22,10 @@ A connection from one computer to another needs all of these at the same moment.
 open one, and no computer signs because a page says so. So the phone lists, closes, removes and sends agents
 away, and does not add.
 
+**A shared folder has a yes of its own.** `zack share` needs none of the above, also not on a computer that has
+no others. But a stop is one for all: closing a computer or letting no agents in ends its shared folders in the
+same step, here or from the page. Opening it again brings none back.
+
 **An agent cannot say yes.** `add`, `open`, `allow` and `agents on` need a terminal, also at the socket of the
 listener. Whoever goes to another computer without a terminal, or out of a session of an agent, counts as an
 agent. That is a fence and no wall: a program of the same user can make itself a terminal and look like a person,
