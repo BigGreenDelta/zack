@@ -67,7 +67,30 @@ A collection is a group of keys. Your role does not count here: not even an owne
 
 ## Email
 
-Put `RESEND_API_KEY` and `RESEND_FROM` from [Resend](https://resend.com) into `deploy/.env` and run `up.sh` again. Then people sign in with a code by email.
+Zack can send sign-in codes and invitations through your mail server or [Resend](https://resend.com).
+
+For your own mail server, put its settings in `deploy/.env` and run `up.sh` again. For example:
+
+```sh
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_FROM='Zack <zack@example.com>'
+```
+
+If the server needs a login, also give Zack both `SMTP_USER` and `SMTP_PASSWORD` in its environment. Leave both empty otherwise.
+
+Zack asks for STARTTLS on port 587. If your server starts with TLS, use port 465 and `SMTP_SECURITY=tls`. Zack always checks the certificate and sends nothing over an unencrypted connection.
+
+For Resend, leave all the SMTP settings empty and set `RESEND_API_KEY` and `RESEND_FROM`. With `SMTP_HOST` set, Zack only tries that server.
+
+To try it, run this in `zack/deploy` with your own address:
+
+```sh
+docker compose exec zack zack-server --test-mail ben@example.com
+```
+
+It says whether the mail server accepted the message. Check your inbox too. The test gives nobody access.
 
 Without email, a link is all somebody needs to get in. After 30 days, or on a second device, they need a new link. In `zack/deploy`:
 
@@ -176,7 +199,10 @@ All of them are in `deploy/.env`. After a change, run `up.sh` again.
 | `ZACK_IMAGE` | Another image or a fixed version |
 | `DB_PASSWORD` | Written once. Do not change it |
 | `ZACK_REQUEST_SECRET_KEY` | Opens every stored key. Change it only [as above](#change-the-vault-key) |
-| `RESEND_API_KEY`, `RESEND_FROM` | Sign-in email |
+| `SMTP_HOST`, `SMTP_FROM` | Your mail server and the address it sends from |
+| `SMTP_PORT`, `SMTP_SECURITY` | Port 587 unless you set another. By default `tls` on 465 and `starttls` on every other port |
+| `SMTP_USER`, `SMTP_PASSWORD` | The login for the mail server, if it needs one |
+| `RESEND_API_KEY`, `RESEND_FROM` | [Email](#email) through Resend |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | Links pull requests to issues |
 
 **Your own Postgres.** `up.sh` always starts its own. To use another one, run the image yourself with what [`compose.yml`](../deploy/compose.yml) gives to `zack`. Set `MIGRATION_DATABASE_URL` to the login that owns the database and `DATABASE_URL` to one that is a member of `zack_runtime`, because row security applies to the second one. The database needs the extensions `vector`, `pgcrypto` and `pg_trgm`. `backup.sh` and `restore.sh` do not work with it.

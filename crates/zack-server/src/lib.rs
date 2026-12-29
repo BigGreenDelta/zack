@@ -7,6 +7,7 @@ pub mod health;
 pub mod html;
 pub mod keys;
 mod mail;
+pub use mail::Mailer;
 pub mod mcp;
 pub mod meaning;
 pub mod oauth;
@@ -62,8 +63,7 @@ pub struct ServerConfig {
     /// Whatever hands requests over, such as Docker, publishes the port on loopback only. Then
     /// a peer from the network of the container is this machine too.
     pub local_only: bool,
-    pub resend_api_key: Option<String>,
-    pub mail_from: Option<String>,
+    pub mail: Option<Mailer>,
     pub github_webhook_secret: Option<String>,
     pub slack_signing_secret: Option<String>,
     pub slack_client_secret: Option<String>,
@@ -84,14 +84,13 @@ pub struct ServerConfig {
     pub outside: Option<calls::Outside>,
 }
 impl ServerConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
         let get = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        Self {
+        Ok(Self {
             workspace: get("ZACK_WORKSPACE_ID").and_then(|v| v.parse().ok()),
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
-            resend_api_key: get("RESEND_API_KEY"),
-            mail_from: get("RESEND_FROM"),
+            mail: Mailer::settings(get)?,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
             slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),
@@ -105,7 +104,7 @@ impl ServerConfig {
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
             outside: None,
-        }
+        })
     }
 }
 
