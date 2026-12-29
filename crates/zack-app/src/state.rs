@@ -16,6 +16,7 @@ use zack_proto::card::Card;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+pub mod history;
 pub mod lists;
 pub mod plan;
 pub mod props;
@@ -305,6 +306,11 @@ pub enum Act {
     Approve(String),
     Discard(String),
     UndoActivity(String, usize),
+    /// Takes one line of the history back.
+    UndoEvent(zack_proto::Id),
+    FoldPast(zack_proto::Id),
+    /// Shows what happened before the oldest line.
+    EarlierPast,
     EditComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
@@ -591,6 +597,7 @@ pub struct State {
     pub contacts: Contacts,
     pub props: props::Local,
     pub plan: plan::Local,
+    pub past: history::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -793,6 +800,7 @@ impl State {
             contacts: Contacts::default(),
             props: props::Local::default(),
             plan: plan::Local::default(),
+            past: history::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -2583,7 +2591,7 @@ impl State {
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, failed)
+            (link, s.vault_unavailable, failed, s.past.failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         for n in news {
@@ -2608,6 +2616,9 @@ impl State {
                     if !offline && matches!(self.proof, Some((_, Looked::Failed))) {
                         self.proof = None;
                         self.look();
+                    }
+                    if !offline {
+                        self.trace_again();
                     }
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
@@ -2737,6 +2748,7 @@ impl State {
                         *p = found.map_or(Looked::Failed, Looked::At);
                     }
                 }
+                sync::News::Past(id, found) => self.traced(&id, found),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3653,6 +3665,9 @@ impl State {
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }
+            Act::UndoEvent(id) => self.undo_event(id),
+            Act::FoldPast(id) => self.fold_past(id),
+            Act::EarlierPast => self.earlier_past(),
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));
                 self.toast = None;

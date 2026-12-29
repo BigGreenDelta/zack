@@ -80,6 +80,9 @@ pub enum News {
     Warn(String),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
+    /// What happened to this issue, newest first, and whether there is more. None if it could not be
+    /// asked for.
+    Past(String, Option<(Vec<zack_proto::Event>, bool)>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -95,6 +98,8 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// What happened to an issue, this many pages of it.
+    Trace(String, usize),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -374,6 +379,10 @@ impl Handle {
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
+    }
+    /// Answered by [`News::Past`].
+    pub fn trace(&mut self, issue: String, pages: usize) {
+        self.submit(Cmd::Trace(issue, pages));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -732,6 +741,7 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    traces: Vec<(String, usize)>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -848,6 +858,7 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            traces: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1247,6 +1258,14 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
+            for (issue, pages) in std::mem::take(&mut self.traces) {
+                let found = if ok {
+                    self.past(&issue, pages).await
+                } else {
+                    None
+                };
+                self.tell(News::Past(issue, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1512,6 +1531,10 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Trace(issue, pages) => {
+                self.traces.retain(|t| t.0 != issue);
+                self.traces.push((issue, pages));
+            }
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1846,6 +1869,34 @@ impl Worker {
         }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
+    async fn past(&mut self, issue: &str, pages: usize) -> Option<(Vec<zack_proto::Event>, bool)> {
+        let mut events = vec![];
+        let mut cursor = Value::Null;
+        for _ in 0..pages {
+            let mut body = json!({"subject": format!("issue:{issue}"), "limit": 100});
+            if !cursor.is_null() {
+                body["cursor"] = cursor;
+            }
+            let body = body.to_string().into_bytes();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "event.list", None, None, body));
+            let mut reply = reply.await;
+            // A command that came in meanwhile can have locked the window.
+            if !self.shown {
+                return None;
+            }
+            let data = &mut reply.as_mut().ok()?["data"];
+            // One line that this version cannot read hides no other.
+            let items = data["items"].as_array().into_iter().flatten();
+            events.extend(items.filter_map(|e| serde_json::from_value(e.clone()).ok()));
+            cursor = data["cursor"].take();
+            if cursor.is_null() {
+                return Some((events, false));
+            }
+        }
+        Some((events, true))
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {

@@ -291,6 +291,7 @@ impl State {
             (self.title_edit, self.desc_edit) = (TextEdit::new(title), TextEdit::new(desc));
         }
         self.look();
+        self.trace();
     }
     /// The open issue changed underneath. What is being typed stays and keeps the version it was
     /// typed on, the other field shows the news.
@@ -326,6 +327,7 @@ impl State {
             old.follow(latest, ["title", "body"], typing);
         }
         self.look();
+        self.trace();
     }
 }
 

@@ -313,60 +313,108 @@ fn facts(t: &Tokens, label: &str, rows: Vec<(&'static str, String, Color)>) -> E
         }))
 }
 
+/// What was said and what happened, newest first.
 fn activity(s: &State, i: &Issue) -> El {
     let t = &s.t;
-    let mut list = i.act.clone();
-    if list.is_empty() {
-        list.push(Activity {
-            who: i.who.clone(),
-            text: "was assigned".into(),
-            at: i.up.clone(),
-            ..Activity::default()
-        });
-    }
-    section(s, "Activity", "").children(list.into_iter().enumerate().map(|(n, a)| {
-        let name = s.db.name(&a.who).to_string();
-        let ink = if a.undone { t.ink3 } else { t.ink2 };
-        let words = if a.say {
-            col()
-                .child(txt(&name, MEDIUM, t.ink))
-                .child(para(&a.text, BODY, t.ink).selectable(true))
-        } else {
-            let all = format!("{name} {}", a.text);
-            let who = rune::Span::new(0, name.len())
-                .weight(500.0)
-                .color(if a.undone { t.ink3 } else { t.ink });
-            let mut e = rune::rich(all.clone(), vec![who])
-                .font(BODY)
-                .color(ink)
-                .wrap();
-            if a.undone {
-                e = e.strike(0, all.len(), None);
-            }
-            e
-        };
-        let mut e = row()
-            .py(6.0)
-            .gap(10.0)
-            .items_start()
-            .child(row().h(20.0).items_center().child(badge(s, &a.who)))
-            .child(words.grow(1.0).w(0.0).min_w(0.0));
-        if a.undo.is_some() && !a.undone {
-            let u = row()
-                .h(20.0)
-                .gap(4.0)
-                .items_center()
-                .radius(4.0)
-                .hover_group()
-                .child(ic(&icons::UNDO, 12.0, t.ink2).group_color(t.ink))
-                .child(txt("Undo", MEDIUM, t.ink2).group_color(t.ink));
-            let u = u.role("button").label(format!("Undo: {name} {}", a.text));
-            e = e.child(focusable(
-                u.key(format!("undo-{n}"))
-                    .on_press(on(Act::UndoActivity(i.id.clone(), n))),
-                t,
-            ));
-        }
-        e.child(low20(txt(ago(&a.at), num(META).lh(20.0), t.ink3)))
-    }))
+    let time = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+    let said: Vec<String> = i.act.iter().map(|a| a.at.clone()).collect();
+    let words = i.act.iter().enumerate();
+    // What was done here a moment ago has no time yet and stands on top.
+    let words = words.map(|(n, a)| (time(&a.at), comment(s, i, n, a)));
+    let past = s.past_lines(&said).into_iter();
+    let past = past.map(|l| (time(&l.at), happened(s, l)));
+    let mut all: Vec<_> = words.chain(past).collect();
+    // Both are in order already, so the lines of a fold stay below it.
+    all.sort_by_key(|x| (x.0.is_some(), std::cmp::Reverse(x.0)));
+    let none = all.is_empty() && (s.live.is_none() || !s.past.events.is_empty());
+    let none = none.then(|| txt("Nothing has happened here yet", BODY, t.ink3));
+    let failed = s.past.failed.then(|| {
+        let words = "What happened before cannot be loaded right now.";
+        para(words, BODY, t.ink3).py(6.0)
+    });
+    let more = s.past.more.then(|| {
+        let e = ghost(t, "Show earlier", t.ink2, Act::EarlierPast);
+        row().pt(6.0).child(e.key("past-earlier"))
+    });
+    section(s, "Activity", "")
+        .children(all.into_iter().map(|x| x.1))
+        .children(none)
+        .children(failed)
+        .children(more)
+}
+/// A sentence with the name at its start in bold, struck through once it was taken back.
+fn told(s: &State, text: String, name: usize, undone: bool) -> El {
+    let t = &s.t;
+    let (ink, strong) = match undone {
+        true => (t.ink3, t.ink3),
+        false => (t.ink2, t.ink),
+    };
+    let who = rune::Span::new(0, name).weight(500.0).color(strong);
+    let long = text.len();
+    let e = rune::rich(text, vec![who]).font(BODY).color(ink).wrap();
+    if undone { e.strike(0, long, None) } else { e }
+}
+fn undo(s: &State, key: String, what: &str, act: Act) -> El {
+    let t = &s.t;
+    let u = row()
+        .h(20.0)
+        .gap(4.0)
+        .items_center()
+        .radius(4.0)
+        .hover_group()
+        .child(ic(&icons::UNDO, 12.0, t.ink2).group_color(t.ink))
+        .child(txt("Undo", MEDIUM, t.ink2).group_color(t.ink));
+    let u = u.role("button").label(format!("Undo: {what}"));
+    focusable(u.key(key).on_press(on(act)), t)
+}
+fn entry(s: &State, mark: El, words: El, more: Option<El>, at: &str) -> El {
+    row()
+        .py(6.0)
+        .gap(10.0)
+        .items_start()
+        .child(row().h(20.0).items_center().child(mark))
+        .child(words.grow(1.0).w(0.0).min_w(0.0))
+        .children(more)
+        .child(low20(txt(ago(at), num(META).lh(20.0), s.t.ink3)))
+}
+fn comment(s: &State, i: &Issue, n: usize, a: &Activity) -> El {
+    let t = &s.t;
+    let name = s.db.name(&a.who).to_string();
+    let words = if a.say {
+        col()
+            .child(txt(&name, MEDIUM, t.ink))
+            .child(para(&a.text, BODY, t.ink).selectable(true))
+    } else {
+        told(s, format!("{name} {}", a.text), name.len(), a.undone)
+    };
+    let back = (a.undo.is_some() && !a.undone).then(|| {
+        let act = Act::UndoActivity(i.id.clone(), n);
+        undo(s, format!("undo-{n}"), &format!("{name} {}", a.text), act)
+    });
+    entry(s, badge(s, &a.who), words, back, &a.at)
+}
+fn happened(s: &State, l: crate::state::history::Line) -> El {
+    let t = &s.t;
+    let words = told(s, l.text.clone(), l.name, l.undone);
+    let back = l.undo.map(|id| {
+        let key = format!("undo-{}", l.key);
+        undo(s, key, &l.text, Act::UndoEvent(id))
+    });
+    let e = entry(s, badge(s, &l.who), words, back, &l.at);
+    let e = if l.inner { e.ml(24.0) } else { e };
+    let Some((id, _, open)) = l.fold else {
+        return e;
+    };
+    let mark = if open { &icons::DOWN } else { &icons::CHEV };
+    let e = e.child(row().h(20.0).items_center().child(ic(mark, 12.0, t.ink3)));
+    focusable(
+        e.key(format!("fold-{}", l.key))
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .role("button")
+            .label(l.text)
+            .expanded(open)
+            .on_press(on(Act::FoldPast(id))),
+        t,
+    )
 }
