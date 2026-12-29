@@ -85,17 +85,17 @@ const CANDIDATES: &str = r#"terms AS MATERIALIZED (
 /// what it excludes.
 pub(crate) const QUERY: &str = r"q AS MATERIALIZED (
     SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
-        CASE WHEN $6 ~ '[А-Яа-яЁё]' THEN websearch_to_tsquery('russian',$6) END AS ru,
+        CASE WHEN $6 ~ '[А-Яа-яЁё]' THEN websearch_to_tsquery('russian',zack_russian_text($6)) END AS ru,
         websearch_to_tsquery('simple',$6) AS plain,
         websearch_to_tsquery('german',$8)||websearch_to_tsquery('english',$8)||websearch_to_tsquery('simple',$8) AS excluded,
-        CASE WHEN $8 ~ '[А-Яа-яЁё]' THEN websearch_to_tsquery('russian',$8) END AS excluded_ru,
+        CASE WHEN $8 ~ '[А-Яа-яЁё]' THEN websearch_to_tsquery('russian',zack_russian_text($8)) END AS excluded_ru,
         btrim(lower(regexp_replace(normalize($7),'\s+',' ','g'))) AS fuzzy
 )";
 /// The words the dictionaries keep, each as typed and by its stems. A text that matches
 /// has them all. Empty when the query has operators or only words like "the".
 pub(crate) const ASKED: &str = r#"asked AS MATERIALIZED (
     SELECT w,x,'w'||x AS term FROM (SELECT w,ts_lexize('german_stem',w) AS g,ts_lexize('english_stem',w) AS e,
-        CASE WHEN w ~ '[а-яё]' THEN ts_lexize('russian_stem',w) END AS r
+        CASE WHEN w ~ '[а-яё]' THEN ts_lexize('russian_stem',zack_russian_text(w)) END AS r
         FROM unnest(tsvector_to_array(to_tsvector('simple',$7))) w) t CROSS JOIN LATERAL unnest(g||e||r||w) x
     WHERE g<>'{}' AND e<>'{}' AND r IS DISTINCT FROM '{}' AND $6 !~* '"|\yor\y'
 )"#;
@@ -444,8 +444,13 @@ async fn excerpts(
     // The Russian dictionary reads English words too. Mark the original spelling in either case.
     let russian = query.contains(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'));
     let first = if russian { "russian" } else { "german" };
+    let input = if russian {
+        "zack_russian_text($6)"
+    } else {
+        "$6"
+    };
     let web = format!(
-        "websearch_to_tsquery('{first}',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6)"
+        "websearch_to_tsquery('{first}',{input})||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6)"
     );
     let read = |text: &str| {
         [first, "english", "simple"]

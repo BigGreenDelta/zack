@@ -1,11 +1,17 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '5min';
 
+-- Fold before the dictionary checks its stop words, including ещё and всё.
+CREATE FUNCTION zack_russian_text(body text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT translate(body,'ёЁ','еЕ')
+$$;
+
 -- Russian also reads Latin words as English. Keep its positions separate so
 -- an English query scores a mixed text exactly as it did before.
 CREATE FUNCTION zack_russian(body text) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
-    SELECT CASE WHEN body ~ '[А-Яа-яЁё]' THEN to_tsvector('russian',body) ELSE ''::tsvector END
+    SELECT CASE WHEN body ~ '[А-Яа-яЁё]' THEN to_tsvector('russian',zack_russian_text(body)) ELSE ''::tsvector END
 $$;
 ALTER TABLE search_documents ADD COLUMN ts_ru tsvector NOT NULL DEFAULT ''::tsvector;
 CREATE FUNCTION zack_index_russian() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -25,7 +31,7 @@ $$;
 -- Existing documents need only the new words. Leave passages and revisions alone.
 ALTER TABLE search_documents NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE search_postings NO FORCE ROW LEVEL SECURITY;
-UPDATE search_documents SET ts_ru=to_tsvector('russian',title||' '||normalized_text)
+UPDATE search_documents SET ts_ru=zack_russian(title||' '||normalized_text)
     WHERE title ~ '[А-Яа-яЁё]' OR normalized_text ~ '[А-Яа-яЁё]';
 INSERT INTO search_postings
     SELECT d.workspace_id,d.id,'w'||word FROM search_documents d

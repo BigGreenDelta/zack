@@ -1149,6 +1149,16 @@ async fn russian_forms_find_only_what_the_reader_can_open() {
     assert_eq!(hits[0].found_by, FoundBy::Similarity);
     assert!(hits[0].excerpt.contains("**Ёлки**"), "{}", hits[0].excerpt);
     assert!(w.find(w.bob, "Garden -елками").await.is_empty());
+    assert_eq!(
+        sources(&w.find(w.bob, "елками ещё всё").await),
+        [page_ref(&page)]
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT zack_russian('Ещё всё') = zack_russian('Еще все')")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    );
     assert_eq!(w.find(w.bob, "ёлки").await[0].found_by, FoundBy::Words);
 
     let mut expected = vec![
