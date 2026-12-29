@@ -568,10 +568,10 @@ fn roadmap(s: &State, width: f32) -> El {
                     diamond(t, true, 10.0),
                     t!("projects.milestone_reached"),
                 ))
-                .child(key(diamond(t, false, 10.0), "Open milestone"))
+                .child(key(diamond(t, false, 10.0), t!("projects.open_milestone")))
                 .child(key(
                     el().size(6.0, 6.0).radius(3.0).fill(t.ink2),
-                    "Issue due",
+                    t!("projects.issue_due"),
                 )),
         )
 }
