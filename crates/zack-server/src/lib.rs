@@ -19,6 +19,7 @@ mod hub;
 pub mod keys;
 mod lang;
 mod mail;
+pub use mail::Mailer;
 pub mod mcp;
 pub mod meaning;
 mod now;
@@ -88,8 +89,7 @@ pub struct ServerConfig {
     /// Whatever hands requests over, such as Docker, publishes the port on loopback only. Then
     /// a peer from the network of the container is this machine too.
     pub local_only: bool,
-    pub resend_api_key: Option<String>,
-    pub mail_from: Option<String>,
+    pub mail: Option<Mailer>,
     pub github_webhook_secret: Option<String>,
     /// A stand-in for github.com and its API, for tests.
     pub github_url: Option<String>,
@@ -125,14 +125,13 @@ pub struct ServerConfig {
     pub outside: Option<outside::Outside>,
 }
 impl ServerConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
         let get = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        Self {
+        Ok(Self {
             workspace: get("ZACK_WORKSPACE_ID").and_then(|v| v.parse().ok()),
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
-            resend_api_key: get("RESEND_API_KEY"),
-            mail_from: get("RESEND_FROM"),
+            mail: Mailer::settings(get)?,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             github_url: get("ZACK_GITHUB_URL"),
             github_api_url: get("ZACK_GITHUB_API_URL"),
@@ -154,7 +153,7 @@ impl ServerConfig {
             browsers_left: Default::default(),
             browser_check: None,
             outside: None,
-        }
+        })
     }
 }
 
