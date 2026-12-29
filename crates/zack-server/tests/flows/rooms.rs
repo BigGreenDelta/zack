@@ -431,7 +431,11 @@ async fn a_person_outside_answers_on_the_page_in_their_language() {
     let a = Asked::new().await;
     let page = a.browse(&a.link, "de-DE,de;q=0.9").await.is(200);
     check_page("a question from outside", &page);
-    assert!(page.body.contains("Ihre Antwort") && page.body.contains("<title>Eine Frage an Sie"));
+    assert!(
+        page.body.contains("Deine Antwort")
+            && page.body.contains("<title>Eine Frage an dich")
+            && page.body.contains("<html lang=\"de\">")
+    );
     let cookie = page.cookie();
     let (csrf, once) = (page.hidden("csrf"), page.hidden("challenge"));
     let text = "<img src=x onerror=alert(1)> [here](https://evil.example) \u{202e}abc";
@@ -514,7 +518,7 @@ async fn files_go_out_as_copies_and_are_gone_at_the_end() {
     upload("big", &vec![1; 3 * 1024 * 1024 + 1]).await.is(413);
     let text = a.read(&a.link).await.is(200).body;
     assert!(
-        text.contains("- sample.html, 18 bytes: ") && !text.contains("secret"),
+        text.contains("- sample.html, 18 B: ") && !text.contains("secret"),
         "{text}"
     );
     let at = text

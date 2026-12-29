@@ -574,7 +574,7 @@ fn space_peeks_and_v_toggles_the_board() {
         cols.iter().all(|r| r[0] >= 220.0 && r[0] + r[2] <= 1432.0),
         "nothing is cut off: {cols:?}"
     );
-    assert_eq!(cols[5][2], 44.0);
+    assert_eq!(cols[5][2], 58.0);
     ui.click("col-Done");
     assert!(!ui.s().fold.contains(&Group::Status(St::Done)));
     ui.keys("v");
@@ -2412,13 +2412,13 @@ fn the_key_from_any_program_opens_nothing_over_another_dialog() {
 }
 #[test]
 fn the_key_from_any_program_is_written_where_people_look() {
-    use zack_app::platform::anywhere::KEYS;
+    use zack_app::platform::anywhere::keys;
     for look in [Act::Palette, Act::Shortcuts] {
         let mut ui = Ui::new();
         let shown = |ui: &Ui| {
             let all = ui.0.elements();
             all.iter()
-                .filter(|e| e.text.as_deref() == Some(KEYS))
+                .filter(|e| e.text.as_deref() == Some(keys()))
                 .count()
         };
         let palette = matches!(look, Act::Palette);

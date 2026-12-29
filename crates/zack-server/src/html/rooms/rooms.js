@@ -1,4 +1,4 @@
-for(const t of document.querySelectorAll("time"))t.textContent=new Date(t.dateTime).toLocaleString(document.body.lang||undefined,{dateStyle:"medium",timeStyle:"short"});
+for(const t of document.querySelectorAll("time"))t.textContent=new Date(t.dateTime).toLocaleString(document.documentElement.lang||undefined,{dateStyle:"medium",timeStyle:"short"});
 if(navigator.clipboard)for(const l of document.querySelectorAll("[data-copy]")){const b=document.createElement("button"),say=l.dataset.copy;b.type="button";b.className=l.dataset.look||"";b.textContent=say;b.onclick=()=>navigator.clipboard.writeText(l.textContent).then(()=>{b.textContent=l.dataset.done;setTimeout(()=>b.textContent=say,2e3)},()=>getSelection().selectAllChildren(l));l.after(b)}
 const box=document.querySelector("[data-last]"),wait=ms=>new Promise(done=>setTimeout(done,ms));
 const seen=()=>document.hidden?new Promise(done=>document.addEventListener("visibilitychange",done,{once:true})):0;
