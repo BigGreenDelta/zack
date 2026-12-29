@@ -1,10 +1,11 @@
 //! Issue inspector, 480 wide, over the list.
+use super::props;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::{Act, Looked, Prop, State};
+use crate::state::{Act, Looked, State};
 use crate::theme::Tokens;
-use rune::{Align, Color, El, Icon, Side as Edge, col, el, row, text_input};
+use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -78,7 +79,7 @@ pub fn view(s: &State) -> El {
                 )),
         );
     }
-    body = body.child(props(s, i));
+    body = body.child(props::chips(s, i));
     if let Some(x) = &i.stand {
         body = body.child(stand(s, x, true).mt(16.0));
     }
@@ -96,49 +97,9 @@ pub fn view(s: &State) -> El {
             .on_edit(|s: &mut State| &mut s.desc_edit)
             .mt(18.0),
     );
-    let subs: Vec<&Issue> = i.subs.iter().filter_map(|x| s.db.issue(x)).collect();
-    if !subs.is_empty() {
-        let done = subs.iter().filter(|x| x.st == St::Done).count();
-        body = body.child(
-            section(s, "Sub-issues", &format!("{done} of {}", subs.len())).children(
-                subs.iter().map(|x| {
-                    line(s, &x.id)
-                        .child(issue_ring(t, x))
-                        .child(number(t, x, BODY, t.ink3))
-                        .child(cut(&x.title, BODY, t.ink))
-                        .child(gap())
-                        .child(badge(s, &x.who))
-                }),
-            ),
-        );
-    }
-    let by = s.db.blockers(&i.id);
-    if !by.is_empty() || !i.blocks.is_empty() {
-        let rel = |g: &'static Icon, l: &str, x: &Issue| {
-            line(s, &x.id)
-                .child(
-                    row()
-                        .w(88.0)
-                        .gap(6.0)
-                        .items_center()
-                        .child(ic(g, 14.0, t.ink3))
-                        .child(txt(l, BODY, t.ink3)),
-                )
-                .child(issue_ring(t, x))
-                .child(number(t, x, BODY, t.ink3))
-                .child(cut(&x.title, BODY, t.ink))
-        };
-        body = body.child(
-            section(s, "Relations", "")
-                .children(by.into_iter().map(|x| rel(&icons::BLOCK, "Blocked by", x)))
-                .children(
-                    i.blocks
-                        .iter()
-                        .filter_map(|x| s.db.issue(x))
-                        .map(|x| rel(&icons::RIGHT, "Blocks", x)),
-                ),
-        );
-    }
+    body = body
+        .children(props::children(s, i))
+        .children(props::relations(s, i));
     body = body.child(activity(s, i));
     let input = text_input(&s.comment, BODY)
         .key("comment")
@@ -255,7 +216,7 @@ pub(super) fn line(s: &State, id: &str) -> El {
 
 /// A property with its value. Pressing it opens the choices.
 pub(super) fn prop_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
-    chip_in(s, key, name, g, txt(l, META_M, s.t.ink2), act)
+    chip_in(s, key, name, g, cut(l, META_M, s.t.ink2), act)
 }
 /// The same, still empty.
 pub(super) fn empty_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
@@ -273,46 +234,7 @@ fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
         .hover_fill(t.hover)
         .child(g)
         .child(l);
-    focusable(e.key(key).role("button").label(name).on_press(on(act)), t)
-}
-
-fn props(s: &State, i: &Issue) -> El {
-    let t = &s.t;
-    let chip = |p: Prop, g: El, l: &str| {
-        let act = Act::PropMenu(p, vec![i.id.clone()]);
-        prop_chip(s, format!("prop-{p:?}"), format!("{p:?}: {l}"), g, l, act)
-    };
-    let mut e = row()
-        .flex_wrap()
-        .gap(6.0)
-        .mt(14.0)
-        .child(chip(
-            Prop::Status,
-            issue_ring(t, i),
-            if i.canceled() {
-                "Canceled"
-            } else {
-                i.st.name()
-            },
-        ))
-        .child(chip(
-            Prop::Priority,
-            prio(t, i.prio),
-            PRIORITY[i.prio as usize],
-        ))
-        .child(chip(Prop::Who, badge(s, &i.who), s.db.name(&i.who)));
-    let late = i.due.as_ref().is_some_and(|d| d.day < s.db.timeline.today) && i.st != St::Done;
-    let ink = if late { t.needs.ink } else { t.ink3 };
-    let day = i.due.as_ref().map_or("Due date", |d| &d.label);
-    e = e.child(chip(Prop::Due, ic(&icons::CALENDAR, 14.0, ink), day));
-    if let Some(p) = s.db.project(&i.project) {
-        e = e.child(chip(Prop::Project, bead(t, p.bead), &p.name));
-    }
-    e.children(
-        i.labels
-            .iter()
-            .map(|l| tag(t, l).h(26.0).px(9.0).radius(6.0)),
-    )
+    focusable(e.max_w_full().min_w(0.0).key(key).role("button").label(name).on_press(on(act)), t)
 }
 
 /// What is done, what comes next, what is missing. `full` adds goal and place.

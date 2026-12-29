@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-const LOST: &str = "Menu closed. What it was for is no longer here.";
+pub(super) const LOST: &str = "Menu closed. What it was for is no longer here.";
 const OTHER: &str = "Menu closed. What it was for has just changed.";
 const UNDRAWN: &str = "Not counted. The menu was not in sight yet.";
 pub(super) const NO_RESULT: &str = "Not counted. That result is no longer here.";

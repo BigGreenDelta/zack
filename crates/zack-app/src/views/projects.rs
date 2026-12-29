@@ -581,7 +581,7 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let part = |share: f32, c| el().h(6.0).w(0.0).grow(share).fill(c);
     // Beside a panel in a small window how far it is matters more than its days.
     let tight = room.list() < TIGHT;
-    let days = (!tight).then(|| cut(format!("{}, {}", c.dates, c.note), num(BODY), t.ink3));
+    let days = (!tight).then(|| cut(format!("{}, {}", c.dates, left(c.to - s.db.timeline.today)), num(BODY), t.ink3));
     let head = col()
         .px(if tight { 16.0 } else { 24.0 })
         .pt(24.0)
@@ -618,7 +618,8 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         .pb(48.0)
         .child(head)
         .child(groups(s, cx, room.list()));
-    if !s.db.earlier.is_empty() {
+    let earlier = s.db.earlier();
+    if !earlier.is_empty() {
         e = e.child(
             row()
                 .h(32.0)
@@ -628,7 +629,8 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
                 .child(txt("Earlier", MEDIUM, t.ink2)),
         );
     }
-    e.children(s.db.earlier.iter().map(|c| {
+    e.children(earlier.into_iter().map(|c| {
+        let (done, all) = s.db.cycle_progress(&c.id);
         row()
             .h(36.0)
             .px(16.0)
@@ -637,8 +639,16 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             .child(cut(&c.name, MEDIUM, t.ink))
             .children((!tight).then(|| cut(&c.dates, num(BODY), t.ink3)))
             .child(gap())
-            .child(txt(&c.note, num(BODY), t.ink3))
+            .child(txt(format!("{done} of {all} done"), num(BODY), t.ink3))
     }))
+}
+/// How long something still runs.
+fn left(days: i32) -> String {
+    match days {
+        ..=0 => "last day".into(),
+        1 => "1 day left".into(),
+        n => format!("{n} days left"),
+    }
 }
 
 // ── Project page ───────────────────────────────────────────────────────────

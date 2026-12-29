@@ -7,6 +7,7 @@ pub mod issues;
 pub mod motion;
 pub mod overlays;
 pub mod projects;
+pub mod props;
 pub mod welcome;
 pub mod widgets;
 pub mod wiki;

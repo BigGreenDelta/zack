@@ -70,6 +70,9 @@ impl State {
                     .zip(edits)
                     .map(|(n, e)| (n, id, e.focused)),
             );
+            if self.props.adding == self.open {
+                all.push(("sub", id, self.props.sub.focused));
+            }
         }
         let c = &self.contacts;
         if self.on_contacts() {
@@ -132,6 +135,7 @@ impl State {
             Some(Overlay::Evidence) => any(&[&self.source_ref, &self.evidence]),
             Some(Overlay::Question { .. }) => any(&[&self.question]),
             Some(Overlay::Connect) => any(&[&self.server]),
+            Some(Overlay::Props(_)) => any(&[&self.props.find]),
             Some(_) => false,
             None => self.place_below().is_some(),
         }

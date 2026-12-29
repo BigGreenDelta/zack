@@ -197,7 +197,7 @@ impl State {
         let fields = [self.edited_issue(), self.edited_contact()];
         let mut fields: Vec<_> = fields.into_iter().flatten().collect();
         fields.extend(self.unfinished.iter().cloned());
-        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
+        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun,
             "dialogs": dialogs, "proofs": proofs, "fields": fields})
     }
 
@@ -228,7 +228,11 @@ impl State {
                     all.add(kind, &[&v.to_string()]);
                 }
             }
-            for (kind, of) in [("comment", "comments"), ("answer", "answers")] {
+            for (kind, of) in [
+                ("comment", "comments"),
+                ("answer", "answers"),
+                ("sub-issue", "begun"),
+            ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
                 }
@@ -316,6 +320,10 @@ impl State {
                 let words = words.as_str().unwrap_or_default();
                 to.entry(id.clone()).or_insert_with(|| TextEdit::new(words));
             }
+        }
+        for (id, words) in d["begun"].as_object().into_iter().flatten() {
+            let begun = self.props.begun.entry(id.clone());
+            begun.or_insert_with(|| words.as_str().unwrap_or_default().into());
         }
         if !typed(&self.comment)
             && let Some(words) = self.comments.remove(&self.comment_on)

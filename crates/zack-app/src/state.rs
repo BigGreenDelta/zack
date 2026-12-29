@@ -17,6 +17,7 @@ pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
 pub mod lists;
+pub mod props;
 mod shown;
 mod target;
 pub mod wiki;
@@ -244,6 +245,8 @@ pub enum Overlay {
         id: String,
     },
     Menu(Menu),
+    /// One property of one or many issues.
+    Props(props::Sheet),
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -280,6 +283,7 @@ pub enum Act {
     Unselect,
     Peek(String),
     PropMenu(Prop, Vec<String>),
+    Props(props::Do),
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -581,6 +585,7 @@ pub struct State {
     pub landing: Option<(String, Group)>,
     pub drop_on: Option<Group>,
     pub contacts: Contacts,
+    pub props: props::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -781,6 +786,7 @@ impl State {
             landing: None,
             drop_on: None,
             contacts: Contacts::default(),
+            props: props::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -1581,9 +1587,28 @@ impl State {
                 _ => Act::Move(ids, v),
             }
         });
+        let set = |f: fn(&Issue) -> &String| {
+            let mut all = ids.iter().filter_map(|id| self.db.issue(id));
+            all.any(|i| !f(i).is_empty())
+        };
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
         if p == Prop::Who && ids.iter().any(hidden) {
             self.only_me(&mut items);
+        }
+        let none = |glyph, text: &str, act| MenuItem {
+            glyph,
+            text: text.into(),
+            on: false,
+            act,
+        };
+        let nothing = String::new;
+        if p == Prop::Who && set(|i| &i.who) {
+            let act = Act::Assign(ids.to_vec(), nothing());
+            items.push(none(Glyph::Badge(nothing()), "Nobody", act));
+        }
+        if p == Prop::Project && set(|i| &i.project) {
+            let act = Act::Move(ids.to_vec(), nothing());
+            items.push(none(Glyph::Icon(&icons::PROJECT), "No project", act));
         }
         if p == Prop::Status {
             // What every one of them has already or can become.
@@ -1717,7 +1742,7 @@ impl State {
         use Overlay::*;
         let passing = matches!(
             self.dialog(),
-            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Theme | Keys)
+            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Props(_) | Theme | Keys)
         );
         let here = self.live.is_none() || !self.db.who.is_empty();
         let shut = self.welcome.is_some() || self.locked.is_some();
@@ -1736,6 +1761,7 @@ impl State {
             Act::PickTo(i) => Act::PickTo(id(i)),
             Act::Peek(i) => Act::Peek(id(i)),
             Act::PropMenu(p, i) => Act::PropMenu(p, all(i)),
+            Act::Props(x) => Act::Props(x.named(&self.db)),
             Act::Status(i, v) => Act::Status(all(i), v),
             Act::Priority(i, v) => Act::Priority(all(i), v),
             Act::Assign(i, v) => Act::Assign(all(i), v),
@@ -1775,6 +1801,7 @@ impl State {
         issue(&mut self.from);
         self.open.iter_mut().for_each(issue);
         self.inspector_of.iter_mut().for_each(issue);
+        self.props.adding.iter_mut().for_each(issue);
         match &mut self.ov {
             Some(Overlay::Peek { id }) => issue(id),
             Some(Overlay::Menu(m)) => match &mut m.about {
@@ -2087,6 +2114,7 @@ impl State {
         }
         self.follow_inspector();
         self.repair_contacts();
+        self.props_tidy();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
     /// where it is, and a new agent goes below.
@@ -2333,6 +2361,8 @@ impl State {
         if let Some(Overlay::Menu(m)) = &self.ov {
             // Only rows in sight are built, and a menu needs its row to stand beside.
             tx.scroll_into_view(m.anchor.clone());
+        } else if let Some(Overlay::Props(x)) = &self.ov {
+            tx.scroll_into_view(x.anchor.clone());
         } else if !beside
             && self.beside()
             && let Some(row) = self.cursor_row()
@@ -2386,6 +2416,10 @@ impl State {
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::Connect) => Some("server"),
             Some(Overlay::Question { .. }) => Some("question-input"),
+            Some(Overlay::Props(x)) => x.field(),
+            None if self.props.adding.is_some() && self.props.adding == self.open => {
+                Some("sub-title")
+            }
             _ => None,
         }
     }
@@ -3299,7 +3333,7 @@ impl State {
                     [] => return,
                     // The inspector shows one issue, and its menus stand at that one.
                     [one] if self.open.as_ref() == Some(one) => {
-                        (format!("prop-{p:?}"), self.db.called(one))
+                        (self.chip(p, one), self.db.called(one))
                     }
                     [one] if !self.sel.contains(one) => (format!("row-{one}"), self.db.called(one)),
                     [one] => (format!("bulk-{p:?}"), self.db.called(one)),
@@ -3309,6 +3343,7 @@ impl State {
                 let title = format!("{title}, {what}");
                 self.menu(About::Issues(p, ids), &title, &anchor, items);
             }
+            Act::Props(act) => self.props(act),
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
@@ -3385,7 +3420,10 @@ impl State {
                 if self.live.is_some() && !who.is_empty() && to.is_null() {
                     return self.warn(NO_PERSON, ToastAct::None);
                 }
-                let name = self.db.name(&who).to_string();
+                let name = match who.is_empty() {
+                    true => "nobody".to_string(),
+                    false => self.db.name(&who).to_string(),
+                };
                 let done = self.set(
                     &ids,
                     format!("assigned to {name}"),
@@ -3405,11 +3443,41 @@ impl State {
                 if self.live.is_some() && !p.is_empty() && to.is_null() {
                     return self.warn(NO_PROJECT, ToastAct::None);
                 }
-                let name = self
-                    .db
-                    .project(&p)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+                let project = self.db.project(&p);
+                let name = project.map_or("no project", |p| &p.name).to_string();
+                let product = project.is_some_and(|p| p.product);
+                // A sub-issue is always in the project of the issue above it.
+                let family = |id: &&String| {
+                    let i = self.db.issue(id);
+                    i.is_some_and(|i| i.project != p && !i.subs.is_empty())
+                };
+                if let Some(id) = ids.iter().find(family) {
+                    let why = format!(
+                        "{} has sub-issues. Take them out of it first.",
+                        self.db.called(id)
+                    );
+                    return self.warn(why, ToastAct::None);
+                }
+                // What belongs to the old project stays there.
+                let (mut patches, cycles) = (HashMap::new(), &self.db.cycles);
+                for i in ids.iter().filter_map(|id| self.db.issue(id)) {
+                    let mut patch = json!({"project": to});
+                    let theirs = |c: &Cycle| c.id == i.cycle && !c.project.is_empty();
+                    for (gone, field) in [
+                        (!i.milestone.is_empty(), "milestone"),
+                        (cycles.iter().any(theirs), "cycle"),
+                        (!i.parent.is_empty(), "parent"),
+                        (i.sided && !product, "side"),
+                    ] {
+                        if gone {
+                            patch[field] = Value::Null;
+                        }
+                    }
+                    patches.insert(i.id.clone(), patch);
+                }
+                let left: Vec<_> = ids.iter().filter_map(|id| self.db.issue(id)).collect();
+                let left = left.iter().map(|i| (i.parent.clone(), i.id.clone()));
+                let left: Vec<_> = left.filter(|x| !x.0.is_empty()).collect();
                 let done = self.set(
                     &ids,
                     format!("moved to {name}"),
@@ -3417,11 +3485,29 @@ impl State {
                     |_, _| format!("changed project to {name}"),
                     |i| {
                         i.project = p.clone();
+                        let patch = &patches[&i.id];
+                        for (field, at) in [
+                            ("milestone", &mut i.milestone),
+                            ("cycle", &mut i.cycle),
+                            ("parent", &mut i.parent),
+                        ] {
+                            if patch.get(field).is_some() {
+                                at.clear();
+                            }
+                        }
+                        i.sided &= product;
                     },
                 );
+                for (above, id) in left {
+                    if done.contains(&id)
+                        && let Some(i) = self.db.issue_mut(&above)
+                    {
+                        i.subs.retain(|x| *x != id);
+                    }
+                }
                 for id in done {
                     let r = self.remote(&id);
-                    self.send("issue.update", r, json!({"patch": {"project": to}}));
+                    self.send("issue.update", r, json!({"patch": patches[&id]}));
                 }
             }
             Act::Block(id, by) => {
@@ -4249,9 +4335,12 @@ impl State {
             target: d.target,
             goal: goal.clone(),
             product: d.kind == "produkt",
+            tier: d.kind.clone(),
+            started: false,
             from: self.db.timeline.today,
             to: day,
             ms: vec![],
+            undated: vec![],
             remote: self.live.is_some().then(|| Remote {
                 id: new.clone(),
                 rev: "0".into(),

@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::platform::context::{self, Entry};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
+use crate::state::props;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use rune::{El, Icon};
@@ -112,6 +113,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             prop(Glyph::Icon(&icons::CALENDAR), "Due date", "D", Prop::Due),
             prop(Glyph::Icon(&icons::PROJECT), "Project", "", Prop::Project),
         ]);
+        out.extend(props::rows(s, &ids));
     }
     if let [i] = found[..]
         && !i.draft
