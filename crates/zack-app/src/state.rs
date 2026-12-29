@@ -330,8 +330,6 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
-    /// The last day of a project, counted as in [`Timeline`].
-    Target(String, i32),
     /// Which one of these issues to open: title, anchor, issues.
     DueMenu(String, String, Vec<String>),
     Facts,
