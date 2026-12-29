@@ -920,36 +920,56 @@ fn apart(of: CrmKind, before: &Before, keep: &Row, gone: &Row) -> Row {
     }
     back
 }
-/// An import made `id`, somebody merged it into another record, and now the import is taken back. The
-/// other one stays, without what came to it from there.
+/// What became of a record of an import that somebody merged into another one, see [`unmix`].
+pub(super) enum Unmixed {
+    /// Nobody merged it.
+    Never,
+    /// Somebody wrote in it before, so it stays part of the other one.
+    Stays,
+    /// It is gone for good. The other record, if it changed by that, and its revision.
+    Gone(Option<(Id, i64)>),
+}
+/// An import made `id` and left it at `rev`, somebody merged it into another record, and now the import
+/// is taken back. The other one stays, without what came to it from there.
 pub(super) async fn unmix(
     tx: &mut Tx<'_>,
     workspace: Id,
     of: CrmKind,
-    id: Id,
-) -> Result<Option<(Id, i64)>, ErrorCode> {
+    (id, rev): (Id, i64),
+) -> Result<Unmixed, ErrorCode> {
     let (_, table) = table(of)?;
-    let found: Option<(Id, Value, Value, Value)> = sqlx::query_as(&format!(
-        "SELECT m.keep_id,m.before,to_jsonb(k),to_jsonb(g) FROM crm_merges m JOIN {table} k ON k.workspace_id=$1 AND k.id=m.keep_id
+    let found: Option<(Id, Id, Value, Value, Value)> = sqlx::query_as(&format!(
+        "SELECT m.id,m.keep_id,m.before,to_jsonb(k),to_jsonb(g) FROM crm_merges m JOIN {table} k ON k.workspace_id=$1 AND k.id=m.keep_id
          JOIN {table} g ON g.workspace_id=$1 AND g.id=m.gone_id
-         WHERE m.workspace_id=$1 AND m.gone_id=$2 AND m.undone_at IS NULL AND k.archived_at IS NULL"
+         WHERE m.workspace_id=$1 AND m.gone_id=$2 AND m.undone_at IS NULL"
     ))
     .bind(workspace)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let Some((keep, before, now, gone)) = found else {
-        return Ok(None);
+    let Some((merge, keep, before, now, gone)) = found else {
+        return Ok(Unmixed::Never);
     };
     let (before, now, gone): (Before, Row, Row) = (unjson(before)?, unjson(now)?, unjson(gone)?);
+    // The merge itself was the only change since.
+    if before.gone != rev + 1 {
+        return Ok(Unmixed::Stays);
+    }
+    // Nobody can take the merge back any more, or the record would be there again.
+    sqlx::query("UPDATE crm_merges SET undone_at=now() WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(merge)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     let mut back = apart(of, &before, &now, &gone);
     back.retain(|column, value| now.get(column) != Some(value));
-    if back.is_empty() {
-        return Ok(None);
+    if back.is_empty() || !blank(&now, "archived_at") {
+        return Ok(Unmixed::Gone(None));
     }
     let rev = write(tx, workspace, table, keep, &back).await?;
-    Ok(Some((keep, rev)))
+    Ok(Unmixed::Gone(Some((keep, rev))))
 }
 
 // ---- Ids inside of documents ----

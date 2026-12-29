@@ -1,6 +1,6 @@
 //! Taking a run back: what it made goes, what it changed is as it was. What somebody changed or needs
 //! since stays, and the run says so.
-use super::super::merge;
+use super::super::merge::{self, Unmixed};
 use super::blend::{STAGE, same};
 use super::settle::owns;
 use super::write::{dates, flatten, seen, table, touch, update};
@@ -106,13 +106,16 @@ pub(super) async fn advance(
             let why = match &row.was {
                 // Somebody removed it before, or made it one with another record.
                 None if row.gone() => {
-                    if let Some(kind) = owns(of)
-                        && let Some((id, rev)) =
-                            merge::unmix(tx, run.auth.workspace, kind, row.id).await?
-                    {
+                    let mixed = match owns(of) {
+                        Some(kind) => {
+                            merge::unmix(tx, run.auth.workspace, kind, (row.id, row.rev)).await?
+                        }
+                        None => Unmixed::Never,
+                    };
+                    if let Unmixed::Gone(Some((id, rev))) = mixed {
                         touch(tx, run.auth.workspace, frame, of, id, rev).await?;
                     }
-                    None
+                    matches!(mixed, Unmixed::Stays).then_some(ImportWhy::ChangedSince)
                 }
                 None if row.now_rev() != Some(row.rev) => Some(ImportWhy::ChangedSince),
                 Some(_) if seen.get(&row.id) != Some(&true) => Some(ImportWhy::ChangedSince),

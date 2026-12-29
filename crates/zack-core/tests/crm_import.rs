@@ -1882,6 +1882,57 @@ async fn our_own_id_brings_no_address_of_somebody_else() {
     }
 }
 
+/// What a person wrote into a record of a run stays when the run is taken back, also after a merge. And
+/// what went with the run does not come back with the merge.
+#[tokio::test]
+async fn a_merged_record_of_a_run_that_is_taken_back() {
+    for typed in [true, false] {
+        let w = World::new().await;
+        w.save(w.ada, "Ida", json!({"email": "ida@example.test"}))
+            .await
+            .unwrap();
+        let text = "Record ID|First name|Email|City\n902|I. Holm|holm@example.test|Kiel";
+        let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
+        let run = w.write(w.ada, &look).await;
+        if typed {
+            let phone = json!({"phone": "+49 999"});
+            w.save(w.bob, "I. Holm", phone).await.unwrap();
+        }
+        let of = async |name: &str| {
+            w.one(&format!(
+                "SELECT id,rev FROM contacts WHERE workspace_id=$1 AND name='{name}'"
+            ))
+            .await
+        };
+        let (keep, gone) = (of("Ida").await, of("I. Holm").await);
+        let merge = json!({"of": "contact", "keep": keep["id"], "expected": keep["rev"].to_string(),
+            "gone": gone["id"], "gone_expected": gone["rev"].to_string()});
+        w.call(w.ada, "crm.merge", merge).await.unwrap();
+        let undone = w.undo(w.ada, &run).await;
+        assert_eq!(has(&undone, "changed_since", ""), typed, "{undone}");
+        let ida = "SELECT emails,phone,city FROM contacts WHERE workspace_id=$1 AND name='Ida'";
+        let stays = match typed {
+            true => json!({"emails": ["holm@example.test"], "phone": "+49 999", "city": "Kiel"}),
+            false => json!({"emails": [], "phone": null, "city": null}),
+        };
+        assert_eq!(w.one(ida).await, stays);
+
+        let event = w
+            .one("SELECT id FROM audit_events WHERE workspace_id=$1 AND op='crm.merge'")
+            .await;
+        let back = w
+            .call(w.ada, "event.undo", json!({"event_id": event["id"]}))
+            .await;
+        assert_eq!(back.is_ok(), typed, "{back:?}");
+        let there = "SELECT name,phone FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL ORDER BY name";
+        let mut left = vec![json!({"name": "Ida", "phone": null})];
+        if typed {
+            left.push(json!({"name": "I. Holm", "phone": "+49 999"}));
+        }
+        assert_eq!(w.rows(there).await, left);
+    }
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]
