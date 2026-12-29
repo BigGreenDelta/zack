@@ -30,20 +30,23 @@ fn state(computer: &Computer) -> &'static str {
 /// What an agent wants or does at the screen there. A yes is said at the computers themselves.
 fn screen(token: &str, computer: &Computer, turn: &Turn) -> String {
     let (what, button) = match turn.state {
-        TurnState::Asks => ("asks for the screen", "No"),
-        TurnState::Looks => ("looks at the screen", "Stop"),
-        TurnState::Acts => ("uses the screen", "Stop"),
+        TurnState::Asks => (t!("screens.web_asks"), t!("screens.no")),
+        TurnState::Looks => (t!("screens.web_looks"), t!("screens.stop")),
+        TurnState::Acts => (t!("screens.web_acts"), t!("screens.stop")),
     };
     let time = turn.until.format("%Y-%m-%dT%H:%M:%SZ");
+    let who = t!(
+        "screens.web_on",
+        agent = esc(&turn.agent),
+        from = esc(&turn.from)
+    );
     let words = format!(
-        "<p><b>{} on {}</b><small>{what}, until <time datetime=\"{time}\">{}</time></small><small>{}</small></p>",
-        esc(&turn.agent),
-        esc(&turn.from),
+        "<p><b>{who}</b><small>{what} <time datetime=\"{time}\">{}</time></small><small>{}</small></p>",
         turn.until.format("%H:%M UTC"),
         esc(&turn.job)
     );
     let end = match turn.stopping {
-        true => "<small>Stop requested. That computer has not answered yet.</small>".into(),
+        true => format!("<small>{}</small>", t!("screens.web_stop_requested")),
         false => format!(
             "<form class=\"bar\" method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"computer\" value=\"{}\"><input type=\"hidden\" name=\"turn\" value=\"{}\"><button name=\"action\" value=\"stop\">{button}</button></form>",
             computer.id, turn.id

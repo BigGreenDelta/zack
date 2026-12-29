@@ -779,10 +779,13 @@ pub(crate) async fn start_login(
         return Ok(id);
     }
     let code_mail = Mail {
-        subject: &format!("{code} is your Zack code"),
+        subject: &t!("auth.is_your_zack_code", code = code),
         title: &code,
-        line: "Your code for Zack. It works once, for 10 minutes. Not you? Ignore this mail.",
-        button: link.as_ref().map_or("Open Zack", |_| "Sign in"),
+        line: t!("auth.your_code_for_zack"),
+        button: match link {
+            Some(_) => t!("actions.sign_in"),
+            None => t!("auth.open_zack"),
+        },
         link: link.as_deref().unwrap_or(&app.core.public_origin),
     };
     mail::send(app, id, &email, &code_mail);
@@ -1118,7 +1121,7 @@ async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem
     let id = start_login(&app, &parts, &input.email, input.workspace, next, None).await?;
     let body = serde_json::json!({
         "challenge_id": id, "expires_in": 600,
-        "message": "If this address has access, a code is on its way.",
+        "message": t!("auth.if_this_address_has_access"),
     });
     Ok(json(200, body.to_string()))
 }
@@ -1152,7 +1155,7 @@ async fn verify(State(app): AppRef, request: Request) -> Result<Response, Proble
     };
     let (actor, cookie) = finish_login(&app, &parts, secret).await.map_err(|code| {
         if code == ErrorCode::Unauthenticated {
-            Problem::new(code, "This code is wrong, used or expired.")
+            Problem::new(code, t!("auth.this_code_is_wrong_used"))
         } else {
             code.into()
         }

@@ -21,6 +21,7 @@ use crate::store::Legacy;
 use crate::theme::{Theme, Tokens};
 use rune::{Cx, El, HelpLook, Icon, Shape, Side, col, el, row};
 use widgets::*;
+use zack_i18n::worded;
 
 /// The mirrored dotted wordmark, read from the brand file so its geometry can never drift.
 const WORDMARK: &str = include_str!("../../../../docs/brand/wordmark.svg");
@@ -60,7 +61,7 @@ pub fn wordmark(t: &crate::theme::Tokens, height: f32, letter: bool) -> El {
     rune::canvas(s)
         .size(width, height)
         .role("image")
-        .label("Zack")
+        .label(t!("app.zack"))
 }
 
 /// Our own tooltip: the surface of every other overlay, small text, keys as caps.
@@ -147,8 +148,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let content = match s.screen {
         _ if s.locked.is_some() => empty(
             t,
-            "Workspace closed",
-            s.locked.as_deref().unwrap_or_default(),
+            t!("mod.workspace_closed"),
+            &worded(s.locked.as_deref().unwrap_or_default()),
             Some(
                 col()
                     .items_center()
@@ -158,7 +159,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         t,
                         Kind::Primary,
                         None,
-                        "Sign in again",
+                        t!("mod.sign_in_again"),
                         "",
                         Act::SignIn,
                     )),
@@ -168,16 +169,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Every workspace has at least you in it. Until then nothing can be said about it.
         _ if s.connecting() => {
             let title = if s.offline {
-                "No connection yet"
+                t!("mod.no_connection_yet")
             } else {
-                "Connecting"
+                t!("mod.connecting")
             };
-            empty(
-                t,
-                title,
-                "Your workspace shows up here as soon as the server answers.",
-                None,
-            )
+            empty(t, title, t!("mod.your_workspace_shows_up_here"), None)
         }
         Screen::Inbox => inbox::view(s, room),
         Screen::My | Screen::Issues => issues::view(s, cx, room),
@@ -254,8 +250,8 @@ fn notices_height(s: &State, width: f32) -> f32 {
     let old = s.legacy.iter();
     let old = old.map(|l| notice_height(&l.notice(), &how_to_read(l), 28.0, width));
     let agents = s.agents_open.as_deref().map(|text| {
-        let button = rune::text::measure(AGAIN, &[], MEDIUM, None).0 + 20.0;
-        notice_height(text, ONCE_MORE, button, width)
+        let button = rune::text::measure(&worded(AGAIN), &[], MEDIUM, None).0 + 20.0;
+        notice_height(&worded(text), &worded(ONCE_MORE), button, width)
     });
     old.chain(agents).sum::<f32>() + screens::height(s, width)
 }
@@ -287,19 +283,16 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
 }
 fn how_to_read(l: &Legacy) -> String {
     if l.unsent.is_none() {
-        return format!(
-            "Check the file and its read permissions, then restart Zack.\n{}",
-            l.path.display()
-        );
+        return t!("mod.check_the_file_and_its", display = l.path.display());
     }
-    format!("Read them with zack-app --unsent \"{}\"", l.path.display())
+    t!("mod.read_them_with_zack_app", display = l.path.display())
 }
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
 fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
     let hide = icon_button(
         t,
         &icons::X,
-        "Hide until the next start",
+        t!("mod.hide_until_the_next_start"),
         Act::HideLegacy(n),
     );
     notice(t, format!("legacy-{n}"), &l.notice(), how_to_read(l), hide)
@@ -308,8 +301,14 @@ const AGAIN: &str = "Try again";
 const ONCE_MORE: &str = "You approve once more in your browser.";
 /// The sign-in ended without a clear answer about the agents.
 fn agents_open(t: &Tokens, text: &str) -> El {
-    let again = button(t, Kind::Secondary, None, AGAIN, "", Act::SignIn);
-    notice(t, "agents-open".into(), text, ONCE_MORE.into(), again)
+    let again = button(t, Kind::Secondary, None, &worded(AGAIN), "", Act::SignIn);
+    notice(
+        t,
+        "agents-open".into(),
+        &worded(text),
+        worded(ONCE_MORE).into(),
+        again,
+    )
 }
 
 fn nav(
@@ -399,8 +398,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
                     mark.key("expand")
                         .hover_fill(t.hover)
                         .role("button")
-                        .label("Expand sidebar")
-                        .help("Expand sidebar")
+                        .label(t!("mod.expand_sidebar"))
+                        .help(t!("mod.expand_sidebar"))
                         .help_keys(["["])
                         .help_side(Side::Right)
                         .on_press(on(Act::Mini)),
@@ -419,13 +418,13 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .child(icon_button(
                 t,
                 &icons::PLUS,
-                "New issue, C",
+                t!("mod.new_issue_c"),
                 Act::New(String::new()),
             ))
             .child(icon_button(
                 t,
                 &icons::PANEL,
-                "Collapse sidebar, [",
+                t!("mod.collapse_sidebar"),
                 Act::Mini,
             ))
     });
@@ -446,17 +445,17 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         find.radius(16.0)
             .pl(9.0)
             .pr(7.0)
-            .child(txt("Search or run", BODY, t.ink3).grow(1.0))
+            .child(txt(t!("mod.search_or_run"), BODY, t.ink3).grow(1.0))
             .children(caps(t, "cmd K", false))
     };
     let find = find
         .key("search")
         .role("button")
-        .label("Search or run a command")
+        .label(t!("mod.search_or_run_a_command"))
         .on_press(on(Act::Palette));
     e = e.child(focusable(find, t));
     // Workspace.
-    let mut inbox = go(&icons::INBOX, "Inbox", "G I", Screen::Inbox);
+    let mut inbox = go(&icons::INBOX, t!("actions.inbox"), "G I", Screen::Inbox);
     if !d.inbox.is_empty() {
         let n = d.inbox.len();
         let count = row()
@@ -465,7 +464,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .justify_center()
             .fill(t.needs.solid)
             .role("status")
-            .label(format!("{n} waiting for you"));
+            .label(t!("mod.waiting_for_you", n = n));
         inbox = inbox.child(if mini {
             count
                 // Beside the icon, however wide the rail is.
@@ -496,10 +495,20 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         .mt(-2.0)
         .pt(2.0)
         .child(inbox)
-        .child(go(&icons::USER, "My Issues", "G M", Screen::My))
-        .child(go(&icons::ISSUES, "All Issues", "G A", Screen::Issues))
+        .child(go(&icons::USER, t!("actions.my_issues"), "G M", Screen::My))
+        .child(go(
+            &icons::ISSUES,
+            t!("actions.all_issues"),
+            "G A",
+            Screen::Issues,
+        ))
         .child(el().h(12.0))
-        .child(go(&icons::PROJECT, "Projects", "G P", Screen::Projects));
+        .child(go(
+            &icons::PROJECT,
+            t!("actions.projects"),
+            "G P",
+            Screen::Projects,
+        ));
     if !mini {
         for p in &d.projects {
             let active = s.screen == Screen::Projects && s.proj.as_ref() == Some(&p.id);
@@ -533,15 +542,25 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     }
     places = places
         .child(el().h(12.0))
-        .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
-        .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki));
+        .child(go(&icons::VIEWS, t!("actions.views"), "G V", Screen::Views))
+        .child(go(
+            &icons::WIKI,
+            t!("actions.wiki_memory"),
+            "G W",
+            Screen::Wiki,
+        ));
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
-    let agents = go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents);
+    let agents = go(
+        &icons::KEY,
+        t!("actions.agents_vault"),
+        "G K",
+        Screen::Agents,
+    );
     let mut theme = nav(
         s,
         mini,
         &icons::PALETTE,
-        "Theme",
+        t!("mod.theme"),
         "Shift V",
         false,
         Act::ThemePicker,
@@ -563,10 +582,13 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         let v = offer.version();
         let (words, label) = match offer {
             Offer::Restart(_) => (
-                "Restart to update",
-                format!("Restart to update to Zack {v}"),
+                t!("mod.restart_to_update"),
+                t!("mod.restart_to_update_to_zack", v = v),
             ),
-            Offer::Download(_) => ("Download update", format!("Zack {v} is ready, download it")),
+            Offer::Download(_) => (
+                t!("mod.download_update"),
+                t!("mod.zack_is_ready_download_it", v = v),
+            ),
         };
         let mut o = row()
             .key("update")
@@ -588,8 +610,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .role("button")
             .label(label)
             .help(match s.shell.update.why() {
-                Some(why) => format!("Zack {v} is ready. {why}"),
-                None => format!("Zack {v} is ready"),
+                Some(why) => t!("mod.zack_is_ready", v = v, why = why),
+                None => t!("update.zack_is_ready", v = v),
             })
             .on_press(take);
         e = e.child(focusable(o, t));
@@ -609,12 +631,12 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         o = if mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut("Sample data · Sign in", META, t.ink2))
+            o.child(cut(t!("mod.sample_data_sign_in_2"), META, t.ink2))
         };
         let o = o
             .role("button")
-            .label("Sample data. Sign in")
-            .help("Everything here is invented. Sign in to see your own workspace")
+            .label(t!("mod.sample_data_sign_in"))
+            .help(t!("mod.everything_here_is_invented_sign"))
             .on_press(on(Act::SignIn));
         e = e.child(focusable(o, t));
     }
@@ -628,18 +650,14 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .child(ic(&icons::OFF, 14.0, t.ink2));
         if !mini {
             let n = s.queued;
-            let queue = if n == 1 {
-                "1 change queued".into()
-            } else {
-                format!("{n} changes queued")
-            };
+            let queue = tn!("mod.changes_queued", n);
             o = o.child(cut(
                 if s.unconfirmed && n > 0 {
-                    format!("{n} unconfirmed · retrying")
+                    t!("mod.unconfirmed_retrying", n = n)
                 } else if n == 0 {
-                    "Offline".into()
+                    t!("mod.offline_2").into()
                 } else {
-                    format!("Offline, {queue}")
+                    t!("mod.offline", queue = queue)
                 },
                 META,
                 t.ink2,
@@ -658,10 +676,10 @@ fn presence(s: &State, mini: bool) -> El {
     let shown = if mini { 1 } else { 3 };
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
     let words = match (wait, work) {
-        (0, 0) => "All quiet".to_string(),
-        (w, 0) => format!("{w} waiting"),
-        (0, w) => format!("{w} working"),
-        (a, b) => format!("{a} waiting · {b} working"),
+        (0, 0) => t!("mod.all_quiet").to_string(),
+        (w, 0) => t!("mod.waiting", w = w),
+        (0, w) => t!("mod.working", w = w),
+        (a, b) => t!("mod.waiting_working", a = a, b = b),
     };
     // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
     // on the edges of their neighbors.
@@ -707,7 +725,7 @@ fn presence(s: &State, mini: bool) -> El {
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
     }
-    let label = format!("{work} working, {wait} waiting for you. Open team.");
+    let label = t!("mod.working_waiting_for_you_open", work = work, wait = wait);
     focusable(
         e.role("button")
             .label(label)

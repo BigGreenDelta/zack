@@ -15,27 +15,52 @@ const WIDE: f32 = 900.0;
 
 fn title(shown: &Shown<'_>) -> String {
     let turn = shown.turn;
-    let who = format!("{} on {}", turn.agent, turn.from);
-    let place = shown.on.unwrap_or("this computer");
+    let (agent, from) = (&turn.agent, &turn.from);
     let end = turn.until.with_timezone(&chrono::Local).format("%H:%M");
-    match (turn.state, turn.stopping) {
-        (TurnState::Asks, _) => format!("{who} wants to use the screen of {place}"),
-        (_, true) => format!("Stop requested. {place} has not answered yet"),
-        (TurnState::Looks, _) => format!("{who} looks at the screen of {place} until {end}"),
-        (TurnState::Acts, _) => format!("{who} uses the screen of {place} until {end}"),
+    // "This computer" stands in other forms in German, so each has a sentence of its own.
+    match (turn.state, turn.stopping, shown.on) {
+        (TurnState::Asks, _, Some(place)) => {
+            t!("screens.asks", agent = agent, from = from, place = place)
+        }
+        (TurnState::Asks, _, None) => t!("screens.asks_here", agent = agent, from = from),
+        (_, true, Some(place)) => t!("screens.stop_requested", place = place),
+        (_, true, None) => t!("screens.stop_requested_here").into(),
+        (TurnState::Looks, _, Some(place)) => {
+            t!(
+                "screens.looks",
+                agent = agent,
+                from = from,
+                place = place,
+                end = end
+            )
+        }
+        (TurnState::Looks, _, None) => {
+            t!("screens.looks_here", agent = agent, from = from, end = end)
+        }
+        (TurnState::Acts, _, Some(place)) => {
+            t!(
+                "screens.acts",
+                agent = agent,
+                from = from,
+                place = place,
+                end = end
+            )
+        }
+        (TurnState::Acts, _, None) => {
+            t!("screens.acts_here", agent = agent, from = from, end = end)
+        }
     }
 }
 /// What the person has to know beside it.
 fn more(shown: &Shown<'_>) -> String {
     let job = &shown.turn.job;
-    match (shown.turn.state, shown.on) {
-        (TurnState::Asks, _) => format!("{job}\nIt sees everything that is open there."),
-        (_, None) => format!("{job}\nEscape twice ends it, too."),
-        (TurnState::Acts, Some(_)) => {
-            format!("{job}\nWhat is said yes to on that computer does not count until it ends.")
-        }
-        (_, Some(_)) => job.clone(),
-    }
+    let note = match (shown.turn.state, shown.on) {
+        (TurnState::Asks, _) => t!("screens.sees_everything"),
+        (_, None) => t!("screens.escape_ends_it"),
+        (TurnState::Acts, Some(_)) => t!("screens.yes_does_not_count"),
+        (TurnState::Looks, Some(_)) => return job.clone(),
+    };
+    format!("{job}\n{note}")
 }
 fn buttons(s: &State, shown: &Shown<'_>) -> El {
     let t = &s.t;
@@ -43,7 +68,8 @@ fn buttons(s: &State, shown: &Shown<'_>) -> El {
     let end = Act::Screen(ScreenAct::Stop { on: on.clone(), id });
     let line = row().gap(8.0).items_center().flex_wrap();
     if shown.turn.state != TurnState::Asks {
-        let stop = || button(t, Kind::Primary, None, "Stop", "", end).key("screen-stop");
+        let stop =
+            || button(t, Kind::Primary, None, t!("screens.stop"), "", end).key("screen-stop");
         return line.children((!shown.turn.stopping).then(stop));
     }
     let hours = |text: &str, hours: u8| {
@@ -60,12 +86,35 @@ fn buttons(s: &State, shown: &Shown<'_>) -> El {
     };
     line.child(segment(
         t,
-        "How long",
-        vec![hours("1 hour", 1), hours("8 hours", 8)],
+        t!("screens.how_long"),
+        vec![
+            hours(t!("screens.one_hour"), 1),
+            hours(t!("screens.eight_hours"), 8),
+        ],
     ))
-    .child(button(t, Kind::Secondary, None, "Look only", "", yes(false)).key("screen-look"))
-    .child(button(t, Kind::Secondary, None, "Look and act", "", yes(true)).key("screen-act"))
-    .child(button(t, Kind::Quiet, None, "No", "", end).key("screen-no"))
+    .child(
+        button(
+            t,
+            Kind::Secondary,
+            None,
+            t!("screens.look_only"),
+            "",
+            yes(false),
+        )
+        .key("screen-look"),
+    )
+    .child(
+        button(
+            t,
+            Kind::Secondary,
+            None,
+            t!("screens.look_and_act"),
+            "",
+            yes(true),
+        )
+        .key("screen-act"),
+    )
+    .child(button(t, Kind::Quiet, None, t!("screens.no"), "", end).key("screen-no"))
 }
 fn wide(shown: &Shown<'_>, width: f32) -> bool {
     width >= WIDE || shown.turn.state != TurnState::Asks
@@ -75,12 +124,18 @@ fn buttons_width(shown: &Shown<'_>) -> f32 {
     let text = |text: &str| rune::text::measure(text, &[], MEDIUM, None).0;
     match shown.turn.state {
         TurnState::Asks => {
-            let hours = text("1 hour") + text("8 hours") + 2.0 * 18.0 + 6.0 + 2.0 * 2.0;
-            let words = text("Look only") + text("Look and act") + text("No");
+            let hours = text(t!("screens.one_hour"))
+                + text(t!("screens.eight_hours"))
+                + 2.0 * 18.0
+                + 6.0
+                + 2.0 * 2.0;
+            let words = text(t!("screens.look_only"))
+                + text(t!("screens.look_and_act"))
+                + text(t!("screens.no"));
             hours + words + 3.0 * 22.0 + 3.0 * 8.0
         }
         _ if shown.turn.stopping => 0.0,
-        _ => text("Stop") + 22.0,
+        _ => text(t!("screens.stop")) + 22.0,
     }
 }
 fn text_width(shown: &Shown<'_>, width: f32) -> f32 {
@@ -158,19 +213,19 @@ pub fn switch(s: &State) -> Option<El> {
     let act = Act::Screen(ScreenAct::Switch(!is_on));
     let note = match (turning, is_on) {
         (true, _) => {
-            "Zack gets what it needs, once. On a Mac two switches in System Settings follow, one after the other."
+            t!("screens.a_minute_first")
         }
         (_, true) => {
-            "Every job still asks you first, here and on your other computers. Escape twice ends it."
+            t!("screens.every_job_asks")
         }
         (_, false) => {
-            "They could look at this screen, click and type, one job at a time and only after your yes."
+            t!("screens.only_after_your_yes")
         }
     };
     let word = match (turning, is_on) {
-        (true, _) => "Turning on",
-        (_, true) => "On",
-        (_, false) => "Off",
+        (true, _) => t!("screens.turning_on"),
+        (_, true) => t!("screens.on"),
+        (_, false) => t!("screens.off"),
     };
     let line = row()
         .key("screen-switch")
@@ -182,7 +237,7 @@ pub fn switch(s: &State) -> Option<El> {
         .hover_fill(t.hover)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .role("switch")
-        .label("My agents may use this computer")
+        .label(t!("screens.may_use"))
         .checked(is_on)
         .child(checkbox(t, is_on))
         .child(
@@ -191,7 +246,7 @@ pub fn switch(s: &State) -> Option<El> {
                 .w(0.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(txt("My agents may use this computer", MEDIUM, t.ink))
+                .child(txt(t!("screens.may_use"), MEDIUM, t.ink))
                 .child(para(note, META, t.ink2)),
         )
         .child(txt(word, META, if is_on { t.ink } else { t.ink3 }));

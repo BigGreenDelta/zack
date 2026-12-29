@@ -126,7 +126,7 @@ impl Screens {
 }
 /// Runs `zack screen say`. Its words are for the person.
 fn run(word: &Value) -> Result<String, String> {
-    let missing = || "This app has no zack command beside it. Install Zack again.".to_owned();
+    let missing = || t!("screens.app_without_zack").to_owned();
     let cli = signin::cli().ok_or_else(missing)?;
     let mut command = signin::behind(cli);
     command
