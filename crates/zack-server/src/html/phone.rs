@@ -4,7 +4,10 @@
 use super::{home::*, *};
 use axum::extract::Query;
 use serde_json::json;
-use zack_core::access::{self, Why};
+use zack_core::{
+    access::{self, Why},
+    runner,
+};
 use zack_proto::{
     EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
     IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
@@ -155,22 +158,21 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
 // Forms
 
 /// Who can take an issue and where it can go: the field, the id and the name. What is chosen now is always among it.
-/// An agent says where it is and whether it can begin.
+/// An agent says where it is and whether it can take this one now, by the same rule as in the app.
 async fn choices(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    issue: Option<Id>,
     chosen: [&str; 2],
 ) -> Result<Vec<(String, Id, String)>, ErrorCode> {
-    sqlx::query_as(
-        "(SELECT 'assignee' AS field,a.id,a.name||' @'||a.handle||coalesce(', agent of '||o.name,'')||
-            CASE WHEN a.kind='agent' THEN coalesce(' · '||s.machine||' · '||s.state,' · offline') ELSE '' END AS name FROM actors a
+    let project = chosen[1].parse().ok();
+    let places = match issue.or(project) {
+        Some(_) => runner::places(tx, viewer, issue, project).await?,
+        None => vec![],
+    };
+    let mut all: Vec<(String, Id, String)> = sqlx::query_as(
+        "(SELECT 'assignee' AS field,a.id,a.name||' @'||a.handle||coalesce(', agent of '||o.name,'') AS name FROM actors a
           LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND o.id<>$2 AND a.kind='agent'
-          LEFT JOIN LATERAL (SELECT c.device_label AS machine,
-              CASE WHEN n.here AND s.state<>'idle' THEN 'working' WHEN n.here AND s.listener THEN 'ready' ELSE 'offline' END AS state
-            FROM agent_sessions s JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id
-            CROSS JOIN LATERAL (SELECT s.last_seen>now()-interval '90 seconds' AS here) n
-            WHERE s.workspace_id=a.workspace_id AND c.actor_id=a.id AND s.archived_at IS NULL AND c.revoked_at IS NULL
-            ORDER BY n.here AND s.state<>'idle' DESC,n.here AND s.listener DESC,s.last_seen DESC LIMIT 1) s ON true
           WHERE a.workspace_id=$1 AND (a.enabled AND a.archived_at IS NULL OR a.id::text=$3)
           ORDER BY a.id::text=$3 DESC,a.id=$2 DESC,coalesce(a.owner_id=$2,false) DESC,a.kind='agent',lower(a.name),a.id LIMIT 50)
          UNION ALL
@@ -184,11 +186,22 @@ async fn choices(
     .bind(chosen[1])
     .fetch_all(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    for (_, id, name) in &mut all {
+        if let Some(place) = places.iter().find(|place| place.agent == *id) {
+            *name = format!("{name} · {}", place.words());
+        }
+    }
+    Ok(all)
 }
 /// Assignee, project and priority, with what `form` has chosen.
-async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String, ErrorCode> {
-    let all = choices(tx, viewer, [&form.assignee, &form.project]).await?;
+async fn fields(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    issue: Option<Id>,
+    form: &Form,
+) -> Result<String, ErrorCode> {
+    let all = choices(tx, viewer, issue, [&form.assignee, &form.project]).await?;
     let select = |label: &str, field: &str, chosen: &str, options: &[(String, &str)]| {
         let mut out = Bounded::new(4_500);
         for (id, name) in options {
@@ -272,7 +285,7 @@ pub(super) async fn forms(
         "{form}{}</form><details{}><summary>Sort</summary>{form}<div class=\"moves\">{moves}</div></form>{form}{}<button name=\"action\" value=\"save\">Save</button></form></details>",
         button("done", "p", "Mark as done"),
         if status == "triage" { " open" } else { "" },
-        fields(tx, viewer, &now).await?
+        fields(tx, viewer, Some(id), &now).await?
     );
     Ok([sort, comment])
 }
@@ -477,7 +490,7 @@ async fn new_page(
         opening(app, caller, NEW),
         tagless(&form.title),
         tagless(&form.text.replace("\r\n", "\n")),
-        fields(&mut tx, &viewer, form).await?
+        fields(&mut tx, &viewer, None, form).await?
     );
     let extra = 6 * (form.title.len() + form.text.len());
     Ok(shell(status, "New issue", NEW, extra, &main))

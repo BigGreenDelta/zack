@@ -256,7 +256,8 @@ enum How {
     Text,
     /// Only these words have a counterpart.
     Words(&'static [&'static str]),
-    /// As labels, which have no order, no blanks around them and at most 180 characters.
+    /// As labels, which have no order, no blanks around them, at most 180 characters and no commas
+    /// between several.
     Labels,
 }
 use How::*;
@@ -461,7 +462,9 @@ fn held(how: &How, value: &Value, main: &Value, all: &[&Value]) -> bool {
         },
         Words(known) => value.as_str().is_some_and(|w| known.contains(&w)),
         Labels => value.as_array().is_some_and(|tags| {
-            let clean = |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180;
+            let one = |t: &str| super::rest::several(t).is_empty();
+            let clean =
+                |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180 && one(t);
             let tags: Vec<_> = tags
                 .iter()
                 .map(|t| t.as_str().unwrap_or_default())
@@ -1232,79 +1235,7 @@ fn scrub(value: &mut Value) -> u64 {
     }
 }
 fn censor(text: &str) -> (String, u64) {
-    const PREFIXES: &[&str] = &[
-        "zk_",
-        "sk-",
-        "sk_",
-        "rk_",
-        "xoxa-",
-        "xoxb-",
-        "xoxp-",
-        "xoxe",
-        "xapp-",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "ghu_",
-        "github_pat_",
-        "glpat-",
-        "npm_",
-        "re_",
-        "AKIA",
-        "eyJ",
-        "whsec_",
-    ];
-    let part =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=');
-    let (mut out, mut found) = (String::with_capacity(text.len()), 0);
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(tail) = rest.strip_prefix("-----BEGIN ")
-            && tail
-                .lines()
-                .next()
-                .is_some_and(|l| l.contains("PRIVATE KEY"))
-        {
-            let end = tail.find("-----END ").map_or(tail.len(), |n| {
-                n + tail[n..].find('\n').unwrap_or(tail.len() - n)
-            });
-            out.push_str(REMOVED);
-            found += 1;
-            rest = &tail[end..];
-            continue;
-        }
-        // The password in an address: scheme://name:password@host.
-        if let Some(tail) = rest.strip_prefix("://") {
-            let end = tail
-                .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '`'))
-                .unwrap_or(tail.len());
-            if let Some((name, _)) = tail[..end]
-                .rsplit_once('@')
-                .and_then(|(login, _)| login.split_once(':'))
-                .filter(|(_, password)| !password.is_empty())
-            {
-                let at = tail[..end].rfind('@').unwrap_or(end);
-                out.push_str(&format!("://{name}:{REMOVED}"));
-                found += 1;
-                rest = &tail[at..];
-                continue;
-            }
-        }
-        let word = out.chars().next_back().is_some_and(char::is_alphanumeric);
-        if !word && let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(**p)) {
-            let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
-            if end >= prefix.len() + 16 {
-                out.push_str(REMOVED);
-                found += 1;
-                rest = &rest[end..];
-                continue;
-            }
-        }
-        let next = rest.chars().next().map_or(0, char::len_utf8);
-        out.push_str(&rest[..next]);
-        rest = &rest[next..];
-    }
-    (out, found)
+    zack_proto::secrets::censor(text, REMOVED)
 }
 
 #[cfg(test)]

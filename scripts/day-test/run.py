@@ -1041,7 +1041,10 @@ class Side(Shop):
         self.allow(name, "--client", client)
 
     def folder(self, number):
-        return self.repo.with_name(f"{self.repo.name}.zack") / f"z-{number}"
+        """The newest one. Work that comes back never goes into a folder that holds something else."""
+        folders = self.repo.with_name(f"{self.repo.name}.zack")
+        more = [int(one.name.rpartition("-")[2]) for one in folders.glob(f"z-{number}-*")]
+        return folders / (f"z-{number}-{max(more)}" if more else f"z-{number}")
 
     def works(self, number):
         """The mark of the client that this computer has at work for the issue now."""
@@ -1053,7 +1056,8 @@ class Side(Shop):
 class Relay:
     """An issue that goes from one computer to the other."""
 
-    def __init__(self, day, first="claude", second="claude"):
+    def __init__(self, day, first="claude", second="claude", steps=None):
+        """`steps` says what the first client does, once both sides and the number are known."""
         self.day = day
         name = f"relay-{uuid.uuid4().hex[:8]}"
         self.origin = day.dir.resolve() / name
@@ -1069,7 +1073,7 @@ class Relay:
             subprocess.run(["git", "-C", str(seed), *words.split()], check=True)
         self.a = Side(day, day.a, project, self.origin, name, first)
         self.b = Side(day, day.b, project, self.origin, name, second)
-        issue = self.a.issue(lambda number, folder: [{"think": 300}])
+        issue = self.a.issue(lambda number, folder: steps(self, number) if steps else [{"think": 300}])
         self.id, self.number = issue["id"], issue["number"]
         self.begins(self.a)
 
@@ -1080,13 +1084,37 @@ class Relay:
         """All that a person does."""
         self.day.owner("issue.update", {"id": self.id, "expected": self.a.get(self.id)["rev"], "patch": {"assignee": side.agent}})
 
-    def files(self, side):
-        folder = side.folder(self.number)
+    def files(self, side, folder=None):
+        folder = folder or side.folder(self.number)
         found = (p for p in folder.rglob("*") if p.is_file() and ".git" not in p.relative_to(folder).parts)
         return {str(p.relative_to(folder)): p.read_bytes() for p in found}
 
     def notes(self):
         return [n["body"] for n in self.a.get(self.id)["comments"]["items"]]
+
+    def says(self, words, count):
+        """The newest line about where the work comes from. It is there once the client is at work."""
+        until(f"line {count} on the issue", lambda: len(self.notes()) >= count)
+        if len(self.notes()) != count or words not in self.notes()[-1]:
+            raise Wrong(f"the issue says {self.notes()}, and not {words!r} as number {count}")
+
+    def talks(self, clients):
+        """What each client did so far can be read by whoever goes on, whatever wrote it down."""
+        if "The conversation goes along: " not in self.notes()[-1]:
+            raise Wrong(f"the issue does not say that the conversation went along: {self.notes()[-1]}")
+        said = self.day.owner("talk.read", {"issue": self.id})
+        words = [step["text"] for step in said["steps"] if step["kind"] == "agent"]
+        if len(words) < len(clients) or any("Zack: " in text for text in words):
+            raise Wrong(f"{clients} said {said}")
+
+    def came(self, side):
+        """The new folder stands exactly on a commit that went through the remote."""
+        head = subprocess.run(["git", "-C", str(side.folder(self.number)), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        there = subprocess.run(["git", "-C", str(self.origin), "for-each-ref", "--format=%(refname)", f"--points-at={head}",
+                                "refs/heads/zack"], check=True, capture_output=True, text=True).stdout
+        if not there.strip():
+            raise Wrong(f"{side.machine.who} works on {head}, and nobody handed that over")
 
     def once(self, side):
         """Its client is the only one for this issue, and stays the only one."""
@@ -1114,15 +1142,17 @@ def relays(day, clients):
         (folder / f"new {n}.bin").write_bytes(os.urandom(3000))
         (folder / "price").write_text(f"{n}.99\r\n")
         (folder / "old").unlink(missing_ok=True)
-        dirty = relay.files(here)
+        dirty, stand = relay.files(here), relay.a.get(relay.id)["stand"]
         relay.pick(there)
         relay.begins(there)
-        if relay.files(there) != dirty or relay.files(here) != dirty:
+        if relay.files(there) != dirty or relay.files(here, folder) != dirty:
             raise Wrong(f"hop {n} to {client}: the files are not the same")
-        if relay.a.get(relay.id)["stand"]["open"] != "Mind the cents":
+        relay.came(there)
+        now = relay.a.get(relay.id)["stand"]
+        if not now["open"].startswith("Mind the cents") or stand and now["open"] == stand["open"]:
             raise Wrong(f"hop {n}: {clients[n - 1]} wrote no Stand")
-        if len(relay.notes()) != n or "with the files of the handover at" not in "".join(relay.notes()[-1:] + relay.notes()[:1]):
-            raise Wrong(f"hop {n}: the issue says {relay.notes()}")
+        relay.says("with the files of the handover at", n)
+        relay.talks(clients[:n])
         relay.once(there)
         here, there = there, here
     relay.close()
@@ -1150,18 +1180,20 @@ def handover_goes_wrong(day):
     cards = lambda: json.dumps(day.owner("inbox.list", {}))
     # The files cannot go. The work goes on with the notes, and the person reads where the files are.
     relay.a.git("remote", "set-url", "origin", str(relay.origin) + "-gone")
-    (relay.a.folder(relay.number) / "new").write_text("x")
+    old = relay.a.folder(relay.number)
+    (old / "new").write_text("x")
     relay.pick(relay.b)
     relay.once(relay.b)
-    where = str(relay.a.folder(relay.number))
-    if where not in cards() or "from the notes only, no files" not in relay.notes()[0]:
-        raise Wrong(f"nobody says that the files stayed: {relay.notes()}")
-    if (relay.b.folder(relay.number) / "new").exists() or not (relay.a.folder(relay.number) / "new").exists():
+    relay.says("from the notes only, no files", 1)
+    if str(old) not in cards():
+        raise Wrong("nobody says that the files stayed")
+    if (relay.b.folder(relay.number) / "new").exists() or not (old / "new").exists():
         raise Wrong("the files are not where the card says")
     relay.close()
 
     relay = Relay(day)
-    (relay.a.folder(relay.number) / "new").write_text("x")
+    old = relay.a.folder(relay.number)
+    (old / "new").write_text("x")
     relay.pick(relay.b)
     branch = relay.origin / f"refs/heads/zack/z-{relay.number}"
     until("the push", branch.exists)
@@ -1169,13 +1201,15 @@ def handover_goes_wrong(day):
     time.sleep(1)
     day.a.listen()
     relay.once(relay.b)
-    if relay.files(relay.b) != relay.files(relay.a):
+    if relay.files(relay.b) != relay.files(relay.a, old):
         raise Wrong("the files are not the same after a crash")
     # Back, and once more, before the first one is through.
     for side in (relay.a, relay.b, relay.a):
         relay.pick(side)
         time.sleep(1)
     relay.once(relay.a)
+    if relay.files(relay.a) != relay.files(relay.b):
+        raise Wrong("the files are not the same after three picks")
     # Without the consent of the person nothing starts there.
     relay.b.press("off", "connection")
     relay.pick(relay.b)
@@ -1193,8 +1227,73 @@ def handover_goes_wrong(day):
     relay.b.press("on", "project")
     relay.pick(relay.a)
     relay.once(relay.a)
-    if relay.files(relay.a) != relay.files(relay.b):
+    if relay.files(relay.a) != relay.files(relay.b, folder) or not (relay.a.folder(relay.number) / "late").exists():
         raise Wrong("the files of a stopped client stayed behind")
+    relay.close()
+
+
+@case("claude")
+def handover_by_its_own_wish(day):
+    """An agent asks to give its work away. It goes on with it until its person says yes, and then it goes like after a pick."""
+    card = str(uuid.uuid4())
+
+    def asks(relay, number):
+        issue, = [i["id"] for i in day.owner("issue.list", {"filter": {"project": relay.a.project}})["items"] if i["number"] == number]
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+        return [relay.a.zack_step("request.handoff", {
+            "id": card, "issue": issue, "gives_issue": True, "target": relay.b.agent, "domain": "code", "need": "Go on",
+            "reason": "Nothing left here", "success": "It is handed in", "form": "text", "deadline": soon}), {"think": 300}]
+
+    relay = Relay(day, steps=asks)
+    old = relay.a.folder(relay.number)
+    until("the card", lambda: (day.request(card) or {}).get("state") == "pending_release")
+    (old / "new").write_text("x")
+    relay.once(relay.a)
+    if relay.a.get(relay.id)["assignee"] != relay.a.agent or (relay.origin / f"refs/heads/zack/z-{relay.number}").exists():
+        raise Wrong("it went away before anybody said yes")
+    day.owner("request.answer", {"id": card, "expected": day.request(card)["rev"], "reply": {"type": "approve"}})
+    relay.once(relay.b)
+    if relay.files(relay.b) != relay.files(relay.a, old):
+        raise Wrong("the files are not the same")
+    relay.came(relay.b)
+    relay.close()
+
+
+@case("claude")
+def handover_keeps_what_is_there(day):
+    """Whoever gets work back finds the own folder as it was, and the work in a new one. A person can have it too."""
+    relay = Relay(day)
+    first = relay.a.folder(relay.number)
+    (first / "price").write_text("2.00\n")
+    relay.pick(relay.b)
+    relay.once(relay.b)
+    # Somebody goes on in the old folder, and so does the other agent in the new one.
+    (first / "price").write_text("mine\n")
+    (first / "own").write_text("mine\n")
+    mine = relay.files(relay.a, first)
+    (relay.b.folder(relay.number) / "price").write_text("3.00\n")
+    relay.pick(relay.a)
+    relay.once(relay.a)
+    second = relay.a.folder(relay.number)
+    if second == first or relay.files(relay.a, first) != mine:
+        raise Wrong(f"the folder with work of its own is not as it was: {first}")
+    if (second / "price").read_text() != "3.00\n" or (second / "own").exists():
+        raise Wrong("the work did not come back as it was")
+    relay.came(relay.a)
+    # To a person. Nothing starts, the files are on the remote, and the issue has a Stand of this hour.
+    (second / "last").write_text("x")
+    stand = relay.a.get(relay.id)["stand"]
+    owner = day.owner("directory", {"actor": day.a.agent["actor"]})["items"][0]["owner"]
+    day.owner("issue.update", {"id": relay.id, "expected": relay.a.get(relay.id)["rev"],
+                               "patch": {"assignee": owner}})
+    until("the end of the client", lambda: not relay.a.works(relay.number))
+    until("the Stand", lambda: relay.a.get(relay.id)["stand"] != stand)
+    pushed = lambda: subprocess.run(["git", "-C", str(relay.origin), "log", "--all", "--format=%h", "--", "last"],
+                                    capture_output=True, text=True).stdout.strip()
+    until("the files on the remote", pushed)
+    time.sleep(6)
+    if relay.a.works(relay.number) or relay.b.works(relay.number):
+        raise Wrong("an agent goes on with the work of a person")
     relay.close()
 
 
@@ -1202,19 +1301,19 @@ def handover_goes_wrong(day):
 def handover_from_a_closed_laptop(day):
     """The old computer says nothing any more. When it comes back it hears that the work is elsewhere."""
     relay = Relay(day)
-    (relay.a.folder(relay.number) / "new").write_text("x")
+    old = relay.a.folder(relay.number)
+    (old / "new").write_text("x")
     clients = relay.a.clients(relay.number)
     day.a.kill()
     relay.pick(relay.b)
     relay.begins(relay.b, 240)
-    if "from the notes only, no files" not in relay.notes()[0]:
-        raise Wrong(f"the issue says {relay.notes()}")
+    relay.says("from the notes only, no files", 1)
     if not set(clients) & set(relay.a.clients(relay.number)):
         raise Wrong("this proves nothing, the old client ended by itself")
     day.a.listen()
     until("the end of the old client", lambda: not set(clients) & set(relay.a.clients(relay.number)))
     relay.once(relay.b)
-    if not (relay.a.folder(relay.number) / "new").exists():
+    if not (old / "new").exists():
         raise Wrong("a file of the old computer is gone")
     relay.close()
 

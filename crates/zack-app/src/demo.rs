@@ -34,7 +34,6 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         on: s(on),
         machine: s(machine),
         wake: s(wake),
-        here: true,
         access: s(access),
         target: None,
         heard: None,
@@ -947,7 +946,7 @@ fn inbox() -> Vec<Ask> {
             ],
             keys: vec![KeyAsk {
                 name: s("payments/STRIPE_RESTRICTED_KEY"),
-                right: s("It may call api.stripe.com. It never sees this key."),
+                right: s("codex-hetzner can call api.stripe.com without seeing the key."),
                 on: true,
             }],
             remote: None,
@@ -1000,7 +999,7 @@ fn inbox() -> Vec<Ask> {
             asked: s("leo"),
             at: s("41m"),
             q: s("Give hermes-fra the preview deploy keys?"),
-            cx: s("It uses them for the first preview deploy. hermes-fra may use these keys."),
+            cx: s("It uses them for the first preview deploy."),
             key: s(""),
             collection: s(""),
             suggested: None,
@@ -1008,17 +1007,17 @@ fn inbox() -> Vec<Ask> {
             keys: vec![
                 KeyAsk {
                     name: s("deploy/CLOUDFLARE_API_TOKEN"),
-                    right: s("It may call api.cloudflare.com. It never sees this key."),
+                    right: s("hermes-fra can call api.cloudflare.com without seeing the key."),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/NEON_BRANCH_KEY"),
-                    right: s("It receives this value."),
+                    right: s("hermes-fra receives the key."),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/SENTRY_AUTH_TOKEN"),
-                    right: s("It receives this value."),
+                    right: s("hermes-fra receives the key."),
                     on: true,
                 },
             ],
@@ -1128,6 +1127,7 @@ fn pages() -> Vec<Page> {
             id: s("webhooks"),
             name: s("Stripe webhooks"),
             parent: Some(s("payments")),
+            part_of: Some(s("payments")),
             editor: s("claude-macbook, 4m ago"),
             md: s(r#"Stripe calls `POST /hooks/stripe`. We check the `Stripe-Signature` header against the raw body and answer within 2 seconds.
 
@@ -1159,6 +1159,7 @@ The work happens in {Z-42}. Background: [[payments]].
             id: s("refunds"),
             name: s("Refund policy"),
             parent: Some(s("payments")),
+            part_of: Some(s("payments")),
             editor: s("Jonas, 6d ago"),
             md: s(r#"Full refunds within 14 days, no questions. After that the shop decides.
 

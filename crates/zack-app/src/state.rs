@@ -608,6 +608,9 @@ pub struct State {
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
+    /// Where the agents are, and what about.
+    places: Vec<zack_proto::runner::Place>,
+    placing: Option<sync::Asked>,
     pub draft: Draft,
     /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
     laid: Vec<Value>,
@@ -800,6 +803,8 @@ impl State {
             awaiting_proof: vec![],
             refused_proof: None,
             proof: None,
+            places: vec![],
+            placing: None,
             draft: draft(),
             laid: vec![],
             brought: false,
@@ -1498,7 +1503,7 @@ impl State {
             Prop::Who => (
                 "Assign to",
                 self.helpers()
-                    .map(|w| item(Glyph::Badge(w.id.clone()), &d.place(w), &w.id))
+                    .map(|w| item(Glyph::Badge(w.id.clone()), &self.placed(w), &w.id))
                     .collect(),
             ),
             Prop::Project => (
@@ -1547,6 +1552,56 @@ impl State {
             ),
         }
     }
+    /// An agent with where it is and whether it can take this now, as far as the server said so.
+    fn placed(&self, w: &Who) -> String {
+        let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
+        let place = self.places.iter().find(|p| is(p.agent.to_string()));
+        place.map_or(w.name.clone(), |p| format!("{} · {}", w.name, p.words()))
+    }
+    /// Asks where the agents are as long as somebody chooses between them.
+    pub(crate) fn find_places(&mut self) {
+        let want = match &self.ov {
+            Some(Overlay::Menu(m)) => match (&m.about, m.items.first().map(|i| &i.act)) {
+                (About::Issues(Prop::Who, ids), _) => match &ids[..] {
+                    [one] => self.db.issue(one).and_then(|i| i.remote.as_ref()),
+                    _ => None,
+                }
+                .map(|r| sync::Asked::Issue(r.id.clone())),
+                (_, Some(Act::DraftSet(Prop::Who, _))) => {
+                    let project = self.db.projects.iter().find(|p| p.id == self.draft.project);
+                    let project = project.and_then(|p| p.remote.as_ref());
+                    project.map(|r| sync::Asked::Project(r.id.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if want != self.placing {
+            self.places.clear();
+            if let Some(live) = &mut self.live {
+                live.places(want.clone());
+            }
+            self.placing = want;
+        }
+    }
+    /// The names in the open menu, after an answer.
+    fn name_places(&mut self) {
+        let Some(Overlay::Menu(m)) = &self.ov else {
+            return;
+        };
+        let name = |item: &MenuItem| {
+            let Glyph::Badge(id) = &item.glyph else {
+                return None;
+            };
+            self.db.person(id).map(|w| self.placed(w))
+        };
+        let names: Vec<_> = m.items.iter().map(name).collect();
+        if let Some(Overlay::Menu(m)) = &mut self.ov {
+            for (item, name) in m.items.iter_mut().zip(names) {
+                item.text = name.unwrap_or(std::mem::take(&mut item.text));
+            }
+        }
+    }
     /// People, and the agents that are here.
     fn helpers(&self) -> impl Iterator<Item = &Who> {
         let d = &self.db;
@@ -1584,6 +1639,17 @@ impl State {
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
         if p == Prop::Who && ids.iter().any(hidden) {
             self.only_me(&mut items);
+        }
+        if p == Prop::Status {
+            // What every one of them has already or can become.
+            let all = |to| {
+                let mut found = ids.iter().filter_map(|id| self.db.issue(id));
+                found.all(|i| i.stored == to || self.db.takes(i, to))
+            };
+            items.retain(|m| match &m.act {
+                Act::Status(_, st) => st.writes().is_some_and(all),
+                _ => true,
+            });
         }
         (title, items)
     }
@@ -2348,6 +2414,9 @@ impl State {
         {
             tx.scroll_into_view(row);
         }
+        if rows != self.layout() {
+            tx.scroll_into_view("tab-on");
+        }
         self.arm(tx);
         crate::platform::links::poll(self, tx);
     }
@@ -2430,6 +2499,7 @@ impl State {
         self.offer_proof();
         self.offer_conflict();
         self.follow_menu(heard, tx);
+        self.find_places();
         self.after_caret(caret, tx);
         changed |= self.keep_hint();
         if self.newcomer != newcomer {
@@ -2665,6 +2735,12 @@ impl State {
                 sync::News::Found(..) if self.locked.is_some() => {}
                 sync::News::Found(query, hits) => self.found = (query, hits),
                 sync::News::Warn(text) => self.warn(text, ToastAct::None),
+                sync::News::Places(about, places) => {
+                    if self.placing.as_ref() == Some(&about) {
+                        self.places = places;
+                        self.name_places();
+                    }
+                }
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);
@@ -2807,7 +2883,6 @@ impl State {
                     on: String::new(),
                     machine: "Mac Studio".into(),
                     wake: "Instantly".into(),
-                    here: true,
                     access: "issues".into(),
                     target: None,
                     heard: None,
@@ -3891,11 +3966,7 @@ impl State {
                 self.brought = false;
                 self.draft = draft();
                 self.draft.title = TextEdit::new(title);
-                self.draft.project = self
-                    .proj
-                    .clone()
-                    .or_else(|| self.db.projects.first().map(|p| p.id.clone()))
-                    .unwrap_or_default();
+                self.draft.project = self.proj.clone().unwrap_or_default();
                 self.draft.who = self.db.me.clone();
                 self.ov = Some(Overlay::NewIssue);
             }
@@ -4423,6 +4494,14 @@ impl State {
             keys: "",
             act: Act::Due(ids, Some(d)),
         })
+    }
+    /// Whether there is glass to turn: the system can draw it and the look on screen has some.
+    pub fn can_glass(&self) -> bool {
+        let own = match &self.t.file {
+            Some(look) => look.sheet.glass > 0,
+            None => self.t.theme == Theme::Glass,
+        };
+        self.shell.glass.can() && (own || self.t.glass > 0)
     }
     /// The text of the palette changed. The rows we know come at once, the server's follow.
     pub fn palette_typed(&mut self) {

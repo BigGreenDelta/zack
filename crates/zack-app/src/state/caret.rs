@@ -44,8 +44,6 @@ pub(super) enum Place {
     /// A field of the issue, contact, note, page or question with this ID.
     Field(&'static str, String),
     Block(Spot),
-    /// Picked blocks of a page. The next letter takes their place.
-    Picked,
     /// A field of a dialog.
     Dialog,
 }
@@ -120,7 +118,7 @@ impl State {
         match place {
             Place::Field(name, id) => self.fields().iter().any(|f| f.0 == *name && f.1 == id),
             Place::Dialog => false,
-            _ => self.screen == Screen::Wiki && self.stands_in_page(place),
+            Place::Block(s) => self.screen == Screen::Wiki && self.stands_in_page(*s),
         }
     }
     /// The caret stands in a field that is on screen.

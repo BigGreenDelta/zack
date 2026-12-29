@@ -15,6 +15,7 @@ use crate::{
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
     receipt::{EARLIER, RECEIPT, Receipt, State, What},
+    runner,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -184,9 +185,12 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         (summary(&reports, &cleaned, &skills), runner)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
-    for Line { name, ok, text, .. } in &lines {
+    for line in &lines {
+        let Line { name, ok, text, .. } = line;
+        // The app shows this in a line of a few words. What was cleaned up stands in the terminal.
+        let brief = text.replacen(&line.removed, "", 1);
         say(
-            json!({"event":"client","name":name,"ok":ok,"text":text}),
+            json!({"event":"client","name":name,"ok":ok,"text":brief}),
             format!("  {name:width$}  {text}"),
         )?;
     }
@@ -290,6 +294,7 @@ async fn same_person(
         let _lock = store.lock_clients().await?;
         end_listener(store, &Receipt::of(store)?, &old, &options.homes).await?
     };
+    problems.extend(unfinished(store, Some(&old)).await);
     let ended = revoke(&store.load(&old)?).await;
     store.update(&old, Profile::clear_credentials).await?;
     problems.extend(ended.err().map(|e| {
@@ -315,6 +320,8 @@ struct Line {
     name: &'static str,
     ok: bool,
     text: String,
+    /// The part of `text` that says what was cleaned up.
+    removed: String,
     /// It starts Zack from its next start on.
     new: bool,
     connected: bool,
@@ -386,12 +393,16 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             }
             let removed = mine().map(|r| r.removed).sum::<usize>()
                 + cleaned().map(|c| c.removed).sum::<usize>();
-            match removed {
-                0 => {}
-                1 => parts.push("1 old entry removed".into()),
-                n => parts.push(format!("{n} old entries removed")),
-            }
-            let mut text = parts.join(", ");
+            let removed = match removed {
+                0 => String::new(),
+                1 => "1 old entry removed".into(),
+                n => format!("{n} old entries removed"),
+            };
+            let removed = match parts.is_empty() || removed.is_empty() {
+                true => removed,
+                false => format!(", {removed}"),
+            };
+            let mut text = parts.join(", ") + &removed;
             let skill = format!("{name} skill");
             let own = skills.iter().filter(|r| r.name == skill && !r.ok());
             let useful = connected && old.is_empty();
@@ -409,6 +420,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 name,
                 ok: ok && (useful || !connected),
                 text,
+                removed,
                 new: useful && changed,
                 connected: useful,
             }
@@ -437,7 +449,7 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
 pub struct Left {
     /// Something is still there that has to go.
     pub stays: bool,
-    /// A listener is part of that.
+    /// A listener or what it started is part of that.
     pub listener: bool,
 }
 /// Everything but Zack's own folder. Callers hold the `lock_clients` lock.
@@ -458,6 +470,13 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             };
             commands::print_line(&text)?;
         }
+    }
+    if let Some(text) = unfinished(store, None).await {
+        left = Left {
+            stays: true,
+            listener: true,
+        };
+        commands::print_line(&text)?;
     }
     let mut profiles: Vec<Profile> = store
         .list()?
@@ -510,6 +529,11 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     }
     commands::print_line("This computer is signed out of Zack.")?;
     Ok(left)
+}
+/// An agent that was started by itself goes with the sign-in. What to say if it does not.
+async fn unfinished(store: &Store, profile: Option<&str>) -> Option<String> {
+    let e = runner::leave(store, profile).await.err()?;
+    Some(format!("An agent may still be at work here: {e}"))
 }
 /// What a file that Zack writes for itself holds. These files change all the time, so the receipt
 /// has no digest of them.

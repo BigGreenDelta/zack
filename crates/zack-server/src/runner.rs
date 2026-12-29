@@ -14,14 +14,19 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 use zack_core::{access::Viewer, runner};
-use zack_proto::{ErrorCode, Id, runner::{Left, Said}};
+use zack_proto::{
+    ErrorCode, Id,
+    runner::{Arrived, Left, Said},
+};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/runner", routing::get(work))
         .route("/api/v1/runner/stop", routing::post(stop))
         .route("/api/v1/runner/left", routing::post(left))
+        .route("/api/v1/runner/arrived", routing::post(arrived))
         .route("/api/v1/runner/talk", routing::post(talk))
+        .route("/api/v1/runner/places", routing::get(places))
 }
 
 #[derive(Deserialize)]
@@ -52,11 +57,24 @@ async fn work(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let who = installation(&app, &parts, &body).await?;
     let Query(known) = Query::<Known>::try_from_uri(&parts.uri)
         .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use issue with an id."))?;
-    let held = known.held.as_deref().unwrap_or_default().split(',');
-    let held: Vec<Id> = held.filter_map(|id| id.parse().ok()).take(100).collect();
+    let held = known.held.as_deref().map(|held| {
+        let held = held.split(',').filter_map(|id| id.parse().ok());
+        held.take(100).collect::<Vec<Id>>()
+    });
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
-    let work = runner::work(&mut tx, &viewer, known.issue, &held).await?;
+    let work = runner::work(&mut tx, &viewer, known.issue, held.as_deref()).await?;
+    // Before a person picks, the app says so if this one is too old to go on with the work of others.
+    sqlx::query(
+        "UPDATE connections SET hands_over=$3 WHERE workspace_id=$1 AND id=$2 AND hands_over<>$3",
+    )
+    .bind(who.workspace)
+    .bind(who.connection)
+    .bind(held.is_some())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
     let body = serde_json::to_vec(&work).map_err(|_| ErrorCode::Unavailable)?;
     Ok(json(200, body))
 }
@@ -69,12 +87,44 @@ async fn left(State(app): AppRef, request: Request) -> Result<Response, Problem>
     Ok(json(200, "{}"))
 }
 
+async fn arrived(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let who = installation(&app, &parts, &body).await?;
+    let input: Arrived = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    app.core.arrive(who, input).await?;
+    Ok(json(200, "{}"))
+}
+
 async fn talk(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let who = installation(&app, &parts, &body).await?;
     let input: Said = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     app.core.talk(who, input).await?;
     Ok(json(200, "{}"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct For {
+    issue: Option<Id>,
+    /// Of an issue that is not there yet.
+    project: Option<Id>,
+}
+/// Where the agents are, for the choice of who works on it.
+async fn places(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let caller = auth::authenticate(&app, &parts, &body).await?;
+    if !caller.reads() {
+        return Err(ErrorCode::Forbidden.into());
+    }
+    let who = caller.principal;
+    let Query(what) = Query::<For>::try_from_uri(&parts.uri)
+        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use issue or project with an id."))?;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let viewer = Viewer::load(&mut tx, who).await?;
+    let places = runner::places(&mut tx, &viewer, what.issue, what.project).await?;
+    let body = serde_json::to_vec(&places).map_err(|_| ErrorCode::Unavailable)?;
+    Ok(json(200, body))
 }
 
 async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem> {

@@ -4,17 +4,12 @@ SET LOCAL statement_timeout = '5s';
 -- began. The computer takes keys out before it sends anything. It goes 30 days after the issue is closed.
 CREATE TABLE talks (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
-    issue_id uuid NOT NULL,
-    -- The number of the event with which this agent began.
-    run bigint NOT NULL CHECK (run > 0),
-    PRIMARY KEY (workspace_id,issue_id,run),
-    giver_id uuid NOT NULL,
-    connection_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    PRIMARY KEY (workspace_id,run_id),
     steps jsonb NOT NULL CHECK (jsonb_typeof(steps) = 'array'),
     keys bigint NOT NULL CHECK (keys >= 0),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    FOREIGN KEY (workspace_id,issue_id) REFERENCES issues(workspace_id,id),
-    FOREIGN KEY (workspace_id,connection_id,giver_id) REFERENCES connections(workspace_id,id,actor_id)
+    FOREIGN KEY (workspace_id,run_id) REFERENCES runs(workspace_id,id)
 );
 -- The question to the person of one agent whether another person may read it. Only the server asks it.
 CREATE TABLE talk_shares (

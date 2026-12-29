@@ -18,6 +18,12 @@ removed. Paths are as published.
 
 The other icons of the app (`crates/zack-app/src/icons.rs`) are Lucide too, under the same license.
 
+How a conversation goes along with a handover follows three projects under the MIT License. The
+rule for what is read first (`crates/zack-core/src/runner/talk.rs`) is that of `handoffBudget.ts` of
+[T3 Code](https://github.com/pingdotgg/t3code). How the records of the clients are read
+(`crates/zack-cli/src/course.rs`) follows [transession](https://github.com/inmzhang/transession) and
+[session-migrate](https://github.com/xhluca/session-migrate).
+
 ## lobe-icons
 
 ```
@@ -95,6 +101,34 @@ The following icon is derived from the Feather project: terminal
 The MIT License (MIT)
 
 Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## T3 Code, transession and session-migrate
+
+```
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+Copyright (c) 2026 Yiming Zhang
+Copyright (c) 2026 xhluca
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -1,32 +1,76 @@
 //! The files of an issue on their way from one computer to another, through the repository's own
-//! `origin`. Nothing here changes a file, the index or a branch of the folder they come from.
+//! `origin`. Nothing here changes a file, the index or a branch of the folder they come from, and
+//! nothing is written into a folder that holds something of its own.
 use crate::{
+    door::{dir::Dir, own},
     error::{Context, Error, Result},
-    runner::{git, git_with},
+    git::{git, git_with, names, raw},
+    os,
 };
-use std::path::Path;
-
-/// Files that are keys by their names, and text that is one by how it begins.
-const NAMES: fn(&str) -> bool =
-    |name| name.starts_with(".env") || name.ends_with(".pem") || name.starts_with("id_");
-const KEYS: &str = "-----BEGIN [A-Z ]*PRIVATE KEY|(^|[^A-Za-z0-9])(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|glpat-[A-Za-z0-9_-]{20}|sk-[A-Za-z0-9_-]{20}|sk_live_[A-Za-z0-9]{20}|rk_live_[A-Za-z0-9]{20}|xox[abposr]-[A-Za-z0-9-]{10}|AIza[A-Za-z0-9_-]{35}|npm_[A-Za-z0-9]{30}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ)";
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+use zack_proto::{runner::Handed, secrets};
 
 pub struct Snapshot {
     pub commit: String,
     /// What stays because it looks like a key.
     pub held: Vec<String>,
+    /// What a commit cannot say, each with its name.
+    pub lost: Vec<String>,
 }
-fn no<T>(why: &str) -> Result<T> {
+fn no<T>(why: impl Into<String>) -> Result<T> {
     Err(Error::invalid(why))
 }
+const OTHERS: &str = "this repository uses submodules, Git LFS or another filter";
+
+// ---- the folder they come from ----
+
+/// The folder is one of the repository that a person allowed, and it has no settings of its own that
+/// could run something or read files from elsewhere.
+pub async fn belongs(dir: &Path, repo: &Path) -> Result<()> {
+    const FINE: &[&str] = &[
+        "core.bare",
+        "core.sparsecheckout",
+        "core.sparsecheckoutcone",
+        "index.sparse",
+    ];
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    if git(dir, &common).await? != git(repo, &common).await? {
+        return no("it is not the folder you allowed");
+    }
+    // Scope, then the name and the value of a setting.
+    let all = raw(dir, &[], &["config", "--list", "--show-scope", "-z"], b"").await?;
+    let all: Vec<&[u8]> = all.split(|b| *b == 0).collect();
+    for set in all
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|set| set[0] == b"worktree")
+    {
+        let name = set[1].split(|b| *b == b'\n').next().unwrap_or_default();
+        let name = String::from_utf8_lossy(name);
+        if !FINE.contains(&&*name) && !name.starts_with("user.") {
+            return no(format!("this folder has its own setting {name}"));
+        }
+    }
+    Ok(())
+}
+/// The index of a handover, in git's folder for this worktree.
+const OWN: &str = "zack-index";
 /// All that this folder has, as one commit on top of its own. The same folder gives the same commit.
 pub async fn snapshot(dir: &Path) -> Result<Snapshot> {
+    let top = git(dir, &["rev-parse", "--show-toplevel"]).await?;
+    let dir = Path::new(&top);
     let head = git(dir, &["rev-parse", "--verify", "HEAD"]).await?;
     // Beside the real one, and a copy of it: it knows what git ignores and somebody added anyway.
-    let own = Path::new(&git(dir, &["rev-parse", "--absolute-git-dir"]).await?).join("zack-index");
-    std::fs::copy(own.with_file_name("index"), &own).at(own.display())?;
-    let made = commit(dir, &head, &own).await;
-    let _ = std::fs::remove_file(&own);
+    let place = git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    let place = Dir::open(&os::canonicalize(Path::new(&place)).at(&place)?)?;
+    let real = place.path().join("index");
+    own::write(&place, OWN, &std::fs::read(&real).at(real.display())?)?;
+    let made = commit(dir, &head, &place.path().join(OWN)).await;
+    let _ = own::remove(&place, OWN);
     made
 }
 async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
@@ -38,20 +82,15 @@ async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
         head,
     ];
     let when = git(dir, &when).await?;
-    let index = index.to_string_lossy();
+    let index_name = index.to_string_lossy();
     let env = [
-        ("GIT_INDEX_FILE", &*index),
+        ("GIT_INDEX_FILE", &*index_name),
         ("GIT_AUTHOR_DATE", &when),
         ("GIT_COMMITTER_DATE", &when),
     ];
     let git = async |args: &[&str]| git_with(dir, &env, args).await;
+    whole(dir, &env).await?;
     git(&["add", "--all", ":/"]).await?;
-    // Both keep their files elsewhere, and a commit has only the names of them.
-    let parts = git(&["ls-files", "--stage"]).await?;
-    let large = git(&["ls-files", ":(top,attr:filter=lfs)"]).await?;
-    if !large.is_empty() || parts.lines().any(|line| line.starts_with("160000 ")) {
-        return no("this repository uses submodules or Git LFS");
-    }
     let mut held: Vec<String> = vec![];
     loop {
         let tree = git(&["write-tree"]).await?;
@@ -66,7 +105,8 @@ async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
         };
         let found = keys(dir, &[&commit, "--not", head]).await?;
         if found.is_empty() {
-            return Ok(Snapshot { commit, held });
+            let lost = lost(dir, &env, index, [head, &commit], &held).await?;
+            return Ok(Snapshot { commit, held, lost });
         }
         if found.iter().any(|path| held.contains(path)) {
             return no("nobody can name a file that looks like a key");
@@ -77,55 +117,388 @@ async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
         held.extend(found);
     }
 }
-/// What looks like a key in these commits.
+/// A commit would have all of it. Asked before git reads one file, because a filter is a program.
+async fn whole(dir: &Path, env: &[(&str, &str)]) -> Result<()> {
+    let parts = names(dir, env, &["ls-files", "--stage", "-z"]).await?;
+    let list = [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    let files = names(dir, env, &list).await?;
+    // Another repository inside of this one has the form of a folder.
+    if parts.iter().any(|part| part.starts_with("160000 "))
+        || files.iter().any(|name| name.ends_with('/') || lfs(name))
+    {
+        return no(OTHERS);
+    }
+    let input = files.join("\0") + "\0";
+    let ask = ["check-attr", "-z", "--stdin", "filter"];
+    let said = raw(dir, env, &ask, input.as_bytes()).await?;
+    let said: Vec<&[u8]> = said.split(|b| *b == 0).collect();
+    let free = |value: &[u8]| matches!(value, b"unspecified" | b"unset");
+    match said.as_chunks::<3>().0.iter().all(|one| free(one[2])) {
+        true => Ok(()),
+        false => no(OTHERS),
+    }
+}
+fn lfs(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.eq_ignore_ascii_case(".lfsconfig")
+}
+/// What the folder has and the commit does not, or not in the same way.
+async fn lost(
+    dir: &Path,
+    env: &[(&str, &str)],
+    index: &Path,
+    [head, commit]: [&str; 2],
+    held: &[String],
+) -> Result<Vec<String>> {
+    let mut lost = BTreeSet::new();
+    // Nothing on Windows says that a file is a program.
+    #[cfg(windows)]
+    let _ = index;
+    let changed = ["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
+    let changed = names(dir, env, &[&changed[..], &[head, commit]].concat()).await?;
+    let changed: BTreeSet<String> = changed.into_iter().collect();
+    for line in names(dir, env, &["ls-files", "--eol", "-z"]).await? {
+        // What the repository has, what the folder has, which rule says so.
+        let Some((said, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let mut said = said.split_whitespace();
+        let (there, here) = (said.next().unwrap_or("-"), said.next().unwrap_or("-"));
+        let same = there.get(2..) == here.get(2..);
+        // A checkout on Windows gives them back.
+        let back = cfg!(windows) && here == "w/crlf";
+        if !same && !back && changed.contains(name) {
+            lost.insert(format!("the line ends of {name}"));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ask = [
+            "config",
+            "--type=bool",
+            "--default=true",
+            "--get",
+            "core.filemode",
+        ];
+        // Some disks call every file a program. Then this one is one too.
+        let honest = index.metadata().is_ok_and(|m| m.mode() & 0o111 == 0);
+        if honest && git(dir, &ask).await? == "false" {
+            let ask = [
+                "-c",
+                "core.filemode=true",
+                "diff-files",
+                "--name-only",
+                "-z",
+            ];
+            for name in names(dir, env, &ask).await? {
+                lost.insert(format!("that {name} is a program or none"));
+            }
+        }
+    }
+    let ask = [
+        "ls-files",
+        "--others",
+        "--directory",
+        "--exclude-standard",
+        "-z",
+    ];
+    for name in names(dir, env, &ask).await? {
+        if name.ends_with('/') && hollow(&dir.join(&name)) {
+            lost.insert(format!("the empty folder {name}"));
+        }
+    }
+    // The real index can have a version that is in no file any more.
+    let staged = ["diff-index", "--cached", "--name-only", "-z"];
+    let since = names(dir, &[], &[&staged[..], &[head]].concat()).await?;
+    let other = names(dir, &[], &[&staged[..], &[commit]].concat()).await?;
+    for name in since.iter().filter(|name| other.contains(name)) {
+        lost.insert(format!("the staged version of {name}"));
+    }
+    // Somebody told git not to look at these.
+    for line in names(dir, env, &["ls-files", "-v", "-z"]).await? {
+        if let Some((tag, name)) = line.split_once(' ')
+            && (tag == "S" || tag.chars().all(char::is_lowercase))
+            && dir.join(name).exists()
+        {
+            lost.insert(format!("changes in {name}, which git is told to skip"));
+        }
+    }
+    let is_held = |what: &String| held.iter().any(|name| what.contains(name));
+    Ok(lost.into_iter().filter(|what| !is_held(what)).collect())
+}
+/// Nothing but folders.
+fn hollow(dir: &Path) -> bool {
+    let Ok(mut all) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    all.all(|one| one.is_ok_and(|one| one.path().is_dir() && hollow(&one.path())))
+}
+/// The files in these commits that look like keys, by their names or by what was added to them.
 async fn keys(dir: &Path, new: &[&str]) -> Result<Vec<String>> {
-    let named = |path: &String| NAMES(path.rsplit('/').next().unwrap_or(path));
-    let mut found = changed(dir, &["--name-only", "--diff-filter=d"], new).await?;
-    found.retain(named);
-    found.extend(changed(dir, &["--name-only", &format!("-G{KEYS}")], new).await?);
-    found.sort();
-    found.dedup();
+    let files = log(dir, &["-z", "--name-only", "--diff-filter=d"], new).await?;
+    let files = String::from_utf8(files);
+    let files = files.map_err(|_| Error::invalid("a file has a name that is not text"))?;
+    let files: BTreeSet<&str> = files.split('\0').filter(|name| !name.is_empty()).collect();
+    let mut found: Vec<String> = vec![];
+    found.extend(
+        files
+            .iter()
+            .filter(|name| secrets::is_key_file(name))
+            .map(|name| name.to_string()),
+    );
+    let text = ["--patch", "--unified=0", "--text"];
+    if is_key(&log(dir, &text, new).await?) {
+        for name in files {
+            let only = format!(":(top,literal){name}");
+            let one = [new, &["--", &only]].concat();
+            if !found.iter().any(|known| known == name) && is_key(&log(dir, &text, &one).await?) {
+                found.push(name.into());
+            }
+        }
+        if found.is_empty() {
+            return no("something in it looks like a key");
+        }
+    }
     Ok(found)
 }
 /// What these commits change. Nothing that the repository configured runs for it.
-async fn changed(dir: &Path, how: &[&str], new: &[&str]) -> Result<Vec<String>> {
-    const LOG: &str = "-c core.quotePath=false log --format= --no-show-signature --no-ext-diff --no-textconv --no-color --no-renames --no-relative --text -c";
+async fn log(dir: &Path, how: &[&str], new: &[&str]) -> Result<Vec<u8>> {
+    const LOG: &str = "log --format= --no-show-signature --no-ext-diff --no-textconv --no-color --no-renames --no-relative --root -c";
     let args: Vec<&str> = LOG.split(' ').collect();
-    let said = git(dir, &[&args, how, new].concat()).await?;
-    Ok(said.lines().map(String::from).collect())
+    raw(dir, &[], &[&args, how, new].concat(), b"").await
 }
-/// Puts the commit on `origin`, on top of what is there and never over it.
-pub async fn send(dir: &Path, commit: &str, number: i64) -> Result<()> {
-    let _ = git(dir, &["fetch", "--quiet", "origin"]).await;
+/// Whether a change adds something that looks like a key. Whoever takes one out does not.
+fn is_key(patch: &[u8]) -> bool {
+    let added = |line: &&[u8]| {
+        // Of a merge there is one sign for each side. The head of a part shows a line from before.
+        ![&b"-"[..], b" -", b"@@"]
+            .iter()
+            .any(|p| line.starts_with(p))
+    };
+    // Some editors write two bytes for each letter.
+    let lines = patch.split(|b| *b == b'\n').filter(added);
+    let text: Vec<u8> = lines
+        .flat_map(|line| line.iter().chain(b"\n"))
+        .copied()
+        .filter(|b| *b != 0)
+        .collect();
+    secrets::censor(&String::from_utf8_lossy(&text), "").1 > 0
+}
+/// Puts the commit on `origin`, on top of what is there and never over it. Returns its branch. A
+/// second time there is nothing to do.
+pub async fn send(dir: &Path, commit: &str, number: i64, run: &str) -> Result<String> {
+    let fetch = ["fetch", "--quiet", "--recurse-submodules=no", "origin"];
+    let _ = git(dir, &fetch).await;
     let new = [commit, "--not", "--remotes=origin"];
     // Whatever is in a commit already cannot stay behind alone.
     if let Some(key) = keys(dir, &new).await?.first() {
-        return no(&format!("{key} is in a commit and looks like a key"));
+        return no(format!("{key} is in a commit and looks like a key"));
     }
-    let to = format!("{commit}:refs/heads/zack/z-{number}");
-    let push = ["push", "--quiet", "--no-follow-tags", "origin", &to];
+    let words = ["log", "--no-show-signature", "--format=%B%n%an%n%ae"];
+    if is_key(&raw(dir, &[], &[&words[..], &new].concat(), b"").await?) {
+        return no("the text of a commit has something that looks like a key");
+    }
+    let branch = format!("zack/z-{number}");
+    let Err(why) = push(dir, commit, &branch).await else {
+        return Ok(branch);
+    };
+    let there = format!("refs/heads/{branch}");
+    if git(dir, &[&fetch[..], &[&there]].concat()).await.is_err() {
+        return Err(why);
+    }
+    let part = ["merge-base", "--is-ancestor", commit, "FETCH_HEAD"];
+    if git(dir, &part).await.is_ok() {
+        return Ok(branch);
+    }
+    // Somebody else goes on there.
+    let branch = format!("{branch}-from-{run}");
+    push(dir, commit, &branch).await.map(|()| branch)
+}
+async fn push(dir: &Path, commit: &str, branch: &str) -> Result<()> {
+    let to = format!("{commit}:refs/heads/{branch}");
+    let push = [
+        "push",
+        "--quiet",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        "origin",
+        &to,
+    ];
     git(dir, &push).await.map(drop)
 }
-/// Brings the folder of an issue to the commit that was handed over. Whatever it had before is part
-/// of that commit, or it stays as it is.
-pub async fn arrive(dir: &Path, commit: Option<&str>) -> Result<()> {
+/// After a result: all of the folder is on its branch, so it may go. Whoever cannot commit there gets
+/// it done here.
+pub async fn settle(dir: &Path, repo: &Path, branch: &str, commits: bool) -> Result<()> {
+    belongs(dir, repo).await?;
+    if on(dir).await.as_deref() != Some(branch) {
+        return no(format!("it is not on its branch {branch}"));
+    }
+    let clean = git(dir, &CLEAN).await?.is_empty();
+    if !clean && !commits {
+        return no("not all of it is in a commit");
+    }
+    if !clean {
+        let all = snapshot(dir).await?;
+        if let Some(name) = all.held.first() {
+            return no(format!("{name} looks like a key"));
+        }
+        if let Some(what) = all.lost.first() {
+            return no(format!("git cannot keep {what}"));
+        }
+        // It has all that the index had, so nothing is lost with this.
+        git(dir, &["reset", "--quiet", "--mixed", &all.commit]).await?;
+    }
+    // Refuses if something came in between.
+    let shown = dir.to_string_lossy();
+    git(repo, &["worktree", "remove", &shown]).await.map(drop)
+}
+const CLEAN: [&str; 3] = ["status", "--porcelain", "--untracked-files=all"];
+
+// ---- the folder where it goes on ----
+
+async fn on(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "--short", "HEAD"]).await.ok()
+}
+/// Still on its branch and, for work that came from elsewhere, exactly what was handed over.
+pub async fn is_still(dir: &Path, repo: &Path, branch: &str, commit: Option<&str>) -> Result<()> {
+    belongs(dir, repo).await?;
+    if on(dir).await.as_deref() != Some(branch) {
+        return no(format!("its folder is not on {branch} any more"));
+    }
     let Some(commit) = commit else {
         return Ok(());
     };
-    let old = snapshot(dir).await?.commit;
-    let part = ["merge-base", "--is-ancestor", &old, commit];
-    if git(dir, &part).await.is_err() {
-        return no("this folder has changes that the other computer did not have");
+    let head = git(dir, &["rev-parse", "HEAD"]).await?;
+    match head == commit && git(dir, &CLEAN).await?.is_empty() {
+        true => Ok(()),
+        false => no("its folder is not what was handed over any more"),
     }
-    git(dir, &["reset", "--quiet", "--mixed", &old]).await?;
-    let merge = ["merge", "--quiet", "--ff-only", commit];
-    git(dir, &merge).await.map(drop)
+}
+/// The folder and the branch for an issue. What this agent had goes on where it is. What comes from
+/// somebody else gets a new folder, unless the last one is exactly that.
+pub async fn place(repo: &Path, number: i64, handed: Option<&Handed>) -> Result<(PathBuf, String)> {
+    let fetch = ["fetch", "--quiet", "--recurse-submodules=no", "origin"];
+    let _ = git(repo, &fetch).await;
+    let find = async |name: &str| {
+        let name = format!("{name}^{{commit}}");
+        let ask = ["rev-parse", "--verify", "--quiet", &name];
+        git(repo, &ask).await.ok()
+    };
+    let start = match handed.and_then(|h| h.files.as_ref()) {
+        // Exactly this one, and nothing that somebody else put on a branch.
+        Some(files) => {
+            let commit = &files.commit;
+            let hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+            if !(40..=64).contains(&commit.len()) || !commit.bytes().all(hex) {
+                return no("the server did not name a commit");
+            }
+            if find(commit).await.is_none() {
+                return no("the files of the other agent are not on origin any more");
+            }
+            carries(repo, commit).await?;
+            commit.clone()
+        }
+        None => match find("origin/HEAD").await {
+            Some(commit) => commit,
+            None => git(repo, &["rev-parse", "HEAD"]).await?,
+        },
+    };
+    git(repo, &["worktree", "prune"]).await?;
+    let name = |n: u32| match n {
+        0 | 1 => format!("z-{number}"),
+        n => format!("z-{number}-{n}"),
+    };
+    let folders = repo.file_name().unwrap_or_default().to_string_lossy();
+    let folders = repo.with_file_name(format!("{folders}.zack"));
+    let last = last(repo, &folders, &name(1)).await?;
+    let (dir, branch) = (folders.join(name(last)), format!("zack/{}", name(last)));
+    let shown = dir.to_string_lossy();
+    if last > 0 {
+        let commit = handed.map(|_| &*start);
+        let same = is_still(&dir, repo, &branch, commit).await;
+        match (handed, dir.exists()) {
+            (_, true) if same.is_ok() => return Ok((dir, branch)),
+            (None, true) => return same.map(|()| (dir, branch)),
+            (None, false) => {
+                git(repo, &["worktree", "add", &shown, &branch]).await?;
+                return Ok((dir, branch));
+            }
+            _ => {}
+        }
+    }
+    let (dir, branch) = (
+        folders.join(name(last + 1)),
+        format!("zack/{}", name(last + 1)),
+    );
+    let shown = dir.to_string_lossy();
+    let add = [
+        "worktree",
+        "add",
+        "--no-track",
+        "-b",
+        &branch,
+        &shown,
+        &start,
+    ];
+    git(repo, &add).await?;
+    Ok((dir, branch))
+}
+/// The newest one that there is, as a folder or as a branch. Without one it is 0.
+async fn last(repo: &Path, folders: &Path, first: &str) -> Result<u32> {
+    let (one, more) = (
+        format!("refs/heads/zack/{first}"),
+        format!("refs/heads/zack/{first}-*"),
+    );
+    let ask = ["for-each-ref", "--format=%(refname:lstrip=3)", &one, &more];
+    let mut all: Vec<String> = git(repo, &ask).await?.lines().map(String::from).collect();
+    let here = std::fs::read_dir(folders).into_iter().flatten().flatten();
+    all.extend(here.filter_map(|one| one.file_name().into_string().ok()));
+    let number = |name: &String| match name.strip_prefix(first)? {
+        "" => Some(1),
+        more => more.strip_prefix('-')?.parse().ok(),
+    };
+    Ok(all.iter().filter_map(number).max().unwrap_or(0))
+}
+/// Whether git can write all of this commit without a program of somebody else.
+async fn carries(repo: &Path, commit: &str) -> Result<()> {
+    let files = names(repo, &[], &["ls-tree", "-r", "-z", commit]).await?;
+    let path = |line: &String| line.split_once('\t').map(|(_, path)| path.to_owned());
+    if files.iter().any(|line| line.starts_with("160000 "))
+        || files.iter().filter_map(path).any(|path| lfs(&path))
+    {
+        return no(OTHERS);
+    }
+    for line in &files {
+        let Some((said, path)) = line.split_once('\t') else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if !name.eq_ignore_ascii_case(".gitattributes") {
+            continue;
+        }
+        let id = said.rsplit(' ').next().unwrap_or_default();
+        let rules = raw(repo, &[], &["cat-file", "blob", id], b"").await?;
+        let rules = String::from_utf8_lossy(&rules);
+        let mut words = rules.split_whitespace();
+        if words.any(|word| word == "filter" || word.starts_with("filter=")) {
+            return no(OTHERS);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
+    use std::fs;
+    use zack_proto::runner::Files;
 
     /// A repository with a remote, and a second clone as the other computer.
     struct Two {
@@ -138,60 +511,72 @@ mod tests {
             let root =
                 std::env::temp_dir().join(format!("zack-handover-{}", zack_proto::Id::new_v4()));
             fs::create_dir_all(&root).unwrap();
-            let (origin, old, new) = (root.join("o"), root.join("old"), root.join("new"));
+            let (old, new) = (root.join("old"), root.join("new"));
             run(&root, "init -q --bare -b main o").await;
             run(&root, "clone -q o old").await;
-            fs::write(old.join("kept"), "one\n").unwrap();
-            fs::write(old.join("changed"), "one\n").unwrap();
-            fs::write(old.join("gone"), "one\n").unwrap();
-            fs::write(old.join(".gitignore"), "target\n").unwrap();
+            for name in ["kept", "changed", "gone"] {
+                fs::write(old.join(name), "one\n").unwrap();
+            }
+            fs::write(old.join(".gitignore"), "target\n*.private\n").unwrap();
             run(&old, "add .").await;
             run(&old, "commit -q -m Begin").await;
             run(&old, "push -q origin HEAD:main").await;
             run(&root, "clone -q o new").await;
             run(&old, "checkout -q -b work").await;
-            assert!(origin.exists());
             Self { root, old, new }
         }
         fn write(&self, name: &str, text: impl AsRef<[u8]>) {
             fs::write(self.old.join(name), text).unwrap();
         }
-        /// Everything of the old folder, also what git thinks of it.
-        async fn state(&self) -> String {
-            let mut all = String::new();
-            for args in [
-                "status --porcelain=v2",
-                "diff --cached",
-                "rev-parse HEAD",
-                "branch -v",
-            ] {
-                all += &run(&self.old, args).await;
-            }
-            all
-        }
         async fn moves(&self) -> Result<Snapshot> {
-            let before = self.state().await;
+            let before = (state(&self.old).await, run(&self.old, "branch -v").await);
             let made = snapshot(&self.old).await;
             let sent = match &made {
-                Ok(made) => send(&self.old, &made.commit, 7).await,
+                Ok(made) => send(&self.old, &made.commit, 7, "run").await.map(drop),
                 Err(_) => Ok(()),
             };
-            assert_eq!(self.state().await, before, "the old folder changed");
+            let after = (state(&self.old).await, run(&self.old, "branch -v").await);
+            assert_eq!(after, before, "the old folder changed");
             assert!(!self.old.join(".git/zack-index").exists());
             sent.and(made)
         }
-        async fn arrives(&self, commit: &str) -> Result<()> {
-            run(&self.new, "fetch -q origin").await;
-            arrive(&self.new, Some(commit)).await
-        }
-        fn has(&self, name: &str) -> Option<Vec<u8>> {
-            fs::read(self.new.join(name)).ok()
+        async fn refused(&self) -> String {
+            self.moves().await.err().expect("refused").to_string()
         }
     }
     impl Drop for Two {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+    /// Everything of a folder, also what git thinks of it.
+    async fn state(dir: &Path) -> String {
+        let mut all = String::new();
+        for args in [
+            "status --porcelain=v2",
+            "diff --cached",
+            "rev-parse HEAD",
+            "branch --show-current",
+        ] {
+            all += &run(dir, args).await;
+        }
+        all
+    }
+    fn handed(commit: Option<&str>) -> Handed {
+        let files = commit.map(|commit| Files {
+            commit: commit.into(),
+            by: "A".into(),
+            at: chrono::Utc::now(),
+        });
+        Handed {
+            from: "A".into(),
+            noted: true,
+            files,
+        }
+    }
+    async fn arrive(repo: &Path, commit: &str) -> Result<PathBuf> {
+        let place = place(repo, 7, Some(&handed(Some(commit)))).await;
+        place.map(|(dir, _)| dir)
     }
     async fn run(dir: &Path, args: &str) -> String {
         let who = [
@@ -210,7 +595,7 @@ mod tests {
     async fn the_folder_arrives_byte_for_byte() {
         let two = Two::new().await;
         let bytes: Vec<u8> = (0..=255).cycle().take(5000).collect();
-        two.write("new file ä.bin", &bytes);
+        two.write("new file \u{e4}.bin", &bytes);
         two.write("changed", "two\r\n");
         two.write("staged", "staged");
         run(&two.old, "add staged").await;
@@ -218,103 +603,165 @@ mod tests {
         run(&two.old, "add committed").await;
         run(&two.old, "commit -q -m Middle").await;
         two.write("staged", "and changed again");
-        run(&two.old, "add -f staged").await;
+        run(&two.old, "add staged").await;
+        run(&two.old, "mv kept renamed").await;
         fs::remove_file(two.old.join("gone")).unwrap();
         fs::create_dir(two.old.join("target")).unwrap();
         two.write("target/big", "ignored");
         let made = two.moves().await.unwrap();
-        assert!(made.held.is_empty());
+        assert!(
+            made.held.is_empty() && made.lost.is_empty(),
+            "{:?}",
+            made.lost
+        );
         // The same folder is the same commit, so a second time there is nothing to do.
         assert_eq!(two.moves().await.unwrap().commit, made.commit);
-        two.arrives(&made.commit).await.unwrap();
-        assert_eq!(two.has("new file ä.bin").unwrap(), bytes);
-        for name in [
-            "kept",
-            "changed",
-            "staged",
-            "committed",
-            "gone",
-            "target/big",
-        ] {
-            let old = fs::read(two.old.join(name))
-                .ok()
-                .filter(|_| name != "target/big");
-            assert_eq!(two.has(name), old, "{name}");
+        let dir = arrive(&two.new, &made.commit).await.unwrap();
+        assert_eq!(fs::read(dir.join("new file \u{e4}.bin")).unwrap(), bytes);
+        for name in ["changed", "staged", "committed", "renamed", "kept", "gone"] {
+            let (old, new) = (two.old.join(name), dir.join(name));
+            assert_eq!(fs::read(old).ok(), fs::read(new).ok(), "{name}");
         }
-        assert_eq!(run(&two.new, "status --porcelain").await, "");
+        assert!(!dir.join("target").exists());
+        assert_eq!(run(&dir, "status --porcelain").await, "");
+    }
 
-        // And back into the folder that still has all of it.
-        fs::write(two.new.join("changed"), "three").unwrap();
-        let back = snapshot(&two.new).await.unwrap().commit;
-        send(&two.new, &back, 7).await.unwrap();
-        run(&two.old, "fetch -q origin").await;
-        arrive(&two.old, Some(&back)).await.unwrap();
-        assert_eq!(fs::read(two.old.join("changed")).unwrap(), b"three");
-        assert_eq!(fs::read(two.old.join("target/big")).unwrap(), b"ignored");
+    #[tokio::test]
+    async fn whoever_gets_it_back_keeps_what_never_travelled() {
+        let two = Two::new().await;
+        let (old, _) = place(&two.old, 7, None).await.unwrap();
+        // A version that is only staged, and a file that git ignores.
+        fs::write(old.join("changed"), "staged only").unwrap();
+        run(&old, "add changed").await;
+        fs::write(old.join("changed"), "one\n").unwrap();
+        fs::write(old.join("my.private"), "mine").unwrap();
+        fs::write(old.join("kept"), "two").unwrap();
+        let made = snapshot(&old).await.unwrap();
+        assert_eq!(made.lost, ["the staged version of changed"]);
+        send(&old, &made.commit, 7, "run").await.unwrap();
+        // The other one changes the same files, and adds the ignored one by force.
+        let new = arrive(&two.new, &made.commit).await.unwrap();
+        fs::write(new.join("changed"), "three").unwrap();
+        fs::write(new.join("my.private"), "theirs").unwrap();
+        run(&new, "add -f my.private").await;
+        let back = snapshot(&new).await.unwrap().commit;
+        send(&new, &back, 7, "run").await.unwrap();
+        let before = state(&old).await;
+        let fresh = arrive(&two.old, &back).await.unwrap();
+        assert!(fresh.ends_with("old.zack/z-7-2"), "{}", fresh.display());
+        assert_eq!(fs::read(fresh.join("my.private")).unwrap(), b"theirs");
+        assert_eq!(fs::read(old.join("my.private")).unwrap(), b"mine");
+        assert_eq!(run(&old, "show :changed").await, "staged only");
+        assert_eq!(state(&old).await, before);
+        // A second look changes nothing, and its own work goes on in the newest one.
+        assert_eq!(arrive(&two.old, &back).await.unwrap(), fresh);
+        fs::write(fresh.join("changed"), "four").unwrap();
+        let (own, branch) = place(&two.old, 7, None).await.unwrap();
+        assert_eq!((own, &*branch), (fresh.clone(), "zack/z-7-2"));
+        // It is not what was handed over any more, on its branch or on another one.
+        assert!(
+            is_still(&fresh, &two.old, &branch, Some(&back))
+                .await
+                .is_err()
+        );
+        assert!(is_still(&fresh, &two.old, &branch, None).await.is_ok());
+        run(&fresh, "checkout -q -b look").await;
+        assert!(is_still(&fresh, &two.old, &branch, None).await.is_err());
+        assert!(place(&two.old, 7, None).await.is_err());
     }
 
     #[tokio::test]
     async fn keys_stay_and_are_named() {
         // Put together here, so that nobody takes this file for one that has a key.
-        let key = |parts: [&str; 2]| parts.concat();
-        let mut texts = vec![
-            key(["-----BEGIN RSA ", "PRIVATE KEY-----"]),
-            key(["AKIA", "ABCDEFGHIJKLMNOP"]),
-            key(["token=ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"]),
-            key(["\"sk-", "abcdefghijklmnopqrstuvwxyz\""]),
-            key(["xoxb-", "1234567890-abc"]),
-        ];
+        let body = "A1b2C3d4E5f6G7h8I9j0";
+        let key = format!("AK{}", "IAABCDEFGHIJKLMNOP");
         let two = Two::new().await;
-        for name in [".env", ".env.local", "server.pem", "id_ed25519"] {
+        let mut all = vec![];
+        #[cfg(unix)]
+        let odd = [".env\t", "a\"b.pem", "two\nlines.key"];
+        #[cfg(windows)]
+        let odd: [&str; 0] = [];
+        for name in [".env", ".ENV.local", "prod.env", "server.pem", "id_ed25519"] {
             two.write(name, "x");
+            all.push(name.to_owned());
         }
-        for (n, text) in texts.iter_mut().enumerate() {
-            two.write(&format!("text{n}"), format!("first\n{text}\n"));
+        for name in odd {
+            two.write(name, "x");
+            all.push(name.to_owned());
         }
+        let wide: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for (n, text) in [
+            format!("first\n-----BEGIN RSA {}-----\n", "PRIVATE KEY"),
+            format!("token=ghp_{body}\n"),
+            format!("zk_{body}"),
+            format!("postgres://u:{body}@db.example.test/x"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            two.write(&format!("text{n}"), text);
+            all.push(format!("text{n}"));
+        }
+        two.write("wide", wide);
         // One that was there without it, and the same key in two files.
-        two.write("changed", &texts[1]);
-        two.write("copy", format!("first\n{}\n", texts[1]));
+        two.write("changed", &key);
+        two.write("copy", format!("first\n{key}\n"));
+        all.extend(["wide", "changed", "copy"].map(String::from));
         two.write("fine", "sk-1 and AKIA are no keys, and grid_id_1 is a name");
         let made = two.moves().await.unwrap();
         let mut held = made.held.clone();
         held.sort();
-        let all = [
-            ".env",
-            ".env.local",
-            "changed",
-            "copy",
-            "id_ed25519",
-            "server.pem",
-            "text0",
-            "text1",
-            "text2",
-            "text3",
-            "text4",
-        ];
+        all.sort();
         assert_eq!(held, all);
-        two.arrives(&made.commit).await.unwrap();
-        assert_eq!(two.has("changed").unwrap(), b"one\n");
-        assert!(two.has("fine").is_some() && two.has(".env").is_none());
+        let dir = arrive(&two.new, &made.commit).await.unwrap();
+        assert_eq!(fs::read(dir.join("changed")).unwrap(), b"one\n");
+        assert!(dir.join("fine").exists() && !dir.join(".env").exists());
 
         // In a commit it cannot stay behind alone, also when a later one takes it out again.
         run(&two.old, "add text1").await;
         run(&two.old, "commit -q -m Key").await;
         run(&two.old, "rm -q --cached text1").await;
         run(&two.old, "commit -q -m Out").await;
-        let why = two.moves().await.err().unwrap().to_string();
+        let why = two.refused().await;
         assert!(why.contains("text1 is in a commit"), "{why}");
+        // Nor in the words about one.
+        let two = Two::new().await;
+        two.write("fine", "x");
+        run(&two.old, "add fine").await;
+        run(&two.old, &format!("commit -q -m {key}")).await;
+        assert!(two.refused().await.contains("the text of a commit"));
     }
 
     #[tokio::test]
-    async fn what_git_cannot_carry_stays() {
+    async fn whoever_takes_a_key_out_does_so() {
+        let two = Two::new().await;
+        let key = format!("AK{}", "IAABCDEFGHIJKLMNOP");
+        two.write("changed", format!("{key}\nmore\n"));
+        run(&two.old, "commit -q -a -m Key").await;
+        run(&two.old, "push -q origin HEAD:main").await;
+        two.write("changed", "more\n");
+        let made = two.moves().await.unwrap();
+        assert!(made.held.is_empty());
+        let dir = arrive(&two.new, &made.commit).await.unwrap();
+        assert_eq!(fs::read(dir.join("changed")).unwrap(), b"more\n");
+    }
+
+    #[tokio::test]
+    async fn what_needs_a_program_stays() {
         let refused = async |two: &Two| {
-            let why = two.moves().await.err().unwrap().to_string();
-            assert!(why.contains("submodules or Git LFS"), "{why}");
+            let why = two.refused().await;
+            assert!(why.contains(OTHERS), "{why}");
         };
         let two = Two::new().await;
         two.write(".gitattributes", "*.model filter=lfs -text\n");
-        two.moves().await.unwrap();
+        let model = two.moves().await.unwrap().commit;
+        // Nobody goes on with it either.
+        let why = arrive(&two.new, &model).await.unwrap_err().to_string();
+        assert!(why.contains(OTHERS) && !two.root.join("new.zack").exists());
         two.write("a.model", "x");
+        refused(&two).await;
+        let two = Two::new().await;
+        two.write(".lfsconfig", "[lfs]\nurl=http://127.0.0.1:9\n");
         refused(&two).await;
         // A submodule, before and after it is in a commit.
         let two = Two::new().await;
@@ -322,12 +769,95 @@ mod tests {
         refused(&two).await;
         run(&two.old, "commit -q -m Part").await;
         refused(&two).await;
+        run(&two.old, "push -q origin HEAD:theirs").await;
+        run(&two.new, "fetch -q").await;
+        let theirs = run(&two.old, "rev-parse HEAD").await;
+        let why = arrive(&two.new, &theirs).await.unwrap_err().to_string();
+        assert!(why.contains(OTHERS), "{why}");
         // A repository inside that nobody made a submodule, with and without a commit.
         for clone in ["clone -q ../o inner", "init -q inner"] {
             let two = Two::new().await;
             run(&two.old, clone).await;
             assert!(two.moves().await.is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_of_the_repository_runs() {
+        let two = Two::new().await;
+        let mark = two.root.join("ran");
+        let runs = format!("touch {}; cat", mark.display());
+        for dir in [&two.old, &two.new] {
+            for kind in ["clean", "smudge"] {
+                let name = format!("filter.evil.{kind}");
+                git(dir, &["config", &name, &runs]).await.unwrap();
+            }
+        }
+        two.write(".gitattributes", "*.dat filter=evil\n");
+        two.write("a.dat", "x");
+        two.refused().await;
+        assert!(!mark.exists());
+        // Somebody without that setting sent it.
+        let theirs = two.root.join("theirs");
+        run(&two.root, "clone -q o theirs").await;
+        fs::write(theirs.join(".gitattributes"), "*.dat filter=evil\n").unwrap();
+        fs::write(theirs.join("a.dat"), "x").unwrap();
+        run(&theirs, "add .").await;
+        run(&theirs, "commit -q -m Evil").await;
+        run(&theirs, "push -q origin HEAD:zack/z-7").await;
+        let evil = run(&theirs, "rev-parse HEAD").await;
+        assert!(arrive(&two.new, &evil).await.is_err());
+        for not in ["origin/main", "HEAD", "--all", ""] {
+            assert!(arrive(&two.new, not).await.is_err(), "{not}");
+        }
+        assert!(!mark.exists());
+
+        // Settings that only this folder has.
+        let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+        assert!(belongs(&dir, &two.old).await.is_ok());
+        run(&two.old, "config extensions.worktreeConfig true").await;
+        run(&dir, "config --worktree user.name B").await;
+        assert!(belongs(&dir, &two.old).await.is_ok());
+        let runs = format!("touch {}; false", mark.display());
+        let set = ["config", "--worktree", "remote.origin.uploadpack", &runs];
+        git(&dir, &set).await.unwrap();
+        assert!(belongs(&dir, &two.old).await.is_err());
+        assert!(settle(&dir, &two.old, &branch, true).await.is_err());
+        assert!(place(&two.old, 7, None).await.is_err());
+        // Another repository altogether.
+        assert!(belongs(&two.new, &two.old).await.is_err());
+        assert!(!mark.exists());
+    }
+
+    #[tokio::test]
+    async fn what_git_cannot_carry_is_named() {
+        let two = Two::new().await;
+        two.write(".gitattributes", "*.txt text\n");
+        two.write("a.txt", "one\r\ntwo\n");
+        two.write("changed", b"\0\r\n\xff");
+        fs::create_dir_all(two.old.join("run/time")).unwrap();
+        two.write("kept", "staged");
+        run(&two.old, "add kept").await;
+        two.write("kept", "and more");
+        run(&two.old, "update-index --assume-unchanged gone").await;
+        let mut all = vec![
+            "changes in gone, which git is told to skip",
+            "the empty folder run/",
+            "the line ends of a.txt",
+            "the staged version of kept",
+        ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            run(&two.old, "config core.filemode false").await;
+            two.write("go.sh", "true");
+            let is = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(two.old.join("go.sh"), is).unwrap();
+            all.insert(0, "that go.sh is a program or none");
+        }
+        all.sort();
+        assert_eq!(two.moves().await.unwrap().lost, all);
     }
 
     #[tokio::test]
@@ -339,21 +869,66 @@ mod tests {
         run(&two.new, "commit -q -m Theirs").await;
         run(&two.new, "push -q origin HEAD:zack/z-7").await;
         two.write("mine", "x");
-        assert!(two.moves().await.is_err());
+        let made = snapshot(&two.old).await.unwrap().commit;
+        for _ in 0..2 {
+            let branch = send(&two.old, &made, 7, "ab12").await.unwrap();
+            assert_eq!(branch, "zack/z-7-from-ab12");
+        }
         let there = run(&two.root.join("o"), "rev-parse zack/z-7").await;
         assert_eq!(there, run(&two.new, "rev-parse HEAD").await);
+        arrive(&two.new, &made).await.unwrap();
 
-        // The folder on the other side has work that did not come from here.
-        let made = snapshot(&two.old).await.unwrap().commit;
-        run(&two.new, "fetch -q ../old work").await;
-        run(&two.new, "fetch -q ../old").await;
-        fs::write(two.new.join("kept"), "their change").unwrap();
-        assert!(arrive(&two.new, Some(&made)).await.is_err());
-        assert_eq!(two.has("kept").unwrap(), b"their change");
-        assert_eq!(two.has("theirs").unwrap(), b"x");
-
+        // What is on the way already is not sent again, also after somebody went on with it.
+        let two = Two::new().await;
+        two.write("mine", "x");
+        let made = two.moves().await.unwrap().commit;
+        let dir = arrive(&two.new, &made).await.unwrap();
+        fs::write(dir.join("mine"), "y").unwrap();
+        let next = snapshot(&dir).await.unwrap().commit;
+        send(&dir, &next, 7, "run").await.unwrap();
+        assert_eq!(send(&two.old, &made, 7, "run").await.unwrap(), "zack/z-7");
         // No remote at all.
         run(&two.old, "remote remove origin").await;
         assert!(two.moves().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_folder_goes_only_when_its_branch_has_everything() {
+        let two = Two::new().await;
+        let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+        fs::write(dir.join("changed"), "two").unwrap();
+        // Whoever can commit left this open.
+        assert!(settle(&dir, &two.old, &branch, false).await.is_err());
+        for not in ["checkout -q --detach", "checkout -q -b look"] {
+            run(&dir, not).await;
+            let before = state(&dir).await;
+            assert!(settle(&dir, &two.old, &branch, true).await.is_err());
+            assert_eq!(state(&dir).await, before);
+            run(&dir, &format!("checkout -q {branch}")).await;
+        }
+        // Something that git ignores and somebody added by name.
+        fs::write(dir.join(".env.example"), "x").unwrap();
+        run(&dir, "add .env.example").await;
+        let why = settle(&dir, &two.old, &branch, true).await.unwrap_err();
+        assert!(why.to_string().contains(".env.example"), "{why}");
+        assert_eq!(run(&dir, "show :.env.example").await, "x");
+        run(&dir, "rm -q -f .env.example").await;
+        // A version that is in no file.
+        fs::write(dir.join("kept"), "staged").unwrap();
+        run(&dir, "add kept").await;
+        fs::write(dir.join("kept"), "one\n").unwrap();
+        assert!(settle(&dir, &two.old, &branch, true).await.is_err());
+        assert_eq!(run(&dir, "show :kept").await, "staged");
+        run(&dir, "add kept").await;
+        settle(&dir, &two.old, &branch, true).await.unwrap();
+        assert!(!dir.exists());
+        assert_eq!(
+            run(&two.old, &format!("show {branch}:changed")).await,
+            "two"
+        );
+        // Sent back: the same branch in the same folder.
+        let again = place(&two.old, 7, None).await.unwrap();
+        assert_eq!(again, (dir.clone(), branch));
+        assert_eq!(fs::read(dir.join("changed")).unwrap(), b"two");
     }
 }

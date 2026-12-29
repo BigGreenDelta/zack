@@ -2,6 +2,7 @@
 //! who gave the issue away, who has it now and their agents read it.
 use super::*;
 use crate::requests::request_ask;
+use sqlx::Row;
 use zack_proto::{dto::*, runner::Said};
 
 /// All of one session. The computer leaves the oldest output out until it fits.
@@ -28,19 +29,14 @@ impl Core {
             return Err(ErrorCode::InvalidInput);
         }
         let kept = asked!(viewer,
-            "INSERT INTO talks(workspace_id,issue_id,run,giver_id,connection_id,steps,keys)
-             SELECT $1,i.id,began.sync_seq,$2,$5,$7,$8 FROM issues i LEFT JOIN ",
-            began!(),
-            " JOIN ",
-            begun!(),
-            " begun ON begun.sync_seq=began.sync_seq
-             JOIN connections c ON c.workspace_id=$1 AND c.id=$5 AND c.starts_work
-             JOIN projects q ON q.workspace_id=$1 AND q.id=i.project_id AND q.starts_work
-             JOIN work_folders f ON f.workspace_id=$1 AND f.connection_id=$5 AND f.project_id=i.project_id
-             WHERE i.workspace_id=$1 AND i.id=$6 AND began.connection_id=$5 AND i.archived_at IS NULL
-               AND i.status IN ('in_progress','in_review') AND ",
+            "INSERT INTO talks(workspace_id,run_id,steps,keys) SELECT $1,run.id,$7,$8 FROM issues i JOIN ",
+            last_run!(),
+            " run ON run.actor_id=$2 AND run.connection_id=$5 AND run.left_at IS NULL
+             WHERE i.workspace_id=$1 AND i.id=$6 AND i.archived_at IS NULL AND i.status IN ('in_progress','in_review','done') AND ",
+            folder!("$5", "i.project_id"),
+            " IS NOT NULL AND ",
             issue_visible!(),
-            " ON CONFLICT (workspace_id,issue_id,run)
+            " ON CONFLICT (workspace_id,run_id)
               DO UPDATE SET steps=excluded.steps,keys=excluded.keys,updated_at=clock_timestamp()"
         )
         .bind(input.issue)
@@ -56,7 +52,7 @@ impl Core {
     }
 }
 
-/// Whether the person of the viewer may read talk alias `t` of person `p` on issue alias `i`.
+/// Whether the person of the viewer may read what the agent of person `p` said on issue alias `i`.
 macro_rules! readable {
     () => {
         concat!(
@@ -70,20 +66,21 @@ macro_rules! readable {
         )
     };
 }
-/// The newest talk about issue alias `i` before this one, how long it is, how many keys were taken
+/// The newest talk about issue alias `i`, how long it is, how many keys were taken
 /// out, and whether the viewer may read it.
 macro_rules! last_talk {
     () => {
         concat!(
             "LATERAL (SELECT jsonb_array_length(t.steps) AS steps,t.keys,",
-            readable!(),
-            " AS open FROM talks t JOIN actors a ON a.workspace_id=$1 AND a.id=t.giver_id
+            crate::runner::talk::readable!(),
+            " AS open FROM talks t JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
+                JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
                 JOIN actors p ON p.workspace_id=$1 AND p.id=a.owner_id
-               WHERE t.workspace_id=$1 AND t.issue_id=i.id ORDER BY t.run DESC LIMIT 1)"
+               WHERE t.workspace_id=$1 AND own.issue_id=i.id ORDER BY own.seq DESC LIMIT 1)"
         )
     };
 }
-pub(super) use last_talk;
+pub(super) use {last_talk, readable};
 
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
@@ -92,17 +89,19 @@ pub(crate) async fn read(
 ) -> Result<TalkReadOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     // What the caller says at this moment is no news to it.
-    let rows = asked!(viewer,
+    let rows = asked!(
+        viewer,
         "SELECT t.steps,t.keys,a.name AS agent,p.name AS person FROM talks t
-         JOIN issues i ON i.workspace_id=$1 AND i.id=t.issue_id
-         JOIN actors a ON a.workspace_id=$1 AND a.id=t.giver_id
+         JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
+         JOIN issues i ON i.workspace_id=$1 AND i.id=own.issue_id
+         JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
          JOIN actors p ON p.workspace_id=$1 AND p.id=a.owner_id JOIN ",
-        begun!(),
-        " begun ON true WHERE t.workspace_id=$1 AND t.issue_id=$6 AND $5::uuid IS NOT NULL AND ",
+        last_run!(),
+        " run ON true WHERE t.workspace_id=$1 AND i.id=$6 AND $5::uuid IS NOT NULL AND ",
         issue_visible!(),
-        " AND NOT (t.giver_id=$2 AND t.run=begun.sync_seq AND i.status='in_progress') AND ",
+        " AND NOT (own.id=run.id AND own.actor_id=$2 AND i.status='in_progress') AND ",
         readable!(),
-        " ORDER BY t.run"
+        " ORDER BY own.seq"
     )
     .bind(input.issue)
     .fetch_all(&mut **tx)
@@ -132,7 +131,12 @@ pub(crate) async fn read(
     if steps.is_empty() {
         return Err(ErrorCode::NotFound);
     }
-    Ok(shown(steps, input.from, u32::try_from(keys).unwrap_or(u32::MAX), ROOM))
+    Ok(shown(
+        steps,
+        input.from,
+        u32::try_from(keys).unwrap_or(u32::MAX),
+        ROOM,
+    ))
 }
 fn shown(steps: Vec<TalkStep>, from: Option<u32>, keys: u32, room: usize) -> TalkReadOutput {
     let total = steps.len();
@@ -166,7 +170,9 @@ fn shown(steps: Vec<TalkStep>, from: Option<u32>, keys: u32, room: usize) -> Tal
         }
         n = end + 1;
     }
-    let next = from.and_then(|_| some.last().map(|n| n + 2)).filter(|n| *n <= total);
+    let next = from
+        .and_then(|_| some.last().map(|n| n + 2))
+        .filter(|n| *n <= total);
     let steps = steps.into_iter().enumerate();
     TalkReadOutput {
         note: NOTE.into(),
@@ -174,7 +180,10 @@ fn shown(steps: Vec<TalkStep>, from: Option<u32>, keys: u32, room: usize) -> Tal
         keys,
         left_out: Some(out).filter(|out| !out.is_empty()),
         next: next.and_then(|n| u32::try_from(n).ok()),
-        steps: steps.filter(|(n, _)| some.contains(n)).map(|(_, step)| step).collect(),
+        steps: steps
+            .filter(|(n, _)| some.contains(n))
+            .map(|(_, step)| step)
+            .collect(),
     }
 }
 fn cost(step: &TalkStep) -> usize {
@@ -195,7 +204,9 @@ fn select(steps: &[TalkStep], mut room: usize) -> std::collections::BTreeSet<usi
     ];
     let back = || (0..steps.len()).rev();
     let order = first.into_iter().flatten();
-    let order = order.chain(back().filter(|n| spoken(&steps[*n]))).chain(back());
+    let order = order
+        .chain(back().filter(|n| spoken(&steps[*n])))
+        .chain(back());
     let mut some = std::collections::BTreeSet::new();
     for n in order {
         let cost = cost(&steps[n]);
@@ -214,16 +225,17 @@ pub(crate) async fn ask_to_share(
     issue: Id,
 ) -> Result<(), ErrorCode> {
     let rows = sqlx::query(concat!(
-        "SELECT DISTINCT ON (p.id) t.giver_id,t.connection_id,p.id AS person,q.id AS receiver,q.name,i.number
-         FROM talks t JOIN issues i ON i.workspace_id=$1 AND i.id=t.issue_id
-         JOIN actors a ON a.workspace_id=$1 AND a.id=t.giver_id
+        "SELECT DISTINCT ON (p.id) own.actor_id,own.connection_id,p.id AS person,q.id AS receiver,q.name,i.number
+         FROM talks t JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
+         JOIN issues i ON i.workspace_id=$1 AND i.id=own.issue_id
+         JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
          JOIN actors p ON p.workspace_id=$1 AND p.id=a.owner_id
          JOIN actors q ON q.workspace_id=$1 AND q.id=",
         crate::human_of!("i.workspace_id", "i.assignee_id"),
-        " JOIN connections c ON c.workspace_id=$1 AND c.id=t.connection_id AND c.revoked_at IS NULL
-         WHERE t.workspace_id=$1 AND t.issue_id=$2 AND p.id<>q.id AND NOT EXISTS(SELECT FROM talk_shares s
+        " JOIN connections c ON c.workspace_id=$1 AND c.id=own.connection_id AND c.revoked_at IS NULL
+         WHERE t.workspace_id=$1 AND i.id=$2 AND p.id<>q.id AND NOT EXISTS(SELECT FROM talk_shares s
            WHERE s.workspace_id=$1 AND s.issue_id=i.id AND s.giver_id=p.id AND s.receiver_id=q.id)
-         ORDER BY p.id,t.run DESC"
+         ORDER BY p.id,own.seq DESC"
     ))
     .bind(call.auth.workspace)
     .bind(issue)
@@ -235,7 +247,7 @@ pub(crate) async fn ask_to_share(
         let name: String = row.get("name");
         let auth = crate::Principal {
             workspace: call.auth.workspace,
-            actor: row.get("giver_id"),
+            actor: row.get("actor_id"),
             connection: row.get("connection_id"),
             private: false,
         };
@@ -302,7 +314,10 @@ mod tests {
     fn long() -> Vec<TalkStep> {
         let mut all = vec![step(StepKind::Person, "Build the till".into())];
         for n in 0..2500 {
-            all.push(step(StepKind::Command, format!("$ make {n}\n{}", "x".repeat(2000))));
+            all.push(step(
+                StepKind::Command,
+                format!("$ make {n}\n{}", "x".repeat(2000)),
+            ));
             if n % 10 == 0 {
                 all.push(step(StepKind::Agent, format!("Step {n} is done")));
             }
@@ -369,6 +384,9 @@ mod tests {
         assert!(shown(all, Some(1_000_000), 0, ROOM).steps.is_empty());
         let few = vec![step(StepKind::Person, "Hello".into())];
         let few = shown(few, None, 2, ROOM);
-        assert_eq!((few.left_out, few.next, few.keys, few.total), (None, None, 2, 1));
+        assert_eq!(
+            (few.left_out, few.next, few.keys, few.total),
+            (None, None, 2, 1)
+        );
     }
 }

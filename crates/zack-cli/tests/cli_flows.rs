@@ -2,6 +2,9 @@
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
 #[cfg(unix)]
+#[path = "common/handover.rs"]
+mod handover;
+#[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
 // `way_out` needs some more of it.
@@ -3976,7 +3979,7 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     assert_eq!(kinds[9..], ["done"]);
     assert!(events[0]["device_code"].is_string() && events[0]["link"].is_string());
     assert_eq!(events[2]["name"], "Claude Code");
-    assert_eq!(events[2]["text"], "connected, 13 old entries removed");
+    assert_eq!(events[2]["text"], "connected");
     assert!(
         !out(&output).contains("at-1"),
         "no token leaves the profile"
@@ -4181,11 +4184,33 @@ impl Desk {
                         ids if ids.is_empty() => ok(json!({"id":Id::from_u128(7)})),
                         ids => ok(json!({"id":Id::from_u128(7),"undecided":ids})),
                     },
-                    "/api/v1/runner/stop" => ok(json!({"on":false})),
+                    "/api/v1/runner/stop" if stands.lock().unwrap()["down"] != "/stop" => {
+                        ok(json!({"on":false}))
+                    }
                     at if at.starts_with("/api/v1/runner") => match &*stands.lock().unwrap() {
                         Value::Null => refused(503, "unavailable"),
+                        // All that this server says, and what it does not take at the moment.
+                        all if all["down"].as_str().is_some_and(|down| at.contains(down)) => {
+                            refused(503, "unavailable")
+                        }
+                        all if all["old"] == true && at.contains("held") => {
+                            refused(400, "invalid_input")
+                        }
+                        all if all["issues"].is_array() => Answer::Json(200, all.clone()),
                         known => Answer::Json(200, json!({"on":true,"issues":[],"known":known})),
                     },
+                    "/api/v1/op/issue.transition" | "/api/v1/op/issue.comment"
+                        if stands.lock().unwrap()["issues"].is_array() =>
+                    {
+                        let mut all = stands.lock().unwrap();
+                        if call.target.ends_with("transition") {
+                            (all["known"], all["issues"]) = (all["then"].take(), json!([]));
+                            if all["known"].get("claim").is_some() {
+                                all["known"]["claim"] = json!(call.headers["idempotency-key"]);
+                            }
+                        }
+                        ok(json!({"id":Id::from_u128(50)}))
+                    }
                     _ => refused(404, "not_found"),
                 }
             })
@@ -4218,6 +4243,17 @@ impl Desk {
         fs::write(&file, run.to_string()).unwrap();
         chmod(&file, 0o600);
         file
+    }
+    /// Its client. Whoever started it waits for it. Until then its group is still there.
+    #[cfg(unix)]
+    fn at_work(&self, file: &Path) -> tokio::task::JoinHandle<()> {
+        let mut client = tokio::process::Command::new("/bin/sleep");
+        let client = client.arg("300").process_group(0).kill_on_drop(true);
+        let mut client = client.spawn().unwrap();
+        let born = seat::born(client.id().unwrap()).unwrap();
+        let run = fs::read_to_string(file).unwrap();
+        fs::write(file, run.replace("999999999 1", &born)).unwrap();
+        tokio::spawn(async move { drop(client.wait().await) })
     }
     /// Something happened to this request, and the server says so to whoever listens.
     fn signal(&self, request: &str) {
@@ -4455,18 +4491,8 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
             other.origin = "http://127.0.0.1:9".into();
         }
         desk.bench.store.save(&other).unwrap();
-        let mut client = tokio::process::Command::new("/bin/sleep")
-            .arg("300")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let born = seat::born(client.id().unwrap()).unwrap();
-        // Whoever started it waits for it. Until then its group is still there.
-        let client = tokio::spawn(async move { client.wait().await });
         let file = desk.runs(&desk.seat(own));
-        let run = fs::read_to_string(&file).unwrap();
-        fs::write(&file, run.replace("999999999 1", &born)).unwrap();
+        let client = desk.at_work(&file);
 
         let stop = ["--profile", OTHER, "runner", "stop"];
         let stop = desk.bench.zack(&stop, "").await;
@@ -4490,7 +4516,7 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
     }
 }
 
-/// Only Linux finds a process by its mark. Elsewhere the group of each turn is all there is.
+/// Not every one of them carries the mark, or shows it. Then it goes with its group.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_what_every_turn_left_in_its_group() {
@@ -4508,13 +4534,32 @@ async fn a_stop_ends_what_every_turn_left_in_its_group() {
     child.kill().await.unwrap();
     let left = fs::read_to_string(left).unwrap();
     let left: Vec<u32> = left.lines().map(|pid| pid.parse().unwrap()).collect();
-    assert_eq!(left.len(), 2);
+    assert_eq!(left.len(), 4);
     assert!(left.iter().all(|pid| seat::born(*pid).is_some()));
     assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
     assert!(
         left.iter().all(|pid| seat::born(*pid).is_none()),
         "{left:?}"
     );
+}
+
+/// Nobody could stop it after that: its number and its sign-in are gone.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_ends_an_agent_that_started_by_itself() {
+    let own = Id::new_v4().as_u128();
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let file = desk.runs(&desk.seat(own));
+    let client = desk.at_work(&file);
+    let output = desk.bench.zack(&["disconnect"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let ended = tokio::time::timeout(Duration::from_secs(5), client).await;
+    assert!(ended.is_ok(), "it goes on without a sign-in");
+    assert!(!file.exists());
+    let cards = desk.mock.op("request.ask");
+    assert_eq!(cards.len(), 1);
+    let said = cards[0].json()["question"].to_string();
+    assert!(said.contains("Z-50: It was stopped."), "{said}");
 }
 
 /// They name the sessions of this computer, so they go with the sign-in. A file of the person stays.
