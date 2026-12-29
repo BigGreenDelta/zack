@@ -67,7 +67,7 @@ impl Shown {
         all
     }
     fn tip(&self) -> String {
-        tn!("asks.needs_you", self.count).into()
+        tn!("asks.needs_you", self.count)
     }
 }
 
