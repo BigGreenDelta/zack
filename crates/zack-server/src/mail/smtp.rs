@@ -39,7 +39,7 @@ pub(super) fn settings(
                     || label.ends_with('-')
                     || !label
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             }))
     {
         return Err(t!("mail.host_invalid"));
@@ -64,6 +64,7 @@ pub(super) fn settings(
     .port(port);
     if let Some(origin) = get("ZACK_PUBLIC_ORIGIN").and_then(|s| reqwest::Url::parse(&s).ok())
         && let Some(domain) = origin.domain()
+        && domain.contains('.')
     {
         client = client.hello_name(ClientId::Domain(domain.to_owned()));
     }
