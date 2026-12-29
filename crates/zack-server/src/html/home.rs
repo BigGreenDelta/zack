@@ -525,7 +525,7 @@ fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -
         "<a href=\"/find?show={show}&amp;from={next}\">{w0}</a>",
         w0 = t!("home.show_more")
     );
-    list(rows, total, 30_000, t!("home.nothing_here"), &more, item)
+    list(rows, total, 28_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
     pub href: Option<String>,
