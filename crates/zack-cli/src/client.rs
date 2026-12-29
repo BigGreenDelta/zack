@@ -5,7 +5,7 @@ use crate::{
     proof::{ProofKey, random_hex},
 };
 use reqwest::{Method, Response, Url, header};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
@@ -775,6 +775,11 @@ impl Client {
             body: self.route(Method::GET, &target, b"").await?,
             staged: false,
         })
+    }
+    /// Tells the server something that is true now, and is old the next time. It is sent once.
+    pub async fn tell(&self, target: &str, body: &impl Serialize) -> Result<Value> {
+        let body = serde_json::to_vec(body).map_err(|_| Error::invalid("invalid input"))?;
+        self.route(Method::POST, target, &body).await
     }
     /// A route that is no operation.
     pub async fn route(&self, method: Method, target: &str, body: &[u8]) -> Result<Value> {

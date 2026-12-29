@@ -2,12 +2,14 @@
 pub use super::motion::{self, Held};
 use crate::icons;
 use crate::model::*;
+use crate::now::Line;
 use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
 use zack_i18n::worded;
+use zack_proto::now::Standing;
 
 const TNUM: &str = "'tnum' 1";
 
@@ -182,6 +184,61 @@ pub fn health_dot(t: &Tokens, h: Health) -> El {
         Health::Unknown => el().size(6.0, 6.0).radius(3.0).border(1.5, t.idle),
     };
     e.role("image").label(h.name())
+}
+/// How a session stands. Next to it stand the words, a dot is never alone.
+pub fn life_dot(t: &Tokens, standing: Standing, size: f32) -> El {
+    match standing {
+        Standing::Needs => dot(size, t.needs.glyph),
+        Standing::Working => dot(size, t.working.glyph),
+        Standing::Quiet | Standing::Idle => el()
+            .size(size, size)
+            .radius(size / 2.0)
+            .border((size / 5.0).max(1.5), t.idle),
+    }
+}
+/// What a session does, in one quiet line.
+pub fn life(t: &Tokens, line: &Line) -> El {
+    row()
+        .gap(6.0)
+        .min_w(0.0)
+        .items_center()
+        .child(life_dot(t, line.standing, 6.0))
+        .child(said(line, num(META), t.ink2))
+}
+/// The words of a line, and behind them the age. A narrow place cuts the words and keeps the age.
+pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
+    let age = line
+        .age
+        .as_ref()
+        .map(|age| txt(format!("· {age}"), style, ink));
+    row()
+        .min_w(0.0)
+        .shrink()
+        .gap((style.size * 0.3).round())
+        .child(cut(&line.words, style, ink))
+        .children(age)
+}
+/// How many sessions wait for this person and how many are at work.
+pub fn tally(wait: usize, work: usize) -> String {
+    match (wait, work) {
+        (0, 0) => t!("mod.all_quiet").into(),
+        (w, 0) => t!("mod.waiting", w = w),
+        (0, w) => t!("mod.working", w = w),
+        (a, b) => t!("mod.waiting_working", a = a, b = b),
+    }
+}
+/// The questions about an issue that wait for this person. A press opens the first of them.
+pub fn questions(s: &State, i: &Issue) -> Option<El> {
+    // While issues are picked a press picks.
+    let (first, n) = s.db.questions(&i.id).filter(|_| s.sel.is_empty())?;
+    let words = asked(n);
+    let label = t!("now.asked_about", words = words, number = i.number());
+    let act = Act::Question(first.into());
+    Some(micro(&s.t, &words, label, act).key(format!("questions-{}", i.id)))
+}
+/// The one place that turns the number into words.
+pub fn asked(n: usize) -> String {
+    tn!("now.asked", n)
 }
 /// Marks the row the keyboard is on. The parent row is at least 36 high.
 pub fn tick(t: &Tokens) -> El {

@@ -31,7 +31,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 3 | connections | actor_id, device_label, client_id, proof_public_key, scopes, access_epoch, revoked_at |
 | 4 | auth_challenges | kind, purpose, lookup_digest unique, verifier_digest, pkce_challenge, attempts, expires_at, consumed_at |
 | 5 | token_families | connection_id unique, generation, current_digest, previous_digest, grace_until, sealed_successor, revoked_at, expires_at |
-| 6 | agent_sessions | connection_id, session_id unique per connection, state, last_seen, listener, issue_id, acked_seq, t3 (the thread of T3 Code, sent only to the agent's person) |
+| 6 | agent_sessions | connection_id, session_id unique per connection, state, last_seen, listener, issue_id, acked_seq, t3 (the thread of T3 Code, sent only to the agent's person), doing_verb, doing_object, sign_at. The last three are for the agent's own person and in no replica row |
 | 7 | operation_receipts | unique(caller_connection_id,idempotency_key), op, keyed_digest, safe_result_ref, original_seq |
 | 8 | audit_events | actor_id, connection_id, sync_seq, op, subjects, safe_changes, inverse_of unique when set |
 | 9 | sync_log | primary key(workspace_id,sync_seq), event_ids, ordered mutations, addressed signals and audience descriptors |

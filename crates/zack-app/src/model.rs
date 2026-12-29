@@ -284,7 +284,7 @@ impl Issue {
             r => lasting(r.as_ref(), &self.id),
         }
     }
-    fn is(&self, id: &str) -> bool {
+    pub(crate) fn is(&self, id: &str) -> bool {
         self.id == id
             || is(self.remote.as_ref(), id)
             || self.draft && !id.is_empty() && self.becomes == id
@@ -368,6 +368,8 @@ impl AgentState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
     pub id: String,
+    /// The one of its sessions that this row stands for. Empty before the first one.
+    pub session: String,
     pub state: AgentState,
     pub on: String,
     pub machine: String,
@@ -950,6 +952,17 @@ impl Db {
     /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
     pub fn issue(&self, id: &str) -> Option<&Issue> {
         self.issues.iter().map(|i| &**i).find(|i| i.is(id))
+    }
+    /// The questions about an issue that this person can answer now: the first one and how many. What
+    /// is put off, finished work and a change to approve are none.
+    pub fn questions(&self, issue: &str) -> Option<(&str, usize)> {
+        let one = |a: &&Ask| {
+            !issue.is_empty()
+                && a.issue == issue
+                && matches!(a.kind, AskKind::Single | AskKind::Multi)
+        };
+        let mut all = self.inbox.iter().filter(one);
+        Some((&all.next()?.id, 1 + all.count()))
     }
     /// Who else reads an answer to this. The card shows these words, and only then the answer may
     /// become a comment.

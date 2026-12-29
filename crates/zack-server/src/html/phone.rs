@@ -28,12 +28,24 @@ pub(super) fn routes() -> Router<Arc<App>> {
 /// A page with the bar at the bottom. `here` is the tab it belongs to, `extra` the bytes it may
 /// have beyond the limit, because somebody typed them or asked for all of a text.
 pub(super) fn shell(status: u16, title: &str, here: &str, extra: usize, main: &str) -> Response {
+    shell_with(status, title, here, extra, "", main)
+}
+/// The same with something of its own in the head.
+pub(super) fn shell_with(
+    status: u16,
+    title: &str,
+    here: &str,
+    extra: usize,
+    head: &str,
+    main: &str,
+) -> Response {
     let tabs = [
         ("/", t!("actions.inbox")),
+        (now::NOW, t!("now.now")),
         (FIND, t!("phone.find")),
         (NEW, t!("actions.new_issue")),
-    ]
-    .map(|(path, name)| {
+    ];
+    let tabs = tabs.map(|(path, name)| {
         let on = if path == here {
             " aria-current=\"page\""
         } else {
@@ -43,7 +55,7 @@ pub(super) fn shell(status: u16, title: &str, here: &str, extra: usize, main: &s
     });
     let main = format!("{main}<nav>{}</nav>", tabs.concat());
     let class = " class=\"wide tabs\"";
-    sized(PAGE_LIMIT + extra, status, title, class, "", &main)
+    sized(PAGE_LIMIT + extra, status, title, class, head, &main)
 }
 
 // Find

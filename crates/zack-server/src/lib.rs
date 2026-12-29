@@ -13,6 +13,7 @@ mod lang;
 mod mail;
 pub mod mcp;
 pub mod meaning;
+mod now;
 pub mod oauth;
 pub mod people;
 pub mod pool;
@@ -416,6 +417,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(html::routes())
         .merge(mcp::routes())
         .merge(runner::routes())
+        .merge(now::routes())
         .merge(stream::routes())
         .merge(sync::routes())
         .merge(

@@ -4,6 +4,7 @@ mod agents;
 mod home;
 mod keys;
 pub(crate) mod mark;
+mod now;
 mod people;
 mod phone;
 pub(crate) mod push;
@@ -78,8 +79,8 @@ const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let hash = STANDARD.encode(sha256(CSS.as_bytes()));
-    format!("default-src 'none'; style-src 'sha256-{hash}'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    let [css, now] = [CSS, now::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
+    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
@@ -125,6 +126,7 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .merge(files())
         .merge(phone::routes())
+        .merge(now::routes())
         .merge(push::routes())
         .route("/marks/{file}", routing::get(mark::file))
         .route("/connect", routing::get(connect_front).post(connect_typed))

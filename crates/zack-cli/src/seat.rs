@@ -131,7 +131,7 @@ pub fn short_name(host: Host, session: &str) -> Option<String> {
 pub struct Mark {
     device: u64,
     file: u64,
-    length: u64,
+    pub length: u64,
 }
 /// What the session's own record says about a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,7 +350,8 @@ impl Seat {
             None => Proof::Unknown,
         }
     }
-    fn record(&self) -> Option<PathBuf> {
+    /// The file in which the client writes down what happens in this session.
+    pub fn record(&self) -> Option<PathBuf> {
         let config = self.config_dir()?;
         match self.host {
             Host::Claude => {
@@ -370,7 +371,11 @@ impl Seat {
     }
 }
 impl Mark {
-    fn of(file: &fs::File) -> Option<Self> {
+    /// Whether that is the same file, and it only grew since.
+    pub fn goes_on_in(&self, now: &Self) -> bool {
+        (self.device, self.file) == (now.device, now.file) && self.length <= now.length
+    }
+    pub fn of(file: &fs::File) -> Option<Self> {
         let (device, number) = os::identity(file).ok()?;
         Some(Self {
             device,
@@ -404,7 +409,7 @@ fn search(mut file: fs::File, text: &str, look: &mut Look) -> Proof {
         return Proof::Unknown;
     };
     let from = match look.at {
-        Some(at) if (at.device, at.file) != (now.device, now.file) || at.length > now.length => {
+        Some(at) if !at.goes_on_in(&now) => {
             // Another record. An older text of the same words can be in it.
             look.unclear = true;
             return Proof::Unknown;

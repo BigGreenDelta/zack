@@ -244,11 +244,12 @@ class Server:
 
         until("the OpenCode server", up)
 
-    def say(self, words):
-        """A new session that is told this. Returns its id."""
+    def say(self, words, session=None):
+        """This session, or a new one, is told this. Returns its id."""
         call = lambda path, body: self.agent.run("opencode", "--server", self.url, "api", "POST", path, "--data",
                                                  json.dumps(body), OPENCODE_PASSWORD=self.password)
-        session = json.loads(call("/api/session", {"location": {"directory": str(self.agent.work)}}))["data"]["id"]
+        new = {"location": {"directory": str(self.agent.work)}}
+        session = session or json.loads(call("/api/session", new))["data"]["id"]
         call(f"/api/session/{session}/prompt", {"text": words})
         return session
 
@@ -646,6 +647,82 @@ def listener_killed(day):
         time.sleep(1)
         day.a.listen()
         day.once(id, "resumed", "claude")
+
+
+def says_what_it_does(day, agent, start, read, seen, shell):
+    """The person sees the step, the program and the issue of a real session, and never what stands behind them."""
+    (agent.work / "src").mkdir(exist_ok=True)
+    (agent.work / "src/auth.rs").write_text("one\n")
+    fields = {"title": "Sign in", "assignee": agent.agent["actor"]}
+    issue = day.owner("issue.create", {"id": str(uuid.uuid4()), "mode": "commit", "fields": fields})["value"]
+    issue = day.owner("issue.transition", {"id": issue["id"], "expected": issue["rev"], "status": "todo"})
+    heard = []
+
+    def line(verb, object):
+        def look():
+            now = day.http("GET", "/api/v1/now")["sessions"]
+            heard.append(json.dumps(now))
+            mine = [s for s in now if s["actor"] == agent.agent["actor"]]
+            return next((s for s in mine if s["doing"] == {"verb": verb, "object": object}), None)
+        return look
+
+    take = {"op": "issue.transition", "idempotency_key": f"take-{uuid.uuid4()}",
+            "input": {"id": issue["id"], "expected": issue["rev"], "status": "in_progress"}}
+    window = start("DO " + json.dumps({"name": "zack_write", "arguments": take}))
+    until("the issue at work", lambda: day.owner("issue.get", {"ref": f"issue:{issue['id']}"})["status"] == "in_progress")
+    time.sleep(3)
+    window.say("DO " + json.dumps(read))
+    first = until("the first step", line(*seen))
+    if first["issue"] != issue["id"]:
+        raise Wrong(f"it is on {first['issue']}")
+    time.sleep(3)
+    window.say("DO " + json.dumps(shell("TOKEN=hunter2 curl -s -H 'Authorization: Bearer sk-hunter2' http://127.0.0.1:1/")))
+    last = until("the program", line("run", "curl"))
+    until("the end of the turn", lambda: any(s["session"] == last["session"] and s["state"] == "idle"
+                                             for s in day.http("GET", "/api/v1/now")["sessions"]))
+    told = "\n".join(heard)
+    if "hunter2" in told or "Bearer" in told or str(agent.work) in told:
+        raise Wrong(f"it says too much: {told[-600:]}")
+    if f"/issues/{issue['id']}" not in day.browser("GET", "/now"):
+        raise Wrong("the page does not say it")
+
+
+@case("claude")
+def claude_says_what_it_does(day):
+    says_what_it_does(day, day.a, lambda words: day.a.claude("claude-does", words, "--allowedTools", "Read,Bash,mcp__zack"),
+                      {"name": "Read", "arguments": {"file_path": f"{day.a.work}/src/auth.rs"}}, ("read", "src/auth.rs"),
+                      lambda command: {"name": "Bash", "arguments": {"command": command, "description": "Call"}})
+
+
+@case("codex")
+def codex_says_what_it_does(day):
+    says_what_it_does(day, day.b, lambda words: day.b.codex("codex-does", words),
+                      {"name": "exec_command", "arguments": {"cmd": "cat src/auth.rs"}}, ("run", "cat"),
+                      lambda command: {"name": "exec_command", "arguments": {"cmd": command}})
+
+
+@case("opencode")
+def opencode_says_what_it_does(day):
+    """Its own server says it, also that it waits for a permission. That it only does while nobody decided."""
+    config = day.b.home / ".config/opencode/opencode.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "permission": {"edit": "ask"}}))
+    server = Server(day, day.b)
+
+    class Window:
+        def __init__(self, words):
+            self.session = server.say(words)
+
+        def say(self, words):
+            server.say(words, self.session)
+
+    windows = []
+    says_what_it_does(day, day.b, lambda words: windows.append(Window(words)) or windows[0],
+                      {"name": "read", "arguments": {"path": "src/auth.rs"}}, ("read", "src/auth.rs"),
+                      lambda command: {"name": "shell", "arguments": {"command": command}})
+    windows[0].say("DO " + json.dumps({"name": "write", "arguments": {"path": "src/new.rs", "content": "hunter2"}}))
+    mine = lambda: next(s for s in day.http("GET", "/api/v1/now")["sessions"] if s["actor"] == day.b.agent["actor"])
+    until("the permission", lambda: mine()["state"] == "waiting_for_human"
+          and mine()["doing"] == {"verb": "edit", "object": "src/new.rs"})
 
 
 @case("codex")

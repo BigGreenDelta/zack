@@ -1,0 +1,17 @@
+/* Only the page of what the agents do, so every other page stays small. */
+:root{--working:#BA7C05;--urgent:#E05A2B}
+@media(prefers-color-scheme:dark){:root{--working:#D9962B}}
+.live{list-style:none;padding:0;margin:0}
+.live li{border-top:1px solid var(--line)}
+.live li:first-child{border-top:0}
+.live a,.live div{display:block;position:relative;padding:14px 0 14px 32px;color:var(--ink);text-decoration:none}
+.live a::before,.live div::before{content:"";position:absolute;left:4px;top:24px;width:12px;height:12px;border:2px solid var(--field);border-radius:50%}
+.live .needs::before{border-color:var(--urgent);background:var(--urgent)}
+.live .working::before{border-color:var(--working);background:var(--working)}
+.live b,.live span,.live small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live b{font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.015em}
+.live span{display:flex;font-size:18px;line-height:26px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.live small{font-size:13px;line-height:20px;color:var(--ink3)}
+.live em,.live i{font-style:normal;white-space:pre}.live em{overflow:hidden;text-overflow:ellipsis}
+@media(min-width:900px){body:has(.live) header{max-width:none;padding-left:24px}body main:has(.live){max-width:none;padding:0 24px}.live b{font-size:44px;line-height:56px}.live span{font-size:32px;line-height:44px}.live small{font-size:18px;line-height:28px}.live a,.live div{padding:20px 0 20px 56px}.live a::before,.live div::before{top:36px;width:24px;height:24px}}
+@media(min-width:1300px){.live:has(li:nth-child(7)){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:48px}.live:has(li:nth-child(7)) li:nth-child(2){border-top:0}.live:has(li:nth-child(7)) b{font-size:32px;line-height:40px}.live:has(li:nth-child(7)) span{font-size:24px;line-height:32px}.live:has(li:nth-child(7)) small{font-size:15px;line-height:22px}.live:has(li:nth-child(7)) :is(a,div){padding:12px 0 12px 48px}.live:has(li:nth-child(7)) :is(a,div)::before{top:22px;width:20px;height:20px}}

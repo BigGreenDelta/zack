@@ -119,6 +119,11 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
                 Act::Pick(id.clone()),
             ));
         }
+        if let Some((first, n)) = s.db.questions(&i.id) {
+            let name = tn!("now.answer", n);
+            let act = Act::Question(first.into());
+            out.push(row(&icons::INBOX, &name, "Q", 0, act));
+        }
         if i.draft {
             let yes = Act::Approve(id.clone());
             out.push(row(&icons::CHECK, t!("actions.approve"), "", 1, yes));
@@ -256,6 +261,10 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::VIEWS, t!("actions.views"), "G V", Views),
         go(&icons::WIKI, t!("actions.wiki_memory"), "G W", Wiki),
         go(&icons::KEY, t!("actions.agents_vault"), "G K", Agents),
+        Row {
+            also: "team working large screen monitor",
+            ..c(&icons::USERS, t!("now.go"), "G N", Act::Wall)
+        },
         c(&icons::CAL2, t!("actions.open_roadmap"), "", roadmap),
         c(
             &icons::PROJECT,

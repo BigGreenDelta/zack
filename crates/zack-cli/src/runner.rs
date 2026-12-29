@@ -3,7 +3,7 @@
 //! What a person allowed is asked before every step, and every step is on the disk before it
 //! happens. docs/RUNNER.md says who can say yes and what can go wrong.
 use crate::{
-    asks::{Ask, Out, Role},
+    asks::{Ask, Asks, Out, Role},
     bridge::Posted,
     client::Client,
     connect::open_browser,
@@ -335,7 +335,11 @@ impl Runner {
         let fresh = run.client.is_none();
         let why = match state {
             _ if !run.allowed(known) => "It was stopped.",
-            Presence::Working => return Ok(LOOK),
+            Presence::Working => {
+                // Codex names its session only once it runs.
+                self.waker.starts_on(run.issue, &run.seat);
+                return Ok(LOOK);
+            }
             Presence::Idle if fresh && known.changed => "Somebody changed it before it started.",
             Presence::Idle if fresh => return self.start(run).await,
             Presence::Idle if !known.asked => "It ended without handing in.",
@@ -525,6 +529,7 @@ impl Runner {
                 }
             }
             asks.forget(left.id);
+            asks.is_on(left.id, None);
         }
         // The person took it back.
         for ask in asks.list()? {
@@ -663,11 +668,11 @@ fn place(store: &Store) -> Result<Dir> {
 /// Ends the session and all it started. It is over when this returns. What an answer started is
 /// noted with its own profile, and that may not be the one that ends it.
 async fn end(store: &Store, run: &Run) -> Result<()> {
-    let known = store.profile_dir(&run.profile).is_ok();
-    let mut clients = match known {
-        true => wake::halt(store, &run.profile, &run.seat)?,
-        false => vec![],
-    };
+    let mut clients = vec![];
+    if store.profile_dir(&run.profile).is_ok() {
+        Asks::open(store, &run.profile)?.is_on(run.issue, None);
+        clients = wake::halt(store, &run.profile, &run.seat)?;
+    }
     clients.extend(run.client.clone());
     match os::end_all(&clients, run.mark()).await {
         true => Ok(()),

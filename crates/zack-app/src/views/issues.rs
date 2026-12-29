@@ -184,6 +184,10 @@ const BAR: f32 = 52.0;
 pub(super) const ROOMY: f32 = 640.0;
 /// Below this a list shows what is what and nothing else.
 pub(super) const TIGHT: f32 = 420.0;
+/// What an agent does stands behind the title and never takes the title's room.
+const LIFE: f32 = 240.0;
+/// Below this the labels make room for it.
+const LABELS: f32 = 900.0;
 
 /// Grouped rows, used by the issue lists, project pages and cycles. `width` is what they have.
 pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
@@ -534,6 +538,18 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     let roomy = width >= ROOMY;
     // The dashed frame still says that it is a draft. The open issue has the button as well.
     let tight = width < TIGHT;
+    if !tight {
+        e = e.children(questions(s, i));
+    }
+    let line = s.lives.issue(i);
+    if let Some(line) = line.as_ref().filter(|_| !tight) {
+        let words = low(life(t, line));
+        e = e.child(match line.age {
+            // The name of a file can be cut, but not to nothing.
+            Some(_) => words.max_w(LIFE).min_w(LIFE / 2.0).shrink(),
+            None => words,
+        });
+    }
     if i.draft && !tight {
         e = e.child(low(cut(
             t!("issues.by", who = s.db.name(&i.who)),
@@ -544,7 +560,7 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     e = e.child(gap());
     if i.draft && !tight {
         e = e.child(approve(s, i));
-    } else if roomy {
+    } else if roomy && (line.is_none() || width >= LABELS) {
         e = e.children(i.labels.iter().map(|l| tag(t, l).max_w(120.0)));
     }
     if let Some((n, st)) = i.pr.filter(|_| roomy) {
@@ -588,11 +604,15 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
 }
 /// What a row and a card do.
 fn interactive(e: El, s: &State, i: &Issue) -> El {
+    let mut label = format!("{} {}, {}", i.number(), i.title, i.st.name());
+    if let Some(line) = s.lives.issue(i) {
+        label = format!("{label}, {}", line.said);
+    }
     let e = e
         .key(format!("row-{}", i.id))
         .role("option")
         .held(s.t.pressed)
-        .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
+        .label(label)
         .checked(s.sel.contains(&i.id))
         .on_hover_change(hover_cursor(i.id.clone()))
         .on_press(open(i.id.clone()));
@@ -766,8 +786,9 @@ pub(super) fn lifts(s: &State, e: El, id: &str) -> El {
     }
 }
 
-fn card(s: &State, i: &Issue, line: f32) -> El {
+fn card(s: &State, i: &Issue, width: f32) -> El {
     let t = &s.t;
+    let line = s.lives.issue(i);
     let mut foot = row().h(22.0).gap(7.0).items_center().child(prio(t, i.prio));
     if let Some(p) = s.db.project(&i.project) {
         foot = foot
@@ -787,15 +808,17 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .items_center()
                 .child(number(t, i, META, t.ink3))
                 .children(lock(t, i.private))
+                .children(questions(s, i))
                 .child(gap())
                 .child(badge(s, &i.who)),
         )
         .child(
-            para(clamp(&i.title, line, 3.0), MEDIUM, t.ink)
+            para(clamp(&i.title, width, 3.0), MEDIUM, t.ink)
                 .max_lines(3)
                 .mt(4.0)
-                .mb(8.0),
+                .mb(if line.is_some() { 4.0 } else { 8.0 }),
         )
+        .children(line.map(|line| life(t, &line).mb(8.0)))
         .child(foot);
     let sel = s.sel.contains(&i.id);
     if sel {

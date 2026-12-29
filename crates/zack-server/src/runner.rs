@@ -38,7 +38,7 @@ struct Known {
 }
 
 /// The installation of an agent that signed this very request. A copied token is not enough.
-async fn installation(
+pub(crate) async fn installation(
     app: &App,
     parts: &Parts,
     body: &[u8],

@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod client;
 pub mod commands;
 pub mod connect;
+pub mod course;
 pub mod daemon;
 pub mod document;
 pub mod door;

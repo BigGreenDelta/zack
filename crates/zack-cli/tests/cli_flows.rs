@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::{Output, Stdio},
     sync::{Arc, Mutex},
@@ -4590,6 +4591,8 @@ struct Desk {
     /// How the issue stands that the runner has at work. Without it the server cannot say.
     #[cfg_attr(windows, allow(dead_code))]
     known: Arc<Mutex<Value>>,
+    /// The sessions that the server has as open, if it has a place for what they do.
+    live: Arc<Mutex<Option<Vec<Id>>>>,
 }
 /// Returns a request that only this one page of signals has something about.
 type Meanwhile = Arc<Mutex<Option<(&'static str, Box<dyn FnOnce() -> String + Send>)>>>;
@@ -4615,6 +4618,8 @@ impl Desk {
         let strict = old.clone();
         let known: Arc<Mutex<Value>> = Default::default();
         let stands = known.clone();
+        let live: Arc<Mutex<Option<Vec<Id>>>> = Default::default();
+        let open = live.clone();
         let mock = bench
             .mock(move |call| {
                 let input = || call.json();
@@ -4666,6 +4671,10 @@ impl Desk {
                         ids if ids.is_empty() => ok(json!({"id":Id::from_u128(7)})),
                         ids => ok(json!({"id":Id::from_u128(7),"undecided":ids})),
                     },
+                    "/api/v1/now" => match &*open.lock().unwrap() {
+                        Some(ids) => Answer::Json(200, json!({"known":ids})),
+                        None => refused(404, "not_found"),
+                    },
                     "/api/v1/runner/stop" if stands.lock().unwrap()["down"] != "/stop" => {
                         ok(json!({"on":false}))
                     }
@@ -4713,6 +4722,7 @@ impl Desk {
             meanwhile,
             old,
             known,
+            live,
         }
     }
     /// The runner started this session, and its first client has ended. Returns its file.
@@ -4899,6 +4909,111 @@ async fn answers_wake_the_closed_session_that_asked_once() {
         !env.contains(CANARY) && !env.contains("CLAUDE_CODE_"),
         "{env}"
     );
+}
+
+/// The person of an agent sees what it does right now, and nothing else leaves this computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_hears_what_an_open_session_does_and_no_more() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let seat = desk.seat(1);
+    let id = seat.id();
+    *desk.live.lock().unwrap() = Some(vec![id]);
+    let (mut child, socket) = listener(&desk.bench).await;
+    let window = Window::open(&desk, &socket, 1).await;
+    let calls = |name: &str, input: Value| {
+        let call = json!({"type":"tool_use","name":name,"input":input});
+        let line =
+            json!({"type":"assistant","timestamp":chrono::Utc::now(),"message":{"content":[call]}});
+        let record = format!("claude/projects/p/{}.jsonl", seat.session);
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .open(desk.bench.home.0.join(record));
+        writeln!(file.unwrap(), "{line}").unwrap();
+    };
+    let says = |verb: &str, object: &str| {
+        let last = desk.mock.to("/api/v1/now").pop();
+        let said = last.map(|call| call.json()["sessions"][0].clone());
+        said.is_some_and(|s| s["doing"] == json!({"verb":verb,"object":object}))
+    };
+    let on = |issue: Value| {
+        let last = desk.mock.op("session.beat").pop();
+        last.is_some_and(|beat| beat.json()["issue"] == issue)
+    };
+    // What a session does with an issue goes through these two, from every kind of client.
+    let asks = desk.asks();
+    let does = async |op: &str, issue: Id, input: Value| {
+        let mut input = input;
+        input["id"] = json!(issue);
+        let noted = asks.sending(Some(seat.clone()), &[(op, &input)]);
+        let reply = json!({"id":issue});
+        let nobody = std::future::ready(None);
+        asks.after(noted, false, &[(op, &input, &reply)], nobody)
+            .await;
+    };
+    let (issue, other) = (Id::from_u128(50), Id::from_u128(51));
+    let secret = "Bearer hunter2";
+    calls(
+        "Bash",
+        json!({"command":format!("curl -H 'Authorization: {secret}' https://till.example")}),
+    );
+    does("issue.transition", issue, json!({"status":"in_progress"})).await;
+    until("the program", || says("run", "curl") && on(json!(issue))).await;
+    calls(
+        "Edit",
+        json!({"file_path":seat.dir.join("src/auth.rs"),"new_string":secret}),
+    );
+    does("issue.comment", other, json!({"body":"Look here"})).await;
+    until("the file", || says("edit", "src/auth.rs")).await;
+    assert!(on(json!(issue)), "a comment moves nobody");
+    let beats = desk.mock.op("session.beat").len();
+    does("issue.transition", issue, json!({"status":"in_review"})).await;
+    until("the end of the work", || on(Value::Null)).await;
+    // The server lost sight of it, so it hears everything again.
+    desk.live.lock().unwrap().as_mut().unwrap().clear();
+    until("a whole beat", || {
+        desk.mock.op("session.beat").len() > beats + 1
+    })
+    .await;
+    child.kill().await.unwrap();
+    window.close();
+    for call in desk.mock.to("/api/v1/now") {
+        let said = call.json();
+        let text = said.to_string();
+        for private in ["hunter2", "Authorization", "till.example", "Hello"] {
+            assert!(!text.contains(private), "{text}");
+        }
+        let keys = |value: &Value| {
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&said), ["sessions"]);
+        assert_eq!(keys(&said["sessions"][0]), ["ago", "doing", "session"]);
+        assert_eq!(said["sessions"][0]["session"], json!(id));
+    }
+}
+/// A server from before this has no such place. It is asked once, and hears the beats as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_server_hears_only_that_a_session_is_there() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (mut child, socket) = listener(&desk.bench).await;
+    let mut window = Window::open(&desk, &socket, 1).await;
+    let states = || -> Vec<Value> {
+        let beats = desk.mock.op("session.beat");
+        beats.iter().map(|b| b.json()["state"].clone()).collect()
+    };
+    until("the first beat", || states() == ["idle"]).await;
+    let open = json!({"seat":desk.seat(1),"state":"working"});
+    window.say(&json!({"type":"attach","open":[open]})).await;
+    until("the second beat", || states() == ["idle", "working"]).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    child.kill().await.unwrap();
+    window.close();
+    assert_eq!(states().len(), 2, "nothing changed");
+    assert_eq!(desk.mock.to("/api/v1/now").len(), 1);
 }
 
 /// How an issue stands that this computer has at work in the folder `/till`.

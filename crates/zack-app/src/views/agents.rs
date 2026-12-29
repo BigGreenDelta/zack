@@ -97,13 +97,19 @@ fn agents(s: &State) -> El {
         ("", 126.0),
     ];
     let rows = s.agents().into_iter().map(|a| {
-        let quiet = a.quiet(&s.db);
-        let dot = quiet.as_ref().map_or(a.state, |_| AgentState::Idle);
-        let mut state = row().child(state_dot(s, dot)).child(cut(
-            quiet.as_deref().unwrap_or(a.state.name()),
-            BODY,
-            t.ink,
-        ));
+        let line = s.agent_line(a);
+        let dot = match &line {
+            Some(line) => {
+                let dot = life_dot(t, line.standing, 8.0);
+                row().w(12.0).justify_center().items_center().child(dot)
+            }
+            None => state_dot(s, a.state),
+        };
+        let words = match &line {
+            Some(line) => said(line, num(BODY), t.ink),
+            None => cut(a.state.name(), num(BODY), t.ink),
+        };
+        let mut state = row().child(dot).child(words);
         if !a.on.is_empty() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }

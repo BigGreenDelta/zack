@@ -6,6 +6,10 @@
 use crate::{
     asks::{self, Asks, Noted, Read, Sending},
     client::{Client, backoff},
+    course::{
+        Seen,
+        opencode::{Server, Told},
+    },
     daemon,
     error::{Error, Result},
     os,
@@ -18,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -43,6 +47,9 @@ pub struct Open {
     /// What the client itself is asking in its window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
+    /// What it does, of a client that keeps no record for the listener to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
     /// Somebody opened it here, and the listener has not said yet that it noted that.
     #[serde(default)]
     pub new: bool,
@@ -76,6 +83,9 @@ pub struct Bridge {
     socket: PathBuf,
     /// Sessions that made a call here, for clients that name them.
     seen: Mutex<HashMap<String, (Seat, Instant)>>,
+    /// The OpenCode server that started this process, and what it said about these sessions.
+    server: OnceLock<Option<Server>>,
+    said: Mutex<HashMap<String, Told>>,
     /// Wake-ups this process has already put into the inbox.
     posted: Mutex<HashSet<Id>>,
     /// Sessions of which the listener said that it noted that they are open here.
@@ -94,6 +104,8 @@ impl Bridge {
             socket: client.store().socket(client.id()),
             client,
             seen: Default::default(),
+            server: Default::default(),
+            said: Default::default(),
             posted: Default::default(),
             told: Default::default(),
             connected: Default::default(),
@@ -215,7 +227,34 @@ impl Bridge {
             seat,
             state,
             prompt,
+            seen: None,
             new,
+        }
+    }
+    /// Asks OpenCode what its sessions do. One that rests is not asked again, and without an answer
+    /// the last one holds: when the server ends, so does this process.
+    async fn ask_server(&self) {
+        let seats: Vec<Seat> = {
+            let seen = held(&self.seen);
+            seen.values().map(|(seat, _)| seat.clone()).collect()
+        };
+        let server = self.server.get_or_init(Server::above);
+        let Some(server) = server.as_ref().filter(|_| !seats.is_empty()) else {
+            return;
+        };
+        let Some(active) = server.active().await else {
+            return;
+        };
+        for seat in seats {
+            let works = active.contains(&seat.session);
+            let before = held(&self.said).get(&seat.session).cloned();
+            if !works && before.as_ref().is_some_and(|b| b.seen.works == Some(false)) {
+                continue;
+            }
+            let told = server.look(&seat, works, before.unwrap_or_default()).await;
+            if let Some(told) = told {
+                held(&self.said).insert(seat.session, told);
+            }
         }
     }
     async fn open(&self) -> Vec<Open> {
@@ -232,19 +271,32 @@ impl Bridge {
             let prompt = prompt.filter(|_| state == Presence::WaitingForHuman);
             return vec![self.entry(seat, state, prompt)];
         }
+        if self.host == Host::Opencode {
+            self.ask_server().await;
+        }
         let mut seen = held(&self.seen);
         seen.retain(|_, (_, at)| at.elapsed() < FORGET);
+        let mut said = held(&self.said);
+        said.retain(|session, _| seen.contains_key(session));
         // Whoever comes back after that is new again.
         held(&self.told).retain(|session| seen.contains_key(session));
         let mut seen: Vec<&(Seat, Instant)> = seen.values().collect();
         seen.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         let mut room = daemon::MAX_IPC as usize - 1024;
         let open = seen.into_iter().map(|(seat, at)| {
-            let state = match at.elapsed() < FRESH {
+            let said = said.get(&seat.session);
+            let prompt = said.and_then(|told| told.prompt);
+            let works = said.and_then(|told| told.seen.works);
+            let state = match works.unwrap_or(at.elapsed() < FRESH) {
+                _ if prompt.is_some() => Presence::WaitingForHuman,
                 true => Presence::Working,
                 false => Presence::Idle,
             };
-            self.entry(seat.clone(), state, None)
+            let seen = said.map(|told| told.seen.clone());
+            Open {
+                seen,
+                ..self.entry(seat.clone(), state, prompt)
+            }
         });
         // One server can hold very many. The ones that did something last count.
         let mut open: Vec<Open> = open

@@ -59,11 +59,18 @@ pub fn worded(en: &str) -> Cow<'_, str> {
 }
 /// The sentences that come with their places filled: from the server, a card and `zack connect`.
 fn filled(en: &str) -> Option<String> {
-    const SENTENCES: [Key; 4] = [
+    // What an agent does right now can also be what it did last.
+    if let Some(did) = en.strip_prefix("Last: ") {
+        return Some(t!("now.last", what = worded(did)));
+    }
+    const SENTENCES: [Key; 7] = [
         Key::named(KEYS, "card.can_call"),
         Key::named(KEYS, "card.receives_the_key"),
         Key::named(KEYS, "card.this_card_cannot_show_all"),
         Key::named(KEYS, "welcome.old_entries_removed"),
+        Key::named(KEYS, "now.editing"),
+        Key::named(KEYS, "now.running"),
+        Key::named(KEYS, "model.quiet_for"),
     ];
     SENTENCES.into_iter().find_map(|k| {
         // What stands between the names of the places, and what the text has there.
@@ -276,6 +283,9 @@ mod tests {
             ("May", "Mai"),
             ("13 old entries removed", "13 alte Einträge entfernt"),
             ("Wednesday", "Mittwoch"),
+            ("Editing auth.rs", "Bearbeitet auth.rs"),
+            ("Last: Running cargo test", "Zuletzt: Führt cargo test aus"),
+            ("Quiet for 6 min", "Still seit 6 min"),
             ("Someday", "Someday"),
             ("Sunny day", "Sunny day"),
             (

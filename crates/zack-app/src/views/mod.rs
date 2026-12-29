@@ -5,6 +5,7 @@ pub mod inbox;
 pub mod inspector;
 pub mod issues;
 pub mod motion;
+pub mod now;
 pub mod overlays;
 pub mod projects;
 pub mod welcome;
@@ -140,6 +141,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root
             .child(welcome::view(s, room))
             .children(overlays::view(s, room))
+            .children(overlays::toast(s));
+        return crate::platform::glass::below(s, size, root);
+    }
+    if s.wall && s.locked.is_none() && !s.connecting() {
+        let root = root
+            .child(now::view(s, (size.0, size.1 - f.down)))
+            .children(overlays::view(s, size))
             .children(overlays::toast(s));
         return crate::platform::glass::below(s, size, root);
     }
@@ -673,12 +681,7 @@ fn presence(s: &State, mini: bool) -> El {
     let (wait, work) = (d.waiting().count(), d.working().count());
     let shown = if mini { 1 } else { 3 };
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
-    let words = match (wait, work) {
-        (0, 0) => t!("mod.all_quiet").to_string(),
-        (w, 0) => t!("mod.waiting", w = w),
-        (0, w) => t!("mod.working", w = w),
-        (a, b) => t!("mod.waiting_working", a = a, b = b),
-    };
+    let words = tally(wait, work);
     // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
     // on the edges of their neighbors.
     let need = rune::text::measure(&words, &[], num(META), None).0.ceil();

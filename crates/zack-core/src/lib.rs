@@ -9,6 +9,7 @@ pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
 pub mod meaning;
 pub mod migrate_v1;
+pub mod now;
 pub mod projects;
 pub mod ready;
 pub mod requests;
@@ -25,6 +26,10 @@ use tokio::sync::broadcast;
 pub use zack_proto::AuthContext as Principal;
 use zack_proto::{ErrorCode, Hint, Input, Kind, Secret, SecretMap};
 use zack_vault::VaultRoot;
+
+/// How a write holds its workspace against every other write. No key of the workspace changes, so
+/// whoever only adds a row that belongs to it does not wait: every signed request does that once.
+pub const HOLD: &str = "SELECT restores FROM workspaces WHERE id=$1 FOR NO KEY UPDATE";
 
 pub type Deadline = tokio::time::Instant;
 pub type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -209,7 +214,7 @@ impl Core {
     async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
         let mut tx = self.pool.begin().await.map_err(access::db)?;
         access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
-        let restores = sqlx::query_scalar("SELECT restores FROM workspaces WHERE id=$1 FOR UPDATE")
+        let restores = sqlx::query_scalar(HOLD)
             .bind(p.workspace)
             .fetch_optional(&mut *tx)
             .await
