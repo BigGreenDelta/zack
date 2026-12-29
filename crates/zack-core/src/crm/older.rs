@@ -1,12 +1,12 @@
 //! What a program of 1.0 means when it saves a contact. It knows no companies and no deals: there,
 //! the contact itself has a stage, a company as text and a next issue. So its customer follows.
 //!
-//! It sees the stage that the contact had, not where the deal is by now. What it says moves the
-//! deal in the direction it went, and never undoes what somebody did in 1.1 meanwhile.
+//! A customer stands where the furthest of its people does, see [`far`]. A save there that changes
+//! this moves the deal, and never undoes what somebody did in 1.1 meanwhile.
 use super::query::Setup;
-use super::upgrade::{MOST, key, name_customer, place};
+use super::upgrade::{MOST, far, key, name_customer, place, step, steps};
 use super::{companies, deals, hand, links};
-use crate::access::{Viewer, accountable, because, db, json, unjson};
+use crate::access::{Viewer, accountable, because, db, json, unjson, wire};
 use crate::sync::Frame;
 use crate::{Call, Tx};
 use serde_json::json;
@@ -28,7 +28,7 @@ pub(crate) async fn firm(
         "SELECT id,name,creator_id FROM companies WHERE workspace_id=$1 AND scope=$2 AND archived_at IS NULL ORDER BY created_at,id",
     )
     .bind(viewer.workspace)
-    .bind(crate::access::wire(&scope))
+    .bind(wire(&scope))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -51,65 +51,57 @@ pub(crate) async fn firm(
     Ok(Some(made.id))
 }
 
-fn open(stage: Stage) -> bool {
-    matches!(stage, Stage::Lead | Stage::Talking | Stage::Offer)
-}
-/// Whether the deal goes where the contact went, from `at` to `to` in the order of the open stages.
-/// `others` are the stages of the other people on it.
-fn goes(
-    (kind, at, to): (StageKind, usize, usize),
-    (old, new): (Option<Stage>, Stage),
-    others: &[Stage],
-) -> bool {
-    let lost = others.iter().all(|o| *o == Stage::Lost);
-    match new {
-        Stage::Won => kind != StageKind::Won,
-        // One who says no does not speak for the others. Neither does a program that still shows
-        // them open, once it was won.
-        Stage::Lost => lost && (kind == StageKind::Open || old == Some(Stage::Won)),
-        _ if kind != StageKind::Open => old.is_some_and(|o| !open(o)),
-        _ => match old.filter(|o| open(*o) && place(o) > place(&new)) {
-            Some(_) => to < at && others.iter().all(|o| !open(*o) || place(o) <= place(&new)),
-            None => to > at,
-        },
-    }
-}
-/// The stage of this pipeline that means the same, and its place among the open ones. A team may
-/// have others by now: the third open one is the offer, and the last one if there are fewer.
-fn meant(pipeline: &Pipeline, stage: &Stage) -> Option<(Id, usize)> {
+/// The stage of this pipeline that means the same. A team may have others by now: the third open one
+/// is the offer, and the last one if there are fewer.
+fn meant(pipeline: &Pipeline, stage: &Stage) -> Option<Id> {
     let of = |kind| pipeline.stages.iter().filter(move |s| s.kind == kind);
-    let (kind, n) = match stage {
-        Stage::Won => (StageKind::Won, 0),
-        Stage::Lost => (StageKind::Lost, 0),
-        still => (StageKind::Open, place(still)),
+    let found = match stage {
+        Stage::Won => of(StageKind::Won).next(),
+        Stage::Lost => of(StageKind::Lost).next(),
+        still => of(StageKind::Open).take(place(still) + 1).last(),
     };
-    let n = n.min(of(kind).count().checked_sub(1)?);
-    of(kind).nth(n).map(|s| (s.id, n))
+    found.map(|s| s.id)
+}
+/// Where a deal that stands `at` goes when its people were at `was` before a save and are at `is`
+/// now. It follows them, unless somebody moved it in 1.1 meanwhile: then only further on.
+fn goes(pipeline: &Pipeline, at: Id, was: Option<Stage>, is: Option<Stage>) -> Option<Id> {
+    let far = |id: Id| {
+        let open = pipeline.stages.iter().filter(|s| s.kind == StageKind::Open);
+        match pipeline.stages.iter().find(|s| s.id == id)?.kind {
+            StageKind::Lost => Some(0),
+            StageKind::Open => open.map(|s| s.id).position(|s| s == id).map(|n| n + 1),
+            StageKind::Won => Some(usize::MAX),
+        }
+    };
+    let was = was.and_then(|s| meant(pipeline, &s));
+    let is = is.and_then(|s| meant(pipeline, &s))?;
+    let follows = was.is_some_and(|was| far(was) == far(at));
+    (was != Some(is) && (follows || far(is) > far(at))).then_some(is)
 }
 
-/// The deal of a contact, or one of its company: an open one first, then the latest.
+/// The deal that names this contact or this company: an open one first, then the latest.
 async fn deal_of(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    contact: &Contact,
-) -> Result<Option<(Deal, StageKind)>, ErrorCode> {
-    let firm = contact.companies.iter().flatten().next();
-    let rows: Vec<(Id, String)> = sqlx::query_as(
-        "SELECT id,state FROM deals WHERE workspace_id=$1 AND archived_at IS NULL AND scope=$2
+    scope: Scope,
+    (contact, firm): (Option<Id>, Option<Id>),
+) -> Result<Option<Deal>, ErrorCode> {
+    let ids: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM deals WHERE workspace_id=$1 AND archived_at IS NULL AND scope=$2
            AND (contacts @> ARRAY[$3] OR companies @> ARRAY[$4])
-         ORDER BY contacts @> ARRAY[$3] DESC,state='open' DESC,stage_since DESC,id",
+         ORDER BY state='open' DESC,stage_since DESC,id",
     )
     .bind(viewer.workspace)
-    .bind(crate::access::wire(&contact.scope))
-    .bind(contact.id)
+    .bind(wire(&scope))
+    .bind(contact)
     .bind(firm)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (id, state) in rows {
+    for id in ids {
         // Somebody else's private deal is not there.
         if let Some(deal) = deals::deals(tx, viewer, &[id]).await?.pop() {
-            return Ok(Some((deal, unjson(state.into())?)));
+            return Ok(Some(deal));
         }
     }
     Ok(None)
@@ -122,107 +114,159 @@ pub(crate) async fn carry(
     viewer: &Viewer,
     (old, new, told): (Option<&Contact>, &Contact, bool),
 ) -> Result<(), ErrorCode> {
-    if new.archived || hand::undoing(tx).await? {
+    if hand::undoing(tx).await? {
         return Ok(());
     }
+    let own = deal_of(tx, viewer, new.scope, (Some(new.id), None)).await?;
     // 1.0 shows everybody with a stage, so somebody who is new or comes back gets one, too.
-    let old = old.filter(|o| !o.archived);
-    let staged = old.is_none_or(|o| o.stage != new.stage);
-    let mut deal = deal_of(tx, viewer, new).await?;
-    let on = |d: &Deal| d.contacts.iter().flatten().any(|c| *c == new.id);
-    // What their company won or lost before is over. This is something new.
-    let over = |(d, kind): &(Deal, StageKind)| {
-        !on(d) && *kind != StageKind::Open && matches!(new.stage, Stage::Talking | Stage::Offer)
-    };
-    if staged && deal.as_ref().is_some_and(over) {
-        deal = None;
-    }
-    let known = Setup::load(tx, viewer).await?;
-    let deal = match deal {
-        Some((deal, kind)) if on(&deal) || staged => {
-            let id = deal.id;
-            let patch = follow(tx, viewer, &known, (deal, kind), (old, new, staged)).await?;
-            if let Some(mut patch) = patch {
-                patch["told"] = told.into();
-                match Box::pin(deals::deal_save(tx, call, unjson(patch)?)).await {
-                    Ok(_) => {}
-                    Err(Unavailable) => return Err(Unavailable),
-                    // The deal of a colleague stays as it is, and the person is there all the same.
-                    Err(_) if old.is_none() => because(None),
-                    Err(no) => return Err(no),
-                }
-            }
-            Some(id)
-        }
-        None if staged => begin(tx, call, viewer, &known, new).await?,
+    let there = old.filter(|o| !o.archived);
+    let firm = main(new);
+    let moved = there.is_some_and(|o| main(o) != firm) && !new.archived;
+    let home = match firm {
+        Some(_) if own.is_none() || moved => deal_of(tx, viewer, new.scope, (None, firm)).await?,
         _ => None,
     };
-    let next = new.next.filter(|n| old.and_then(|o| o.next) != Some(*n));
-    match next {
+    let known = Setup::load(tx, viewer).await?;
+    // Alone on it, somebody takes the deal along to a firm that has none.
+    let stays = |d: &Deal| {
+        !moved
+            || d.companies.iter().flatten().any(|c| Some(*c) == firm)
+            || home.is_none() && d.contacts.iter().flatten().count() == 1
+    };
+    let deal = match own {
+        Some(deal) if stays(&deal) => {
+            let patch = follow(tx, viewer, &known, &deal, (old, Some(new))).await?;
+            save(tx, call, patch, told).await?;
+            Some(deal.id)
+        }
+        _ if new.archived => None,
+        own => {
+            if let Some(deal) = &own {
+                let patch = follow(tx, viewer, &known, deal, (old, None)).await?;
+                save(tx, call, patch, told).await?;
+            }
+            let news = |o: &Contact| o.stage != new.stage || said(o) != said(new);
+            match home {
+                _ if !moved && !there.is_none_or(news) => None,
+                Some(deal) => {
+                    // Whoever was at the firm without a place on the deal counted there before.
+                    let before = there.filter(|_| !moved);
+                    let patch = follow(tx, viewer, &known, &deal, (before, Some(new))).await?;
+                    match save(tx, call, patch, told).await {
+                        // The deal of a colleague stays as it is, and the person is there all the same.
+                        Err(no) if there.is_none() && no != Unavailable => because(None),
+                        saved => saved?,
+                    }
+                    Some(deal.id)
+                }
+                None => begin(tx, call, viewer, &known, new).await?,
+            }
+        }
+    };
+    let next = new.next.filter(|n| there.and_then(|o| o.next) != Some(*n));
+    match next.filter(|_| !new.archived) {
         Some(next) => tie(tx, call, viewer, next, (new, deal)).await,
         None => Ok(()),
     }
 }
+fn main(contact: &Contact) -> Option<Id> {
+    contact.companies.iter().flatten().next().copied()
+}
+/// The next step of a contact in words.
+fn said(contact: &Contact) -> Option<String> {
+    let words = contact.next_step.as_deref()?;
+    step(words, contact.next_on)
+}
+async fn save(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    mut patch: serde_json::Value,
+    told: bool,
+) -> Result<(), ErrorCode> {
+    // The id and the revision alone say nothing.
+    if patch.as_object().is_some_and(|p| p.len() > 2) {
+        patch["told"] = told.into();
+        Box::pin(deals::deal_save(tx, call, unjson(patch)?)).await?;
+    }
+    Ok(())
+}
 
-/// What changes in the deal. None if nothing does.
+/// What changes in a deal with one of its people, as they were there before and are now. None:
+/// they were not there, or they are not any more.
 async fn follow(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     known: &Setup,
-    (deal, kind): (Deal, StageKind),
-    (old, new, staged): (Option<&Contact>, &Contact, bool),
-) -> Result<Option<serde_json::Value>, ErrorCode> {
+    deal: &Deal,
+    (old, new): (Option<&Contact>, Option<&Contact>),
+) -> Result<serde_json::Value, ErrorCode> {
     let mut patch = json!({"id": deal.id, "expected": deal.rev});
-    let people = deal.contacts.clone().unwrap_or_default();
-    let others: Vec<Id> = people.iter().copied().filter(|c| *c != new.id).collect();
-    if others.len() == people.len() && people.len() < MOST {
-        let mut all = people.clone();
-        all.push(new.id);
-        patch["contacts"] = json(&all)?;
-    }
+    let who = new.or(old).ok_or(Unavailable)?.id;
+    let mut people = deal.contacts.clone().unwrap_or_default();
+    let named = people.contains(&who);
+    people.retain(|c| *c != who);
+    let stages: Vec<String> = sqlx::query_scalar(
+        "SELECT stage FROM contacts WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL",
+    )
+    .bind(viewer.workspace)
+    .bind(&people)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let stages = stages.into_iter().map(|s| unjson(s.into()));
+    let stages: Vec<Stage> = stages.collect::<Result<_, _>>()?;
+    let furthest = |one: Option<&Contact>| {
+        let one = one.filter(|c| !c.archived).map(|c| c.stage);
+        stages.iter().copied().chain(one).max_by_key(far)
+    };
     let pipeline = known.pipelines.iter().find(|p| p.id == deal.pipeline);
-    if let Some(pipeline) = pipeline.filter(|p| staged && !p.archived)
-        && let Some((stage, to)) = meant(pipeline, &new.stage)
+    if let Some(pipeline) = pipeline.filter(|p| !p.archived)
+        && let Some(stage) = goes(pipeline, deal.stage, furthest(old), furthest(new))
     {
-        let stages: Vec<String> = sqlx::query_scalar(
-            "SELECT stage FROM contacts WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL",
-        )
-        .bind(viewer.workspace)
-        .bind(&others)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        let stages: Vec<Stage> = stages
-            .into_iter()
-            .map(|s| unjson(s.into()))
-            .collect::<Result<_, _>>()?;
-        let mut open = pipeline.stages.iter().filter(|s| s.kind == StageKind::Open);
-        let at = open.position(|s| s.id == deal.stage).unwrap_or_default();
-        if stage != deal.stage && goes((kind, at, to), (old.map(|o| o.stage), new.stage), &stages) {
-            patch["stage"] = json(&stage)?;
-        }
+        patch["stage"] = json(&stage)?;
     }
-    // Where somebody is alone on it, the deal is what 1.0 shows as the contact.
-    if let Some(old) = old.filter(|_| others.is_empty()) {
-        if old.project != new.project && deal.project == old.project {
-            patch["project"] = json(&new.project)?;
-        }
-        if old.owner != new.owner && deal.owner == old.owner {
-            patch["owner"] = json(&new.owner)?;
-        }
-        if old.companies != new.companies && deal.companies == old.companies {
-            patch["companies"] = json(&new.companies.clone().unwrap_or_default())?;
-        }
-        let (was, is) = (named(old), named(new));
-        if was != is && deal.name == was {
-            patch["name"] = is.into();
-        }
+    let (was, is) = (old.and_then(said), new.and_then(said));
+    if was != is {
+        let held = deal.next.as_deref().unwrap_or_default().split("; ");
+        let gone =
+            |w: &&str| w.is_empty() || Some(*w) == was.as_deref() || Some(*w) == is.as_deref();
+        let words: Vec<&str> = held.filter(|w| !gone(w)).chain(is.as_deref()).collect();
+        patch["next"] = steps(&words).into();
     }
-    let some = patch.as_object().is_some_and(|p| p.len() > 2);
-    Ok(some.then_some(patch))
+    match (old, new) {
+        (_, None) => {
+            // A firm stays a customer. Without one, this was the person alone.
+            if people.is_empty() && deal.companies.is_none() {
+                patch["archived"] = true.into();
+            }
+            patch["contacts"] = json(&people)?;
+        }
+        (_, Some(_)) if !named && people.len() < MOST => {
+            people.push(who);
+            patch["contacts"] = json(&people)?;
+        }
+        // Where somebody is alone on it, the deal is what 1.0 shows as the contact.
+        (Some(old), Some(new)) if named && people.is_empty() => {
+            if old.project != new.project && deal.project == old.project {
+                patch["project"] = json(&new.project)?;
+            }
+            if old.owner != new.owner && deal.owner == old.owner {
+                patch["owner"] = json(&new.owner)?;
+            }
+            if old.companies != new.companies && deal.companies == old.companies {
+                patch["companies"] = json(&new.companies.clone().unwrap_or_default())?;
+            }
+            let (was, is) = (called(old), called(new));
+            if was != is && deal.name == was {
+                patch["name"] = is.into();
+            }
+        }
+        _ => {}
+    }
+    Ok(patch)
 }
 /// As the update names a deal: after the company, or else after the person.
-fn named(contact: &Contact) -> String {
+fn called(contact: &Contact) -> String {
     let firm = contact.company.as_ref();
     let firm = firm.filter(|_| contact.companies.is_some());
     firm.unwrap_or(&contact.name).clone()
@@ -237,7 +281,7 @@ async fn begin(
     contact: &Contact,
 ) -> Result<Option<Id>, ErrorCode> {
     let first = known.pipelines.iter().find(|p| !p.archived);
-    let Some((stage, _)) = first.and_then(|p| meant(p, &contact.stage)) else {
+    let Some(stage) = first.and_then(|p| meant(p, &contact.stage)) else {
         return Ok(None);
     };
     // Nobody looks after a deal that is hidden from them.
@@ -245,15 +289,9 @@ async fn begin(
     let owner = contact
         .owner
         .filter(|o| contact.scope != Scope::Private || *o == whose);
-    let firm: Vec<Id> = contact
-        .companies
-        .iter()
-        .flatten()
-        .copied()
-        .take(1)
-        .collect();
+    let firm: Vec<Id> = main(contact).into_iter().collect();
     let id = Id::new_v4();
-    let new = json!({"id": id, "expected": "0", "name": named(contact), "stage": stage, "project": contact.project,
+    let new = json!({"id": id, "expected": "0", "name": called(contact), "stage": stage, "next": said(contact), "project": contact.project,
         "owner": owner, "companies": firm, "contacts": [contact.id], "close_on": null, "scope": contact.scope});
     Box::pin(deals::deal_save(tx, call, unjson(new)?)).await?;
     Ok(Some(id))
@@ -313,92 +351,48 @@ mod tests {
     use Stage::*;
 
     #[test]
-    fn the_deal_goes_the_way_of_the_contact() {
-        let (o, w, l) = (StageKind::Open, StageKind::Won, StageKind::Lost);
-        for (deal, change, others, want, why) in [
-            ((o, 0, 1), (Some(Lead), Talking), &[][..], true, "forwards"),
+    fn the_deal_follows_its_people() {
+        let ids: [Id; 6] = std::array::from_fn(|_| Id::new_v4());
+        let kinds = ["open", "open", "open", "open", "won", "lost"];
+        let stages = ids.iter().zip(kinds);
+        let stages: Vec<_> = stages
+            .map(|(id, kind)| json!({"id": id, "name": kind, "kind": kind}))
+            .collect();
+        let pipeline = json!({"id": Id::nil(), "rev": "1", "name": "Sales", "position": 0.0,
+            "stages": stages, "archived": false});
+        let mut pipeline: Pipeline = unjson(pipeline).unwrap();
+        for (at, was, is, to, why) in [
+            (0, Some(Lead), Some(Offer), Some(2), "forwards"),
+            (2, Some(Offer), Some(Lead), Some(0), "back"),
+            (2, Some(Offer), Some(Offer), None, "nothing changed"),
+            (4, Some(Won), Some(Talking), Some(1), "open again"),
+            (1, Some(Talking), Some(Lost), Some(5), "nobody is left"),
+            (5, Some(Lost), Some(Lead), Some(0), "a new one"),
+            (3, Some(Lead), Some(Offer), None, "further by now in 1.1"),
+            (4, Some(Lead), Some(Offer), None, "won meanwhile in 1.1"),
             (
-                (o, 2, 1),
-                (Some(Lead), Talking),
-                &[],
-                false,
-                "it is further by now",
+                1,
+                Some(Offer),
+                Some(Offer),
+                None,
+                "back in 1.1, and nobody moved",
             ),
             (
-                (o, 2, 1),
-                (Some(Offer), Talking),
-                &[Lead, Won],
-                true,
-                "back",
+                1,
+                Some(Lead),
+                Some(Won),
+                Some(4),
+                "further than what 1.1 did",
             ),
-            (
-                (o, 2, 0),
-                (Some(Offer), Lead),
-                &[Talking],
-                false,
-                "somebody is further",
-            ),
-            (
-                (o, 2, 0),
-                (None, Lead),
-                &[],
-                false,
-                "a new person at an old customer",
-            ),
-            (
-                (o, 1, 2),
-                (None, Offer),
-                &[Lead],
-                true,
-                "a new person who is further",
-            ),
-            (
-                (o, 1, 0),
-                (Some(Offer), Won),
-                &[Offer],
-                true,
-                "one who buys is enough",
-            ),
-            (
-                (l, 0, 0),
-                (Some(Offer), Won),
-                &[],
-                true,
-                "it was won after all",
-            ),
-            ((w, 0, 0), (Some(Offer), Won), &[], false, "it is there"),
-            (
-                (o, 1, 0),
-                (Some(Talking), Lost),
-                &[Lost],
-                true,
-                "nobody is left",
-            ),
-            (
-                (o, 1, 0),
-                (Some(Talking), Lost),
-                &[Lead],
-                false,
-                "somebody is left",
-            ),
-            (
-                (w, 0, 0),
-                (Some(Talking), Lost),
-                &[],
-                false,
-                "won in 1.1 meanwhile",
-            ),
-            ((w, 0, 0), (Some(Won), Lost), &[], true, "lost after all"),
-            (
-                (w, 0, 1),
-                (Some(Lead), Talking),
-                &[],
-                false,
-                "won in 1.1 meanwhile",
-            ),
-            ((w, 0, 1), (Some(Won), Talking), &[], true, "open again"),
+            (0, None, Some(Talking), Some(1), "the first person"),
+            (1, Some(Talking), None, None, "nobody at all"),
         ] {
-            assert_eq!(goes(deal, change, others), want, "{why}");
+            let found = goes(&pipeline, ids[at], was, is);
+            assert_eq!(found, to.map(|n: usize| ids[n]), "{why}");
         }
+        // With fewer stages, the last open one is all that is still open.
+        pipeline.stages.drain(1..4);
+        assert_eq!(meant(&pipeline, &Offer), Some(ids[0]));
+        assert_eq!(goes(&pipeline, ids[0], Some(Offer), Some(Lead)), None);
     }
 }

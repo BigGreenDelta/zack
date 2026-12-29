@@ -5,7 +5,7 @@
 //! It runs with the first use, in its transaction and under the lock of the workspace. The first
 //! pipeline is there from then on, so it never runs again. Nobody changed a contact or an issue, so
 //! their revisions stay, and what a computer of 1.0 wrote while it was offline still fits.
-use super::links::circle;
+use super::links::{self, circle};
 use super::{companies, deals, notes};
 use crate::access::{Get, db, json, object, wire};
 use crate::contacts::{self, some};
@@ -53,15 +53,26 @@ struct Customer {
     deal: Id,
 }
 
-/// How far somebody is. What is open counts before what was won, and that before what was lost.
-fn far(stage: &Stage) -> u8 {
+/// How far somebody is. A customer is as far as the furthest of its people: one who buys is enough,
+/// and lost needs all of them.
+pub(super) fn far(stage: &Stage) -> u8 {
     match stage {
-        Stage::Offer => 5,
-        Stage::Talking => 4,
-        Stage::Lead => 3,
-        Stage::Won => 2,
+        Stage::Won => 5,
+        Stage::Offer => 4,
+        Stage::Talking => 3,
+        Stage::Lead => 2,
         Stage::Lost => 1,
     }
+}
+/// A next step in words, with its day. A deal has no other place for that day.
+pub(super) fn step(words: &str, on: Option<Date>) -> Option<String> {
+    let words = words.trim();
+    let day = on.map(|on| format!(" ({on})")).unwrap_or_default();
+    (!words.is_empty()).then(|| format!("{words}{day}"))
+}
+/// Those of all people of a deal, as long as there is room.
+pub(super) fn steps(all: &[&str]) -> Option<String> {
+    (!all.is_empty()).then(|| all.join("; ").chars().take(1000).collect())
 }
 /// The place of a stage in the first pipeline, which has the five of 1.0.
 pub(super) fn place(stage: &Stage) -> usize {
@@ -183,7 +194,9 @@ async fn people(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Person>, ErrorCode
                 .get::<Option<Id>, _>("keeper")
                 .filter(|o| scope != Scope::Private || *o == whose),
             next: row.get("next_id"),
-            words: row.get("next_step"),
+            words: row
+                .get::<Option<&str>, _>("next_step")
+                .and_then(|words| step(words, row.get("next_on"))),
             project: row.get("project_id"),
             active: row.get("active"),
             creator: row.get("creator_id"),
@@ -251,7 +264,7 @@ pub(super) async fn customers(
     for c in &customers {
         for p in &c.people {
             let deal = (!p.archived).then_some(c.deal);
-            ways.push(json!({"id": p.id, "company": c.company, "deal": deal, "name": c.name}));
+            ways.push(json!({"id": p.id, "company": c.company, "deal": deal, "name": c.name, "reach": c.reach}));
         }
     }
     let ways = Value::Array(ways);
@@ -265,12 +278,16 @@ pub(super) async fn customers(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    let notes: Vec<(Id, i64, bool, Id)> = sqlx::query_as(
-        "UPDATE contact_notes n SET companies=array_remove(ARRAY[w.company],NULL),deals=array_remove(ARRAY[w.deal],NULL)
-         FROM jsonb_to_recordset($2) w(id uuid,company uuid,deal uuid)
-         WHERE n.workspace_id=$1 AND n.contacts=ARRAY[w.id] AND n.companies='{}' AND n.deals='{}'
-           AND (w.company IS NOT NULL OR w.deal IS NOT NULL)
-         RETURNING n.id,n.rev,n.archived_at IS NOT NULL,w.id",
+    // Each of these has the audience of its person, so whoever saw the note goes on seeing it. One
+    // about private people of two members is seen by nobody, and says nothing of itself to either.
+    let notes: Vec<(Id, i64, bool, Vec<Id>)> = sqlx::query_as(
+        "UPDATE contact_notes n SET companies=a.companies,deals=a.deals
+         FROM (SELECT n.id,array_remove(array_agg(DISTINCT w.company),NULL) AS companies,array_remove(array_agg(DISTINCT w.deal),NULL) AS deals
+               FROM contact_notes n JOIN jsonb_to_recordset($2) w(id uuid,company uuid,deal uuid,reach uuid) ON w.id=ANY(n.contacts)
+               WHERE n.workspace_id=$1 AND n.companies='{}' AND n.deals='{}' GROUP BY n.id
+               HAVING count(DISTINCT w.reach)<2) a
+         WHERE n.workspace_id=$1 AND n.id=a.id AND (a.companies<>'{}' OR a.deals<>'{}')
+         RETURNING n.id,n.rev,n.archived_at IS NOT NULL,n.contacts",
     )
     .bind(workspace)
     .bind(&ways)
@@ -290,7 +307,6 @@ pub(super) async fn customers(
     let sold = by_id(sold, |d: &Deal| d.id);
     // Every event needs somebody, so it is whoever added the person. The words name nobody.
     let mut frames: BTreeMap<Id, Frame> = BTreeMap::new();
-    let mut of: HashMap<Id, &Customer> = HashMap::new();
     for c in &customers {
         let first = &c.people[0];
         let audience = circle(tx, workspace, first.scope, first.creator).await?;
@@ -308,7 +324,6 @@ pub(super) async fn customers(
             frame.upsert("company", id, company.rev);
         }
         for p in &c.people {
-            of.insert(p.id, c);
             let (old, new) = before.get(&p.id).zip(after.get(&p.id)).ok_or(Unavailable)?;
             news(object("contact", p.id), Some(json(old)?), json(new)?);
             if old != new {
@@ -318,11 +333,14 @@ pub(super) async fn customers(
         let told = frames.entry(first.whose).or_default();
         told.event(OP, subjects, changes, false, audience);
     }
-    for (id, rev, archived, contact) in notes {
+    for (id, rev, archived, contacts) in notes {
         // Replicas drop a removed note, and nobody gets one that was gone before.
-        let first = of.get(&contact).map(|c| &c.people[0]);
-        if let Some(first) = first.filter(|_| !archived) {
-            let audience = circle(tx, workspace, first.scope, first.creator).await?;
+        if !archived {
+            let about = About {
+                contacts: Some(contacts),
+                ..About::default()
+            };
+            let audience = links::audience(tx, workspace, &about).await?;
             frame.follow("contact_note", id, Rev::new(rev)?, audience);
         }
     }
@@ -386,8 +404,8 @@ async fn write(
             .find(|p| p.active)
             .or_else(|| active().find(|p| p.project.is_some()));
         let mut words: Vec<&str> = vec![];
-        for word in active().filter_map(|p| p.words.as_deref()).map(str::trim) {
-            if !word.is_empty() && !words.contains(&word) {
+        for word in active().filter_map(|p| p.words.as_deref()) {
+            if !words.contains(&word) {
                 words.push(word);
             }
         }
@@ -404,8 +422,7 @@ async fn write(
         let since = wrote(first, "stage").map_or(first.created, |w| w.0);
         let closed = (kind != StageKind::Open).then_some(since);
         let contacts: Vec<Id> = active().map(|p| p.id).take(MOST).collect();
-        let words: Option<String> =
-            (!words.is_empty()).then(|| words.join("; ").chars().take(1000).collect());
+        let words = steps(&words);
         let owner = owner.and_then(|p| p.owner);
         let common = json!({"workspace_id": workspace, "creator_id": first.creator, "owner_id": owner,
             "created_at": c.people.iter().map(|p| p.created).min(), "scope": wire(&first.scope),
