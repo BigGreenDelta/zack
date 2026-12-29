@@ -44,7 +44,7 @@ Whoever comes in runs as the user who pasted the line. If you paste it as root, 
 | `zack computer list` | All of them, and who is on this one now |
 | `zack computer agents off` | No agents here any more |
 | `zack computer close` | Nobody gets in here. Only somebody at this computer can open it again, with `zack computer open` |
-| `zack computer remove <name>` | For a lost one. Also under **Access**, on the phone too |
+| `zack computer remove <name>` | For a lost one. Also under **Access**, on the phone too. At `/access` on your server, a tick also signs out everything else of yours on it |
 
 A computer that is off closes when it is online again. The list says "asked to close" until then.
 

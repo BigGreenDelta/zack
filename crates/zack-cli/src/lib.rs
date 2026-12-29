@@ -78,6 +78,13 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The id alone, or the link in which it stands.
+fn file_id(text: &str) -> std::result::Result<Id, String> {
+    let id = text.split(['?', '#']).next().unwrap_or_default();
+    let id = id.rsplit('/').next().unwrap_or_default();
+    id.parse().map_err(|_| "This is no id of a file.".into())
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Sign in and set up every agent client on this machine.
@@ -236,8 +243,9 @@ pub enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Save a file that issue get or request list names.
+    /// Save a file that issue get or request list names, or that a page links to as /api/v1/files/<id>.
     File {
+        #[arg(value_parser = file_id)]
         id: Id,
         /// Where to. Default: its id, here.
         #[arg(long)]

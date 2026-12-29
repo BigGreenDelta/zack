@@ -432,6 +432,24 @@ fn quiet(s: &mut State) {
     s.replace_db(db);
     at(s, [Act::Go(Screen::Issues), Act::Open(on)]);
 }
+/// A question of an agent that a colleague answers, on its issue and nowhere else.
+fn elsewhere(s: &mut State) {
+    let mut db = s.db.clone();
+    let me = db.me.clone();
+    let other = db.who.iter().find(|w| w.human && w.id != me);
+    let Some(other) = other.map(|w| w.id.clone()) else {
+        return;
+    };
+    let one = db.inbox.iter().position(|a| a.kind == AskKind::Single);
+    let Some(mut a) = one.map(|n| db.inbox.remove(n)) else {
+        return;
+    };
+    a.asked = other;
+    let on = a.issue.clone();
+    db.elsewhere.push(a);
+    s.replace_db(db);
+    at(s, [Act::Go(Screen::Issues), Act::Open(on)]);
+}
 /// Two agents, a key and a scope with names that fit on no line.
 fn long_names(db: &mut Db, a: &mut Ask) {
     let names = [&mut a.from, &mut a.to];
@@ -933,6 +951,8 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Always("Never on a Friday".into())])
     }),
     ("issue-quiet", quiet),
+    ("issue-elsewhere-light", |s| light(s, elsewhere)),
+    ("issue-elsewhere", elsewhere),
     ("issues-dark", issues),
     ("github-light", |s| github(s, Theme::Light)),
     ("github-dark", |s| github(s, Theme::Dark)),

@@ -163,8 +163,10 @@ async fn approves(tx: &mut Tx<'_>, workspace: Id, actor: Id) -> Result<bool, Err
     Ok(!human && !allows(&policy, ACT))
 }
 
-/// The one check before a tool is shown or called. `name` is what the caller wrote.
+/// The one check before a tool is shown or called, or its answer is read again. `name` is what the caller wrote.
 pub async fn usable(tx: &mut Tx<'_>, workspace: Id, actor: Id, name: &str) -> Result<Usable, No> {
+    // A call does not go through `Core::dispatch`, which asks this for everything else.
+    crate::parts::check(tx, workspace, "tool.call").await?;
     let (slug, tool) = name.split_once('/').ok_or(No::Nothing)?;
     let server = open(tx, workspace, actor)
         .await?

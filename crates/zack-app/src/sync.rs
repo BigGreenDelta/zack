@@ -3763,6 +3763,12 @@ fn waiting_agent(r: &Row) -> Option<(&Value, &Value, &str)> {
     let to = to.into_iter().find(|v| v.is_string())?;
     open.then_some((&r.data["from"], to, r.id.as_str()))
 }
+/// Whether this card is addressed to the person who is signed in. The server names exactly the one
+/// who can decide it, so whatever this refuses is not theirs to answer or to put away. The Inbox,
+/// and with it every number and every notification, takes a request only through here.
+fn is_for(card: &Value, me: Option<Id>) -> bool {
+    me.is_some_and(|me| card["recipient"] == json!(me))
+}
 /// Answered requests of the last day whose sessions told what became of the answer.
 fn handled<'a>(
     requests: impl Iterator<Item = &'a Row>,
@@ -4536,7 +4542,7 @@ fn project_rows(
         });
     }
 
-    // A card can be addressed to somebody other than the authenticated actor.
+    // Also those for somebody else: they stand on their issue, see `is_for`.
     let open: Vec<&Row> = all("request")
         .filter(|r| {
             let d = &r.data;
@@ -4607,6 +4613,7 @@ fn project_rows(
                 locked: d["locked"] == true || holds,
                 settled: d["settled"] == true || settles,
                 late: d["late"] == true,
+                old: d["old"] == true,
                 unsent: d["unsent"] == true,
                 asks: d["asks"] == true,
                 author: mine(&d["author"]),
@@ -4647,6 +4654,7 @@ fn project_rows(
         .filter_map(|r| Some((r["request"].as_str()?, clock(&r["working_at"])?)))
         .collect();
     let mut asks: Vec<(String, Ask, bool)> = vec![];
+    let mut elsewhere: Vec<Ask> = vec![];
     for r in open {
         let (d, b, card) = (&r.data, &r.data["body"], &r.data["card"]);
         let kind = match d["kind"].as_str() {
@@ -4832,7 +4840,11 @@ fn project_rows(
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
-        asks.push((s(&d["deadline"]), ask, snoozed));
+        if is_for(card, actor) {
+            asks.push((s(&d["deadline"]), ask, snoozed));
+        } else if !kind.tells() {
+            elsewhere.push(ask);
+        }
     }
     for r in all("proposal") {
         if let Some(ask) = suggestion::card(r, &by, actor, person) {
@@ -4887,6 +4899,7 @@ fn project_rows(
         };
         asks.push((s(&d["expires_at"]), ask, false));
     }
+    db.elsewhere = elsewhere.into();
     let waiting: HashMap<&str, u64> = all(CARD)
         .filter_map(|r| Some((r.id.as_str(), r.data["waiting"].as_u64()?)))
         .collect();

@@ -1075,3 +1075,33 @@ async fn hidden_characters() {
         assert_eq!(pressed.1["status"], "stale", "{question}");
     }
 }
+/// Access is given on the page of the request, which the message links to. Words in Slack give nothing.
+#[tokio::test]
+async fn access_is_not_given_with_words() {
+    let l = setup().await;
+    let id = Id::new_v4();
+    l.op(l.agent, "request.ask", json!({"id":id,"to":l.a.actor,"question":"May I read the logs?","options":["Yes","No"],"deadline":Utc::now()+chrono::Duration::hours(1)})).await;
+    let body: Value = sqlx::query_scalar(
+        "UPDATE requests SET body=body||'{\"open\":[{\"kind\":\"service\",\"name\":\"Railway\",\"level\":\"look\"}]}'
+         WHERE id=$1 RETURNING body",
+    )
+    .bind(id)
+    .fetch_one(&l.db)
+    .await
+    .unwrap();
+    let mut msg = l.last().await;
+    let text = msg.to_string();
+    assert!(!text.contains("zack.answer") && !text.contains("zack.write"));
+    assert!(text.contains(&format!("approve/{id}")), "{text}");
+    // Somebody sends the press all the same.
+    let outbox: Id = serde_json::from_value(msg["blocks"][0]["block_id"].clone()).unwrap();
+    let value = answer_value(&l.app, outbox, 1, &body, 0);
+    msg["blocks"][1]["elements"][0] = json!({"action_id":"zack.answer.0","value":value});
+    assert_eq!(l.press(&msg, "UA", "0").await.1["status"], "stale");
+    let state: String = sqlx::query_scalar("SELECT state FROM requests WHERE id=$1")
+        .bind(id)
+        .fetch_one(&l.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "pending");
+}

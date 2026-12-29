@@ -189,6 +189,13 @@ fn off_text() -> Option<String> {
         _ => None,
     }
 }
+/// The refusal of a part that is off.
+pub(crate) fn off_error(code: ErrorCode) -> Option<ApiError> {
+    let mut error = problem(code, Some(off_text()?));
+    error.next_step =
+        "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+    Some(error)
+}
 /// The parts that this company does not use.
 pub(crate) async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
     let p = caller.principal;
@@ -261,8 +268,8 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     });
     let odd = misfit(&value).filter(|_| missing.is_none() && unknown.is_none());
     let detail = match (missing, unknown, odd) {
-        (Some(name), ..) => format!("{} needs the field {name}.", op.name),
-        (_, Some(name), _) => format!("{} has no field {name}.", op.name),
+        (Some(name), ..) => format!("{} needs the field {name}. {}", op.name, takes(&schema)),
+        (_, Some(name), _) => format!("{} has no field {name}. {}", op.name, takes(&schema)),
         (.., Some(name)) => format!("{} does not accept this value for {name}.", op.name),
         _ => format!(
             "A field of {} has the wrong type, value or a duplicate.",
@@ -278,6 +285,32 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     };
     error.next_step = format!("Read ops with name {} and {step}.", op.name);
     error
+}
+/// Every field at once, so that nobody finds them one refusal after the other. `?` may be left out.
+fn takes(schema: &serde_json::Map<String, serde_json::Value>) -> String {
+    let schema = serde_json::Value::from(schema.clone());
+    let fields = schema["properties"].as_object();
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .collect();
+    let needed = required.iter().map(|name| {
+        let field = &schema["properties"][*name];
+        let shared = field["$ref"].as_str().and_then(|r| r.rsplit('/').next());
+        let field = shared.map_or(field, |r| &schema["$defs"][r]);
+        let pattern = field["pattern"].as_str().unwrap_or_default();
+        match field["format"].as_str() {
+            Some("uuid") => format!("{name} (UUID)"),
+            _ if pattern.starts_with("^(Z-") => format!("{name} (like Z-1 or page:ID)"),
+            _ => (*name).to_owned(),
+        }
+    });
+    let free = fields.into_iter().flat_map(|all| all.keys());
+    let free = free.filter(|name| !required.contains(&name.as_str()));
+    let all: Vec<String> = needed.chain(free.map(|name| format!("{name}?"))).collect();
+    format!("It takes {}.", all.join(", "))
 }
 /// The text of a write that is empty or too long, by the limits that all operations share.
 fn misfit(sent: &serde_json::Value) -> Option<&'static str> {
@@ -308,13 +341,10 @@ pub(crate) async fn failure(
     id: Option<Id>,
     wanted: Option<&Outline>,
 ) -> ApiError {
-    let mut error = problem(code, None);
-    if let Some(message) = off_text() {
-        error.message = message;
-        error.next_step =
-            "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+    if let Some(error) = off_error(code) {
         return error;
     }
+    let mut error = problem(code, None);
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (
@@ -380,6 +410,14 @@ pub(crate) async fn failure(
     }
     if why() == Some(Why::Driven) {
         (error.message, error.next_step) = (DRIVEN.into(), DRIVEN_NEXT.into());
+        return error;
+    }
+    if let (Some(Why::Words), Some(id)) = (why(), id) {
+        error.message = "This asks for access, and access is given in the browser.".into();
+        error.next_step = format!(
+            "Decide it in the browser: {}/approve/{id}. Here only a no counts.",
+            app.core.public_origin
+        );
         return error;
     }
     if let (true, false, Some(message)) = (
@@ -611,6 +649,12 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
                 .into();
         return;
     }
+    if why() == Some(Why::Gives) {
+        error.message =
+            "Only a session that Zack started for this issue can send gives_issue.".into();
+        error.next_step = "Send the handoff again without gives_issue.".into();
+        return;
+    }
     if why() == Some(Why::Link) {
         error.message = "While “Require my approval” is on, an agent links a pull request only on an issue that is assigned to it.".into();
         error.next_step =
@@ -681,15 +725,19 @@ async fn op(
     let caller = auth::authenticate(&app, &parts, &body).await?;
     if let Some(op) = web_operation(&name) {
         let reply = ApiReply::Success {
-            data: web::answer(
-                &app,
-                &caller,
-                op,
-                &body,
-                text(&parts.headers, "idempotency-key"),
-            )
-            .await
-            .map_err(Problem)?,
+            data: app
+                .while_signed_in(
+                    caller.principal.connection,
+                    web::answer(
+                        &app,
+                        &caller,
+                        op,
+                        &body,
+                        text(&parts.headers, "idempotency-key"),
+                    ),
+                )
+                .await?
+                .map_err(Problem)?,
             seq: head(&app, &caller).await?,
             event_id: None,
         };
@@ -747,7 +795,10 @@ async fn op(
     };
     if let Input::ToolCall(input) = input {
         let key = key.unwrap_or_default();
-        let answer = crate::hub::call(&app, &caller, *input, &key).await;
+        let call = crate::hub::call(&app, &caller, *input, &key);
+        let answer = app
+            .while_signed_in(caller.principal.connection, call)
+            .await?;
         let reply = ApiReply::Success {
             data: answer.map_err(Problem)?,
             seq: head(&app, &caller).await?,
@@ -757,19 +808,23 @@ async fn op(
         return Ok(json(200, body));
     }
     // Nothing of a file is written here, and nothing else changes by looking.
-    let looked = match &input {
-        Input::FileFind(input) => Some(
-            crate::folders::find(&app, &caller, *input.clone())
-                .await
-                .map(serde_json::to_value),
-        ),
-        Input::FileRead(input) => Some(
-            crate::folders::read(&app, &caller, *input.clone())
-                .await
-                .map(serde_json::to_value),
-        ),
-        _ => None,
+    let look = async {
+        match &input {
+            Input::FileFind(input) => Some(
+                crate::folders::find(&app, &caller, *input.clone())
+                    .await
+                    .map(serde_json::to_value),
+            ),
+            Input::FileRead(input) => Some(
+                crate::folders::read(&app, &caller, *input.clone())
+                    .await
+                    .map(serde_json::to_value),
+            ),
+            _ => None,
+        }
     };
+    let connection = caller.principal.connection;
+    let looked = app.while_signed_in(connection, look).await?;
     if let Some(answer) = looked {
         let reply = ApiReply::Success {
             data: answer
@@ -853,11 +908,17 @@ mod tests {
     fn explanations_name_fields_only() {
         let op = operation("page.get").unwrap();
         let text = |body: &str| explain(op, body.as_bytes()).message;
-        assert_eq!(text("{}"), "page.get needs the field ref.");
+        assert_eq!(
+            text("{}"),
+            "page.get needs the field ref. It takes ref (like Z-1 or page:ID), version?."
+        );
         assert_eq!(
             text(r#"{"ref":"x","color":"s3cret"}"#),
-            "page.get has no field color."
+            "page.get has no field color. It takes ref (like Z-1 or page:ID), version?."
         );
+        let comment = explain(operation("issue.comment").unwrap(), b"{}").message;
+        let all = "It takes id (UUID), issue (UUID), body, evidence?, link_pr?.";
+        assert_eq!(comment, format!("issue.comment needs the field id. {all}"));
         assert!(!text(r#"{"ref":"s3cret"}"#).contains("s3cret"));
         assert!(!unknown_op("<script>").message.contains('<'));
     }

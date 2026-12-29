@@ -356,10 +356,24 @@ async fn connect(
          WHERE workspace_id=$1 AND enabled AND kind='human' AND archived_at IS NULL AND lower(verified_email)=m.email")
       .bind(ws).bind(emails).bind(users).execute(&mut *tx).await.map_err(db)?;
     zack_core::catch_up_redactions(&mut tx, ws).await?;
-    let hint = advance(&mut tx, ws, &[("connector", id, rev)], None).await?;
+    let changed = [("connector", id, rev)];
+    let hint = match admin {
+        Some((p, _)) => by(&mut tx, p, "slack.connect", &changed).await?,
+        None => advance(&mut tx, ws, &changed, None).await?,
+    };
     tx.commit().await.map_err(db)?;
     app.core.publish_hint(hint);
     Ok(())
+}
+/// A change of the connection to Slack that a person made, for the history.
+async fn by(
+    tx: &mut Tx<'_>,
+    p: Principal,
+    op: &str,
+    changed: &[(&str, Id, i64)],
+) -> Result<zack_proto::Hint, ErrorCode> {
+    let (at, on) = (Some(p.connection), [("actor", p.actor)]);
+    crate::oauth::record_touching(tx, p.workspace, p.actor, at, op, &on, changed).await
 }
 pub(crate) async fn lock(tx: &mut Tx<'_>, ws: Id) -> Result<(), ErrorCode> {
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
@@ -415,10 +429,11 @@ async fn disconnect(
     id: Id,
     revision: i64,
     reason: &str,
+    who: Option<Principal>,
 ) -> Result<(), ErrorCode> {
     let mut tx = app.scoped(ws, Id::nil()).await?;
     lock(&mut tx, ws).await?;
-    let hint = disable(&mut tx, ws, id, revision, reason).await?;
+    let hint = disable(&mut tx, ws, id, revision, reason, who).await?;
     tx.commit().await.map_err(db)?;
     app.core.publish_hint(hint);
     Ok(())
@@ -430,6 +445,7 @@ pub(crate) async fn disable(
     id: Id,
     revision: i64,
     reason: &str,
+    who: Option<Principal>,
 ) -> Result<zack_proto::Hint, ErrorCode> {
     let rev=sqlx::query_scalar("UPDATE connectors SET enabled=false,slack_epoch=NULL,slack_envelope=NULL,rev=rev+1,updated_at=now()
       WHERE workspace_id=$1 AND id=$2 AND rev=$3 AND enabled AND slack_bot IS NOT NULL RETURNING rev")
@@ -452,7 +468,12 @@ pub(crate) async fn disable(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    advance(tx, ws, &[("connector", id, rev)], None).await
+    let changed = [("connector", id, rev)];
+    match who {
+        Some(p) => by(tx, p, "slack.disconnect", &changed).await,
+        // Slack ended it, and nobody here did.
+        None => advance(tx, ws, &changed, None).await,
+    }
 }
 
 // A distinct signed action, outside the range of option indexes.
@@ -584,7 +605,7 @@ pub(crate) async fn confirm(
     {
         Ok(v) => v,
         Err(Failure::Revoked) => {
-            disconnect(app, ws, row.get("id"), row.get("rev"), "reconnect").await?;
+            disconnect(app, ws, row.get("id"), row.get("rev"), "reconnect", None).await?;
             return Err(Forbidden);
         }
         Err(Failure::Retry("rate_limited", delay)) => {

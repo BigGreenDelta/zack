@@ -34,6 +34,21 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
+/// The `ref` of a read. Agents often call it `id` and send the bare id, and both mean the same here.
+fn ref_or_id<'de, D: serde::Deserializer<'de>>(d: D, kind: &str) -> Result<Ref, D::Error> {
+    let text = String::deserialize(d)?;
+    let named = match text.parse::<Id>() {
+        Ok(id) => format!("{kind}:{id}"),
+        Err(_) => text,
+    };
+    named.parse().map_err(serde::de::Error::custom)
+}
+fn issue_ref<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Ref, D::Error> {
+    ref_or_id(d, "issue")
+}
+fn page_ref<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Ref, D::Error> {
+    ref_or_id(d, "page")
+}
 /// Records of the wire. An `Option` may be left out but is never `null`. An `Option<Option<T>>` may be
 /// left out too, and `null` empties it. A field that begins with its own `serde` keeps that.
 macro_rules! record {
@@ -672,6 +687,8 @@ record! {
         pub locked: bool,
         /// An admin settled the day. That is what somebody pays for.
         pub settled: bool,
+        /// It came over from version 1.
+        pub old: bool,
         pub archived: bool,
     }
     /// What the hours of a project are worth. The id is the one of the project.
@@ -2427,6 +2444,7 @@ record! {
 pub type IssueListOutput = List<Issue>;
 record! {
     pub struct IssueGetInput {
+        #[serde(alias = "id", deserialize_with = "issue_ref")]
         pub r#ref: Ref,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
@@ -2503,6 +2521,7 @@ pub struct ProposalResolveInput {
 pub type ProposalResolveOutput = Resolution;
 record! {
     pub struct PageGetInput {
+        #[serde(alias = "id", deserialize_with = "page_ref")]
         pub r#ref: Ref,
         pub version: Option<Rev>,
     }
@@ -2747,7 +2766,7 @@ record! {
         pub key_batch: Option<HandoffKeyBatch>,
         pub id: Id,
         pub issue: Option<Id>,
-        /// They take over the whole issue with its files, if their person says yes.
+        /// Leave it out, unless Zack itself started this session to work on the issue. An issue assigned to you is not enough. Then they take it over with its files, if their person says yes.
         pub gives_issue: Option<bool>,
         pub target: Option<Id>,
         #[serde(

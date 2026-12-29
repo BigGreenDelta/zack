@@ -209,6 +209,7 @@ async fn serve(
                 .await?;
             return tls.flush().await;
         }
+        "/long" => whole("200 OK", "", &"LONG_BODY ".repeat(2000)),
         "/huge" => whole("200 OK", "", &"x".repeat(1024 * 1024 + 1)),
         "/silent" => {
             go.notified().await;
@@ -1160,10 +1161,32 @@ async fn a_call_works_over_mcp() {
     assert!(!failed, "{value}");
     assert_eq!(value["data"]["body_base64"], "//4A");
 
+    // What is too long to be sent at once waits, and goes when somebody takes the key back.
+    let long =
+        json!({ "op": "key.call", "input": get("/long"), "idempotency_key": "mcp-call-00000004" });
+    let (kept, failed) = shop.tool("/mcp", "zack_write", long).await;
+    assert!(!failed, "{kept}");
+    let uri = json!({ "uri": kept["file"].as_str().expect("a kept answer") });
+    let read = async || {
+        let read = shop
+            .agent
+            .rpc(&shop.lab, "/mcp", "resources/read", uri.clone());
+        read.await.to_string().contains("LONG_BODY")
+    };
+    assert!(read().await);
+
     // One value of any size does not fit an agent.
     let input = get("/huge");
     let large = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000003" });
     let (value, failed) = shop.tool("/mcp", "zack_write", large).await;
     assert!(failed, "{value}");
     assert!(value.to_string().contains("too large"), "{value}");
+
+    let lease = shop.lease().await;
+    let end = json!({ "id": lease["id"], "expected": lease["rev"] });
+    shop.app
+        .op(&shop.lab, "key.revoke", end, "takes-the-key-back-1")
+        .await
+        .is(200);
+    assert!(!read().await, "the answer is still read");
 }

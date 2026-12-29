@@ -926,6 +926,14 @@ async fn write(
     i: &Issue,
     evidence: Option<&serde_json::Value>,
 ) -> Result<Loaded, ErrorCode> {
+    let had: Option<Id> =
+        sqlx::query_scalar("SELECT assignee_id FROM issues WHERE workspace_id=$1 AND id=$2")
+            .bind(viewer.workspace)
+            .bind(i.id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?
+            .flatten();
     let done = sqlx::query(
         "UPDATE issues SET title=$3,body=$4,project_id=$5,side=$6,priority=$7,assignee_id=$8,parent_id=$9,milestone_id=$10,
            cycle_id=$11,scope=$12,stand=$13,due_on=$14,planned_on=$15,status=$16,expires_at=$17,evidence=$18,
@@ -959,6 +967,11 @@ async fn write(
     .map_err(db)?;
     if done.rows_affected() != 1 {
         return Err(StaleRevision);
+    }
+    if matches!(i.status, Status::Done | Status::Canceled) || i.archived == Some(true) {
+        crate::time::let_go(tx, viewer, i.id, None).await?;
+    } else if had.is_some() && had != i.assignee {
+        crate::time::let_go(tx, viewer, i.id, had).await?;
     }
     set_labels(
         tx,

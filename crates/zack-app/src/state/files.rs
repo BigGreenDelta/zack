@@ -47,7 +47,7 @@ pub enum Do {
 }
 
 /// A name the server takes: no path and nothing that a disk refuses.
-fn tidy(name: &str) -> String {
+pub fn tidy(name: &str) -> String {
     let bad = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
     let name: String = name.chars().map(|c| if bad(c) { '-' } else { c }).collect();
     let name = name.trim_start_matches('.');

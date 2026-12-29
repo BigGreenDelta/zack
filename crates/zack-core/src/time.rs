@@ -28,9 +28,10 @@ macro_rules! closed {
         AND (_l.person_id IS NULL OR _l.person_id=e.person_id) AND e.day<=_l.until_day AND (_l.from_day IS NULL OR e.day>=_l.from_day))")
     };
 }
-/// The columns of an entry `e`, with what follows from them.
+/// The columns of an entry `e`, with what follows from them. Only the import from v1 dates a row by the
+/// moment its work began.
 const COLUMNS: &str = concat!(
-    "e.*,(extract(epoch FROM (e.started_at AT TIME ZONE e.zone)-(e.started_at AT TIME ZONE 'UTC'))/60)::int AS start_offset,
+    "e.*,NOT e.timer AND NOT e.agent AND e.created_at=e.started_at AS old,(extract(epoch FROM (e.started_at AT TIME ZONE e.zone)-(e.started_at AT TIME ZONE 'UTC'))/60)::int AS start_offset,
     (extract(epoch FROM (e.ended_at AT TIME ZONE e.zone)-(e.ended_at AT TIME ZONE 'UTC'))/60)::int AS end_offset,
     e.ended_at IS NOT NULL AND ",
     closed!(),
@@ -66,6 +67,7 @@ fn entry(row: &PgRow) -> Result<TimeEntry, ErrorCode> {
         currency: row.get("currency"),
         locked: row.get("locked"),
         settled: row.get("settled"),
+        old: row.get("old"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
     })
 }
@@ -1445,7 +1447,19 @@ pub(crate) async fn beat(
     // one it is at already, and never one that another of its sessions works on.
     let issue: Option<Id> = match named {
         _ if !working => None,
-        Some(issue) => Some(issue),
+        // Work that was accepted, or given away by this agent, is over, whatever the session still says.
+        Some(issue) => sqlx::query_scalar(
+            "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.id=$2 AND i.status NOT IN ('done','canceled') AND i.archived_at IS NULL
+               AND (i.assignee_id IS NOT DISTINCT FROM $3 OR NOT EXISTS(
+                 SELECT FROM audit_events a,jsonb_array_elements(a.safe_changes) c WHERE a.workspace_id=$1 AND a.subjects[1]='issue:'||$2::text
+                   AND c->>'field'='assignee' AND c->>'before'=$3::text))",
+        )
+        .bind(workspace)
+        .bind(issue)
+        .bind(viewer.actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?,
         None => sqlx::query_scalar(
             "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.status='in_progress' AND i.archived_at IS NULL
                AND NOT EXISTS(SELECT FROM time_entries e JOIN agent_sessions s ON s.workspace_id=$1 AND s.id=e.session_id
@@ -1533,6 +1547,38 @@ async fn close(
     .map_err(db)?;
     frame.upsert("time_entry", id, Rev::new(rev)?);
     Ok(())
+}
+/// The issue was given to somebody else or is over. The agent that had it stops here, or with its last
+/// word if it had fallen silent, and does not wait for its next beat.
+pub(crate) async fn let_go(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    issue: Id,
+    had: Option<Id>,
+) -> Result<(), ErrorCode> {
+    let open: Vec<(Id, Time)> = sqlx::query_as(
+        "SELECT e.id,CASE WHEN s.last_seen<=clock_timestamp()-make_interval(mins=>$4) THEN s.last_seen ELSE clock_timestamp() END
+         FROM time_entries e JOIN agent_sessions s ON s.workspace_id=$1 AND s.id=e.session_id
+         WHERE e.workspace_id=$1 AND e.issue_id=$2 AND e.agent AND e.ended_at IS NULL AND e.archived_at IS NULL
+           AND ($3::uuid IS NULL OR e.author_id=$3) ORDER BY e.id",
+    )
+    .bind(viewer.workspace)
+    .bind(issue)
+    .bind(had)
+    .bind(PAUSE as i32)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut frame = Frame::default();
+    for (id, at) in open {
+        close(tx, viewer.workspace, id, at, &mut frame).await?;
+    }
+    let origin = crate::sync::Origin {
+        workspace: viewer.workspace,
+        actor: viewer.actor,
+        connection: Some(viewer.connection),
+    };
+    frame.stage_any(tx, origin).await
 }
 /// Agents that fell silent worked until their last word.
 pub(crate) async fn sweep(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, ErrorCode> {

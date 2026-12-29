@@ -1,8 +1,9 @@
 //! Questions, handoffs, takeovers and the inbox that carries them.
 
 use crate::access::{
-    Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
-    object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible, wire, withheld,
+    Cursor, Get, Viewer, Why, accountable, actor_sees_issue, because, check_proof, concealed, db,
+    json, now, object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible,
+    wire, withheld,
 };
 use crate::ready::issues_waiting;
 use crate::sync::{Audience, Frame, batch_changed};
@@ -1811,6 +1812,7 @@ pub async fn request_handoff(
     if gives {
         let issue = input.issue.ok_or(InvalidInput)?;
         if viewer.human || !crate::runner::runs(tx, &viewer, issue).await? {
+            because(Why::Gives);
             return Err(InvalidTransition);
         }
     }
@@ -1993,6 +1995,25 @@ pub async fn request_claim(
     project(tx, &viewer, &r).await
 }
 
+/// Whether an answer is a no: that word alone, or with a reason after a mark.
+pub fn says_no(text: &str) -> bool {
+    let text = text.trim();
+    let end = text.find(|c: char| !c.is_alphabetic());
+    let (word, rest) = text.split_at(end.unwrap_or(text.len()));
+    ["no", "nein"].contains(&&*word.to_lowercase())
+        && (rest.is_empty() || rest.starts_with(['.', ',', ':', ';', '!']))
+}
+/// The same words as a no, as the one who asked reads it.
+pub fn as_no(text: &str) -> String {
+    match says_no(text) {
+        true => text.into(),
+        false => format!("No. {text}"),
+    }
+}
+/// Whether a yes to this request gives access or allows a call. That yes is given on its page.
+pub fn gives(body: &serde_json::Value) -> bool {
+    body["call"].is_object() || body["open"].as_array().is_some_and(|open| !open.is_empty())
+}
 pub async fn request_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -2029,6 +2050,15 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
+    // An app that does not know such a request shows it as a question. Its "yes" would close the request
+    // and open nothing.
+    if let Reply::Answer { text } = &input.reply
+        && gives(&r.body)
+        && !says_no(text)
+    {
+        because(Why::Words);
+        return Err(Forbidden);
+    }
     if let Reply::Allow { parts, minutes } = &input.reply {
         let RequestBody::Ask { open, call, .. } = r.body()? else {
             return Err(InvalidTransition);
@@ -2341,6 +2371,10 @@ pub async fn request_stop(
         return Err(InvalidInput);
     }
     let mut r = lock(tx, &viewer, input.id).await?;
+    // Only the one who is named has read it. The writer takes the comment back, see `unmention`.
+    if r.text("mention").is_some() && r.target != Some(viewer.actor) {
+        return Err(Forbidden);
+    }
     let before = r.state;
     let ctx = r.context(&viewer, now(tx).await?, input.expected);
     let (next, _) = machine::step(Some(r.machine()?), machine::Event::Stop, ctx)?;

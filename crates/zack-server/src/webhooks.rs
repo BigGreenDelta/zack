@@ -1118,8 +1118,15 @@ async fn slack_intake(
                 .map_err(db)?;
                 if let Some(rev) = rev {
                     hint = Some(
-                        crate::slack::disable(&mut tx, workspace, connector, rev, "reconnect")
-                            .await?,
+                        crate::slack::disable(
+                            &mut tx,
+                            workspace,
+                            connector,
+                            rev,
+                            "reconnect",
+                            None,
+                        )
+                        .await?,
                     );
                 }
             }
@@ -1703,6 +1710,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         || digest != sha256(card.to_string().as_bytes())
         // A message from before may still have the buttons.
         || crate::hides(&card)
+        || zack_core::requests::gives(&card)
     {
         settle(&mut tx, ws, delivery, "ignored").await?;
         refresh_tap(

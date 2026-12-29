@@ -432,6 +432,55 @@ async fn an_agent_works_on_its_own_account() {
     );
 }
 
+/// It does not run on until the next beat, and a session that still names the issue starts nothing.
+#[tokio::test]
+async fn the_time_of_an_agent_ends_with_its_issue() {
+    let w = World::new().await;
+    let noted = json!({"agent":true});
+    let running = json!({"agent":true,"running":true});
+    let seat = id();
+    let beat = |issue: &Value| json!({"session_id":seat,"state":"working","listener":true,"issue":issue["id"]});
+    let count = async |of: &Value| list(&w, w.ada, of.clone()).await["total_count"].clone();
+    let begin = async || {
+        let fields = json!({"title":"Build","assignee":w.ada_agent.actor});
+        let issue = w.issue_with(w.ada, fields).await;
+        let go = json!({"id":issue["id"],"expected":issue["rev"],"status":"in_progress"});
+        w.ok(w.ada_agent, "issue.transition", go).await;
+        w.ok(w.ada_agent, "session.beat", beat(&issue)).await;
+        w.ok(
+            w.ada,
+            "issue.get",
+            json!({"ref":format!("issue:{}", issue["id"].as_str().unwrap())}),
+        )
+        .await
+    };
+    let given = begin().await;
+    assert_eq!(count(&running).await, 1);
+    // Another change of the issue ends nothing.
+    let patch = json!({"id":given["id"],"expected":given["rev"],"patch":{"title":"Build it"}});
+    let given = w.ok(w.ada, "issue.update", patch).await["value"].clone();
+    assert_eq!(count(&running).await, 1);
+    let patch = json!({"id":given["id"],"expected":given["rev"],"patch":{"assignee":w.ada.actor}});
+    w.ok(w.ada, "issue.update", patch).await;
+    assert_eq!(count(&running).await, 0);
+    w.ok(w.ada_agent, "session.beat", beat(&given)).await;
+    assert_eq!(
+        (count(&running).await, count(&noted).await),
+        (json!(0), json!(1))
+    );
+
+    let accepted = begin().await;
+    assert_eq!(count(&running).await, 1);
+    let done = json!({"id":accepted["id"],"expected":accepted["rev"],"status":"done"});
+    w.ok(w.ada, "issue.transition", done).await;
+    assert_eq!(count(&running).await, 0);
+    w.ok(w.ada_agent, "session.beat", beat(&accepted)).await;
+    assert_eq!(
+        (count(&running).await, count(&noted).await),
+        (json!(0), json!(2))
+    );
+}
+
 #[tokio::test]
 async fn an_agent_notes_time_for_its_person() {
     let w = World::new().await;
@@ -701,6 +750,9 @@ async fn the_hours_of_the_first_version_come_back_once() {
             &json!(true)
         )
     );
+    assert_eq!(his["old"], true);
+    let own = save(&w, w.bob, new(json!({"start":ago(30),"end":ago(20)}))).await;
+    assert_ne!(own["old"], true);
     let waits = list(&w, w.ada, json!({"team":true})).await["locks"].to_string();
     assert_eq!(waits.matches("handed_in").count(), 1);
     // Nobody else reads what was private.

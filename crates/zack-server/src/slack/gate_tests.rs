@@ -230,7 +230,7 @@ const READS: &str = "
     /icon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /manifest.webmanifest
     /api/health /api/v1/access /api/v1/computers /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show
     /api/v1/help/{id}/watch /api/v1/now /api/v1/ops /api/v1/runner /api/v1/runner/places /api/v1/settings
-    /api/v1/stream /api/v1/sync /api/v1/whoami
+    /api/v1/files/{file} /api/v1/stream /api/v1/sync /api/v1/whoami
 ";
 
 /// Goes through every door with the cookie of a person, first while an agent acts and then without one.
@@ -362,7 +362,7 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
             json!({"id":id,"expected":"0","slug":"shop","purpose":"The shop","visible_to":[],"writers":[],"approvers":[]}),
         ),
         ("event.undo", json!({"event_id":id})),
-        ("tool.call", json!({"name":"notion.search","arguments":{}})),
+        ("tool.call", json!({"name":"notion/search","arguments":{}})),
         (
             "request.handoff",
             json!({"id":id,"domain":"code","need":"Review","reason":"Imports","success":"A verdict","form":"text",
@@ -467,7 +467,10 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
     }
     // No operation of the registry, and only this address takes it. The other one is a door.
     let call = json!({"ref":"shop/TOKEN","method":"GET","url":"/orders"});
-    assert_eq!(l.sends(&here, "key.call", &call).await, [false, true]);
+    assert_eq!(
+        l.sends(&here, zack_proto::calls::KEY_CALL, &call).await,
+        [false, true]
+    );
     assert_eq!(l.state(question).await, "pending");
     for (op, input) in &no {
         check("here", op, input, l.sends(&here, op, input).await, false);
@@ -534,6 +537,66 @@ async fn a_sign_in_during_the_turn_counts_as_that_computer() {
     assert_eq!(l.sends(&here, "request.answer", &yes).await, [true; 2]);
     assert_eq!(l.sends(&young, "request.answer", &yes).await, [false; 2]);
     assert_eq!(l.state(question).await, "answered");
+}
+
+/// Work that was handed in stays there until its person decides, also with a stop on the way or without its agent.
+#[tokio::test]
+async fn nobody_takes_work_out_of_the_review_in_two_steps() {
+    let l = lab().await;
+    let (here, phone) = (l.old_linux().await, l.old_phone().await);
+    let id = l.issue(l.agent.actor).await;
+    let status = async || -> String {
+        sqlx::query_scalar("SELECT status FROM issues WHERE id=$1")
+            .bind(id)
+            .fetch_one(&l.db)
+            .await
+            .unwrap()
+    };
+    let moves = async |from: &Browser, to: &str| {
+        let input = json!({"id":id,"status":to,"expected":l.rev_of("issues", id).await});
+        let sent = l.ask_of(from, "POST", "/api/v1/op/issue.transition", input);
+        sent.await.0
+    };
+    let hand_in = async || {
+        l.sql("UPDATE issues SET status='in_review', expires_at=NULL WHERE workspace_id=$1")
+            .await;
+    };
+    let ways = [
+        "in_progress",
+        "backlog",
+        "triage",
+        "canceled",
+        "todo",
+        "done",
+    ];
+    for agent in [true, false] {
+        if !agent {
+            // Taking it away from the agent is allowed, and opens no other way.
+            let input =
+                json!({"id":id,"expected":l.rev_of("issues", id).await,"patch":{"assignee":null}});
+            let sent = l.ask_of(&here, "POST", "/api/v1/op/issue.update", input);
+            assert_eq!(sent.await.0, 200);
+        }
+        for way in ways {
+            hand_in().await;
+            l.drives(5).await;
+            assert_eq!(moves(&here, way).await, 403, "{way}, agent: {agent}");
+            assert_eq!(moves(&here, "done").await, 403, "{way}, agent: {agent}");
+            assert_eq!(status().await, "in_review");
+            // A phone decides, and so does everybody once the agent is done.
+            assert_eq!(moves(&phone, way).await, 200, "{way}, agent: {agent}");
+            hand_in().await;
+            l.rests().await;
+            assert_eq!(moves(&here, way).await, 200, "{way}, agent: {agent}");
+        }
+    }
+    // What nobody handed in moves as always.
+    l.sql("UPDATE issues SET status='todo' WHERE workspace_id=$1")
+        .await;
+    l.drives(5).await;
+    for way in ["in_progress", "backlog", "canceled"] {
+        assert_eq!(moves(&here, way).await, 200, "{way}");
+    }
 }
 
 /// Slack does not say where somebody presses.

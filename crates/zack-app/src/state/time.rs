@@ -406,7 +406,9 @@ impl State {
     }
     /// What this entry is worth, at the price it was saved with. Only admins have the rates.
     pub fn amount(&self, w: &Work, now: DateTime<Utc>) -> Option<(i64, String)> {
-        let (rate, currency) = w.rate.as_ref().filter(|_| w.billable)?;
+        // For nothing is no amount: hours that nobody pays say so by themselves.
+        let priced = |r: &&(u32, String)| w.billable && r.0 > 0;
+        let (rate, currency) = w.rate.as_ref().filter(priced)?;
         Some((phrase::worth(w.minutes(now), *rate), currency.clone()))
     }
     /// Whose time it is, in words. Somebody who left long ago has only an ID here.
@@ -438,6 +440,15 @@ impl State {
         open && !self.time_team()
             && week[0] <= self.today()
             && all.any(|w| w.who == self.db.me && !w.agent && week.contains(&w.day))
+    }
+    /// The week on screen is over, or nearly, and nobody handed it in. What came over from version 1
+    /// was settled there, so a week with nothing else in it asks for nothing.
+    pub fn week_asks(&self) -> bool {
+        let week = self.time_week();
+        let mut all = self.db.work.iter();
+        self.can_hand_in()
+            && self.today() >= week[4]
+            && all.any(|w| w.who == self.db.me && !w.agent && !w.old && week.contains(&w.day))
     }
     /// The weeks that wait for an admin, the oldest first.
     pub fn weeks_to_settle(&self) -> Vec<&Closed> {
@@ -677,6 +688,7 @@ impl State {
             locked: false,
             settled: false,
             late: false,
+            old: false,
             unsent: true,
             asks: false,
         }
