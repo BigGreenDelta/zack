@@ -9,7 +9,7 @@ New here? [Set Zack up](../README.md#set-it-up), then read [Use Zack](use.md).
 | [Use Zack](use.md) | The inbox, shortcuts, more computers, the wiki, house rules, settings, bug reports |
 | [Issues](issues.md) | Lists, boards, saved views, the timeline, quick notes, files, import from TickTick |
 | [Keys](keys.md) | Give an agent a key for a limited time, or let two people decide |
-| [Customers](customers.md) | Contacts, companies, deals, tasks, reports, import from HubSpot |
+| [Customers](customers.md) | Contacts, companies, deals, tasks, import from HubSpot |
 | [Time](hours.md) | A timer, your week, Clockify |
 | [Documents, meetings and speech](voice.md) | Turn a PDF, a transcript or a recording into a page, and speak instead of typing |
 

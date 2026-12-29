@@ -8,9 +8,9 @@ Contacts, companies and deals, with everything that was said and what comes next
 
 **See who is next.** **Tasks** shows what is overdue, for today and for later, by day, by customer or by month. **Work through** takes one after the other, with the customer beside it. In the lists, **No next step** finds everybody who would be forgotten.
 
-**Move deals.** Drag a card to its next stage, or press <kbd>Alt</kbd> and an arrow key. A stage can ask for fields that have to be filled in, and create a task. **Reports** compares what you won and expect with your goals. Click a number to see its deals. Amounts in two currencies are never added up.
+**Move deals.** Drag a card to its next stage, or press <kbd>Alt</kbd> and an arrow key. A team starts with First talk, Offer, Contract, Won and Lost, and an admin renames, adds and removes stages. Amounts in two currencies are never added up.
 
-**Make a list your own.** Filter, sort, choose columns, and save it as a view for yourself or for everybody. An admin adds fields of your own, pipelines, stages and goals under **Settings › Customers**.
+**Make a list your own.** Filter, sort, choose columns, and save it as a view for yourself or for everybody. An admin adds fields of your own under **Settings › Customers**.
 
 **On a phone,** open your server in the browser: search, call or mail with one tap, write down what was said, finish a task.
 
@@ -18,7 +18,7 @@ Contacts, companies and deals, with everything that was said and what comes next
 
 ## Bring in what you have
 
-Under **Contacts**, choose **Import from HubSpot**. Either Zack reads the account with a key that you [keep in Zack](keys.md), or you drop the files of an export: contacts, companies, deals, notes and tasks, as CSV or as a zip, in English or German. Files of other programs work as well, and you say which column is what.
+Under **Contacts**, choose **Import from HubSpot**. Either Zack reads the account with a key that you [keep in Zack](keys.md), or you drop the files of an export: contacts, companies, deals, notes and tasks, as CSV or as a zip, in English or German. Files of other programs work as well, and you say which column is what. Lead status and lifecycle stage stay out, because the stage of a customer is its deal. If you want them, name a field of your own for them.
 
 You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, the same file twice adds nothing, and an import can be taken back as a whole.
 

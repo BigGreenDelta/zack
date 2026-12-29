@@ -1070,12 +1070,8 @@ async fn a_half_export_never_takes_the_final_name() {
 async fn customers_have_a_place(admin: &Person) {
     let field = json!({"id": Id::new_v4(), "expected": "0", "of": "company", "key": "kundennummer", "name": "Kundennummer", "type": "text"});
     admin.op("crm.save", json!({"field": field})).await;
-    let stages = [
-        ("Offer", "open", 40),
-        ("Won", "won", 100),
-        ("Lost", "lost", 0),
-    ];
-    let stages = stages.map(|(name, kind, sure)| json!({"id": Id::new_v4(), "name": name, "kind": kind, "probability": sure}));
+    let stages = [("Offer", "open"), ("Won", "won"), ("Lost", "lost")]
+        .map(|(name, kind)| json!({"id": Id::new_v4(), "name": name, "kind": kind}));
     let pipeline =
         json!({"id": Id::new_v4(), "expected": "0", "name": "Sales Pipeline", "stages": stages});
     admin.op("crm.save", json!({"pipeline": pipeline})).await;

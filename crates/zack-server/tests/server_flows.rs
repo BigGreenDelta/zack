@@ -801,7 +801,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "crm.setup",
     "crm.save",
     "crm.merge",
-    "crm.report",
     "crm.import",
     // Hours and what they are worth. `time.rs` writes to its own three tables only.
     "time.list",
@@ -1769,7 +1768,6 @@ async fn what_an_agent_reads_stays_small() {
         largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
     }
     for part in [
-        "crm.save.view",
         "crm.save.field",
         "crm.save.pipeline",
         "crm.save.settings",

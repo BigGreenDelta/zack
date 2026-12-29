@@ -52,7 +52,7 @@ const SHARED: [&str; 17] = [
 ];
 
 /// Only for whoever they belong to and for admins, who may not read every issue behind them.
-const OWN: [&str; 4] = ["crm_view", "time_entry", "time_project", "time_lock"];
+const OWN: [&str; 3] = ["time_entry", "time_project", "time_lock"];
 
 struct Side {
     app: Device,
@@ -329,7 +329,7 @@ impl Cell {
                 json!({"deal":self.id}),
                 json!({"id":self.id}),
             ],
-            "crm.setup" | "crm.report" => vec![json!({})],
+            "crm.setup" => vec![json!({})],
             "contact.list" => vec![
                 json!({"project":self.project}),
                 json!({"project":self.project,"archived":true}),

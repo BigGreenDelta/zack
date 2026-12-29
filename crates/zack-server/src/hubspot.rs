@@ -18,7 +18,11 @@ use std::{
 };
 use tokio::{sync::watch, time::Instant};
 use zack_core::crm::import::{self, Batch, Known, Next, Outside, Reading};
-use zack_proto::{crm_columns, scrub::Scrubber, *};
+use zack_proto::{
+    crm_columns::{self, Goes},
+    scrub::Scrubber,
+    *,
+};
 use zack_vault::calls::{Refusal, Wanted, answered, begin};
 
 const HOST: &str = "api.hubapi.com";
@@ -34,6 +38,13 @@ const PAGES: usize = 10;
 const TEXT: usize = 8 * 1024 * 1024;
 /// An address longer than this does not get through everywhere.
 const LONG: usize = 5000;
+/// Fields that HubSpot brings along and people fill in, without a place here.
+const BY_HAND: [&str; 4] = [
+    "lifecyclestage",
+    "hs_lead_status",
+    "dealtype",
+    "hs_priority",
+];
 
 pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
     let http = outside::builder(app.config.outside.as_ref())
@@ -434,7 +445,8 @@ impl Reader<'_> {
         Ok(self.place.after.is_none())
     }
 
-    /// What Zack knows, and what the team made for itself. Everything else HubSpot counts by itself.
+    /// What Zack knows, what the team made for itself, and the few of HubSpot's own that a person fills
+    /// in. Everything else HubSpot counts by itself.
     async fn fields(&mut self, kind: Kind) -> Result<bool, Stop> {
         let of = kind.of();
         let known = crm_columns::KNOWN
@@ -494,13 +506,18 @@ impl Reader<'_> {
                 }
             } else {
                 let calculated = is("calculated") || text(property, "calculationFormula").is_some();
-                if is("hubspotDefined") || is("hidden") || is("archived") || calculated {
+                let theirs = is("hubspotDefined") && !BY_HAND.contains(&inside);
+                if theirs || is("hidden") || is("archived") || calculated {
                     continue;
                 }
                 let Some(key) = crm_columns::key(inside) else {
                     continue;
                 };
-                column.field = format!("fields.{key}");
+                // Whoever wants one that has no place here names a field for it.
+                column.field = match crm_columns::goes(of, inside) {
+                    Goes::Nowhere if is("hubspotDefined") => "-".into(),
+                    _ => format!("fields.{key}"),
+                };
                 column.r#type = match (
                     text(property, "type").unwrap_or_default(),
                     text(property, "fieldType").unwrap_or_default(),

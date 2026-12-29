@@ -56,6 +56,9 @@ impl Account {
         .map(text)
         .into();
         contacts.extend([
+            property("lifecyclestage", "Lifecycle stage", "enumeration", "radio",
+                json!({"options": [{"label": "Customer", "value": "customer"}, {"label": "Lead", "value": "lead"}]})),
+            property("hs_lead_status", "Lead status", "enumeration", "radio", json!({"options": [{"label": "Open", "value": "OPEN"}]})),
             property("num_notes", "Number of notes", "number", "number", json!({})),
             property("coffee_order", "Coffee order", "enumeration", "select",
                 json!({"hubspotDefined": false, "options": [{"label": "Flat white", "value": "flat_white"}, {"label": "Tee", "value": "tee"}]})),
@@ -87,7 +90,7 @@ impl Account {
             "1".to_owned(),
             json!({"firstname": "Ida", "lastname": "Holm", "email": "ida@nordlicht.example",
             "phone": "+49 40 1", "createdate": "2021-03-04T05:06:07.080Z", "hubspot_owner_id": "71", "coffee_order": "flat_white",
-            "met_on": "2021-03-01", "num_notes": "4", "score": "9"}),
+            "met_on": "2021-03-01", "lifecyclestage": "customer", "hs_lead_status": "OPEN", "num_notes": "4", "score": "9"}),
         )];
         for n in 2..=230 {
             people.push((n.to_string(), json!({"firstname": "Person", "lastname": format!("Nr {n}"), "email": format!("p{n}@example.test")})));
@@ -499,6 +502,21 @@ async fn an_account_comes_over_with_everything_that_belongs_together() {
         .find(|p| p["why"] == "files")
         .unwrap();
     assert_eq!(files["says"], "2 files stay in HubSpot.");
+    // The stage of a customer is its deal, so these two go nowhere unless somebody wants one.
+    let columns = look["columns"].as_array().unwrap();
+    let goes = |name: &str| {
+        let all = columns.iter().filter(|c| c["column"] == name);
+        all.map(|c| c["field"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(goes("lifecyclestage"), ["-"]);
+    assert_eq!(goes("hs_lead_status"), ["-"]);
+    assert_eq!(goes("coffee_order"), ["fields.coffee_order"]);
+    assert_eq!(goes("num_notes"), Vec::<&str>::new());
+    m.import(json!({"run": {"id": run, "step": "look", "into": [
+        {"of": "contact", "column": "lifecyclestage", "field": "fields.phase"}]}}))
+        .await;
+    let look = m.state(&run, "ready").await;
     // Nothing is here before somebody says so.
     assert_eq!(
         m.shop
@@ -516,6 +534,8 @@ async fn an_account_comes_over_with_everything_that_belongs_together() {
         .await;
     assert_eq!(ida["fields"]["coffee_order"], "flat_white", "{ida}");
     assert_eq!(ida["fields"]["met_on"], "2021-03-01");
+    assert_eq!(ida["fields"]["phase"], "customer");
+    assert!(!ida["fields"].to_string().contains("OPEN"), "{ida}");
     assert!(ida["fields"].get("score").is_none() && ida["fields"].get("num_notes").is_none());
     assert!(
         ida["created_at"]
