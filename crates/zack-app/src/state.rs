@@ -3537,7 +3537,6 @@ impl State {
                 | Act::Mini
                 | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
                 | Act::Voice(_)
-                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
         ) || matches!(
             (&act, &self.ov),
             (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
