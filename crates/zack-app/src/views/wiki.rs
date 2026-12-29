@@ -15,39 +15,27 @@ use std::collections::{HashMap, HashSet};
 mod block;
 
 /// What the shortcut list says about writing.
-#[cfg(target_os = "macos")]
-macro_rules! cmd {
-    ($k:literal) => {
-        concat!("Cmd ", $k)
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! cmd {
-    ($k:literal) => {
-        concat!("Ctrl ", $k)
-    };
-}
 pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
     (
         "Writing",
         &[
             ("Insert a block", "/"),
             ("Link a page or issue", "[["),
-            ("Bold", cmd!("B")),
-            ("Italic", cmd!("I")),
-            ("Code", cmd!("E")),
-            ("Undo", cmd!("Z")),
+            ("Bold", "cmd B"),
+            ("Italic", "cmd I"),
+            ("Code", "cmd E"),
+            ("Undo", "cmd Z"),
         ],
     ),
     (
         "Blocks",
         &[
             ("Nest, unnest", "Tab"),
-            ("Tick a to-do", cmd!("Enter")),
+            ("Tick a to-do", "cmd ret"),
             ("Select the block", "Esc"),
             ("Select more blocks", "Shift ↑ ↓"),
             ("Move up or down", "Alt ↑ ↓"),
-            ("Duplicate", cmd!("D")),
+            ("Duplicate", "cmd D"),
         ],
     ),
 ];
@@ -145,11 +133,20 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         .child(gap())
         .child(cut(words, BODY, t.ink3).role("status").mr(6.0));
     if let Some((label, a)) = more {
-        top = top.child(ghost(t, label, t.ink, act(a)));
+        top = top.child(button(t, Kind::Quiet, None, label, "", act(a)));
     }
-    let open = s.wiki.history.is_some();
-    let ink = if open { t.ink } else { t.ink2 };
-    top = top.child(ghost(t, "History", ink, act(Do::History)));
+    let e = button(
+        t,
+        Kind::Quiet,
+        Some(&icons::CLOCK),
+        "History",
+        "",
+        act(Do::History),
+    );
+    top = top.child(match s.wiki.history {
+        Some(_) => e.fill(t.selected),
+        None => e,
+    });
     let n = p.back.len();
     if n > 0 && fit.wide {
         let l = if n == 1 {
@@ -157,7 +154,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         } else {
             format!("{n} backlinks")
         };
-        top = top.child(ghost(t, &l, t.ink2, Act::Jump("back")));
+        top = top.child(button(
+            t,
+            Kind::Quiet,
+            Some(&icons::LINK),
+            &l,
+            "",
+            Act::Jump("back"),
+        ));
     }
     let version = s.wiki.history.as_ref().and_then(|h| h.shown.as_ref());
     let beside = s.wiki.history.is_some() && !fit.one;
@@ -610,20 +614,8 @@ fn title(s: &State) -> El {
             false,
         ));
     }
-    let facts = s.db.page(&s.page).map_or(&[][..], |p| &p.facts);
-    let valid = facts.iter().filter(|f| f.superseded.is_none()).count();
-    let one = if valid == 1 { "fact" } else { "facts" };
-    let note = if facts.is_empty() {
-        txt("No facts recorded yet", META, t.ink3)
-    } else {
-        let words = format!("Based on {valid} current {one} · Linked to timeline");
-        txt(words, META, t.ink3)
-            .cursor(rune::Cursor::Pointer)
-            .on_press(on(Act::Jump("facts")))
-    };
     let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
-    let note = row().mt(4.0).gap(8.0).items_center().child(note);
-    column(e.child(note.children(lock(t, hidden))))
+    column(e.children(lock(t, hidden).map(|l| row().mt(4.0).child(l))))
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.

@@ -236,6 +236,7 @@ pub fn progress_ring(t: &Tokens, done: usize, total: usize) -> El {
 /// How far a contact is: a ring that fills up, then the two ways it ends.
 pub fn stage_mark(t: &Tokens, s: Stage) -> El {
     let e = match s {
+        Stage::Lead => ring(t, St::Todo),
         Stage::Won => ring(t, St::Done),
         Stage::Lost => disc(t, t.idle, &icons::DISC_CROSS),
         open => {
@@ -337,7 +338,7 @@ pub enum Cap<'a> {
     T(&'a str),
     I(&'static Icon),
 }
-pub fn cap(t: &Tokens, c: Cap, on_solid: bool) -> El {
+pub fn cap<'a>(t: &Tokens, c: impl IntoIterator<Item = Cap<'a>>, on_solid: bool) -> El {
     let (ink, line) = if on_solid {
         (t.on, t.on_line)
     } else {
@@ -347,49 +348,39 @@ pub fn cap(t: &Tokens, c: Cap, on_solid: bool) -> El {
         .h(18.0)
         .min_w(18.0)
         .px(5.0)
+        .gap(3.0)
         .items_center()
         .justify_center()
         .radius(4.0)
         .border(1.0, line);
-    match c {
-        Cap::T(s) => e.child(txt(s, KEY, ink)),
-        Cap::I(i) => e.child(ic(i, 10.0, ink)),
-    }
+    e.children(c.into_iter().map(|c| match c {
+        Cap::T(s) => txt(s, KEY, ink),
+        Cap::I(i) => ic(i, 10.0, ink),
+    }))
 }
-/// Key caps written as in the shortcut table: "cmd", "ret", "shift V", or plain keys.
-pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
-    let pair = |i, k| {
-        row()
-            .h(18.0)
-            .px(4.0)
-            .gap(1.0)
-            .items_center()
-            .radius(4.0)
-            .border(1.0, t.line)
-            .child(ic(i, 10.0, t.ink3))
-            .child(txt(k, KEY, t.ink3))
+/// Keys that are pressed at the same time, such as "cmd ret".
+fn chord(keys: &str) -> bool {
+    ["cmd ", "Shift ", "Alt "]
+        .iter()
+        .any(|k| keys.starts_with(k))
+}
+/// The keys of a control, always after its words: "ret", "J K", "cmd ret". What is pressed at the same
+/// time is one pill.
+pub fn caps(t: &Tokens, keys: &str, on_solid: bool) -> Vec<El> {
+    let mac = cfg!(target_os = "macos");
+    let key = |k| match k {
+        "ret" => Cap::I(&icons::REPLY),
+        "cmd" if mac => Cap::I(&icons::CMD),
+        "cmd" => Cap::T("Ctrl"),
+        "Shift" if mac => Cap::I(&icons::SHIFT),
+        "anywhere" => Cap::T(anywhere::KEYS),
+        k => Cap::T(k),
     };
-    match keys {
-        "" => vec![],
-        "cmd" if cfg!(target_os = "macos") => vec![pair(&icons::CMD, "K")],
-        "cmd" => vec![cap(t, Cap::T("Ctrl K"), false)],
-        "copy" if cfg!(target_os = "macos") => vec![pair(&icons::CMD, "C")],
-        "copy" => vec![cap(t, Cap::T("Ctrl C"), false)],
-        "Shift V" if cfg!(target_os = "macos") => vec![pair(&icons::SHIFT, "V")],
-        "Shift V" => vec![cap(t, Cap::T("Shift V"), false)],
-        "anywhere" => vec![cap(t, Cap::T(anywhere::KEYS), false)],
-        "ret" => vec![cap(t, Cap::I(&icons::REPLY), false)],
-        "cmd ret" if cfg!(target_os = "macos") => {
-            vec![
-                cap(t, Cap::I(&icons::CMD), false),
-                cap(t, Cap::I(&icons::REPLY), false),
-            ]
-        }
-        "cmd ret" => vec![
-            cap(t, Cap::T("Ctrl"), false),
-            cap(t, Cap::I(&icons::REPLY), false),
-        ],
-        k => k.split(' ').map(|k| cap(t, Cap::T(k), false)).collect(),
+    let each = keys.split_whitespace().map(key);
+    if chord(keys) {
+        vec![cap(t, each, on_solid)]
+    } else {
+        each.map(|k| cap(t, [k], on_solid)).collect()
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -440,26 +431,16 @@ pub(super) fn button_press(
     if let Some(i) = icon_ {
         e = e.child(ic(i, 14.0, glyph));
     }
-    e = e.child(txt(label, MEDIUM, ink));
-    if kind == Kind::Primary && matches!(keys, "ret" | "cmd ret") {
-        if keys == "cmd ret" {
-            e = e.child(match cfg!(target_os = "macos") {
-                true => cap(t, Cap::I(&icons::CMD), true),
-                false => cap(t, Cap::T("Ctrl"), true),
-            });
-        }
-        e = e.child(cap(t, Cap::I(&icons::REPLY), true));
-    } else {
-        e = e.children(caps(t, keys));
-    }
+    e = e
+        .child(txt(label, MEDIUM, ink))
+        .children(caps(t, keys, kind == Kind::Primary));
     focusable(e.role("button").label(label).on_press(press), t)
 }
-/// The switch that keeps something from everybody else.
+/// The switch that keeps something from everybody else. It says who sees it now.
 pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
-    let (ink, line) = if on_ {
-        (t.ink, t.accent.mark)
-    } else {
-        (t.ink3, t.line)
+    let (icon, who) = match on_ {
+        true => (&icons::LOCK, "Private"),
+        false => (&icons::USERS, "Team"),
     };
     let e = row()
         .key("private")
@@ -468,13 +449,14 @@ pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
         .gap(6.0)
         .items_center()
         .radius(6.0)
-        .border(1.0, line)
+        .border(1.0, t.line2)
         .hover_fill(t.hover)
-        .child(ic(&icons::LOCK, 14.0, ink))
-        .child(txt("Private", META_M, ink))
+        .child(ic(icon, 14.0, t.ink2))
+        .child(txt(who, META_M, t.ink))
         .role("switch")
         .label("Private")
         .checked(on_);
+    let e = if on_ { e.fill(t.selected) } else { e };
     // Whoever writes the title goes on writing it.
     focusable(e.on_press(on(act)).preserve_focus_on_press(true), t)
 }
@@ -486,8 +468,11 @@ pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
             .label("Private")
     })
 }
-/// 22 high, inside a row or card. Only "Approve" on drafts.
+/// 22 high, inside a row or card: "Approve" on drafts, and what takes access away.
 pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
+    edged(t, label, t.ink, act).label(name)
+}
+pub fn edged(t: &Tokens, label: &str, c: Color, act: Act) -> El {
     let e = motion::press(row())
         .h(22.0)
         .px(8.0)
@@ -496,8 +481,8 @@ pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
         .fill(t.control)
         .border(1.0, t.line2)
         .hover_fill(t.hover)
-        .child(txt(label, META_M, t.ink));
-    focusable(e.role("button").label(name).on_press(on(act)), t)
+        .child(txt(label, META_M, c));
+    focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 /// Quiet action in a table row or header. No edge at all, a fill under the pointer.
 pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
@@ -533,8 +518,9 @@ pub(super) fn icon_press(
 /// The tooltip of "New issue, C": the words, then the keys as caps.
 pub fn tip(e: El, name: &str) -> El {
     let (words, keys) = name.rsplit_once(", ").unwrap_or((name, ""));
+    let at = if chord(keys) { '\n' } else { ' ' };
     e.help(words)
-        .help_keys(keys.split(' ').filter(|k| !k.is_empty()))
+        .help_keys(keys.split(at).filter(|k| !k.is_empty()))
 }
 /// A text action in tables and headers.
 pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
@@ -576,7 +562,7 @@ fn parts_of(
         .children(parts.into_iter().map(|(g, label, active, act)| {
             let mut e = row().h(22.0).px(9.0).gap(6.0).items_center().radius(3.0);
             e = if active {
-                e.fill(t.selected)
+                e.fill(t.selected).border(1.0, t.accent.mark)
             } else {
                 e.hover_fill(t.hover).held(t.pressed)
             };
@@ -744,50 +730,49 @@ pub fn header_in(
     }
     e.child(gap()).children(tools)
 }
-/// The divider and the tabs of a header. Long names end with an ellipsis. With so many of them in
-/// `room` that nothing of a name would be left, they keep their width and are reached sideways.
+/// What a tab takes with the space after it.
+fn tab_width(name: &str) -> f32 {
+    rune::text::measure(name, &[], MEDIUM, None).0.ceil() + 20.0
+}
+/// Whether all of these stand side by side in `room`.
+pub fn tabs_fit(tabs: &[(String, bool, Act)], room: f32) -> bool {
+    tabs.iter().map(|x| tab_width(&x.0)).sum::<f32>() <= room
+}
+/// The divider and the tabs of a header. No name is cut: tabs that do not fit in `room` stand on the
+/// next page of the strip, which moves by whole pages. Only a name wider than all of `room` ends
+/// with an ellipsis.
 pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 2] {
-    // A name wider than `LONG` may shrink, and to be worth reading it needs `LEAST`.
-    const LONG: f32 = 80.0;
-    const LEAST: f32 = 64.0;
-    let wide = |l: &str| rune::text::measure(l, &[], MEDIUM, None).0.ceil() + 18.0;
-    let long = |l: &str| wide(l) > LONG;
-    let least = tabs.iter().map(|x| match &x.0 {
-        l if long(l) => LEAST + 2.0,
-        l => wide(l) + 2.0,
-    });
-    let many = least.sum::<f32>() > room;
-    let mut strip = row().gap(2.0).py(4.0);
-    if many || tabs.iter().any(|x| long(&x.0)) {
-        strip = strip.min_w(0.0).shrink();
+    let mut pages: Vec<(f32, Vec<El>)> = vec![];
+    for (l, active, act) in tabs {
+        let w = tab_width(&l).min(room.max(0.0));
+        let x = row().h(26.0).max_w(w - 2.0).px(9.0).mr(2.0);
+        let x = x.items_center().radius(6.0);
+        let (x, c) = if active {
+            (x.key("tab-on").fill(t.selected), t.ink)
+        } else {
+            (x.hover_fill(t.hover).held(t.pressed), t.ink3)
+        };
+        let x = x.child(cut(&l, MEDIUM, c)).role("tab").checked(active);
+        let x = focusable(x.label(l).on_press(on(act)), t);
+        match pages.last_mut() {
+            Some((all, page)) if *all + w <= room => {
+                *all += w;
+                page.push(x);
+            }
+            _ => pages.push((w, vec![x])),
+        }
     }
-    let strip = if many {
-        strip.key("tabs").scroll_x()
-    } else {
-        strip.key("tabs").clip_x()
+    let wide = pages.iter().fold(0.0, |w: f32, p| w.max(p.0));
+    let page = |(_, page): (f32, Vec<El>)| {
+        let page = row().w(wide).children(page);
+        page.scroll_snap_align(rune::ScrollSnapAlign::Start)
     };
+    let strip = row().key("tabs").w(wide).py(4.0).scroll_x();
     [
         el().size(1.0, 16.0).ml(6.0).mr(2.0).fill(t.line2),
-        strip.children(tabs.into_iter().map(|(l, active, act)| {
-            let mut x = row().h(26.0).px(9.0).items_center().radius(6.0);
-            if !many && long(&l) {
-                x = x.min_w(0.0).shrink();
-            }
-            let x = if active {
-                x.fill(t.selected)
-            } else {
-                x.hover_fill(t.hover).held(t.pressed)
-            };
-            let c = if active { t.ink } else { t.ink3 };
-            focusable(
-                x.child(cut(&l, MEDIUM, c))
-                    .role("tab")
-                    .checked(active)
-                    .label(l)
-                    .on_press(on(act)),
-                t,
-            )
-        })),
+        strip
+            .scroll_snap_type(rune::ScrollSnapType::x_mandatory())
+            .children(pages.into_iter().map(page)),
     ]
 }
 pub fn head(t: &Tokens) -> El {

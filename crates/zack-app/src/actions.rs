@@ -118,7 +118,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     {
         out.push(away("Archive issue", Act::Archive(i.id.clone())));
     }
-    let running = |i: &&&Issue| !i.draft && i.stored.plain() != St::Done;
+    let running = |i: &&&Issue| s.db.takes(i, Stored::Canceled);
     let ids = lasting(found.iter().filter(running));
     if !ids.is_empty() {
         let name = match ids.len() {

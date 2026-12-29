@@ -76,6 +76,18 @@ impl Stored {
             .into_iter()
             .find(|x| x.wire() == s)
     }
+    fn status(self) -> zack_proto::Status {
+        use zack_proto::Status::*;
+        match self {
+            Stored::Triage => Triage,
+            Stored::Backlog => Backlog,
+            Stored::Todo => Todo,
+            Stored::InProgress => InProgress,
+            Stored::InReview => InReview,
+            Stored::Done => Done,
+            Stored::Canceled => Canceled,
+        }
+    }
     /// The state without questions or relations.
     pub fn plain(self) -> St {
         match self {
@@ -1177,6 +1189,22 @@ impl Db {
             && f.label.as_ref().is_none_or(|l| i.labels.contains(l))
             && (!f.draft || i.draft)
             && (!f.high || i.prio >= 3)
+    }
+
+    /// Whether an open issue has to be done before this one.
+    pub fn blocked(&self, i: &Issue) -> bool {
+        let open = |b: &&Arc<Issue>| b.stored.plain() != St::Done;
+        i.held
+            || self
+                .issues
+                .iter()
+                .filter(open)
+                .any(|b| b.blocks.contains(&i.id))
+    }
+    /// Whether the server lets a person put it there. The rule is the server's own.
+    pub fn takes(&self, i: &Issue, to: Stored) -> bool {
+        let (from, to) = (i.stored.status(), to.status());
+        !i.draft && zack_proto::fsm::issue::takes(from, to, self.blocked(i))
     }
 
     /// Shown state from stored status, open questions and relations. First match wins, see

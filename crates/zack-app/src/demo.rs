@@ -946,7 +946,7 @@ fn inbox() -> Vec<Ask> {
             ],
             keys: vec![KeyAsk {
                 name: s("payments/STRIPE_RESTRICTED_KEY"),
-                right: s("It may call api.stripe.com. It never sees this key."),
+                right: s("codex-hetzner can call api.stripe.com without seeing the key."),
                 on: true,
             }],
             remote: None,
@@ -999,7 +999,7 @@ fn inbox() -> Vec<Ask> {
             asked: s("leo"),
             at: s("41m"),
             q: s("Give hermes-fra the preview deploy keys?"),
-            cx: s("It uses them for the first preview deploy. hermes-fra may use these keys."),
+            cx: s("It uses them for the first preview deploy."),
             key: s(""),
             collection: s(""),
             suggested: None,
@@ -1007,17 +1007,17 @@ fn inbox() -> Vec<Ask> {
             keys: vec![
                 KeyAsk {
                     name: s("deploy/CLOUDFLARE_API_TOKEN"),
-                    right: s("It may call api.cloudflare.com. It never sees this key."),
+                    right: s("hermes-fra can call api.cloudflare.com without seeing the key."),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/NEON_BRANCH_KEY"),
-                    right: s("It receives this value."),
+                    right: s("hermes-fra receives the key."),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/SENTRY_AUTH_TOKEN"),
-                    right: s("It receives this value."),
+                    right: s("hermes-fra receives the key."),
                     on: true,
                 },
             ],
