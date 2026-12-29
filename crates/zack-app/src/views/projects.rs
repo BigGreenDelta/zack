@@ -82,7 +82,7 @@ fn overview(s: &State) -> El {
         (t!("projects.health"), 0.16),
         (t!("projects.progress"), 0.18),
         (t!("projects.next_milestone"), 0.43),
-        (t!("model.lead"), 130.0),
+        (t!("linear-edit.lead"), 130.0),
         (t!("projects.target_2"), 70.0),
     ];
     let rows = s.db.projects.iter().map(|p| {

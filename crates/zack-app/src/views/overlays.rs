@@ -1002,7 +1002,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "slug" => t!("overlays.slug"),
         "tier" => t!("state.kind"),
         "side" => t!("overlays.side"),
-        "lead_id" => t!("model.lead"),
+        "lead_id" => t!("linear-edit.lead"),
         "start_date" => t!("overlays.start_date"),
         "target_date" => t!("state.target_date"),
         "archived" => t!("overlays.archived"),
