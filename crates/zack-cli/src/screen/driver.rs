@@ -403,6 +403,7 @@ pub mod mac {
         child: Child,
         program: PathBuf,
         home: PathBuf,
+        ended: bool,
     }
     impl Service {
         pub fn socket(&self) -> PathBuf {
@@ -410,9 +411,7 @@ pub mod mac {
         }
         pub async fn start(program: &Path, home: &Path, session: &Session) -> Result<Self> {
             // One that outlived its listener.
-            let mut old = command(program, home, session);
-            let old = old.arg("stop").arg("--socket").arg(socket(home)).status();
-            let _ = timeout(Duration::from_secs(5), old).await;
+            stop(program, home).await;
             let mut service = command(program, home, session);
             service.arg("serve").arg("--socket").arg(socket(home));
             let child = service.spawn().at(program.display())?;
@@ -420,6 +419,7 @@ pub mod mac {
                 child,
                 program: program.into(),
                 home: home.into(),
+                ended: false,
             };
             for _ in 0..100 {
                 if tokio::net::UnixStream::connect(service.socket())
@@ -431,6 +431,11 @@ pub mod mac {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Err(closed())
+        }
+        /// Returns once it was told to stop, so that the next one can start on the same socket.
+        pub async fn end(mut self) {
+            stop(&self.program, &self.home).await;
+            self.ended = true;
         }
         /// Whether both switches are on.
         pub async fn allowed(&self) -> bool {
@@ -482,6 +487,10 @@ pub mod mac {
     impl Drop for Service {
         fn drop(&mut self) {
             let _ = self.child.start_kill();
+            // A second stop could reach the next one.
+            if self.ended {
+                return;
+            }
             // It started itself anew, so the one above is not all.
             let mut stop = std::process::Command::new(&self.program);
             stop.arg("stop")
@@ -498,6 +507,11 @@ pub mod mac {
                 std::thread::spawn(move || stop.wait());
             }
         }
+    }
+    async fn stop(program: &Path, home: &Path) {
+        let mut stop = command(program, home, &vec![]);
+        let stop = stop.arg("stop").arg("--socket").arg(socket(home)).status();
+        let _ = timeout(Duration::from_secs(5), stop).await;
     }
     fn socket(home: &Path) -> PathBuf {
         home.join("s")
