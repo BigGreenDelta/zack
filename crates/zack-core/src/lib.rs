@@ -194,6 +194,19 @@ impl Core {
         deadline: Deadline,
         restores: Option<zack_proto::Seq>,
     ) -> Result<Output, ErrorCode> {
+        self.dispatch_for(principal, envelope, deadline, restores, true)
+            .await
+    }
+
+    /// The REST projection also applies to receipts. Reject an unreadable save before committing it.
+    pub async fn dispatch_for(
+        &self,
+        principal: Principal,
+        envelope: Envelope,
+        deadline: Deadline,
+        restores: Option<zack_proto::Seq>,
+        crm: bool,
+    ) -> Result<Output, ErrorCode> {
         let work = async {
             // Waiting holds no transaction, so it cannot run inside the usual one.
             if let Input::RequestWait(input) = envelope.input {
@@ -201,7 +214,7 @@ impl Core {
                 let page = requests::wait(self, principal, *input, deadline).await?;
                 return Ok(Output::Public(access::json(&page)?));
             }
-            self.with_tx(principal, envelope, restores).await
+            self.with_tx(principal, envelope, restores, crm).await
         };
         tokio::time::timeout_at(deadline, work)
             .await
@@ -212,7 +225,9 @@ impl Core {
         p: Principal,
         envelope: Envelope,
         restores: Option<zack_proto::Seq>,
+        crm: bool,
     ) -> Result<Output, ErrorCode> {
+        let op = envelope.input.name();
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
             // The model reads the query before a transaction begins.
@@ -234,9 +249,12 @@ impl Core {
                 idempotency_key: envelope.idempotency_key.as_deref(),
                 waits: false,
             };
-            let output = self
-                .route(&mut tx, call, envelope.input, question.as_ref())
+            let mut output = self
+                .route(&mut tx, call, envelope.input, question.as_ref(), crm)
                 .await?;
+            if !crm {
+                sync::legacy(&mut tx, p.workspace, op, &mut output).await?;
+            }
             tx.commit().await.map_err(access::db)?;
             return Ok(output);
         }
@@ -244,9 +262,12 @@ impl Core {
         well_formed(&key)?;
         let (mut tx, current) = self.write(p).await?;
         let restored = restores.is_some_and(|value| value.get() != current);
-        let done = self
+        let mut done = self
             .execute(&mut tx, p, envelope.input, key, restored)
             .await?;
+        if !crm {
+            sync::legacy(&mut tx, p.workspace, op, &mut done.output).await?;
+        }
         let hint = finish(&mut tx, p, &done).await?;
         tx.commit().await.map_err(access::db)?;
         if let Some(hint) = hint {
@@ -337,7 +358,7 @@ impl Core {
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         // On the heap: it is as large as the largest operation, and this one is part of others.
-        let output = match Box::pin(self.route(tx, call, input, None)).await {
+        let output = match Box::pin(self.route(tx, call, input, None, true)).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
@@ -388,6 +409,7 @@ impl Core {
         call: Call<'_>,
         input: Input,
         question: Option<&zack_memory::meaning::Question>,
+        crm: bool,
     ) -> Result<Output, ErrorCode> {
         let auth = call.auth;
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
@@ -407,9 +429,9 @@ impl Core {
                 let off = parts::off(tx, auth.workspace).await?;
                 serde_json::to_value(sync::ops(auth, &v, zack_proto::WebAccess::None, &off)?)
             }
-            Input::Search(v) => {
-                serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
-            }
+            Input::Search(v) => serde_json::to_value(
+                zack_memory::search::search_for(tx, auth, *v, question, crm).await?,
+            ),
             Input::Directory(v) => serde_json::to_value(auth::directory(tx, call, *v).await?),
             Input::SessionBeat(v) => serde_json::to_value(auth::session_beat(tx, call, *v).await?),
             Input::InboxList(v) => serde_json::to_value(requests::inbox_list(tx, call, *v).await?),
@@ -428,7 +450,7 @@ impl Core {
             Input::LabelSave(v) => serde_json::to_value(projects::label_save(tx, call, *v).await?),
             Input::ViewSave(v) => serde_json::to_value(projects::view_save(tx, call, *v).await?),
             Input::ContactList(v) => {
-                serde_json::to_value(contacts::contact_list(tx, call, *v).await?)
+                serde_json::to_value(contacts::contact_list(tx, call, *v, crm).await?)
             }
             Input::ContactSave(v) => {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)

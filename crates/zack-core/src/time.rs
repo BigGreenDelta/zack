@@ -457,7 +457,7 @@ async fn is_closed(
     .map_err(db)
 }
 /// The person's own zone, as far as anybody said it.
-pub(crate) async fn last_zone(
+async fn last_zone(
     tx: &mut Tx<'_>,
     workspace: Id,
     person: Id,

@@ -28,6 +28,7 @@ impl Desk {
             originals: chan::unbounded_channel().0,
             query: watch::channel(String::new()).0,
             lives: watch::channel(None).0,
+            asks: chan::unbounded_channel().0,
             rx,
             sent: 0,
             frame: Frame::default(),

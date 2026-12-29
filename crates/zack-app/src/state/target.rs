@@ -27,6 +27,8 @@ pub enum About {
     /// Who sees a contact, and whether it stays.
     Contact(String),
     Note(String),
+    /// One field of a record, as the protocol names it. Empty for the record as a whole.
+    Record(RecordId, &'static str),
 }
 
 impl State {
@@ -67,7 +69,7 @@ impl State {
         let kind = match self.on_contacts() {
             true => "contact",
             _ if self.is_list() => "row",
-            _ => return None,
+            _ => return self.crm_row(),
         };
         Some(format!("{kind}-{}", self.cursor()))
     }
@@ -95,7 +97,8 @@ impl State {
     }
     /// The panel of an issue or a contact is open and takes room from the list.
     pub(super) fn beside(&self) -> bool {
-        self.open.is_some() || self.on_contacts() && self.contacts.open.is_some()
+        let contact = self.on_contacts() && self.contacts.open.is_some();
+        self.open.is_some() || contact || self.peeked().is_some()
     }
     /// What decides which rows are on screen. If it changes, the cursor has to be brought into view.
     pub(super) fn layout(&self) -> impl PartialEq + use<> {
@@ -156,9 +159,10 @@ impl State {
                 (&c.name, &c.owner, &c.creator, c.private).hash(&mut h);
             }
             About::Note(id) => {
-                let (on, n) = self.note(id)?;
-                (on, n.who, n.text).hash(&mut h);
+                let n = self.note(id)?;
+                (n.id, n.who, n.text).hash(&mut h);
             }
+            About::Record(r, field) => self.record_field(r, field)?.hash(&mut h),
         }
         Some(h.finish())
     }
@@ -210,6 +214,9 @@ impl State {
     /// The scroll panes around the rows.
     fn panes(&self) -> Vec<String> {
         let list = |s: &str| vec![s.to_string()];
+        if self.on_crm() {
+            return self.crm_panes();
+        }
         if self.on_contacts() {
             let stage = self.db.contact(&self.contacts.cur).map(|c| c.stage);
             return match stage.filter(|_| self.contacts.board) {

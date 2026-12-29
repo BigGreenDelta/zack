@@ -130,8 +130,14 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
     let milestone = json!({"id": id(), "expected": "0", "project": project, "name": "Beta"});
     let cycle = json!({"id": id(), "expected": "0", "name": "Week", "start": "2026-01-05",
         "end": "2026-01-11"});
+    let contact = json!({"id": id(), "expected": "0", "project": project, "name": "Buyer"});
+    let follow_up = json!({"id": id(), "expected": "0", "project": project, "name":"Buyer", "next_step":"Call"});
     // The operation, an input as the released program sends it, the newer field and a value for it.
     let table = [
+        ("contact.save", &contact, "role", json!("Buyer")),
+        ("contact.save", &contact, "website", json!("example.com")),
+        ("contact.save", &contact, "next_step", json!("Call")),
+        ("contact.save", &follow_up, "next_on", json!("2027-01-08")),
         ("project.save", &base, "color", json!("rose")),
         ("view.save", &view, "icon", json!("bolt")),
         ("view.save", &view, "display", json!({"group": "project"})),
