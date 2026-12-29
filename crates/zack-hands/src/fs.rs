@@ -143,32 +143,35 @@ pub fn replace(path: &str, parents: bool, content: &[u8]) -> Outcome<()> {
     let old = sys::open(path, sys::OpenMode::Change).map_err(|error| failed("open", error))?;
     if sys::is_replaceable(&old) {
         let target = sys::realpath(path).map_err(|error| failed("realpath", error))?;
-        match put(&target, Some(&old), content) {
+        match put(&target, Some(old), content) {
             Err(("write", error)) => return Err(failed("write", error)),
             Err(_) => {}
             Ok(()) => return Ok(()),
         }
+        let old = sys::open(path, sys::OpenMode::Change).map_err(|error| failed("open", error))?;
+        return change(&old, content).map_err(|error| failed("write", error));
     }
     change(&old, content).map_err(|error| failed("write", error))
 }
 
 /// Writes a file beside `target` and puts it in its place, with the rights of the `old` one. Which step failed, else;
-/// then nothing is left of it.
-fn put(target: &str, old: Option<&File>, content: &[u8]) -> Result<(), (&'static str, io::Error)> {
+/// then nothing is left of it. Windows may refuse to replace a file that is open, so `old` closes before.
+fn put(target: &str, old: Option<File>, content: &[u8]) -> Result<(), (&'static str, io::Error)> {
     let name = format!(".zack-{}", sys::random_name());
     let draft = Path::new(target).with_file_name(name);
     let mut file = File::create_new(&draft).map_err(|error| ("open", error))?;
     let written = (|| {
-        if let Some(old) = old {
+        let replaces = old.is_some();
+        if let Some(old) = &old {
             sys::copy_rights(old, &file).map_err(|error| ("chmod", error))?;
         }
         let write = file.write_all(content).and_then(|()| file.sync_all());
         write.map_err(|error| ("write", error))?;
-        drop(file);
+        drop((file, old));
         let from = draft.to_string_lossy();
-        let placed = match old {
-            Some(_) => sys::put_in_place(&from, target),
-            None => sys::rename(&from, target),
+        let placed = match replaces {
+            true => sys::put_in_place(&from, target),
+            false => sys::rename(&from, target),
         };
         placed.map_err(|error| ("rename", error))
     })();
@@ -332,5 +335,20 @@ pub fn dir_entry(dir: &str, file_name: &OsStr) -> Value {
         Err(error) => {
             json!({ "name": name, "error": Failure::io(&error, "lstat", &entry_path).to_json() })
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn a_file_is_replaced_and_not_written_over() {
+        let path = std::env::temp_dir().join(super::sys::random_name());
+        std::fs::write(&path, "old").unwrap();
+        let path = path.to_str().unwrap();
+        let before = super::sys::index(path);
+        super::replace(path, false, b"new").unwrap();
+        assert_ne!(super::sys::index(path), before);
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
+        std::fs::remove_file(path).unwrap();
     }
 }

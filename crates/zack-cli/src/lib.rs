@@ -281,10 +281,18 @@ pub enum Command {
 pub struct Hands {
     /// look or work
     level: zack_hands::Level,
+    /// At most 8 hours.
+    #[arg(value_parser = clap::value_parser!(u64).range(1..=8 * 3600))]
     seconds: u64,
 }
 impl Hands {
-    pub fn serve(&self) -> ! {
+    /// Only for whoever came through `road`, because that asked this computer and can be stopped here.
+    pub fn serve(&self) -> Result<u8> {
+        if profile::var(road::host::VISIT).is_none() {
+            return Err(Error::invalid(
+                "This works only for an agent on another computer: zack agent --on NAME",
+            ));
+        }
         let time = Duration::from_secs(self.seconds);
         zack_hands::stdio(zack_hands::Session::new(self.level, Some(time)))
     }
@@ -344,6 +352,9 @@ pub enum ComputerAction {
     },
     /// Your computers, and who is on this one now.
     List,
+    /// The agents that work here now, for the app.
+    #[command(hide = true)]
+    Here,
     /// Who came to this computer and where it went.
     Log,
     /// Let nobody in any more, here or on the named one.
@@ -391,6 +402,9 @@ pub enum ScreenAction {
 pub enum RoadAction {
     To {
         name: String,
+        /// For an agent, also when a person started it.
+        #[arg(long)]
+        agent: bool,
     },
     /// The second half of `computer update`, in a process of its own.
     Renew {
@@ -623,8 +637,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let exe = exe(&store)?;
             return agent::run(store, profile.as_deref(), &exe, args).await;
         }
-        // `main` did, before anything else started.
-        Command::Hands(hands) => hands.serve(),
+        Command::Hands(hands) => return hands.serve(),
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -695,8 +708,12 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Computer { action } => {
             let store = Store::from_env()?;
+            if matches!(action, ComputerAction::Here) {
+                return commands::print_line(&road::here::agents(&store)?.to_string()).map(|()| 0);
+            }
             let id = store.select(profile.as_deref())?;
             let what = match action {
+                ComputerAction::Here => return Ok(0),
                 ComputerAction::Add { to, name } => road::Do::Add { to, name },
                 ComputerAction::List => road::Do::List,
                 ComputerAction::Log => road::Do::Log,
@@ -733,7 +750,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let id = store.select(profile.as_deref())?;
             let exe = exe(&store)?;
             match action {
-                RoadAction::To { name } => match road::to(&store, &id, &exe, &name).await? {},
+                RoadAction::To { name, agent } => {
+                    match road::to(&store, &id, &exe, &name, agent).await? {}
+                }
                 RoadAction::Renew { seconds } => {
                     let homes = adapters::Homes::from_env()?;
                     road::renew::run(&store, &id, &exe, &homes, seconds).await?;
@@ -993,6 +1012,7 @@ mod tests {
             "on web-2 -- ls -la",
             "on web-2",
             "road to web-2.zack",
+            "road to --agent web-2.zack",
             "road renew --seconds 5",
             "ops --names",
             "ops --name issue.update --output",
@@ -1017,6 +1037,8 @@ mod tests {
             "agent --on far --hours 9",
             "hands all 3600",
             "hands work",
+            "hands work 0",
+            "hands work 28801",
             "keys set mail/KEY plaintext",
             "keys run mail/KEY",
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env PATH -- cmd",

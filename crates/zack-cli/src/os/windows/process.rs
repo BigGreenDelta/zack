@@ -435,9 +435,12 @@ pub(super) fn end_tree(pid: u32) {
                 .map(|(child, _)| *child)
                 .filter(|c| is_parent(pid, *c)),
         );
-        if let Ok(process) = self::open(pid, PROCESS_TERMINATE) {
-            // SAFETY: the handle is open. Whoever calls this means exactly this process.
-            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-        }
+        end_single(pid);
+    }
+}
+pub(super) fn end_single(pid: u32) {
+    if let Ok(process) = open(pid, PROCESS_TERMINATE) {
+        // SAFETY: the handle is open. Whoever calls this means exactly this process.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
     }
 }

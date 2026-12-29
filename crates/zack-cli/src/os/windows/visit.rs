@@ -1,5 +1,5 @@
 //! What somebody who visits this computer gets: PowerShell, which every Windows has.
-use super::process::{Job, born, end_tree, own_group};
+use super::process::{Job, born, end_single, end_tree, own_group};
 use std::{ffi::OsString, path::Path, process::Command};
 
 pub fn shell() -> OsString {
@@ -31,6 +31,12 @@ pub fn hold(pid: u32) -> std::io::Result<Held> {
 /// Which process it is, for `end_session` later.
 pub fn session_of(pid: u32) -> Option<String> {
     born(pid)
+}
+/// Ends this process at once. What it holds in jobs ends with it.
+pub fn end_one(pid: u32, born: Option<&str>) {
+    if pid > 0 && self::born(pid).as_deref() == born {
+        end_single(pid);
+    }
 }
 /// Ends a process with all it started. Windows has no word that asks for this politely.
 pub fn end_session(pid: u32, born: Option<&str>, _terminal: Option<&Path>, _hard: bool) {

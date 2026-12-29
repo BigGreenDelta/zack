@@ -73,7 +73,7 @@ On a phone, open your server in the browser. There you can read and decide.
 
 It is [Pi](https://github.com/earendil-works/pi), unchanged, with Zack's name and its own folder. A Pi that you installed yourself stays as it is.
 
-With `zack agent --on web-2` it works on another one of [your computers](#your-computers-reach-each-other). The agent, its sign-in and its skills stay here. Only its commands and files are over there. It begins without your earlier talk and without Zack, and keeps nothing. It may work there for one hour, or up to eight with `--hours 8`. With `--look` it reads there and changes nothing. When you leave, everything that it started over there stops, and Zack says so. `zack computer close` over there ends it at once.
+With `zack agent --on web-2` it works on another one of [your computers](#your-computers-reach-each-other). The agent, its sign-in and its skills stay here. Only its commands and files are over there. It begins without your earlier talk and without Zack, and keeps nothing. A person has to allow agents on that computer first: `zack computer agents on` over there. It may work there for one hour, or up to eight with `--hours 8`. With `--look` it reads there and changes nothing. When you leave, everything that it started over there stops, and Zack says so. While it works, the app over there says so with a **Stop** button, and `zack computer list` over there says it too. Stop or `zack computer agents off` ends it at once and lets no agent in any more. `zack computer close` lets nobody in any more.
 
 ## Give agents a key
 

@@ -16,15 +16,20 @@ pub const FILE: &str = "ssh_config";
 /// How our own file begins.
 pub const HEAD: &str = "# From Zack, for the names that end with .zack.";
 
-/// The command that carries a connection. `id`: with this sign-in, else with the usual one.
-pub fn proxy(exe: &Path, id: Option<&str>) -> Result<String> {
+/// The command that carries a connection. `id`: with this sign-in, else with the usual one. `agent`: it carries one,
+/// whoever sits in front of it.
+pub fn proxy(exe: &Path, id: Option<&str>, agent: bool) -> Result<String> {
     let exe = std::path::absolute(exe).ok();
     let plain = |exe: &&str| !exe.contains(['"', '\n', '\\', '$', '`']) || cfg!(windows);
     let exe = exe.as_deref().and_then(Path::to_str).filter(plain);
     let exe =
         exe.ok_or_else(|| Error::invalid("The folder of the zack command has a special name."))?;
     let id = id.map(|id| format!(" --profile {id}")).unwrap_or_default();
-    Ok(format!("\"{}\"{id} road to %n", exe.replace('%', "%%")))
+    let agent = if agent { " --agent" } else { "" };
+    Ok(format!(
+        "\"{}\"{id} road to{agent} %n",
+        exe.replace('%', "%%")
+    ))
 }
 fn text(proxy: &str) -> String {
     // The road has proven the computer before `ssh` says a word, so the key of its server says nothing.
@@ -35,7 +40,7 @@ fn text(proxy: &str) -> String {
 }
 /// Writes our own file and says where it is.
 pub fn write(store: &Store, exe: &Path) -> Result<PathBuf> {
-    let text = text(&proxy(exe, None)?);
+    let text = text(&proxy(exe, None, false)?);
     let home: &Dir = store.home();
     if home
         .read_private(FILE)

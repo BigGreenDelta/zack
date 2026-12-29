@@ -72,8 +72,12 @@ Both computers note in a file of their own who came or went, and when. Never wha
 - A break of the connection or a restart of the server does not end a shell. It goes on where it was, if the
   way is back within 120 s.
 - A program that left its session on purpose (`setsid`, `systemd-run`) goes on, as with every SSH. On Windows
-  nothing does. `zack agent --on web-2` is stricter: it runs `zack hands` over there, which finds and ends those of
-  `setsid` too.
+  nothing does.
+  `zack agent --on web-2` is stricter: it runs `zack hands` over there, which finds and ends those of `setsid` too.
+  It counts as an agent also when a person started it, works 8 hours at most, and `zack hands` runs only in a visit.
+- What runs for a visitor stands in `road-here.json`, in the folder of the profile. `zack computer close` and
+  `zack computer agents off` wait 3 s for the listener. If it hangs, they write the answer to the disk, end the
+  listener and then all that stands there. The app shows from the same file which agents work here.
 
 ## If a computer is lost
 

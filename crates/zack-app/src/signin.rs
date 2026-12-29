@@ -170,6 +170,43 @@ fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
     Ok(there)
 }
 
+/// An agent from another computer that works on this one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Visitor {
+    /// The computer it comes from.
+    pub name: String,
+    /// The sign-in on this computer that let it in.
+    pub profile: String,
+}
+/// The agents that work on this computer now. Files of the listener say whether to ask at all, because this is looked
+/// at all the time.
+pub fn agents_here(root: &Path) -> Vec<Visitor> {
+    let profiles = std::fs::read_dir(root.join("profiles"));
+    let told = profiles.into_iter().flatten().flatten().any(|dir| {
+        let file = std::fs::read(dir.path().join("road-here.json")).ok();
+        let file = file.and_then(|file| serde_json::from_slice::<Value>(&file).ok());
+        let all = file.as_ref().and_then(|file| file["visitors"].as_object());
+        all.is_some_and(|all| all.values().any(|one| one["agent"] == true))
+    });
+    let ask = || {
+        let mut zack = behind(cli()?);
+        zack.args(["computer", "here"]).env("ZACK_HOME", root);
+        let done = fork::patiently(|| zack.stdin(Stdio::null()).output()).ok()?;
+        serde_json::from_slice(&done.stdout).ok()
+    };
+    told.then(ask).flatten().unwrap_or_default()
+}
+/// Ends what agents do on this computer and lets none in any more.
+pub fn stop_agents(root: &Path, profile: &str) -> bool {
+    let done = || {
+        let mut zack = behind(cli()?);
+        zack.args(["--profile", profile, "computer", "agents", "off"]);
+        zack.env("ZACK_HOME", root);
+        fork::patiently(|| zack.stdin(Stdio::null()).output()).ok()
+    };
+    done().is_some_and(|done| done.status.success())
+}
+
 /// A command that runs behind the window. Windows would open a black one for it.
 pub(crate) fn behind(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]

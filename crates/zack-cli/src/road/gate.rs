@@ -2,6 +2,7 @@
 //! visitors in, ends visits, and goes to the others for `ssh`. docs/ROAD.md has the rules.
 use super::{
     flow::{self, Way, Ways},
+    here::Here,
     host::Host,
     join::Guest,
     log, net,
@@ -141,6 +142,7 @@ pub struct Road {
     endpoint: watch::Sender<Option<Endpoint>>,
     look: Notify,
     visits: Mutex<HashMap<u64, Visit>>,
+    here: Arc<Here>,
     count: AtomicU64,
     /// Visits that can go on over a new connection, and whose they are.
     again: Mutex<HashMap<String, (Key, mpsc::Sender<Arrival>)>>,
@@ -164,7 +166,8 @@ impl Road {
             eprintln!("Computers: {e}");
             None
         });
-        let screens = client.store().profile_dir(client.id())?;
+        let screens = dir.clone();
+        let here = Here::new(dir.clone());
         Ok(Arc::new(Self {
             desk: Desk::new(client.store().clone(), screens),
             own: Mutex::new(own),
@@ -176,6 +179,7 @@ impl Road {
             endpoint: watch::channel(None).0,
             look: Notify::new(),
             visits: Mutex::default(),
+            here,
             count: AtomicU64::new(0),
             again: Mutex::default(),
             lines: Mutex::default(),
@@ -459,6 +463,9 @@ impl Road {
         if what == For::Work {
             held(&self.again).insert(visit.clone(), (who, again));
         }
+        // Before anything can run for it, and until nothing does. A screen has a card of its own.
+        let came = || self.here.came(id, name.clone(), agent, crate::now());
+        let guest = (what == For::Work).then(came);
         let entry = Visit {
             what,
             who,
@@ -496,7 +503,8 @@ impl Road {
                 return Some(self.desk.serve(from, read, write, end.notified()).await);
             }
             let settings = visit::settings().ok()?;
-            Some(visit::serve(settings, self.host.clone(), local, end.notified()).await)
+            let (host, tell) = (self.host.clone(), guest.as_ref()?.tell());
+            Some(visit::serve(settings, host, local, end.notified(), tell).await)
         };
         let last = ways.last.clone();
         let carried = flow::carry(read, write, &mut ways);

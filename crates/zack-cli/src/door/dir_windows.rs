@@ -49,7 +49,7 @@ impl Access {
         match self {
             Self::Read => (may::READ, Make::No),
             Self::Lock => (may::READ | may::WRITE, Make::IfMissing),
-            Self::New => (may::WRITE, Make::New),
+            Self::New => (may::WRITE | may::LOOK, Make::New),
         }
     }
 }

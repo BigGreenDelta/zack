@@ -55,6 +55,13 @@ fn interrupted(s: &mut State, t: Theme) {
     s.replace_db(db);
     s.after_news(before, false);
 }
+fn agent_here(s: &mut State) {
+    at(s, [Act::Go(Screen::Issues)]);
+    s.agents_here = vec![crate::signin::Visitor {
+        name: "web-1".into(),
+        profile: String::new(),
+    }];
+}
 /// Every state that the list of computers knows, one after the other.
 fn computers(s: &mut State) {
     let some = [
@@ -354,6 +361,11 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Inbox)]);
         s.agents_open =
             Some("The agents on this computer may still belong to somebody else.".into());
+    }),
+    ("agent-here", agent_here),
+    ("agent-here-light", |s| {
+        at(s, [Act::Theme(Theme::Light)]);
+        agent_here(s);
     }),
     ("welcome-sample", |s| {
         *s = State::demo();

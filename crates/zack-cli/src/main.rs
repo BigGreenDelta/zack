@@ -14,7 +14,8 @@ fn main() -> ExitCode {
     let cli = zack_cli::Cli::parse();
     // Before any other thread, see `zack_hands::stdio`.
     if let zack_cli::Command::Hands(hands) = &cli.command {
-        hands.serve();
+        // It returns only outside a visit, and `run` says why.
+        let _ = hands.serve();
     }
     let done = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

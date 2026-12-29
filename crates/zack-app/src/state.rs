@@ -388,6 +388,8 @@ pub enum Act {
     Connect,
     /// Start the sign-in in the browser, or start it again.
     SignIn,
+    /// Sends the agents away that this sign-in let onto this computer.
+    StopAgents(String),
     SignInCancel,
     /// Look around in the sample workspace.
     Sample,
@@ -663,6 +665,8 @@ pub struct State {
     pub agents_open: Option<String>,
     /// What agents want and do at the screens of the computers.
     pub screens: crate::screens::Screens,
+    /// The agents from other computers that work on this one.
+    pub agents_here: Vec<crate::signin::Visitor>,
     pub live: Option<sync::Handle>,
     /// The desktop around the views: window, notifications, updates.
     pub shell: crate::platform::Shell,
@@ -842,6 +846,7 @@ impl State {
             refused: None,
             agents_open: None,
             screens: Default::default(),
+            agents_here: vec![],
             live: None,
             shell: Default::default(),
             undo: vec![],
@@ -2152,6 +2157,7 @@ impl State {
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
+        s.agents_here = std::mem::take(&mut self.agents_here);
         s.live = self.live.take();
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
@@ -2561,13 +2567,17 @@ impl State {
         let mut closed = false;
         // Every round tells these, and mostly nothing new.
         let quiet = |n: &_| {
-            use sync::News::{Computers, Link, VaultUnavailable};
-            matches!(n, Link { .. } | VaultUnavailable(_) | Computers(_))
+            use sync::News::{AgentsHere, Computers, Link, VaultUnavailable};
+            matches!(
+                n,
+                Link { .. } | VaultUnavailable(_) | Computers(_) | AgentsHere(_)
+            )
         };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, s.computers.clone(), failed)
+            let here = s.agents_here.clone();
+            (link, s.vault_unavailable, s.computers.clone(), here, failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         for n in news {
@@ -2579,6 +2589,7 @@ impl State {
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Computers(found) => self.computers = found,
+                sync::News::AgentsHere(found) => self.agents_here = found,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
@@ -4108,6 +4119,11 @@ impl State {
                 self.ov = Some(Overlay::Connect);
             }
             Act::SignIn => self.sign_in(),
+            Act::StopAgents(profile) => {
+                if let Some(live) = &mut self.live {
+                    live.stop_agents(profile);
+                }
+            }
             Act::SignInCancel => {
                 // Behind the sign-in is still the workspace that was open.
                 let behind = self.live.is_some();

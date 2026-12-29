@@ -264,22 +264,60 @@ def f_looking_is_only_looking():
     leave()
 
 
+def person(line, words):
+    """A person over there types this and reads that."""
+    sh(FAR, f"tmux kill-session -t person 2>/dev/null; tmux new-session -d -s person {shlex.quote(line + '; sleep 60')}")
+    until(words, lambda: words in " ".join(docker("exec", FAR, "tmux", "capture-pane", "-p", "-t", "person", check=False).split()))
+
+
+def refused(why):
+    start("--on", "far-pc")
+    until(why, lambda: why in " ".join(screen().split()))
+    true("no agent starts", "ENDED 0" not in screen() and not runs(FAR, "zack hands"))
+
+
+def a_person_over_there_decides():
+    """The one at home sits in front of a terminal. That does not count, because an agent will work there."""
+    sh(HOME, "tmux kill-session -t t; tmux new-session -d -s t -x 120 -y 40 'zack on far-pc -- hostname; sleep 999'")
+    until("the person gets there", lambda: FAR in screen())
+    refused("far-pc lets no agents in. A person has to allow it, in a terminal on far-pc: zack computer agents on")
+    true("no program can say yes", "Only a person can" in sh(FAR, "zack computer agents on 2>&1; true"))
+    person("zack computer agents on", "Your agents may work here now")
+    alone = sh(FAR, "zack hands work 60 </dev/null 2>&1; true")
+    true(f"nothing works here by itself: {alone}", "This works only for an agent on another computer" in alone)
+    long = sh(FAR, "ZACK_ROAD_VISIT=1 zack hands work 28801 </dev/null 2>&1; true")
+    true(f"and nothing longer than 8 hours: {long}", "28801 is not in 1..=28800" in long)
+
+
 def g_somebody_over_there_ends_it():
-    """`zack computer close` over there, and then the end of its listener."""
-    for end in ("zack computer close", "pkill -TERM -f '[z]ack daemon'"):
+    """All that a person over there can do about it, also when the listener hangs, and the end of that listener."""
+    # What ends it, in how many seconds, what the next one at home hears, and what allows it again.
+    closed = "far-pc is closed. Somebody at far-pc can open it"
+    opens = ("zack computer open", "Open again.")
+    allows = ("zack computer agents on", "Your agents may work here now")
+    for end, seconds, why, again in (
+        ("zack computer agents off", 5, "far-pc lets no agents in.", allows),
+        ("zack computer close", 5, closed, opens),
+        ("pkill -STOP -f '[z]ack daemon'; zack computer close", 5, closed, opens),
+        ("pkill -STOP -f '[z]ack daemon'; zack computer agents off", 5, "far-pc lets no agents in.", allows),
+        ("pkill -TERM -f '[z]ack daemon'", 10, None, None),
+    ):
         visit()
         call("bash", command="setsid sleep 800 >/dev/null 2>&1 & echo started")
         true("it runs", runs(FAR, "sleep 800"))
-        sh(FAR, end)
-        until(f"everything has stopped after {end}", lambda: not runs(FAR, "sleep 800") and not runs(FAR, "zack hands"), 10)
+        said = sh(FAR, "zack computer list")
+        true(f"the screen over there shows it: {said}", re.search(r"An agent from \S+ works on this computer now. To stop it: zack computer agents off", said))
+        same("the app over there hears of it", len(json.loads(sh(FAR, "zack computer here"))), 1)
+        docker("exec", "-d", FAR, "sh", "-c", end)
+        began = time.monotonic()
+        until(f"everything has stopped after {end}", lambda: not runs(FAR, "sleep 800") and not runs(FAR, "zack hands"), seconds)
+        print(f"  gone {time.monotonic() - began:.1f} s after {end}")
         until("home knows that it does not know", lambda: "Nobody can say from here" in " ".join(screen().split()), 60)
         leave()
-        if "close" in end:
-            start("--on", "far-pc")
-            until("it stays closed, and the person hears why", lambda: "far-pc is closed. Somebody at far-pc can open it" in " ".join(screen().split()))
-            true("no agent starts", "ENDED 0" not in screen())
-            sh(FAR, "tmux new-session -d -s open 'zack computer open; sleep 60'")
-            until("it is open again", lambda: "Open again." in docker("exec", FAR, "tmux", "capture-pane", "-p", "-t", "open", check=False))
+        if why:
+            same("nobody is here any more", json.loads(sh(FAR, "zack computer here")), [])
+            refused(why)
+            person(*again)
     listen(FAR)
 
 
@@ -305,11 +343,11 @@ PARTS = {
     "start": [the_first_start_is_slow, first_screen],
     "work": [nobody_is_asked, a_only_the_far_machine_changes, a_large_file_costs_only_what_is_shown, b_nothing_of_home_is_there,
              e_no_tool_shows_home, the_end_is_told, f_looking_is_only_looking, nobody_was_asked],
-    "end": [c_the_time_ends, g_somebody_over_there_ends_it, d_the_network_is_cut],
+    "end": [a_person_over_there_decides, c_the_time_ends, g_somebody_over_there_ends_it, d_the_network_is_cut],
 }
 
 
-def prepare(folder):
+def prepare(folder, agents):
     for name in ("zack", "zack-server"):
         shutil.copy(BIN / name, folder / name)
     shutil.copy(HERE / "inside.py", folder)
@@ -330,7 +368,7 @@ def prepare(folder):
     put(HOME, "/root/private/HOMEFILE.txt", MARKS["HOMEFILE"])
     put(HOME, "/root/.agents/skills/one/SKILL.md", f"---\nname: one\ndescription: A skill.\n---\n{MARKS['SKILL']}\n")
     docker("exec", "-d", HOME, "python3", "/t/inside.py", "model", "7001", "/tmp/model.log")
-    the_way()
+    the_way(agents)
 
 
 def listen(where):
@@ -342,7 +380,7 @@ def found(where, log, pattern):
     return until(f"{pattern} in {log}", lambda: re.search(pattern, sh(where, f"cat {log} 2>/dev/null; true")), 60)
 
 
-def the_way():
+def the_way(agents):
     """A server, a person who signs in, and `zack computer add` in a terminal at home."""
     until("the database", lambda: "ok" in docker("exec", DB, "psql", "-U", "zack", "-h", "127.0.0.1", "-tc", "select 'ok'", check=False), 60)
     docker("exec", "-d", "-e", f"DATABASE_URL=postgres://zack:zack@{DB}/zack", "-e", "MIGRATIONS_DIR=/t/migrations", "-e", "ZACK_DEV_MODE=1",
@@ -368,6 +406,8 @@ def the_way():
     keys("Enter")
     until("the question over there", lambda: "Now press Enter on far-pc too." in screen())
     docker("exec", FAR, "tmux", "send-keys", "-t", "join", "Enter")
+    found(FAR, "/tmp/connect.log", "May your agents work here too")
+    docker("exec", FAR, "tmux", "send-keys", "-t", "join", *(["y"] if agents else []), "Enter")
     found(FAR, "/tmp/connect.log", "ssh far-pc.zack")
     listen(FAR)
     until("it is ready", lambda: "far-pc is ready." in screen(), 60)
@@ -384,7 +424,8 @@ def part(name, keep):
     folder = pathlib.Path(tempfile.mkdtemp(prefix="zack-hands-test-"))
     folder.chmod(0o755)
     try:
-        prepare(folder)
+        # In this part a person over there says it later.
+        prepare(folder, name != "end")
         if name != "start":
             # Its folder is there from the first start on.
             start()

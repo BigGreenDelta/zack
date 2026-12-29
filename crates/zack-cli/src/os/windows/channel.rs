@@ -143,6 +143,10 @@ pub fn bind(path: &Path) -> Result<Listener> {
 }
 /// The name goes with its last process.
 pub fn unbind(_: &Path) {}
+pub fn bind_in(folder: &Path) -> Result<Listener> {
+    bind(&line_in(folder))
+}
+pub fn unbind_in(_: &Path) {}
 /// The process at the other side, for whoever listens.
 pub fn caller(line: &Line) -> Option<u32> {
     let Line::Server(pipe) = line else {
@@ -153,10 +157,6 @@ pub fn caller(line: &Line) -> Option<u32> {
     let done = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) };
     (done != 0).then_some(pid)
 }
-pub fn bind_in(folder: &Path) -> Result<Listener> {
-    bind(&line_in(folder))
-}
-pub fn unbind_in(_: &Path) {}
 /// Whether the other side is a process of this user.
 pub fn same_user(line: &Line) -> bool {
     match line {

@@ -16,6 +16,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::platform::frame::Frame;
+use crate::signin::Visitor;
 use crate::state::{Act, Screen, State};
 use crate::store::Legacy;
 use crate::theme::{Theme, Tokens};
@@ -202,6 +203,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .mr(8.0)
             .mb(8.0)
             .children(screens::notices(s, room.width + 2.0))
+            .children(s.agents_here.iter().map(|agent| agent_here(t, agent)))
             .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
@@ -253,7 +255,11 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let button = rune::text::measure(&worded(AGAIN), &[], MEDIUM, None).0 + 20.0;
         notice_height(&worded(text), &worded(ONCE_MORE), button, width)
     });
-    old.chain(agents).sum::<f32>() + screens::height(s, width)
+    let here = s.agents_here.iter().map(|agent| {
+        let button = rune::text::measure(STOP, &[], MEDIUM, None).0 + 20.0;
+        notice_height(&works_here(agent), STOPS, button, width)
+    });
+    old.chain(agents).chain(here).sum::<f32>() + screens::height(s, width)
 }
 /// A line above the panel that stays until the person did something about it.
 fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
@@ -296,6 +302,18 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         Act::HideLegacy(n),
     );
     notice(t, format!("legacy-{n}"), &l.notice(), how_to_read(l), hide)
+}
+const STOP: &str = "Stop";
+const STOPS: &str = "Stop ends it now. After that your agents may not work here until you allow it again in a terminal: zack computer agents on";
+fn works_here(agent: &Visitor) -> String {
+    format!("An agent from {} works on this computer", agent.name)
+}
+/// An agent from another computer works on this one. It stays in sight on every screen until that ends.
+fn agent_here(t: &Tokens, agent: &Visitor) -> El {
+    let act = Act::StopAgents(agent.profile.clone());
+    let stop = button(t, Kind::Secondary, None, STOP, "", act);
+    let key = format!("agent-here-{}", agent.name);
+    notice(t, key, &works_here(agent), STOPS.into(), stop)
 }
 const AGAIN: &str = "Try again";
 const ONCE_MORE: &str = "You approve once more in your browser.";
