@@ -461,6 +461,32 @@ pub(super) fn reason<'a>(row: &'a Value, chats: &HashSet<Id>) -> Option<&'a str>
 /// The history holds snapshots of the same rows in the spelling of the v1 code.
 pub(super) fn strip(kind: &str, row: &mut Value, chats: &HashSet<Id>) {
     let remove: &[&str] = match kind {
+        // Digest lines copy the label and quote but omit the source id. The summary
+        // repeats every label. Keep the page, action and unrelated lines.
+        "memory_digest" if !chats.is_empty() => {
+            let mut changed = false;
+            for line in row
+                .get_mut("lines")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if line["data"]["kind"] == "doc_correction" || !line["correction"].is_null() {
+                    if let Some(data) = line["data"].as_object_mut() {
+                        data.remove("source");
+                    }
+                    if let Some(fields) = line.as_object_mut() {
+                        fields.remove("label");
+                        fields.remove("correction");
+                    }
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+            &["summary_text", "summaryText"]
+        }
         "doc_entry" if citation(row, chats).is_some() => {
             &["source", "source_ref", "sourceRef", "quote"]
         }

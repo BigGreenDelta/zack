@@ -2563,3 +2563,24 @@ async fn private_chat_suggestions_keep_the_edit_without_the_reason() {
         assert_eq!(count(&w.v2, &format!("SELECT count(*) FROM proposals WHERE target_id='{HANDBUCH}' AND op='page.save'")).await, 1);
     }).await;
 }
+
+#[tokio::test]
+async fn private_chat_digest_drops_the_correction_and_its_summary_only() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let id = Id::new_v4();
+        let lines = json!([
+            {"kind":"doc_suggestion","label":"Check Zebra diary","data":{"kind":"doc_correction","source":"Zebra diary","title":"Handbuch"},
+             "correction":{"label":"Zebra diary","quote":"Quokka passage"},"actionId":"edit"},
+            {"kind":"doc_draft","label":"Review a draft"}
+        ]);
+        run(&w.v1, "CREATE TABLE memory_digest(id uuid, actor_id uuid, lines jsonb, summary_text text)").await;
+        sqlx::query("INSERT INTO memory_digest VALUES($1,$2::uuid,$3,'Check Zebra diary')")
+            .bind(id).bind(ADA).bind(&lines).execute(&w.v1).await.unwrap();
+        told(&w.v1, "memory_digest", &id.to_string(), "Daily digest", json!([
+            {"entity":"memory_digest","id":id,"after":{"actorId":ADA,"lines":lines,"summaryText":"Check Zebra diary"}}])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table IN ('event','memory_digest')
+            AND data::text LIKE '%Review a draft%' AND data::text LIKE '%Handbuch%'").await, 2);
+    }).await;
+}
