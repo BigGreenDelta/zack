@@ -157,6 +157,9 @@ async fn lost(
     held: &[String],
 ) -> Result<Vec<String>> {
     let mut lost = BTreeSet::new();
+    // Nothing on Windows says that a file is a program.
+    #[cfg(windows)]
+    let _ = index;
     let changed = ["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
     let changed = names(dir, env, &[&changed[..], &[head, commit]].concat()).await?;
     let changed: BTreeSet<String> = changed.into_iter().collect();

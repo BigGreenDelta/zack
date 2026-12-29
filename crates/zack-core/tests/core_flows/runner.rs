@@ -443,6 +443,17 @@ impl Shop {
         let run = self.held(from, issue).await.unwrap().run;
         self.says(from, issue, &run, commit).await.unwrap();
     }
+    /// Its client never started, so it leaves with no files and wrote nothing down.
+    async fn gives_up(&self, from: Principal, issue: &Value, to: Principal) {
+        self.give(self.ada, issue, to).await;
+        let left = Left {
+            issue: s(&issue["id"]).parse().unwrap(),
+            run: self.held(from, issue).await.unwrap().run,
+            commit: None,
+            noted: false,
+        };
+        self.w.core.leave(from, left).await.unwrap();
+    }
     /// The claim of a computer, under the name that it gave it.
     async fn claims(&self, who: Principal, issue: &Value) -> String {
         let claim = format!("run:{}", id());
@@ -789,10 +800,10 @@ async fn a_failed_start_changes_nothing_about_the_source() {
     let third = w.actor("third", Some(w.ada.actor), &[]).await;
     shop.allow(third).await;
     shop.claims(other, &issue).await;
-    shop.moves(other, &issue, third, None).await;
+    shop.gives_up(other, &issue, third).await;
     assert_eq!(shop.handed(third, &issue).await, handed);
     shop.claims(third, &issue).await;
-    shop.moves(third, &issue, other, None).await;
+    shop.gives_up(third, &issue, other).await;
     assert_eq!(shop.handed(other, &issue).await, handed);
     // From the moment it is at work the files are in its own folder.
     let claim = shop.claims(other, &issue).await;

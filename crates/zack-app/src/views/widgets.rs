@@ -218,8 +218,8 @@ pub fn tally(wait: usize, work: usize) -> String {
     match (wait, work) {
         (0, 0) => "All quiet".into(),
         (w, 0) => format!("{w} waiting"),
-        (0, w) => format!("{w} active"),
-        (a, b) => format!("{a} waiting · {b} active"),
+        (0, w) => format!("{w} working"),
+        (a, b) => format!("{a} waiting · {b} working"),
     }
 }
 /// The questions about an issue that wait for this person. A press opens the first of them.
