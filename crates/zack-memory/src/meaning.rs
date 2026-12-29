@@ -4,7 +4,7 @@
 use crate::{
     Tx,
     index::FOLDED,
-    scope::{OBJECTS, Viewer, open},
+    scope::{OBJECTS, Viewer},
     search::{ASKED, Found, KEPT, QUERY, SCORE, named, split_query, vector_literal},
     wire::db,
 };
@@ -230,10 +230,13 @@ pub(crate) async fn found(
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
+    eligible: &str,
 ) -> Result<Vec<Found>, ErrorCode> {
     // The nearest few hundred are enough, unless the reader may not see most of them.
     for most in [600, 6_000, i64::MAX] {
-        if let Some(found) = found_among(tx, viewer, question, input, kinds, at, most).await? {
+        if let Some(found) =
+            found_among(tx, viewer, question, input, kinds, at, most, eligible).await?
+        {
             return Ok(found);
         }
     }
@@ -252,6 +255,7 @@ async fn found_among(
     kinds: &Option<Vec<String>>,
     at: Time,
     most: i64,
+    eligible: &str,
 ) -> Result<Option<Vec<Found>>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
     let only = if kinds.is_some() {
@@ -362,7 +366,7 @@ async fn found_among(
                 CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
             FROM (SELECT) one LEFT JOIN ranked ON named OR words<=100 OR letters<=100 OR near<=100",
         named = named(),
-        open = open("o.kind", "o.id"),
+        open = eligible,
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)

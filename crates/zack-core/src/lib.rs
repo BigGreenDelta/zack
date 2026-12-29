@@ -426,9 +426,9 @@ impl Core {
                 let off = parts::off(tx, auth.workspace).await?;
                 serde_json::to_value(sync::ops(auth, &v, zack_proto::WebAccess::None, &off)?)
             }
-            Input::Search(v) => {
-                serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
-            }
+            Input::Search(v) => serde_json::to_value(
+                zack_memory::search::search_for(tx, auth, *v, question, crm).await?,
+            ),
             Input::Directory(v) => serde_json::to_value(auth::directory(tx, call, *v).await?),
             Input::SessionBeat(v) => serde_json::to_value(auth::session_beat(tx, call, *v).await?),
             Input::InboxList(v) => serde_json::to_value(requests::inbox_list(tx, call, *v).await?),

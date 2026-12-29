@@ -56,6 +56,32 @@ DO $$ DECLARE source record; BEGIN
     END LOOP;
 END $$;
 
+-- Old notes and bulk imports did not pass through the ordinary note writer. Give them
+-- the same independent search document without loading the timeline or resolving a parent.
+-- As in index::refresh, the title is in the body and the digest starts with the empty title.
+CREATE FUNCTION zack_note_document(n contact_notes) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    entity uuid;
+    body text := zack_customer_text(n);
+BEGIN
+    INSERT INTO memory_entities(workspace_id,kind,object_id,display_name,canonical_ref)
+        VALUES (n.workspace_id,'contact_note',n.id,left(coalesce(n.title,n.text),180),'contact_note:'||n.id)
+        ON CONFLICT (workspace_id,kind,object_id) DO UPDATE SET display_name=EXCLUDED.display_name
+        RETURNING id INTO entity;
+    DELETE FROM search_documents WHERE workspace_id=n.workspace_id AND entity_id=entity;
+    INSERT INTO search_documents(workspace_id,entity_id,source_rev,title,normalized_text,content_digest)
+        VALUES (n.workspace_id,entity,n.rev,'',lower(regexp_replace(normalize(body),'\s+',' ','g')),
+                sha256(decode('00','hex')||convert_to(body,'UTF8')));
+END $$;
+CREATE FUNCTION zack_imported_note() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM zack_note_document(NEW);
+    RETURN NEW;
+END $$;
+-- Runs after mark_search_source, so the document marks the new revision complete.
+CREATE TRIGGER search_imported_note AFTER INSERT OR UPDATE OF rev ON contact_notes
+    FOR EACH ROW WHEN (NEW.source IS NOT NULL) EXECUTE FUNCTION zack_imported_note();
+
 -- Existing documents can contain a whole timeline. Retire only derived data. Until refresh,
 -- the search uses the live text of each pending row, with the same visibility as a fresh document.
 ALTER TABLE contacts NO FORCE ROW LEVEL SECURITY;
@@ -73,6 +99,7 @@ DO $$ DECLARE tenant uuid; BEGIN
         INSERT INTO search_sources(workspace_id,kind,object_id,rev)
             SELECT tenant,'contact_note',id,rev FROM contact_notes WHERE workspace_id=tenant
             ON CONFLICT (workspace_id,kind,object_id) DO UPDATE SET rev=EXCLUDED.rev;
+        PERFORM zack_note_document(n) FROM contact_notes n WHERE workspace_id=tenant;
     END LOOP;
 END $$;
 ALTER TABLE contacts FORCE ROW LEVEL SECURITY;

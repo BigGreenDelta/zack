@@ -1274,6 +1274,14 @@ pub(crate) async fn audience_of(
     workspace: Id,
     refs: &[Ref],
 ) -> Result<Audience, ErrorCode> {
+    if let [Ref::Object { kind, id }] = refs {
+        match kind.as_str() {
+            "contact" => return crate::contacts::audience(tx, workspace, *id).await,
+            "company" => return crate::crm::companies::audience(tx, workspace, *id).await,
+            "deal" => return crate::crm::deals::audience(tx, workspace, *id).await,
+            _ => {}
+        }
+    }
     let mut rests_on = vec![];
     for r in refs {
         rests_on.extend(provenance(tx, workspace, r).await?);
@@ -1372,7 +1380,7 @@ pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(Stri
     ids
 }
 
-/// Keep projectless contacts out of old search results and receipts. Check inside the same
+/// Keep projectless contacts out of old receipts. Check inside the same
 /// transaction as the write, so an unrepresentable creation cannot leave a hidden record.
 pub(crate) async fn legacy(
     tx: &mut Tx<'_>,
@@ -1383,62 +1391,26 @@ pub(crate) async fn legacy(
     let Output::Public(value) = output else {
         return Ok(());
     };
-    let mut ids = Vec::new();
-    match op {
-        "contact.save" => {
-            if !value["project"].is_string() {
-                return Err(InvalidInput);
-            }
-            ids.push(unjson::<Id>(value["id"].clone())?);
+    let contact = match op {
+        "contact.save" if value["project"].is_string() => &value["id"],
+        "note.save"
+            if matches!(value["kind"].as_str(), Some("note" | "meeting"))
+                && value["contact"].is_string() =>
+        {
+            &value["contact"]
         }
-        "note.save" => {
-            if !matches!(value["kind"].as_str(), Some("note" | "meeting"))
-                || !value["contact"].is_string()
-            {
-                return Err(InvalidInput);
-            }
-            ids.push(unjson::<Id>(value["contact"].clone())?);
-        }
-        "search" => {
-            for hit in value["items"].as_array().into_iter().flatten() {
-                for r in [&hit["source"]["ref"], &hit["source_ref"]] {
-                    if let Some(Ok(id)) = r
-                        .as_str()
-                        .and_then(|s| s.strip_prefix("contact:"))
-                        .map(str::parse::<Id>)
-                    {
-                        ids.push(id);
-                    }
-                }
-            }
-        }
-        "note.list" => return Err(InvalidInput),
+        "contact.save" | "note.save" | "note.list" => return Err(InvalidInput),
         _ => return Ok(()),
-    }
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let bound: HashSet<Id> = sqlx::query_scalar(
-        "SELECT id FROM contacts WHERE workspace_id=$1 AND id=ANY($2) AND project_id IS NOT NULL",
+    };
+    let bound:bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM contacts WHERE workspace_id=$1 AND id=$2 AND project_id IS NOT NULL)",
     )
     .bind(workspace)
-    .bind(&ids)
-    .fetch_all(&mut **tx)
+    .bind(unjson::<Id>(contact.clone())?)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(db)?
-    .into_iter()
-    .collect();
-    if op == "search" {
-        if let Some(items) = value["items"].as_array_mut() {
-            items.retain(|hit| {
-                [&hit["source"]["ref"], &hit["source_ref"]].iter().all(|r| {
-                    r.as_str()
-                        .and_then(|s| s.strip_prefix("contact:"))
-                        .is_none_or(|id| id.parse::<Id>().is_ok_and(|id| bound.contains(&id)))
-                })
-            });
-        }
-    } else if !bound.contains(&ids[0]) {
+    .map_err(db)?;
+    if !bound {
         return Err(NotFound);
     }
     Ok(())

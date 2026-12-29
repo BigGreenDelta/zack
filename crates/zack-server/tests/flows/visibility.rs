@@ -255,7 +255,7 @@ impl Cell {
         cell.writes
             .push(("issue.transition", end, Id::new_v4().to_string()));
         // Only what the graph knows can be the source of a fact or of an edge.
-        if !matches!(kind, "contact_note" | "request") {
+        if kind != "request" {
             let fact = json!({"id":Id::new_v4(),"page":own,"kind":"decision","text":cell.quote,
                 "source_ref":format!("{kind}:{id}"),"valid_from":Utc::now()-TimeDelta::hours(1)});
             cell.writes

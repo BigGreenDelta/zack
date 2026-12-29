@@ -78,6 +78,14 @@ async fn cold_snapshot_omits_imported_activities() {
     sqlx::query("INSERT INTO deals(workspace_id,creator_id,name,companies,contacts,pipeline_id,stage_id,currency)
         SELECT $1,$2,'Deal '||name,companies,ARRAY[id],$3,$4,'EUR' FROM contacts WHERE workspace_id=$1 LIMIT 10000")
         .bind(who.workspace).bind(who.actor).bind(pipeline).bind(stage).execute(&pool).await.unwrap();
+    let ready:i64 = sqlx::query_scalar("SELECT count(*) FROM search_sources WHERE workspace_id=$1 AND kind='contact_note' AND rev=document_rev")
+        .bind(who.workspace).fetch_one(&pool).await.unwrap();
+    assert_eq!(ready, 200000);
+    let options: sqlx::postgres::PgConnectOptions =
+        std::env::var("DATABASE_URL").unwrap().parse().unwrap();
+    let pool = PgPool::connect_with(options.options([("role", "zack_runtime")]))
+        .await
+        .unwrap();
     let statements = Arc::new(AtomicUsize::new(0));
     let _guard = tracing::subscriber::set_default(Queries(statements.clone()));
     let before = memory();

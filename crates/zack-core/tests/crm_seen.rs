@@ -169,6 +169,19 @@ async fn snapshots_and_frames_require_every_parent_and_skip_imports() {
         .await
         .unwrap();
     assert_eq!(old["total_count"], 0, "{old}");
+    for word in ["Moonville", "Sundew", "Public"] {
+        let old = l
+            .call(
+                l.owner,
+                "search",
+                json!({"query":word}),
+                Id::new_v4(),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(old["total_count"], 0, "{old}");
+    }
     for word in ["Moonville", "Sundew"] {
         let query = json!({"query":word});
         let own = l.ok("search", query.clone()).await;
@@ -291,5 +304,122 @@ async fn a_private_view_is_undoable_and_its_receipt_loses_access() {
             .await
             .unwrap_err(),
         ErrorCode::NotFound
+    );
+}
+
+impl Lab {
+    async fn undo_last(&self, kind: &str, id: Id) {
+        let history = self
+            .ok("event.list", json!({"subject":format!("{kind}:{id}")}))
+            .await;
+        let event = &history["items"][0];
+        assert_eq!(event["undoable"], true, "{history}");
+        self.ok("event.undo", json!({"event_id":event["id"]})).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deal_is_found_by_its_own_field_until_undo() {
+    let l = Lab::new().await;
+    let [field, deal] = std::array::from_fn(|_| Id::new_v4());
+    l.ok("crm.setup", json!({})).await;
+    l.ok("crm.save",json!({"field":{"id":field,"expected":"0","of":"deal","key":"region","name":"Region","type":"text"}})).await;
+    l.ok(
+        "crm.save",
+        json!({"field":{"id":field,"expected":"1","required":true}}),
+    )
+    .await;
+    l.undo_last("crm_field", field).await;
+    let setup = l.ok("crm.setup", json!({})).await;
+    assert_ne!(setup["fields"][0]["required"], true, "{setup}");
+    l.ok(
+        "deal.save",
+        json!({"id":deal,"expected":"0","name":"Window repair","fields":{"region":"Seabrook"}}),
+    )
+    .await;
+    let query = json!({"query":"Seabrook","kinds":["deal"]});
+    let hits = l.ok("search", query.clone()).await;
+    assert_eq!(
+        hits["items"][0]["source"]["ref"],
+        format!("deal:{deal}"),
+        "{hits}"
+    );
+    let snapshot = l.page(l.other, Seq::ZERO, true).await;
+    assert!(snapshot.to_string().contains("Seabrook"), "{snapshot}");
+    l.undo_last("deal", deal).await;
+    assert_eq!(l.ok("search", query).await["total_count"], 0);
+}
+
+#[tokio::test]
+async fn a_receipt_rechecks_a_former_company_of_a_shared_deal() {
+    let l = Lab::new().await;
+    let [company, deal, key] = std::array::from_fn(|_| Id::new_v4());
+    l.ok("crm.setup", json!({})).await;
+    sqlx::query(
+        "INSERT INTO companies(workspace_id,id,creator_id,name) VALUES($1,$2,$3,'Factory')",
+    )
+    .bind(l.owner.workspace)
+    .bind(company)
+    .bind(l.other.actor)
+    .execute(&l.db)
+    .await
+    .unwrap();
+    let input = json!({"id":deal,"expected":"0","name":"Installation","companies":[company]});
+    let first = l
+        .call(l.owner, "deal.save", input.clone(), key, true)
+        .await
+        .unwrap();
+    l.ok(
+        "deal.save",
+        json!({"id":deal,"expected":first["rev"],"companies":[]}),
+    )
+    .await;
+    sqlx::query("UPDATE companies SET scope='private',rev=rev+1 WHERE workspace_id=$1 AND id=$2")
+        .bind(l.owner.workspace)
+        .bind(company)
+        .execute(&l.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        l.call(l.owner, "deal.save", input, key, true)
+            .await
+            .unwrap_err(),
+        ErrorCode::NotFound
+    );
+    let history = l
+        .ok("event.list", json!({"subject":format!("deal:{deal}")}))
+        .await;
+    assert!(
+        !history.to_string().contains(&company.to_string()),
+        "{history}"
+    );
+}
+
+#[tokio::test]
+async fn renaming_a_pipeline_and_changing_the_currency_are_reversible() {
+    let l = Lab::new().await;
+    let before = l.ok("crm.setup", json!({})).await;
+    let pipe = &before["pipelines"][0];
+    l.ok(
+        "crm.save",
+        json!({"pipeline":{"id":pipe["id"],"expected":pipe["rev"],"name":"Distribution"}}),
+    )
+    .await;
+    l.ok(
+        "crm.save",
+        json!({"settings":{"expected":before["settings"]["rev"],"currency":"GBP"}}),
+    )
+    .await;
+    l.undo_last(
+        "crm_pipeline",
+        serde_json::from_value(pipe["id"].clone()).unwrap(),
+    )
+    .await;
+    l.undo_last("crm_settings", l.owner.workspace).await;
+    let after = l.ok("crm.setup", json!({})).await;
+    assert_eq!(after["pipelines"][0]["name"], pipe["name"]);
+    assert_eq!(
+        after["settings"]["currency"],
+        before["settings"]["currency"]
     );
 }
