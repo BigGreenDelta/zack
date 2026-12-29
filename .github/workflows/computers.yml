@@ -4,8 +4,6 @@ name: Computers
 on:
   workflow_dispatch:
   pull_request:
-    # Until 1.1 goes to main: its parts are tested where they are written, and once as a whole.
-    branches: [main]
     paths:
       - .github/workflows/computers.yml
       - crates/zack-cli/src/road/**
