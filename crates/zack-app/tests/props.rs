@@ -104,7 +104,8 @@ impl Ui {
     }
     fn el(&self, key: &str) -> ElementInfo {
         let mut all = self.0.elements().into_iter();
-        all.find(|e| e.key.as_deref() == Some(key))
+        // A window that fades has the same names as the one that comes.
+        all.find(|e| e.key.as_deref() == Some(key) && !e.exiting)
             .unwrap_or_else(|| panic!("{key} is not on screen: {:?}", self.shown("")))
     }
     fn label(&self, key: &str) -> String {
@@ -711,9 +712,12 @@ fn a_third_more_text_still_fits_beside_the_list() {
         );
         for key in ui.shown("choice-") {
             let row = ui.el(&key).rect;
-            assert!(row[0] >= x && row[0] + row[2] <= x + w, "{kind:?} {key}");
+            let fits = row[0] >= x && row[0] + row[2] <= x + w;
+            assert!(fits, "{kind:?} {key}: {row:?} in {x} {w}");
         }
         ui.act(Act::CloseOverlay);
+        // Until the old window has faded.
+        (0..20).for_each(|_| ui.draw());
     }
 }
 

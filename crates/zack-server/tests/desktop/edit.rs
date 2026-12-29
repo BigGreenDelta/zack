@@ -170,7 +170,7 @@ async fn milestones_and_cycles_reach_the_server() {
         plan(&mut ui, act);
         stored(&stack, &mut ui, "closed", &closed(table, name)).await;
         until(&mut ui, "the receipt", async |s| {
-            s.queued == 0 && s.cycle(&c).is_none()
+            s.queued == 0 && (s.cycle(&c).is_none() || s.milestone(&m).is_none())
         })
         .await;
         ui.state.apply(Act::Undo { sure: true });
