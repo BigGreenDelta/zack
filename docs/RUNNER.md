@@ -108,6 +108,10 @@ which commit or with its notes only, when, and who said so. Everything below rea
 2. **Its folder becomes one commit.** All changes, also new files, not what git ignores. It is made
    beside the index, so nothing that is staged moves. The commit is noted before it leaves, and after a
    crash the same one goes, whatever happened in the folder since.
+   The ends of lines stay as they are, whatever `core.autocrlf`, `core.eol` and the like say on either
+   computer. Only the rules in the repository count. Where git itself wrote the folder with CRLF, as Git
+   for Windows does, a CRLF is the LF that the repository has. A folder that Zack makes has the bytes of
+   the commit, also on Windows.
 3. **The commit goes to `origin`,** as the branch `zack/z-<number>`, never with force. If somebody else
    goes on there, it gets a branch of its own. The Zack server never sees a file. It gets the name of
    the commit.
