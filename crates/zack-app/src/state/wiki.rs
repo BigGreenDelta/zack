@@ -1589,18 +1589,22 @@ impl State {
         else {
             return false;
         };
+        let Some(action) = self.wiki_link(m.style) else {
+            return false;
+        };
         self.pointer = true;
-        match m.style {
-            inline::Style::Page(p) if self.db.page(&p).is_some() => {
-                self.run(Act::OpenPage(p), tx);
-            }
-            inline::Style::Issue(i) if self.db.issue(&i).is_some() => self.run(Act::Open(i), tx),
-            inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
-                self.run(Act::OpenUrl(u), tx);
-            }
-            _ => return false,
-        }
+        self.run(action, tx);
         true
+    }
+    pub(crate) fn wiki_link(&self, style: inline::Style) -> Option<Act> {
+        match style {
+            inline::Style::Page(p) if self.db.page(&p).is_some() => Some(Act::OpenPage(p)),
+            inline::Style::Issue(i) if self.db.issue(&i).is_some() => Some(Act::Open(i)),
+            inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
+                Some(Act::OpenUrl(u))
+            }
+            _ => None,
+        }
     }
     /// The mouse went on into another block with its button down.
     pub fn wiki_dragged(&mut self, block: u64, held: bool, tx: &mut Tx) {

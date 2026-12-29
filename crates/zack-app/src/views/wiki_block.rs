@@ -137,6 +137,31 @@ fn dress(s: &State, e: El, text: &str, style: TextStyle, at: Option<(usize, usiz
     e
 }
 
+/// A file splits the paragraph into selectable text runs outside the editor.
+fn file_words(s: &State, text: &str) -> El {
+    let mut e = dress(
+        s,
+        flow(text, READ, s.t.ink).selectable(true),
+        text,
+        READ,
+        None,
+    );
+    let mut links = std::collections::HashMap::new();
+    for m in inline::marks(text) {
+        if let Some(action) = s.wiki_link(m.style) {
+            let id = m.all.start.to_string();
+            e = e.link(rune::Link::new(m.all, id.clone()));
+            links.insert(id, action);
+        }
+    }
+    e.on_link(move |s: &mut State, id, tx| {
+        if let Some(action) = links.get(id) {
+            s.pointer = true;
+            s.run(action.clone(), tx);
+        }
+    })
+}
+
 /// Colours of code. Only the accent and shades of ink: every other colour means a state here.
 fn code(t: &Tokens, lang: &str, text: &str) -> Vec<Span> {
     thread_local!(static LEXER: RefCell<Highlighter> = RefCell::new(Highlighter::new()));
@@ -380,7 +405,9 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
         }
         _ if !here
             && let Some(preview) =
-                super::super::files::body(s, &b.text, READ, &format!("wiki-{id}")) =>
+                super::super::files::body(s, &b.text, &format!("wiki-{id}"), |text| {
+                    file_words(s, text)
+                }) =>
         {
             preview.on_drop_files(move |s: &mut State, paths, _| {
                 s.drop_file(crate::files::Field::Page(Some(spot)), paths)

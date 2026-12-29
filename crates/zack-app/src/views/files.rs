@@ -56,15 +56,17 @@ fn links(text: &str) -> impl Iterator<Item = Link> + '_ {
         })
 }
 
-pub(super) fn body(s: &State, text: &str, style: TextStyle, place: &str) -> Option<El> {
+pub(super) fn plain(s: &State, text: &str, style: TextStyle, place: &str) -> Option<El> {
+    body(s, text, place, |t| {
+        para(t, style, s.t.ink).wrap_anywhere().selectable(true)
+    })
+}
+
+pub(super) fn body(s: &State, text: &str, place: &str, draw: impl Fn(&str) -> El) -> Option<El> {
     if !text.contains("/api/v1/files/") {
         return None;
     }
-    let words = |t: &str| {
-        para(t.trim_matches('\n'), style, s.t.ink)
-            .wrap_anywhere()
-            .selectable(true)
-    };
+    let words = |t: &str| draw(t.trim_matches('\n'));
     let mut out = col().gap(8.0).min_w(0.0);
     let mut start = 0;
     for link in links(text) {
@@ -234,7 +236,7 @@ pub(super) use crate::files::Field;
 pub(super) fn description(s: &State) -> El {
     let mut actions = row().gap(4.0).mt(4.0);
     let text = if !s.desc_edit.focused
-        && let Some(preview) = body(s, &s.desc_edit.text, CONTEXT, "details")
+        && let Some(preview) = plain(s, &s.desc_edit.text, CONTEXT, "details")
     {
         actions = actions.child(button_press(
             &s.t,

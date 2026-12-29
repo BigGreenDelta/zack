@@ -392,7 +392,7 @@ fn activity(s: &State, i: &Issue) -> El {
         let ink = if a.undone { t.ink3 } else { t.ink2 };
         let words = if a.say {
             col().child(txt(&name, MEDIUM, t.ink)).child(
-                files::body(s, &a.text, BODY, &format!("comment-{n}"))
+                files::plain(s, &a.text, BODY, &format!("comment-{n}"))
                     .unwrap_or_else(|| para(&a.text, BODY, t.ink).selectable(true)),
             )
         } else {

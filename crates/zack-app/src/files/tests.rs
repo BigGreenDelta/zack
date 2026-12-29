@@ -432,3 +432,40 @@ async fn a_workspace_update_rechecks_without_closing_or_discarding_pictures() {
     assert_eq!(requests.await.unwrap()[0]["limit"], 1);
     assert!(s.files.previews.is_empty() && s.files.cache.is_empty() && s.files.large.is_none());
 }
+
+#[test]
+fn wiki_words_and_links_work_on_both_sides_of_a_file() {
+    let mut s = State::mock();
+    s.db.page_mut("payments").unwrap().md = format!(
+        "[[regions]] and **this** [Notes](/api/v1/files/{}) [the site](https://example.com/)",
+        Id::nil()
+    );
+    s.apply(Act::OpenPage("payments".into()));
+    let mut rt = window(s);
+    let text = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.contains("**this**")))
+        .unwrap();
+    let details = rt.element_details(&text.path).unwrap();
+    assert_eq!(
+        details.displayed_text().unwrap().trim(),
+        "Launch regions and this"
+    );
+    let click = |rt: &mut Runtime<State>, name: &str| {
+        let [x, y, w, h] = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "link" && e.text.as_deref() == Some(name))
+            .unwrap()
+            .rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+    };
+    click(&mut rt, "the site");
+    rt.frame(0.6);
+    assert_eq!(rt.take_url_requests(), ["https://example.com/"]);
+    click(&mut rt, "[[regions]]");
+    rt.frame(0.7);
+    assert_eq!(rt.state.page, "regions");
+}
