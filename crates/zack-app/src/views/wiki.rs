@@ -9,6 +9,7 @@ use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 #[path = "wiki_block.rs"]
 mod block;
@@ -339,24 +340,37 @@ fn status(s: &State, p: &Page) -> (String, Option<(&'static str, Do)>) {
 #[derive(Clone)]
 struct Moved(String);
 
+/// The rows of the tree: a page, how deep it stands, and whether the pages below it are shown, `None`
+/// without any. They are for the open page and for those it stands below. To open a page unfolds it.
+fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
+    let pages = &s.db.pages;
+    let above: HashMap<&str, Option<&str>> = pages
+        .iter()
+        .map(|p| (&*p.id, p.parent.as_deref()))
+        .collect();
+    let parents: HashSet<&str> = above.values().flatten().copied().collect();
+    let (mut way, mut next) = (HashSet::new(), Some(&*s.page));
+    while let Some(id) = next.filter(|id| way.insert(*id)) {
+        next = above.get(id).copied().flatten();
+    }
+    let mut depths: HashMap<&str, usize> = HashMap::new();
+    let mut out = vec![];
+    for p in pages.iter() {
+        let parent = p.parent.as_deref().filter(|q| above.contains_key(q));
+        if parent.is_some_and(|q| !way.contains(q)) {
+            continue;
+        }
+        let depth = parent.map_or(0, |q| depths.get(q).map_or(0, |d| d + 1));
+        depths.insert(&p.id, depth);
+        let open = parents.contains(&*p.id).then(|| way.contains(&*p.id));
+        out.push((&**p, depth, open));
+    }
+    out
+}
+
 fn tree(s: &State, width: f32) -> El {
     let t = &s.t;
-    fn below<'a>(
-        s: &'a State,
-        parent: Option<&str>,
-        depth: usize,
-        out: &mut Vec<(&'a Page, usize)>,
-    ) {
-        for p in s.db.pages.iter().filter(|p| p.parent.as_deref() == parent) {
-            out.push((p, depth));
-            if depth < 32 {
-                below(s, Some(&p.id), depth + 1, out);
-            }
-        }
-    }
-    let mut pages = vec![];
-    below(s, None, 0, &mut pages);
-    let list = pages.into_iter().map(|(p, depth)| {
+    let list = shown(s).into_iter().map(|(p, depth, open)| {
         let cur = p.id == s.page && s.lost().is_none();
         let over = s.wiki.nest.as_ref() == Some(&p.id);
         let mut e = row()
@@ -377,9 +391,18 @@ fn tree(s: &State, width: f32) -> El {
             e = e.outline(1.0, 0.0, t.accent.mark);
         }
         let c = if cur { t.ink } else { t.ink2 };
+        let icon = match open {
+            None => &icons::PAGE,
+            Some(false) => &icons::CHEV,
+            Some(true) => &icons::DOWN,
+        };
         let e = e
-            .child(ic(&icons::PAGE, 14.0, if cur { t.ink } else { t.ink3 }))
-            .child(cut(name(s, p), BODY, c).grow(1.0))
+            .child(ic(icon, 14.0, if cur { t.ink } else { t.ink3 }))
+            .child(
+                cut(name(s, p), BODY, c)
+                    .grow(1.0)
+                    .help_when_truncated(name(s, p)),
+            )
             .children(lock(t, p.private));
         let e = if s.wiki.kept.contains_key(p.key()) {
             e.child(dot(6.0, t.needs.glyph).role("image").label("Not saved"))
@@ -401,6 +424,10 @@ fn tree(s: &State, width: f32) -> El {
             .role("treeitem")
             .label(name(s, p))
             .checked(cur);
+        let e = match open {
+            Some(open) => e.expanded(open),
+            None => e,
+        };
         let (to, id) = (p.id.clone(), p.id.clone());
         let e = actions::menu(e, On::Page(p.id.clone()))
             .on_press(on(Act::OpenPage(p.id.clone())))

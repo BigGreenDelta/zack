@@ -147,7 +147,7 @@ fn page(s: &State, id: &str) -> Vec<Row> {
         ),
         act("Rename", &icons::PAGE, 1, Do::Rename(id())),
     ];
-    if p.parent.is_some() {
+    if p.parent.is_some() && p.part_of.is_none() {
         let top = Do::Move(id(), None);
         out.push(act("Move to the top", &icons::PAGE, 1, top));
     }
