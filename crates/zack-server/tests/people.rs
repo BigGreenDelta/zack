@@ -23,6 +23,9 @@ use zack_proto::{Id, proof};
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, people};
 use zack_vault::VaultRoot;
 
+#[path = "people/mail.rs"]
+mod mail;
+
 const ORIGIN: &str = "http://127.0.0.1:3000";
 const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";

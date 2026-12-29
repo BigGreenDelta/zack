@@ -23,6 +23,23 @@ enum Transport {
 }
 
 impl Mailer {
+    /// A delivery check from the server machine. No account, code or invitation.
+    pub async fn test(&self, to: &str) -> Result<(), &'static str> {
+        let to = to.trim();
+        if crate::auth::address(to).is_err() || to.parse::<lettre::Address>().is_err() {
+            return Err("give one email address, like ben@example.com");
+        }
+        let text = "This is a test email from your Zack server.";
+        self.deliver(
+            Id::new_v4(),
+            to,
+            "Test email from Zack",
+            text.to_owned(),
+            format!("<p>{text}</p>"),
+        )
+        .await
+    }
+
     pub(crate) fn settings(
         get: impl Fn(&str) -> Option<String>,
     ) -> Result<Option<Self>, &'static str> {
