@@ -489,7 +489,7 @@ async fn a_line_opens_a_computer_for_ssh() {
     );
     let page = stack.get("/access").await.is(200).body;
     assert!(
-        page.contains(">b</a></b>") && page.contains("zack computer add"),
+        page.contains("</i>b</b>") && page.contains("zack computer add"),
         "{page}"
     );
     let diary = b.says(&["computer", "log"]).await;
