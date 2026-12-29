@@ -473,7 +473,10 @@ async fn a_line_opens_a_computer_for_ssh() {
     let list = a.says(&["computer", "list"]).await;
     let row = list.lines().find(|row| row.starts_with("b "));
     assert!(
-        row.is_some_and(|row| row.ends_with(&format!(" on, {}", zack_cli::road::system()))),
+        row.is_some_and(|row| row.ends_with(&format!(
+            " on, {}, agents may work there",
+            zack_cli::road::system()
+        ))),
         "{list}"
     );
     let page = stack.get("/computers").await.is(200).body;
