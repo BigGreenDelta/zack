@@ -386,7 +386,11 @@ fn only_quiet_points_fold() {
     ui.click(&line);
     assert!(ui.0.state.map.open);
     assert_eq!(ui.name(&line), "Fold the quiet agents");
-    let idle = Kind::Agents.of(&ui.0.state.db.agents[99].id);
+    let idle = {
+        let hidden = |id: &String| !own(id);
+        let agents = w.spots.iter().filter(|s| s.kind == Kind::Agents);
+        agents.map(|s| s.id.clone()).find(hidden).unwrap()
+    };
     assert!(ui.has(&idle));
     ui.click(&line);
     ui.settle();
@@ -1132,6 +1136,10 @@ fn a_list_that_failed_says_so_and_replays_nothing() {
     ui.hears(vec![News::Access(all())]);
     ui.settle();
     assert!(ui.says("Railway"));
+    // The light of that first opening is over.
+    ui.0.frame(5.0);
+    ui.settle();
+    assert_eq!(ui.lights(), 0);
     ui.hears(vec![News::Access(None)]);
     ui.settle();
     assert!(ui.has("map-access-old") && ui.says("Railway"));

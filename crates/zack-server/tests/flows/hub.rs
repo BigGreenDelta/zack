@@ -1192,8 +1192,9 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let line = format!("May look. Ends when Z-{number} is closed");
     assert!(page.body.contains(&line), "{}", page.body);
     assert!(page.body.contains("value=\"end\"") && page.body.contains("get-logs"));
-    let list = lab.get("/tools", &hub.other_cookie).await.is(200);
-    assert!(list.body.contains("Open to your agent"), "{}", list.body);
+    let list = lab.get("/access", &hub.other_cookie).await.is(200);
+    let line = format!("May look · Until Z-{number} is closed");
+    assert!(list.body.contains(&line), "{}", list.body);
     let read = json!({ "id": asked["id"] });
     let read = data(
         other

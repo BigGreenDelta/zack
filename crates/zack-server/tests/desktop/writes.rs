@@ -802,17 +802,35 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         }
     }
     let actor = stack.op("prime", json!({})).await;
-    let expected = sync::project(
+    let mut expected = sync::project(
         rows,
         chrono::Local::now().date_naive(),
         Some(text(&actor["actor"]).parse().unwrap()),
     );
+    // The signs of a session and the minutes left move with the clock and are no news.
+    let still = |db: &mut zack_app::model::Db| {
+        for one in db.agents.iter_mut() {
+            (one.seen, one.wake) = (None, String::new());
+        }
+        db.handed.iter_mut().for_each(|one| one.seen = None);
+        db.leases.iter_mut().for_each(|one| one.min = 0);
+    };
+    still(&mut expected);
+    let told = std::cell::RefCell::new(String::new());
     // An answered card stays until its receipt arrives. Only the app knows it that long.
     until(ui, what, |s| {
         let mut db = s.db.clone();
+        still(&mut db);
         db.quiet.retain(|q| expected.quiet.contains(q));
         // What the server's clock said is no row of the replica, and neither is who read the keys.
         (db.clock, db.leases_read) = (expected.clock, expected.leases_read);
+        let (here, there) = (format!("{db:#?}"), format!("{expected:#?}"));
+        let differ = here.lines().zip(there.lines()).find(|(a, b)| a != b);
+        let differ = format!("{differ:?}");
+        if db != expected && *told.borrow() != differ {
+            eprintln!("{what}, still different: {differ}");
+            *told.borrow_mut() = differ;
+        }
         db == expected
     })
     .await;

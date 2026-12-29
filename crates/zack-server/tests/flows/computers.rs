@@ -222,7 +222,7 @@ impl Computer {
         assert!(joining.child.try_wait().unwrap().is_none());
         assert!(
             !stack
-                .get("/computers")
+                .get("/access")
                 .await
                 .is(200)
                 .body

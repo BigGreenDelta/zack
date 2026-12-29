@@ -642,7 +642,8 @@ fn a_new_issue_is_typed_and_created() {
 
 #[test]
 fn one_press_ends_a_key_and_one_is_added_elsewhere() {
-    let mut ui = Ui::new();
+    // The keys are the last of the list.
+    let mut ui = Ui::sized(1440.0, 1800.0);
     ui.keys("ge");
     let (id, n) = (ui.s().db.leases[0].id.clone(), ui.s().db.leases.len());
     let keys = |ui: &Ui| {
@@ -739,6 +740,7 @@ fn a_computer_is_removed_with_the_second_press_only() {
 #[test]
 fn one_press_ends_a_way_and_not_the_one_below_it() {
     let mut ui = Ui::new();
+    ui.0.poll = Some(State::poll);
     ui.keys("ge");
     let ways = |ui: &Ui| ui.s().things().iter().map(|t| t.ways.len()).sum::<usize>();
     let service = ui.s().things().iter();
@@ -775,6 +777,8 @@ fn a_row_says_that_its_end_is_on_the_way_or_did_not_work() {
         ui.0.update(|_, _| ());
         ui.0.frame(0.0);
         ui.words("Ending…");
+        ui.0.frame(0.5);
+        ui.0.frame(0.0);
         assert!(!ui.has(&button), "one press is enough");
         ui.0.state.ending.clear();
         ui.0.state.still_open = vec![end];
