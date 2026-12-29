@@ -121,10 +121,14 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/help", Yes),
     ("POST", "/help/{id}", Yes),
     ("POST", "/now", Yes),
+    ("POST", "/today", Yes),
     ("POST", "/notifications", Yes),
     ("POST", "/find", Yes),
     ("POST", "/issues/new", Yes),
     ("POST", "/issues/{id}", Yes),
+    ("POST", "/issues/{id}/details", Yes),
+    ("POST", "/issues/{id}/edit", Yes),
+    ("POST", "/issues/{id}/comments/{comment}", Yes),
     ("POST", "/outside", Yes),
     ("POST", "/outside/issue/{id}", Yes),
     ("POST", "/outside/project/{id}", Yes),
@@ -281,6 +285,7 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::RequestStop(_)
         | Input::IssueRelate(_)
         | Input::IssueComment(_)
+        | Input::CommentEdit(_)
         | Input::RequestAsk(_)
         | Input::RequestClaim(_)
         | Input::KeyRequest(_)
@@ -305,6 +310,8 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::ContactList(_)
         | Input::TimeList(_)
         | Input::IssueList(_)
+        | Input::IssueToday(_)
+        | Input::IssueNext(_)
         | Input::IssueGet(_)
         | Input::TalkRead(_)
         | Input::ProposalList(_)

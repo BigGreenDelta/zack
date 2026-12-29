@@ -508,6 +508,8 @@ fn operations(w: &World) -> Vec<Row> {
             json!({"person":w.noor.id}),
             "200 200 403 200 401",
         ),
+        ("issue.today", "", json!({}), "200 200 200 200 401"),
+        ("issue.next", "", json!({}), "200 200 200 200 401"),
         ("issue.list", "", json!({}), "200 200 200 200 401"),
         (
             "issue.list",
@@ -683,6 +685,12 @@ fn operations(w: &World) -> Vec<Row> {
             "issue.relate",
             "hers",
             json!({"id":id("issue"),"expected":rev("issues","issue"),"to":w.open,"relation":"blocks","remove":false}),
+            "404 200 404 404 401",
+        ),
+        (
+            "comment.edit",
+            "hers",
+            json!({"id":id("comment"),"expected":"1","body":"Corrected"}),
             "404 200 404 404 401",
         ),
         (
@@ -1017,6 +1025,7 @@ POST /api/github/hook/{workspace}: 401 401 401 401 401
 GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
 GET /now: 200 200 200 200 200
+GET /today: 200 200 200 200 200
 GET /find: 200 200 200 200 200
 GET /people: 200 200 200 200 200
 GET /access: 200 200 200 200 200
@@ -1077,12 +1086,18 @@ GET /ask/{token} hers: 200 404 200 200 200
 GET /ask/{token}/files/{file} hers: 404 404 404 404 404
 GET /wiki/{*slug} hers: 404 200 404 200 200
 GET /issues/{id} hers: 404 200 404 200 200
+GET /issues/{id}/details hers: 404 200 404 200 200
+GET /issues/{id}/edit hers: 404 200 404 200 200
+GET /issues/{id}/comments/{comment} hers: 404 200 404 200 200
 GET /approve/{id} hers: 404 200 404 200 200
 GET /requests/{id} hers: 303 303 303 303 303
 GET /agents/browser/{id} hers: 404 404 404 404 404
 GET /help/{id} hers: 404 404 404 200 200
 GET /approve/{id} her draft: 404 200 404 200 200
 POST /issues/{id} hers: 404 303 404 403 403
+POST /issues/{id}/details hers: 404 303 404 403 403
+POST /issues/{id}/edit hers: 404 303 404 403 403
+POST /issues/{id}/comments/{comment} hers: 404 303 404 403 403
 POST /wiki/{*slug} hers: 303 303 303 403 403
 POST /approve/{id} hers: 404 303 404 403 403
 POST /runner her computer: 404 303 404 403 403
@@ -1105,6 +1120,7 @@ POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
 POST /find: 303 303 303 403 403
 POST /now: 303 303 303 403 403
+POST /today: 303 303 303 403 403
 POST /issues/new: 400 400 400 403 403
 POST /people: 200 403 403 403 403
 POST /start/{token}: 403 403 403 403 403
@@ -1503,6 +1519,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/", "/"),
         ("/login", "/login"),
         ("/now", "/now"),
+        ("/today", "/today"),
         ("/find", "/find"),
         ("/people", "/people"),
         ("/access", "/access"),
@@ -1577,6 +1594,15 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/wiki/{*slug}", at("/wiki/hers")),
         ("/issues/{id}", format!("/issues/{}", id("issue"))),
+        (
+            "/issues/{id}/details",
+            format!("/issues/{}/details", id("issue")),
+        ),
+        ("/issues/{id}/edit", format!("/issues/{}/edit", id("issue"))),
+        (
+            "/issues/{id}/comments/{comment}",
+            format!("/issues/{}/comments/{}", id("issue"), id("comment")),
+        ),
         ("/approve/{id}", format!("/approve/{}", id("asked"))),
         ("/requests/{id}", format!("/requests/{}", id("asked"))),
         (
@@ -1604,6 +1630,24 @@ fn ways(w: &World) -> Vec<Way> {
             "hers",
             format!("/issues/{}", id("issue")),
             at("action=comment&text=x"),
+        ),
+        (
+            "/issues/{id}/details",
+            "hers",
+            format!("/issues/{}/details", id("issue")),
+            at("title=Correction&rev=1"),
+        ),
+        (
+            "/issues/{id}/edit",
+            "hers",
+            format!("/issues/{}/edit", id("issue")),
+            at("action=handover&goal=goal&done=&next=&where=&open=&rev=2"),
+        ),
+        (
+            "/issues/{id}/comments/{comment}",
+            "hers",
+            format!("/issues/{}/comments/{}", id("issue"), id("comment")),
+            at("text=Correction&rev=1"),
         ),
         (
             "/wiki/{*slug}",
@@ -1732,6 +1776,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/login", "", at("/login"), at("action=x")),
         ("/find", "", at("/find"), at("action=x")),
         ("/now", "", at("/now"), at("action=x")),
+        ("/today", "", at("/today"), at("action=x")),
         ("/issues/new", "", at("/issues/new"), at("action=x")),
         (
             "/people",

@@ -320,9 +320,7 @@ pub async fn event_undo(
             if !viewer.human && comment.author != viewer.actor {
                 return Err(Forbidden);
             }
-            if comment.rev != Rev::from(1) {
-                return Err(StaleRevision);
-            }
+            // Withdrawing a posting withdraws its current text, including corrections.
             let audience = crate::issues::lock(tx, &viewer, comment.issue)
                 .await?
                 .audience();

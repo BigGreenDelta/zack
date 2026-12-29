@@ -15,7 +15,8 @@ use zack_i18n::worded;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
-    let my = s.screen == Screen::My;
+    let today = s.screen == Screen::Today;
+    let my = today || s.screen == Screen::My;
     let mut tabs = if my {
         vec![]
     } else {
@@ -56,7 +57,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         );
     }
     // In little room Cmd K groups and sorts.
-    tools.extend((!tight).then(|| arrange(s)));
+    tools.extend((!tight && !today).then(|| arrange(s)));
     let part = |i, name: &str, board| {
         let c = if s.shape().board == board {
             t.ink
@@ -74,8 +75,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         part(&icons::LIST, t!("contacts.list"), false),
         part(&icons::BOARD, t!("contacts.board"), true),
     ];
-    tools.extend(layouts(s, tight, words, parts));
-    let title = if my {
+    if !today {
+        tools.extend(layouts(s, tight, words, parts));
+    }
+    let title = if today {
+        t!("time.today")
+    } else if my {
         t!("actions.my_issues")
     } else {
         t!("actions.all_issues")
@@ -252,6 +257,7 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     if groups.iter().all(|(_, list)| list.is_empty()) {
         let clear = link(t, t!("issues.clear_filters"), t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
+            (Screen::Today, _) => empty(t, t!("today.empty"), t!("today.hint"), None),
             (Screen::My, _) => empty(
                 t,
                 t!("issues.nothing_assigned_to_you"),
@@ -393,7 +399,9 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
                 None => ic(&icons::SUB, 14.0, t.ink3),
             },
             Group::Due(When::Overdue) => ic(&icons::CALENDAR, 14.0, t.needs.ink),
-            Group::Due(_) => ic(&icons::CALENDAR, 14.0, t.ink3),
+            Group::Deadline | Group::Planned | Group::Carried | Group::Due(_) => {
+                ic(&icons::CALENDAR, 14.0, t.ink3)
+            }
         },
         name: s.group_name(&g),
         count,

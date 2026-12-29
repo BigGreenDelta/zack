@@ -1031,6 +1031,9 @@ record! {
         pub body: String,
         pub evidence: Option<Proof>,
         pub at: Time,
+        pub edited_at: Option<Time>,
+        /// Somebody else's words received from GitHub or handed on from a room.
+        pub external: Option<bool>,
     }
 }
 /// Whose word a proof is.
@@ -2455,6 +2458,27 @@ record! {
 }
 pub type IssueListOutput = List<Issue>;
 record! {
+    pub struct IssueTodayInput {
+        pub zone: Option<String>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct IssueNextInput {
+        pub zone: Option<String>,
+    }
+    pub struct IssueNextOutput {
+        pub issue: Option<Issue>,
+        pub reason: String,
+    }
+    pub struct IssueTodayOutput {
+        pub day: Date,
+        pub items: Vec<Issue>,
+        pub cursor: Option<String>,
+        pub total_count: u32,
+    }
+}
+record! {
     pub struct IssueGetInput {
         #[serde(alias = "id", deserialize_with = "issue_ref")]
         pub r#ref: Ref,
@@ -2513,6 +2537,15 @@ record! {
     }
 }
 pub type IssueCommentOutput = Comment;
+record! {
+    pub struct CommentEditInput {
+        pub id: Id,
+        pub expected: Rev,
+        #[serde(deserialize_with = "text::<_, 4000>")]
+        #[schemars(length(max = 4000))]
+        pub body: String,
+    }
+}
 record! {
     pub struct ProposalListInput {
         pub subject: Option<Ref>,

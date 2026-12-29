@@ -429,3 +429,14 @@ fn an_issue_says_when_it_leaves_the_backlog_and_asks_nothing_once_done() {
         ui.act(Act::Close);
     }
 }
+
+#[test]
+fn today_opens_with_g_d_and_leaves_the_board_alone() {
+    let mut ui = Ui::new();
+    ui.act(Act::Board(true));
+    ui.keys("gd");
+    assert_eq!(ui.s().screen, Screen::Today);
+    assert!(!ui.s().is_board());
+    ui.keys("ga");
+    assert!(ui.s().is_board());
+}
