@@ -267,6 +267,8 @@ impl Core {
             idempotency_key: Some(&key),
             waits: false,
         };
+        // Before the answer of an earlier try too, which holds what is off now.
+        parts::check_input(tx, p.workspace, &input).await?;
         let digest = match auth::prepare_write(tx, call, &input, &key).await? {
             auth::Write::Replay(output) => {
                 return Ok(Done {
@@ -283,7 +285,6 @@ impl Core {
         };
         // Before anything of the operation runs. A retry of what was already done got its answer above.
         let viewer = access::Viewer::load(tx, p).await?;
-        parts::check_input(tx, p.workspace, &input).await?;
         call.waits = rights::gate(tx, &viewer, &input).await?;
         // One open suggestion of a kind is enough. A second one would only be another card.
         let wanted = rights::outline(&input);

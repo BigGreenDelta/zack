@@ -1482,8 +1482,7 @@ async fn verify(launch: &Launch, env: &BTreeMap<String, String>, store: &Store) 
         let hello: Value = serde_json::from_str(&first).unwrap_or_default();
         let second = lines.next_line().await.at("stdout")?.unwrap_or_default();
         let named = hello["result"]["serverInfo"]["name"] == "zack";
-        let listed = |web| second.contains(&*zack_proto::tools_list(web));
-        if named && (listed(false) || listed(true)) {
+        if named && second.contains(zack_proto::MCP_TOOLS_LIST_JSON) {
             Ok(())
         } else {
             Err(failed())

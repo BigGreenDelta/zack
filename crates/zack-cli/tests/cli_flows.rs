@@ -2964,7 +2964,7 @@ async fn the_web_is_listed_where_the_server_has_it() {
         let lines = rpc(&bench, &["mcp"], &messages).await;
         let shown = lines
             .iter()
-            .any(|l| l.contains(&*zack_proto::tools_list(listed)));
+            .any(|l| l.contains(zack_proto::MCP_TOOLS_LIST_JSON));
         assert!(shown, "{lines:?}");
         assert_eq!(result(&lines, 2).0.contains("web.search"), listed);
         assert!(result(&lines, 3).0.contains("UNTRUSTED"));

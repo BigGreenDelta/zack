@@ -23,8 +23,8 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use zack_proto::{
-    ErrorCode, KEY_CALL, KeyCallOutput, OpChannel, Operation, OpsInput, instructed, keep_rules,
-    offered, ops_for_agents, parts::Part, tools_list,
+    ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
+    instructed, keep_rules, offered, ops_for_agents, parts::Part,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -220,15 +220,6 @@ impl Server {
                 }
                 continue;
             };
-            // The list depends on the server, and a slow one must not hold up what comes next.
-            if method == "tools/list" && self.client().is_ok() {
-                let (server, output) = (self.clone(), output.clone());
-                calls.spawn(async move {
-                    let list = tools_list(server.web().await);
-                    let _ = write_line(&output, &success(&id, &list)).await;
-                });
-                continue;
-            }
             if method != "tools/call" {
                 if method == "initialize" {
                     let name = message["params"]["clientInfo"]["name"].as_str();
@@ -329,7 +320,7 @@ impl Server {
                 success(id, &result.to_string())
             }
             "ping" => success(id, "{}"),
-            "tools/list" => success(id, &tools_list(false)),
+            "tools/list" => success(id, MCP_TOOLS_LIST_JSON),
             _ => failure(id, -32601, &format!("Method not found: {method}")),
         }
     }

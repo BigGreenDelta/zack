@@ -332,10 +332,12 @@ pub async fn project_list(
         }
         _ => None,
     };
-    let (milestones, cycles) = (
-        milestones(tx, workspace, &[], &ids).await?,
-        cycles(tx, workspace, &[], &ids).await?,
-    );
+    let milestones = milestones(tx, workspace, &[], &ids).await?;
+    let off = crate::parts::off(tx, workspace).await?;
+    let cycles = match off.contains(&zack_proto::parts::Part::Cycles) {
+        true => vec![],
+        false => cycles(tx, workspace, &[], &ids).await?,
+    };
     Ok(List {
         cursor: match ids.last() {
             Some(last) if more => Some(cursors.write(last)?),

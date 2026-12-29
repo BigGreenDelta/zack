@@ -1,23 +1,5 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
-use std::borrow::Cow;
-
-pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","description":"Every day: prime, search, issue.list, issue.get, page.get, request.list. ops with {} lists the rest."},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","description":"Every day: issue.create, issue.update, issue.transition, issue.comment, page.save, request.ask, request.answer, request.deliver, key.request, key.call. zack_read op ops lists the rest."},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
-
-/// The `tools/list` result of a server, with or without the two operations for the web. Nothing
-/// else ever changes in it.
-pub fn tools_list(web: bool) -> Cow<'static, str> {
-    const LAST: &str = "request.list. ops with {} lists";
-    match web {
-        true => MCP_TOOLS_LIST_JSON
-            .replacen(
-                LAST,
-                "request.list, web.search, web.read. ops with {} lists",
-                1,
-            )
-            .into(),
-        false => MCP_TOOLS_LIST_JSON.into(),
-    }
-}
+pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops names every operation, ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. zack_read ops names what is there. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
@@ -69,7 +51,7 @@ pub fn is_old_tool(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kind, registry::*};
+    use crate::{Kind, parts, registry::*};
     use serde_json::Value;
     #[test]
     fn the_contract_quotes_what_is_sent() {
@@ -83,44 +65,21 @@ mod tests {
             assert!(doc.contains(text), "{text}");
         }
     }
-    /// The list names what an agent needs every day and leaves the rest to `ops`, so it does not grow
-    /// with every operation. A client may allow `zack_read` once for good, so nothing that writes may
+    /// The list names no operation and leaves that to `ops`, so it does not grow with them. A client may allow `zack_read` once for good, so nothing that writes may
     /// stand there.
     #[test]
-    fn the_tools_name_what_an_agent_needs_every_day() {
+    fn the_tools_leave_every_name_to_ops() {
         let list: Value = serde_json::from_str(MCP_TOOLS_LIST_JSON).unwrap();
         let tools = list["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 2);
-        let needed: [&[&str]; 2] = [
-            &["prime", "ops", "search", "issue.get", "page.get"],
-            &["issue.update", "page.save", "request.ask", "key.call"],
-        ];
-        for (tool, needed) in tools.iter().zip(needed) {
-            let op = &tool["inputSchema"]["properties"]["op"];
-            assert!(op["enum"].is_null());
-            let told = op["description"].as_str().unwrap();
-            let (names, rest) = told
-                .strip_prefix("Every day: ")
-                .and_then(|told| told.split_once(". "))
-                .unwrap();
-            assert!(rest.contains("ops"), "{rest}");
-            let names: Vec<_> = names.split(", ").chain(["ops"]).collect();
-            for name in needed {
-                assert!(names.contains(name), "{name}");
-            }
-            let own: Vec<_> = names[..names.len() - 1]
-                .iter()
-                .map(|name| described().find(|op| op.name == *name).unwrap())
-                .collect();
-            assert!(
-                own.iter()
-                    .all(|op| op.listed && op.tool() == tool["name"].as_str())
-            );
-            let reads = own.iter().all(|op| op.kind == Kind::Read);
+        for tool in tools {
+            let own = described().filter(|op| op.tool() == tool["name"].as_str());
+            assert!(own.clone().count() > 0);
+            let reads = own.clone().all(|op| op.kind == Kind::Read);
             assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
             assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
         }
-        // Whatever is not in the list is one call away.
+        // Whatever there is, `ops` names it, and the web only where the server has it.
         let all = serde_json::from_str("{}").unwrap();
         for web in [false, true] {
             let all = ops_for_agents(&all, web, &[]).unwrap();
@@ -128,10 +87,10 @@ mod tests {
             let listed = offered(web).filter(|op| op.listed).map(|op| op.name);
             assert_eq!(all, listed.collect::<Vec<_>>());
         }
-        assert_eq!(tools_list(false), MCP_TOOLS_LIST_JSON);
-        assert!(!MCP_TOOLS_LIST_JSON.contains("web."));
-        let list: Value = serde_json::from_str(&tools_list(true)).unwrap();
-        let told = &list["tools"][0]["inputSchema"]["properties"]["op"]["description"];
-        assert!(told.as_str().unwrap().contains(", web.search, web.read. "));
+        // The list is the same for every company, and one may have switched a part off. `ops` knows.
+        let parted = described().filter(|op| parts::Part::of(op.name).is_some());
+        for op in parted {
+            assert!(!MCP_TOOLS_LIST_JSON.contains(op.name), "{}", op.name);
+        }
     }
 }

@@ -26,7 +26,7 @@ use tower::ServiceExt;
 use zack_core::Core;
 use zack_proto::{
     BASE_SKILL_MD, HOUSE, House, Id, MCP_TOOLS_LIST_JSON, OWN_BYTES, TEAM_BYTES, described,
-    instructions, proof, tools_list,
+    instructions, proof,
 };
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
@@ -1624,8 +1624,7 @@ async fn what_an_agent_reads_stays_small() {
     let version = json!({ "protocolVersion": "2025-03-26" });
     let hello = agent.rpc(&lab, "/mcp", "initialize", version).await;
     let sent = hello["result"]["instructions"].as_str().unwrap().len();
-    // With the web the list has two words more.
-    let tools = list["result"].to_string().len().max(tools_list(true).len());
+    let tools = list["result"].to_string().len();
     let instruction = sent.max(instructions(true).len());
     let skill = BASE_SKILL_MD.len();
     assert!(BASE_SKILL_MD.contains("`zack keys call "));

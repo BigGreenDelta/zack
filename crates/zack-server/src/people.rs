@@ -39,6 +39,8 @@ pub(crate) enum No {
     Gone,
     /// The address belongs to somebody here already.
     Taken,
+    /// The form was sent before, and somebody made another link since.
+    Newer,
     LastOwner,
     Code(ErrorCode),
 }
@@ -444,6 +446,12 @@ impl Team {
         app.core.publish_hint(hint);
         Ok(())
     }
+    async fn has_open_link(&mut self, id: Id) -> Result<bool, No> {
+        let sql = "SELECT EXISTS(SELECT FROM invites WHERE workspace_id=$1 AND actor_id=$2
+            AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp())";
+        let ask = sqlx::query_scalar(sql).bind(self.workspace).bind(id);
+        Ok(ask.fetch_one(&mut *self.tx).await?)
+    }
     /// A link for somebody who has not joined, mailed where the server and the address allow it.
     /// `form` is the number of the page that was sent. The same page sent twice shows the same link
     /// and mails nothing again.
@@ -468,6 +476,8 @@ impl Team {
         .await?;
         match there {
             Some(true) => return Ok(format!("{}/join/{token}", app.core.public_origin)),
+            // That link is over. Another one may be on its way to them, and it stays the one that works.
+            Some(false) if self.has_open_link(id).await? => return Err(No::Newer),
             Some(false) => token = any_token(),
             None => {}
         }

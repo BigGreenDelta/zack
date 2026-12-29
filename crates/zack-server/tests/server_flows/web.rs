@@ -3,7 +3,7 @@
 use super::*;
 use std::{io::Write, sync::Mutex};
 use tokio::{net::TcpListener, sync::Notify};
-use zack_proto::{UNTRUSTED, ops_for_agents, tools_list, web_operation};
+use zack_proto::{MCP_TOOLS_LIST_JSON, UNTRUSTED, ops_for_agents, web_operation};
 
 const TOKEN: &str = "CANARY-sonde-token-81";
 const WORDS: &str = "CANARY words of a search 4471";
@@ -205,14 +205,14 @@ async fn an_agent_searches_and_reads_the_web() {
     let (_, cookie) = lab.owner().await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
 
-    // Two words more in the list, and everything else as it is.
+    // The list is the one of every server, and `ops` names what this one has.
     let list = agent.mcp(
         &lab,
         "/mcp",
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
     );
     let list = list.await.is(200).body;
-    assert!(list.contains(&*tools_list(true)), "{list}");
+    assert!(list.contains(MCP_TOOLS_LIST_JSON), "{list}");
     let (names, _) = agent
         .tool(&lab, "/mcp", "zack_read", read("ops", json!({})))
         .await;

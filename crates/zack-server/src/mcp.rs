@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, Operation, Ref, WEB_READ, WEB_SEARCH,
-    instructed, keep_rules, offered, tools_list, web_operation,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, WEB_READ,
+    WEB_SEARCH, instructed, keep_rules, offered, parts::Part, web_operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -75,6 +75,8 @@ pub(crate) struct Hub {
 struct Offload {
     text: String,
     sources: Vec<Source>,
+    /// The parts of Zack it tells something of.
+    parts: Vec<Part>,
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -356,7 +358,7 @@ async fn handle(
         "initialize" if batch => Err(RpcError::new(-32600, "Send initialize on its own.")),
         "initialize" => initialize(app, peer, params, opened).await,
         "ping" => Ok("{}".into()),
-        "tools/list" => Ok(tools_list(app.web.is_some()).into_owned()),
+        "tools/list" => Ok(MCP_TOOLS_LIST_JSON.into()),
         "tools/call" => call(app, peer, id, params).await,
         "resources/list" => Ok(r#"{"resources":[]}"#.into()),
         "resources/templates/list" => Ok(r#"{"resourceTemplates":[{"uriTemplate":"zack://results/{id}{?cursor,limit}","name":"result","description":"A large tool result, private to its caller for 15 minutes.","mimeType":"application/json"}]}"#.into()),
@@ -665,6 +667,7 @@ async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool,
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
     let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
+    let off = zack_core::parts::off(&mut tx, viewer.workspace).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
         let mut error = problem(
@@ -674,6 +677,17 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         error.next_step = "Repeat the read.".into();
         error
     })?;
+    // What was off already is not in it.
+    let parts = Part::ALL.into_iter().filter(|part| !off.contains(part));
+    let parts = parts.filter(|part| {
+        let one = std::slice::from_ref(part);
+        !zack_proto::parts::has(answer.op, one)
+            || answer.op == "project.list" && *part == Part::Cycles
+            || sources
+                .iter()
+                .any(|(kind, ..)| !zack_proto::parts::has_kind(kind, one))
+    });
+    let parts = parts.collect();
     let text = answer.value.to_string();
     let bytes = text.len();
     app.mcp
@@ -681,7 +695,11 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         .put(
             peer.caller.owner(),
             peer.session,
-            Offload { text, sources },
+            Offload {
+                text,
+                sources,
+                parts,
+            },
             bytes,
         )
         .map_err(|code| {
@@ -820,7 +838,18 @@ async fn resource(app: &App, peer: &Peer, params: &str) -> Result<String, RpcErr
         .results
         .get(id, peer.caller.owner(), peer.session)
         .ok_or_else(missing)?;
-    match readable(app, &peer.caller, &stored).await {
+    let shut = api::hidden(app, &peer.caller).await;
+    let shut = shut.map(|off| stored.parts.iter().find(|part| off.contains(part)));
+    if let Ok(Some(part)) = shut {
+        // It stays, because the part may come back.
+        let text = part.switched_off();
+        return Err(RpcError {
+            code: -32002,
+            message: text.clone(),
+            data: Some(json!(problem(ErrorCode::Forbidden, Some(text)))),
+        });
+    }
+    match shut.and(readable(app, &peer.caller, &stored).await) {
         Ok(true) => {}
         Ok(false) => {
             app.mcp.results.forget(id);
@@ -994,7 +1023,6 @@ pub(crate) fn check_key(key: Option<&str>) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zack_proto::MCP_TOOLS_LIST_JSON;
 
     #[test]
     fn catalog_bytes_survive_framing() {

@@ -173,7 +173,7 @@ async fn open_post(State(app): AppRef, Path(token): Path<String>, request: Reque
             }
             Err(No::Taken) => Ok(again(409, t!("people.somebody_here_has_this_address"))),
             Err(No::Code(code)) => Err(code),
-            Err(No::Gone | No::LastOwner) => Ok(gone()),
+            Err(No::Gone | No::Newer | No::LastOwner) => Ok(gone()),
         }
     };
     run.await.unwrap_or_else(failed)
@@ -230,6 +230,7 @@ fn refused(no: No) -> Response {
             t!("people.nothing_was_changed"),
             t!("people.this_address_is_here_already_2"),
         ),
+        No::Newer => notice(409, t!("company.newer_link"), t!("company.newer_link_text")),
         No::LastOwner => notice(
             409,
             t!("people.nothing_was_changed"),
