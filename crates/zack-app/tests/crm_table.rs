@@ -137,7 +137,7 @@ fn every_list_opens_with_the_views_that_everybody_has() {
         let usual = ui.s().crm_tabs().into_iter().filter(|t| t.0.len() < 10);
         assert_eq!(usual.count(), tabs, "{screen:?}");
         assert!(
-            ui.has("crm-new") && ui.has("crm-find") && ui.has("crm-add"),
+            ui.has("crm-new") && ui.has("crm-find") && ui.has("crm-line"),
             "{screen:?}"
         );
         assert_eq!(ui.has("crm-board"), screen == Screen::Deals, "{screen:?}");
@@ -281,6 +281,35 @@ fn the_name_stays_while_the_other_columns_move() {
     let after = [&name, &other].map(|k| rect(&ui, k)[0]);
     assert_eq!(before[0], after[0], "the name stays");
     assert!(after[1] < before[1] - 60.0, "{before:?} {after:?}");
+    // The cell somebody types in is never outside, and never below the name.
+    ui.rt.wheel_xy(x, y, 900.0, 0.0);
+    ui.settle();
+    let ways = [(false, columns.len()), (true, columns.len() + 2)];
+    ui.lists(Do::Edit(id.clone(), columns[1].clone()));
+    for (back, times) in ways {
+        for _ in 0..times {
+            let Some(cell) = &ui.s().crm.lists.cell else {
+                break;
+            };
+            let [left, _, wide, _] = rect(&ui, &format!("cell-{id}-{}", cell.entry.field));
+            let [start, _, first, _] = rect(&ui, &name);
+            let field = cell.entry.field.clone();
+            assert!(left + wide <= 901.0, "{field} at {left}");
+            assert!(
+                field == "name" || left >= start + first - 1.0,
+                "{field} at {left}"
+            );
+            let mods = Mods {
+                shift: back,
+                ..Mods::default()
+            };
+            ui.with(Key::Tab, mods);
+        }
+        let last = columns.iter().rev().find(|c| *c != "last").cloned();
+        if !back {
+            ui.lists(Do::Edit(id.clone(), last.unwrap()));
+        }
+    }
 }
 
 #[test]
@@ -325,6 +354,11 @@ fn a_value_is_changed_where_it_stands() {
     assert!(columns.iter().position(|c| *c == next).unwrap() > at);
     ui.key(Key::Escape);
     assert_eq!(cell(&ui), None);
+    let all = ui.rt.elements();
+    assert!(
+        !all.iter().any(|e| e.focused),
+        "no other field gets the caret"
+    );
     // What means nothing is not saved, and the cell says so.
     ui.lists(Do::Edit(id.clone(), "cents".into()));
     ui.keys("a lot");

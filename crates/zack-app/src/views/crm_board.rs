@@ -15,10 +15,10 @@ use std::sync::Arc;
 use zack_proto::crm_fields::Points;
 use zack_proto::rules::{Record, Value as Is};
 
-/// A folded column, as wide as the ones of the issues.
-const RAIL: f32 = 58.0;
+/// A folded column. The names of both ends fit in it.
+const RAIL: f32 = 70.0;
 /// The least width of an open column: five stages and both ends fit in a window of 1440.
-const COLUMN: f32 = 200.0;
+const COLUMN: f32 = 196.0;
 /// How high a card is about, until it was seen.
 const CARD: f32 = 118.0;
 
@@ -77,7 +77,7 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32, tall: bo
             .border(1.0, t.line)
             .hover_fill(t.hover)
             .children(mark)
-            .child(cut(&name, META_M, t.ink2).max_w(RAIL - 6.0))
+            .child(cut(&name, META_M, t.ink2).max_w(RAIL - 4.0))
             .child(txt(count.to_string(), num(BODY), t.ink3))
             .child(ic(&icons::CHEV, 14.0, t.ink3))
             .self_start()
@@ -256,7 +256,9 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -
     };
     let column = column.as_ref().and_then(|c| c.as_str()).unwrap_or_default();
     let who = s.db.person_of(owner);
-    let open = entry::unplanned(&s.db, id, record, s.today()).then(|| {
+    // Of the contacts hardly one has a next step. A mark on all of them would say nothing.
+    let deal = of == CrmKind::Deal;
+    let open = (deal && entry::unplanned(&s.db, id, record, s.today())).then(|| {
         let mark = ic(&icons::RING_BACKLOG, 13.0, t.ink3).role("image");
         tip(mark, t!("crm_table.no_next_step")).key(format!("crm-unplanned-{id}"))
     });

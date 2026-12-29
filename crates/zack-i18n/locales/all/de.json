@@ -916,7 +916,7 @@
   "crm_table.records.one": "1 Eintrag",
   "crm_table.records.other": "{{count}} Einträge",
   "crm_table.rename_or_share": "Umbenennen oder teilen",
-  "crm_table.reset_view": "Änderungen verwerfen",
+  "crm_table.reset_view": "Verwerfen",
   "crm_table.save_changes": "In dieser Ansicht speichern",
   "crm_table.select": "{{name}} auswählen",
   "crm_table.select_all": "Alle auswählen",

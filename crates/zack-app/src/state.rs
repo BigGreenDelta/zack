@@ -3048,6 +3048,7 @@ impl State {
             None if self.props.adding.is_some() && self.props.adding == self.open => {
                 Some("sub-title")
             }
+            None if self.crm.lists.cell.is_some() => Some("crm-cell"),
             None => self.plan.typing.as_ref().map(|x| x.1.field()),
             _ => None,
         }

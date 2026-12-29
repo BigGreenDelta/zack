@@ -60,7 +60,7 @@ pub fn view(s: &State, room: Room) -> El {
         .child(add_line(s, width).mr(room.covered))
         .child(body.mr(room.covered))
         .children(offered(s))
-        .children((!s.crm.lists.sel.is_empty()).then(|| bulk(s, list.of, room.covered)))
+        .children((!s.crm.lists.sel.is_empty()).then(|| bulk(s, list.of, width, room.covered)))
 }
 
 // ── The header ─────────────────────────────────────────────────────────────
@@ -82,9 +82,16 @@ fn new_words(of: CrmKind) -> &'static str {
 /// What it is, how many there are and what they are worth.
 fn top(s: &State, width: f32, list: &List) -> El {
     let t = &s.t;
-    let mut said = vec![list.rows.len().to_string()];
-    said.extend(list.sums.iter().map(|x| cash(x.cents, &x.currency)));
-    let said = said.join(" · ");
+    // Half a sum is a wrong one, so a sum without room is left out.
+    let room = width - if width < TIGHT { 250.0 } else { 460.0 };
+    let mut said = list.rows.len().to_string();
+    for sum in &list.sums {
+        let more = format!("{said} · {}", cash(sum.cents, &sum.currency));
+        if rune::text::measure(&more, &[], num(META), None).0 > room {
+            break;
+        }
+        said = more;
+    }
     let find = text_input(&s.crm.lists.find, BODY)
         .key("crm-find")
         .label(t!("phone.search"))
@@ -258,7 +265,7 @@ fn add_line(s: &State, width: f32) -> El {
         _ => t!("crm_table.add_contact_hint"),
     };
     let input = text_input(&local.add, BODY)
-        .key("crm-add")
+        .key("crm-line")
         .label(new_words(of))
         .placeholder(hint, t.ink3)
         .color(t.ink)
@@ -269,7 +276,7 @@ fn add_line(s: &State, width: f32) -> El {
         .on_submit(on(act(Do::Add)));
     let mut e = row()
         .min_h(ROW)
-        .py(8.0)
+        .py(4.0)
         .px(16.0)
         .gap(10.0)
         .items_center()
@@ -623,6 +630,7 @@ fn line(s: &State, id: &str, record: Record<'_>, columns: &Columns, wide: f32) -
         Record::Company(_) => None,
         _ => Some(currency_of(s, record)),
     };
+    let first = columns.first().map_or(0.0, |c| c.1);
     let cells = columns.iter().enumerate().map(|(n, (name, w))| {
         let mut e = row()
             .key(format!("cell-{id}-{name}"))
@@ -673,6 +681,12 @@ fn line(s: &State, id: &str, record: Record<'_>, columns: &Columns, wide: f32) -
             s.crm_words(&field, &value, money)
         );
         e = e.child(inner).role("gridcell").label(words);
+        if n > 0 && (here || typing.is_some()) {
+            // The cell and as much room before it as the name covers. Brought into view as one,
+            // the cell never stops below the name.
+            let reach = el().key("crm-reach").inert();
+            e = e.child(reach.pin(Some(-first), Some(0.0), Some(0.0), Some(0.0)));
+        }
         if typing.is_none() {
             let (once, twice, column) = (id.to_owned(), id.to_owned(), name.clone());
             e = e
@@ -976,7 +990,7 @@ fn offers(s: &State, all: Vec<Choice>, at: usize, take: impl Fn(usize) -> Do) ->
 
 // ── Several at once ────────────────────────────────────────────────────────
 
-fn bulk(s: &State, of: CrmKind, covered: f32) -> El {
+fn bulk(s: &State, of: CrmKind, width: f32, covered: f32) -> El {
     let t = &s.t;
     let all: Vec<_> = s
         .crm
@@ -986,10 +1000,15 @@ fn bulk(s: &State, of: CrmKind, covered: f32) -> El {
         .map(|id| RecordId::new(of, &**id))
         .collect();
     let known = s.crm_ground();
-    let one = |field: &'static str| {
+    let small = width < TIGHT;
+    let one = |icon, field: &'static str| {
         let name = known.find(of, field).map_or("", |f| field_name(&f));
         let a = act(Do::Ask(field, all.clone()));
-        button(t, Kind::Quiet, None, name, "", a).key(format!("crm-bulk-{field}"))
+        let e = match small {
+            true => icon_button(t, icon, name, a),
+            false => button(t, Kind::Quiet, None, name, "", a),
+        };
+        e.key(format!("crm-bulk-{field}"))
     };
     let mut bar = row()
         .key("crm-bulk")
@@ -1001,13 +1020,13 @@ fn bulk(s: &State, of: CrmKind, covered: f32) -> El {
         .role("toolbar")
         .label(t!("issues.selection"))
         .child(txt(t!("linear-lists.selected", n = all.len()), num(BOLD), t.ink).mr(6.0))
-        .child(one("owner"));
+        .child(one(&icons::USER, "owner"));
     bar = match of {
-        CrmKind::Deal => bar.child(one("stage")),
-        _ => bar.child(one("lifecycle")),
+        CrmKind::Deal => bar.child(one(&icons::DEAL, "stage")),
+        _ => bar.child(one(&icons::SIGNAL, "lifecycle")),
     };
     if !s.db.labels.is_empty() {
-        bar = bar.child(one("labels"));
+        bar = bar.child(one(&icons::TAG, "labels"));
     }
     let gone = Act::Crm(CrmAct::Archive(all));
     let bar = bar

@@ -583,6 +583,13 @@ impl State {
         if let Ok(order) = order {
             order.sort(&mut rows, &seen);
         }
+        if sort.is_none() && of == CrmKind::Deal {
+            // The day it closes is the usual order. What is over comes last, the newest first.
+            let over = |p: &Placed| matches!(p.1, Record::Deal(d) if d.closed.is_some());
+            let (mut closed, open): (Vec<_>, Vec<_>) = rows.into_iter().partition(over);
+            closed.reverse();
+            rows = open.into_iter().chain(closed).collect();
+        }
         let deals = |rows: &[usize]| {
             let deals = rows.iter().filter_map(|n| db.deals.get(*n));
             add_up(deals.map(|d| &d.is), &ground.pipelines)
@@ -934,7 +941,7 @@ fn tab_menu(s: &mut State, anchor: &str) {
         act: crm_rules::Do::Save.into(),
         ..item(
             &icons::PLUS,
-            t!("linear-lists.save_as_a_new_view"),
+            t!("linear-lists.save_as_new_view"),
             Do::Unpick,
         )
     });
@@ -1613,7 +1620,7 @@ fn add_typed(s: &mut State, anyway: bool) {
         all.extend(said.all);
     }
     if names.is_empty() {
-        s.crm.focus = Some("crm-add".into());
+        s.crm.focus = Some("crm-line".into());
         return;
     }
     if names.len() > 100 {
@@ -1623,7 +1630,7 @@ fn add_typed(s: &mut State, anyway: bool) {
     s.crm.lists.already = None;
     make(s, kind, &names, all);
     // The next one can be typed at once.
-    s.crm.focus = Some("crm-add".into());
+    s.crm.focus = Some("crm-line".into());
 }
 /// Makes them, puts the cursor there, and says so if the open view does not show them.
 fn make(s: &mut State, kind: CrmKind, names: &[String], all: Vec<(CrmKind, Value)>) {
@@ -2050,7 +2057,7 @@ pub(super) fn opened(s: &mut State) {
 }
 /// Starts a new record of this kind. The list of it is on screen.
 pub(super) fn add(s: &mut State, _: CrmKind) {
-    s.crm.focus = Some("crm-add".into());
+    s.crm.focus = Some("crm-line".into());
 }
 /// What else can be done with these records, for Cmd K, a right-click and the keys.
 pub(crate) fn rows(s: &State, all: &[RecordId]) -> Vec<actions::Row> {
@@ -2199,7 +2206,7 @@ pub(super) fn fields(s: &State) -> Vec<Field<'_>> {
     let local = &s.crm.lists;
     let kind = kind_key(s.crm_kind());
     let mut out = vec![
-        ("crm-add", kind, local.add.focused),
+        ("crm-line", kind, local.add.focused),
         ("crm-find", kind, local.find.focused),
     ];
     if let Some(cell) = &local.cell {
@@ -2256,7 +2263,11 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, typing: bool, tx: &mut Tx) -> boo
             let at = cell.entry.at;
             return match &e.key {
                 Key::Escape => go(s, Do::Leave),
-                Key::Tab => go(s, Do::Done(if e.mods.shift { -1 } else { 1 })),
+                Key::Tab => {
+                    go(s, Do::Done(if e.mods.shift { -1 } else { 1 }));
+                    in_sight(s, tx);
+                    true
+                }
                 Key::Enter if s.crm_takes() => go(s, Do::Take(at)),
                 Key::Enter => go(s, Do::Done(0)),
                 Key::Down | Key::Up if offers > 0 => {
@@ -2339,15 +2350,17 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, typing: bool, tx: &mut Tx) -> boo
             }
             (local.col_shown, s.pointer) = (true, false);
             tx.instant();
-            if let Some(column) = s.crm_columns().get(s.crm.lists.col) {
-                tx.scroll_into_view(format!("cell-{cur}-{column}"));
-            }
+            in_sight(s, tx);
             true
         }
         Key::Function(2) if !s.crm_board() => {
             let column = s.crm_columns().get(s.crm.lists.col).cloned();
             match column {
-                Some(column) if !cur.is_empty() => go(s, Do::Edit(cur, column)),
+                Some(column) if !cur.is_empty() => {
+                    go(s, Do::Edit(cur, column));
+                    in_sight(s, tx);
+                    true
+                }
                 _ => true,
             }
         }
@@ -2390,6 +2403,12 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, typing: bool, tx: &mut Tx) -> boo
             true
         }
         _ => false,
+    }
+}
+/// The cell with the cursor can be outside of what fits, or below the name. The name never is.
+fn in_sight(s: &State, tx: &mut Tx) {
+    if s.crm.lists.col > 0 {
+        tx.scroll_into_view("crm-reach");
     }
 }
 /// The cursor goes there. What is open beside the list goes with it.
