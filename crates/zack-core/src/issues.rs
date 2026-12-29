@@ -1556,7 +1556,6 @@ pub async fn issue_transition(
     call: Call<'_>,
     mut input: IssueTransitionInput,
 ) -> Result<Saved<IssueTransitionOutput>, ErrorCode> {
-    use fsm::issue::Event;
     let viewer = Viewer::load(tx, call.auth).await?;
     let old = lock(tx, &viewer, input.id).await?;
     let closed = |s| matches!(s, Status::Done | Status::Canceled);
@@ -1573,12 +1572,7 @@ pub async fn issue_transition(
     } else {
         input.status
     };
-    let event = match (old.issue.status, status) {
-        (from, Status::Todo) if closed(from) => Event::Reopen,
-        (_, Status::Done) => Event::Finish,
-        (_, Status::Canceled) => Event::Cancel,
-        (_, to) => Event::Move(to),
-    };
+    let event = fsm::issue::toward(old.issue.status, status);
     let blocked = ready::blocked(tx, viewer.workspace, input.id).await?;
     let private = old.issue.scope == Some(Scope::Private);
     // Whoever stops the work of somebody else could take the issue next. That is one act. Finishing
