@@ -1233,7 +1233,7 @@ async fn another_person_reads_it_only_after_a_yes() {
         assert_eq!(shop.heard(w.bob_agent, &issue).await, none);
         let ask = w.request(shop.ada, &json!({ "id": ask[0] })).await;
         assert!(
-            s(&ask["question"]).contains("read the conversation"),
+            s(&ask["body"]["question"]).contains("read the conversation"),
             "{ask}"
         );
         let answer =

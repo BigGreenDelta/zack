@@ -5340,12 +5340,19 @@ fn the_conversation_of_an_issue_unfolds() {
     assert!(!has(&ui, "more step"));
     let steps = &ui.state.talk.as_ref().unwrap().steps;
     assert!(steps.windows(2).all(|two| two[0].n < two[1].n));
-    // It belongs to this issue only.
-    ui.update(|s, tx| s.run(Act::Close, tx));
-    ui.frame(1.0);
-    assert!(ui.state.talk.is_none() && !ui.state.talk_open);
     let asked = fake.lock().unwrap().asked.clone();
     assert!(asked[0]["from"].is_null() && asked.last().unwrap()["from"] == 2);
+    // It belongs to this issue only.
+    let open = ui.state.open.clone();
+    let other = ui
+        .state
+        .db
+        .issues
+        .iter()
+        .find(|i| Some(&i.id) != open.as_ref());
+    let other = other.unwrap().id.clone();
+    ui.update(|s, tx| s.run(Act::Open(other), tx));
+    assert!(ui.state.talk.is_none() && !ui.state.talk_open);
 }
 
 /// "Ready" is true for a moment. Once nobody can say it any more the open menu has only the names.

@@ -791,7 +791,7 @@ fn spoken(steps: i64, keys: i64) -> String {
         keys => format!(", {} taken out", some(keys, "key")),
     };
     format!(
-        "The conversation goes along: {}{keys}. Read it with talk.read.",
+        "The conversation goes along: {}{keys}.",
         some(steps, "step")
     )
 }

@@ -595,7 +595,10 @@ async fn whoever_gets_a_part_reads_that_it_is_one() {
         let said = shop.comments();
         match (person, part) {
             (false, false) => assert!(said.is_empty()),
-            (true, false) => assert_eq!(said, ["All files are on the branch zack/z-5."]),
+            (true, false) => assert_eq!(
+                said,
+                ["All files are on the branch zack/z-5. The conversation goes along: 1 step."]
+            ),
             (_, true) => {
                 let start =
                     format!("Part of the files is on the branch zack/z-5, commit {commit}.");

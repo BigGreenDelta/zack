@@ -495,8 +495,8 @@ fn named(text: &str) -> (String, u64) {
     while let Some(at) = rest.find(['=', ':']) {
         let (before, after) = rest.split_at(at);
         let name = before.trim_end_matches(['"', '\'']);
-        let from = name.rfind(|c: char| !c.is_ascii_alphanumeric() && !"_-".contains(c));
-        let name = &name[from.map_or(0, |n| n + 1)..];
+        let other = |c: char| !c.is_ascii_alphanumeric() && !"_-".contains(c);
+        let name = name.rsplit(other).next().unwrap_or_default();
         let is = |name: &str| NAMES.iter().any(|n| name.contains(n));
         // As in `env`. In a program `token: String` is no key, so there the value has to look like one.
         let shouts = name.contains('_') || name.len() > 4;
