@@ -256,7 +256,8 @@ enum How {
     Text,
     /// Only these words have a counterpart.
     Words(&'static [&'static str]),
-    /// As labels, which have no order, no blanks around them and at most 180 characters.
+    /// As labels, which have no order, no blanks around them, at most 180 characters and no commas
+    /// between several.
     Labels,
 }
 use How::*;
@@ -461,7 +462,9 @@ fn held(how: &How, value: &Value, main: &Value, all: &[&Value]) -> bool {
         },
         Words(known) => value.as_str().is_some_and(|w| known.contains(&w)),
         Labels => value.as_array().is_some_and(|tags| {
-            let clean = |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180;
+            let one = |t: &str| super::rest::several(t).is_empty();
+            let clean =
+                |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180 && one(t);
             let tags: Vec<_> = tags
                 .iter()
                 .map(|t| t.as_str().unwrap_or_default())
