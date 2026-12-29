@@ -1172,6 +1172,7 @@ fn told(
                         fields.remove("quote");
                         fields.remove("source");
                         fields.remove("source_ref");
+                        fields.remove("sourceRef");
                     }
                 }
             }

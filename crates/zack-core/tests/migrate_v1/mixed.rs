@@ -56,7 +56,8 @@ async fn a_large_import_keeps_reviews_and_private_citations_across_a_repeat() {
                 actor_id,'mcp' AS via,'write' AS op,'doc_entry' AS entity,id AS entity_id,
                 'a note' AS summary,NULL::jsonb AS audience,NULL::uuid AS reverts_id,false AS proposed,
                 NULL::jsonb AS before,NULL::jsonb AS after,
-                jsonb_build_array(jsonb_build_object('entity','doc_entry','id',id,'after',to_jsonb(e))) AS changes
+                jsonb_build_array(jsonb_build_object('entity','doc_entry','id',id,'after',jsonb_build_object(
+                    'id',id,'docId',doc_id,'actorId',actor_id,'text',text,'source',source,'sourceRef',source_ref,'quote',quote))) AS changes
                 FROM doc_entry e WHERE text='Fact 1';
         ").execute(&v1).await.unwrap();
         let run=async |dry| migrate_v1(&source,Some(&v2),dry,Some(KEK),None).await.unwrap();

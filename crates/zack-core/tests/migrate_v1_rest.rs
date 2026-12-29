@@ -2509,3 +2509,44 @@ async fn mixed_history_keeps_the_page_without_the_saved_chat_change() {
     })
     .await;
 }
+
+const CHAT: &str = "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+    SELECT now(),md5('1')::uuid,id,'transcript','Zebra diary','Before. Quokka passage. After.',
+      jsonb_build_object('origin','fast-save','session','s1','part',1) FROM actor WHERE handle='bob'";
+
+async fn no_chat_copies(w: &World) {
+    let report = w.import().await;
+    assert!(!report.to_string().contains("Zebra"));
+    assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE title='Zebra diary' AND transcript LIKE '%Quokka%'").await, 1);
+    for table in [
+        "legacy_records",
+        "proposals",
+        "memory_facts",
+        "issues",
+        "comments",
+        "search_documents",
+    ] {
+        let sql =
+            format!("SELECT count(*) FROM {table} t WHERE to_jsonb(t)::text ~* 'Zebra|Quokka'");
+        assert_eq!(count(&w.v2, &sql).await, 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn private_chat_history_keeps_the_fact_in_both_v1_spellings() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let entry = Id::new_v4();
+        let id: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        run(&w.v1, &format!("INSERT INTO doc_entry(id,doc_id,at,kind,text,source,source_ref,quote,actor_id)
+            VALUES('{entry}','{HANDBUCH}','2025-03-01Z','note','A shared fact','Zebra diary','source:{id}','Quokka passage','{ADA}')")).await;
+        told(&w.v1, "doc_entry", &entry.to_string(), "Remembered", json!([
+            {"entity":"doc_entry","id":entry,
+             "before":{"doc_id":HANDBUCH,"source":"Zebra diary","source_ref":id,"quote":"Quokka passage"},
+             "after":{"id":entry,"docId":HANDBUCH,"text":"A shared fact","source":"Zebra diary",
+                      "sourceRef":format!("source:{id}"),"quote":"Quokka passage","actorId":ADA}}])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table='event'
+            AND data#>>'{changes,0,after,text}'='A shared fact'").await, 1);
+    }).await;
+}

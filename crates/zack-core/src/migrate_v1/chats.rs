@@ -390,7 +390,7 @@ pub(super) async fn reconcile(
 /// Use the same UUIDs as the filing job. Never copy a private title or
 /// quotation into a shared fact, its search document or the archive.
 pub(super) fn citation(entry: &Value, chats: &HashSet<Id>) -> Option<Id> {
-    ["source_ref", "source"]
+    ["source_ref", "sourceRef", "source"]
         .into_iter()
         .filter_map(|field| text(entry, field))
         .flat_map(|label| label.split(|c: char| !c.is_ascii_hexdigit() && c != '-'))
