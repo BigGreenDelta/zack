@@ -256,3 +256,83 @@ async fn the_address_for_mails_is_copied_from_the_customers() {
     assert_eq!(clip.text().as_deref(), Some(&mail));
     assert_eq!(ui.state.toast.as_ref().unwrap().text, "Copied");
 }
+
+/// Two files, one of them longer than one request: what the window sends the server reads, writes
+/// and takes back again.
+#[tokio::test]
+async fn files_come_in_and_go_out_again() {
+    use zack_app::state::{Screen, crm_import::Do as Bring};
+    use zack_proto::{ImportKind, ImportState, ImportStep};
+    const PEOPLE: u32 = 510;
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    let mut ui = window(&stack, &home).await;
+    until(&mut ui, "somebody", async |s| !s.db.me.is_empty()).await;
+    let (firms, people) = (home.0.join("companies.csv"), home.0.join("contacts.csv"));
+    std::fs::write(
+        &firms,
+        "Record ID,Company name,Company Domain Name\n1,Flowers,flowers.example\n",
+    )
+    .unwrap();
+    let mut rows = "Record ID,First Name,Last Name,Email\n".to_owned();
+    for n in 0..PEOPLE {
+        rows += &format!("{n},Test,Person{n},p{n}@flowers.example\n");
+    }
+    std::fs::write(&people, rows).unwrap();
+    let live = async |of: &str| {
+        let sql =
+            format!("SELECT count(*) FROM {of} WHERE workspace_id=$1 AND archived_at IS NULL");
+        stack.count(&sql).await
+    };
+    let bring = |ui: &mut Window, act: Bring| {
+        ui.update(|s, tx| s.run(Act::Crm(CrmAct::Import(act)), tx));
+    };
+    // The window asks again after a while how far it is, so its clock has to go on.
+    let reaches = async |ui: &mut Window, to: ImportState| {
+        let end = Instant::now() + Duration::from_secs(40);
+        loop {
+            ui.frame(0.5);
+            ui.update(|s, tx| {
+                s.poll(tx.clock(), tx);
+            });
+            let here = &ui.state.crm.import;
+            assert_eq!(here.failed, None);
+            if let Some(run) = here.run().filter(|r| r.state == to) {
+                return run.clone();
+            }
+            assert!(Instant::now() < end, "{to:?}: {:?}", here.run());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    ui.update(|s, tx| s.run(Act::Go(Screen::CrmImport), tx));
+    bring(&mut ui, Bring::Add(vec![firms, people]));
+    let run = reaches(&mut ui, ImportState::Ready).await;
+    let new = |of: ImportKind| run.counts.iter().find(|c| c.of == of).map(|c| c.new);
+    assert_eq!(
+        [new(ImportKind::Company), new(ImportKind::Contact)],
+        [Some(1), Some(PEOPLE)],
+        "{run:?}"
+    );
+    // So far it only looked.
+    assert_eq!([live("companies").await, live("contacts").await], [0, 0]);
+
+    bring(&mut ui, Bring::Step(run.id, ImportStep::Write));
+    reaches(&mut ui, ImportState::Done).await;
+    assert_eq!(
+        [live("companies").await, live("contacts").await],
+        [1, i64::from(PEOPLE)]
+    );
+    until(&mut ui, "them in the window", async |s| {
+        s.db.contacts.len() == PEOPLE as usize && s.db.companies.len() == 1
+    })
+    .await;
+
+    bring(&mut ui, Bring::Step(run.id, ImportStep::Undo));
+    reaches(&mut ui, ImportState::Undone).await;
+    assert_eq!([live("companies").await, live("contacts").await], [0, 0]);
+    until(&mut ui, "nobody in the window", async |s| {
+        s.db.contacts.is_empty() && s.db.companies.is_empty()
+    })
+    .await;
+}

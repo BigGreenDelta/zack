@@ -233,12 +233,10 @@ fn sent_columns(of: ImportKind, table: &Table) -> Vec<usize> {
     all.truncate(COLUMNS);
     all
 }
-/// The requests for all the files of a run. Lines count on from one file of a kind to the next, and
-/// only the very last request says that it is the last.
+/// The requests for all the files of a run. Only the very last one says that it is the last.
 fn requests(run: Id, files: &[Table]) -> Vec<Value> {
     let mut all: Vec<Value> = vec![];
     for of in FILE_KINDS {
-        let mut first = 0;
         for table in files.iter().filter(|t| t.of == of) {
             let keep = sent_columns(of, table);
             if keep.is_empty() {
@@ -247,11 +245,9 @@ fn requests(run: Id, files: &[Table]) -> Vec<Value> {
             let columns: Vec<&str> = keep.iter().map(|n| &*table.columns[*n]).collect();
             let mut rows: Vec<Vec<&str>> = vec![];
             let mut bytes = 0;
-            let mut put = |rows: &mut Vec<Vec<&str>>, first: &mut usize| {
-                let n = rows.len();
+            let mut put = |rows: &mut Vec<Vec<&str>>| {
                 all.push(json!({"rows": {"id": run, "of": of, "columns": columns,
-                    "rows": std::mem::take(rows), "first": *first, "last": false}}));
-                *first += n;
+                    "rows": std::mem::take(rows), "last": false}}));
             };
             for row in &table.rows {
                 let cells: Vec<&str> = (keep.iter())
@@ -259,13 +255,13 @@ fn requests(run: Id, files: &[Table]) -> Vec<Value> {
                     .collect();
                 let size: usize = cells.iter().map(|c| c.len() + 4).sum();
                 if !rows.is_empty() && (rows.len() == ROWS || bytes + size > BYTES) {
-                    put(&mut rows, &mut first);
+                    put(&mut rows);
                     bytes = 0;
                 }
                 bytes += size;
                 rows.push(cells);
             }
-            put(&mut rows, &mut first);
+            put(&mut rows);
         }
     }
     if let Some(last) = all.last_mut() {
@@ -511,7 +507,7 @@ pub fn why_not(s: &State, of: ImportKind, why: ImportWhy, with: Option<&str>) ->
     let with = with.unwrap_or_default();
     let with = match why {
         ImportWhy::KeyHost => HOST.into(),
-        ImportWhy::KeptHere | ImportWhy::BadValue => field_name(s, of, with),
+        ImportWhy::KeptHere | ImportWhy::BadValue | ImportWhy::Second => field_name(s, of, with),
         _ => with.to_owned(),
     };
     words.replace("{{what}}", &with)

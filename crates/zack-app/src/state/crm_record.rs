@@ -205,9 +205,6 @@ const ELSEWHERE: &[&str] = &[
     "next",
     "next_step",
     "next_on",
-    "parent",
-    "industry",
-    "size",
     "linkedin",
 ];
 /// The ones that everybody has of a person, also as long as they are empty.

@@ -1012,7 +1012,8 @@ fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
             db.contact(id)
                 .map_or(t!("overlays.a_contact_you_cannot_see"), |c| c.name.as_str()),
         ),
-        "next" => Some(
+        // The last one waits only where version 1.0 left it.
+        "issue" | "parent" | "next" => Some(
             db.issues
                 .iter()
                 .find(|i| matches(&i.remote))
@@ -1047,7 +1048,6 @@ fn field_of_record<'a>(db: &'a Db, op: &str, field: &'a str) -> Option<&'a str> 
         "domains" => t!("crm_app.field_domains"),
         "emails" => t!("crm_app.field_emails"),
         "from" => t!("crm_app.field_from"),
-        "industry" => t!("crm_app.field_industry"),
         "labels" => t!("crm_app.field_labels"),
         "lead" => t!("crm_app.field_lead"),
         "lifecycle" => t!("crm_app.field_lifecycle"),
@@ -1055,12 +1055,10 @@ fn field_of_record<'a>(db: &'a Db, op: &str, field: &'a str) -> Option<&'a str> 
         "mobile" => t!("crm_app.field_mobile"),
         "no_mail" => t!("crm_app.field_no_mail"),
         "outcome" => t!("crm_app.field_outcome"),
-        "parent" => t!("crm_app.field_parent"),
         "pipeline" => t!("crm_app.field_pipeline"),
         "priority" => t!("actions.priority"),
         "probability" => t!("crm_app.field_probability"),
         "reason" => t!("crm_app.field_reason"),
-        "size" => t!("crm_app.field_size"),
         "stages" => t!("crm_app.field_stages"),
         "to" => t!("crm_app.field_to"),
         "zip" => t!("crm_app.field_zip"),
@@ -1073,7 +1071,7 @@ fn names_in_record(db: &Db, op: &str, field: &str, v: &serde_json::Value) -> Opt
     let name = |id: &str| -> Option<String> {
         let of = |kind| db.record_name(&RecordId::new(kind, id)).map(String::from);
         match field {
-            "companies" | "parent" => of(CrmKind::Company),
+            "companies" => of(CrmKind::Company),
             "contacts" => of(CrmKind::Contact),
             "labels" => {
                 let all = db.labels.iter();
@@ -1090,10 +1088,8 @@ fn names_in_record(db: &Db, op: &str, field: &str, v: &serde_json::Value) -> Opt
         }
     };
     let gone = || t!("crm_app.not_here").to_string();
-    let ids = matches!(
-        field,
-        "companies" | "parent" | "contacts" | "labels" | "pipeline"
-    ) || field == "stage" && op == "deal.save";
+    let ids = matches!(field, "companies" | "contacts" | "labels" | "pipeline")
+        || field == "stage" && op == "deal.save";
     match v {
         Value::String(id) if ids => Some(name(id).unwrap_or_else(gone)),
         Value::Array(all) if ids && !all.is_empty() => {
@@ -1158,6 +1154,7 @@ fn comparison(
         "scope" => t!("overlays.visibility"),
         "owner" => t!("actions.owner"),
         "issue" => t!("time.issue"),
+        "parent" => t!("linear-lists.parent_issue"),
         "start" => t!("time.start"),
         "end" => t!("time.end"),
         "note" => t!("time.description"),
@@ -1212,9 +1209,6 @@ fn comparison(
             ),
             serde_json::Value::Number(n) if field == "budget_minutes" => {
                 zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
-            }
-            serde_json::Value::String(s) if field == "issue" => {
-                reference(db, "next", s).unwrap_or(s).to_owned()
             }
             serde_json::Value::String(s) if matches!(field, "at" | "start" | "end") => {
                 chrono::DateTime::parse_from_rfc3339(s).map_or_else(
@@ -1324,7 +1318,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "crm.settings" => Some(t!("crm_app.setup").into()),
         "page.save" => name("title").map(String::from),
         "time.save" => name("issue")
-            .and_then(|id| reference(&s.db, "next", id))
+            .and_then(|id| reference(&s.db, "issue", id))
             .or_else(|| name("project").and_then(|id| reference(&s.db, "project", id)))
             .map(|name| t!("time.time_for", name = name)),
         "time.worth" => name("id")
@@ -1575,7 +1569,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.relate" if p.input["relation"] == "blocks" && p.input["remove"] != true => {
                     let target = p.input["to"]
                         .as_str()
-                        .and_then(|id| reference(&s.db, "next", id))
+                        .and_then(|id| reference(&s.db, "issue", id))
                         .unwrap_or(t!("overlays.another_issue"));
                     t!("overlays.block", target = target)
                 }

@@ -4,12 +4,12 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
-use zack_app::state::crm_import::{self, Do as Bring};
+use zack_app::state::crm_import::{self, Do as Bring, why_not};
 use zack_app::state::crm_merge::{self, Do as Merge};
 use zack_app::state::{Act, Overlay, Screen, State, ToastAct};
 use zack_app::sync::No;
 use zack_app::{keys, views};
-use zack_proto::ImportKind;
+use zack_proto::{ImportKind, ImportWhy};
 
 struct Ui(Runtime<State>);
 impl Ui {
@@ -265,6 +265,27 @@ fn what_was_only_looked_at_does_not_come_back() {
     assert_eq!((&sent["id"], &sent["step"]), (&json!(id), &json!("undo")));
 }
 
+/// The server has more reasons with every version. Each one needs words here, and names a field as the
+/// window calls it.
+#[test]
+fn every_reason_has_a_sentence() {
+    let ui = at_import();
+    for why in ImportWhy::ALL {
+        let said = why_not(ui.s(), ImportKind::Contact, *why, Some("phone"));
+        assert!(
+            said.ends_with('.') && !said.contains("{{"),
+            "{why:?}: {said}"
+        );
+    }
+    let second = why_not(
+        ui.s(),
+        ImportKind::Contact,
+        ImportWhy::Second,
+        Some("phone"),
+    );
+    assert!(second.contains("Phone"), "{second}");
+}
+
 #[test]
 fn a_refusal_stands_there_and_a_lost_word_goes_again_as_it_was() {
     let mut ui = at_import();
@@ -327,21 +348,16 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
     let shape: Vec<_> = (parts.iter())
         .map(|p| {
             let rows = p["rows"].as_array().unwrap().len();
-            (
-                p["of"].as_str().unwrap(),
-                p["first"].as_u64().unwrap(),
-                rows,
-                p["last"] == true,
-            )
+            (p["of"].as_str().unwrap(), rows, p["last"] == true)
         })
         .collect();
     assert_eq!(
         shape,
         [
-            ("company", 0, 1, false),
-            ("contact", 0, 500, false),
-            ("contact", 500, 100, false),
-            ("contact", 600, 10, true),
+            ("company", 1, false),
+            ("contact", 500, false),
+            ("contact", 100, false),
+            ("contact", 10, true),
         ]
     );
     // A column in which nobody wrote anything says nothing.
