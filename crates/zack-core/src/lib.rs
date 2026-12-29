@@ -160,7 +160,8 @@ impl Core {
             }
             self.with_tx(principal, envelope, restores).await
         };
-        tokio::time::timeout_at(deadline, work)
+        // The dispatcher holds the largest operation future. Keep it off the caller's stack.
+        tokio::time::timeout_at(deadline, Box::pin(work))
             .await
             .map_err(|_| ErrorCode::Unavailable)?
     }
