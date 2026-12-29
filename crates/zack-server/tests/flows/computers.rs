@@ -59,10 +59,10 @@ impl Terminal {
                     all.extend(&part[..n]);
                     // Windows asks where the cursor is and says nothing before it knows.
                     if !answered && all.windows(4).any(|part| part == b"\x1b[6n") {
-                        let _ = keys.lock().unwrap().write_all(b"\x1b[1;1R");
+                        let _ = held(&keys).write_all(b"\x1b[1;1R");
                         answered = true;
                     }
-                    *log.lock().unwrap() = plain(&String::from_utf8_lossy(&all));
+                    *held(&log) = plain(&String::from_utf8_lossy(&all));
                 }
             }
         });
@@ -74,7 +74,7 @@ impl Terminal {
         (it, log)
     }
     fn press(&self, keys: &str) {
-        let mut input = self.keys.lock().unwrap();
+        let mut input = held(&self.keys);
         input.write_all(keys.as_bytes()).unwrap();
         input.flush().unwrap();
     }
@@ -108,6 +108,26 @@ fn plain(said: &str) -> String {
     }
     out
 }
+/// The number to compare, once all of the question is there. Only the words before it tell where it is:
+/// Windows paints the screen again and jumps to the next line without ending the last one.
+fn number(screen: &str) -> Option<String> {
+    let rest = screen.split_once("show this number:")?.1;
+    let mut words = rest.split_whitespace();
+    let number = format!("{} {}", words.next()?, words.next()?);
+    let digits = number.bytes().filter(u8::is_ascii_digit).count();
+    let whole = number.len() == 7 && digits == 6;
+    (whole && rest.contains("n and Enter: no.")).then_some(number)
+}
+#[test]
+fn a_terminal_of_windows_shows_the_number_too() {
+    let unix = "show this number:\r\n\r\n    740 229\r\n\r\nEnter: yes.\r\nn and Enter: no.";
+    let windows =
+        "show this number:\x1b[9;5H740 229\x1b[11;1HEnter: yes.\x1b[12;1Hn and Enter: no.";
+    for said in [unix, windows] {
+        assert_eq!(number(&plain(said)).as_deref(), Some("740 229"));
+        assert_eq!(number(&plain(&said[..said.len() - 1])), None);
+    }
+}
 /// The same in the shell of each system.
 fn either(unix: &str, powershell: &str) -> String {
     if cfg!(windows) { powershell } else { unix }.to_owned()
@@ -131,14 +151,7 @@ impl Line {
     }
     /// The number to compare. From here on it waits for a key.
     async fn number(&self) -> String {
-        let find = |screen: &str| {
-            let rest = &screen[screen.find("show this number:")?..];
-            let mut lines = rest.lines().map(str::trim);
-            let number = lines.find(|line| line.starts_with(|c: char| c.is_ascii_digit()))?;
-            let number = number.to_owned();
-            rest.contains("n and Enter: no.").then_some(number)
-        };
-        seen(&self.screen, "the number", find).await
+        seen(&self.screen, "the number", number).await
     }
 }
 async fn listen(stack: &Stack, cli: &Cli) -> (Child, Log) {
@@ -166,8 +179,8 @@ impl Computer {
     }
     async fn is_up(&self) {
         let until = Instant::now() + Duration::from_secs(30);
-        while !self.log.lock().unwrap().contains("Listening for") {
-            let log = self.log.lock().unwrap().clone();
+        while !held(&self.log).contains("Listening for") {
+            let log = held(&self.log).clone();
             assert!(Instant::now() < until, "it does not start: {log}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -182,7 +195,7 @@ impl Computer {
         let done = run.success().await;
         // The end of the program can be here before its last words.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let said = said.lock().unwrap().clone();
+        let said = held(&said).clone();
         assert!(done, "{args:?}: {said}");
         said
     }
@@ -235,11 +248,11 @@ impl Computer {
         .await;
         joining.press(if agents { "y\r" } else { "\r" });
         let done = joining.success().await;
-        assert!(done, "{}", log.lock().unwrap());
+        assert!(done, "{}", held(&log));
         assert!(
-            log.lock().unwrap().contains(&format!("ssh {name}.zack")),
+            held(&log).contains(&format!("ssh {name}.zack")),
             "{}",
-            log.lock().unwrap()
+            held(&log)
         );
         let (listener, log) = listen(stack, &cli).await;
         line.shows(&format!("{name} is ready.")).await;
@@ -278,14 +291,8 @@ impl Computer {
     async fn runs(&self, to: &Self, line: &str) -> Output {
         let run = self.ssh(&[], to, line).await.output();
         let run = tokio::time::timeout(Duration::from_secs(60), run).await;
-        run.unwrap_or_else(|_| {
-            panic!(
-                "{line}: {}\n{}",
-                self.log.lock().unwrap(),
-                to.log.lock().unwrap()
-            )
-        })
-        .unwrap()
+        run.unwrap_or_else(|_| panic!("{line}: {}\n{}", held(&self.log), held(&to.log)))
+            .unwrap()
     }
     async fn refused(&self, to: &Self, why: &str) {
         let run = self.runs(to, "echo in").await;
@@ -468,7 +475,7 @@ async fn a_line_opens_a_computer_for_ssh() {
         "an agent opened a computer"
     );
     let (mut allow, said) = a.terminal(&["computer", "allow", "b"]).await;
-    assert!(allow.success().await, "{}", said.lock().unwrap());
+    assert!(allow.success().await, "{}", held(&said));
     seen(&said, "the yes", |said| {
         said.contains("may come to this computer").then_some(())
     })
@@ -697,7 +704,7 @@ async fn a_removed_computer_is_out_at_once() {
     assert!(
         !ended
             .unwrap_or_else(|_| {
-                let logs = [&a, &b, &c].map(|it| it.log.lock().unwrap().clone());
+                let logs = [&a, &b, &c].map(|it| held(&it.log).clone());
                 panic!("the shell still runs after 5 s: {logs:#?}")
             })
             .unwrap()
@@ -809,7 +816,7 @@ async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
     let mut inside = a.cli.command(&echo).await;
     let (mut inside, said) = Terminal::start(inside.env("CLAUDECODE", "1"));
     assert!(!inside.success().await);
-    assert!(!said.lock().unwrap().contains("git version"));
+    assert!(!held(&said).contains("git version"));
 
     // It cannot allow itself in either, also not without `zack`.
     let no = b.cli.run(&["computer", "agents", "on"], "").await;
@@ -951,7 +958,7 @@ async fn nobody_else_is_ever_asked() {
     let names: net::Lookup = {
         let asked = asked.clone();
         Arc::new(move |host| {
-            asked.lock().unwrap().insert(host);
+            held(&asked).insert(host);
             Box::pin(async { Ok(vec![IpAddr::from([127, 0, 0, 1])]) })
         })
     };
@@ -964,7 +971,7 @@ async fn nobody_else_is_ever_asked() {
     let visit =
         tokio::time::timeout(Duration::from_secs(8), endpoint.connect(there, net::ROAD)).await;
     assert!(!visit.is_ok_and(|visit| visit.is_ok()));
-    let asked = asked.lock().unwrap().clone();
+    let asked = held(&asked).clone();
     assert_eq!(asked, BTreeSet::from(["localhost".to_owned()]));
 
     #[cfg(target_os = "linux")]
