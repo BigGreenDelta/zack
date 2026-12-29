@@ -494,7 +494,7 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 /// What a person writes with these is no yes.
-const ORDINARY: [&str; 14] = [
+const ORDINARY: [&str; 19] = [
     "session.beat",
     "project.save",
     "cycle.save",
@@ -502,6 +502,11 @@ const ORDINARY: [&str; 14] = [
     "view.save",
     "contact.save",
     "note.save",
+    "company.save",
+    "deal.save",
+    "crm.save",
+    "crm.merge",
+    "crm.import",
     "time.save",
     "fact.record",
     "request.ask",

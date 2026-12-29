@@ -21,7 +21,9 @@ struct Score {
 }
 impl Score {
     fn add(&mut self, query: &str, page: &str, answer: &str, hits: &[Value]) {
-        let place = hits.iter().position(|h| h["source"]["ref"] == page);
+        let place = hits.iter().position(|h| {
+            h["source"]["ref"] == page || page.starts_with("contact:") && h["source_ref"] == page
+        });
         let excerpt = place.map(|n| hits[n]["excerpt"].as_str().unwrap().replace("**", ""));
         let shown = excerpt.as_deref().is_some_and(|e| e.contains(answer));
         self.of += 1;

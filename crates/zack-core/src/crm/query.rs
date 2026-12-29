@@ -228,6 +228,14 @@ impl<'a> Query<'a> {
     pub fn and(&mut self, condition: impl Into<String>) {
         self.wheres.push(condition.into());
     }
+    /// Another order than the one of a field, like the places on a board. `cast` is its type.
+    pub fn by(&mut self, sql: &str, cast: &'static str) {
+        self.order = vec![Sorted {
+            sql: sql.into(),
+            down: false,
+            cast,
+        }];
+    }
     /// Nothing happened with it for so many days. One where nothing ever did counts from its first.
     pub fn quiet(&mut self, days: u32) {
         let (a, now, days) = (self.alias, self.setup.now, i64::from(days) * 24);

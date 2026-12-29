@@ -145,6 +145,7 @@ pub enum EntityKind {
     Actor,
     Comment,
     Contact,
+    ContactNote,
     Company,
     Deal,
 }

@@ -1,0 +1,211 @@
+//! What a person wrote by hand stays, and what a save changed can be put back.
+use crate::Tx;
+use crate::access::{Viewer, db, json, object, refuse};
+use serde_json::{Map, Value};
+use zack_proto::{ErrorCode::*, *};
+
+/// What a save does not take, because Zack says it.
+const SAID: [&str; 10] = [
+    "id",
+    "rev",
+    "creator",
+    "created",
+    "author",
+    "source",
+    "last",
+    "contacted",
+    "stage_since",
+    "closed",
+];
+/// Whom a record is for and whether it is there have rules of their own, and so does the place on a
+/// board. Nobody writes them by hand.
+const APART: [&str; 3] = ["scope", "archived", "position"];
+
+/// The names of the fields that differ, own ones as `fields.key`, and whether there was a value.
+fn changed(before: &Value, after: &Value) -> Vec<(String, bool)> {
+    let none = Map::new();
+    let of = |v: &Value| {
+        let all = v.as_object().unwrap_or(&none);
+        let mut flat: Map<String, Value> = Map::new();
+        for (name, value) in all.iter().filter(|(_, v)| !v.is_null()) {
+            match value.as_object().filter(|_| name == "fields") {
+                Some(own) => flat.extend(own.iter().map(|(k, v)| (format!("fields.{k}"), v.clone()))),
+                None => drop(flat.insert(name.clone(), value.clone())),
+            }
+        }
+        flat.retain(|name, _| !SAID.contains(&&**name) && !APART.contains(&&**name));
+        flat
+    };
+    let (before, after) = (of(before), of(after));
+    let mut names: Vec<_> = before
+        .iter()
+        .filter(|(name, value)| after.get(*name) != Some(value))
+        .map(|(name, _)| (name.clone(), true))
+        .collect();
+    let new = after.keys().filter(|name| !before.contains_key(*name));
+    names.extend(new.map(|name| (name.clone(), false)));
+    names
+}
+
+/// The fields of the record that people wrote, once this save is done. An agent fills blanks. It
+/// replaces what a person wrote only with `told`. `before` is the record as it was, or what a new
+/// one starts with. `derived` names what follows from another field and is nobody's word.
+pub(crate) async fn by_hand<T: serde::Serialize>(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    (kind, id): (&str, Id),
+    (before, after): (&Value, &T),
+    told: bool,
+    derived: &[&str],
+) -> Result<Vec<String>, ErrorCode> {
+    let table = match kind {
+        "contact" => "contacts",
+        "company" => "companies",
+        "deal" => "deals",
+        _ => return Err(Unavailable),
+    };
+    let mut changed = changed(before, &json(after)?);
+    changed.retain(|(name, _)| !derived.contains(&&**name));
+    let held: Option<Vec<String>> = sqlx::query_scalar(&format!(
+        "SELECT by_hand FROM {table} WHERE workspace_id=$1 AND id=$2"
+    ))
+    .bind(viewer.workspace)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut held = held.unwrap_or_default();
+    if viewer.human {
+        for (name, _) in changed {
+            if !held.contains(&name) {
+                held.push(name);
+            }
+        }
+        held.sort();
+        return Ok(held);
+    }
+    let replaced: Vec<String> = changed
+        .into_iter()
+        .filter(|(_, had)| *had)
+        .map(|(name, _)| name)
+        .collect();
+    if told || replaced.is_empty() || undoing(tx).await? {
+        return Ok(held);
+    }
+    // Deals always had `by_hand`. What only followed from a save is in their history as well, and it
+    // is nobody's word.
+    let old = match kind {
+        "deal" => vec![],
+        _ => spoken(tx, viewer.workspace, &object(kind, id), &replaced).await?,
+    };
+    let theirs: Vec<&str> = replaced
+        .iter()
+        .filter(|name| held.contains(name) || old.contains(name))
+        .map(String::as_str)
+        .collect();
+    if theirs.is_empty() {
+        return Ok(held);
+    }
+    Err(refuse(
+        InvalidTransition,
+        format!("A person wrote this by hand: {}.", theirs.join(", ")),
+        "Leave these fields out. Only if a person told you to replace them, send told: true.",
+    ))
+}
+/// Whether this write takes an event back. What it puts there was there before.
+async fn undoing(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar("SELECT COALESCE(current_setting('zack.undo',true),'')<>''")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+/// Those of the fields that a person changed last. Records from before `by_hand` know it only from
+/// their history.
+async fn spoken(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    record: &Ref,
+    fields: &[String],
+) -> Result<Vec<String>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT field FROM (SELECT DISTINCT ON (c->>'field') c->>'field' AS field,a.kind='human' AS person
+           FROM audit_events e JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
+           CROSS JOIN LATERAL jsonb_array_elements(e.safe_changes) c
+           WHERE e.workspace_id=$1 AND e.subjects @> ARRAY[$2] AND c->>'subject'=$2 AND c->>'field'=ANY($3)
+           ORDER BY c->>'field',e.sync_seq DESC) last WHERE person",
+    )
+    .bind(workspace)
+    .bind(record.to_string())
+    .bind(fields)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// The save that puts the changed fields of a contact, a company, a deal or a note back. `now` is the
+/// record as it is and `old` with those fields as they were. It names nothing else.
+pub(crate) fn put_back(now: &Value, old: &Value, changes: &[Change]) -> Value {
+    let mut save = serde_json::json!({"id": now["id"], "expected": now["rev"]});
+    for change in changes {
+        let field = &*change.field;
+        // The first contact of a note follows from what the note is about.
+        if SAID.contains(&field) || field == "contact" {
+            continue;
+        }
+        let value = old.get(field).filter(|v| !v.is_null());
+        save[field] = match (field, value) {
+            ("fields", old) => {
+                let old = old.and_then(Value::as_object).cloned();
+                let mut patch = old.unwrap_or_default();
+                for key in now[field].as_object().into_iter().flat_map(Map::keys) {
+                    patch.entry(key).or_insert(Value::Null);
+                }
+                patch.into()
+            }
+            (_, Some(old)) => old.clone(),
+            ("emails" | "domains" | "companies" | "contacts" | "labels", None) => {
+                Value::Array(vec![])
+            }
+            ("no_mail" | "pinned" | "archived", None) => false.into(),
+            (_, None) => Value::Null,
+        };
+    }
+    save
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_change_is_named_down_to_the_own_field() {
+        let before = json!({"id":"a","rev":"1","name":"Anna","phone":"1","fields":{"size":3,"tone":"dark"}});
+        let after = json!({"id":"a","rev":"2","name":"Anna","email":"a@example.com","last":"x","archived":true,
+            "fields":{"size":4,"tone":"dark","shop":true}});
+        let mut names = changed(&before, &after);
+        names.sort();
+        let want = [
+            ("email", false),
+            ("fields.shop", false),
+            ("fields.size", true),
+            ("phone", true),
+        ];
+        assert_eq!(names, want.map(|(name, had)| (name.to_owned(), had)));
+    }
+    #[test]
+    fn putting_back_clears_what_was_not_there() {
+        let now = json!({"id":"a","rev":"4","emails":["x"],"phone":"1","no_mail":true,"fields":{"size":4,"shop":true}});
+        let old = json!({"id":"a","rev":"4","phone":"2","fields":{"size":3}});
+        let changes = ["emails", "phone", "no_mail", "fields", "last"].map(|field| Change {
+            subject: object("contact", Id::nil()),
+            field: field.into(),
+            before: None,
+            after: None,
+        });
+        assert_eq!(
+            put_back(&now, &old, &changes),
+            json!({"id":"a","expected":"4","emails":[],"phone":"2","no_mail":false,"fields":{"size":3,"shop":null}})
+        );
+    }
+}

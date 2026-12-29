@@ -1481,7 +1481,7 @@ async fn as_first_released(pool: &PgPool) {
          DELETE FROM requests; DELETE FROM proposals WHERE kind='suggestion'; DELETE FROM legacy_records;
          DELETE FROM contact_notes; DELETE FROM contacts; DELETE FROM link_mentions WHERE kind='contact'; DELETE FROM search_sources WHERE kind='contact';
          CREATE TEMP TABLE gone ON COMMIT DROP AS SELECT e.id FROM memory_entities e
-            WHERE e.kind='contact' OR (e.kind='comment' AND NOT EXISTS (SELECT FROM comments c WHERE c.id=e.object_id))
+            WHERE e.kind IN ('contact','contact_note') OR (e.kind='comment' AND NOT EXISTS (SELECT FROM comments c WHERE c.id=e.object_id))
                OR (e.kind='fact' AND NOT EXISTS (SELECT FROM memory_facts f WHERE f.id=e.object_id));
          DELETE FROM search_documents WHERE entity_id IN (SELECT id FROM gone);
          DELETE FROM memory_edges WHERE from_id IN (SELECT id FROM gone) OR to_id IN (SELECT id FROM gone);
