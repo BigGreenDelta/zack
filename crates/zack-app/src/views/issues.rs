@@ -695,6 +695,23 @@ fn progress(s: &State, i: &Issue) -> Option<El> {
     Some(low(e))
 }
 
+fn github_byline(t: &Tokens, i: &Issue) -> Option<El> {
+    if i.draft {
+        return None;
+    }
+    let login = zack_i18n::github::opened_by(&i.desc)?;
+    Some(
+        row()
+            .gap(4.0)
+            .items_center()
+            .min_w(0.0)
+            .max_w(130.0)
+            .shrink()
+            .child(crate::marks::one(&["github"], 13.0, t.ink3).label("GitHub"))
+            .child(cut(login, META, t.ink3).label(t!("issues.by", who = login))),
+    )
+}
+
 pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     let t = &s.t;
     let (cur, sel) = (s.cur == i.id, s.sel.contains(&i.id));
@@ -751,6 +768,8 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
             META,
             t.ink3,
         )));
+    } else if roomy {
+        e = e.children(github_byline(t, i));
     }
     if !tight {
         e = e.children(progress(s, i));
@@ -1219,6 +1238,7 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
                 .child(number(t, i, META, t.ink3))
                 .children(lock(t, i.private))
                 .children(questions(s, i))
+                .children(github_byline(t, i))
                 .child(gap())
                 .child(badge(s, &i.who)),
         )
