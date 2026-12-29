@@ -16,6 +16,7 @@ use zack_proto::nudge::Nudge;
 
 pub mod adding;
 pub(crate) mod caret;
+pub mod clips;
 pub mod contacts;
 mod drafts;
 mod flick;
@@ -368,6 +369,7 @@ pub enum Act {
     LookFolder,
     Sounds,
     PeopleFirst,
+    Clip(clips::Clip),
     Team,
     Mini,
     Undo {
@@ -571,6 +573,7 @@ pub struct State {
     pub wiki: wiki::Wiki,
     pub house: house::Form,
     pub adding: Adding,
+    pub clips: clips::Clips,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
@@ -1293,6 +1296,9 @@ impl State {
             return self.warn("Select a key first.", ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
+            return;
+        }
+        if self.clips_first(&ask, choice, text.as_deref()) {
             return;
         }
         let next = self.next_item(id);
@@ -2309,6 +2315,7 @@ impl State {
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
             Act::Adding(add) => self.add_with(add, tx),
+            Act::Clip(clip) => self.clip_with(clip, tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2485,6 +2492,8 @@ impl State {
             tx.instant();
             changed = true;
         }
+        changed |= self.clips_there();
+        changed |= self.look_at_files();
         changed |= self.finish_fields();
         self.keep_typing();
         self.offer_dialog();
@@ -2590,7 +2599,11 @@ impl State {
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
-                sync::News::File(page, moved) => self.file_moved(page, moved),
+                sync::News::File(id, moved) => {
+                    if let Some(moved) = self.clip_moved(id, moved) {
+                        self.file_moved(id, moved);
+                    }
+                }
                 sync::News::Link {
                     offline,
                     queued,
@@ -3529,6 +3542,8 @@ impl State {
                     rev: "0".into(),
                 };
                 let ask = Ask {
+                    pick: Default::default(),
+                    files: vec![],
                     facts: vec![],
                     minutes: None,
                     id: match issue {
@@ -4142,6 +4157,7 @@ impl State {
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),
             Act::Adding(a) => self.add(a),
+            Act::Clip(clip) => self.clip(clip),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault

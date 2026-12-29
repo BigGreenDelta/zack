@@ -79,6 +79,7 @@ pub(super) fn card(
         .filter(|_| kind == "issue")
         .and_then(|x| x.data["number"].as_u64());
     Some(Ask {
+        files: vec![],
         id: r.id.clone(),
         issue: number.map(|n| format!("Z-{n}")).unwrap_or_default(),
         kind: AskKind::Proposal,

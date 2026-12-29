@@ -3440,6 +3440,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         };
         let snoozed = ahead(&d["snoozed_until"]).is_some();
         let ask = Ask {
+            files: hung(&d["files"], &person),
             id: r.id.clone(),
             issue: number(&d["issue"]),
             kind,
@@ -3493,6 +3494,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }
         let at = clock(&d["expires_at"]).unwrap_or_default();
         let ask = Ask {
+            files: vec![],
             id: format!("backlog-{}", r.id),
             issue: number(&json!(r.id)),
             kind: AskKind::Backlog,
@@ -3759,6 +3761,24 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
 
 /// The card of finished work: what the agent left, its proof with whose word that is, and where the
 /// work can be looked at.
+/// The files on a request. What this app does not understand is left out.
+fn hung(files: &Value, person: &impl Fn(&Value) -> String) -> Vec<Hung> {
+    let one = |f: &Value| {
+        Some(Hung {
+            id: f["id"].as_str()?.parse().ok()?,
+            name: f["name"].as_str()?.to_owned(),
+            mime: f["mime"].as_str().unwrap_or_default().to_owned(),
+            size: f["size"].as_u64().unwrap_or_default(),
+            by: person(&f["by"]),
+        })
+    };
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .collect()
+}
 fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let changes = || card["changes"].as_array().into_iter().flatten();
@@ -3794,6 +3814,8 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         facts.push(("Pull request", label, text(&pr["url"])));
     }
     Ask {
+        pick: Default::default(),
+        files: vec![],
         id: text(&card["id"]),
         issue: i.id.clone(),
         kind: AskKind::Review,

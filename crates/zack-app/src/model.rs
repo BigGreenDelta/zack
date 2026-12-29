@@ -533,6 +533,8 @@ pub struct Ask {
     pub pick: Pick,
     /// Only for a suggestion.
     pub suggested: Option<Suggested>,
+    /// What hangs on it, from whoever asks and from whoever answers.
+    pub files: Vec<Hung>,
     pub keys: Vec<KeyAsk>,
     /// Facts of finished work: name, value, and whose word it is or where it leads.
     pub facts: Vec<(&'static str, String, String)>,
@@ -549,6 +551,24 @@ impl Ask {
             self.kind,
             AskKind::Proposal | AskKind::Notice | AskKind::Backlog
         )
+    }
+}
+
+/// A file on a question. The bytes are on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hung {
+    pub id: zack_proto::Id,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub by: String,
+}
+impl Hung {
+    /// Whether the card shows it as it is. Everything else has a name to press.
+    pub fn picture(&self) -> bool {
+        const LARGE: u64 = 12 * 1024 * 1024;
+        let kinds = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+        kinds.contains(&&*self.mime) && self.size <= LARGE
     }
 }
 

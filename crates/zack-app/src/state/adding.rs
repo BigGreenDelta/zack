@@ -93,7 +93,8 @@ fn opens(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .unwrap_or_default();
     [
-        "pdf", "docx", "odt", "rtf", "txt", "md", "pptx", "odp", "epub",
+        "pdf", "docx", "odt", "rtf", "txt", "md", "pptx", "odp", "epub", "png", "jpg", "jpeg",
+        "gif", "webp", "mp4", "webm", "mov",
     ]
     .contains(&&*end.to_ascii_lowercase())
 }
@@ -225,6 +226,8 @@ impl State {
             Moved::Fetched(Ok(path)) => return self.adding.fetched = Some(path),
             Moved::Fetched(Err(why)) => return self.warn(why, ToastAct::None),
             Moved::Kept(kept) => kept,
+            // Those belong to a question.
+            Moved::Hung(_) | Moved::Seen(_) => return,
         };
         let here = |i: &Item| matches!(&i.stage, Stage::Going(id, _) if *id == page);
         let Some(at) = self.adding.items.iter().position(here) else {

@@ -260,7 +260,7 @@ fn app(s: &State) -> Vec<Row> {
     }
     let theme = Act::ThemePicker;
     let people = match s.people {
-        true => "Inbox: in the order it came",
+        true => "Inbox: what holds up the most first",
         false => "Inbox: people first",
     };
     let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });

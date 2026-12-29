@@ -165,6 +165,8 @@ fn card(db: &Db, a: &Ask) -> Card {
         key,
         collection,
         opts,
+        pick,
+        files,
         keys,
         facts,
         minutes,
@@ -189,6 +191,11 @@ fn card(db: &Db, a: &Ask) -> Card {
     target.as_ref().map(Value::to_string).hash(&mut h);
     for o in opts {
         (&o.label, &o.note).hash(&mut h);
+    }
+    (pick.least, pick.most).hash(&mut h);
+    // What the person adds to the answer themselves is no news to them.
+    for f in files.iter().filter(|f| f.by != db.me) {
+        (&f.id, &f.name, f.size).hash(&mut h);
     }
     for k in keys {
         (&k.name, &k.right).hash(&mut h);

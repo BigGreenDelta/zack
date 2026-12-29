@@ -8,12 +8,22 @@ use zack_proto::original;
 pub(super) enum Ask {
     Keep(Id, String, Vec<u8>),
     Fetch(Id),
+    /// Puts a file on a request: its own ID, that of the request, its name.
+    Hang(Id, Id, String, Vec<u8>),
+    /// Takes it off again.
+    Drop(Id),
+    /// A file of a request, into the folder for downloads.
+    Load(Id),
+    /// A picture of a request, for the card.
+    See(Id),
 }
 /// How it ended. A sentence says why not.
 pub enum Moved {
     Kept(Result<(), String>),
     /// Where it is on this computer now.
     Fetched(Result<PathBuf, String>),
+    Hung(Result<(), String>),
+    Seen(Result<Vec<u8>, String>),
 }
 
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
@@ -27,6 +37,18 @@ impl Handle {
     pub fn fetch_file(&self, page: Id) {
         let _ = self.files.send(Ask::Fetch(page));
     }
+    pub fn hang_file(&self, id: Id, request: Id, name: String, bytes: Vec<u8>) {
+        let _ = self.files.send(Ask::Hang(id, request, name, bytes));
+    }
+    pub fn drop_file(&self, id: Id) {
+        let _ = self.files.send(Ask::Drop(id));
+    }
+    pub fn load_file(&self, id: Id) {
+        let _ = self.files.send(Ask::Load(id));
+    }
+    pub fn see_file(&self, id: Id) {
+        let _ = self.files.send(Ask::See(id));
+    }
 }
 
 pub(super) async fn run(
@@ -37,18 +59,49 @@ pub(super) async fn run(
 ) {
     while let Some(ask) = asks.recv().await {
         let login = logins.borrow().clone();
-        let page = match &ask {
-            Ask::Keep(page, ..) | Ask::Fetch(page) => *page,
+        let id = match &ask {
+            Ask::Keep(id, ..) | Ask::Hang(id, ..) => *id,
+            Ask::Fetch(id) | Ask::Drop(id) | Ask::Load(id) | Ask::See(id) => *id,
         };
+        let away = || Err(AWAY.to_owned());
         let moved = match (login, ask) {
-            (None, Ask::Keep(..)) => Moved::Kept(Err(AWAY.into())),
-            (None, Ask::Fetch(_)) => Moved::Fetched(Err(AWAY.into())),
+            // It hangs on a question that is still open. Nobody waits for this.
+            (None, Ask::Drop(_)) => continue,
+            (None, Ask::Keep(..)) => Moved::Kept(away()),
+            (None, Ask::Hang(..)) => Moved::Hung(away()),
+            (None, Ask::See(_)) => Moved::Seen(Err(AWAY.into())),
+            (None, Ask::Fetch(_) | Ask::Load(_)) => Moved::Fetched(Err(AWAY.into())),
             (Some(login), Ask::Keep(page, name, bytes)) => {
-                Moved::Kept(keep(&login, &http, page, &name, bytes).await)
+                let to = format!("{}?name={}", original::path(page), original::escaped(&name));
+                Moved::Kept(keep(&login, &http, &to, bytes).await)
             }
-            (Some(login), Ask::Fetch(page)) => Moved::Fetched(fetch(&login, &http, page).await),
+            (Some(login), Ask::Hang(id, on, name, bytes)) => {
+                let name = original::escaped(&name);
+                let to = format!("{}?subject=request&id={on}&name={name}", attached(id));
+                Moved::Hung(keep(&login, &http, &to, bytes).await)
+            }
+            (Some(login), Ask::Drop(id)) => {
+                let to = attached(id);
+                if let Ok(url) = login.url(&to) {
+                    let r = login.sign(http.delete(url), "DELETE", &to, &[]);
+                    if let Err(e) = answer(r).await {
+                        tracing::info!("a file stays on its question: {e}");
+                    }
+                }
+                continue;
+            }
+            (Some(login), Ask::See(id)) => {
+                let got = bring(&login, &http, &attached(id)).await;
+                Moved::Seen(got.map(|(_, bytes)| bytes))
+            }
+            (Some(login), Ask::Fetch(id)) => {
+                Moved::Fetched(fetch(&login, &http, &original::path(id)).await)
+            }
+            (Some(login), Ask::Load(id)) => {
+                Moved::Fetched(fetch(&login, &http, &attached(id)).await)
+            }
         };
-        tell(News::File(page, moved));
+        tell(News::File(id, moved));
     }
 }
 
@@ -73,32 +126,43 @@ async fn answer(r: reqwest::RequestBuilder) -> Result<reqwest::Response, String>
 async fn keep(
     login: &Login,
     http: &reqwest::Client,
-    page: Id,
-    name: &str,
+    target: &str,
     bytes: Vec<u8>,
 ) -> Result<(), String> {
-    let target = format!("{}?name={}", original::path(page), original::escaped(name));
-    let r = login.sign(http.put(login.url(&target)?), "PUT", &target, &bytes);
+    let r = login.sign(http.put(login.url(target)?), "PUT", target, &bytes);
     let r = r.header("Content-Type", "application/octet-stream");
     answer(r.body(bytes)).await.map(|_| ())
 }
-async fn fetch(login: &Login, http: &reqwest::Client, page: Id) -> Result<PathBuf, String> {
-    let target = original::path(page);
-    let r = login.sign(http.get(login.url(&target)?), "GET", &target, &[]);
+/// A file of a request on the server.
+fn attached(id: Id) -> String {
+    format!("/attachments/{id}")
+}
+/// Its name, as the server says it, and its bytes.
+async fn bring(
+    login: &Login,
+    http: &reqwest::Client,
+    target: &str,
+) -> Result<(String, Vec<u8>), String> {
+    let r = login.sign(http.get(login.url(target)?), "GET", target, &[]);
     let mut r = answer(r).await?;
     let named = r.headers().get("content-disposition");
     let named = named.and_then(|v| v.to_str().ok()?.split_once("filename*=UTF-8''"));
     let name = named.map(|n| plain(n.1)).unwrap_or_default();
-    // The name comes from somewhere else. It must not lead out of the folder or start a program.
-    if !original::is_name(&name) || original::kind(&name).is_none() {
-        return Err("The server does not have this file.".into());
-    }
     let mut bytes = vec![];
     while let Some(piece) = r.chunk().await.map_err(|_| AWAY.to_owned())? {
         bytes.extend_from_slice(&piece);
         if bytes.len() > original::MOST {
             return Err("This file is too large.".into());
         }
+    }
+    Ok((name, bytes))
+}
+async fn fetch(login: &Login, http: &reqwest::Client, target: &str) -> Result<PathBuf, String> {
+    let (name, bytes) = bring(login, http, target).await?;
+    // The name comes from somewhere else. It must not lead out of the folder or start a program.
+    let known = original::kind(&name).is_some() || crate::state::clips::known(&name);
+    if !original::is_name(&name) || !known {
+        return Err("The server does not have this file.".into());
     }
     put(&downloads(), &name, &bytes).map_err(|e| format!("Not saved: {e}"))
 }

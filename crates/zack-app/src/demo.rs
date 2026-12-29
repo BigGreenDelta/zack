@@ -916,6 +916,8 @@ fn issues() -> Vec<Issue> {
 fn inbox() -> Vec<Ask> {
     vec![
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i1"),
@@ -954,6 +956,8 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i2"),
@@ -990,6 +994,8 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i3"),
@@ -1026,6 +1032,8 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i4"),
