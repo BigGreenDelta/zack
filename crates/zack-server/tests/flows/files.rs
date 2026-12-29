@@ -131,3 +131,44 @@ async fn mcp_files_stay_inline_and_require_the_right_tool() {
     assert_eq!(reply["data"]["data"], STANDARD.encode([3; 3072]));
     assert!(reply.get("file").is_none());
 }
+
+#[tokio::test]
+async fn downloads_stop_when_the_parent_closes_between_parts() {
+    use futures_util::StreamExt;
+
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (_, email) = lab.human("jo", "member").await;
+    let other = lab.sign_in(&email).await;
+    let n = zack_proto::FILE_PART;
+    let first = json!({"name":"sample","last":false,"data":STANDARD.encode(vec![7; n as usize])});
+    let added = lab
+        .browser_op(&cookie, "file.add", &first)
+        .await
+        .is(200)
+        .json();
+    let id = added["data"]["id"].as_str().unwrap();
+    let last = json!({"id":id,"offset":n,"last":true,"data":"AQ=="});
+    let file = lab
+        .browser_op(&cookie, "file.add", &last)
+        .await
+        .is(200)
+        .json();
+    let issue = Id::new_v4();
+    let input = json!({"id":issue,"mode":"commit","fields":{"title":"Large","body":file["data"]["markdown"]}});
+    lab.browser_op(&cookie, "issue.create", &input)
+        .await
+        .is(200);
+    let request = Request::get(format!("/api/v1/files/{id}"))
+        .header(header::COOKIE, other)
+        .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))))
+        .body(Body::empty())
+        .unwrap();
+    let reply = lab.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    let mut stream = reply.into_body().into_data_stream();
+    assert_eq!(stream.next().await.unwrap().unwrap().len(), n as usize);
+    let hide = json!({"id":issue,"expected":"1","patch":{"scope":"private"}});
+    lab.browser_op(&cookie, "issue.update", &hide).await.is(200);
+    assert!(stream.next().await.unwrap().is_err());
+}

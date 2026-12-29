@@ -89,6 +89,13 @@ async fn files_follow_comments_and_current_page_text() {
         text(&page, "2", "draft", s(&upload["markdown"]), "workspace"),
     )
     .await;
+    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
+    // The original connection also spent its right to attach on the first save.
+    w.issue_with(
+        w.ada,
+        json!({"title":"Another copy","body":upload["markdown"]}),
+    )
+    .await;
     assert_eq!(w.err(w.bob, "file.get", get).await, NotFound);
 }
 

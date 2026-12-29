@@ -142,7 +142,7 @@ pub(crate) async fn attach(
         links.parent = format!("proposal:{id}");
     }
     sqlx::query(
-        "UPDATE files SET parents=ARRAY[$4::text]
+        "UPDATE files SET parents=ARRAY[$4::text],upload_connection=NULL
          WHERE workspace_id=$1 AND created_by=$2 AND upload_connection=$3
          AND id=ANY($5) AND complete AND deleted_at IS NULL AND parents='{}'",
     )
