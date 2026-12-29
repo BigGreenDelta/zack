@@ -248,7 +248,7 @@ async fn page(
         main += &talk(&said, path, before, |one| {
             let mine = one.link == Some(grant.id);
             let who = if mine {
-                t!("rooms.you").into()
+                t!("rooms.you_guest").into()
             } else {
                 cut(&one.who, 80)
             };

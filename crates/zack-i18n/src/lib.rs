@@ -39,7 +39,7 @@ pub fn tag() -> &'static str {
 pub fn worded(en: &str) -> Cow<'_, str> {
     static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
         // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
-        let known = KEYS.iter().filter(|k| !is_own(k));
+        let known = KEYS.iter().filter(|k| !is_own(k) && !k.starts_with(TOLD));
         let (card, rest): (Vec<_>, Vec<_>) = known.partition(|k| k.starts_with("card."));
         let mut all = HashMap::new();
         for name in card.into_iter().chain(rest) {
@@ -78,9 +78,12 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "rights.ask_until"),
         Key::named(KEYS, "rights.ask"),
         Key::named(KEYS, "rights.look_until"),
+        Key::named(KEYS, "rights.look_days"),
         Key::named(KEYS, "rights.look"),
         Key::named(KEYS, "rights.work_until"),
+        Key::named(KEYS, "rights.work_days"),
         Key::named(KEYS, "rights.work"),
+        Key::named(KEYS, "rights.folder"),
         Key::named(KEYS, "rights.and_their_agents"),
         Key::named(KEYS, "access.agent_of"),
         Key::named(KEYS, "access.as_administrator"),
@@ -131,6 +134,22 @@ fn places<'a>(sentence: &'a str, en: &'a str) -> Option<Vec<(&'a str, &'a str)>>
         rest = left;
     }
     rest.is_empty().then_some(found)
+}
+
+/// The sentences and words of `zack_proto::history`, with its `{slots}`.
+const TOLD: &str = "history.";
+pub fn told(english: &'static str) -> &'static str {
+    static HISTORY: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
+        let told = KEYS.iter().filter(|name| name.starts_with(TOLD));
+        let keys = told.map(|name| Key::named(KEYS, name));
+        keys.map(|k| (I18N.text_in(0, k), k)).collect()
+    });
+    match now() {
+        0 => english,
+        other => HISTORY
+            .get(english)
+            .map_or(english, |k| I18N.text_in(other, *k)),
+    }
 }
 
 /// The words of a card or a comment that Zack writes itself, for a person. They are kept and sent in

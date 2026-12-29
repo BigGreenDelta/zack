@@ -230,7 +230,7 @@ async fn the_page_of_the_customer_says_who_asks_and_uses_nothing_up() {
         "Dann schließen Sie diese Seite.",
         "Was er sieht, geht an einen KI-Anbieter.",
         "Bildschirm zeigen, 30 Minuten",
-        "Mit Safari geht es nicht.",
+        "In Safari funktioniert es nicht.",
     ];
     for _ in 0..3 {
         let page = desk.guest(&link, "de-DE,de;q=0.9").await.is(200);
@@ -804,7 +804,7 @@ async fn ended_page_does_not_claim_nothing_stored_after_ai_looked() {
         (
             "de",
             "Zack speichert keine Bildschirmbilder.",
-            "bei dessen Anbieter bleiben",
+            "bei ihm und bei seinem Anbieter",
         ),
         (
             "en",
