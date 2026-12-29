@@ -137,6 +137,27 @@ struct Stack {
     pool: PgPool,
     http: reqwest::Client,
     cookie: String,
+    /// What the server was started with, for the next start.
+    env: Vec<(&'static str, String)>,
+}
+/// Starts the server and waits until it says where it listens.
+async fn serve(env: &[(&'static str, String)]) -> (Child, Log, String) {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let log = Log::default();
+    follow(server.stdout.take().unwrap(), log.clone());
+    follow(server.stderr.take().unwrap(), log.clone());
+    let address = seen(&log, "the server address", |log| {
+        after(&log[log.find("listening")?..], "address=")
+    })
+    .await;
+    (server, log, address)
 }
 impl Stack {
     async fn new() -> Self {
@@ -160,33 +181,20 @@ impl Stack {
         let runtime = format!("{admin}{mark}options[role]=zack_runtime");
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         proxy.set_nonblocking(true).unwrap();
-        let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
-            .env_clear()
-            .env(
-                "HTTPS_PROXY",
-                format!("http://{}", proxy.local_addr().unwrap()),
-            )
-            .env("DATABASE_URL", &runtime)
-            .env("MIGRATION_DATABASE_URL", &admin)
-            .env("MIGRATIONS_DIR", &migrations)
-            .env("ZACK_WORKSPACE_ID", ws.to_string())
-            .env("ZACK_REQUEST_SECRET_KEY", keys::b64(&keys::random::<32>()))
+        let through = format!("http://{}", proxy.local_addr().unwrap());
+        let env = vec![
+            ("HTTPS_PROXY", through),
+            ("DATABASE_URL", runtime),
+            ("MIGRATION_DATABASE_URL", admin),
+            ("MIGRATIONS_DIR", migrations.display().to_string()),
+            ("ZACK_WORKSPACE_ID", ws.to_string()),
+            ("ZACK_REQUEST_SECRET_KEY", keys::b64(&keys::random::<32>())),
             // Sign-in codes go to the log instead of a mail provider.
-            .env("ZACK_DEV_MODE", "1")
-            .env("ZACK_BIND_ADDR", "127.0.0.1:0")
-            .env("NO_COLOR", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let log = Log::default();
-        follow(server.stdout.take().unwrap(), log.clone());
-        follow(server.stderr.take().unwrap(), log.clone());
-        let address = seen(&log, "the server address", |log| {
-            after(&log[log.find("listening")?..], "address=")
-        })
-        .await;
+            ("ZACK_DEV_MODE", "1".into()),
+            ("ZACK_BIND_ADDR", "127.0.0.1:0".into()),
+            ("NO_COLOR", "1".into()),
+        ];
+        let (server, log, address) = serve(&env).await;
         let mut stack = Self {
             server,
             log,
@@ -200,11 +208,23 @@ impl Stack {
                 .build()
                 .unwrap(),
             cookie: String::new(),
+            env,
         };
         stack.get("/api/health").await.is(200);
         // The first person of an empty development workspace becomes its owner.
         stack.cookie = stack.session(OWNER).await;
         stack
+    }
+    /// Ends the server and starts it again at the same address.
+    async fn restart(&mut self) {
+        let pid = self.server.id().unwrap().to_string();
+        let sent = Command::new("kill").args(["-TERM", &pid]).status().await;
+        assert!(sent.unwrap().success());
+        self.server.wait().await.unwrap();
+        let address = self.origin.strip_prefix("http://").unwrap().to_owned();
+        self.env.retain(|(name, _)| *name != "ZACK_BIND_ADDR");
+        self.env.push(("ZACK_BIND_ADDR", address));
+        (self.server, self.log, _) = serve(&self.env).await;
     }
     /// A new browser session of the person with this address.
     async fn session(&self, email: &str) -> String {
@@ -1446,6 +1466,9 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
 
 #[path = "desktop/contacts.rs"]
 mod contacts;
+
+#[path = "flows/computers.rs"]
+mod computers;
 
 #[path = "desktop/wiki.rs"]
 mod wiki;

@@ -13,6 +13,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
 - `GET /api/v1/runner?issue=Id` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there and why the rest waits. The second switches the calling computer off. Nothing on this API switches it on. See [RUNNER.md](RUNNER.md).
+- `GET /api/v1/computers` and `POST /api/v1/computers/{first,line,join,sign,close,remove,said}` are for the listeners of a person's computers and for the app, signed by their installation, and no operations. `POST /oauth/token` with the grant `urn:zack:oauth:grant-type:computer` signs a new computer in, without any right until one that is known signed for it. `GET /<code>` gives out the installer that knows this code. `/road/relay` is the relay. The stream says `event: computers` when the list changed. None of these opens a computer. See [ROAD.md](ROAD.md).
 
 ## Registry
 

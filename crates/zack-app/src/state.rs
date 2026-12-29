@@ -338,6 +338,8 @@ pub enum Act {
     CopyPrompt,
     Sure(Option<String>),
     RevokeAgent(String),
+    Take(sync::Take, String),
+    CopyComputerAdd,
     Revoke(String),
     AddKey,
     Services,
@@ -573,6 +575,8 @@ pub struct State {
     pub agent_tab: AgentTab,
     pub map: Map,
     pub vault_unavailable: bool,
+    /// None before the first answer and without one.
+    pub computers: Option<Vec<zack_proto::road::Computer>>,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
@@ -783,6 +787,7 @@ impl State {
             agent_tab: AgentTab::Agents,
             map: Map::default(),
             vault_unavailable: false,
+            computers: None,
             ov: None,
             team: false,
             mini: false,
@@ -2307,6 +2312,9 @@ impl State {
         if let Act::OpenUrl(u) = &act {
             self.open_page(u, tx);
         }
+        if let Act::CopyComputerAdd = &act {
+            tx.copy("zack computer add".to_owned());
+        }
         if let Act::CopyAddress(u) = &act {
             tx.copy(u.clone());
         }
@@ -2579,12 +2587,15 @@ impl State {
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        // Every round tells these two, and mostly nothing new.
-        let quiet = |n: &_| matches!(n, sync::News::Link { .. } | sync::News::VaultUnavailable(_));
+        // Every round tells these, and mostly nothing new.
+        let quiet = |n: &_| {
+            use sync::News::{Computers, Link, VaultUnavailable};
+            matches!(n, Link { .. } | VaultUnavailable(_) | Computers(_))
+        };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, failed)
+            (link, s.vault_unavailable, s.computers.clone(), failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         let asked = self.asked_from_map();
@@ -2596,6 +2607,7 @@ impl State {
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
+                sync::News::Computers(found) => self.computers = found,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
@@ -3110,7 +3122,10 @@ impl State {
         }
         let place = self.place();
         if self.sure.is_some()
-            && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
+            && !matches!(
+                act,
+                Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_) | Act::Take(..)
+            )
         {
             self.sure = None;
         }
@@ -3831,6 +3846,13 @@ impl State {
                 });
                 self.say(format!("{id} no longer has access"), ToastAct::None);
             }
+            Act::Take(what, id) => {
+                self.sure = None;
+                if let (Some(live), Ok(id)) = (&mut self.live, id.parse()) {
+                    live.take(what, id);
+                }
+            }
+            Act::CopyComputerAdd => self.say("Copied. Paste it into a terminal.", ToastAct::None),
             Act::Revoke(id) => {
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
                     return;
