@@ -182,14 +182,14 @@ async fn the_morning_mail_holds_nothing_private() {
     let today = json!({"assignee": mara, "due_on": Utc::now().date_naive()});
     create("Shared due", "workspace", today.clone()).await;
     create("CANARY due", "private", today).await;
-    let theirs = json!({"assignee": robot});
+    let (theirs, own) = (json!({"assignee": robot}), json!({"assignee": mara}));
     let shared = create("Shared review", "workspace", theirs.clone()).await;
     end(&app, shared, "in_review").await;
-    let private = create("CANARY review", "private", theirs.clone()).await;
+    let private = create("CANARY review", "private", own.clone()).await;
     end(&app, private, "in_review").await;
     let done = create("Shared done", "workspace", theirs.clone()).await;
     end(&agent, done, "done").await;
-    let secret = create("CANARY done", "private", theirs.clone()).await;
+    let secret = create("CANARY done", "private", own).await;
     end(&app, secret, "done").await;
     // Finished weeks ago, and somebody only corrects its title today.
     let old = create("Old done", "workspace", theirs.clone()).await;
