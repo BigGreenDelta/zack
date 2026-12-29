@@ -5404,7 +5404,8 @@ async fn imported_project_keys_reserve_numbers_and_never_reassign_them() {
     let first: Id = s(&a["id"]).parse().unwrap();
     let second: Id = s(&b["id"]).parse().unwrap();
     let names = ["PAST".to_owned()];
-    for expected in [4, 0] {
+    let (draft, purged) = (Id::new_v4(), Id::new_v4());
+    for expected in [6, 0] {
         let mut tx = w.admin.begin().await.unwrap();
         let changed = import_issue_keys(
             &mut tx,
@@ -5412,7 +5413,7 @@ async fn imported_project_keys_reserve_numbers_and_never_reassign_them() {
             project,
             Some("NOW"),
             &names,
-            &[(first, 12), (second, 15)],
+            &[(first, 12), (second, 15), (draft, 16), (purged, 17)],
         )
         .await
         .unwrap();
@@ -5421,9 +5422,48 @@ async fn imported_project_keys_reserve_numbers_and_never_reassign_them() {
     }
     assert_eq!(w.get(w.ada, "PAST-12").await["key"], "NOW-12");
     assert_eq!(w.get(w.ada, "PAST-15").await["id"], b["id"]);
-    assert_eq!(w.issue_with(w.ada, fields).await["key"], "NOW-16");
+    assert_eq!(w.issue_with(w.ada, fields.clone()).await["key"], "NOW-18");
+    for key in ["NOW-16", "PAST-17"] {
+        assert_eq!(
+            w.err(w.ada, "issue.get", json!({"ref":key})).await,
+            NotFound
+        );
+    }
+    let accepted = w
+        .ok(
+            w.ada,
+            "issue.create",
+            json!({"id":draft,"fields":fields,"mode":"commit"}),
+        )
+        .await;
+    assert_eq!(accepted["value"]["key"], "NOW-16");
     let mut tx = w.admin.begin().await.unwrap();
     let clash = import_issue_keys(&mut tx, w.ws, project, None, &[], &[(first, 15)]).await;
     assert_eq!(clash, Err(InvalidInput));
     tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn deleted_project_keys_still_find_moved_issues_and_block_reuse() {
+    use zack_core::migrate_v1::import_issue_keys;
+
+    let w = World::new().await;
+    let moved = w.issue(w.ada, "Moved away").await;
+    let issue = s(&moved["id"]).parse().unwrap();
+    let mut tx = w.admin.begin().await.unwrap();
+    import_issue_keys(
+        &mut tx,
+        w.ws,
+        Id::new_v4(),
+        None,
+        &["OLD".into()],
+        &[(issue, 3)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.get(w.ada, "OLD-3").await["id"], moved["id"]);
+    let save = json!({"id":id(),"expected":"0","name":"App","slug":"app","prefix":"OLD",
+                      "tier":"firma","health":"unknown","archived":false});
+    assert_eq!(w.err(w.ada, "project.save", save).await, InvalidInput);
 }

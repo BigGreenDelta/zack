@@ -5,12 +5,13 @@ SET LOCAL statement_timeout = '1min';
 -- and every issue keeps its place in every numbered project it has visited.
 ALTER TABLE projects ADD COLUMN prefix text;
 
+-- Neither reservation table has foreign keys. Prefixes must outlive deleted
+-- projects, and numbers belong even to drafts and issues that no longer exist.
 CREATE TABLE project_prefixes (
     workspace_id uuid NOT NULL,
     prefix text NOT NULL CHECK (prefix COLLATE "C" ~ '^[A-Z][A-Z0-9]{1,9}$' AND prefix <> 'ZCK'),
     project_id uuid NOT NULL,
-    PRIMARY KEY (workspace_id,prefix),
-    FOREIGN KEY (workspace_id,project_id) REFERENCES projects(workspace_id,id) ON DELETE CASCADE
+    PRIMARY KEY (workspace_id,prefix)
 );
 CREATE INDEX prefixes_by_project ON project_prefixes(workspace_id,project_id);
 
@@ -20,9 +21,7 @@ CREATE TABLE issue_keys (
     issue_id uuid NOT NULL,
     number bigint NOT NULL CHECK (number BETWEEN 1 AND 4294967295),
     PRIMARY KEY (workspace_id,project_id,issue_id),
-    UNIQUE (workspace_id,project_id,number),
-    FOREIGN KEY (workspace_id,project_id) REFERENCES projects(workspace_id,id),
-    FOREIGN KEY (workspace_id,issue_id) REFERENCES issues(workspace_id,id)
+    UNIQUE (workspace_id,project_id,number)
 );
 CREATE INDEX keys_by_issue ON issue_keys(workspace_id,issue_id);
 
