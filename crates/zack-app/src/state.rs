@@ -1359,7 +1359,9 @@ impl State {
         }
         // Pages have an undo of their own, and what is final belongs to no step.
         let last = ["request.", "key.", "proposal.", "time.lock"];
+        // An undo of one line is no part of what was done before it.
         if !page
+            && op != "event.undo"
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -1880,7 +1882,8 @@ impl State {
             all.any(|i| !f(i).is_empty())
         };
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
-        if p == Prop::Who && ids.iter().any(hidden) {
+        let private = ids.iter().any(hidden);
+        if p == Prop::Who && private {
             self.only_me(&mut items);
         }
         let none = |glyph, text: &str, act| MenuItem {
@@ -1890,7 +1893,7 @@ impl State {
             act,
         };
         let nothing = String::new;
-        if p == Prop::Who && set(|i| &i.who) {
+        if p == Prop::Who && !private && set(|i| &i.who) {
             let act = Act::Assign(ids.to_vec(), nothing());
             items.push(none(Glyph::Badge(nothing()), t!("lists.nobody"), act));
         }
@@ -3046,6 +3049,9 @@ impl State {
                     }
                     self.forget_write(&write.key);
                     self.take_back(&write);
+                    if write.op == "event.undo" {
+                        self.not_undone(&write.input["event_id"]);
+                    }
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
@@ -3155,6 +3161,7 @@ impl State {
                         }
                     }
                 }
+                sync::News::Changed(issues) => self.files_changed(&issues),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3516,6 +3523,7 @@ impl State {
                 | Act::SaveFile(_)
                 | Act::Import
                 | Act::Pad(_)
+                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Language(_)
@@ -4116,6 +4124,9 @@ impl State {
                     },
                 );
                 if let Some(e) = event {
+                    // The server takes it back, so there is no step here to undo.
+                    self.undo.pop();
+                    self.say(t!("state.undo_requested"), ToastAct::None);
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }

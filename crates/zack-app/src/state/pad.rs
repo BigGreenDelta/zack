@@ -16,6 +16,8 @@ pub struct Local {
     /// The issue it is for. Closing the sheet loses nothing.
     of: String,
     strokes: HashMap<String, Vec<Stroke>>,
+    /// On their way as the file with this id, with the issue they are for. The server can still say no.
+    sent: HashMap<zack_proto::Id, (String, Vec<Stroke>)>,
     paper: Vec<u8>,
     /// The paper as it is shown.
     pub shown: Option<Pixels>,
@@ -114,6 +116,20 @@ impl Local {
 }
 
 impl State {
+    /// The server has this drawing, or did not take it. Then it is on its sheet again, below what was
+    /// drawn since. True if it is.
+    pub(super) fn pad_told(&mut self, file: zack_proto::Id, taken: bool) -> bool {
+        let Some((of, mut drawn)) = self.pad.sent.remove(&file).filter(|_| !taken) else {
+            return false;
+        };
+        let now = self.pad.strokes.entry(of.clone()).or_default();
+        drawn.append(now);
+        *now = drawn;
+        if matches!(self.ov, Some(Overlay::Pad)) && self.pad.of == of {
+            self.pad.redraw();
+        }
+        true
+    }
     pub(super) fn pad(&mut self, act: Do) {
         match act {
             Do::Open => {
@@ -148,10 +164,14 @@ impl State {
                 let before = self.files().len();
                 self.file_do(files::Do::Add(vec![file], false));
                 // It said why, and the drawing is still there.
-                if self.files().len() == before {
+                let Some(new) = self.files().get(before) else {
                     return;
+                };
+                let (id, sending) = (new.file.id, new.sending);
+                let drawn = self.pad.strokes.remove(&self.pad.of);
+                if let Some(drawn) = drawn.filter(|_| sending) {
+                    self.pad.sent.insert(id, (self.pad.of.clone(), drawn));
                 }
-                self.pad.strokes.remove(&self.pad.of);
                 self.ov = None;
             }
         }

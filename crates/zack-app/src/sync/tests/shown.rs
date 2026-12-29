@@ -9,6 +9,8 @@ pub(super) struct Desk {
     pub(super) ui: Window,
     news: mpsc::Sender<(u64, News, Frame)>,
     cmds: chan::UnboundedReceiver<Cmd>,
+    /// What was asked about files.
+    pub(super) asked: chan::UnboundedReceiver<files::Ask>,
     db: Db,
 }
 impl Desk {
@@ -16,12 +18,13 @@ impl Desk {
     pub(super) fn new(first: &str) -> Self {
         let (tx, cmds) = chan::unbounded_channel();
         let (news, rx) = mpsc::channel();
+        let (files, asked) = chan::unbounded_channel();
         let state = State::live(Handle {
             origin: "https://zack.test".into(),
             agents: None,
             legacy: vec![],
             tx,
-            files: chan::unbounded_channel().0,
+            files,
             originals: chan::unbounded_channel().0,
             query: watch::channel(String::new()).0,
             lives: watch::channel(false).0,
@@ -46,7 +49,13 @@ impl Desk {
                 rev: "1".into(),
             });
         }
-        let mut d = Self { ui, news, cmds, db };
+        let mut d = Self {
+            ui,
+            news,
+            cmds,
+            asked,
+            db,
+        };
         d.sync(|_| {});
         d.wait(0.0);
         d.wait(0.5);
@@ -894,11 +903,21 @@ fn a_workspace_that_closes_late_breaks_a_reply_off() {
 /// The app hangs while the workspace closes and opens again, so both arrive in one poll.
 #[test]
 fn a_workspace_that_closes_and_opens_at_once_breaks_a_reply_off() {
-    let mut typing = Desk::new("i2");
-    typing.keys("ryes");
-    let mut withdrawn = Desk::broken_off();
-    withdrawn.wait(1.0);
-    for (what, mut d) in [("typing", typing), ("withdrawn", withdrawn)] {
+    let typing = || {
+        let mut d = Desk::new("i2");
+        d.keys("ryes");
+        d
+    };
+    let withdrawn = || {
+        let mut d = Desk::broken_off();
+        d.wait(1.0);
+        d
+    };
+    // One after the other: two whole windows are more than the stack of a test holds.
+    type Before = fn() -> Desk;
+    let ways: [(&str, Before); 2] = [("typing", typing), ("withdrawn", withdrawn)];
+    for (what, desk) in ways {
+        let mut d = desk();
         d.tell(News::Locked("Signed out".into()));
         d.tell(News::Db(Box::new(d.db.clone())));
         d.poll(Ok(()));

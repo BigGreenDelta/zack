@@ -22,8 +22,8 @@ pub struct Local {
     pub failed: bool,
     /// Lines that show each of their changes, by the first of them.
     pub open: HashSet<Id>,
-    /// Taken back here, and the server has not said so yet.
-    undone: HashSet<Id>,
+    /// Asked to be taken back, and the server has not said yet whether it is.
+    asked: HashSet<Id>,
 }
 
 /// One line under Activity.
@@ -145,10 +145,17 @@ impl State {
         }
     }
     pub(super) fn undo_event(&mut self, id: Id) {
-        if self.past.events.iter().any(|e| e.id == id && e.undoable) && self.past.undone.insert(id)
-        {
+        if self.past.events.iter().any(|e| e.id == id && e.undoable) && self.past.asked.insert(id) {
             self.say(t!("state.undo_requested"), ToastAct::None);
             self.send("event.undo", None, json!({ "event_id": id }));
+        }
+    }
+
+    /// The server did not take it back, so the line is as it was, below whatever is newer.
+    pub(super) fn not_undone(&mut self, event: &Value) {
+        let id = event.as_str().and_then(|e| e.parse().ok());
+        if id.is_some_and(|id| self.past.asked.remove(&id)) {
+            self.ask_past();
         }
     }
 
@@ -166,7 +173,8 @@ impl State {
         };
         let one = events.len() == 1;
         let taken = |id| self.past.events.iter().any(|e| e.inverse_of == Some(id));
-        let undone = one && (taken(first.id) || self.past.undone.contains(&first.id));
+        let undone = one && taken(first.id);
+        let open = one && first.undoable && !undone && !self.past.asked.contains(&first.id);
         let who = self.db.lasting_person(&first.actor.to_string());
         Some(Line {
             key: first.id.to_string(),
@@ -174,7 +182,7 @@ impl State {
             name,
             text: plain(&parts, &Here),
             at: first.at.to_rfc3339(),
-            undo: (one && first.undoable && !undone).then_some(first.id),
+            undo: open.then_some(first.id),
             undone,
             fold: (!one).then(|| (first.id, events.len(), self.past.open.contains(&first.id))),
             inner,

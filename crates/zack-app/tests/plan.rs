@@ -236,15 +236,15 @@ fn enter_takes_the_next_two_weeks_as_a_cycle() {
     ui.run(Act::ProjectTab(PTab::Cycles));
     ui.click("new-cycle");
     let s = ui.s();
-    assert_eq!(s.plan.text.text, "Cycle 28");
+    assert_eq!(s.plan.text.text, "Cycle 29");
     assert_eq!(
         read_days(&s.plan.days.text, s.db.timeline.date(s.db.timeline.today)),
-        Some((date(2027, 1, 4), date(2027, 1, 17)))
+        Some((date(2027, 1, 18), date(2027, 1, 31)))
     );
     ui.key(Key::Enter);
     let c = ui.s().db.cycles.last().unwrap();
-    assert_eq!((c.name.as_str(), c.project.as_str()), ("Cycle 28", ""));
-    assert_eq!((c.from, c.to), (64, 77));
+    assert_eq!((c.name.as_str(), c.project.as_str()), ("Cycle 29", ""));
+    assert_eq!((c.from, c.to), (78, 91));
 
     // A project counts its own.
     ui.plan(Do::NewCycle("infra".into()));
@@ -260,7 +260,7 @@ fn enter_takes_the_next_two_weeks_as_a_cycle() {
     // From there one for everybody.
     ui.plan(Do::NewCycle("infra".into()));
     ui.plan(Do::Own(false));
-    assert_eq!(ui.s().plan.text.text, "Cycle 29");
+    assert_eq!(ui.s().plan.text.text, "Cycle 30");
 
     ui.run(Act::CloseOverlay);
     ui.click(&format!("cycle-{}", c.id));
@@ -368,7 +368,7 @@ fn earlier_cycles_fold_and_count_what_is_done() {
             .take(4)
             .enumerate()
     {
-        i.cycle = "cycle-26".into();
+        i.cycle = "c-26".into();
         i.stored = if n < 3 { Stored::Done } else { Stored::Todo };
     }
     // No cycle runs, so the others stand at the top.
@@ -378,9 +378,9 @@ fn earlier_cycles_fold_and_count_what_is_done() {
     let mut ui = Ui::of(s, 1440.0);
     ui.run(Act::Go(Screen::Projects));
     ui.run(Act::ProjectTab(PTab::Cycles));
-    assert!(ui.has("cycles-earlier") && !ui.has("cycle-cycle-26"));
+    assert!(ui.has("cycles-earlier") && !ui.has("cycle-c-26"));
     ui.click("cycles-earlier");
-    assert!(ui.text("cycle-cycle-26").contains("3 of 4 done"));
+    assert!(ui.text("cycle-c-26").contains("3 of 4 done"));
 }
 
 #[test]
@@ -389,8 +389,7 @@ fn a_product_asks_before_it_clears_the_sides() {
     let sided = ui.s().sided("checkout");
     assert!(sided.len() > 1);
     let before = ui.s().db.clone();
-    ui.click("project-menu");
-    ui.choose("Kind");
+    ui.click("plan-kind");
     ui.choose("Company");
     let Some(Overlay::Plan(Sheet::Sides { .. })) = ui.s().ov else {
         panic!("it has to ask")

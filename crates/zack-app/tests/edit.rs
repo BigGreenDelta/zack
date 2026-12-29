@@ -301,6 +301,38 @@ fn an_issue_becomes_a_template_and_a_new_one_starts_from_it() {
     assert!(ui.s().draft.more.is_empty());
 }
 
+/// The page of a template is for everybody who sees the issue. Nobody learns there what is private.
+#[test]
+fn a_template_of_a_shared_issue_leaves_private_sub_issues_out() {
+    let mut ui = Ui::new();
+    let mut from = ui.s().db.issues.iter();
+    let from = from.find(|i| !i.draft && !i.private && i.subs.len() > 1);
+    let from = from.expect("one with sub-issues").clone();
+    let secret = "Nobody else may read this";
+    ui.0.update(|s, _| {
+        let sub = s.db.issue_mut(&from.subs[0]).unwrap();
+        (sub.title, sub.private) = (secret.into(), true);
+    });
+    ui.run(Act::Template(templates::Do::SaveIssue(from.id.clone())));
+    let page = ui.s().templates(Of::Issue)[0].clone();
+    assert!(!page.private && !page.md.contains(secret), "{}", page.md);
+    ui.run(Act::New(String::new()));
+    let make = templates::Do::Use(Of::Issue, page.key().into());
+    ui.run(Act::Template(make));
+    assert_eq!(ui.s().draft.more.subs.len(), from.subs.len() - 1);
+    ui.run(Act::CloseOverlay);
+
+    // The template of a private issue is private, and has them all.
+    ui.0.update(|s, _| {
+        let i = s.db.issue_mut(&from.id).unwrap();
+        (i.title, i.private) = ("Only mine".into(), true);
+    });
+    ui.run(Act::Template(templates::Do::SaveIssue(from.id.clone())));
+    let mut all = ui.s().templates(Of::Issue).into_iter();
+    let mine = all.find(|p| p.name == "Only mine").unwrap();
+    assert!(mine.private && mine.md.contains(secret));
+}
+
 #[test]
 fn a_project_from_a_template_has_its_milestones() {
     let mut ui = Ui::new();

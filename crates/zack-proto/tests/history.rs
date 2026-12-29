@@ -917,8 +917,9 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
         if quote != '"' && quote != '\'' {
             return None;
         }
-        // A message for a person has a name of the same shape.
-        if code[..i].ends_with("t!(") || code[..i].ends_with("tn!(") {
+        // The key of a translated sentence is no event.
+        let before = code[..i].trim_end();
+        if before.ends_with("t!(") || before.ends_with("tn!(") {
             return None;
         }
         let rest = &code[i + 1..];

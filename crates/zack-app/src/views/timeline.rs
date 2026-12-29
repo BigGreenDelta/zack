@@ -21,7 +21,8 @@ const MARK: f32 = 12.0;
 const PROJECT_W: f32 = 156.0;
 const HEALTH_W: f32 = 84.0;
 const NEXT_W: f32 = 156.0;
-const CHART_W: f32 = 380.0;
+/// The least room for the days. Everything else is a pan or a zoom away.
+const CHART_W: f32 = 260.0;
 /// Day and month, of today or on the scale.
 const DATE_W: f32 = 44.0;
 /// Days ahead without a milestone, a due issue or the end before they count as a gap.
@@ -563,12 +564,15 @@ pub fn roadmap(s: &State, width: f32) -> El {
                 .gap(16.0)
                 .child(key(
                     diamond(t, true, 10.0),
-                    t!("projects.milestone_reached"),
+                    t!("linear-edit.milestone_reached"),
                 ))
-                .child(key(diamond(t, false, 10.0), t!("projects.open_milestone")))
+                .child(key(
+                    diamond(t, false, 10.0),
+                    t!("linear-edit.open_milestone"),
+                ))
                 .child(key(
                     el().size(6.0, 6.0).radius(3.0).fill(t.ink2),
-                    t!("projects.issue_due"),
+                    t!("linear-edit.issue_due"),
                 )),
         );
     col()

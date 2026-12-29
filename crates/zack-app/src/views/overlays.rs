@@ -808,17 +808,15 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
     let labels = (!s.db.labels.is_empty()).then(|| label_chip(s));
     let hidden = private(t, d.private, Act::DraftMenu(Prop::Private));
     if d.line {
-        let more = button(t, Kind::Quiet, None, "More", "", Act::Spread).key("new-more");
+        let more =
+            button(t, Kind::Quiet, None, t!("contacts.more"), "", Act::Spread).key("new-more");
+        // The buttons stay where they are, only the chips take a second line.
+        let chips = row().flex_wrap().grow(1.0).w(0.0).min_w(0.0).gap(6.0);
+        let chips = chips.child(hidden).child(day).child(project);
         let props = row()
-            .flex_wrap()
             .mt(8.0)
             .gap(6.0)
-            .items_center()
-            .child(hidden)
-            .child(day)
-            .child(project)
-            .children(labels)
-            .child(gap())
+            .child(chips.children(labels))
             .child(more)
             .child(button(
                 t,
@@ -1588,7 +1586,9 @@ fn import(s: &State, size: (f32, f32), found: &Found) -> El {
         let line = row().h(28.0).gap(10.0).items_center();
         let name = cut(x.title.clone(), BODY, t.ink).grow(1.0);
         let line = line.child(name).child(txt(x.list.clone(), META, t.ink3));
-        list = list.child(line.child(txt(day, META, t.ink2)));
+        // One width for every day, so the names of the lists end in one line.
+        let day = row().w(72.0).justify_end().child(txt(day, META, t.ink2));
+        list = list.child(line.child(day));
     }
     if new > SHOWN {
         list = list.child(txt(

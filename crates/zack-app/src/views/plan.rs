@@ -56,7 +56,8 @@ pub fn title(s: &State, p: &Project) -> El {
         let e = para(&p.name, TITLE, t.ink).shrink().min_w(0.0);
         let e = row().child(e.role("heading"));
         let label = t!("linear-edit.name", a = p.name);
-        press(s, e, "plan-name-text", label, Do::Name(p.id.clone()))
+        let e = press(s, e, "plan-name-text", label, Do::Name(p.id.clone()));
+        e.shrink().min_w(0.0)
     };
     const HINT: &str = "What is true when it is done?";
     let goal = if now(Typing::Goal) {
@@ -148,7 +149,7 @@ pub fn facts(s: &State, p: &Project) -> [El; 3] {
             t!("people.start"),
             End::Start,
         ))
-        .child(txt(t!("html.to"), BODY, t.ink3).mx(4.0))
+        .child(txt(t!("linear-edit.until"), BODY, t.ink3).mx(4.0))
         .child(end(
             target,
             t!("linear-edit.no_target"),

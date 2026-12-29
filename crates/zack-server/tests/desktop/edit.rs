@@ -369,3 +369,117 @@ async fn properties_and_history_of_issues_reach_the_server() {
     })
     .await;
 }
+
+/// A private sub-issue below a shared issue, and the template of it. No version of any shared page has
+/// its title, so there is nothing that somebody else could read.
+#[tokio::test]
+async fn a_shared_template_names_nothing_private() {
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    let above = stack.issue("Launch").await;
+    for (title, scope) in [("Tell the press", "workspace"), ("Let Bo go", "private")] {
+        let fields = json!({"title": title, "parent": above["id"], "scope": scope});
+        let input = json!({"id": Id::new_v4(), "mode": "commit", "fields": fields});
+        stack.op("issue.create", input).await;
+    }
+    let mut ui = window(&stack, &home).await;
+    let both = async |s: &State| s.db.issue("Z-1").is_some_and(|i| i.subs.len() == 2);
+    until(&mut ui, "both sub-issues", both).await;
+    let save = zack_app::state::templates::Do::SaveIssue("Z-1".into());
+    ui.state.apply(Act::Template(save));
+    let there = "page_versions WHERE workspace_id=$1 AND title='Launch' \
+         AND slug LIKE 'templates/issues/%' AND markdown LIKE '%Tell the press%'";
+    stored(&stack, &mut ui, "the template", there).await;
+    let told =
+        "SELECT count(*) FROM page_versions WHERE workspace_id=$1 AND markdown LIKE '%Let Bo%'";
+    assert_eq!(stack.count(told).await, 0);
+}
+
+/// One line of the history is taken back. The step before it can still be undone, and the line stays
+/// taken back.
+#[tokio::test]
+async fn an_undo_in_the_history_leaves_the_step_before_it_whole() {
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    for title in ["One", "Two"] {
+        stack.issue(title).await;
+    }
+    let mut ui = window(&stack, &home).await;
+    until(&mut ui, "two issues", async |s| {
+        s.db.issues.len() == 2 && !s.db.me.is_empty()
+    })
+    .await;
+    let all: Vec<String> = ["Z-1", "Z-2"].map(String::from).into();
+    let day = NaiveDate::from_ymd_opt(2027, 1, 4);
+    let planned = props::Do::Planned(vec!["Z-1".into()], day);
+    ui.state.apply(Act::Props(planned));
+    ui.state.apply(Act::Priority(all, 4));
+    ui.state.apply(Act::Open("Z-1".into()));
+    let found = |s: &State| {
+        let mut all = s.past.events.iter().filter(|e| e.undoable);
+        let on = |e: &&zack_proto::Event| e.changes.iter().any(|c| c.field == "planned_on");
+        all.find(on).map(|e| e.id)
+    };
+    until(&mut ui, "the history", async |s| {
+        s.queued == 0 && found(s).is_some()
+    })
+    .await;
+    let event = found(&ui.state).unwrap();
+    ui.state.apply(Act::UndoEvent(event));
+    let sql = "issues WHERE workspace_id=$1 AND title='One' AND planned_on IS NULL \
+         AND priority='urgent'";
+    stored(&stack, &mut ui, "the day taken back", sql).await;
+    until(&mut ui, "the receipt", async |s| s.queued == 0).await;
+    ui.state.apply(Act::Undo { sure: true });
+    until(&mut ui, "both as they were", async |_| {
+        let sql = "SELECT count(*) FROM issues WHERE workspace_id=$1 AND priority='none' \
+             AND planned_on IS NULL";
+        stack.count(sql).await == 2
+    })
+    .await;
+}
+
+/// The title changed twice, so the first change cannot be taken back alone. Its line does not say
+/// that it was.
+#[tokio::test]
+async fn a_refused_undo_leaves_its_line_as_it_was() {
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    let issue = stack.issue("First").await;
+    for (rev, title) in [("1", "Second"), ("2", "Third")] {
+        let input = json!({"id": issue["id"], "expected": rev, "patch": {"title": title}});
+        stack.op("issue.update", input).await;
+    }
+    let mut ui = window(&stack, &home).await;
+    until(&mut ui, "the issue", async |s| s.db.issue("Z-1").is_some()).await;
+    ui.state.apply(Act::Open("Z-1".into()));
+    let found = |s: &State| {
+        let mut all = s.past.events.iter();
+        let on = |e: &&zack_proto::Event| {
+            let second = |c: &zack_proto::Change| c.after == Some(json!("Second"));
+            e.op == "issue.update" && e.changes.iter().any(second)
+        };
+        all.find(on).map(|e| e.id)
+    };
+    until(&mut ui, "the history", async |s| found(s).is_some()).await;
+    let event = found(&ui.state).unwrap();
+    // Three changes of one person at once are one line until somebody unfolds it.
+    let first = ui.state.past.events[0].id;
+    ui.state.apply(Act::FoldPast(first));
+    ui.state.apply(Act::UndoEvent(event));
+    assert_eq!(shown(&ui.state, event), Some((false, false)), "on its way");
+    until(&mut ui, "the refusal", async |s| {
+        shown(s, event) == Some((false, true))
+    })
+    .await;
+    let toast = ui.state.toast.as_ref().map(|t| t.text.clone());
+    assert!(toast.is_some_and(|t| t.contains("undo")), "it says why");
+    let sql = "issues WHERE workspace_id=$1 AND title='Third'";
+    stored(&stack, &mut ui, "the title of now", sql).await;
+}
+/// Whether the line of this change is struck through, and whether it has an undo.
+fn shown(s: &State, event: Id) -> Option<(bool, bool)> {
+    let lines = s.past_lines(&[]).into_iter();
+    let mut lines = lines.filter(|l| l.key == event.to_string() && l.fold.is_none());
+    lines.next().map(|l| (l.undone, l.undo.is_some()))
+}

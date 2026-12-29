@@ -1642,7 +1642,10 @@ fn a_name_in_the_palette_finds_the_person_first() {
     ui.0.update(|s, _| {
         Arc::make_mut(&mut s.db.issues[0]).title = "Sofia Marin: Send the offer".into()
     });
-    for (typed, first) in [("sofia", "Sofia Marin, Marin Books"), ("offer", "Z-")] {
+    for (typed, first) in [
+        ("sofia", "Sofia Marin, Marin Books"),
+        ("send the offer", "Z-"),
+    ] {
         ui.press(Key::Command('k'), cmd);
         ui.0.frame(1.0 / 60.0);
         ui.keys(typed);
@@ -2435,6 +2438,7 @@ fn the_key_from_any_program_keeps_an_open_form() {
     let mut ui = Ui::new();
     from_anywhere(&mut ui);
     ui.keys("Call the bank");
+    ui.click("new-more");
     ui.click("new-details");
     ui.keys("Before noon");
     from_anywhere(&mut ui);

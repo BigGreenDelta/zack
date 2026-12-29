@@ -498,11 +498,10 @@ impl State {
             if !self.owns(i) {
                 Some(t!("linear-edit.only_who_created_it_can_change").into())
             } else if private && !i.who.is_empty() && !self.db.is_mine(&i.who) {
-                let them = verb(ids, "it", "them");
-                Some(t!(
-                    "linear-edit.assign_to_yourself_or_your_agent",
-                    them = them
-                ))
+                Some(match ids.len() {
+                    1 => t!("linear-edit.assign_it_to_yourself_first").into(),
+                    _ => t!("linear-edit.assign_them_to_yourself_first").into(),
+                })
             } else if private && i.subs.iter().any(|x| shared(x) && !ids.contains(x)) {
                 Some(t!("linear-edit.make_its_sub_issues_private_first").into())
             } else if !private
@@ -614,10 +613,13 @@ impl State {
 
     /// The rows of the window.
     pub fn sheet_rows(&self, x: &Sheet) -> Vec<Choice> {
+        self.rows_for(x, self.props.find.text.trim())
+    }
+    /// The same as if `find` stood in the field.
+    pub fn rows_for(&self, x: &Sheet, find: &str) -> Vec<Choice> {
         let list = self.settable(&x.ids);
         let ids: Vec<String> = list.iter().map(|i| i.id.clone()).collect();
         let ids = &ids[..];
-        let find = self.props.find.text.trim();
         let low = find.to_lowercase();
         let count =
             |f: &dyn Fn(&Issue) -> bool| holds(list.iter().filter(|i| f(i)).count(), list.len());
@@ -743,10 +745,11 @@ impl State {
                 .on(list.iter().all(is))
         };
         if !find.is_empty() {
-            let Some(found) = when::find(find, today) else {
+            let said = when::day(find, today);
+            let Some(to) = said.or_else(|| Some(when::find(find, today)?.day)) else {
                 return vec![];
             };
-            let mut c = day("typed", "", found.day);
+            let mut c = day("typed", "", to);
             c.text = std::mem::take(&mut c.note);
             return vec![c];
         }
@@ -1103,7 +1106,7 @@ impl State {
         }
         // One window follows the other in the same place.
         let anchor = match &self.ov {
-            Some(Overlay::Props(x)) => x.anchor.clone(),
+            Some(Overlay::Props(x)) if kind != Kind::Labels => x.anchor.clone(),
             _ => self.anchor(&kind, &ids),
         };
         let label = match &kind {
@@ -1130,6 +1133,8 @@ impl State {
         if let Some(i) = one.filter(|i| self.open.as_ref() == Some(&i.id)) {
             let chip = match kind {
                 Kind::Labels if !i.labels.is_empty() => "prop-Labels",
+                // The first label is a new chip and moves the `+`. This window stays for the next one.
+                Kind::Labels => "prop-Status",
                 Kind::Milestone if !i.milestone.is_empty() => "prop-Milestone",
                 Kind::Cycle if !i.cycle.is_empty() => "prop-Cycle",
                 Kind::Planned if i.planned.is_some() => "prop-Planned",

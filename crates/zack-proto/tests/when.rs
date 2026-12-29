@@ -837,3 +837,22 @@ fn no_text_makes_it_panic() {
     .runs(5_000)
     .check();
 }
+
+/// A field that takes nothing but a day reads what a sentence would leave alone.
+#[test]
+fn a_field_for_one_day_takes_the_whole_text() {
+    let today = zack_proto::Date::from_ymd_opt(2026, 12, 27).unwrap();
+    let on = |m, d| {
+        let year = if m == 12 { 2026 } else { 2027 };
+        zack_proto::Date::from_ymd_opt(year, m, d)
+    };
+    let day = |text| zack_proto::when::day(text, today);
+    assert_eq!(day("9.1."), on(1, 9));
+    assert_eq!(day("28.12."), on(12, 28));
+    assert_eq!(day("morgen"), on(12, 28));
+    assert_eq!(day(" friday "), on(1, 1));
+    assert_eq!(day("in 3 days"), on(12, 30));
+    for no in ["", "beta friday", "friday beta", "xyz", "31.2."] {
+        assert_eq!(day(no), None, "{no}");
+    }
+}
