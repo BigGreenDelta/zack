@@ -472,7 +472,7 @@ const PROOF: &str = "whoami-v3:";
 /// Never follows a redirect, and speaks plain HTTP to this machine only.
 pub fn http_client(origin: &str) -> Result<reqwest::Client, String> {
     let url = Url::parse(origin).map_err(|e| e.to_string())?;
-    let builder = reqwest::Client::builder()
+    let builder = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10));
     let builder = if is_loopback(&url) {
@@ -3545,6 +3545,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 if let Some(n) = o.iter().position(|x| b["recommended"] == x.label.as_str()) {
                     let x = o.remove(n);
                     o.insert(0, x);
+                }
+                // Only a person in the browser opens something for an agent.
+                if b["call"].is_object()
+                    || b["open"].as_array().is_some_and(|open| !open.is_empty())
+                {
+                    o = vec![Opt::browser()];
                 }
                 let note = b["fallback"]
                     .as_str()

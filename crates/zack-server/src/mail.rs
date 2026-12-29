@@ -27,7 +27,7 @@ pub(crate) fn send(app: &App, id: Id, to: &str, mail: &Mail<'_>) {
     });
     tokio::spawn(async move {
         let sent = async {
-            reqwest::Client::builder()
+            zack_proto::http::builder()
                 .timeout(Duration::from_secs(15))
                 .build()?
                 .post("https://api.resend.com/emails")

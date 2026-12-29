@@ -36,7 +36,14 @@ async fn page(State(app): AppRef, request: Request) -> Response {
             "<meta http-equiv=\"refresh\" content=\"{}\"><style>{CSS}</style>",
             if busy { 10 } else { 30 }
         );
-        Ok(phone::shell_with(200, t!("now.now"), NOW, 0, &head, &list(&all)))
+        Ok(phone::shell_with(
+            200,
+            t!("now.now"),
+            NOW,
+            0,
+            &head,
+            &list(&all),
+        ))
     };
     run.await.unwrap_or_else(failed)
 }

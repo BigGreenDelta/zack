@@ -427,6 +427,8 @@ impl Mapper<'_> {
                 fallback: text(question, "fallback").map(str::to_owned),
                 notice: false,
                 several: false,
+                open: vec![],
+                call: None,
             };
             let issue = uuid(r, "task_id").filter(|t| self.imported.contains(t));
             let row = json!({"id":id,"created_at":r["created_at"],"updated_at":r["created_at"],"rev":1,"kind":"ask",

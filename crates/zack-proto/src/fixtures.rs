@@ -1,5 +1,5 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
-pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
+pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","description":"Every day: prime, search, issue.list, issue.get, page.get, request.list. ops with {} lists the rest."},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","description":"Every day: issue.create, issue.update, issue.transition, issue.comment, page.save, request.ask, request.answer, request.deliver, key.request, key.call. zack_read op ops lists the rest."},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
@@ -47,26 +47,48 @@ mod tests {
             assert!(doc.contains(text), "{text}");
         }
     }
-    /// A client may allow `zack_read` once for good, so nothing that writes may stand there.
+    /// The list names what an agent needs every day and leaves the rest to `ops`, so it does not grow
+    /// with every operation. A client may allow `zack_read` once for good, so nothing that writes may
+    /// stand there.
     #[test]
-    fn the_tools_hold_the_registry() {
+    fn the_tools_name_what_an_agent_needs_every_day() {
         let list: Value = serde_json::from_str(MCP_TOOLS_LIST_JSON).unwrap();
         let tools = list["tools"].as_array().unwrap();
-        let names = |tool: &Value| -> Vec<String> {
-            let ops = tool["inputSchema"]["properties"]["op"]["enum"].clone();
-            serde_json::from_value(ops).unwrap()
-        };
         assert_eq!(tools.len(), 2);
-        for tool in tools {
-            let listed = described().filter(|op| op.listed);
-            let own = listed.filter(|op| op.tool() == tool["name"].as_str());
-            let own: Vec<_> = own.map(|op| op.name).collect();
-            assert_eq!(names(tool), own);
-            let reads = names(tool)
+        let needed: [&[&str]; 2] = [
+            &["prime", "ops", "search", "issue.get", "page.get"],
+            &["issue.update", "page.save", "request.ask", "key.call"],
+        ];
+        for (tool, needed) in tools.iter().zip(needed) {
+            let op = &tool["inputSchema"]["properties"]["op"];
+            assert!(op["enum"].is_null());
+            let told = op["description"].as_str().unwrap();
+            let (names, rest) = told
+                .strip_prefix("Every day: ")
+                .and_then(|told| told.split_once(". "))
+                .unwrap();
+            assert!(rest.contains("ops"), "{rest}");
+            let names: Vec<_> = names.split(", ").chain(["ops"]).collect();
+            for name in needed {
+                assert!(names.contains(name), "{name}");
+            }
+            let own: Vec<_> = names[..names.len() - 1]
                 .iter()
-                .all(|n| operation(n).is_some_and(|op| op.kind == Kind::Read));
+                .map(|name| described().find(|op| op.name == *name).unwrap())
+                .collect();
+            assert!(
+                own.iter()
+                    .all(|op| op.listed && op.tool() == tool["name"].as_str())
+            );
+            let reads = own.iter().all(|op| op.kind == Kind::Read);
             assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
             assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
         }
+        // Whatever is not in the list is one call away.
+        let all = serde_json::from_str("{}").unwrap();
+        let all = ops_for_agents(&all).unwrap();
+        let all: Vec<String> = serde_json::from_value(all["names"].clone()).unwrap();
+        let listed = described().filter(|op| op.listed).map(|op| op.name);
+        assert_eq!(all, listed.collect::<Vec<_>>());
     }
 }

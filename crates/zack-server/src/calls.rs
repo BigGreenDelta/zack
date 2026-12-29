@@ -5,7 +5,9 @@ use crate::{
     auth::{self, Caller},
     is_json,
     keys::b64,
-    mcp, not_json, problem, read, text,
+    mcp, not_json,
+    outside::{self, NotPublic, Outside, Seat, Seats},
+    problem, read, text,
 };
 use axum::{
     Router,
@@ -16,23 +18,15 @@ use axum::{
     routing,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{
-    Method, Url,
-    dns::{Addrs, Name, Resolve, Resolving},
-};
-use std::{
-    collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use reqwest::{Method, Url};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep_until, timeout_at},
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, KEY_CALL, KeyCallInput, KeyCallOutput, KeyName, caller_may_set,
-    operation, scrub::Scrubber,
+    ApiError, ErrorCode, KEY_CALL, KeyCallInput, KeyCallOutput, KeyName, caller_may_set, operation,
+    scrub::Scrubber,
 };
 use zack_vault::calls::{Refusal, Started, Wanted, answered, begin};
 
@@ -40,166 +34,39 @@ use zack_vault::calls::{Refusal, Started, Wanted, answered, begin};
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 /// Agents on MCP wait for the whole answer.
 const LONGEST_WHOLE: Duration = Duration::from_secs(60);
-const CONNECT: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(60);
 const LARGEST: usize = 32 * 1024 * 1024;
 /// As JSON, which is 4 KiB on the way. Every proxy there has to take it in one piece.
 const LARGEST_HEADERS: usize = 3 * 1024;
-/// Calls at the same time: of one person or agent, of their workspace, and of everybody.
-const AT_ONCE: [usize; 3] = [4, 16, 64];
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new().route("/api/v1/key/call", routing::post(call))
 }
 
-/// Stands in for the public internet in tests. Only code can set it, never the environment.
-#[derive(Clone, Default)]
-pub struct Outside {
-    /// A root certificate in PEM next to the public ones.
-    pub root: Option<Vec<u8>>,
-    /// Answers for these names instead of DNS.
-    pub names: HashMap<String, Vec<SocketAddr>>,
-    /// Exactly these addresses count as public.
-    pub open: Vec<SocketAddr>,
-}
-
-/// Whether an address is reachable from anywhere. The server stands in a private network,
-/// so a name that leads there would let a caller look around in it.
-fn public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            // The metadata and DNS service of Azure has a public looking address.
-            let azure = ip == Ipv4Addr::new(168, 63, 129, 16);
-            !matches!(
-                (a, b, c),
-                (0 | 10 | 127, ..)
-                    | (100, 64..=127, _)
-                    | (169, 254, _)
-                    | (172, 16..=31, _)
-                    | (192, 0, 0 | 2)
-                    | (192, 88, 99)
-                    | (192, 168, _)
-                    | (198, 18 | 19, _)
-                    | (198, 51, 100)
-                    | (203, 0, 113)
-                    | (224..=255, ..)
-            ) && !azure
-        }
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(ip) => public(ip.into()),
-            None => global(ip),
-        },
-    }
-}
-/// Only 2000::/3 is handed out. Inside it, tunnels and documentation lead elsewhere.
-fn global(ip: Ipv6Addr) -> bool {
-    let [a, b, ..] = ip.segments();
-    matches!(a, 0x2000..=0x3fff)
-        && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
-        && a != 0x2002
-        && !(a == 0x3fff && b < 0x1000)
-}
-
-#[derive(Debug)]
-struct NotPublic;
-impl std::fmt::Display for NotPublic {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("an address of this name is not public")
-    }
-}
-impl std::error::Error for NotPublic {}
-
-/// Looks a name up once and connects to exactly what it checked.
-struct Lookup(Outside);
-impl Lookup {
-    fn check(&self, found: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, NotPublic> {
-        let fine = |a: &SocketAddr| public(a.ip()) || self.0.open.contains(a);
-        // One private address among public ones is an attack or a mistake.
-        if found.is_empty() || !found.iter().all(fine) {
-            return Err(NotPublic);
-        }
-        Ok(found)
-    }
-}
-impl Resolve for Lookup {
-    fn resolve(&self, name: Name) -> Resolving {
-        let lookup = Self(self.0.clone());
-        Box::pin(async move {
-            let found = match lookup.0.names.get(name.as_str()) {
-                Some(found) => found.clone(),
-                // The last dot keeps the search list of the machine out of it.
-                None => tokio::net::lookup_host((format!("{}.", name.as_str()), 443))
-                    .await?
-                    .collect(),
-            };
-            Ok(Box::new(lookup.check(found)?.into_iter()) as Addrs)
-        })
-    }
-}
-
-/// Who is on a call, as a workspace and an actor.
-type Open = Arc<Mutex<Vec<(Id, Id)>>>;
-/// The way out, and who is on it.
+/// The way out for requests with a key.
 pub(crate) struct Desk {
     http: reqwest::Client,
-    open: Open,
+    seats: Seats,
 }
 impl Desk {
     pub fn new(outside: Option<&Outside>) -> Self {
-        let outside = outside.cloned().unwrap_or_default();
-        let mut http = reqwest::Client::builder()
-            // A proxy from the environment would connect to addresses nobody checked.
-            .no_proxy()
-            .tls_built_in_root_certs(true)
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            // A second attempt on its own could charge somebody twice.
-            .retry(reqwest::retry::never())
+        let http = outside::builder(outside)
             .pool_max_idle_per_host(0)
-            .referer(false)
-            .connect_timeout(CONNECT)
-            .read_timeout(SILENCE);
-        if let Some(root) = &outside.root {
-            let root = reqwest::Certificate::from_pem(root).expect("test certificate");
-            http = http.add_root_certificate(root);
-        }
+            .read_timeout(SILENCE)
+            .build()
+            .expect("HTTP client");
         Self {
-            http: http
-                .dns_resolver(Arc::new(Lookup(outside)))
-                .build()
-                .expect("HTTP client"),
-            open: Arc::default(),
-        }
-    }
-    fn enter(&self, workspace: Id, actor: Id) -> Option<Seat> {
-        let mut open = crate::lock(&self.open);
-        let theirs = open.iter().filter(|(w, _)| *w == workspace);
-        let mine = theirs.clone().filter(|(_, a)| *a == actor);
-        let taken = [mine.count(), theirs.count(), open.len()];
-        if taken
-            .iter()
-            .zip(AT_ONCE)
-            .any(|(taken, most)| *taken >= most)
-        {
-            return None;
-        }
-        open.push((workspace, actor));
-        Some(Seat(self.open.clone(), (workspace, actor)))
-    }
-}
-/// One running call. Leaves when it ends, whether somebody reads its answer or not.
-struct Seat(Open, (Id, Id));
-impl Drop for Seat {
-    fn drop(&mut self) {
-        let mut open = crate::lock(&self.0);
-        if let Some(at) = open.iter().position(|who| *who == self.1) {
-            open.swap_remove(at);
+            http,
+            seats: Seats::default(),
         }
     }
 }
 
-fn refuse(code: ErrorCode, message: impl Into<String>, next: impl Into<String>) -> ApiError {
+pub(crate) fn refuse(
+    code: ErrorCode,
+    message: impl Into<String>,
+    next: impl Into<String>,
+) -> ApiError {
     let mut error = problem(code, Some(message.into()));
     error.next_step = next.into();
     // Trying again is never automatic here.
@@ -437,7 +304,7 @@ async fn send(
     }
     let draft = draft(input)?;
     let p = caller.principal;
-    let seat = app.calls.enter(p.workspace, p.actor).ok_or_else(|| {
+    let seat = app.calls.seats.enter(p.workspace, p.actor).ok_or_else(|| {
         refuse(
             ErrorCode::RateLimited,
             "Too many calls are running.",
@@ -676,73 +543,4 @@ pub(crate) async fn whole(
         }
     }
     Ok(KeyCallOutput::new(status, headers, body))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seats_count_for_an_actor_and_for_a_workspace() {
-        let desk = Desk::new(None);
-        let id = Id::from_u128;
-        // Another connection of the same agent is the same agent.
-        let mut taken: Vec<_> = (0..4).map(|_| desk.enter(id(1), id(1)).unwrap()).collect();
-        assert!(desk.enter(id(1), id(1)).is_none());
-        for actor in 2..=4 {
-            taken.extend((0..4).map(|_| desk.enter(id(1), id(actor)).unwrap()));
-        }
-        assert!(desk.enter(id(1), id(5)).is_none(), "the workspace is full");
-        assert!(desk.enter(id(2), id(5)).is_some(), "another one is not");
-        taken.clear();
-        assert!(desk.enter(id(1), id(1)).is_some());
-        assert!(crate::lock(&desk.open).is_empty());
-    }
-
-    #[test]
-    fn only_addresses_of_the_open_internet_count_as_public() {
-        for text in [
-            "1.1.1.1",
-            "100.128.0.1",
-            "172.32.0.1",
-            "192.0.1.1",
-            "2606:4700::1111",
-            "::ffff:1.1.1.1",
-        ] {
-            assert!(public(text.parse().unwrap()), "{text}");
-        }
-        for text in [
-            "0.0.0.0",
-            "10.1.2.3",
-            "100.64.0.1",
-            "100.100.100.200",
-            "127.0.0.1",
-            "127.9.9.9",
-            "168.63.129.16",
-            "169.254.169.254",
-            "172.16.0.1",
-            "172.31.255.255",
-            "192.0.0.8",
-            "192.168.1.1",
-            "198.18.0.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "::ffff:127.0.0.1",
-            "::ffff:169.254.169.254",
-            "::7f00:1",
-            "64:ff9b::a9fe:a9fe",
-            "2001::1",
-            "2001:db8::1",
-            "2002:7f00:1::",
-            "fc00::1",
-            "fd00:ec2::254",
-            "fe80::1",
-            "fec0::1",
-            "ff02::1",
-        ] {
-            assert!(!public(text.parse().unwrap()), "{text}");
-        }
-    }
 }

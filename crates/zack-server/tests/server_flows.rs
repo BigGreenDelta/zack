@@ -28,6 +28,8 @@ use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/hub.rs"]
+mod hub;
 mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
@@ -756,6 +758,9 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "key.list",
     "key.get",
     "connector.list",
+    // The sign-in that a call uses is given out in the browser, and no answer has it.
+    "tool.find",
+    "tool.call",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user
@@ -876,8 +881,12 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
     assert_eq!(claimed["state"], "pending_release");
     let release = json!({ "id": id, "expected": claimed["rev"],
         "reply": { "type": "release_with_key", "minutes": 60 } });
-    let next = page(&id);
-    check("request.answer", release, released, next).await;
+    let says = "Keys are released and access is given in the browser, by a signed-in person.";
+    let next = format!(
+        "Decide it in the browser: {ORIGIN}/approve/{}",
+        id.as_str().unwrap()
+    );
+    check("request.answer", release, says, next).await;
     assert_eq!(lab.count(leases).await, 2);
 
     // A key is stored on a page, since no other operation takes a value from a browser.
@@ -1519,6 +1528,19 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
     assert!(error);
     let next = wrong["error"]["next_step"].as_str().unwrap();
     assert!(next.contains("zack_write"), "{wrong}");
+    // The tool list does not hold every name, so a guess is told where they are.
+    for tool in ["zack_read", "zack_write"] {
+        let args =
+            json!({ "op": "issue.close", "input": {}, "idempotency_key": "a-guess-0000000001" });
+        let (guess, error) = device.tool(&lab, "/mcp", tool, args).await;
+        assert!(error);
+        assert_eq!(
+            guess["error"]["message"],
+            "issue.close is not an operation."
+        );
+        let next = guess["error"]["next_step"].as_str().unwrap();
+        assert!(next.starts_with("Read ops"), "{guess}");
+    }
     let labels = "SELECT count(*) FROM labels WHERE workspace_id=$1";
     assert_eq!(lab.count(labels).await, 0);
     for (op, input) in [

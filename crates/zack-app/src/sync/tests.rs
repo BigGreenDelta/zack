@@ -360,7 +360,7 @@ fn the_installation_proof_is_the_frozen_contract() {
         key: Some(key),
         profile: None,
     };
-    let http = reqwest::Client::new();
+    let http = zack_proto::http::client();
     let r = login
         .sign(http.post("http://localhost/a?b=1"), "POST", "/a?b=1", b"{}")
         .build()
@@ -1612,7 +1612,7 @@ fn a_cleartext_server_gets_no_request() {
     // Past that check, with a client that would reach a real listener under the remote name.
     let address: std::net::SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
     let client = || {
-        let b = reqwest::Client::builder().no_proxy();
+        let b = zack_proto::http::builder().no_proxy();
         b.resolve("example.com", address).build().unwrap()
     };
     let remote = format!("http://example.com:{}", address.port());
@@ -5158,6 +5158,17 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     ask.data["body"]["several"] = json!(true);
     let db = project(all, today(), Some(U1.parse().unwrap()));
     assert_eq!(db.inbox[0].kind, AskKind::Multi);
+}
+
+#[test]
+fn what_opens_something_is_answered_in_the_browser() {
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    let id = json!("00000000-0000-4000-8000-000000000001");
+    ask.data["body"]["open"] =
+        json!([{ "kind": "service", "id": id, "name": "Railway", "level": "look" }]);
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.inbox[0].opts, [Opt::browser()]);
 }
 
 /// An agent at work whose computer sends signs all the time, but which said nothing since then.

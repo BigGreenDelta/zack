@@ -194,7 +194,7 @@ impl Stack {
             origin: format!("http://{address}"),
             ws,
             pool,
-            http: reqwest::Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
@@ -800,7 +800,7 @@ async fn seventy_refreshes_at_once_rotate_once() {
         let (origin, key) = (stack.origin.clone(), cli.key());
         storm.spawn(async move {
             // A client of its own, so every request has a connection of its own.
-            let http = reqwest::Client::new();
+            let http = zack_proto::http::client();
             let request = signed(&http, &origin, &key, "/oauth/token", body, &token);
             start.wait().await;
             let reply = request.send().await.unwrap();

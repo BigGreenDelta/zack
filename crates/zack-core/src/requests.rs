@@ -21,6 +21,8 @@ const RELEASED: &str = "_released";
 const LATE: &str = "late_at";
 /// The question was asked on an issue that everybody could read, so its answer may stand there too.
 const SHARED: &str = "_shared";
+/// When a person allowed the call of a question. Their words alone allow nothing.
+pub(crate) const ALLOWED: &str = "_allowed";
 
 /// A deadline that passed before the sweep ran already counts for every reader.
 /// `r` is the request.
@@ -119,6 +121,7 @@ impl Record {
             fields.remove(GIVES);
             fields.remove(RELEASED);
             fields.remove(SHARED);
+            fields.remove(ALLOWED);
         }
         unjson(body)
     }
@@ -1447,6 +1450,11 @@ pub async fn request_ask(
         fallback: input.fallback,
         notice: input.notice,
         several: input.several,
+        open: crate::rights::asked(tx, &viewer, to.id, &input.open).await?,
+        call: match input.call {
+            Some(call) => Some(crate::services::asked(tx, &viewer, to.id, call).await?),
+            None => None,
+        },
     };
     let mut body = json(&body)?;
     if shared {
@@ -1737,7 +1745,7 @@ pub async fn request_claim(
 pub async fn request_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    input: RequestAnswerInput,
+    mut input: RequestAnswerInput,
 ) -> Result<RequestAnswerOutput, ErrorCode> {
     use machine::Event;
     let viewer = Viewer::load(tx, call.auth).await?;
@@ -1748,14 +1756,13 @@ pub async fn request_answer(
         return snooze(tx, call, &viewer, r, input.expected, time, until).await;
     }
     let before = r.state;
-    let reply = json(&input.reply)?;
     let ctx = r.context(&viewer, time, input.expected);
     let event = match &input.reply {
         Reply::Progress { text } | Reply::Answer { text } if text.trim().is_empty() => {
             return Err(InvalidInput);
         }
         Reply::Progress { .. } => Event::Progress,
-        Reply::Answer { .. } => Event::Answer,
+        Reply::Answer { .. } | Reply::Allow {} => Event::Answer,
         Reply::Approve {} => Event::Approve,
         Reply::Reject {} => Event::Reject,
         Reply::ReleaseWithKey { .. } | Reply::ReleaseWithoutKey => {
@@ -1771,6 +1778,22 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
+    if input.reply == (Reply::Allow {}) {
+        let RequestBody::Ask { open, call, .. } = r.body()? else {
+            return Err(InvalidTransition);
+        };
+        // Everybody else reads an answer like any other.
+        let text = match call {
+            Some(call) => {
+                crate::services::allowed(tx, &viewer, r.requester, &call).await?;
+                r.body[ALLOWED] = json(&time)?;
+                format!("Yes, {} may be called once, within an hour.", call.name)
+            }
+            None => crate::rights::opened(tx, &viewer, r.requester, r.issue, &open).await?,
+        };
+        input.reply = Reply::Answer { text };
+    }
+    let reply = json(&input.reply)?;
     r.state = next.state;
     r.snoozed_until = None;
     let released = before != RequestState::Released && r.state == RequestState::Released;

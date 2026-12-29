@@ -78,6 +78,7 @@ button{margin-top:8px}}
 .rows li{border-top:1px solid var(--line)}
 .rows li:first-child{border-top:0}
 .rows a,.rows div{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 0;color:var(--ink);text-decoration:none}
+.rows button{margin-top:0}
 .rows .chip{flex:none;font-size:12px;line-height:18px}
 .rows b,.rows small,.pick b,.pick small,.keys small,.c small{display:block;overflow-wrap:anywhere}
 .rows b,.pick b{font-weight:500}
