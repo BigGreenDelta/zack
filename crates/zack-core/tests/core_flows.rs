@@ -8,6 +8,8 @@ use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, sweep,
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
+#[path = "core_flows/asks.rs"]
+mod asks;
 mod common;
 #[path = "core_flows/house.rs"]
 mod house;

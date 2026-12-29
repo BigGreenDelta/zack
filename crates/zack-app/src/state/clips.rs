@@ -85,10 +85,10 @@ impl Clips {
         changed
     }
 }
-/// Whether an answer to it can bring files. A key is released in the browser, and a suggestion is
-/// approved or not.
+/// Whether an answer to it can bring files. A key is released in the browser, a suggestion is
+/// approved or not, and finished work is an issue and no question.
 pub fn takes(kind: AskKind) -> bool {
-    matches!(kind, AskKind::Single | AskKind::Multi | AskKind::Review)
+    matches!(kind, AskKind::Single | AskKind::Multi)
 }
 /// Whether a file with this name may land on this computer.
 pub fn known(name: &str) -> bool {
@@ -253,6 +253,9 @@ impl State {
     /// The answer goes as soon as the card itself says that its files are there, so it is an answer to
     /// the question as the server has it now.
     pub(super) fn clips_there(&mut self) -> bool {
+        if self.clips_closed() {
+            return true;
+        }
         let Some(going) = self.clips.going.take() else {
             return false;
         };
@@ -274,6 +277,26 @@ impl State {
         }
         self.decide(&now.id, going.choice, going.text);
         true
+    }
+    /// The question was closed elsewhere while files were on their way to it. They are taken back,
+    /// or they would look like a part of the answer that counts.
+    fn clips_closed(&mut self) -> bool {
+        let sent = |held: &[Held]| held.iter().any(|h| h.sent);
+        let all = self.clips.held.iter();
+        let gone = all.filter(|(id, held)| sent(held) && self.ask(id).is_none());
+        let gone: Vec<String> = gone.map(|(id, _)| id.clone()).collect();
+        for id in &gone {
+            for h in self.clips.held.remove(id).unwrap_or_default() {
+                if let (Some(live), true) = (&self.live, h.sent) {
+                    live.drop_file(h.id);
+                }
+            }
+        }
+        let going = self.clips.going.take_if(|g| gone.contains(&g.ask.id));
+        if going.is_some() {
+            self.warn(t!("asks.closed_meanwhile"), ToastAct::None);
+        }
+        !gone.is_empty()
     }
     /// How a file fared. Whose it is not, hears nothing here.
     pub(super) fn clip_moved(&mut self, id: Id, moved: Moved) -> Option<Moved> {
@@ -329,5 +352,35 @@ impl State {
     #[cfg(any(debug_assertions, feature = "tooling"))]
     pub fn sample_held(&mut self, ask: &str, name: &str) {
         self.clip_add(ask, name, vec![0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_for_a_question_that_was_closed_meanwhile_are_taken_back() {
+        let mut s = State::mock();
+        let at = s.db.inbox.iter().position(|a| takes(a.kind)).unwrap();
+        let ask = s.db.inbox[at].clone();
+        s.clip_add(&ask.id, "a.png", vec![1]);
+        s.clips.held.get_mut(&ask.id).unwrap()[0].sent = true;
+        s.clips.going = Some(Going {
+            offered: s.offered(&ask),
+            ask: ask.clone(),
+            choice: 0,
+            text: None,
+        });
+        assert!(!s.clips_there() && s.clips.going(&ask.id));
+        s.db.inbox.remove(at);
+        assert!(s.clips_there());
+        assert!(s.clips.held(&ask.id).is_empty() && !s.clips.going(&ask.id));
+        let said = &s.toast.as_ref().unwrap().text;
+        assert_eq!(said, "This question is closed. Your answer was not sent.");
+    }
+    #[test]
+    fn finished_work_takes_no_files() {
+        assert!(!takes(AskKind::Review) && takes(AskKind::Single));
     }
 }
