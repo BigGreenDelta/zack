@@ -12,7 +12,7 @@ When you connect a computer, the page where you approve asks whether T3 Code get
 
 ## Keep an older thread
 
-In the folder of the project, run:
+While T3 Code runs, go to the folder of the project and run this with the name of your project in Zack:
 
 ```sh
 zack keep --project website

@@ -12,3 +12,4 @@ For the README, the pages in `docs/`, releases and shared links. `python3 script
 - **The wordmark** is loaded from `docs/brand/` and never redrawn.
 - Every picture has a description that says what happens in it.
 - **Whole things.** A card ends with its border, a list between two rows, and a number beside a list matches the rows below it. Before an answer, every picture shows 4 open questions. On a phone the issues and the list under Access are the same lists, without the columns in the middle.
+- **The still of the trailer**, `docs/media/trailer.webp`, is second 7 of the film with a play sign, taken by hand. GitHub hands out files of a release as downloads, so the line below it says that.

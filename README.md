@@ -19,7 +19,6 @@ Installs the app and the `zack` command. Open it and choose **Look around with s
 
 Or download the app: [Mac](https://github.com/duozokker/zack/releases/latest/download/Zack.dmg) · [Windows](https://github.com/duozokker/zack/releases/latest/download/Zack-windows-x64-setup.exe) · [Linux](https://github.com/duozokker/zack/releases/latest/download/Zack-linux-x64.AppImage)
 
-<!-- CHECK: the words of /download, and the list in the release notes of the tag -->
 <details>
 <summary>Windows PowerShell line, and what to do when your system warns you</summary>
 
@@ -55,6 +54,12 @@ Like the line for Mac and Linux, it checks the download before it installs anyth
 </p>
 
 This is the sample data. Pick the question about contacts and press <kbd>1</kbd>.
+
+<p>
+<a href="https://github.com/duozokker/zack/releases/latest/download/zack-trailer.mp4"><img src="docs/media/trailer.webp" alt="A still from the trailer with a play sign. Tiles say what two agents are doing. One tile lights up in orange, and above it stands: One needs an answer." width="480"></a>
+</p>
+
+[Watch the trailer](https://github.com/duozokker/zack/releases/latest/download/zack-trailer.mp4), 40 seconds, or [the walk-through](https://github.com/duozokker/zack/releases/latest/download/zack-walkthrough.mp4), 69 seconds. Both download as a video file.
 
 <p>
 <picture>
@@ -158,9 +163,7 @@ It uses port 3000. If that is taken, start it with `ZACK_PORT=3100 zack/deploy/u
 
 **2. Open the link it prints,** within an hour. Type your name and email, and you are the owner.
 
-<!-- CHECK: the words of /download and the button -->
-<!-- CHECK: "or only the file for Linux" goes when the AppImage gives the agents a path that stays -->
-The page that opens next installs Zack or connects the one you have. If you have it, click **Connect Zack to this server**, then **Sign in** in Zack. If you do not, or only have the file for Linux, run the line on that page. Either way you approve once in the browser, and the app and the agents on this computer are connected.
+The page that opens next installs Zack or connects the one you have. If you have it, click **Connect Zack to this server**, then **Sign in** in Zack. If you do not, run the line on that page. Either way you approve once in the browser, and the app and the agents on this computer are connected.
 
 **3. Restart your agents** and tell one of them:
 
