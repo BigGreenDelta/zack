@@ -550,7 +550,7 @@ pub(crate) async fn sign_out(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     oauth::lock_workspace(&mut tx, p.workspace).await?;
-    let account = load(app, &mut tx, p.workspace, p.actor, purpose).await.ok();
+    let account = load(app, &mut tx, p.workspace, p.actor, purpose, false).await.ok();
     forget(&mut tx, p.workspace, purpose, Some(p.actor)).await?;
     let more: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM google_accounts WHERE workspace_id=$1 AND actor_id=$2)",
