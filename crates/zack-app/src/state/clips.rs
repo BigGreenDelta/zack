@@ -110,11 +110,11 @@ impl State {
     pub(super) fn clip_with(&mut self, clip: &Clip, tx: &mut Tx) {
         let Clip::Choose(ask) = clip else { return };
         let ask = ask.clone();
-        let options = FileDialogOptions::new().filter("Files", &ENDS);
+        let options = FileDialogOptions::new().filter(t!("asks.files"), &ENDS);
         tx.open_files(options, move |s: &mut Self, chosen, _| match chosen {
             Ok(Some(files)) => s.apply(Act::Clip(Clip::Add(ask.clone(), files))),
             Ok(None) => {}
-            Err(e) => s.warn(format!("No files chosen. {}", e.0), ToastAct::None),
+            Err(e) => s.warn(t!("asks.no_files_chosen", why = e.0), ToastAct::None),
         });
     }
     pub(super) fn clip(&mut self, clip: Clip) {
@@ -127,12 +127,14 @@ impl State {
                     let large = std::fs::metadata(&path)
                         .is_ok_and(|m| m.is_file() && m.len() > original::MOST as u64);
                     let read = match large {
-                        true => Err("is larger than 25 MB"),
-                        false => std::fs::read(&path).map_err(|_| "cannot be read"),
+                        true => Err(t!("asks.is_too_large", name = name)),
+                        false => {
+                            std::fs::read(&path).map_err(|_| t!("asks.cannot_be_read", name = name))
+                        }
                     };
                     match read {
                         Ok(bytes) => self.clip_add(&ask, &name, bytes),
-                        Err(why) => self.warn(format!("{name} {why}"), ToastAct::None),
+                        Err(why) => self.warn(why, ToastAct::None),
                     }
                 }
             }
@@ -150,10 +152,10 @@ impl State {
             Clip::Open(id) => match &self.live {
                 Some(live) if !self.offline => {
                     live.load_file(id);
-                    self.say("Fetching the file…", ToastAct::None);
+                    self.say(t!("asks.fetching"), ToastAct::None);
                 }
-                Some(_) => self.warn("Offline. The file is on the server.", ToastAct::None),
-                None => self.say("The sample data has no files", ToastAct::None),
+                Some(_) => self.warn(t!("asks.on_the_server"), ToastAct::None),
+                None => self.say(t!("asks.sample_no_files"), ToastAct::None),
             },
         }
     }
@@ -162,16 +164,16 @@ impl State {
             return;
         }
         let why = if !original::is_name(name) || !known(name) {
-            Some("is no kind of file that Zack takes")
+            Some(t!("asks.is_no_kind", name = name))
         } else if bytes.is_empty() {
-            Some("is empty")
+            Some(t!("asks.is_empty", name = name))
         } else if self.clips.held(ask).len() == MOST {
-            Some("is one too many")
+            Some(t!("asks.is_one_too_many", name = name))
         } else {
             None
         };
         if let Some(why) = why {
-            return self.warn(format!("{name} {why}"), ToastAct::None);
+            return self.warn(why, ToastAct::None);
         }
         let held = Held {
             id: Id::new_v4(),
@@ -225,11 +227,11 @@ impl State {
             return true;
         }
         if self.offline {
-            self.warn("Offline. Files need the server.", ToastAct::None);
+            self.warn(t!("asks.files_need_the_server"), ToastAct::None);
             return true;
         }
         let Some(on) = ask.remote.as_ref().and_then(|r| r.id.parse::<Id>().ok()) else {
-            self.warn("Files cannot go to this question yet.", ToastAct::None);
+            self.warn(t!("asks.cannot_go_yet"), ToastAct::None);
             return true;
         };
         for h in self.clips.held.get_mut(&ask.id).into_iter().flatten() {
@@ -262,7 +264,7 @@ impl State {
         // The words, and for several answers what was ticked.
         let same = self.card(&going.ask) == self.card(&now) && self.offered(&now) == going.offered;
         if !same {
-            let why = "The question changed. Look at it again before you answer.";
+            let why = t!("asks.question_changed");
             self.warn(why, ToastAct::None);
             return true;
         }
@@ -298,7 +300,7 @@ impl State {
                     h.sent &= h.id != id;
                 }
                 self.clips.going = None;
-                self.warn(format!("Not answered yet. {why}"), ToastAct::None);
+                self.warn(t!("asks.not_answered_yet", why = why), ToastAct::None);
                 None
             }
             other => Some(other),

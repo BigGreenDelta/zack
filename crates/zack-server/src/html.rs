@@ -38,6 +38,7 @@ use std::{
 };
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
+use zack_i18n::worded;
 use zack_proto::{
     ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
     ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
@@ -52,8 +53,25 @@ const CSS: &str = include_str!("style.css");
 /// The file is final: only its two gradient stops follow the theme, by CSS.
 const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
 const ICON: &str = include_str!("../../../docs/brand/app-icon.svg");
+/// Text with markup that is the same on every page, in the language of whoever reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct Words(fn() -> String);
+impl std::fmt::Display for Words {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&(self.0)())
+    }
+}
+/// What a page says before the sign-in.
+fn intro(title: &str, text: &str) -> String {
+    format!("<h1>{title}</h1><p>{text}</p>")
+}
 /// The way back from every page that has nothing left to do. The front page signs in first.
-pub(crate) const BACK: &str = "<p class=\"back\"><a href=\"/\">← Back to inbox</a></p>";
+pub(crate) const BACK: Words = Words(|| {
+    format!(
+        "<p class=\"back\"><a href=\"/\">{w0}</a></p>",
+        w0 = t!("html.back_to_inbox")
+    )
+});
 /// What every page needs around its cards, and the room that leaves for them, in bytes.
 const FRAME: usize = CSS.len() + WORDMARK.len() + 2_000;
 const CARD: usize = PAGE_LIMIT - FRAME;
@@ -83,8 +101,8 @@ pub(crate) async fn unknown(request: Request) -> Response {
     }
     notice(
         404,
-        "There is no page here",
-        "The address is wrong or the page has moved.",
+        t!("html.there_is_no_page_here"),
+        t!("html.the_address_is_wrong_or"),
     )
 }
 
@@ -126,6 +144,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/setup.md", routing::get(setup))
         .route("/install.sh", routing::get(install))
         .route("/install.ps1", routing::get(install_windows))
+        .layer(axum::middleware::from_fn(crate::lang::speak))
         .layer(tower_http::compression::CompressionLayer::new())
 }
 /// Icons and the manifest. Browsers may keep them for a day. scripts/desktop/icons.py makes the
@@ -264,14 +283,18 @@ fn sized(
     main: &str,
 ) -> Response {
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"Home\">{WORDMARK}</a></header><main>{main}</main></body></html>",
-        esc(title)
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"{w0}\">{WORDMARK}</a></header><main>{main}</main></body></html>",
+        zack_i18n::tag(),
+        esc(title),
+        w0 = t!("html.home")
     );
     if html.len() >= limit {
         tracing::error!(bytes = html.len(), "page over its limit");
-        html =
-            "<!doctype html><title>Zack</title><p>This page is too large. Open it in the Zack app."
-                .into();
+        html = format!(
+            "<!doctype html><title>{w0}</title><p>{w1}",
+            w0 = t!("app.zack"),
+            w1 = t!("html.this_page_is_too_large")
+        );
     }
     Response::builder()
         .status(status)
@@ -300,22 +323,25 @@ pub(crate) fn redirect(to: &str) -> Response {
 }
 fn failed(code: ErrorCode) -> Response {
     let (title, body) = match code {
-        ErrorCode::RateLimited => ("Too many attempts", "Wait a few minutes, then try again."),
+        ErrorCode::RateLimited => (
+            t!("html.too_many_attempts"),
+            t!("html.wait_a_few_minutes_then"),
+        ),
         ErrorCode::InvalidInput => (
-            "This form is incomplete",
-            "Go back, check the fields and send it again.",
+            t!("html.this_form_is_incomplete"),
+            t!("html.go_back_check_the_fields"),
         ),
         ErrorCode::Forbidden | ErrorCode::Unauthenticated => (
-            "This page is out of date",
-            "Reload the page and try again. Nothing was changed.",
+            t!("html.this_page_is_out_of"),
+            t!("html.reload_the_page_and_try"),
         ),
         ErrorCode::NotFound => (
-            "Nothing to decide here",
-            "The link is wrong, or the request is not addressed to you.",
+            t!("html.nothing_to_decide_here"),
+            t!("html.the_link_is_wrong_or"),
         ),
         _ => (
-            "Zack is not reachable right now",
-            "Try again in a moment. Nothing was changed.",
+            t!("html.zack_is_not_reachable_right"),
+            t!("html.try_again_in_a_moment"),
         ),
     };
     notice(code.http_status(), title, body)
@@ -417,7 +443,7 @@ const LOGO: &str = "<div class=\"logo\"></div>";
 struct SignIn<'a> {
     path: &'a str,
     /// What the visitor is about to look at, already escaped.
-    intro: &'a str,
+    intro: Words,
     /// The front door also offers another code and the way to get the app.
     front: bool,
     /// Hidden fields: what somebody typed before they had to sign in.
@@ -439,9 +465,14 @@ impl SignIn<'_> {
             });
         let form = match magic {
             Some(magic) => format!(
-                "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button>"
+                "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">{w0}</button>",
+                w0 = t!("actions.sign_in")
             ),
-            None => "<label class=\"f\">Your email<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" enterkeyhint=\"send\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">Send sign-in code</button>".into(),
+            None => format!(
+                "<label class=\"f\">{w0}<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" enterkeyhint=\"send\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">{w1}</button>",
+                w0 = t!("html.your_email"),
+                w1 = t!("html.send_sign_in_code")
+            ),
         };
         self.wrap(app, status, message, &pre, &token, &form)
     }
@@ -456,9 +487,15 @@ impl SignIn<'_> {
     ) -> Response {
         let token = csrf(app, pre, self.path);
         let form = format!(
-            "<p>If <b>{0}</b> has access, a code is on its way. It works for 10 minutes.</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">Six-digit code<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button><input type=\"hidden\" name=\"email\" value=\"{0}\"><button class=\"q\" name=\"action\" value=\"email\" formnovalidate>Send a new code</button><p class=\"more\"><a href=\"{1}\">Use a different email</a></p>",
+            "<p>{w0} <b>{0}</b> {w1}</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">{w2}<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">{w3}</button><input type=\"hidden\" name=\"email\" value=\"{0}\"><button class=\"q\" name=\"action\" value=\"email\" formnovalidate>{w4}</button><p class=\"more\"><a href=\"{1}\">{w5}</a></p>",
             cut(email.trim(), 254),
-            esc(self.path)
+            esc(self.path),
+            w0 = t!("html.if"),
+            w1 = t!("html.has_access_a_code_is"),
+            w2 = t!("html.six_digit_code"),
+            w3 = t!("actions.sign_in"),
+            w4 = t!("html.send_a_new_code"),
+            w5 = t!("html.use_a_different_email")
         );
         self.wrap(app, status, message, pre, &token, &form)
     }
@@ -479,12 +516,12 @@ impl SignIn<'_> {
             self.kept
         );
         if self.front {
-            body.push_str(home::GET_ZACK);
+            let _ = write!(body, "{}", home::GET_ZACK);
         }
-        let head = social(app, "Sign in to Zack");
+        let head = social(app, t!("html.sign_in_to_zack"));
         let card = format!("<article class=\"card\">{body}</article>");
         let limit = PAGE_LIMIT + self.kept.len();
-        let mut reply = sized(limit, status, "Sign in", "", &head, &card);
+        let mut reply = sized(limit, status, t!("actions.sign_in"), "", &head, &card);
         reply.headers_mut().insert(
             header::SET_COOKIE,
             auth::set_cookie(app, &auth::cookie_name(app, PRE_COOKIE), pre, 3600),
@@ -496,12 +533,7 @@ impl SignIn<'_> {
         let Some(pre) =
             pre_cookie(app, parts).filter(|pre| csrf_valid(app, pre, self.path, &form.csrf))
         else {
-            return self.show(
-                app,
-                parts,
-                403,
-                Some("This page was open too long. Start again."),
-            );
+            return self.show(app, parts, 403, Some(t!("html.this_page_was_open_too_3")));
         };
         match form.action.as_str() {
             "email" => {
@@ -517,9 +549,12 @@ impl SignIn<'_> {
                 match auth::start_login(app, parts, &form.email, None, Some(self.path), once).await
                 {
                     Ok(challenge) => self.code(app, pre, 200, None, challenge, &form.email),
-                    Err(ErrorCode::InvalidInput) => {
-                        self.show(app, parts, 400, Some("Enter a complete email address."))
-                    }
+                    Err(ErrorCode::InvalidInput) => self.show(
+                        app,
+                        parts,
+                        400,
+                        Some(t!("html.enter_a_complete_email_address")),
+                    ),
                     Err(ErrorCode::Unavailable) if !crate::mail::ready(app) => people::no_mail(),
                     Err(code) => failed(code),
                 }
@@ -543,20 +578,15 @@ impl SignIn<'_> {
                     }
                     Err(ErrorCode::Unauthenticated) => match form.challenge {
                         Some(challenge) => {
-                            let hint = "This code is wrong, used or expired. After five attempts you need a new one.";
+                            let hint = t!("html.this_code_is_wrong_used");
                             self.code(app, pre, 401, Some(hint), challenge, &form.email)
                         }
-                        None => self.show(
-                            app,
-                            parts,
-                            401,
-                            Some("This link was used or has expired. Ask for a new code."),
-                        ),
+                        None => self.show(app, parts, 401, Some(t!("html.this_link_was_used_or"))),
                     },
                     Err(code) => failed(code),
                 }
             }
-            _ => self.show(app, parts, 401, Some("Sign in first. Nothing was changed.")),
+            _ => self.show(app, parts, 401, Some(t!("html.sign_in_first_nothing_was"))),
         }
     }
 }
@@ -584,8 +614,9 @@ fn signed_out(app: &App, path: &str) -> Response {
 }
 fn signed_in_as(caller: &Caller) -> String {
     format!(
-        "<p class=\"fine\">Signed in as {}.</p><button class=\"q\" name=\"action\" value=\"signout\">Use another account</button>",
-        cut(&caller.name, 80)
+        "<p class=\"fine\">{w0}</p><button class=\"q\" name=\"action\" value=\"signout\">{w1}</button>",
+        w0 = t!("html.signed_in_as", name = cut(&caller.name, 80)),
+        w1 = t!("html.use_another_account")
     )
 }
 
@@ -684,67 +715,93 @@ fn device_intro(device: &Device) -> String {
     let p = &device.purpose;
     let computer = match &p.host {
         Some(host) => cut(host, 120),
-        None => "It did not say its name".into(),
+        None => t!("html.it_did_not_say_its").into(),
     };
     let mut out = format!(
-        "<h1>Connect {}?</h1><p>Only continue if you started this yourself.</p><dl><dt>Computer</dt><dd>{computer}</dd><dt>Asked</dt><dd>{}, at {}</dd>",
-        cut(&p.label, 120),
-        home::ago(device.asked),
-        device.asked.format("%H:%M UTC")
+        "<h1>{w0}</h1><p>{w1}</p><dl><dt>{w2}</dt><dd>{computer}</dd><dt>{w3}</dt><dd>{w4}</dd>",
+        w0 = t!("html.connect", label = cut(&p.label, 120)),
+        w1 = t!("html.only_continue_if_you_started"),
+        w2 = t!("html.computer"),
+        w3 = t!("html.asked"),
+        w4 = t!(
+            "html.at",
+            asked = home::ago(device.asked),
+            asked2 = device.asked.format("%H:%M UTC")
+        )
     );
     if let Some((_, agents)) = &device.agents {
         let _ = write!(
             out,
-            "<dt>Zack app</dt><dd>Acts as you. What you decide there counts as your decision</dd><dt>Agents</dt><dd>Act as {}, your agent. They read and change shared issues and pages, and use only the keys you release</dd></dl>",
-            cut(agents.agent.as_deref().unwrap_or_default(), 120)
+            "<dt>{w0}</dt><dd>{w1}</dd><dt>{w2}</dt><dd>{w3}</dd></dl>",
+            w0 = t!("html.zack_app"),
+            w1 = t!("html.acts_as_you_what_you"),
+            w2 = t!("state.agents"),
+            w3 = t!(
+                "html.act_as_your_agent_they",
+                agent = cut(agents.agent.as_deref().unwrap_or_default(), 120)
+            )
         );
         return out;
     }
     let acts = match &p.agent {
-        Some(agent) => format!("{}{}, your agent", mark::one(agent), cut(agent, 120)),
-        None => "You. It can approve and decide in your name".into(),
+        Some(agent) => t!(
+            "html.your_agent_2",
+            agent = mark::one(agent),
+            agent2 = cut(agent, 120)
+        ),
+        None => t!("html.you_it_can_approve_and").into(),
     };
     let scopes: Vec<&str> = p
         .scopes
         .iter()
         .map(|scope| match scope.as_str() {
-            "read" => "Read issues, pages and requests",
-            "write" => "Create and change them",
-            "keys" => "Ask for keys and use the ones you release",
-            _ => "Read private records",
+            "read" => t!("html.read_issues_pages_and_requests"),
+            "write" => t!("html.create_and_change_them"),
+            "keys" => t!("html.ask_for_keys_and_use"),
+            _ => t!("html.read_private_records"),
         })
         .collect();
     let _ = write!(
         out,
-        "<dt>Acts as</dt><dd>{acts}</dd><dt>May</dt><dd>{}</dd></dl>",
-        scopes.join("<br>")
+        "<dt>{w0}</dt><dd>{acts}</dd><dt>{w1}</dt><dd>{}</dd></dl>",
+        scopes.join("<br>"),
+        w0 = t!("html.acts_as"),
+        w1 = t!("people.may")
     );
     if p.with.is_some() {
-        out.push_str("<p class=\"fine\">The request of the agents on that computer is over. Connect them again there.</p>");
+        out.push_str(&format!(
+            "<p class=\"fine\">{w0}</p>",
+            w0 = t!("html.the_request_of_the_agents")
+        ));
     }
     out
 }
 /// Before the sign-in the page says nothing about who asks.
-const CONNECT_INTRO: &str = "<h1>Sign in to connect a computer</h1><p>A computer asks to connect to Zack. Which one it is appears after you sign in.</p>";
+const CONNECT_INTRO: Words = Words(|| {
+    intro(
+        t!("html.sign_in_to_connect_a"),
+        t!("html.a_computer_asks_to_connect"),
+    )
+});
 fn device_closed(device: &Device) -> Option<Response> {
     Some(match (device.state.as_str(), device.due) {
-        ("consumed", _) => notice(200, "Zack is connected", "You can close this window."),
+        ("consumed", _) => notice(
+            200,
+            t!("html.zack_is_connected"),
+            t!("html.you_can_close_this_window"),
+        ),
         ("denied", _) => notice(
             200,
-            "Connection denied",
-            "The device got no access. You can close this page.",
+            t!("html.connection_denied"),
+            t!("html.the_device_got_no_access"),
         ),
         (_, true) | ("expired", _) => notice(
             410,
-            "This code has expired",
-            "Press Sign in again in the Zack app, or run zack connect again. You get a new code.",
+            t!("html.this_code_has_expired"),
+            t!("html.press_sign_in_again_in"),
         ),
         ("authorized", _) => {
-            let mut reply = notice(
-                200,
-                "Approved",
-                "Go back to Zack. It continues on its own within a few seconds.",
-            );
+            let mut reply = notice(200, t!("state.approved"), t!("html.go_back_to_zack_it"));
             // Until the device has picked it up. The code expires, so this ends.
             reply
                 .headers_mut()
@@ -757,11 +814,17 @@ fn device_closed(device: &Device) -> Option<Response> {
 /// `wrong` is what the person typed, if anything. The form posts, so that a link cannot type.
 fn code_form(status: u16, wrong: Option<&str>) -> Response {
     let body = format!(
-        "{LOGO}{}<h1>Connect a device</h1><p>Zack shows a code while it waits, for example on a server without a browser. Type it here.</p><form method=\"post\" action=\"/connect\"><label class=\"f\">Code<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"BCDF-1234\" value=\"{}\" required autofocus></label><button class=\"p\">Continue</button></form><p class=\"more\"><a href=\"/download\">Get the Zack app</a></p>",
-        note(wrong.map(|_| "There is no request with this code. Check it on the other device.")),
-        cut(wrong.unwrap_or_default(), 12)
+        "{LOGO}{}<h1>{w0}</h1><p>{w1}</p><form method=\"post\" action=\"/connect\"><label class=\"f\">{w2}<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"{w3}\" value=\"{}\" required autofocus></label><button class=\"p\">{w4}</button></form><p class=\"more\"><a href=\"/download\">{w5}</a></p>",
+        note(wrong.map(|_| t!("html.there_is_no_request_with"))),
+        cut(wrong.unwrap_or_default(), 12),
+        w0 = t!("html.connect_a_device"),
+        w1 = t!("html.zack_shows_a_code_while"),
+        w2 = t!("wiki.code"),
+        w3 = t!("html.bcdf_1234"),
+        w4 = t!("overlays.continue"),
+        w5 = t!("html.get_the_zack_app")
     );
-    page(status, "Connect a device", &body)
+    page(status, t!("html.connect_a_device"), &body)
 }
 async fn connect_front() -> Response {
     code_form(200, None)
@@ -789,8 +852,8 @@ async fn connect_typed(State(app): AppRef, request: Request) -> Response {
 fn unknown_code() -> Response {
     notice(
         404,
-        "This code does not exist",
-        "Check the code in Zack, or start the sign-in there again.",
+        t!("html.this_code_does_not_exist"),
+        t!("html.check_the_code_in_zack"),
     )
 }
 async fn consent(
@@ -809,9 +872,15 @@ async fn consent(
     };
     let foreign = device.purpose.pinned && device.workspace != caller.principal.workspace;
     let private = if device.agents.is_some() {
-        "<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"><span>Also let agents read my private issues and pages</span></label>"
+        &format!(
+            "<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"><span>{w0}</span></label>",
+            w0 = t!("html.also_let_agents_read_my")
+        )
     } else if device.purpose.agent.is_some() {
-        "<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"><span>Also let it read my private issues and pages</span></label>"
+        &format!(
+            "<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"><span>{w0}</span></label>",
+            w0 = t!("html.also_let_it_read_my")
+        )
     } else {
         ""
     };
@@ -820,37 +889,44 @@ async fn consent(
     // when it led nowhere, the code does.
     let why = match (&p.back, &p.pressed) {
         _ if typed(app, parts, device.id) => None,
-        (None, _) => Some("Type the code that Zack shows on that computer."),
-        (Some(_), Some(_)) => Some(
-            "Is Zack still waiting? Then it runs on another computer than this browser. Type the code that it shows there.",
-        ),
+        (None, _) => Some(t!("html.type_the_code_that_zack")),
+        (Some(_), Some(_)) => Some(t!("html.is_zack_still_waiting_then")),
         (Some(_), None) => None,
     };
     let elsewhere = if why.is_none() && p.back.is_some() && !typed(app, parts, device.id) {
-        "<p class=\"fine\">Not at that computer? <a href=\"/connect\">Type its code instead.</a></p>"
+        &format!(
+            "<p class=\"fine\">{w0} <a href=\"/connect\">{w1}</a></p>",
+            w0 = t!("html.not_at_that_computer"),
+            w1 = t!("html.type_its_code_instead")
+        )
     } else {
         ""
     };
     let ask = why.map_or(elsewhere.into(), |why| {
         format!(
-            "<p>{why} If you cannot see its screen, press Deny.</p><label class=\"f\">Code<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"BCDF-1234\"></label>"
+            "<p>{w0}</p><label class=\"f\">{w1}<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"{w2}\"></label>", w0 = t!("html.if_you_cannot_see_its", why = why), w1 = t!("wiki.code"), w2 = t!("html.bcdf_1234")
         )
     });
     let buttons = if foreign {
-        "<p>This request belongs to another workspace. Sign in with an account there.</p>".into()
+        format!(
+            "<p>{w0}</p>",
+            w0 = t!("html.this_request_belongs_to_another")
+        )
     } else {
         format!(
-            "{ask}{private}<button class=\"p\" name=\"action\" value=\"approve\">Approve connection</button><button name=\"action\" value=\"deny\">Deny</button>"
+            "{ask}{private}<button class=\"p\" name=\"action\" value=\"approve\">{w0}</button><button name=\"action\" value=\"deny\">{w1}</button>",
+            w0 = t!("html.approve_connection"),
+            w1 = t!("html.deny")
         )
     };
     let body = format!(
-        "{LOGO}{}{}<p class=\"fine\">Workspace: {}</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{buttons}{}</form>",
+        "{LOGO}{}{}<p class=\"fine\">{w0}</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{buttons}{}</form>",
         note(message),
         device_intro(device),
-        cut(&workspace, 80),
-        signed_in_as(caller)
+        signed_in_as(caller),
+        w0 = t!("html.workspace", workspace = cut(&workspace, 80))
     );
-    page(status, "Connect a device", &body)
+    page(status, t!("html.connect_a_device"), &body)
 }
 async fn workspace_name(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
     let p = caller.principal;
@@ -916,7 +992,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
             .await);
         };
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
-            let message = "This page was open too long. Decide again.";
+            let message = t!("html.this_page_was_open_too_2");
             return Ok(consent(&app, &parts, &caller, &device, 403, Some(message)).await);
         }
         let state = match form.action.as_str() {
@@ -939,7 +1015,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
                     None => redirect(&path),
                 });
             }
-            let message = "This is not the code of that computer. Nothing was connected.";
+            let message = t!("html.this_is_not_the_code");
             return Ok(consent(&app, &parts, &caller, &device, 403, Some(message)).await);
         }
         let person = (p.workspace, p.actor);
@@ -995,9 +1071,14 @@ fn way_back(back: &oauth::Back, code: &str, path: &str) -> Response {
     ));
     let head = format!("<meta http-equiv=\"refresh\" content=\"0;url={to}\">");
     let body = format!(
-        "<article class=\"card\">{LOGO}<h1>Going back to Zack</h1><p>Zack goes on by itself.</p><a class=\"p\" href=\"{to}\">Continue</a><p class=\"fine\">If nothing happens, Zack runs on another computer than this browser. <a href=\"{path}\">Type the code that it shows there.</a></p></article>"
+        "<article class=\"card\">{LOGO}<h1>{w0}</h1><p>{w1}</p><a class=\"p\" href=\"{to}\">{w2}</a><p class=\"fine\">{w3} <a href=\"{path}\">{w4}</a></p></article>",
+        w0 = t!("html.going_back_to_zack"),
+        w1 = t!("html.zack_goes_on_by_itself"),
+        w2 = t!("overlays.continue"),
+        w3 = t!("html.if_nothing_happens_zack_runs"),
+        w4 = t!("html.type_the_code_that_it")
     );
-    document(200, "Connect a device", "", &head, &body)
+    document(200, t!("html.connect_a_device"), "", &head, &body)
 }
 async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCode> {
     submitted_as(app, request).await
@@ -1102,26 +1183,32 @@ struct Recipient {
 impl Recipient {
     fn whose(&self) -> String {
         match &self.of {
-            _ if self.own => ", your agent".into(),
-            Some(of) => format!(", {}'s agent", cut(of, 80)),
+            _ if self.own => t!("html.your_agent").into(),
+            Some(of) => t!("html.s_agent", of = cut(of, 80)),
             None => String::new(),
         }
     }
     /// The one sentence that says who it is about. Escaped.
     fn sentence(&self) -> String {
         let whose = self.whose();
-        let mut out = format!(
-            "<p>For <b>{}</b> (@{}){whose} on {}.</p>",
-            cut(&self.name, 120),
-            cut(&self.handle, 120),
-            cut(&self.computer, 120)
+        let mut out = t!(
+            "html.for_who",
+            name = format!("<b>{}</b>", cut(&self.name, 120)),
+            handle = cut(&self.handle, 120),
+            whose = whose,
+            computer = cut(&self.computer, 120)
         );
+        out = format!("<p>{out}</p>");
         if let Some(person) = self.twin {
+            let handle = cut(&self.handle, 120);
             let _ = write!(
                 out,
-                "<p class=\"fine\">Another {} has the same name. This one is @{}{whose}.</p>",
-                if person { "person" } else { "agent" },
-                cut(&self.handle, 120)
+                "<p class=\"fine\">{w0}</p>",
+                w0 = if person {
+                    t!("html.another_person", handle = handle, whose = whose)
+                } else {
+                    t!("html.another_agent", handle = handle, whose = whose)
+                }
             );
         }
         out
@@ -1141,9 +1228,17 @@ const PART: usize = 1_500;
 fn lines(shown: &[card::Line]) -> String {
     let mut out = String::new();
     for line in shown {
-        let _ = write!(out, "<dt>{}</dt><dd class=\"exact\">", esc(&line.field));
+        let _ = write!(
+            out,
+            "<dt>{}</dt><dd class=\"exact\">",
+            esc(&worded(&line.field))
+        );
         if let Some(before) = &line.before {
-            let _ = write!(out, "<span class=\"fine\">{} becomes</span> ", esc(before));
+            let _ = write!(
+                out,
+                "<span class=\"fine\">{w0}</span> ",
+                w0 = t!("html.becomes", before = esc(before))
+            );
         }
         let _ = write!(out, "{}</dd>", esc(&line.after));
     }
@@ -1194,7 +1289,7 @@ impl Decision {
     }
     fn stand(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let stand = self.issue.as_ref().and_then(|i| i.stand.as_ref());
-        [("Done", "done"), ("Next", "next")]
+        [(t!("model.done"), "done"), (t!("inbox.next"), "next")]
             .into_iter()
             .filter_map(move |(label, name)| Some((label, stand?[name].as_str()?)))
             .filter(|(_, text)| !text.is_empty())
@@ -1254,56 +1349,64 @@ impl Decision {
     }
     fn outcome(&self) -> String {
         let word = match self.state.as_str() {
-            "rejected" => "rejected",
-            _ => "approved",
+            "rejected" => t!("html.rejected"),
+            _ => t!("html.approved"),
         };
         match &self.by {
-            Some(Decider::You) => return format!("You {word} this."),
-            Some(Decider::Other(name)) => return format!("{} {word} this.", cut(name, 80)),
+            Some(Decider::You) => return t!("html.you_this", word = word),
+            Some(Decider::Other(name)) => {
+                return t!("html.this", name = cut(name, 80), word = word);
+            }
             None => {}
         }
         match self.state.as_str() {
             _ if self.due && matches!(self.state.as_str(), "pending" | "pending_release") => {
-                "The deadline has passed."
+                t!("html.the_deadline_has_passed")
             }
-            "released" => "You released this work.",
+            "released" => t!("html.you_released_this_work"),
             "answered" if self.gone_on => {
-                "This answer came too late, the agent does not hear of it by itself. Open the app: the card under Handled has a line that tells the agent."
+                t!("html.this_answer_came_too_late")
             }
-            "answered" => "This is answered.",
-            "delivered" => "This work was delivered.",
-            "approved" | "accepted" => "This was approved.",
-            "rejected" => "This was rejected.",
-            "expired" => "The deadline has passed.",
-            "withdrawn" => "The request was withdrawn.",
-            "revoked" => "The access was revoked.",
-            "open" => "Nobody has picked this up yet.",
-            _ => "There is nothing left to decide.",
+            "answered" => t!("html.this_is_answered"),
+            "delivered" => t!("html.this_work_was_delivered"),
+            "approved" | "accepted" => t!("html.this_was_approved"),
+            "rejected" => t!("html.this_was_rejected"),
+            "expired" => t!("html.the_deadline_has_passed"),
+            "withdrawn" => t!("html.the_request_was_withdrawn"),
+            "revoked" => t!("html.the_access_was_revoked"),
+            "open" => t!("html.nobody_has_picked_this_up"),
+            _ => t!("html.there_is_nothing_left_to"),
         }
         .into()
     }
 }
 // The inbox lists a decision under the question its card asks.
-const APPROVAL_QUESTION: &str = "Approve this change?";
+fn approval_question() -> String {
+    t!("html.approve_this_change").into()
+}
 fn release_question(receiver: &str) -> String {
-    format!("Release the work to {receiver}?")
+    t!("html.release_the_work_to", receiver = receiver)
 }
 fn key_question(receiver: &str, keys: usize) -> String {
-    let noun = if keys == 1 { "key" } else { "keys" };
-    format!("Let {receiver} use {keys} {noun}?")
+    tn!("html.let_use", keys, receiver = receiver)
 }
 fn proposal_question(op: &str, title: &str, status: Option<&str>, exists: bool) -> String {
     match op {
-        "issue.create" => format!("Create the issue “{title}”?"),
-        "issue.update" => "Change this issue?".into(),
+        "issue.create" => t!("suggestion.create_the_issue", new = title),
+        "issue.update" => t!("html.change_this_issue").into(),
         "issue.transition" => match status {
-            Some("canceled") | None => "Cancel this issue?".into(),
-            Some(status) => format!("Move this issue to {}?", status.replace('_', " ")),
+            Some("canceled") | None => t!("html.cancel_this_issue").into(),
+            Some(status) => {
+                t!(
+                    "html.move_this_issue_to",
+                    a = zack_i18n::lower(&home::words(status))
+                )
+            }
         },
-        "project.save" => format!("Save the project “{title}”?"),
-        "label.save" => format!("Save the label “{title}”?"),
-        _ if exists => format!("Change the page “{title}”?"),
-        _ => format!("Publish the page “{title}”?"),
+        "project.save" => t!("suggestion.save_the_project", new = title),
+        "label.save" => t!("suggestion.save_the_label", new = title),
+        _ if exists => t!("suggestion.change_the_page", page = title),
+        _ => t!("suggestion.publish_the_page", new = title),
     }
 }
 /// The name, and for an agent what its logo goes by: the program it was last at work in, else
@@ -1528,7 +1631,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                     let names = names.join(", ");
                     found
                         .context
-                        .push(format!("Files: {names}. They open in the app."));
+                        .push(t!("asks.files_open_in_the_app", names = names));
                 }
             }
             found.options = body["options"]
@@ -1541,14 +1644,14 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 found
                     .context
                     .push(match (found.state.as_str(), found.gone_on) {
-                        ("fallback", true) => format!(
-                            "The agent already went on with “{fallback}”. An answer now does not reach it by itself. The app then shows how to tell it."
-                        ),
-                        (_, true) => format!("The agent already went on with “{fallback}”."),
-                        ("fallback", false) => {
-                            format!("The deadline has passed, so the agent goes on with: {fallback}")
+                        ("fallback", true) => {
+                            t!("html.the_agent_already_went_on_2", fallback = fallback)
                         }
-                        _ => format!("Without an answer: {fallback}"),
+                        (_, true) => t!("html.the_agent_already_went_on", fallback = fallback),
+                        ("fallback", false) => {
+                            t!("sync.the_deadline_has_passed_so", f = fallback)
+                        }
+                        _ => t!("html.without_an_answer", fallback = fallback),
                     });
             }
         }
@@ -1558,18 +1661,17 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 .context
                 .extend(["need", "reason"].iter().filter_map(|n| field(n)));
             if let Some(success) = field("success") {
-                found.context.push(format!("Finished when: {success}"));
+                found.context.push(t!("sync.finished_when", text = success));
             }
             if found.keys.is_empty() && body["_key_batch"].is_object() {
-                let lost =
-                    "The requested keys changed since. You can release the work without them.";
+                let lost = t!("html.the_requested_keys_changed_since");
                 found.context.insert(0, lost.into());
             }
         }
         Kind::Approval => {
-            found.question = APPROVAL_QUESTION.into();
+            found.question = approval_question();
             for change in body["changes"].as_array().into_iter().flatten() {
-                let field = change["field"].as_str().unwrap_or("Change");
+                let field = change["field"].as_str().unwrap_or(t!("html.change"));
                 found
                     .card
                     .change(field, &change["before"], &change["after"]);
@@ -1703,8 +1805,8 @@ async fn compare(
     let names = names(app, caller, ids).await?;
     let mut card = card::suggestion(&draft.op, &draft.input, current, base, &names);
     if let Some(proof) = draft.evidence {
-        card.note("Reason", &proof.note);
-        card.note("Quote", proof.quote.as_deref().unwrap_or_default());
+        card.note(t!("suggestion.reason"), &proof.note);
+        card.note(t!("wiki.quote"), proof.quote.as_deref().unwrap_or_default());
     }
     found.card = card;
     Ok(())
@@ -1870,8 +1972,8 @@ const LEASES: [(u16, &str); 5] = [
 fn withheld(status: u16) -> Response {
     notice(
         status,
-        "This belongs to a private issue",
-        "You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.",
+        t!("html.this_belongs_to_a_private"),
+        t!("html.you_cannot_read_that_issue"),
     )
 }
 /// What the form of a card is good for. One from the short view does not pass for a look at all of it.
@@ -1892,10 +1994,10 @@ fn card(
     }
     let mut out = note(message);
     let why = match d.kind {
-        Kind::Handoff => "hands over",
-        Kind::Key => "asks for keys",
-        Kind::Proposal => "suggests",
-        _ => "asks",
+        Kind::Handoff => t!("inbox.hands_over"),
+        Kind::Key => t!("inbox.asks_for_keys"),
+        Kind::Proposal => t!("inbox.suggests"),
+        _ => t!("inbox.asks"),
     };
     let _ = write!(
         out,
@@ -1923,16 +2025,24 @@ fn card(
         out.insert_str(words, &d.words(part(CARD.saturating_sub(out.len()))));
         let card = format!("<article class=\"card\">{out}</article>");
         let limit = if full { WHOLE + PAGE_LIMIT } else { PAGE_LIMIT };
-        sized(limit + 6 * d.typed.len(), status, "Decision", "", "", &card)
+        sized(
+            limit + 6 * d.typed.len(),
+            status,
+            t!("inbox.decision"),
+            "",
+            "",
+            &card,
+        )
     };
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
         let _ = write!(
             out,
-            "<div class=\"route\"><b>{}{}</b><span>to</span><b>{}{}</b>",
+            "<div class=\"route\"><b>{}{}</b><span>{w0}</span><b>{}{}</b>",
             logo(d.requester_tool.as_deref()),
             cut(&d.requester, 80),
             logo(d.receiver_tool.as_deref()),
-            cut(receiver, 80)
+            cut(receiver, 80),
+            w0 = t!("html.to")
         );
         out.push_str("</div>");
     }
@@ -1942,7 +2052,11 @@ fn card(
     let mut rows = String::new();
     if !d.keys.is_empty() {
         let names = d.named(part(KEYS));
-        let _ = write!(rows, "<dt>Keys</dt><dd class=\"keys\">{names}</dd>");
+        let _ = write!(
+            rows,
+            "<dt>{w0}</dt><dd class=\"keys\">{names}</dd>",
+            w0 = t!("html.keys")
+        );
     }
     for (label, text) in d.stand() {
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
@@ -1950,7 +2064,7 @@ fn card(
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
         let all = fit(&d.options.join(" · "), part(PART)).0;
-        let _ = write!(rows, "<dt>Answers</dt><dd>{all}</dd>");
+        let _ = write!(rows, "<dt>{w0}</dt><dd>{all}</dd>", w0 = t!("html.answers"));
     }
     let shown = d.card.shown(full && offer == Offer::Approve);
     // Only a change that nobody can approve here has more than this.
@@ -1962,19 +2076,29 @@ fn card(
     rows.push_str(&room.html);
     if d.card.lines.len() > drawn {
         let more = d.card.lines.len() - drawn;
-        let _ = write!(rows, "<dt>More</dt><dd>{more} further fields</dd>");
+        let _ = write!(
+            rows,
+            "<dt>{w0}</dt><dd>{w1}</dd>",
+            w0 = t!("contacts.more"),
+            w1 = t!("html.further_fields", more = more)
+        );
     }
     if let (true, Some(expires)) = (d.open(), d.expires) {
         let _ = write!(
             rows,
-            "<dt>Until</dt><dd>{}</dd>",
-            expires.format("%b %-d, %H:%M UTC")
+            "<dt>{w0}</dt><dd>{}{}</dd>",
+            worded(&expires.format("%b %-d").to_string()),
+            expires.format(", %H:%M UTC"),
+            w0 = t!("html.until")
         );
     }
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
     }
-    let all = format!("<a class=\"p\" href=\"{path}?all=1\">Show all</a>");
+    let all = format!(
+        "<a class=\"p\" href=\"{path}?all=1\">{w0}</a>",
+        w0 = t!("model.show_all")
+    );
     if !d.open() {
         if !whole && !full && !matches!(offer, Offer::Never(_)) {
             out.push_str(&all);
@@ -1991,7 +2115,7 @@ fn card(
         return finish(out);
     }
     if d.notice {
-        out.push_str(BACK);
+        let _ = write!(out, "{BACK}");
         return finish(out);
     }
     let form = format!(
@@ -2009,25 +2133,30 @@ fn card(
     match &offer {
         Offer::Approve => {}
         Offer::ShowAll => {
-            let _ = write!(out, "<p role=\"status\">{SHOW_ALL}</p>{all}");
+            let cut = t!("html.something_here_is_cut_look");
+            let _ = write!(out, "<p role=\"status\">{cut}</p>{all}");
         }
         Offer::Never(why) if why == card::TOO_LARGE && !d.keys.is_empty() => {
-            let _ = write!(out, "<p role=\"status\">{TOO_MANY_KEYS}</p>");
+            let more = t!("html.this_asks_for_more_than");
+            let _ = write!(out, "<p role=\"status\">{more}</p>");
         }
         Offer::Never(why) => {
             let app = if why == card::TOO_LARGE {
-                " The Zack app has room for more."
+                t!("html.the_zack_app_has_room")
             } else {
                 ""
             };
-            let _ = write!(out, "<p role=\"status\">{}{app}</p>", esc(why));
+            let _ = write!(out, "<p role=\"status\">{}{app}</p>", esc(&worded(why)));
         }
     }
     if agreed && !d.keys.is_empty() {
         // The vault accepts only the requested time for a key card. A release
         // of work may choose another one.
         let fixed = d.kind == Kind::Key;
-        out.push_str("<fieldset><legend>Access ends by itself after</legend><div class=\"seg\">");
+        out.push_str(&format!(
+            "<fieldset><legend>{w0}</legend><div class=\"seg\">",
+            w0 = t!("html.access_ends_by_itself_after")
+        ));
         for (minutes, label) in LEASES {
             let on = d.minutes == Some(minutes);
             let _ = write!(
@@ -2040,12 +2169,13 @@ fn card(
         out.push_str("</div>");
         if fixed {
             let time = match d.minutes.unwrap_or_default() {
-                m if m > 60 && m % 60 == 0 => format!("{} hours", m / 60),
-                m => format!("{m} minutes"),
+                m if m > 60 && m % 60 == 0 => t!("html.hours", m = m / 60),
+                m => t!("html.minutes", m = m),
             };
             let _ = write!(
                 out,
-                "<p class=\"fine\">It asked for {time}. For more time it has to ask again.</p>"
+                "<p class=\"fine\">{w0}</p>",
+                w0 = t!("html.it_asked_for_for_more", time = time)
             );
         }
         out.push_str("</fieldset>");
@@ -2057,14 +2187,13 @@ fn card(
         Kind::Handoff => {
             match d.keys.len() {
                 _ if !agreed => {}
-                0 => out.push_str(&button("p", "without_key", "Release")),
+                0 => out.push_str(&button("p", "without_key", t!("html.release"))),
                 n => {
-                    let keys = if n == 1 { "key" } else { "keys" };
-                    out.push_str(&button("p", "with_key", &format!("Release with {keys}")));
-                    out.push_str(&button("", "without_key", "Release without key"));
+                    out.push_str(&button("p", "with_key", &tn!("html.release_with", n)));
+                    out.push_str(&button("", "without_key", t!("demo.release_without_key")));
                 }
             }
-            out.push_str(&button("", "reject", "Reject"));
+            out.push_str(&button("", "reject", t!("model.reject")));
         }
         Kind::Ask if agreed => {
             // The answer becomes a comment on the issue, that of a button as well.
@@ -2073,12 +2202,12 @@ fn card(
                 told = "<input type=\"hidden\" name=\"told\" value=\"1\">";
                 let _ = write!(
                     out,
-                    "<p class=\"fine\">Everyone who can see Z-{} can read this.</p>{told}",
-                    issue.number
+                    "<p class=\"fine\">{}</p>{told}",
+                    t!("model.readers", issue = format!("Z-{}", issue.number))
                 );
             }
             if d.several {
-                let _ = write!(out, "<p class=\"fine\">{}</p>", d.pick.says());
+                let _ = write!(out, "<p class=\"fine\">{}</p>", worded(&d.pick.says()));
             }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
@@ -2094,28 +2223,33 @@ fn card(
                 out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
             }
             if d.several {
-                out.push_str(&button("p", "several", "Send answer"));
+                out.push_str(&button("p", "several", t!("html.send_answer")));
             }
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}{told}");
             let _ = write!(
                 out,
-                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
+                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">{w0}<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
                 caller.principal.actor,
-                tagless(&d.typed)
+                tagless(&d.typed),
+                w0 = t!("inbox.or_answer_in_your_own")
             );
-            out.push_str(&button("", "answer", "Send answer"));
+            out.push_str(&button("", "answer", t!("html.send_answer")));
         }
         // A question has no button that says no.
         Kind::Ask => {}
         _ => {
             if agreed {
-                out.push_str(&button("p", "approve", "Approve"));
+                out.push_str(&button("p", "approve", t!("actions.approve")));
             }
-            out.push_str(&button("", "reject", "Reject"));
+            out.push_str(&button("", "reject", t!("model.reject")));
             let there = d.record.as_ref().filter(|_| d.card.base != Base::Unseen);
             if let (Offer::Never(_), Some((path, what))) = (&offer, there) {
-                let _ = write!(out, "<a class=\"b\" href=\"{path}\">Open the {what}</a>");
+                let open = match *what {
+                    "issue" => t!("html.open_the_issue"),
+                    _ => t!("html.open_the_page"),
+                };
+                let _ = write!(out, "<a class=\"b\" href=\"{path}\">{open}</a>");
             }
         }
     }
@@ -2123,9 +2257,12 @@ fn card(
     finish(out)
 }
 
-const SHOW_ALL: &str = "Something here is cut. Look at all of it before you approve.";
-const TOO_MANY_KEYS: &str = "This asks for more than this page can show, so it cannot be approved here. Reject it and ask for fewer keys.";
-const APPROVE_INTRO: &str = "<h1>Sign in to decide</h1><p>Somebody is waiting for your decision. Details appear after you sign in.</p>";
+const APPROVE_INTRO: Words = Words(|| {
+    intro(
+        t!("html.sign_in_to_decide"),
+        t!("html.somebody_is_waiting_for_your"),
+    )
+});
 
 async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -2288,27 +2425,23 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         let again =
             |status, message| Ok(card(&app, &caller, &current, full, status, Some(message)));
         if !valid {
-            return again(
-                403,
-                "This page was open too long. Check the card and decide again.",
-            );
+            return again(403, t!("html.this_page_was_open_too"));
         }
         if form.rev.map(Rev::get) != Some(current.rev) {
-            return again(
-                409,
-                "This changed while the page was open. Here is the current version, nothing was decided.",
-            );
+            return again(409, t!("html.this_changed_while_the_page"));
         }
         if !current.open() {
-            return again(410, "This is already closed. Your tap changed nothing.");
+            return again(410, t!("html.this_is_already_closed_your"));
         }
         // A hand-made form does not get around the missing button.
         if form.action != "reject" {
             let moved = current.card.base == Base::Moved;
             match current.offer(full) {
                 Offer::Approve => {}
-                Offer::ShowAll => return again(413, SHOW_ALL),
-                Offer::Never(why) => return again(if moved { 409 } else { 413 }, &why),
+                Offer::ShowAll => return again(413, t!("html.something_here_is_cut_look")),
+                Offer::Never(why) => {
+                    return again(if moved { 409 } else { 413 }, &worded(&why));
+                }
             }
         }
         let input = match command(&current, &form) {
@@ -2316,7 +2449,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             Ok(None) => return Err(ErrorCode::InvalidInput),
             Err(_) => {
                 let wrong = phone::too_long(form.answer.trim(), 4_000);
-                let first = "Pick an option or write an answer first.";
+                let first = t!("html.pick_an_option_or_write");
                 return again(400, wrong.as_deref().unwrap_or(first));
             }
         };
@@ -2332,24 +2465,24 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                 latest.typed = typed;
                 let message = match code {
                     ErrorCode::StaleRevision => {
-                        "This changed while you decided. Here is the current version, nothing was decided."
+                        t!("html.this_changed_while_you_decided")
                     }
                     ErrorCode::KeyChanged => {
-                        "A key was replaced since this request. Reject it and ask for a new one."
+                        t!("html.a_key_was_replaced_since")
                     }
                     ErrorCode::TargetMismatch => {
-                        "The device that asked is no longer connected. Nothing was released."
+                        t!("html.the_device_that_asked_is")
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
-                        "You may not decide this. Nothing was changed."
+                        t!("html.you_may_not_decide_this")
                     }
                     ErrorCode::Expired | ErrorCode::InvalidTransition | ErrorCode::Consumed => {
-                        "This is already closed. Your tap changed nothing."
+                        t!("html.this_is_already_closed_your")
                     }
                     ErrorCode::InvalidInput => {
-                        "Zack did not accept this choice. Nothing was changed."
+                        t!("html.zack_did_not_accept_this")
                     }
-                    _ => "Zack could not save the decision. Try again.",
+                    _ => t!("html.zack_could_not_save_the"),
                 };
                 Ok(card(
                     &app,
@@ -2395,9 +2528,9 @@ impl Machine {
             Self::Phone
         } else if has("Macintosh") {
             Self::Mac
-        } else if has("Windows") {
+        } else if has(t!("signin.windows")) {
             Self::Windows
-        } else if has("Linux") {
+        } else if has(t!("signin.linux")) {
             Self::Linux
         } else {
             Self::Unknown
@@ -2407,11 +2540,11 @@ impl Machine {
 /// How a browser session is called in the list of computers.
 pub(crate) fn browser_label(parts: &Parts) -> &'static str {
     match Machine::of(parts) {
-        Machine::Mac => "Browser on a Mac",
-        Machine::Linux => "Browser on Linux",
-        Machine::Windows => "Browser on Windows",
-        Machine::Phone => "Browser on a phone",
-        Machine::Unknown => "Browser",
+        Machine::Mac => t!("html.browser_on_a_mac"),
+        Machine::Linux => t!("html.browser_on_linux"),
+        Machine::Windows => t!("html.browser_on_windows"),
+        Machine::Phone => t!("html.browser_on_a_phone"),
+        Machine::Unknown => t!("html.browser"),
     }
 }
 /// The files of a release that a person may want to fetch by hand. The names are fixed and
@@ -2477,7 +2610,7 @@ fn hand_over(origin: &str) -> String {
     link
 }
 /// Puts a button under each line that installs. Without the script, one press still selects the line.
-const COPY: &str = r#"if(navigator.clipboard)for(const l of document.querySelectorAll("h1~.line:not(h2~.line)")){const b=document.createElement("button");b.type="button";b.className="p";b.textContent="Copy";b.onclick=()=>navigator.clipboard.writeText(l.textContent).then(()=>{b.textContent="Copied"},()=>getSelection().selectAllChildren(l));l.after(b)}"#;
+const COPY: &str = r#"const w=document.currentScript.dataset;if(navigator.clipboard)for(const l of document.querySelectorAll("h1~.line:not(h2~.line)")){const b=document.createElement("button");b.type="button";b.className="p";b.textContent=w.copy;b.onclick=()=>navigator.clipboard.writeText(l.textContent).then(()=>{b.textContent=w.copied},()=>getSelection().selectAllChildren(l));l.after(b)}"#;
 static WITH_COPY: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(COPY));
 async fn download(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -2485,7 +2618,11 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let origin = esc(&app.core.public_origin);
     let line = format!("<pre class=\"line\">curl -fsSL {origin}/install.sh | sh</pre>");
     let shell = format!("<pre class=\"line\">irm {origin}/install.ps1 | iex</pre>");
-    let does = "<p>It checks the signature of the app, installs it for your user and opens it. Then your browser opens. Approve once, and the app, the <code>zack</code> command and the agents on this computer are connected.</p>";
+    let does = &format!(
+        "<p>{w0} <code>zack</code> {w1}</p>",
+        w0 = t!("html.it_checks_the_signature_of"),
+        w1 = t!("html.command_and_the_agents_on")
+    );
     let release = release(&app);
     let base = release.as_ref().map(|(base, _)| esc(base));
     let button = |file: &str, label: &str| {
@@ -2494,85 +2631,167 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     };
     // A file knows no server. The lines write down the one they came from.
     let address = format!(
-        "<p>When Zack is open, tell it your server and press Sign in there.</p><a class=\"b\" href=\"{}\">Connect Zack to this server</a><p class=\"fine\">If nothing opens, enter this address in Zack.</p><pre class=\"line\">{origin}</pre>",
-        hand_over(&app.core.public_origin)
+        "<p>{w0}</p><a class=\"b\" href=\"{}\">{w1}</a><p class=\"fine\">{w2}</p><pre class=\"line\">{origin}</pre>",
+        hand_over(&app.core.public_origin),
+        w0 = t!("html.when_zack_is_open_tell"),
+        w1 = t!("html.connect_zack_to_this_server"),
+        w2 = t!("html.if_nothing_opens_enter_this")
     );
     // Apple and Microsoft do not know who made these files.
     let mac = match app.config.release_notarized {
         true => "",
-        false => {
-            "<details><summary>If macOS does not open it</summary><p>macOS asks once about an app from the internet. Press <b>Done</b>, open <b>System Settings › Privacy &amp; Security</b>, scroll down and press <b>Open Anyway</b>. Confirm it with your password.</p></details>"
-        }
+        false => &format!(
+            "<details><summary>{w0}</summary><p>{w1} <b>{w2}</b>{w3} <b>{w4}</b>{w5} <b>{w6}</b>{w7}</p></details>",
+            w0 = t!("html.if_macos_does_not_open"),
+            w1 = t!("html.macos_asks_once_about_an"),
+            w2 = t!("model.done"),
+            w3 = t!("html.open_2"),
+            w4 = t!("html.system_settings_privacy_amp_security"),
+            w5 = t!("html.scroll_down_and_press"),
+            w6 = t!("html.open_anyway"),
+            w7 = t!("html.confirm_it_with_your_password")
+        ),
     };
     // Smart App Control has no exception for one program, whichever way it came.
-    let windows = "<details><summary>If Windows does not open it</summary><p>Windows asks once about a file from the internet. Press <b>More info</b>, then <b>Run anyway</b>.</p><p>With Smart App Control on, Windows 11 opens no app without a certificate, and Zack has none yet. There you can <a href=\"/\">read and decide in the browser</a>.</p></details>";
-    let linux = "<details><summary>If Linux does not open it</summary><p>Allow the file to run once, in its properties or with this line.</p><pre class=\"line\">chmod +x Zack-linux-x64.AppImage</pre></details>";
+    let windows = &format!(
+        "<details><summary>{w0}</summary><p>{w1} <b>{w2}</b>{w3} <b>{w4}</b>.</p><p>{w5} <a href=\"/\">{w6}</a>.</p></details>",
+        w0 = t!("html.if_windows_does_not_open"),
+        w1 = t!("html.windows_asks_once_about_a"),
+        w2 = t!("html.more_info"),
+        w3 = t!("html.then"),
+        w4 = t!("html.run_anyway"),
+        w5 = t!("html.with_smart_app_control_on"),
+        w6 = t!("html.read_and_decide_in_the")
+    );
+    let linux = &format!(
+        "<details><summary>{w0}</summary><p>{w1}</p><pre class=\"line\">chmod +x Zack-linux-x64.AppImage</pre></details>",
+        w0 = t!("html.if_linux_does_not_open"),
+        w1 = t!("html.allow_the_file_to_run")
+    );
     let main = match (machine, &base) {
         (Machine::Phone, _) => format!(
-            "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
+            "<h1>{w0}</h1><p>{w1} <b>{origin}/download</b> {w2}</p><a class=\"p\" href=\"/\">{w3}</a>",
+            w0 = t!("html.zack_runs_on_your_computer"),
+            w1 = t!("html.open"),
+            w2 = t!("html.there_on_this_phone_you"),
+            w3 = t!("html.open_your_inbox")
         ),
         (_, None) => format!(
-            "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre class=\"line\">cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
+            "<h1>{w0}</h1><p>{w1}</p><pre class=\"line\">cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>",
+            w0 = t!("html.get_zack"),
+            w1 = t!("html.this_server_has_no_signed")
         ),
         (Machine::Mac, _) => format!(
-            "<h1>Get Zack for Mac</h1><p>Open Terminal, paste this line and press Return.</p>{line}{does}<h2>Or download the app</h2>{}<p>Open the file, drag Zack to Applications and open it there.</p>{mac}{address}",
-            button("Zack.dmg", "Download for Mac")
+            "<h1>{w0}</h1><p>{w1}</p>{line}{does}<h2>{w2}</h2>{}<p>{w3}</p>{mac}{address}",
+            button("Zack.dmg", t!("html.download_for_mac")),
+            w0 = t!("html.get_zack_for_mac"),
+            w1 = t!("html.open_terminal_paste_this_line"),
+            w2 = t!("html.or_download_the_app"),
+            w3 = t!("html.open_the_file_drag_zack")
         ),
         (Machine::Windows, _) => format!(
-            "<h1>Get Zack for Windows</h1><p>Open PowerShell from the Start menu, paste this line and press Enter.</p>{shell}{does}<details><summary>If your agent runs inside WSL</summary><p>Run the line for Linux inside WSL. Do not share one settings folder between Windows and WSL.</p>{line}</details><h2>Or download the app</h2>{}<p>Open the file. Zack installs itself for your user and opens.</p>{windows}{address}",
-            button("Zack-windows-x64-setup.exe", "Download for Windows")
+            "<h1>{w0}</h1><p>{w1}</p>{shell}{does}<details><summary>{w2}</summary><p>{w3}</p>{line}</details><h2>{w4}</h2>{}<p>{w5}</p>{windows}{address}",
+            button(
+                "Zack-windows-x64-setup.exe",
+                t!("html.download_for_windows")
+            ),
+            w0 = t!("html.get_zack_for_windows"),
+            w1 = t!("html.open_powershell_from_the_start"),
+            w2 = t!("html.if_your_agent_runs_inside"),
+            w3 = t!("html.run_the_line_for_linux"),
+            w4 = t!("html.or_download_the_app"),
+            w5 = t!("html.open_the_file_zack_installs")
         ),
         (Machine::Linux, _) => format!(
-            "<h1>Get Zack for Linux</h1><p>Open a terminal, paste this line and press Enter.</p>{line}{does}<p class=\"fine\">On a server and on ARM it installs the command only.</p><h2>Or download the app</h2>{}<p>Open the file. It runs without being installed.</p>{linux}{address}",
-            button("Zack-linux-x64.AppImage", "Download for Linux")
+            "<h1>{w0}</h1><p>{w1}</p>{line}{does}<p class=\"fine\">{w2}</p><h2>{w3}</h2>{}<p>{w4}</p>{linux}{address}",
+            button("Zack-linux-x64.AppImage", t!("html.download_for_linux")),
+            w0 = t!("html.get_zack_for_linux"),
+            w1 = t!("html.open_a_terminal_paste_this"),
+            w2 = t!("html.on_a_server_and_on"),
+            w3 = t!("html.or_download_the_app"),
+            w4 = t!("html.open_the_file_it_runs")
         ),
         (Machine::Unknown, _) => format!(
-            "<h1>Get Zack</h1><p>On a Mac and on Linux, paste this line into a terminal.</p>{line}<p>On Windows, paste this one into PowerShell.</p>{shell}{does}<h2>Or download the app</h2>{}{}{}{address}",
-            button("Zack.dmg", "Download for Mac"),
-            button("Zack-windows-x64-setup.exe", "Download for Windows"),
-            button("Zack-linux-x64.AppImage", "Download for Linux")
+            "<h1>{w0}</h1><p>{w1}</p>{line}<p>{w2}</p>{shell}{does}<h2>{w3}</h2>{}{}{}{address}",
+            button("Zack.dmg", t!("html.download_for_mac")),
+            button(
+                "Zack-windows-x64-setup.exe",
+                t!("html.download_for_windows")
+            ),
+            button("Zack-linux-x64.AppImage", t!("html.download_for_linux")),
+            w0 = t!("html.get_zack"),
+            w1 = t!("html.on_a_mac_and_on"),
+            w2 = t!("html.on_windows_paste_this_one"),
+            w3 = t!("html.or_download_the_app")
         ),
     };
     let mut body = format!("{LOGO}{main}");
     if let Some(base) = &base {
         let others = [
-            (Machine::Mac, "mac", "Mac"),
-            (Machine::Linux, "linux", "Linux"),
-            (Machine::Windows, "windows", "Windows"),
+            (Machine::Mac, "mac", t!("signin.mac")),
+            (Machine::Linux, "linux", t!("signin.linux")),
+            (Machine::Windows, "windows", t!("signin.windows")),
         ];
-        body.push_str("<p class=\"more\"><span>Other computers</span>");
+        body.push_str(&format!(
+            "<p class=\"more\"><span>{w0}</span>",
+            w0 = t!("html.other_computers")
+        ));
         for (other, name, label) in others {
             if other != machine {
                 let _ = write!(body, "<a href=\"/download?for={name}\">{label}</a>");
             }
         }
-        body.push_str("</p><details><summary>All files</summary><ul class=\"files\">");
+        body.push_str(&format!(
+            "</p><details><summary>{w0}</summary><ul class=\"files\">",
+            w0 = t!("html.all_files")
+        ));
         let list = |body: &mut String, files: &[(&str, &str)]| {
             for (label, file) in files {
+                let label = worded(label);
                 let _ = write!(body, "<li><a href=\"{base}/{file}\">{label}</a></li>");
             }
         };
         list(&mut body, &APPS);
         let checks = [
-            ("Checksums", "SHA256SUMS"),
-            ("Signature of the checksums", "SHA256SUMS.sig"),
+            (t!("html.checksums"), "SHA256SUMS"),
+            (t!("html.signature_of_the_checksums"), "SHA256SUMS.sig"),
         ];
         list(&mut body, &checks);
-        body.push_str("</ul><p class=\"fine\">These are the command <code>zack</code> for the terminal, without the app.</p><ul class=\"files\">");
+        body.push_str(&format!(
+            "</ul><p class=\"fine\">{w0} <code>zack</code> {w1}</p><ul class=\"files\">",
+            w0 = t!("html.these_are_the_command"),
+            w1 = t!("html.for_the_terminal_without_the")
+        ));
         list(&mut body, &COMMANDS);
         let remove = match machine {
-            Machine::Windows => "To remove Zack again, open Settings, Apps, Installed apps, and uninstall it there.</p>".to_owned(),
-            _ => format!("To remove Zack again:</p><pre class=\"line\">curl -fsSL {origin}/install.sh | sh -s -- --uninstall</pre>"),
+            Machine::Windows => {
+                format!("{w0}</p>", w0 = t!("html.to_remove_zack_again_open")).to_owned()
+            }
+            _ => format!(
+                "{w0}</p><pre class=\"line\">curl -fsSL {origin}/install.sh | sh -s -- --uninstall</pre>",
+                w0 = t!("html.to_remove_zack_again")
+            ),
         };
         let _ = write!(body, "</ul><p class=\"fine\">{remove}</details>");
     }
-    body.push_str(BACK);
+    let _ = write!(body, "{BACK}");
     let copies = machine != Machine::Phone;
     if copies {
-        let _ = write!(body, "<script>{COPY}</script>");
+        let _ = write!(
+            body,
+            "<script data-copy=\"{w0}\" data-copied=\"{w1}\">{COPY}</script>",
+            w0 = t!("inbox.copy"),
+            w1 = t!("html.copied")
+        );
     }
     let card = format!("<article class=\"card\">{body}</article>");
-    let mut page = document(200, "Download", "", &social(&app, "Get Zack"), &card);
+    let mut page = document(
+        200,
+        t!("html.download"),
+        "",
+        &social(&app, t!("html.get_zack")),
+        &card,
+    );
     if copies {
         let policy = WITH_COPY.clone();
         page.headers_mut()

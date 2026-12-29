@@ -636,7 +636,7 @@ impl State {
             return self.tell(BROKEN, tx);
         }
         let kept = self.kept.take();
-        self.say("Text copied", ToastAct::None);
+        self.say(t!("shown.text_copied"), ToastAct::None);
         self.kept = kept;
         self.arm(tx);
     }

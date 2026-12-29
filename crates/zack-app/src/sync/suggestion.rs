@@ -49,17 +49,17 @@ pub(super) fn card(
     };
     let (new, was) = (title(fields), old.map(title).unwrap_or_default());
     let q = match op {
-        "issue.create" => format!("Create the issue “{new}”?"),
-        "issue.transition" if old.is_none() => "Cancel an issue?".into(),
-        "issue.update" if old.is_none() => "Change an issue?".into(),
-        "issue.transition" if input["status"] == "canceled" => format!("Cancel “{was}”?"),
-        "issue.update" | "issue.transition" => format!("Change “{was}”?"),
-        "project.save" => format!("Save the project “{new}”?"),
-        "label.save" => format!("Save the label “{new}”?"),
-        _ if fresh => format!("Publish the page “{new}”?"),
-        _ => format!(
-            "Change the page “{}”?",
-            if was.is_empty() { new } else { was }
+        "issue.create" => t!("suggestion.create_the_issue", new = new),
+        "issue.transition" if old.is_none() => t!("suggestion.cancel_an_issue").into(),
+        "issue.update" if old.is_none() => t!("suggestion.change_an_issue").into(),
+        "issue.transition" if input["status"] == "canceled" => t!("suggestion.cancel", was = was),
+        "issue.update" | "issue.transition" => t!("suggestion.change", was = was),
+        "project.save" => t!("suggestion.save_the_project", new = new),
+        "label.save" => t!("suggestion.save_the_label", new = new),
+        _ if fresh => t!("suggestion.publish_the_page", new = new),
+        _ => t!(
+            "suggestion.change_the_page",
+            page = if was.is_empty() { new } else { was }
         ),
     };
 
@@ -70,7 +70,10 @@ pub(super) fn card(
         Some(_) => Base::Same,
     };
     let mut card = card::suggestion(op, input, old, base, &names(by));
-    for (field, part) in [("Reason", "note"), ("Quote", "quote")] {
+    for (field, part) in [
+        (t!("suggestion.reason"), "note"),
+        (t!("wiki.quote"), "quote"),
+    ] {
         card.note(field, d["evidence"][part].as_str().unwrap_or_default());
     }
     let page = format!("/approve/{}", r.id);
@@ -176,9 +179,9 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
             let d = &r.data;
             let on = d["issue"].as_str().and_then(|i| named(&by, i));
             let who = d["author"].as_str().and_then(|a| named(&by, a));
-            let who = who.unwrap_or_else(|| "somebody".into());
-            let on = on.map(|i| format!(" on {i}")).unwrap_or_default();
-            format!("Comment by {who}{on}")
+            let who = who.unwrap_or_else(|| t!("suggestion.somebody").into());
+            let on = on.map(|i| t!("suggestion.on", i = i)).unwrap_or_default();
+            t!("suggestion.comment_by", who = who, on = on)
         }),
         "wiki" => find("page", &|r| r.data["slug"] == key).and_then(|r| named(&by, &r.id)),
         "issue" => find(kind, &|r| {
@@ -195,12 +198,12 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
             let who = v["who"].as_str().and_then(|id| named(&by, id));
             let cites = v["cites"]
                 .as_str()
-                .map(|c| format!(", citing {}", drawn(c)));
+                .map(|c| t!("suggestion.citing", c = drawn(c)));
             match (v["by"].as_str(), who) {
-                (Some("pull_request"), _) => "The pull request was merged".into(),
+                (Some("pull_request"), _) => t!("suggestion.the_pull_request_was_merged").into(),
                 (_, Some(who)) => who + &cites.unwrap_or_default(),
-                (Some("person"), None) => "A person".into(),
-                _ => "An agent".into(),
+                (Some("person"), None) => t!("suggestion.a_person").into(),
+                _ => t!("suggestion.an_agent").into(),
             }
         },
         source: source.unwrap_or_else(|| cited.into()),

@@ -8,6 +8,8 @@ use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
+use std::borrow::Cow;
+use zack_i18n::worded;
 use zack_proto::card::{HIDDEN, Offer, spelled};
 
 const CARD: f32 = 592.0;
@@ -96,7 +98,7 @@ impl Fit {
                 let review = a.kind == AskKind::Review;
                 // The field has 12 and 8 points inside, and the keys that send beside the text.
                 let send = match review {
-                    true => measure("Send back", &[], MEDIUM, None).0 + 34.0,
+                    true => measure(t!("inbox.send_back"), &[], MEDIUM, None).0 + 34.0,
                     false => 0.0,
                 };
                 // The button for a file is as high as the one that sends work back.
@@ -242,7 +244,7 @@ fn below(s: &State, a: &Ask, fit: Fit) -> f32 {
     if a.kind == AskKind::Notice {
         return 0.0;
     }
-    let why = unread(s, a).map_or(0.0, |x| high(x, CONTEXT, fit.room) + space);
+    let why = unread(s, a).map_or(0.0, |x| high(&x, CONTEXT, fit.room) + space);
     let each = answers(s, a).into_iter().map(|x| {
         let note = if x.filled { META_M } else { META };
         let alone = x.note.is_empty();
@@ -264,7 +266,7 @@ pub fn view(s: &State, room: Room) -> El {
     let t = &s.t;
     let d = &s.db;
     let title = head(t)
-        .child(txt("Inbox", BOLD, t.ink).role("heading"))
+        .child(txt(t!("actions.inbox"), BOLD, t.ink).role("heading"))
         .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3))
         .child(gap())
         .children(people_first(s));
@@ -272,12 +274,16 @@ pub fn view(s: &State, room: Room) -> El {
         .pt(8.0)
         .pb(8.0)
         .role("listbox")
-        .label("Inbox");
+        .label(t!("actions.inbox"));
     let waiting = d.inbox.iter().filter(|a| a.blocks()).count();
     let both = waiting > 0 && waiting < d.inbox.len();
     for (n, a) in d.inbox.iter().enumerate() {
         if both && (n == 0 || n == waiting) {
-            let words = if n == 0 { "Waits for you" } else { "No hurry" };
+            let words = if n == 0 {
+                t!("asks.waits_for_you")
+            } else {
+                t!("asks.no_hurry")
+            };
             let part = txt(words, META_M, t.ink3).role("heading");
             list = list.child(part.px(16.0).pt(if n == 0 { 2.0 } else { 14.0 }).pb(6.0));
         }
@@ -286,8 +292,8 @@ pub fn view(s: &State, room: Room) -> El {
     if d.inbox.is_empty() {
         // Only where there was something to answer.
         let words = match d.quiet.is_empty() {
-            true => "No questions yet.",
-            false => "All answered.",
+            true => t!("inbox.no_questions_yet"),
+            false => t!("inbox.all_answered"),
         };
         list = list.child(txt(words, BODY, t.ink3).px(16.0).pt(6.0).pb(14.0));
     }
@@ -308,11 +314,9 @@ pub fn view(s: &State, room: Room) -> El {
         _ => {
             let n = d.working().count();
             let body = match n {
-                0 => "A question shows up here the moment an agent needs you.".into(),
-                1 => "1 agent is working. A question shows up here the moment it stops.".into(),
-                n => format!(
-                    "{n} agents are working. A question shows up here the moment one of them stops."
-                ),
+                0 => t!("inbox.a_question_shows_up_here").into(),
+                1 => t!("inbox.1_agent_is_working_a").into(),
+                n => t!("inbox.agents_are_working_a_question", n = n),
             };
             let first = s.live.is_some() && d.agents.is_empty();
             let first = first.then(|| {
@@ -320,13 +324,13 @@ pub fn view(s: &State, room: Room) -> El {
                     t,
                     Kind::Primary,
                     None,
-                    "Connect an agent",
+                    t!("agents.connect_an_agent"),
                     "",
                     Act::Go(Screen::Agents),
                 )
             });
             let line = interrupted_alone(s).or(first.map(|b| b.mt(8.0)));
-            empty(t, "Nobody is waiting for you", &body, line)
+            empty(t, t!("inbox.nobody_is_waiting_for_you"), &body, line)
         }
     };
     let body = motion::step(s.stepping.is_some() && s.stepping == s.item, body);
@@ -384,8 +388,13 @@ fn people_first(s: &State) -> Option<El> {
         false => e.hover_fill(t.hover).held(t.pressed),
     };
     let ink = if s.people { t.ink } else { t.ink3 };
-    let e = e.radius(6.0).child(txt("People first", META_M, ink));
-    let e = e.role("checkbox").checked(s.people).label("People first");
+    let e = e
+        .radius(6.0)
+        .child(txt(t!("asks.people_first"), META_M, ink));
+    let e = e
+        .role("checkbox")
+        .checked(s.people)
+        .label(t!("asks.people_first"));
     Some(focusable(e.on_press(on(Act::PeopleFirst)), t))
 }
 
@@ -393,8 +402,8 @@ fn people_first(s: &State) -> Option<El> {
 fn back(s: &State, n: usize) -> El {
     let t = &s.t;
     let words = match n {
-        0 => "Inbox".into(),
-        n => format!("Needs you {n}"),
+        0 => t!("actions.inbox").into(),
+        n => t!("inbox.needs_you", n = n),
     };
     let all = row()
         .key("inbox-back")
@@ -407,7 +416,7 @@ fn back(s: &State, n: usize) -> El {
         .child(ic(&icons::CHEVL, 14.0, t.ink3))
         .child(txt(words, num(MEDIUM), t.ink2))
         .role("button")
-        .label("All questions")
+        .label(t!("inbox.all_questions"))
         .on_press(on(Act::Listing));
     row()
         .h(BAR)
@@ -444,7 +453,7 @@ fn read_on(t: &Tokens) -> El {
         tx.instant();
         s.read_on(tx);
     };
-    let e = button_press(t, Kind::Secondary, None, "Read on", "ret", press);
+    let e = button_press(t, Kind::Secondary, None, t!("inbox.read_on"), "ret", press);
     e.key("read-on").h(32.0).radius(8.0)
 }
 
@@ -460,14 +469,14 @@ fn handled(s: &State) -> El {
         .items_center()
         .hover_fill(t.hover)
         .held(t.pressed)
-        .child(txt("Handled", MEDIUM, t.ink2))
+        .child(txt(t!("inbox.handled_2"), MEDIUM, t.ink2))
         .child(txt(n.to_string(), num(BODY), t.ink3))
         .child(gap())
         .child(motion::turn(open, ic(&icons::CHEV, 14.0, t.ink3)));
     focusable(
         e.key("handled")
             .role("button")
-            .label(format!("Handled, {n}"))
+            .label(t!("inbox.handled", n = n))
             .expanded(open)
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.pointer = !tx.by_keys();
@@ -524,7 +533,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
                 )
                 .child(cut(spelled(&who), META.lh(20.0), t.ink3)),
         )
-        .child(low20(txt(at, num(META).lh(20.0), t.ink3)));
+        .child(low20(txt(worded(at), num(META).lh(20.0), t.ink3)));
     // Last and with a key, so the rest of the row keeps its place and its identity.
     let e = if cur { e.child(tick(t).key("tick")) } else { e };
     e.key(format!("item-{id}"))
@@ -561,8 +570,8 @@ fn footer(s: &State) -> El {
 fn receipt(s: &State, q: &Quiet) -> El {
     let t = &s.t;
     let at = match q.at.as_str() {
-        "" | "now" => q.at.clone(),
-        at => format!("{at} ago"),
+        "" | "now" => worded(&q.at).into(),
+        at => t!("inbox.ago_2", at = worded(at)),
     };
     let body = col()
         .px(24.0)
@@ -590,12 +599,19 @@ fn receipt(s: &State, q: &Quiet) -> El {
         }))
         .children((!q.line.is_empty()).then(|| {
             let copy = Act::CopyLine(q.id.clone());
-            let copy = button(t, Kind::Secondary, Some(&icons::COPY), "Copy", "", copy);
+            let copy = button(
+                t,
+                Kind::Secondary,
+                Some(&icons::COPY),
+                t!("inbox.copy"),
+                "",
+                copy,
+            );
             col()
                 .mt(14.0)
                 .gap(8.0)
                 .items_start()
-                .child(txt("Paste this there:", BODY, t.ink3))
+                .child(txt(t!("inbox.paste_this_there"), BODY, t.ink3))
                 .child(para(spelled(&q.line), BODY, t.ink2).wrap_anywhere())
                 .child(copy.key("copy-line"))
         }))
@@ -607,8 +623,13 @@ fn receipt(s: &State, q: &Quiet) -> El {
     surface(s)
         .child(body)
         .child(footer(s).child(match q.receipt {
-            Receipt::Key => b(&icons::KEY, "Open Vault", "", Act::OpenVault),
-            _ => b(&icons::X, "Dismiss", "E", Act::Dismiss(q.id.clone())),
+            Receipt::Key => b(&icons::KEY, t!("inbox.open_vault"), "", Act::OpenVault),
+            _ => b(
+                &icons::X,
+                t!("inbox.dismiss"),
+                "E",
+                Act::Dismiss(q.id.clone()),
+            ),
         }))
 }
 
@@ -619,18 +640,18 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let (sheet, upper) = (&s.sheet(a, false), &s.sheet(a, low));
     let review = a.kind == AskKind::Review;
     let verb = match a.kind {
-        AskKind::Handoff => "hands over",
-        AskKind::Keys => "asks for keys",
-        AskKind::Review => "finished",
-        AskKind::Proposal => "suggests",
-        AskKind::Notice => "waits in its own window",
-        AskKind::Backlog => "has it in the backlog",
-        _ => "asks",
+        AskKind::Handoff => t!("inbox.hands_over"),
+        AskKind::Keys => t!("inbox.asks_for_keys"),
+        AskKind::Review => t!("inbox.finished"),
+        AskKind::Proposal => t!("inbox.suggests"),
+        AskKind::Notice => t!("inbox.waits_in_its_own_window"),
+        AskKind::Backlog => t!("inbox.has_it_in_the_backlog"),
+        _ => t!("inbox.asks"),
     };
     let ago = match a.at.as_str() {
         "" => verb.to_string(),
-        "now" => format!("{verb}, just now"),
-        at => format!("{verb}, {at} ago"),
+        "now" => t!("inbox.just_now", verb = verb),
+        at => t!("inbox.ago", verb = verb, at = worded(at)),
     };
     let head = row()
         .gap(8.0)
@@ -672,13 +693,14 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let mut time = None;
     top = match a.kind {
         AskKind::Handoff if low => {
-            let mut rows = vec![("Access", access(sheet, a, false, tight))];
+            let mut rows = vec![(t!("agents.access"), access(sheet, a, false, tight))];
             let space = if fit.joined { 15.0 } else { 8.0 };
             if fit.joined {
-                rows.insert(0, ("Key", key(sheet, a, room)));
+                rows.insert(0, (t!("agents.key"), key(sheet, a, room)));
             }
             time = (!a.key.is_empty()).then(|| table(t, rows).mt(space));
-            let first = (!a.key.is_empty() && !fit.joined).then(|| ("Key", key(upper, a, room)));
+            let first =
+                (!a.key.is_empty() && !fit.joined).then(|| (t!("agents.key"), key(upper, a, room)));
             top.children(facts(upper, a, first.into_iter().collect()))
         }
         AskKind::Handoff => {
@@ -721,12 +743,12 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let (card, sent) = (s.card(a), a.id.clone());
     let input = text_input(edit, BODY)
         .key("reply")
-        .label("Answer in your own words")
+        .label(t!("inbox.answer_in_your_own_words"))
         .placeholder(
             if review {
-                "Or say what is missing"
+                t!("inbox.or_say_what_is_missing")
             } else {
-                "Or answer in your own words"
+                t!("inbox.or_answer_in_your_own")
             },
             t.ink3,
         )
@@ -742,7 +764,12 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             }
         });
     let focused = edit.focused;
-    let card = |body: El| surface(s).role("article").label("Decision").child(body);
+    let card = |body: El| {
+        surface(s)
+            .role("article")
+            .label(t!("inbox.decision"))
+            .child(body)
+    };
     // Neither takes words of one's own, but the keyboard can still be with an older reply.
     let mute = matches!(
         a.kind,
@@ -774,13 +801,13 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             // The key stands behind the words it is for, as on every other button.
             let send = if review {
                 let act = Act::Reply(a.id.clone());
-                button(t, Kind::Quiet, None, "Send back", key, act).key("send-back")
+                button(t, Kind::Quiet, None, t!("inbox.send_back"), key, act).key("send-back")
             } else {
                 row().key("reply-key").children(caps(t, key, false))
             };
             let clip = clips::takes(a.kind).then(|| {
                 let act = Act::Clip(Clip::Choose(a.id.clone()));
-                icon_button(t, &icons::CLIP, "Add a file", act).key("add-file")
+                icon_button(t, &icons::CLIP, t!("asks.add_a_file"), act).key("add-file")
             });
             field(t, lines(input, if low { SAID } else { 160.0 }), focused)
                 .py(if clip.is_some() { 3.0 } else { 7.0 })
@@ -806,7 +833,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
                     t,
                     Kind::Quiet,
                     Some(&icons::CLOCK),
-                    "Snooze",
+                    t!("inbox.snooze"),
                     "H",
                     Act::SnoozeMenu(a.id.clone()),
                 )
@@ -817,7 +844,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
                     t,
                     Kind::Quiet,
                     Some(&icons::X),
-                    "Dismiss",
+                    t!("inbox.dismiss"),
                     "E",
                     Act::Dismiss(a.id.clone()),
                 )
@@ -826,7 +853,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     }
     foot = foot.child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
-        let what = format!("Unblocks {}", i.blocks.join(", "));
+        let what = t!("inbox.unblocks", join = i.blocks.join(", "));
         let what = para(what, META, t.ink3).wrap_anywhere().shrink();
         // On a line of its own where the buttons leave no room.
         foot = foot.flex_wrap().child(what.px(10.0));
@@ -848,7 +875,7 @@ fn hung(s: &State, a: &Ask, room: f32, low: bool) -> Option<El> {
     for f in files {
         let open = on(Act::Clip(Clip::Open(f.id)));
         let name = spelled(&f.name).into_owned();
-        let label = format!("Open {name}");
+        let label = t!("asks.open_file", name = name);
         let shown = s.clips.picture(f.id).filter(|_| !low);
         let one = match shown {
             Some((image, [w, h])) => {
@@ -893,7 +920,7 @@ fn held_files(s: &State, a: &Ask) -> Option<El> {
     let going = s.clips.going(&a.id);
     let mut e = row().key("held").h(28.0).mt(8.0).gap(6.0).items_center();
     if going {
-        e = e.child(txt("Sending", META_M, t.ink3).role("status"));
+        e = e.child(txt(t!("asks.sending"), META_M, t.ink3).role("status"));
     }
     for h in held {
         let name = spelled(&h.name).into_owned();
@@ -912,7 +939,7 @@ fn held_files(s: &State, a: &Ask) -> Option<El> {
             .child(cut(&name, META_M, t.ink2));
         if !going {
             let leave = Act::Clip(Clip::Leave(a.id.clone(), h.id));
-            let label = format!("Leave out {name}");
+            let label = t!("asks.leave_out", name = name);
             one = one.child(icon_button(t, &icons::X, &label, leave));
         }
         e = e.child(one);
@@ -939,7 +966,9 @@ fn takes_files(s: &State, e: El) -> El {
             s.clips.over = over;
         });
     match s.clips.over && s.ov.is_none() {
-        true => super::adding::drop_here(&s.t, e, &icons::CLIP, "Add to your answer".into()),
+        true => {
+            super::adding::drop_here(&s.t, e, &icons::CLIP, t!("asks.add_to_your_answer").into())
+        }
         false => e,
     }
 }
@@ -953,7 +982,7 @@ fn changes(sheet: &Sheet, x: &Suggested, room: f32) -> El {
     let more = x.card.lines.len() - shown.len();
     let mut e = col().gap(10.0).mt(8.0);
     for (n, l) in shown.iter().enumerate() {
-        let name = sheet.text(&format!("field-{n}"), &l.field, META, t.ink3);
+        let name = sheet.text(&format!("field-{n}"), &worded(&l.field), META, t.ink3);
         let after = sheet.text(&format!("after-{n}"), &l.after, CONTEXT, t.ink);
         let value = match &l.before {
             None => after,
@@ -973,10 +1002,10 @@ fn changes(sheet: &Sheet, x: &Suggested, room: f32) -> El {
         e = e.child(col().child(name).child(value));
     }
     if more > 0 {
-        e = e.child(sheet.text("more", &format!("{more} more fields"), META, t.ink3));
+        e = e.child(sheet.text("more", &t!("inbox.more_fields", more = more), META, t.ink3));
     }
     match x.offer() {
-        Offer::Never(why) => e.child(sheet.text("never", &why, CONTEXT, t.ink2)),
+        Offer::Never(why) => e.child(sheet.text("never", &worded(&why), CONTEXT, t.ink2)),
         _ => e,
     }
 }
@@ -986,27 +1015,35 @@ fn interrupted(s: &State, tight: bool) -> Option<El> {
     let t = &s.t;
     let (b, gone) = s.broken()?;
     let what = if gone {
-        "The question you were on is closed."
+        t!("inbox.the_question_you_were_on")
     } else {
-        "Your reply was interrupted."
+        t!("inbox.your_reply_was_interrupted")
     };
     let hint = |keys, what: &str| {
         let words = row().gap(6.0).items_center().child(txt(what, META, t.ink3));
         words.children(caps(t, keys, false))
     };
-    let mut keys = row().gap(12.0).pr(4.0).child(hint("Esc", "Go on"));
+    let mut keys = row()
+        .gap(12.0)
+        .pr(4.0)
+        .child(hint(t!("inbox.esc"), t!("inbox.go_on")));
     let mut words = what.to_string();
     if !b.text.is_empty() {
         words += if gone {
-            " Copy your text before you go on."
+            t!("inbox.copy_your_text_before_you")
         } else {
-            " Your text is kept."
+            t!("inbox.your_text_is_kept")
         };
-        let copy = hint("cmd C", "Copy").key("copy-reply").role("button");
-        keys = keys.child(copy.label("Copy").on_press(|s: &mut State, tx: &mut Tx| {
-            tx.instant();
-            s.held_back(true, tx);
-        }));
+        let copy = hint("cmd C", t!("inbox.copy"))
+            .key("copy-reply")
+            .role("button");
+        keys = keys.child(
+            copy.label(t!("inbox.copy"))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    s.held_back(true, tx);
+                }),
+        );
     }
     let label = words.clone();
     let words = para(words, BODY, t.ink);
@@ -1038,7 +1075,7 @@ fn route(sheet: &Sheet, a: &Ask, room: f32) -> El {
         let machine =
             s.db.agent(who)
                 .map(|a| a.machine.as_str())
-                .unwrap_or("Unknown machine");
+                .unwrap_or(t!("inbox.unknown_machine"));
         row()
             .gap(10.0)
             .items_center()
@@ -1067,7 +1104,7 @@ fn route(sheet: &Sheet, a: &Ask, room: f32) -> El {
     line.mt(16.0)
         .child(side("giver", &a.from, ""))
         .child(ic(arrow, 16.0, t.ink3))
-        .child(side("taker", &a.to, ", waiting"))
+        .child(side("taker", &a.to, t!("inbox.waiting")))
 }
 
 fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
@@ -1075,7 +1112,7 @@ fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
     let t = &s.t;
     let now = s.access_of(a);
     if s.in_browser(a) {
-        let time = format!("{} asked for, then it ends by itself", access_label(now));
+        let time = t!("inbox.asked_for_then_it_ends", now = access_label(now));
         let e = sheet.text("access", &time, BODY, t.ink);
         return if standalone { e.mt(12.0) } else { e };
     }
@@ -1094,9 +1131,9 @@ fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
             .map(|a| a.machine.clone())
             .unwrap_or_default();
     let note = if standalone {
-        format!("on {machine} only, then access ends")
+        t!("inbox.on_only_then_access_ends", machine = machine)
     } else {
-        "then it ends by itself".into()
+        t!("inbox.then_it_ends_by_itself").into()
     };
     let e = if tight {
         col().gap(6.0).items_start()
@@ -1104,7 +1141,7 @@ fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
         row().gap(8.0).items_center()
     };
     let e = e
-        .child(segments(t, "Access time", parts))
+        .child(segments(t, t!("inbox.access_time"), parts))
         .child(sheet.text("access", &note, META, t.ink3));
     if standalone { e.mt(12.0) } else { e }
 }
@@ -1117,8 +1154,8 @@ fn scope<'a>(s: &'a State, a: &'a Ask) -> &'a str {
 }
 fn rights(a: &Ask) -> impl Iterator<Item = String> {
     a.keys.iter().map(|k| match a.keys.len() {
-        1 => k.right.clone(),
-        _ => format!("{}: {}", k.name, k.right),
+        1 => worded(&k.right).into(),
+        _ => format!("{}: {}", k.name, worded(&k.right)),
     })
 }
 const KEY_NAME: TextStyle = MONO.lh(20.0);
@@ -1144,7 +1181,7 @@ fn key(sheet: &Sheet, a: &Ask, room: f32) -> El {
 }
 /// The height of the same.
 fn key_high(s: &State, a: &Ask, room: f32) -> f32 {
-    let width = room - 26.0 - names(["Key"].into_iter());
+    let width = room - 26.0 - names([t!("agents.key")].into_iter());
     let first = match one_line(s, a, room) {
         true => 20.0,
         false => high(&a.key, KEY_NAME, width) + high(scope(s, a), KEY_SCOPE, width),
@@ -1155,8 +1192,8 @@ fn key_high(s: &State, a: &Ask, room: f32) -> f32 {
 fn told<'a>(sheet: &Sheet, a: &Ask, room: f32) -> Vec<(&'a str, El)> {
     let mut rows = vec![];
     if !a.key.is_empty() {
-        rows.push(("Key", key(sheet, a, room)));
-        rows.push(("Access", access(sheet, a, false, room < TIGHT)));
+        rows.push((t!("agents.key"), key(sheet, a, room)));
+        rows.push((t!("agents.access"), access(sheet, a, false, room < TIGHT)));
     }
     rows.extend(stand(sheet, a));
     rows
@@ -1189,7 +1226,7 @@ fn link(more: &str) -> bool {
 /// What the agent did and what comes next.
 fn stood<'a>(s: &'a State, a: &Ask) -> impl Iterator<Item = (&'static str, &'a str)> {
     let stand = s.db.issue(&a.issue).and_then(|i| i.stand.as_ref());
-    let both = stand.map(|x| [("Done", &*x.done), ("Next", &*x.next)]);
+    let both = stand.map(|x| [(t!("model.done"), &*x.done), (t!("inbox.next"), &*x.next)]);
     both.into_iter()
         .flatten()
         .filter(|(_, text)| !text.is_empty())
@@ -1222,7 +1259,7 @@ fn table(t: &Tokens, rows: Vec<(&str, El)>) -> El {
             let e = row().px(12.0).py(9.5).child(
                 row()
                     .w(names)
-                    .h(if k == "Access" { 28.0 } else { 20.0 })
+                    .h(if k == t!("agents.access") { 28.0 } else { 20.0 })
                     .items_center()
                     .child(txt(k, BODY, t.ink3)),
             );
@@ -1263,9 +1300,9 @@ fn pair(
 }
 
 /// Why the answers of this question are not offered here.
-fn unread(s: &State, a: &Ask) -> Option<&'static str> {
+fn unread(s: &State, a: &Ask) -> Option<Cow<'static, str>> {
     let why = if s.hides(a) { HIDDEN } else { TOO_SMALL };
-    s.cut(a).then_some(why)
+    s.cut(a).then(|| worded(why))
 }
 /// One answer as it stands on the card.
 struct Answer {
@@ -1285,20 +1322,23 @@ fn answers(s: &State, a: &Ask) -> Vec<Answer> {
             (o.label, String::new())
         } else if first && s.in_browser(a) {
             (
-                "Release in browser".into(),
-                "Opens the decision page".into(),
+                t!("inbox.release_in_browser").into(),
+                t!("inbox.opens_the_decision_page").into(),
             )
         } else if a.kind == AskKind::Keys {
-            let starts = format!("{} starts now", a.from);
+            let starts = t!("sync.starts_now", to = a.from);
             match (n, picked) {
-                (0, 0) => ("Select a key".into(), String::new()),
-                (0, 1) => (format!("Approve 1 key for {time}"), starts),
-                (0, k) => (format!("Approve {k} keys for {time}"), starts),
-                _ => (o.label, format!("{} stays blocked", s.db.called(&a.issue))),
+                (0, 0) => (t!("inbox.select_a_key").into(), String::new()),
+                (0, 1) => (t!("inbox.approve_1_key_for", time = time), starts),
+                (0, k) => (t!("inbox.approve_keys_for", k = k, time = time), starts),
+                _ => (
+                    o.label,
+                    t!("inbox.stays_blocked", issue = s.db.called(&a.issue)),
+                ),
             }
         } else if first && a.kind == AskKind::Handoff && !a.key.is_empty() {
             // The recommended answer repeats the time picked above, so Enter holds no surprise.
-            (format!("{} for {time}", o.label), o.note)
+            (t!("inbox.for", label = o.label, time = time), o.note)
         } else {
             (o.label, o.note)
         };
@@ -1396,7 +1436,7 @@ fn keys(sheet: &Sheet, a: &Ask, room: f32) -> El {
                 sheet,
                 &format!("key-{n}"),
                 (&k.name, MONO, t.ink),
-                (&k.right, META, t.ink3),
+                (&worded(&k.right), META, t.ink3),
                 room - 54.0,
             ));
             if whole {
@@ -1406,7 +1446,7 @@ fn keys(sheet: &Sheet, a: &Ask, room: f32) -> El {
                 e.hover_fill(t.hover)
                     .role("checkbox")
                     .checked(k.on)
-                    .label(format!("{}, {}", k.name, k.right))
+                    .label(format!("{}, {}", k.name, worded(&k.right)))
                     .on_press(on(Act::TickKey(a.id.clone(), n))),
                 t,
             )
@@ -1461,14 +1501,14 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
         .collect();
     let takes = a.pick.takes(on_.len());
     let label = if !takes {
-        a.pick.says()
+        worded(&a.pick.says()).into_owned()
     } else {
         // They stand above in full. A name that does not fit is not repeated here.
-        let names = format!("Confirm {}", on_.join(", "));
+        let names = t!("inbox.confirm", join = on_.join(", "));
         if beside([(&names, MEDIUM), ("", MEDIUM)], 60.0, room) {
             names
         } else {
-            format!("Confirm {} answers", on_.len())
+            t!("inbox.confirm_answers", on = on_.len())
         }
     };
     let b = button(

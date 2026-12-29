@@ -1106,23 +1106,23 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
     let (status, title, body) = match run.await {
         Ok(Some(true)) => (
             200,
-            "Slack connected",
-            "Manage direct messages and quiet hours at /slack.",
+            t!("webhooks.slack_connected"),
+            t!("webhooks.manage_direct_messages_and_quiet"),
         ),
         Ok(None) => (
             501,
-            "Slack is not connected",
-            "Ask the administrator to configure Slack OAuth on this server.",
+            t!("webhooks.slack_is_not_connected"),
+            t!("webhooks.ask_the_administrator_to_configure"),
         ),
         Ok(Some(false)) => (
             200,
-            "Slack was not connected",
-            "The request was canceled in Slack. Nothing changed.",
+            t!("webhooks.slack_was_not_connected"),
+            t!("webhooks.the_request_was_canceled_in"),
         ),
         Err(code) => (
             code.http_status(),
-            "This Slack link does not work",
-            "Start again from Zack while signed in as an admin.",
+            t!("webhooks.this_slack_link_does_not"),
+            t!("webhooks.start_again_from_zack_while"),
         ),
     };
     let mut reply = html::notice(status, title, body);

@@ -56,18 +56,18 @@ impl Shown {
         if !self.answers.is_empty() {
             all.push(TrayItem::Separator);
         }
-        all.push(TrayItem::action(self.entry(None), "Open this question"));
+        all.push(TrayItem::action(
+            self.entry(None),
+            t!("asks.open_this_question"),
+        ));
         if self.count > 1 {
-            let more = format!("All {} questions", self.count);
+            let more = tn!("asks.all_questions", self.count);
             all.push(TrayItem::action(INBOX, more));
         }
         all
     }
     fn tip(&self) -> String {
-        match self.count {
-            1 => "Zack: 1 question needs you".into(),
-            n => format!("Zack: {n} questions need you"),
-        }
+        tn!("asks.needs_you", self.count).into()
     }
 }
 
@@ -96,7 +96,7 @@ fn label(o: &crate::model::Opt) -> String {
     }
 }
 fn show(s: &State, a: &Ask, count: usize) -> Shown {
-    let mut said = vec![format!("{} asks", s.db.name(&a.from))];
+    let mut said = vec![t!("asks.asks", name = s.db.name(&a.from))];
     let question = lines(&spelled(&a.q));
     let context = lines(&spelled(&a.cx));
     let answers: Vec<String> = s.offered(a).iter().map(label).collect();
