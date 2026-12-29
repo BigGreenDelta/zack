@@ -243,6 +243,7 @@ impl State {
         let (today, x) = (self.today(), &self.crm.tasks);
         let own = |who: &str| x.everybody || self.db.is_mine(who);
         let mut all: Vec<(_, Line)> = vec![];
+        let still = (0, std::cmp::Reverse(""));
         // An issue can be the next step of a contact without saying so itself.
         let steps = self.db.contacts.iter().filter_map(|c| self.db.next_step(c));
         let steps: HashSet<&str> = steps.map(|i| &*i.id).collect();
@@ -267,8 +268,8 @@ impl State {
             };
             // Finished ones by when that was. Without a time of day it is done whenever there is time.
             let (quiet, time) = match done {
-                true => (i.quiet().0, String::new()),
-                false => (0, i.due_time.clone()),
+                true => (i.quiet(), String::new()),
+                false => (still, i.due_time.clone()),
             };
             let late = time.is_empty();
             all.push(((when, quiet, day.is_none(), day, late, time), line));
@@ -285,7 +286,14 @@ impl State {
                 when,
                 day: c.next_on,
             };
-            let order = (when, 0, c.next_on.is_none(), c.next_on, true, String::new());
+            let order = (
+                when,
+                still,
+                c.next_on.is_none(),
+                c.next_on,
+                true,
+                String::new(),
+            );
             all.push((order, line));
         }
         all.sort_by(|a, b| a.0.cmp(&b.0));

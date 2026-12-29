@@ -422,6 +422,23 @@ impl State {
             ..Entry::default()
         }
     }
+    /// Everybody sees the record that gets the value, so the server lets it name nothing private.
+    fn names_shared(&self) -> bool {
+        let lists = &self.crm.lists;
+        let deal = |id: &String| RecordId::new(CrmKind::Deal, &**id);
+        match (
+            &lists.cell,
+            lists.form.as_ref().map(|f| (&f.what, &f.entries)),
+        ) {
+            (Some(cell), _) => !self.is_private(&cell.on),
+            (_, Some((For::Stage(to), _))) => to.ids.iter().any(|id| !self.is_private(&deal(id))),
+            (_, Some((For::New(_), all))) => {
+                let hidden = |e: &Entry| e.field == "scope" && e.value == "private";
+                !all.iter().any(hidden)
+            }
+            _ => false,
+        }
+    }
     /// What can be picked, the best first. Of a day only what the words mean.
     pub fn choices_for(&self, field: &Known, e: &Entry) -> Vec<Choice> {
         let db = &self.db;
@@ -525,8 +542,15 @@ impl State {
                         out.push(choice(icon.clone(), &name, id.clone()));
                     }
                 }
+                let of = match what {
+                    Points::Company => CrmKind::Company,
+                    Points::Deal => CrmKind::Deal,
+                    _ => CrmKind::Contact,
+                };
+                let shared = self.names_shared();
+                let hidden = |id: &str| shared && self.is_private(&RecordId::new(of, id));
                 let mut add = |id: &str, name: &str| {
-                    if fits(name) && !there.contains(&json!(wire_id(id))) {
+                    if fits(name) && !there.contains(&json!(wire_id(id))) && !hidden(id) {
                         out.push(choice(icon.clone(), name, json!(wire_id(id))));
                     }
                     out.len() < OFFERED + there.len()

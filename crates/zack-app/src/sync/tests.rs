@@ -544,7 +544,11 @@ fn queued_writes_lie_over_the_replica() {
         ),
     ];
     let db = project(
-        overlay(rows().into_iter().map(Arc::new).collect(), &queue),
+        overlay(
+            rows().into_iter().map(Arc::new).collect(),
+            &queue,
+            DaysOf::default(),
+        ),
         today(),
         Some(U1.parse().unwrap()),
     );
@@ -1651,7 +1655,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             202,
             json!({"data": card, "event_id": I9, "seq": f.rev.to_string()}),
         )
-    } else if f.refuse {
+    } else if f.refuse && head.contains_key("idempotency-key") {
         f.refuse = false;
         (
             409,
@@ -5744,7 +5748,11 @@ fn an_issue_asks_before_it_leaves_the_backlog() {
         base_rev: "2".into(),
         input: json!({"id": I2, "expected": "2", "patch": {"renew_backlog": true}}),
     };
-    let queued = overlay(inbox(47, U1).into_iter().map(Arc::new).collect(), &[kept]);
+    let queued = overlay(
+        inbox(47, U1).into_iter().map(Arc::new).collect(),
+        &[kept],
+        DaysOf::default(),
+    );
     assert!(project(queued, today(), me).inbox.is_empty());
 
     for (choice, status) in [(0, Stored::Backlog), (1, Stored::Canceled)] {

@@ -108,6 +108,16 @@ pub fn init(db: &mut Connection) -> Result<()> {
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
         }
     }
+    // What the server of this replica last said about itself: what it knows, and which zone the days
+    // of this person are counted in. Empty until it says so.
+    for column in ["knows", "zone"] {
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('checkpoint') WHERE name=?1")?
+            .exists([column])?
+        {
+            tx.execute_batch(&format!("ALTER TABLE checkpoint ADD COLUMN {column} TEXT"))?;
+        }
+    }
     recovery::migrate(&tx)?;
     fix_old_queue(&tx)?;
     tx.commit()
@@ -1014,6 +1024,28 @@ impl Store {
         restores(&self.db)
     }
 
+    /// What the server last said about itself, see [`Store::hear`].
+    pub(crate) fn heard(&self) -> Result<(Option<String>, Option<String>)> {
+        let said = self
+            .db
+            .query_row(
+                "SELECT knows,zone FROM checkpoint WHERE workspace=?1",
+                [MAIN],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(said.unwrap_or_default())
+    }
+    /// Keeps the names of what the server knows and the time zone in the profile of this person, for
+    /// a start without a connection. A replica belongs to one connection, so they do as well.
+    pub(crate) fn hear(&self, knows: &str, zone: Option<&str>) -> Result<()> {
+        self.db.execute(
+            "UPDATE checkpoint SET knows=?2,zone=?3 WHERE workspace=?1",
+            params![MAIN, knows, zone],
+        )?;
+        Ok(())
+    }
+
     /// Saved cursor and epoch.
     pub fn checkpoint(&self, ws: &str) -> Result<Option<(String, String)>> {
         self.db
@@ -1277,6 +1309,14 @@ impl Store {
         }
         if p.has_command() {
             return Ok(Resolution::Compare);
+        }
+        // Each stage that a deal comes to makes tasks and a line of its own. So a step is sent again,
+        // also when a later one waits behind it.
+        if p.op == "deal.save"
+            && fields.contains_key("stage")
+            && matches!(resolution, Resolution::Rebase { .. })
+        {
+            return Ok(resolution);
         }
         let mut later = self.db.prepare_cached(
             "SELECT key,op,input,base_rev FROM pending WHERE order_no >

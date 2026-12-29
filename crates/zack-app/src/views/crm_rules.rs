@@ -546,7 +546,12 @@ fn save(s: &State, size: (f32, f32)) -> El {
         .pb(16.0)
         .gap(14.0)
         .child(name.mr(28.0))
-        .child(row().child(segment(t, t!("linear-lists.who_sees_it"), who.into())));
+        .child(row().child(segment(t, t!("linear-lists.who_sees_it"), who.into())))
+        .children(
+            state::on(s)
+                .filter(|of| s.rules_kept_back(*of))
+                .map(|_| para(t!("crm_rules.kept_back"), META, t.ink3).key("rules-kept-back")),
+        );
     let text = t!("linear-lists.save_view");
     let done = Do::Named.into();
     let done = super::widgets::button(t, Kind::Primary, None, text, "ret", done);

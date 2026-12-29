@@ -340,6 +340,7 @@ pub fn db() -> Db {
         off: vec![],
         older: false,
         crm: false,
+        days: DaysOf::default(),
         companies: vec![].into(),
         deals: vec![].into(),
         notes: crm::pilot().into_iter().map(Arc::new).collect(),

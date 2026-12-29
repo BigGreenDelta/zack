@@ -1272,6 +1272,7 @@ pub struct Db {
     pub looked: Looked,
     /// The server knows companies and deals.
     pub crm: bool,
+    pub days: DaysOf,
     pub work: Table<Arc<Work>>,
     pub worth: Table<Worth>,
     pub closed: Table<Closed>,
@@ -1392,6 +1393,7 @@ impl Db {
             crm_settings: vec![].into(),
             looked: Looked::default(),
             crm: false,
+            days: DaysOf::default(),
             work: vec![].into(),
             worth: vec![].into(),
             closed: vec![].into(),
