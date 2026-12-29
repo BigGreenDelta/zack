@@ -304,7 +304,7 @@ fn takes(schema: &serde_json::Map<String, serde_json::Value>) -> String {
         let pattern = field["pattern"].as_str().unwrap_or_default();
         match field["format"].as_str() {
             Some("uuid") => format!("{name} (UUID)"),
-            _ if pattern.starts_with("^(Z-") => format!("{name} (like Z-1 or page:ID)"),
+            _ if pattern.starts_with("^((Z|") => format!("{name} (like Z-1 or page:ID)"),
             _ => (*name).to_owned(),
         }
     });
