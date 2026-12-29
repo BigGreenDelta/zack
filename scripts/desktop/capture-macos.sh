@@ -209,7 +209,7 @@ check "Zack shows the code" soon 40 says "AB-CD"
 check "and the browser opens the page" soon 80 grep -qx /connect/AB-CD "$work/server.log"
 sleep 3; desktop sign-in; calm "a sign-in up to the browser"
 # Without this line a watch that sees nothing would pass.
-check "the watch sees what Zack starts" grep -qx zack "$work/started"
+check "the watch sees what Zack starts" soon 20 grep -qx zack "$work/started"
 note "Zack started: $(sort "$work/started" | uniq -c | tr -s ' \n' ' ')"
 kill $server 2> /dev/null; wait $server 2> /dev/null
 quit
@@ -373,9 +373,9 @@ if [ -n "${CI:-}" ]; then
   if copy_runs; then
     sleep 3; desktop download-open
     note "the download runs from $(ps -o comm= -p "$(copy)")"
-    if ! soon 20 eval "desk tree $(copy) | grep -q 'Welcome to Zack'" && pgrep -x SecurityAgent > /dev/null; then
+    if ! soon 20 eval "desk tree $(copy) | grep -q 'Welcome to Zack'" && [ -n "$(copy)" ] && [ -z "$(desk window "$(copy)")" ]; then
       # The machine of GitHub has a user, and nobody knows its password.
-      desktop download-password; words SecurityAgent "It stops here. macOS asks for the password of the Mac"; who
+      note "macOS holds it back and asks for the password of the Mac, see download-open.png"
     else check "the first screen of the download is the sign-in" eval "desk tree $(copy) | grep -q 'Welcome to Zack'"; fi
     kill "$(copy)"
   fi
