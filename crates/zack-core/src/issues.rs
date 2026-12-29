@@ -1512,7 +1512,7 @@ pub async fn issue_update(
     let mut decides = protected.then_some(keeper.unwrap_or(old.owner));
     // Its own work ends with this, so a person hears of it before that. A colleague's yes is one.
     if moves && !viewer.human && decides.or(asked).is_none() {
-        let runs = crate::runner::runs(tx, &viewer, input.id).await?;
+        let runs = Box::pin(crate::runner::runs(tx, &viewer, input.id)).await?;
         decides = runs.then_some(viewer.owner);
     }
     let parent = input.patch.parent.flatten();
@@ -1631,7 +1631,7 @@ pub async fn issue_transition(
     // The computer that had it does not answer, so this one begins it anew.
     let again = !viewer.human
         && (old.issue.status, status) == (Status::InProgress, Status::InProgress)
-        && crate::runner::tasks(tx, &viewer)
+        && Box::pin(crate::runner::tasks(tx, &viewer))
             .await?
             .iter()
             .any(|(t, _)| t.id == input.id);
@@ -1690,7 +1690,7 @@ pub async fn issue_transition(
     };
     record_with(tx, call, "issue.transition", Some(&old), &saved, more).await?;
     if !viewer.human && status == Status::InProgress && (again || old.issue.status != status) {
-        crate::runner::begin(tx, call, input.id).await?;
+        Box::pin(crate::runner::begin(tx, call, input.id)).await?;
     }
     if hands_in {
         // Whoever has a result has begun, also if its computer could not say so.
