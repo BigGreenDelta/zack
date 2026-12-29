@@ -20,7 +20,7 @@ fn names(part: usize) -> Vec<&'static str> {
 }
 const OWNERS: [&str; 5] = ["mara", "jonas", "leo", "mara", ""];
 /// How many of the 45 deals stand in each stage.
-const IN_STAGE: [usize; 7] = [9, 8, 7, 5, 4, 8, 4];
+const IN_STAGE: [usize; 5] = [12, 13, 8, 8, 4];
 
 /// The same number for the same place, every time and on every computer.
 fn dice(n: usize, sides: usize) -> usize {
@@ -77,13 +77,11 @@ fn row<T: serde::de::DeserializeOwned>(kind: &str, id: &str, data: Value) -> Opt
 fn setup(db: &mut Db) {
     let stage = |n: usize, name: &str, kind: &str| json!({"id": id("stage", n), "name": name, "kind": kind});
     let stages = [
-        stage(0, t!("crm_app.sample_appointment"), "open"),
-        stage(1, t!("crm_app.sample_qualified"), "open"),
-        stage(2, t!("crm_app.sample_presentation"), "open"),
-        stage(3, t!("crm_app.sample_decision"), "open"),
-        stage(4, t!("crm_app.sample_contract"), "open"),
-        stage(5, t!("crm_app.sample_won"), "won"),
-        stage(6, t!("crm_app.sample_lost"), "lost"),
+        stage(0, t!("model.lead"), "open"),
+        stage(1, t!("model.talking"), "open"),
+        stage(2, t!("model.offer"), "open"),
+        stage(3, t!("model.won"), "won"),
+        stage(4, t!("model.lost"), "lost"),
     ];
     db.pipelines.extend(row(
         "crm_pipeline",
@@ -121,16 +119,13 @@ fn companies(db: &mut Db) {
     for (n, (name, rest)) in pilot.chain(others).enumerate() {
         let mut rest = rest.split('|');
         let (city, country) = (rest.next(), rest.next());
-        let size = rest.next().and_then(|n| n.parse::<u32>().ok());
         let domain = format!("{}.example.com", plain(name));
         let owner = OWNERS[dice(n, OWNERS.len())];
         let till = ["counter", "tablet", "none"][dice(n + 70, 3)];
         let data = json!({"name": name, "domain": domain, "website": format!("https://{domain}"),
-            "city": city, "country": country, "size": size,
+            "city": city, "country": country,
             "phone": format!("+49 30 5550 {:03}", 200 + n),
             "owner": (!owner.is_empty()).then(|| key_id(owner)),
-            // One firm with two shops of its own.
-            "parent": (n == 23).then(|| id("company", 8)),
             "fields": {"till": till, "shops": 1 + dice(n + 30, 6)},
             "source": (n % 3 == 1).then_some("import"),
             "created": ago(30 + 11 * n as i64, 10, 5)});
@@ -235,7 +230,7 @@ fn deals(db: &mut Db) {
             continue;
         };
         let who = db.people_of(&company).first().map(|c| wire_id(&c.id));
-        let (won, lost) = (stage == 5, stage == 6);
+        let (won, lost) = (stage == 3, stage == 4);
         let closed = won || lost;
         let dollars = matches!(firm.1.as_deref(), Some("US" | "CA"));
         let since = match closed {
@@ -253,7 +248,6 @@ fn deals(db: &mut Db) {
             "currency": if dollars { "USD" } else { "EUR" },
             "pipeline": id("pipeline", 0), "stage": id("stage", stage), "close_on": close,
             "owner": key_id(owner), "companies": [company], "contacts": who.map(|w| [w]),
-            "kind": if n % 4 == 0 { "existing" } else { "new" },
             "fields": {"terminals": 1 + dice(n + 13, 12)},
             "reason": lost.then(|| reasons[n % reasons.len()]),
             "stage_since": ago(since, 11, 0),

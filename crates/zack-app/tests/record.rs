@@ -288,9 +288,9 @@ fn a_lost_customer_is_asked_for_the_reason_in_the_box() {
     let before = ui.s().db.deal(&r.id).unwrap().stage;
     assert!(!ui.s().asks_why());
     ui.click("prop-Status");
-    ui.choose(&line.stages[6].name);
+    ui.choose(&line.stages[4].name);
     assert!(ui.s().ov.is_none());
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[6].id);
+    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[4].id);
     assert!(ui.s().asks_why());
     ui.0.update(|s, _| s.comment = rune::TextEdit::new("Too expensive"));
     ui.run(Act::Comment);

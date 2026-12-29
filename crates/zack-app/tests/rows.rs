@@ -127,7 +127,7 @@ impl Ui {
 }
 
 #[test]
-fn five_thousand_issues_cost_what_fifty_do() {
+fn five_thousand_issues_cost_what_sixty_do() {
     type Step = fn(&mut Ui);
     let steps: [(&str, Step, Step); 14] = [
         ("arrow key", |_| {}, |ui| ui.send(Key::Down, false)),
@@ -204,7 +204,7 @@ fn five_thousand_issues_cost_what_fifty_do() {
             |_| {},
             |ui| {
                 let mut db = ui.s().db.clone();
-                db.issue_mut("Z-1049").unwrap().title = "Another title".into();
+                db.issue_mut("Z-1059").unwrap().title = "Another title".into();
                 ui.0.update(|s, _| s.replace_db(db));
             },
         ),
@@ -212,16 +212,16 @@ fn five_thousand_issues_cost_what_fifty_do() {
     let mut table = String::new();
     let mut slow = vec![];
     for (name, before, act) in steps {
-        let [few, many] = [50, 5000].map(|n| {
+        let [few, many] = [60, 5000].map(|n| {
             let mut ui = Ui::new(n);
             before(&mut ui);
             ui.cost(act)
         });
-        table += &format!("{name}\n  50: {few:?}\n  5000: {many:?}\n");
+        table += &format!("{name}\n  60: {few:?}\n  5000: {many:?}\n");
         if many.elements > few.elements * 2
             || many.allocations > few.allocations * 2
             // The first frame shows everything. A new list may take two more for what is out of sight.
-            // Some move, as a toast does, and then they do so among fifty too.
+            // Some move, as a toast does, and then they do so among sixty too.
             || many.frames > few.frames.max(3)
         {
             slow.push(name);

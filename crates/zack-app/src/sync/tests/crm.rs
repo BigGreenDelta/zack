@@ -17,14 +17,12 @@ fn firm(rev: &str, till: &str) -> Row {
     row("company", FIRM, rev, data)
 }
 fn all() -> Vec<Row> {
-    let stage = |id: &str, name: &str, kind: &str, probability: u8| json!({"id": id, "name": name, "kind": kind, "probability": probability});
-    let mut lost = stage(LOST, "Lost", "lost", 0);
-    lost["needs"] = json!(["reason"]);
+    let stage = |id: &str, name: &str, kind: &str| json!({"id": id, "name": name, "kind": kind});
     let stages = [
-        stage(FIRST, "First", "open", 20),
-        stage(SECOND, "Second", "open", 50),
-        stage(WON, "Won", "won", 100),
-        lost,
+        stage(FIRST, "First", "open"),
+        stage(SECOND, "Second", "open"),
+        stage(WON, "Won", "won"),
+        stage(LOST, "Lost", "lost"),
     ];
     let line = json!({"name": "Shops", "position": 1.0, "stages": stages, "archived": false});
     // Somebody without a project.
@@ -41,7 +39,7 @@ fn all() -> Vec<Row> {
 /// The deal at this revision, with what somebody else changed.
 fn deal(rev: &str, new: Value) -> Row {
     let mut deal = json!({"name": "Terminals", "cents": 120_000, "currency": "EUR",
-        "pipeline": LINE, "stage": FIRST, "companies": [FIRM], "position": 1.0, "stage_since": AT,
+        "pipeline": LINE, "stage": FIRST, "companies": [FIRM], "stage_since": AT,
         "scope": "workspace", "creator": U1, "created": AT, "archived": false});
     for (k, v) in new.as_object().unwrap() {
         deal[k] = v.clone();
@@ -234,7 +232,7 @@ fn what_a_screen_asks_comes_back_to_it() {
     let (fake, _device, mut ui) = open();
     let ask = |ui: &mut Window, input: Value| {
         let mut key = None;
-        ui.update(|s, _| key = s.crm_ask(Asker::Import, "crm.report", input));
+        ui.update(|s, _| key = s.crm_ask(Asker::Import, "note.list", input));
         key.unwrap()
     };
     let heard = |ui: &mut Window, key: &str| {
@@ -251,14 +249,14 @@ fn what_a_screen_asks_comes_back_to_it() {
             std::thread::sleep(Wait::from_millis(5));
         }
     };
-    let input = json!({"owner": U1});
+    let input = json!({"limit": 5});
     let key = ask(&mut ui, input.clone());
     let said = heard(&mut ui, &key);
     assert!(said.is_ok(), "{said:?}");
     // What does not fit is not even sent.
     let key = ask(&mut ui, json!({"nonsense": true}));
     assert_eq!(heard(&mut ui, &key).unwrap_err().code, "invalid_input");
-    assert_eq!(bodies(&fake, "crm.report").len(), 1);
+    assert_eq!(bodies(&fake, "note.list").len(), 1);
     fake.lock().unwrap().down = true;
     let key = ask(&mut ui, input);
     assert_eq!(heard(&mut ui, &key).unwrap_err().code, "");

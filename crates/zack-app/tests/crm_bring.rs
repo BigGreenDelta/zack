@@ -135,6 +135,7 @@ fn a_key_leads_through_what_comes_in_to_the_import_and_back() {
     assert!(ui.says("crm.objects.deals.read") && ui.says("api.hubapi.com"));
     assert_eq!(ui.asked().len(), 1, "no key yet, so nothing starts");
     ui.hears(key_list());
+    eprintln!("KEY {:?} {}", ui.s().crm.import.key, ui.s().crm.import.how);
     assert!(!ui.says("crm.objects.deals.read"));
     ui.click("bring-hubspot");
     let start = ui.last_asked()["start"].clone();
@@ -341,6 +342,7 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
     );
     assert!(!ui.s().crm.import.busy());
     // One more file makes a new run of all four, and what was only looked at goes.
+    ui.run(crm_import_show(&id));
     ui.hears(run(&id, "ready", json!({"source": "csv"})));
     let more = a.with_file_name("more.csv");
     std::fs::write(&more, "Email\nlast@example.com\n").unwrap();

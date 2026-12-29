@@ -295,21 +295,23 @@ pub(super) fn act(s: &mut State, act: Do) {
             let run = here.run();
             let now = run.and_then(|r| r.people.iter().find(|p| p.outside == outside));
             let now = now.and_then(|p| p.is);
-            let mut items = vec![MenuItem {
-                glyph: Glyph::Icon(&icons::X),
-                text: t!("crm_bring.nobody").into(),
-                on: now.is_none(),
-                act: does(Do::Person(outside.clone(), None)),
-            }];
+            let mut items = vec![
+                MenuItem::new(
+                    &icons::X,
+                    t!("crm_bring.nobody"),
+                    does(Do::Person(outside.clone(), None)),
+                )
+                .on(now.is_none()),
+            ];
             let people = s.db.who.iter().filter(|w| w.human && !w.gone);
             items.extend(people.map(|w| {
                 let id = crate::model::wire_id(&s.db.lasting_person(&w.id));
-                MenuItem {
-                    glyph: Glyph::Badge(w.id.clone()),
-                    text: w.name.clone(),
-                    on: now == Some(id),
-                    act: does(Do::Person(outside.clone(), Some(id))),
-                }
+                MenuItem::new(
+                    Glyph::Badge(w.id.clone()),
+                    w.name.clone(),
+                    does(Do::Person(outside.clone(), Some(id))),
+                )
+                .on(now == Some(id))
             }));
             let anchor = person_key(&outside);
             s.menu(About::Nothing, t!("crm_bring.is_here"), &anchor, items);
@@ -435,43 +437,11 @@ pub fn field_name(s: &State, of: ImportKind, field: &str) -> String {
         };
     }
     // What an import knows and a record does not have under that name.
-    let only = match field {
-        "id" => t!("crm_bring.field_id"),
-        "first_name" => t!("crm_bring.field_first_name"),
-        "last_name" => t!("crm_bring.field_last_name"),
-        "amount" => t!("crm_rules.amount"),
-        "merged" => t!("crm_bring.field_merged"),
-        "main_company" => t!("crm_bring.field_main_company"),
-        "kind" if of == ImportKind::Note => t!("crm_bring.field_activity_kind"),
-        "at" => t!("crm_bring.field_at"),
-        "author" => t!("crm_bring.field_author"),
-        "title" => t!("crm_rules.title"),
-        "text" => t!("crm_bring.field_text"),
-        "outcome" => t!("crm_app.field_outcome"),
-        "direction" => t!("crm_bring.field_direction"),
-        "minutes" | "milliseconds" => t!("crm_bring.field_duration"),
-        "from" => t!("crm_app.field_from"),
-        "to" => t!("crm_app.field_to"),
-        "attendees" => t!("crm_app.field_with"),
-        "contacts" if of != ImportKind::Deal => t!("crm_rules.contacts"),
-        "companies" if of != ImportKind::Contact && of != ImportKind::Deal => {
-            t!("crm_rules.company")
-        }
-        "deals" => t!("crm_rules.deals"),
-        "due" => t!("crm_rules.due_on"),
-        "status" => t!("crm_rules.status"),
-        "task" => t!("crm_rules.task"),
-        "closed" if of == ImportKind::Task => t!("crm_rules.closed"),
-        "lost" => t!("crm_bring.field_lost"),
-        "won" => t!("crm_bring.field_won"),
-        "next" => t!("crm_rules.next_step"),
-        _ => "",
-    };
-    if !only.is_empty() {
-        return only.into();
-    }
+    let only = crm_field::word(&format!("crm_field_of.{field}"));
+    let only = Some(only).filter(|w| !w.is_empty());
     let known = kind.and_then(|k| zack_proto::crm_fields::find(k, field, &[]));
-    known.map_or(field, |f| crm_field::name(&f)).into()
+    let known = known.map(|f| crm_field::name(&f));
+    known.or(only).unwrap_or(field).into()
 }
 
 fn pick_column(s: &mut State, of: ImportKind, column: String) {
@@ -500,15 +470,17 @@ fn pick_column(s: &mut State, of: ImportKind, column: String) {
     }
     fields.extend(own);
     let items = (fields.into_iter())
-        .map(|field| MenuItem {
-            glyph: Glyph::Icon(match &*field {
-                "-" => &icons::X,
-                f if f.starts_with("fields.") => &icons::PLUS,
-                _ => &icons::RIGHT,
-            }),
-            text: field_name(s, of, &field),
-            on: field == now,
-            act: does(Do::Column(of, column.clone(), field.clone())),
+        .map(|field| {
+            MenuItem::new(
+                match &*field {
+                    "-" => &icons::X,
+                    f if f.starts_with("fields.") => &icons::PLUS,
+                    _ => &icons::RIGHT,
+                },
+                field_name(s, of, &field),
+                does(Do::Column(of, column.clone(), field.clone())),
+            )
+            .on(field == now)
         })
         .collect();
     let anchor = column_key(of, &column);
@@ -525,31 +497,15 @@ pub fn person_key(outside: &str) -> String {
 }
 /// Why something waits, or is not taken as it is there.
 pub fn why_not(s: &State, of: ImportKind, why: ImportWhy, with: Option<&str>) -> String {
-    use ImportWhy::*;
+    let key = json!(why);
+    let words = crm_field::word(&format!("crm_why.{}", key.as_str().unwrap_or_default()));
     let with = with.unwrap_or_default();
-    let field = || field_name(s, of, with);
-    match why {
-        KeyNotReleased => t!("crm_why.key_not_released").into(),
-        KeyHost => t!("crm_why.key_host", host = HOST),
-        KeyWrong => t!("crm_why.key_wrong").into(),
-        NoRight => t!("crm_why.no_right", right = with),
-        SignedOut => t!("crm_why.signed_out").into(),
-        NoAnswer => t!("crm_why.no_answer").into(),
-        DayOver => t!("crm_why.day_over").into(),
-        NoName => t!("crm_why.no_name").into(),
-        AboutNobody => t!("crm_why.about_nobody").into(),
-        Removed => t!("crm_why.removed").into(),
-        KeptHere => t!("crm_why.kept_here", field = field()),
-        SeveralFit => t!("crm_why.several_fit").into(),
-        AdminOnly => t!("crm_why.admin_only", what = with),
-        BadValue => t!("crm_why.bad_value", field = field()),
-        Cut => t!("crm_why.cut").into(),
-        Missing => t!("crm_why.missing", what = with),
-        TooMany => t!("crm_why.too_many", what = with),
-        Files => t!("crm_why.files").into(),
-        ChangedSince => t!("crm_why.changed_since").into(),
-        UsedSince => t!("crm_why.used_since").into(),
-    }
+    let with = match why {
+        ImportWhy::KeyHost => HOST.into(),
+        ImportWhy::KeptHere | ImportWhy::BadValue => field_name(s, of, with),
+        _ => with.to_owned(),
+    };
+    words.replace("{{what}}", &with)
 }
 
 /// Asks, and remembers what for. Without a server the question still stands, for a test to answer.

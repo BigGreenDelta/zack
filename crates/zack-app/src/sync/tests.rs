@@ -1301,7 +1301,7 @@ impl Fake {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
             "company.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"scope":"workspace","archived":false})), input),
-            "deal.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"stage_since":AT,"position":1.0,
+            "deal.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"stage_since":AT,
                 "currency":"EUR","scope":"workspace","archived":false})), input),
             "crm.pipeline" => (previous().unwrap(), input),
             "crm.field" => (previous().unwrap_or_else(|| json!({"position":1.0,"archived":false})), input),
@@ -5127,7 +5127,7 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
     }
     ui.update(|s, _| {
         let on = RecordId::new(CrmKind::Contact, C1);
-        s.save_record("", &on, json!({"lifecycle": "customer"}), None);
+        s.save_record("", &on, json!({"role": "Office"}), None);
     });
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2
@@ -5140,8 +5140,8 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
     let last = saved.last().unwrap();
     assert!(last.get("company").is_none(), "theirs stays theirs");
     assert_eq!(
-        (&last["expected"], &last["lifecycle"]),
-        (&json!("9"), &json!("customer"))
+        (&last["expected"], &last["role"]),
+        (&json!("9"), &json!("Office"))
     );
 }
 

@@ -230,12 +230,7 @@ impl State {
     }
     pub(super) fn customer_filters(&self) -> Vec<MenuItem> {
         let all = self.part_names().into_iter().zip(0..);
-        let item = |((_, text), n)| MenuItem {
-            glyph: Glyph::None,
-            text,
-            on: false,
-            act: Act::FilterBy(n),
-        };
+        let item = |((_, text), n)| MenuItem::new(Glyph::None, text, Act::FilterBy(n));
         all.map(item).collect()
     }
     /// The name of one part and its values. Each goes on or off.
@@ -251,12 +246,7 @@ impl State {
             };
             flip(&mut new, v);
             let act = Act::SetFilter(self.asked().with(&part, new));
-            MenuItem {
-                glyph,
-                text,
-                on,
-                act,
-            }
+            MenuItem::new(glyph, text, act).on(on)
         });
         Some((title, items.collect()))
     }
@@ -314,20 +304,18 @@ impl State {
         else {
             return vec![];
         };
-        let item = |icon, text: &str, act: Do| MenuItem {
-            glyph: Glyph::Icon(icon),
-            text: text.into(),
-            on: false,
-            act: act.into(),
-        };
-        let mut out = vec![item(&icons::PEN, t!("crm_stage.rename"), Do::Name(x.id))];
+        let mut out = vec![MenuItem::new(
+            &icons::PEN,
+            t!("crm_stage.rename"),
+            Do::Name(x.id),
+        )];
         if x.kind == StageKind::Open {
-            out.push(item(
+            out.push(MenuItem::new(
                 &icons::PLUS,
                 t!("crm_stage.before"),
                 Do::Stage(x.id, 0),
             ));
-            out.push(item(
+            out.push(MenuItem::new(
                 &icons::PLUS,
                 t!("crm_stage.after"),
                 Do::Stage(x.id, 1),
@@ -335,7 +323,7 @@ impl State {
         }
         // A pipeline always needs one that is open, the one that is won and one that is lost.
         if line.stages.iter().filter(|y| y.kind == x.kind).count() > 1 {
-            out.push(item(
+            out.push(MenuItem::new(
                 &icons::X,
                 t!("crm_stage.remove"),
                 Do::Drop(x.id, None),
@@ -371,11 +359,9 @@ impl State {
                 let now = self.crm_line().map(|p| p.is.id);
                 let all = self.db.open_pipelines();
                 let items: Vec<_> = all
-                    .map(|p| MenuItem {
-                        glyph: Glyph::None,
-                        text: p.name.to_string(),
-                        on: now == Some(p.is.id),
-                        act: Do::Line(Some(p.is.id)).into(),
+                    .map(|p| {
+                        MenuItem::new(Glyph::None, p.name.to_string(), Do::Line(Some(p.is.id)))
+                            .on(now == Some(p.is.id))
                     })
                     .collect();
                 self.menu(
@@ -443,11 +429,12 @@ impl State {
                     let items: Vec<_> = all
                         .flatten()
                         .filter(|x| x.id != id)
-                        .map(|x| MenuItem {
-                            glyph: stage_glyph(&self.db, x),
-                            text: x.name.to_string(),
-                            on: false,
-                            act: Do::Drop(id, Some(x.id)).into(),
+                        .map(|x| {
+                            MenuItem::new(
+                                stage_glyph(&self.db, x),
+                                x.name.to_string(),
+                                Do::Drop(id, Some(x.id)),
+                            )
                         })
                         .collect();
                     let at = if self.is_board() { "col" } else { "group" };
@@ -484,11 +471,12 @@ impl State {
             (FieldType::Yesno, t!("crm_field.yesno")),
             (FieldType::Choice, t!("crm_field.choice")),
         ];
-        let items = types.map(|(of, text)| MenuItem {
-            glyph: Glyph::None,
-            text: text.into(),
-            on: false,
-            act: crm_record::Do::Field(on.clone(), name.into(), of).into(),
+        let items = types.map(|(of, text)| {
+            MenuItem::new(
+                Glyph::None,
+                text,
+                crm_record::Do::Field(on.clone(), name.into(), of),
+            )
         });
         let title = t!("crm_field.holds", name = name);
         self.menu(About::Nothing, &title, "prop-more", items.into());
@@ -534,28 +522,22 @@ impl State {
     // ── What stands behind the three dots, and the archive ─────────────────
 
     pub(super) fn customers_menu(&mut self) {
-        let item = |icon, text: &str, act| MenuItem {
-            glyph: Glyph::Icon(icon),
-            text: text.into(),
-            on: false,
-            act,
-        };
-        let mut items = vec![item(
+        let mut items = vec![MenuItem::new(
             &icons::DOWN,
             t!("crm_bring.import"),
             Act::Go(Screen::CrmImport),
         )];
         if self.crm_mail().is_some() {
-            items.push(item(
+            items.push(MenuItem::new(
                 &icons::COPY,
                 t!("crm_table.send_mails_along"),
-                Do::Mail.into(),
+                Do::Mail,
             ));
         }
-        items.push(item(
+        items.push(MenuItem::new(
             &icons::ARCHIVE,
             t!("projects.archive"),
-            Do::Tab(Tab::Archive).into(),
+            Do::Tab(Tab::Archive),
         ));
         self.menu(About::Nothing, t!("crm_app.customers"), "crm-more", items);
     }

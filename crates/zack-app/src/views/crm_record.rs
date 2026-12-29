@@ -170,7 +170,7 @@ fn facts(s: &State, r: &RecordId) -> Vec<(u8, El)> {
         }
         let place = match &*key {
             "cents" => 0,
-            "close_on" | "size" | "industry" | "linkedin" => 3,
+            "close_on" => 3,
             key if key.starts_with("fields.") => 1,
             _ => 2,
         };

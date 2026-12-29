@@ -9,8 +9,10 @@ use zack_proto::Rev;
 /// What stands below the field while somebody looks for the other one.
 const FOUND: usize = 6;
 /// Legal forms, which two spellings of a company differ by.
-const FORMS: &str = "ag bv co company corp corporation eg ev gbr gmbh inc kg kgaa limited llc llp \
-                     ltd mbh ohg oy plc sa sarl se srl ug und";
+const FORMS: [&str; 27] = [
+    "ag", "bv", "co", "company", "corp", "corporation", "eg", "ev", "gbr", "gmbh", "inc", "kg", "kgaa",
+    "limited", "llc", "llp", "ltd", "mbh", "ohg", "oy", "plc", "sa", "sarl", "se", "srl", "ug", "und",
+];
 
 #[derive(Clone, Debug)]
 pub enum Do {
@@ -57,7 +59,7 @@ impl Local {
 pub fn plain_company(name: &str) -> String {
     let name = zack_proto::rules::fold(name).replace(['.', ','], "");
     let mut words: Vec<&str> = name.split_whitespace().filter(|w| *w != "&").collect();
-    let form = |w: &&str| FORMS.split(' ').any(|f| f == *w);
+    let form = |w: &&str| FORMS.contains(w);
     // A company called "SE" keeps its name.
     while words.len() > 1 && words.last().is_some_and(form) {
         words.pop();

@@ -138,6 +138,25 @@ pub struct MenuItem {
     pub on: bool,
     pub act: Act,
 }
+impl MenuItem {
+    pub fn new(glyph: impl Into<Glyph>, text: impl Into<String>, act: impl Into<Act>) -> Self {
+        Self {
+            glyph: glyph.into(),
+            text: text.into(),
+            on: false,
+            act: act.into(),
+        }
+    }
+    /// It is what holds now.
+    pub fn on(self, on: bool) -> Self {
+        Self { on, ..self }
+    }
+}
+impl From<&'static rune::Icon> for Glyph {
+    fn from(icon: &'static rune::Icon) -> Self {
+        Glyph::Icon(icon)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Menu {
     pub title: String,
@@ -5574,7 +5593,7 @@ impl State {
         };
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<_> = ids.into_iter().filter(ready).collect();
-        let d = contacts::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
+        let d = zack_proto::when::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
             text: t!(

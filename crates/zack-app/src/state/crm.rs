@@ -14,7 +14,7 @@ pub(crate) type Hit<'a> = &'a dyn Fn(&str) -> bool;
 pub enum CrmAct {
     /// The caret goes to the line that adds somebody.
     Add,
-    /// The customer that a record belongs to. A task opens as the issue it is.
+    /// The customer that a record belongs to.
     Open(RecordId),
     /// Takes customers away. They can come back with undo.
     Archive(Vec<String>),
@@ -142,7 +142,6 @@ impl State {
                     self.crm.focus = Some("crm-line".into());
                 }
             }
-            CrmAct::Open(r) if r.kind == CrmKind::Task => self.apply(Act::Open(r.id)),
             CrmAct::Open(r) => {
                 let Some(row) = self.db.row_of(&r) else {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
@@ -238,12 +237,7 @@ impl State {
             CrmKind::Contact => json!(self.db.contact(id)?.wire(&self.db)),
             CrmKind::Company => json!(self.db.company(id)?.is),
             CrmKind::Deal => json!(self.db.deal(id)?.is),
-            CrmKind::Task => {
-                let i = self.db.issue(id)?;
-                let due = i.due.as_ref().map(|d| d.day);
-                json!({"title": i.title, "assignee": i.who, "due_on": due, "task": i.task,
-                    "due_time": i.due_time, "about": about(&i.about), "status": i.stored.wire()})
-            }
+            CrmKind::Task => return None,
         })
     }
     /// What a field of a record says now, for a menu that is about it.
@@ -357,7 +351,7 @@ impl State {
             CrmKind::Contact => self.db.contact(&r.id).and_then(|c| c.remote.clone()),
             CrmKind::Company => self.db.company(&r.id).map(|c| rec(&c.id, &c.rev)),
             CrmKind::Deal => self.db.deal(&r.id).map(|d| rec(&d.id, &d.rev)),
-            CrmKind::Task => self.db.issue(&r.id).and_then(|i| i.remote.clone()),
+            CrmKind::Task => None,
         };
         known.unwrap_or_else(|| rec(&r.id, "0"))
     }
@@ -413,7 +407,7 @@ impl State {
         let away = away.filter_map(|((r, ..), known)| {
             Some(Away::new(r.kind, &r.id, &known.rev, &self.record_data(r)?))
         });
-        let away: Vec<_> = away.filter(|x| x.at.kind != CrmKind::Task).collect();
+        let away: Vec<_> = away.collect();
         self.change(msg, |db| {
             for (r, patch, _) in &all {
                 patch_record(db, r, patch, now);
@@ -422,10 +416,6 @@ impl State {
         });
         for ((r, patch, seen), known) in all.into_iter().zip(known) {
             let known = Some(known).filter(|k| !k.id.is_empty());
-            let patch = match r.kind {
-                CrmKind::Task => json!({ "patch": patch }),
-                _ => patch,
-            };
             self.send_seen(save_op(r.kind), known, patch, seen);
         }
     }
@@ -477,7 +467,7 @@ impl State {
     ) -> Vec<RecordId> {
         let now = self.now();
         let mut made = vec![];
-        for (kind, mut data) in all.into_iter().filter(|n| n.0 != CrmKind::Task) {
+        for (kind, mut data) in all {
             if kind == CrmKind::Deal {
                 let first = self.crm_line();
                 if data["pipeline"].is_null() {
@@ -661,10 +651,6 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
         CrmKind::Contact if away => db.contacts.retain(|c| c.id != *id),
         CrmKind::Company if away => db.companies.retain(|c| c.id != *id),
         CrmKind::Deal if away => db.deals.retain(|d| d.id != *id),
-        CrmKind::Task if away => {
-            let id = db.lasting_issue(id);
-            db.archive_issues(|i| i.is(&id));
-        }
         CrmKind::Contact => {
             let new = db.contact(id).map(|c| c.patched(db, patch));
             if let Some(new) = new
@@ -699,35 +685,7 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
                 *d = Arc::new(new);
             }
         }
-        CrmKind::Task => {
-            let day = patch.get("due_on").map(|d| {
-                let day = d.as_str()?.parse::<chrono::NaiveDate>().ok()?;
-                Some(db.due(day))
-            });
-            let who = patch.get("assignee").map(|w| db.person_called(w));
-            let Some(i) = db.issue_mut(id) else { return };
-            if let Some(title) = patch["title"].as_str() {
-                i.title = title.into();
-            }
-            if let Some(body) = patch.get("body") {
-                i.desc = body.as_str().unwrap_or_default().into();
-            }
-            if let Some(about) = patch.get("about") {
-                i.about = read_about(about);
-            }
-            if let Some(task) = patch.get("task") {
-                i.task = serde_json::from_value(task.clone()).ok();
-            }
-            if let Some(time) = patch.get("due_time") {
-                i.due_time = time.as_str().unwrap_or_default().into();
-            }
-            if let Some(due) = day {
-                i.due = due;
-            }
-            if let Some(who) = who {
-                i.who = who;
-            }
-        }
+        CrmKind::Task => {}
     }
 }
 fn add_record(db: &mut Db, r: &RecordId, data: &Value, now: At) {

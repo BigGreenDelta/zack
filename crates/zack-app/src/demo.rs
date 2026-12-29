@@ -1474,7 +1474,7 @@ mod tests {
                 d.agents.len(),
                 d.inbox.len()
             ),
-            (37, 4, 6, 4)
+            (54, 4, 6, 4)
         );
         // Twelve of them are tasks with customers.
         assert_eq!(d.issues.iter().filter(|i| i.task.is_some()).count(), 12);

@@ -1684,33 +1684,33 @@ pub static SCENES: &[Scene] = &[
         let stage = s.db.pipelines[0].stages[1].id;
         at(s, [Act::from(List::Name(stage))]);
     }),
-    ("crm-record", |s| record(s, |s| deal_in(s, 3), [])),
+    ("crm-record", |s| record(s, |s| deal_in(s, 2), [])),
     ("crm-record-company", |s| record(s, a_company, [])),
     ("crm-record-contact", |s| record(s, a_person, [])),
     // Nothing happened yet, as with most of what an import brings.
     ("crm-record-new", |s| record(s, a_new_person, [])),
     ("crm-record-person", |s| {
-        record(s, |s| deal_in(s, 3), []);
+        record(s, |s| deal_in(s, 2), []);
         let who = s.record().and_then(|r| s.db.customer_at(&r.id));
         let who = who.and_then(|c| Some(c.people.first()?.id.clone()));
         at(s, who.map(|id| crm_record::Do::Who(id).into()));
     }),
     ("crm-record-then", |s| {
         let call = crm_record::Do::Write(crm_record::Write::Call);
-        record(s, |s| deal_in(s, 3), [call]);
+        record(s, |s| deal_in(s, 2), [call]);
         s.comment = TextEdit::new(t!("crm_app.sample_call_prices"));
         s.crm.record.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
         s.crm.record.then.focused = true;
     }),
     ("crm-record-lost", |s| {
-        record(s, |s| deal_in(s, 3), []);
-        let lost = s.db.pipelines[0].stages[6].id;
+        record(s, |s| deal_in(s, 2), []);
+        let lost = s.db.pipelines[0].stages[4].id;
         let row = s.open.clone().unwrap_or_default();
         at(s, [List::Set("stage", vec![row], json!(lost)).into()]);
     }),
     ("crm-record-plus", |s| {
-        let on = deal_in(s, 3);
-        record(s, |s| deal_in(s, 3), [crm_record::Do::Plus(on)]);
+        let on = deal_in(s, 2);
+        record(s, |s| deal_in(s, 2), [crm_record::Do::Plus(on)]);
     }),
     // The worst that a workspace can hold.
     ("crm-record-worst", |s| {

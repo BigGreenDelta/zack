@@ -220,26 +220,16 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
         "created": now, "scope": "workspace", "stage_since": now, "currency": "EUR",
         "pipeline": Id::nil(), "stage": Id::nil(), "stages": [], "of": "contact", "key": "",
         "type": "text", "owner": me.unwrap_or_default(), "company_by_mail": true});
-    let needs: &[&str] = match kind {
-        "company" => &["name", "archived", "creator", "created", "scope"],
-        "deal" => &[
-            "name",
-            "archived",
-            "creator",
-            "created",
-            "scope",
-            "stage_since",
-            "currency",
-            "pipeline",
-            "stage",
-        ],
-        "crm_pipeline" => &["name", "archived", "position", "stages"],
-        "crm_field" => &["name", "archived", "position", "of", "key", "type"],
-        "crm_settings" => &["currency", "company_by_mail"],
-        _ => &[],
+    let needs = match kind {
+        "company" => "name archived creator created scope",
+        "deal" => "name archived creator created scope stage_since currency pipeline stage",
+        "crm_pipeline" => "name archived position stages",
+        "crm_field" => "name archived position of key type",
+        "crm_settings" => "currency company_by_mail",
+        _ => "",
     };
     if let Some(all) = all.as_object_mut() {
-        all.retain(|k, _| needs.contains(&&**k));
+        all.retain(|k, _| needs.split(' ').any(|n| n == k));
     }
     all
 }
@@ -393,17 +383,7 @@ impl Note {
         let mut new = self.clone();
         for (k, v) in patch.as_object().into_iter().flatten() {
             match k.as_str() {
-                "kind" => new.kind = known(v).unwrap_or(new.kind),
-                "at" => new.at = known(v).unwrap_or(new.at),
-                "title" => new.title = text(v),
                 "text" => new.text = text(v),
-                "outcome" => new.outcome = text(v),
-                "direction" => new.direction = known(v),
-                "minutes" => new.minutes = number(v),
-                "from" => new.from = text(v),
-                "to" => new.to = texts(v),
-                "attendees" => new.with = texts(v),
-                "pinned" => new.pinned = *v == true,
                 "about" => new.about = read_about(v),
                 _ => {}
             }
@@ -696,10 +676,9 @@ impl<'a> Customer<'a> {
 /// Which records belong together, by the ID of either side.
 #[derive(Debug, Default)]
 pub struct Kin {
-    /// Where the people, the deals and the companies below this one stand in their tables.
+    /// Where the people and the deals stand in their tables.
     contacts: HashMap<String, Vec<usize>>,
     deals: HashMap<String, Vec<usize>>,
-    below: HashMap<String, Vec<usize>>,
 }
 /// Where something stands in its table, by the ID of the record it is about.
 type Places = HashMap<String, Vec<usize>>;
@@ -900,11 +879,7 @@ impl Db {
             .collect()
     }
     fn kin(&self) -> Arc<Kin> {
-        let of = [
-            self.contacts.turn(),
-            self.companies.turn(),
-            self.deals.turn(),
-        ];
+        let of = [self.contacts.turn(), self.deals.turn()];
         self.looked.kin.get(of, || {
             let mut kin = Kin::default();
             for (n, c) in self.contacts.iter().enumerate() {
@@ -918,11 +893,6 @@ impl Db {
                     kin.deals.entry(id.to_string()).or_default().push(n);
                 }
             }
-            for (n, c) in self.companies.iter().enumerate() {
-                if let Some(up) = c.parent {
-                    kin.below.entry(up.to_string()).or_default().push(n);
-                }
-            }
             kin
         })
     }
@@ -932,14 +902,6 @@ impl Db {
         let found = kin.contacts.get(company).into_iter().flatten();
         found
             .filter_map(|n| self.contacts.get(*n).map(|c| &**c))
-            .collect()
-    }
-    /// The companies below this one.
-    pub fn companies_below(&self, company: &str) -> Vec<&Rec<Company>> {
-        let kin = self.kin();
-        let found = kin.below.get(company).into_iter().flatten();
-        found
-            .filter_map(|n| self.companies.get(*n).map(|c| &**c))
             .collect()
     }
     /// The deals of a person or a company, by its ID here.
@@ -967,19 +929,15 @@ mod tests {
 
     #[test]
     fn a_row_never_disappears_because_of_what_it_says() {
-        let c = company(json!({"name": "Acme", "size": 12, "unsent": true, "domain": null}));
-        assert_eq!(
-            (&*c.name, c.size, c.unsent, &*c.rev),
-            ("Acme", Some(12), true, "3")
-        );
+        let c = company(json!({"name": "Acme", "next": null, "unsent": true, "domain": null}));
+        assert_eq!((&*c.name, c.unsent, &*c.rev), ("Acme", true, "3"));
         assert_eq!(c.created, now());
         // A newer server says more, and one thing in a way that nobody here knows.
         for _ in 0..2 {
-            let c =
-                company(json!({"name": "Acme", "mood": "fine", "size": "many", "city": "Bonn"}));
+            let c = company(json!({"name": "Acme", "mood": "fine", "domain": 7, "city": "Bonn"}));
             assert_eq!(
-                (&*c.name, c.size, c.city.as_deref()),
-                ("Acme", None, Some("Bonn"))
+                (&*c.name, &c.domain, c.city.as_deref()),
+                ("Acme", &None, Some("Bonn"))
             );
         }
         let deal = json!({"name": "Shop", "cents": 420_000, "archived": null});
@@ -998,7 +956,7 @@ mod tests {
         assert_eq!((&*new.name, &new.city, new.unsent), ("Acme", &None, true));
         let keys: Vec<_> = new.fields.iter().flatten().map(|f| &**f.0).collect();
         assert_eq!(keys, ["seats", "since"]);
-        assert_eq!(c.patched(&json!({"size": "many"})), None);
+        assert_eq!(c.patched(&json!({"domain": 7})), None);
     }
 
     #[test]

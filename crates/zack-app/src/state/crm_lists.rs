@@ -328,11 +328,9 @@ pub(super) fn value_items(s: &State, field: &'static str, ids: &[String]) -> Vec
         };
         now.iter().all(one)
     };
-    let item = |glyph, text: String, value: Value| MenuItem {
-        glyph,
-        text,
-        on: has(&value),
-        act: Do::Set(field, ids.to_vec(), value).into(),
+    let item = |glyph, text: String, value: Value| {
+        let on = has(&value);
+        MenuItem::new(glyph, text, Do::Set(field, ids.to_vec(), value)).on(on)
     };
     let Some(first) = ids.first().and_then(|id| s.db.customer_at(id)) else {
         return vec![];
@@ -544,23 +542,11 @@ impl State {
 
 /// Addresses that say nothing about where somebody works.
 fn is_free_mail(host: &str) -> bool {
-    const FREE: [&str; 14] = [
-        "gmail",
-        "googlemail",
-        "outlook",
-        "hotmail",
-        "live",
-        "yahoo",
-        "icloud",
-        "me",
-        "gmx",
-        "web",
-        "t-online",
-        "aol",
-        "proton",
-        "protonmail",
-    ];
-    host.split('.').next().is_some_and(|h| FREE.contains(&h))
+    const FREE: &str = "gmail googlemail outlook hotmail live yahoo icloud me gmx web t-online aol \
+                        proton protonmail";
+    host.split('.')
+        .next()
+        .is_some_and(|h| FREE.split(' ').any(|f| f == h))
 }
 /// What one typed or pasted line says about a customer.
 #[derive(Debug, Default, PartialEq)]
