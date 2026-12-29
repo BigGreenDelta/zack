@@ -46,16 +46,18 @@ pub fn is_agent() -> bool {
         || os::has_terminal(std::process::id()) == Some(true);
     !terminal || AGENTS.iter().any(|name| var(name).is_some())
 }
-/// The same for a process at the other end of the local line. Where the system does not tell, this
-/// process has to believe what the other one says about itself.
+/// The same for a process at the other end of the local line. One that is gone already counts as an
+/// agent, and so does one that cannot be looked at. Windows does not tell who has a terminal, so there
+/// this process has to believe what the other one says about itself.
 pub fn is_agent_at(caller: Option<u32>) -> bool {
     let Some(pid) = caller else { return true };
-    let inside = os::process(pid).is_some_and(|(_, env)| {
-        let set =
-            |(name, value): &(String, String)| AGENTS.contains(&name.as_str()) && !value.is_empty();
-        env.iter().any(set)
-    });
-    inside || os::has_terminal(pid) == Some(false)
+    let Some((_, env)) = os::process(pid) else {
+        return true;
+    };
+    let person = os::has_terminal(pid).unwrap_or(cfg!(windows) && !env.is_empty());
+    let set =
+        |(name, value): &(String, String)| AGENTS.contains(&name.as_str()) && !value.is_empty();
+    !person || env.iter().any(set)
 }
 /// What this system is called for its person.
 pub fn system() -> &'static str {
@@ -651,4 +653,18 @@ pub async fn on(store: &Store, id: &str, exe: &Path, name: &str, command: &[Stri
     let status = ssh.status().await;
     let status = status.map_err(|e| Error::invalid(format!("ssh does not start: {e}")))?;
     Ok(os::exit_code(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caller_that_is_gone_counts_as_an_agent() {
+        assert!(is_agent_at(None));
+        let mut gone = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut gone = gone.arg("--list").stdout(Stdio::null()).spawn().unwrap();
+        gone.wait().unwrap();
+        assert!(is_agent_at(Some(gone.id())));
+    }
 }
