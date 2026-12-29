@@ -331,6 +331,12 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 *Agent drafts* have a dashed edge, the Draft badge instead of a number, "by hermes-fra" and the Approve micro button, in the list and on the board. Approval assigns the next number and the toast names it. A number is never reused, also not after Undo. Until then status, priority, assignee and project are fixed ("Approve the draft first"), the card cannot be dragged, and Copy link gives a proposal link.
 *Board:* five open states side by side, own scroll, drag or `S`. Done is a 44 rail with ring and count, a click unfolds it, a card can be dropped on it. While a card is in the hand, a column that does not take it is at 40% and says why instead of its count: "Todo first". When the columns do not fit, a 48 pt fade on the cut side and a slim scrollbar show that there is more.
 
+*Dividing a list:* the arrow button in the header, Cmd K and a right-click on the head of a group offer the same: group by, then group by (on a board: rows), sort by, and sub-issues under their parent. A group inside a group has a 28 head in `META_M`. A board with rows keeps the heads of its columns in place, its cards are all 110 high with two lines of title, and a click on the head of a row shuts it. "Hide column" stands on the right-click of its head, and a hidden column is a 44 rail like Done.
+
+*Dragging:* rows and cards. The group that would take them lights up, and sorted by manual order a 2 pt line in `accent.mark` shows the place. What is marked goes along, and the pointer carries "3 issues". A project in the sidebar takes them too.
+
+*Filter and views:* a chip opens its values with a click on its name, the cross takes it away. An open view that no longer looks as it was saved offers "Update view" in the same bar. The dialog has the name, sixteen pictures and "Everyone" or "Only you".
+
 Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, From), description, sub-issues, relations, activity, comment. Undo stands beside every agent write that changed a value.
 
 **Projects.** Overview table, Roadmap, Cycles as tabs. Roadmap: lanes 48, bars 24 in `plate`, one tone, with "2 of 10 done" below the name. Three weeks with nothing due are a hole in the bar that says "Nothing due" where the words fit, once until something is due, also across a milestone. Issues due are 6 pt dots below the bar. Milestones as 10 pt diamonds (filled when reached), today as a 1.5 pt ink line. Left column: bead, name, health dot and word. Beside each bar the next milestone and its date, "Next Webhooks verified Dec 30", on the left when the bar runs to the edge. If that date has passed: "Previews, due Dec 19", "8 days late" in `needs.ink`, and a dashed `needs.glyph` box from the end of the bar to today. A one-line legend below. "New project" is a secondary button in the header: name, goal, lead, target date. Project page: goal, health, progress, lead, date, milestones, issues. `Sales | Product` only on projects marked as a product. Cycles tab only if the workspace uses cycles; its bar is gray, not colored by state. The API keeps cycles per project; the tab joins cycles with the same dates into one list.
@@ -349,6 +355,8 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | Where | Key | Action |
 |---|---|---|
 | Everywhere | `⌘K` / `Ctrl+K` | Search or run |
+| Everywhere | `⌘T` / `Ctrl+T` | New issue, also while you type |
+| Issue lists | `Alt+↑` `Alt+↓` | Move the issue, or all that are marked, in the manual order |
 | | `C` | New issue |
 | | `Z` | Undo. Directly after a key change it says "Key changes have no undo". Undoing older work never brings a grant back |
 | | `Shift+V` | Theme. Then `1` to `4`, `←` `→` for the accent, `↑` `↓` for glass, `S` for the sounds |
