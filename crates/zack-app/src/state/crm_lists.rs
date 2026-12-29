@@ -14,7 +14,11 @@ use zack_proto::rules::{self, Order, Plan, Record, fold};
 use zack_proto::{CrmLayout, Is, Rule, RuleGroup, RuleValue, Rules, Scope, Short, Sort};
 
 pub mod entry;
-use entry::{Entry, Ground, Look, patch, picks, several};
+use super::crm_field::{
+    Choice, Unfit, name as field_name, patch, read_cash, value as value_of,
+};
+use super::crm_merge::{plain_company, plain_domain};
+use entry::{Entry, Ground, Look, picks, several, wire};
 
 /// The tabs that every team has. A saved view is a tab with its own ID.
 const ALL: &str = "all";
@@ -197,7 +201,7 @@ pub struct Local {
     /// The words to look for, in this list.
     pub find: TextEdit,
     /// The kind that was looked at last.
-    last: Option<CrmKind>,
+    last: Option<(CrmKind, Option<String>)>,
     pub add: TextEdit,
     /// Who the typed line would add once more.
     pub already: Option<(RecordId, bool)>,
@@ -242,6 +246,8 @@ pub struct Column {
 /// What a view shows, worked out once for every change.
 pub struct List {
     pub of: CrmKind,
+    /// How many there are, whatever the view shows of them.
+    pub all: usize,
     /// Where each record stands in its table, in the order they are shown.
     pub rows: Vec<usize>,
     pub sums: Vec<Sum>,
@@ -345,13 +351,21 @@ fn rules_of(of: CrmKind, tab: &str) -> Option<Rules> {
 impl State {
     /// The kind of the list on screen. Tasks have their own.
     pub fn crm_kind(&self) -> CrmKind {
-        let kind = self.screen.kind().filter(|k| *k != CrmKind::Task);
+        let kind = self.crm_screen().kind();
+        let kind = kind.filter(|k| *k != CrmKind::Task);
         kind.unwrap_or(CrmKind::Contact)
+    }
+    /// What the open tab and the changes to it are kept under. The contacts of a project have their
+    /// own, or a filter of the whole list would hide some of them.
+    fn crm_place(&self) -> &'static str {
+        match self.crm_project() {
+            Some(_) => "project",
+            None => kind_key(self.crm_kind()),
+        }
     }
     /// The key of the open view: one of the tabs that are always there, or the ID of a saved one.
     pub fn crm_tab(&self) -> &str {
-        let of = self.crm_kind();
-        let tab = self.crm.lists.kept.tab.get(kind_key(of));
+        let tab = self.crm.lists.kept.tab.get(self.crm_place());
         let tab = tab.map_or(ALL, |t| t);
         match self.crm_tabs().iter().any(|t| t.0 == tab) {
             true => tab,
@@ -392,7 +406,7 @@ impl State {
     fn changed_key(&self) -> String {
         match self.crm_view() {
             Some(v) => v.id.clone(),
-            None => format!("{}-{}", kind_key(self.crm_kind()), self.crm_tab()),
+            None => format!("{}-{}", self.crm_place(), self.crm_tab()),
         }
     }
     fn changed(&self) -> Option<&Changed> {
@@ -531,6 +545,11 @@ impl State {
             db.who.turn(),
             if tasks { db.issues.turn() } else { 0 },
             hour as u64,
+            self.crm_project().map_or(0, |p| {
+                let mut h = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(p, &mut h);
+                std::hash::Hasher::finish(&h)
+            }),
         ];
         local.list.get(turns, || self.work_out(of, rules, sort))
     }
@@ -544,6 +563,7 @@ impl State {
         });
         let mut list = List {
             of,
+            all: 0,
             rows: vec![],
             sums: vec![],
             columns: vec![],
@@ -562,9 +582,15 @@ impl State {
             CrmKind::Company => db.companies.len(),
             _ => db.deals.len(),
         };
+        let here = |n: &usize| match self.crm_project() {
+            Some(p) => db.contacts.get(*n).is_some_and(|c| c.project == p),
+            None => true,
+        };
+        list.all = (0..count).filter(here).count();
         let board = self.crm_board();
         let pipeline = self.crm_pipeline().map(|p| p.is.id);
         let mut rows: Vec<Placed> = (0..count)
+            .filter(here)
             .filter_map(|n| Some(Placed(n, list.record(db, n)?)))
             .filter(|p| match p.1 {
                 Record::Deal(d) => pipeline.is_none_or(|id| d.pipeline == id),
@@ -735,7 +761,7 @@ pub(super) fn act(s: &mut State, act: Do) {
     match act {
         Do::Tab(tab) if tab == s.crm_tab() => tab_menu(s, "tab-on"),
         Do::Tab(tab) => {
-            let of = kind_key(s.crm_kind());
+            let of = s.crm_place();
             s.crm.lists.kept.tab.insert(of.into(), tab);
             s.crm.lists.sel.clear();
             s.crm_turn();
@@ -899,7 +925,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             let items = value_items(s, field, &all);
             let ground = s.crm_ground();
             let title = ground.find(s.crm_kind(), field);
-            let title = title.map_or("", |f| entry::field_name(&f)).to_owned();
+            let title = title.map_or("", |f| field_name(&f)).to_owned();
             let bar = format!("crm-bulk-{field}");
             let anchor = match s.crm.lists.sel.is_empty() {
                 true => row(s).unwrap_or_default(),
@@ -1012,7 +1038,7 @@ fn sort_menu(s: &mut State) {
             let field = ground.find(of, crm_fields::order(of));
             t!(
                 "crm_table.usual_order",
-                field = field.map_or("", |f| entry::field_name(&f))
+                field = field.map_or("", |f| field_name(&f))
             )
         }
     };
@@ -1039,7 +1065,7 @@ fn sort_menu(s: &mut State) {
         };
         items.push(MenuItem {
             glyph,
-            text: entry::field_name(&f).into(),
+            text: field_name(&f).into(),
             on: on.is_some(),
             act: act_of(Do::Sort(f.name().into_owned())),
         });
@@ -1131,7 +1157,7 @@ fn value_items(s: &State, field: &'static str, all: &[RecordId]) -> Vec<MenuItem
             }
         }
     }
-    let item = |c: entry::Choice| MenuItem {
+    let item = |c: Choice| MenuItem {
         glyph: c.glyph,
         text: c.text,
         on: now.iter().all(|n| has(&c.value, n)),
@@ -1148,7 +1174,7 @@ pub(super) fn choices(s: &State, act: &Do) -> Vec<MenuItem> {
 }
 /// The words for a change of a field.
 fn changed_words(s: &State, field: &Known, all: &[RecordId]) -> String {
-    let field = entry::field_name(field);
+    let field = field_name(field);
     match all {
         [one] => {
             let name = s.db.record_name(one).unwrap_or_default();
@@ -1195,7 +1221,7 @@ fn set(s: &mut State, field: &str, all: Vec<RecordId>, value: Value) {
         .iter()
         .map(|r| (r, new(r)))
         .filter(|(r, new)| *new != now(r))
-        .map(|(r, new)| (r.clone(), patch(&known, new)))
+        .map(|(r, new)| (r.clone(), patch(&known.name(), new)))
         .collect();
     s.save_records(msg, changes);
     follow(s);
@@ -1231,7 +1257,8 @@ fn edit(s: &mut State, id: &str, field: &str) {
     let Some(record) = list.record(&s.db, n) else {
         return;
     };
-    let entry = s.entry(&known, &record.value(known, &seen), currency_of(s, record));
+    let now = wire(&record.value(known, &seen));
+    let entry = s.entry(&known, now, currency_of(s, record));
     let on = RecordId::new(of, id);
     let new = Typing {
         was: entry.value.clone(),
@@ -1297,7 +1324,7 @@ fn take(s: &mut State, at: usize) {
     };
     cell.entry.pick(holds, value);
     cell.entry.text = TextEdit::default();
-    let new = cell.entry.value.clone();
+    let new = patch(&known.name(), cell.entry.value.clone());
     save_cell(s, &known, new);
     if several(holds) {
         // There can be more, so it stays open.
@@ -1306,7 +1333,8 @@ fn take(s: &mut State, at: usize) {
         s.crm.lists.cell = None;
     }
 }
-fn save_cell(s: &mut State, known: &Known, new: Value) {
+fn save_cell(s: &mut State, known: &Known, patch: Value) {
+    let new = value_of(&patch, &known.name()).clone();
     let Some(cell) = &mut s.crm.lists.cell else {
         return;
     };
@@ -1318,14 +1346,6 @@ fn save_cell(s: &mut State, known: &Known, new: Value) {
     if known.name() == "stage" {
         let id = new.as_str().unwrap_or_default();
         return to_stage(s, vec![on.id], id, None);
-    }
-    let mut patch = patch(known, new);
-    if known.name() == "cents"
-        && let Some(cell) = &s.crm.lists.cell
-        && let Some((_, Some(currency))) = entry::read_cash(&cell.entry.text.text)
-    {
-        // "4200 USD" says both.
-        patch["currency"] = json!(currency);
     }
     let msg = changed_words(s, known, std::slice::from_ref(&on));
     s.save_record(msg, &on, patch, seen);
@@ -1394,7 +1414,7 @@ pub(super) fn commit(s: &mut State) {
         && !ok
         && let Some(why) = cell.entry.wrong
     {
-        s.warn(why, ToastAct::None);
+        s.warn(why.says(), ToastAct::None);
     }
 }
 
@@ -1422,19 +1442,6 @@ fn pieces(line: &str) -> Vec<&str> {
     out.retain(|p| !p.trim().is_empty());
     out.into_iter().map(str::trim).collect()
 }
-/// The name of a company without the form of its firm, so "Example" is "Example GmbH".
-fn bare(name: &str) -> String {
-    const FORMS: [&str; 18] = [
-        "gmbh", "mbh", "ag", "kg", "ug", "ohg", "gbr", "kgaa", "se", "ek", "inc", "llc", "ltd",
-        "corp", "plc", "co", "sa", "bv",
-    ];
-    let name = fold(name).replace(['.', ','], "");
-    let mut words: Vec<&str> = name.split_whitespace().filter(|w| *w != "&").collect();
-    while words.len() > 1 && words.last().is_some_and(|w| FORMS.contains(w)) {
-        words.pop();
-    }
-    words.join(" ")
-}
 fn is_domain(text: &str) -> bool {
     let bare = text
         .trim_start_matches("https://")
@@ -1444,13 +1451,6 @@ fn is_domain(text: &str) -> bool {
         && !bare.contains([' ', '@'])
         && last.trim_end_matches('/').chars().all(char::is_alphabetic)
         && last.len() > 1
-}
-fn plain_domain(text: &str) -> String {
-    let text = text
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let text = text.trim_start_matches("www.");
-    text.split('/').next().unwrap_or_default().to_lowercase()
 }
 /// Addresses that say nothing about where somebody works.
 fn is_free_mail(host: &str) -> bool {
@@ -1474,9 +1474,9 @@ fn is_free_mail(host: &str) -> bool {
 }
 impl State {
     fn company_called(&self, name: &str) -> Option<&Rec<Company>> {
-        let want = bare(name);
+        let want = plain_company(name);
         let mut all = self.db.companies.iter().map(|c| &**c);
-        all.find(|c| bare(&c.name) == want)
+        all.find(|c| plain_company(&c.name) == want)
     }
     fn company_at(&self, host: &str) -> Option<&Rec<Company>> {
         if host.is_empty() || is_free_mail(host) {
@@ -1507,7 +1507,7 @@ impl State {
         let mut all = vec![];
         // The ID of a company with this name, which is made first if nobody knows it.
         let mut company = |name: &str, host: Option<&str>| {
-            let known = made.iter().find(|m| m.0 == bare(name));
+            let known = made.iter().find(|m| m.0 == plain_company(name));
             if let Some(id) = known.map(|m| &m.1) {
                 return json!([id]);
             }
@@ -1515,7 +1515,7 @@ impl State {
                 return json!([c.id]);
             }
             let id = uuid::Uuid::new_v4().to_string();
-            made.push((bare(name), id.clone()));
+            made.push((plain_company(name), id.clone()));
             let host = host.filter(|h| !is_free_mail(h) && self.company_at(h).is_none());
             let new = json!({"id": id, "name": name, "domain": host, "owner": owner});
             all.push((CrmKind::Company, new));
@@ -1534,7 +1534,7 @@ impl State {
                     (name, host) => company(name, host),
                 };
                 let data = json!({"name": l.name, "email": some(&l.email), "companies": companies,
-                    "phone": some(&l.phone), "role": l.rest.first(), "owner": owner});
+                    "phone": some(&l.phone), "role": some(&l.rest.join(", ")), "owner": owner});
                 (l.name, data)
             }
             CrmKind::Company => {
@@ -1566,7 +1566,7 @@ impl State {
                     "pipeline": self.crm_pipeline().map(|p| p.is.id)});
                 for p in rest {
                     if let Some((cents, currency)) =
-                        entry::read_cash(p).filter(|_| data["cents"].is_null())
+                        read_cash(p).filter(|_| data["cents"].is_null())
                     {
                         data["cents"] = json!(cents);
                         data["currency"] = json!(currency);
@@ -1633,6 +1633,14 @@ fn add_typed(s: &mut State, anyway: bool) {
     if let Some((on, _)) = s.crm.lists.already.clone().filter(|_| !anyway) {
         s.crm.lists.add = TextEdit::default();
         s.crm.lists.already = None;
+        // Somebody of the whole list, who belongs to no project yet, comes into this one.
+        let free = s.db.contact(&on.id).filter(|c| c.project.is_empty());
+        if let Some(name) = free.map(|c| contacts::brief(&c.name))
+            && let Some(project) = s.crm_project().map(|p| s.db.lasting_project(p))
+        {
+            let msg = t!("contacts.added", name = name);
+            s.save_record(msg, &on, json!({ "project": project }), None);
+        }
         s.crm_go_to(&on.id);
         return s.crm(CrmAct::Peek(on));
     }
@@ -1650,6 +1658,11 @@ fn add_typed(s: &mut State, anyway: bool) {
         s.crm.focus = Some("crm-line".into());
         return;
     }
+    // The server takes no longer ones, and nobody has them.
+    if names.iter().any(|n| n.chars().count() > 180) {
+        let what = t!("contacts.line");
+        return s.warn(t!("contacts.that_is_too_long", what = what), ToastAct::None);
+    }
     if names.len() > 100 {
         return s.warn(t!("crm_table.too_many_lines"), ToastAct::None);
     }
@@ -1660,7 +1673,12 @@ fn add_typed(s: &mut State, anyway: bool) {
     s.crm.focus = Some("crm-line".into());
 }
 /// Makes them, puts the cursor there, and says so if the open view does not show them.
-fn make(s: &mut State, kind: CrmKind, names: &[String], all: Vec<(CrmKind, Value)>) {
+fn make(s: &mut State, kind: CrmKind, names: &[String], mut all: Vec<(CrmKind, Value)>) {
+    if let Some(project) = s.crm_project().map(|p| s.db.lasting_project(p)) {
+        for (_, data) in all.iter_mut().filter(|n| n.0 == kind) {
+            data["project"] = json!(project);
+        }
+    }
     let msg = match names {
         [name] => t!("contacts.added", name = contacts::brief(name)),
         names => tn!("crm_table.added_many", names.len()),
@@ -1736,27 +1754,12 @@ fn longer(s: &mut State) {
     let ground = s.crm_ground();
     let entries = form_fields(s, kind).into_iter().filter_map(|name| {
         let known = ground.find(kind, &name)?;
-        let value = data[&name].clone();
-        let text = match (&*name, &value) {
-            ("companies", _) => company.clone().unwrap_or_default(),
-            ("cents", Value::Number(n)) => {
-                let cents = n.as_i64().unwrap_or(0);
-                let currency = data["currency"].as_str().unwrap_or(s.db.currency());
-                entry::cash(cents, currency)
-            }
-            ("close_on", Value::String(day)) => {
-                let day = day.parse().ok();
-                day.map_or(String::new(), |d| entry::day_words(d, s.today()))
-            }
-            (_, Value::String(text)) if !picks(known.holds()) => text.clone(),
-            _ => String::new(),
-        };
-        Some(Entry {
-            field: name,
-            text: TextEdit::new(text),
-            value,
-            ..Entry::default()
-        })
+        let currency = data["currency"].as_str().unwrap_or(s.db.currency());
+        let mut e = s.entry(&known, data[&name].clone(), currency);
+        if name == "companies" {
+            e.text = TextEdit::new(company.clone().unwrap_or_default());
+        }
+        Some(e)
     });
     let entries = entries.collect();
     s.crm.lists.form = Some(Form {
@@ -1792,16 +1795,10 @@ fn form_take(s: &mut State, n: usize, at: usize) {
         true => made(s, &known, &choice.value),
         false => choice.value,
     };
-    let words = match picks(known.holds()) {
-        true => String::new(),
-        false => {
-            let day = value.as_str().and_then(|d| d.parse().ok());
-            day.map_or(String::new(), |d| entry::day_words(d, s.today()))
-        }
-    };
+    let new = s.entry(&known, value.clone(), s.db.currency());
     if let Some(e) = s.crm.lists.form.as_mut().and_then(|f| f.entries.get_mut(n)) {
         e.pick(known.holds(), value);
-        e.text = TextEdit::new(words);
+        (e.text, e.was) = (new.text, new.was);
     }
     s.crm.focus = Some(format!("crm-form-{n}"));
 }
@@ -1813,7 +1810,7 @@ fn form_done(s: &mut State) {
     let kind = form_kind(form);
     let needed = matches!(form.what, For::Stage(_));
     let mut data = json!({});
-    let mut wrong: Vec<(usize, &'static str)> = vec![];
+    let mut wrong: Vec<(usize, Unfit)> = vec![];
     let mut to_make = vec![];
     for (n, e) in form.entries.iter().enumerate() {
         let Some(known) = ground.find(kind, &e.field) else {
@@ -1831,24 +1828,22 @@ fn form_done(s: &mut State) {
                     if !c.on {
                         e.pick(known.holds(), c.value.clone());
                     }
-                    crate::model::merge(&mut data, &patch(&known, e.value));
+                    crate::model::merge(&mut data, &patch(&known.name(), e.value));
                 }
-                None => wrong.push((n, t!("crm_table.pick_one"))),
+                None => wrong.push((n, Unfit::Pick)),
             }
             continue;
         }
         match s.typed(&known, e) {
             Err(why) => wrong.push((n, why)),
-            Ok(v) if needed && (v.is_null() || v == json!([])) => {
-                wrong.push((n, t!("crm_table.is_needed")));
+            Ok(new) => {
+                let v = value_of(&new, &known.name());
+                if needed && crm_field::is_empty(v) {
+                    wrong.push((n, Unfit::Needed));
+                } else if !v.is_null() || known.name() == "owner" {
+                    crate::model::merge(&mut data, &new);
+                }
             }
-            Ok(v) if v.is_null() && known.name() != "owner" => {}
-            Ok(v) => crate::model::merge(&mut data, &patch(&known, v)),
-        }
-        if known.name() == "cents"
-            && let Some((_, Some(currency))) = entry::read_cash(&e.text.text)
-        {
-            data["currency"] = json!(currency);
         }
     }
     if let Some(form) = &mut s.crm.lists.form
@@ -1862,7 +1857,7 @@ fn form_done(s: &mut State) {
     }
     for (_, known, name) in to_make {
         let id = made(s, &known, &name);
-        crate::model::merge(&mut data, &patch(&known, json!([id])));
+        crate::model::merge(&mut data, &patch(&known.name(), json!([id])));
     }
     let Some(form) = s.crm.lists.form.take() else {
         return;
@@ -2006,12 +2001,17 @@ fn drop_on(s: &mut State, mut ids: Vec<String>, column: &str, beside: Beside) {
     s.crm.lists.aim = None;
     let of = s.crm_kind();
     if of != CrmKind::Deal {
-        let all = ids.into_iter().map(|id| RecordId::new(of, id)).collect();
+        let all: Vec<_> = ids.into_iter().map(|id| RecordId::new(of, id)).collect();
         let value = match column {
             "" => Value::Null,
             key => json!(key),
         };
-        return set(s, "lifecycle", all, value);
+        let now = |r| s.record_data(r).map(|d| d["lifecycle"].clone());
+        if all.iter().any(|r| now(r).is_some_and(|now| now != value)) {
+            s.sound(Sound::Drop);
+            set(s, "lifecycle", all, value);
+        }
+        return;
     }
     // In the order in which they stand now.
     let list = s.crm_list();
@@ -2073,12 +2073,12 @@ fn step(s: &mut State, columns: i32, places: i32) {
 
 /// Somebody came here.
 pub(super) fn opened(s: &mut State) {
-    let of = s.crm_kind();
+    let of = Some((s.crm_kind(), s.crm_project().map(String::from)));
     let local = &mut s.crm.lists;
     (local.cell, local.already, local.pressed) = (None, None, None);
     local.add = TextEdit::default();
     // Back from a page the list is as it was. In another one these words find nothing.
-    if local.last.replace(of) != Some(of) {
+    if std::mem::replace(&mut local.last, of.clone()) != of {
         local.find = TextEdit::default();
     }
     local.sel.clear();
@@ -2106,7 +2106,7 @@ pub(crate) fn rows(s: &State, all: &[RecordId]) -> Vec<actions::Row> {
     let ground = s.crm_ground();
     let named = |field| {
         let known = ground.find(of, field);
-        known.map_or(String::new(), |f| entry::field_name(&f).to_owned())
+        known.map_or(String::new(), |f| field_name(&f).to_owned())
     };
     let mut out = vec![];
     if of == CrmKind::Task {
@@ -2122,6 +2122,8 @@ pub(crate) fn rows(s: &State, all: &[RecordId]) -> Vec<actions::Row> {
     if !s.db.labels.is_empty() {
         out.push(row(&icons::TAG, &named("labels"), "L", "labels"));
     }
+    out.push(row(&icons::PROJECT, &named("project"), "", "project"));
+    out.push(row(&icons::LOCK, &named("scope"), "", "scope"));
     out
 }
 /// What a view of this list keeps besides its rules, as `crm.save` names it: `columns`, `sort`,
@@ -2141,20 +2143,29 @@ pub(super) fn shape(s: &State, of: CrmKind) -> Value {
 /// The list on screen was saved as this view. Its rules are in the panel already.
 pub(super) fn kept(s: &mut State, of: CrmKind, view: &str) {
     // What was changed is in the view now, and the one before is as it was.
-    let key = s.changed_key();
+    let (key, place) = (s.changed_key(), s.crm_place());
     let kept = &mut s.crm.lists.kept;
     kept.changed.remove(&key);
-    kept.tab.insert(kind_key(of).into(), view.into());
-    s.crm.lists.loaded.insert(kind_key(of), view.into());
+    kept.tab.insert(place.into(), view.into());
+    let there = loading(s, view);
+    s.crm.lists.loaded.insert(kind_key(of), there);
     s.crm_turn();
     s.save_prefs();
     follow(s);
+}
+/// A tab of a list, and of which project.
+fn loading(s: &State, tab: &str) -> String {
+    match s.crm_project() {
+        Some(p) => format!("{p}/{tab}"),
+        None => tab.into(),
+    }
 }
 /// The filter of the open view goes to where filters are kept, once for each time it is opened.
 fn load(s: &mut State) {
     let of = s.crm_kind();
     let tab = s.crm_tab().to_owned();
-    if s.crm.lists.loaded.get(kind_key(of)) == Some(&tab) {
+    let there = loading(s, &tab);
+    if s.crm.lists.loaded.get(kind_key(of)) == Some(&there) {
         return;
     }
     let (view, rules) = match s.crm_view() {
@@ -2162,11 +2173,11 @@ fn load(s: &mut State) {
         None => (None, rules_of(of, &tab)),
     };
     crm_rules::show(s, of, view.as_deref(), rules.as_ref());
-    s.crm.lists.loaded.insert(kind_key(of), tab);
+    s.crm.lists.loaded.insert(kind_key(of), there);
 }
 /// News or a change: what is shown may be another one now, or gone.
 pub(super) fn follow(s: &mut State) {
-    if !s.on_crm() || s.screen.kind().is_none_or(|k| k == CrmKind::Task) {
+    if !s.on_crm() || s.crm_screen().kind().is_none_or(|k| k == CrmKind::Task) {
         return;
     }
     load(s);
@@ -2528,7 +2539,7 @@ impl State {
         all.collect::<Vec<_>>().join(", ")
     }
     /// What the open cell offers.
-    pub fn crm_offers(&self) -> Vec<entry::Choice> {
+    pub fn crm_offers(&self) -> Vec<Choice> {
         let ground = self.crm_ground();
         let Some(cell) = &self.crm.lists.cell else {
             return vec![];
@@ -2550,7 +2561,7 @@ impl State {
             picks(f.holds()) && (typed || e.at > 0 || !several(f.holds())) || e.at > 0
         })
     }
-    pub fn crm_form_offers(&self, n: usize) -> Vec<entry::Choice> {
+    pub fn crm_form_offers(&self, n: usize) -> Vec<Choice> {
         let ground = self.crm_ground();
         let Some((form, e)) = self
             .crm
@@ -2591,7 +2602,7 @@ impl State {
         let mut all: Vec<_> = crm_fields::all(of, &ground.fields)
             .into_iter()
             .filter(|f| f.column() && f.name() != "name" && (!board || on_cards(f)))
-            .map(|f| (f.name().into_owned(), entry::field_name(&f).to_owned()))
+            .map(|f| (f.name().into_owned(), field_name(&f).to_owned()))
             .filter(|f| q.is_empty() || fold(&f.1).contains(&q))
             .map(|(name, words)| (shown.contains(&name), name, words))
             .map(|(on, name, words)| (name, words, on))
@@ -2636,7 +2647,7 @@ impl State {
             return;
         }
         // The first press opened the page. Nobody types in a list that is gone.
-        if self.screen.kind().is_none() {
+        if self.crm_screen().kind().is_none() {
             return;
         }
         if let Some((_, _, before)) = self.crm.lists.pressed.take() {
@@ -2669,7 +2680,7 @@ mod tests {
             ["Website", "4,200", "Example GmbH"]
         );
         assert_eq!(pieces("Website; 4200;"), ["Website", "4200"]);
-        assert_eq!(bare("Example & Co. KG"), "example");
+        assert_eq!(plain_company("Example & Co. KG"), "example");
         assert!(is_domain("example.com") && is_domain("https://www.example.com/"));
         assert!(!is_domain("4.200") && !is_domain("Dr. Berg"));
         assert_eq!(plain_domain("https://www.Example.com/a"), "example.com");

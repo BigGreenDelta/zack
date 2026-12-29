@@ -565,7 +565,7 @@ mod tests {
     /// Nor a change of an issue or a contact that is not saved yet.
     #[test]
     fn a_connect_link_leaves_a_changed_field_in_the_sample() {
-        use crate::state::contacts::ContactAct;
+        use crate::state::{crm::CrmAct, crm_record::Do};
         type Change = fn(&mut State, &mut Tx);
         let changes: [Change; 2] = [
             |s, tx| {
@@ -573,9 +573,12 @@ mod tests {
                 s.desc_edit = rune::TextEdit::new("Mine");
             },
             |s, tx| {
-                let first = s.db.contacts[0].id.clone();
-                s.run(Act::Contact(ContactAct::Open(first)), tx);
-                s.contacts.name = rune::TextEdit::new("Mine");
+                let first = crate::model::CrmKind::Contact;
+                let first = crate::model::RecordId::new(first, &*s.db.contacts[0].id);
+                s.run(Act::Crm(CrmAct::Open(first)), tx);
+                let name = Do::Edit("name".into());
+                s.run(Act::Crm(CrmAct::Record(name)), tx);
+                s.crm.record.text = rune::TextEdit::new("Mine");
             },
         ];
         for change in changes {

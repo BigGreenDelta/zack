@@ -6,9 +6,10 @@ use crate::actions;
 use crate::icons;
 use crate::model::*;
 use crate::state::crm::CrmAct;
+use crate::state::crm_field::{cash, kind_icon};
+use crate::state::crm_record::{Write, outcome, task_icon, task_name};
 use crate::state::crm_tasks::{
-    Block, By, Do, Line, OUTCOMES, Of, Sheet, Typed, Walk, What, When, Whom, kind_icon, kind_name,
-    measured, on as about, outcome_name, read,
+    Block, By, Do, Line, Of, Sheet, Typed, Walk, What, When, Whom, measured, on as about, read,
 };
 use crate::state::{Act, State};
 use rune::{El, TextEdit, Tx, col, el, row, text_input};
@@ -158,11 +159,6 @@ fn block_head(s: &State, b: &Block, width: f32) -> (El, String, Option<El>) {
         ),
         Of::Customer(None) => (icon(&icons::TASK), t!("crm_day.no_customer").into(), None),
         Of::Customer(Some(r)) => {
-            let mark = match r.kind {
-                CrmKind::Company => &icons::COMPANY,
-                CrmKind::Deal => &icons::DEAL,
-                _ => &icons::USER,
-            };
             let name = s.db.record_name(r).unwrap_or_default().to_string();
             let next = b.lines.iter().find(|l| l.day.is_some());
             let late = next.is_some_and(|l| l.when == When::Overdue);
@@ -179,7 +175,7 @@ fn block_head(s: &State, b: &Block, width: f32) -> (El, String, Option<El>) {
                 .items_center()
                 .children(stage.map(|x| tag(t, &x).min_w(0.0).shrink()))
                 .children(day);
-            (icon(mark), name, Some(more))
+            (icon(kind_icon(r.kind)), name, Some(more))
         }
     }
 }
@@ -286,7 +282,7 @@ fn deal(s: &State, l: &Line, d: &zack_proto::Deal, width: f32) -> El {
     let of = of.and_then(|id| s.db.company(&id.to_string()));
     let of = of.map(|c| cut(&*c.name, BODY, t.ink3));
     let stage = s.db.deal_stage(d).map(|x| tag(t, &x.name));
-    let amount = d.cents.map(|c| super::crm_report::whole(c, &d.currency));
+    let amount = d.cents.map(|c| cash(c, &d.currency));
     let mut e = e
         // Its columns are those of the tasks above it. There is nothing to finish.
         .child(el().w(28.0))
@@ -376,7 +372,7 @@ fn line(s: &State, l: &Line, width: f32) -> El {
     let mark = match kind {
         Some(kind) => {
             let press = act(Do::KindMenu(l.key.clone()));
-            let e = icon_button(t, kind_icon(kind), kind_name(kind), press);
+            let e = icon_button(t, task_icon(kind), task_name(kind), press);
             e.size(24.0, 24.0).key(format!("kind-{}", l.key))
         }
         None => {
@@ -538,7 +534,7 @@ fn chip(t: &crate::theme::Tokens, icon: &'static rune::Icon, text: &str) -> El {
 fn understood(s: &State, typed: &Typed) -> Vec<El> {
     let t = &s.t;
     let kind = typed.kind.unwrap_or(TaskKind::Todo);
-    let mut out = vec![chip(t, kind_icon(kind), kind_name(kind))];
+    let mut out = vec![chip(t, task_icon(kind), task_name(kind))];
     if let Some(day) = typed.day {
         let day = match (day - s.today()).num_days() {
             0 => t!("contacts.today").into(),
@@ -556,11 +552,7 @@ fn whom(s: &State) -> Option<El> {
         Whom::Nobody => None,
         Whom::One(r) => {
             let name = s.db.record_name(r)?;
-            let icon = match r.kind {
-                CrmKind::Company => &icons::COMPANY,
-                CrmKind::Deal => &icons::DEAL,
-                _ => &icons::USER,
-            };
+            let icon = kind_icon(r.kind);
             let not = act(Do::Pick(None));
             let x = icon_button(t, &icons::X, t!("crm_day.not_about"), not);
             Some(
@@ -647,7 +639,7 @@ fn card(s: &State, w: &Walk, l: &Line, width: f32) -> El {
     let kind = issue.map(|i| i.task.unwrap_or(TaskKind::Todo));
     let side = if width < TIGHT { 16.0 } else { 24.0 };
     let (icon, name) = match kind {
-        Some(kind) => (kind_icon(kind), kind_name(kind)),
+        Some(kind) => (task_icon(kind), task_name(kind)),
         None => (&icons::USER, t!("crm_rules.next_step")),
     };
     let late = l.when == When::Overdue;
@@ -686,19 +678,16 @@ fn card(s: &State, w: &Walk, l: &Line, width: f32) -> El {
     if !about.is_empty() {
         let mut said = col().mt(22.0).gap(8.0);
         if kind == Some(TaskKind::Call) {
-            let part = |key: &'static str| {
+            let part = |key: &&'static str| {
+                let key = *key;
                 let now = w.outcome == Some(key);
-                (
-                    None,
-                    outcome_name(key).to_string(),
-                    now,
-                    act(Do::Outcome(key)),
-                )
+                (None, outcome(key).to_string(), now, act(Do::Outcome(key)))
             };
+            let all = Write::Call.outcomes();
             let name = t!("crm_day.how_it_went");
             said = said
                 .child(txt(name, META_M, t.ink2))
-                .child(row().child(segments(t, name, OUTCOMES.map(part).into())));
+                .child(row().child(segments(t, name, all.iter().map(part).collect())));
         }
         let hint = t!("crm_day.said_hint");
         let input = write(s, "task-said", &w.said, hint, |s| said_of(s))
@@ -783,11 +772,7 @@ fn write(
 /// Who it is, with everything somebody needs to call or to write.
 fn person(s: &State, r: &RecordId, l: &Line) -> El {
     let t = &s.t;
-    let icon = match r.kind {
-        CrmKind::Company => &icons::COMPANY,
-        CrmKind::Deal => &icons::DEAL,
-        _ => &icons::USER,
-    };
+    let icon = kind_icon(r.kind);
     let to = Act::Crm(match s.crm.tasks.wide {
         true => CrmAct::Peek(r.clone()),
         false => CrmAct::Open(r.clone()),
@@ -809,7 +794,7 @@ fn person(s: &State, r: &RecordId, l: &Line) -> El {
     if let Some(d) = s.db.deal(&r.id).filter(|_| r.kind == CrmKind::Deal) {
         let stage = s.db.deal_stage(d).map(|x| cut(&*x.name, BODY, t.ink3));
         more.extend(stage);
-        let money = d.cents.map(|c| crate::state::time::money(c, &d.currency));
+        let money = d.cents.map(|c| cash(c, &d.currency));
         more.extend(money.map(|m| txt(m, num(BODY), t.ink3)));
     }
     row()

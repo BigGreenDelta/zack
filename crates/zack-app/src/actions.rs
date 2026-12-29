@@ -16,6 +16,7 @@ use crate::state::{crm_lists, crm_record};
 use crate::state::{pad, plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
+use zack_proto::CrmLayout;
 use zack_proto::parts::Part;
 
 /// What an action is about.
@@ -26,7 +27,6 @@ pub enum On {
     Milestone(String),
     Cycle(String),
     Page(String),
-    Contact(String),
     /// Contacts, companies and deals, on their page or in a list.
     Records(Vec<RecordId>),
     /// A saved view.
@@ -50,7 +50,6 @@ impl On {
             On::Milestone(_) => t!("linear-edit.this_milestone"),
             On::Cycle(_) => t!("linear-edit.this_cycle"),
             On::Page(_) => t!("actions.this_page"),
-            On::Contact(_) => t!("actions.this_contact"),
             On::Records(all) => match &all[..] {
                 [one] => match one.kind {
                     CrmKind::Contact => t!("actions.this_contact"),
@@ -137,7 +136,6 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         }
         On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
         On::Page(id) => page(s, id),
-        On::Contact(id) => contact(s, id),
         On::Records(all) => records(s, all),
         On::View(id) => view(s, id),
         On::Agent(id) => {
@@ -487,36 +485,6 @@ fn page(s: &State, id: &str) -> Vec<Row> {
     out
 }
 
-fn contact(s: &State, id: &str) -> Vec<Row> {
-    use ContactAct::*;
-    let Some(c) = s.db.contact(id) else {
-        return vec![];
-    };
-    let id = || id.to_string();
-    let act = |name, icon, keys, group, act| row(icon, name, keys, group, Act::Contact(act));
-    let mut out = vec![
-        act(t!("actions.open"), &icons::RIGHT, "ret", 0, Open(id())),
-        act(t!("actions.stage"), &icons::SIGNAL, "S", 1, StageMenu(id())),
-        act(t!("actions.owner"), &icons::USER, "A", 1, OwnerMenu(id())),
-    ];
-    out.extend(help(s, 2, &id()));
-    // Private means whoever added it alone, so nobody else may look after it.
-    let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
-    if mine && s.db.is_mine(&c.creator) {
-        let name = if c.private {
-            t!("actions.share_with_everyone")
-        } else {
-            t!("actions.make_private")
-        };
-        out.push(act(name, &icons::LOCK, "", 2, Private(id(), !c.private)));
-    }
-    out.push(away(
-        t!("actions.remove_from_project"),
-        Act::Contact(Archive(id())),
-    ));
-    out
-}
-
 fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
     let mut out = vec![];
     if let [one] = all {
@@ -544,6 +512,11 @@ fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
         }
     }
     out.extend(crm_lists::rows(s, all));
+    if let [one] = all
+        && one.kind == CrmKind::Contact
+    {
+        out.extend(help(s, 2, &one.id));
+    }
     if let [one] = all
         && one.kind != CrmKind::Task
     {
@@ -654,10 +627,10 @@ fn app(s: &State) -> Vec<Row> {
     if s.off(Part::Wiki) {
         v.retain(|r| !matches!(r.act, Act::Go(Wiki) | Act::Adding(_)));
     }
-    if s.proj.is_some() && !s.off(Part::Contacts) {
-        let keys = if s.on_contacts() { "N" } else { "" };
+    // In its contacts, "New contact" is the same.
+    if s.proj.is_some() && s.has_crm() && !s.on_contacts() {
         let act = Act::Contact(ContactAct::Start);
-        v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));
+        v.push(c(&icons::USERS, t!("actions.add_contact"), "", act));
     }
     if s.has_crm() {
         v.extend(customers(s));
@@ -682,7 +655,8 @@ fn app(s: &State) -> Vec<Row> {
         v.retain(|r| !matches!(r.act, Act::Go(Time) | Act::Time(_)));
     }
     // With a contact at hand the action for that one stands above in Cmd K.
-    if !matches!(current(s), On::Contact(_)) {
+    let person = |r: &RecordId| r.kind == CrmKind::Contact;
+    if !matches!(current(s), On::Records(all) if matches!(&all[..], [one] if person(one))) {
         v.extend(help(s, 0, ""));
     }
     v.extend(
@@ -696,14 +670,16 @@ fn app(s: &State) -> Vec<Row> {
             Act::FilterMenu,
         ));
     }
-    let layout = match (s.screen, s.on_contacts()) {
-        (_, true) => {
-            let on = s.contacts.board;
-            Some((on, Act::Contact(ContactAct::Board(!on))))
-        }
-        (Issues | My, _) => {
+    let layout = match s.crm_screen() {
+        Issues | My => {
             let on = s.shape().board;
             Some((on, Act::Board(!on)))
+        }
+        Contacts | Companies | Deals => {
+            let on = s.crm_board();
+            let other = if on { CrmLayout::List } else { CrmLayout::Board };
+            let act = crm_lists::Do::Layout(other);
+            Some((on, Act::Crm(CrmAct::Lists(act))))
         }
         _ => None,
     };
@@ -871,7 +847,7 @@ fn customers(s: &State) -> Vec<Row> {
         row(icon, &name, keys, 0, Act::Go(to))
     };
     let new = |icon, name: &str, kind| {
-        let here = s.on_crm() && s.screen == Screen::list_of(kind);
+        let here = s.on_crm() && s.crm_screen() == Screen::list_of(kind);
         let keys = if here { "N" } else { "" };
         row(icon, name, keys, 0, Act::Crm(CrmAct::New(kind)))
     };
@@ -919,12 +895,7 @@ pub fn one(s: &State) -> On {
     {
         return on;
     }
-    let id = s.meant();
-    if s.open.is_none() && s.on_contacts() {
-        On::Contact(id)
-    } else {
-        On::Issues(vec![id])
-    }
+    On::Issues(vec![s.meant()])
 }
 /// The same, or what is selected. On a page of its own it is what the page shows.
 pub fn current(s: &State) -> On {
@@ -936,7 +907,7 @@ pub fn current(s: &State) -> On {
     {
         return on;
     }
-    if s.open.is_some() || s.on_contacts() || s.is_list() && s.db.issue(&s.cur).is_some() {
+    if s.open.is_some() || s.is_list() && s.db.issue(&s.cur).is_some() {
         return one(s);
     }
     match (s.screen, &s.proj) {

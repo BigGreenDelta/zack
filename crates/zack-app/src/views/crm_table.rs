@@ -1,5 +1,6 @@
 //! The lists of contacts, companies and deals: tabs of views, a table whose first column stays, cells
 //! that are changed where they stand, and the dialogs of all that. The board is in `crm_board`.
+use super::crm::stage_ring;
 use super::issues::{TIGHT, layouts, lifts};
 use super::motion::Held as _;
 use super::overlays::{clear, dialog, foot, leave, typed_in};
@@ -9,7 +10,8 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::crm::CrmAct;
-use crate::state::crm_lists::entry::{self, Choice, Entry, Look, cash, field_name, picks, several};
+use crate::state::crm_field::{Choice, cash, kind_names, name as field_name};
+use crate::state::crm_lists::entry::{self, Entry, Look, picks, several};
 use crate::state::crm_lists::{Do, For, Held, List, Sheet, currency_of};
 use crate::state::crm_rules::{Do as Filter, now, strayed};
 use crate::state::{Act, State};
@@ -37,12 +39,9 @@ pub fn view(s: &State, room: Room) -> El {
     let list = s.crm_list();
     let width = room.list();
     let board = s.crm_board();
-    let all = match list.of {
-        CrmKind::Contact => s.db.contacts.len(),
-        CrmKind::Company => s.db.companies.len(),
-        _ => s.db.deals.len(),
-    };
-    let body = if all == 0 {
+    // A project has a header of its own, with the same tools at its end.
+    let own = s.crm_project().is_none();
+    let body = if list.all == 0 {
         scroll("crm-table").child(nothing_yet(s, list.of))
     } else if board && !list.columns.is_empty() {
         crm_board::view(s, width, &list)
@@ -54,7 +53,7 @@ pub fn view(s: &State, room: Room) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(top(s, width, &list).mr(room.covered))
+        .children(own.then(|| top(s, width, &list).mr(room.covered)))
         .child(tabs(s, width).mr(room.covered))
         .children(crm_rules::bar(s, room))
         .child(add_line(s, width).mr(room.covered))
@@ -65,13 +64,6 @@ pub fn view(s: &State, room: Room) -> El {
 
 // ── The header ─────────────────────────────────────────────────────────────
 
-fn title(of: CrmKind) -> &'static str {
-    match of {
-        CrmKind::Company => t!("crm_app.companies"),
-        CrmKind::Deal => t!("crm_app.deals"),
-        _ => t!("crm_app.contacts"),
-    }
-}
 fn new_words(of: CrmKind) -> &'static str {
     match of {
         CrmKind::Company => t!("crm_app.new_company"),
@@ -84,7 +76,7 @@ fn top(s: &State, width: f32, list: &List) -> El {
     let t = &s.t;
     // Half a sum is a wrong one, so a sum without room is left out.
     let room = width - if width < TIGHT { 250.0 } else { 460.0 };
-    let mut said = list.rows.len().to_string();
+    let mut said = zack_i18n::number(list.rows.len());
     for sum in &list.sums {
         let more = format!("{said} · {}", cash(sum.cents, &sum.currency));
         if rune::text::measure(&more, &[], num(META), None).0 > room {
@@ -92,6 +84,22 @@ fn top(s: &State, width: f32, list: &List) -> El {
         }
         said = more;
     }
+    head(t)
+        .pr(16.0)
+        .border_sides([0.0; 4], t.line)
+        .child(txt(kind_names(list.of), BOLD, t.ink).role("heading"))
+        .child(
+            cut(said, num(META), t.ink3)
+                .key("crm-sums")
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(gap())
+        .children(find_and_new(s, width))
+}
+/// The end of the header: the words to look for, and the button for a new one.
+pub(super) fn find_and_new(s: &State, width: f32) -> [El; 2] {
+    let (t, of) = (&s.t, s.crm_kind());
     let find = text_input(&s.crm.lists.find, BODY)
         .key("crm-find")
         .label(t!("phone.search"))
@@ -111,31 +119,19 @@ fn top(s: &State, width: f32, list: &List) -> El {
         .border(1.0, if on { t.accent.mark } else { t.line2 })
         .child(ic(&icons::SEARCH, 14.0, t.ink3))
         .child(find.grow(1.0).min_w(0.0));
-    let new = act_new(list.of);
+    let new = Act::Crm(CrmAct::New(of));
     let new = match width < 640.0 {
-        true => icon_button(t, &icons::PLUS, &format!("{}, N", new_words(list.of)), new),
+        true => icon_button(t, &icons::PLUS, &format!("{}, N", new_words(of)), new),
         false => button(
             t,
             Kind::Primary,
             Some(&icons::PLUS),
-            new_words(list.of),
+            new_words(of),
             "N",
             new,
         ),
     };
-    head(t)
-        .pr(16.0)
-        .border_sides([0.0; 4], t.line)
-        .child(txt(title(list.of), BOLD, t.ink).role("heading"))
-        .child(
-            cut(said, num(META), t.ink3)
-                .key("crm-sums")
-                .min_w(0.0)
-                .shrink(),
-        )
-        .child(gap())
-        .child(find)
-        .child(new.key("crm-new"))
+    [find, new.key("crm-new")]
 }
 fn act_new(of: CrmKind) -> Act {
     Act::Crm(CrmAct::New(of))
@@ -409,7 +405,7 @@ fn table(s: &State, width: f32, list: Arc<List>) -> El {
         // A row that is brought into view stops below the header and beside the first column.
         .scroll_margin(HEAD)
         .role("grid")
-        .label(title(s.crm_kind()))
+        .label(kind_names(s.crm_kind()))
         .pb(72.0)
         .child(heads(s, &columns, wide))
         .child(rows)
@@ -753,38 +749,6 @@ pub(super) fn pick(s: &State, id: &str, shown: bool) -> El {
 
 // ── A value ────────────────────────────────────────────────────────────────
 
-/// Where a deal stands: how far it is, or how it ended.
-pub(super) fn stage_ring(s: &State, stage: &DealStage) -> El {
-    match stage.kind {
-        StageKind::Open => progress_ring(&s.t, stage.probability.into(), 100),
-        StageKind::Won => stage_mark(&s.t, Stage::Won),
-        StageKind::Lost => stage_mark(&s.t, Stage::Lost),
-    }
-}
-/// The way of a deal through its open stages, as small steps.
-fn steps(s: &State, stage: &DealStage) -> El {
-    let t = &s.t;
-    let ground = s.crm_ground();
-    let mut lines = ground.pipelines.iter();
-    let line = lines.find(|p| p.stages.iter().any(|x| x.id == stage.id));
-    let open = line.into_iter().flat_map(|p| &p.stages);
-    let open = open.filter(|x| x.kind == StageKind::Open);
-    let open: Vec<_> = open.map(|x| x.id).collect();
-    let Some(at) = open.iter().position(|id| *id == stage.id) else {
-        return stage_ring(s, stage);
-    };
-    let wide = (44.0 / open.len() as f32 - 2.0).clamp(2.0, 8.0);
-    let step = |n| {
-        let ink = if n <= at { t.progress } else { t.plate };
-        el().size(wide, 5.0).radius(1.5).fill(ink)
-    };
-    row()
-        .gap(2.0)
-        .items_center()
-        .children((0..open.len()).map(step))
-        .role("image")
-        .label(t!("crm_table.step", n = at + 1, of = open.len()))
-}
 /// The closing day of a deal is late once it has passed and the deal is still open.
 pub(super) fn is_late(s: &State, record: Record<'_>, field: &str, day: chrono::NaiveDate) -> bool {
     let waits = match (record, field) {
@@ -841,7 +805,7 @@ pub(super) fn shown(s: &State, r: Record<'_>, field: &Known, value: &Is, currenc
                 .min_w(0.0)
                 .shrink()
                 .items_center()
-                .child(steps(s, stage))
+                .children(stage_ring(s, stage))
                 .child(cut(&*stage.name, BODY, t.ink2))
         }
         (Holds::Many(Points::Label), Is::Ids(_)) | (Holds::Choices, Is::Keys(_)) => {
@@ -936,8 +900,8 @@ fn offered(s: &State) -> Option<El> {
     let t = &s.t;
     let cell = s.crm.lists.cell.as_ref()?;
     let e = &cell.entry;
-    let body = match e.wrong {
-        Some(why) => col().child(para(why, BODY, t.needs.ink).px(8.0).py(6.0)),
+    let body = match &e.wrong {
+        Some(why) => col().child(para(why.says(), BODY, t.needs.ink).px(8.0).py(6.0)),
         None => {
             let all = s.crm_offers();
             if all.is_empty() {
@@ -1120,8 +1084,8 @@ fn form_line(s: &State, n: usize, e: &Entry, field: &Known) -> El {
         .min_w(0.0)
         .gap(4.0)
         .child(super::widgets::field(t, input, focused));
-    if let Some(why) = e.wrong {
-        right = right.child(txt(why, META, t.needs.ink).role("alert"));
+    if let Some(why) = &e.wrong {
+        right = right.child(txt(why.says(), META, t.needs.ink).role("alert"));
     }
     // Nobody is shown a list before asking for one, by typing or because there is nothing to type.
     let asked = picked || !e.text.text.trim().is_empty();

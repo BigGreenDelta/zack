@@ -4,9 +4,12 @@ use super::{
     Room, crm_import, crm_merge, crm_record, crm_report, crm_rules, crm_setup, crm_table, crm_tasks,
 };
 use crate::icons;
+use crate::model::DealStage;
 use crate::state::crm::{CrmAct, Sheet};
-use crate::state::{Act, Screen, State};
-use rune::{El, Icon, row};
+use crate::state::crm_field::stage_glyph;
+use crate::state::{Act, Screen, State, ToastAct};
+use crate::theme::Tokens;
+use rune::{El, Icon, Tx, row};
 
 pub(super) fn view(s: &State, room: Room) -> El {
     match s.screen {
@@ -31,6 +34,68 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
         Sheet::Import(x) => crm_import::sheet(s, size, x),
         Sheet::Merge(x) => crm_merge::sheet(s, size, x),
     }
+}
+
+/// Where a deal stands: how far it is, or how it ended.
+pub(super) fn stage_ring(s: &State, stage: &DealStage) -> Option<El> {
+    glyph(s, &stage_glyph(stage.kind, stage.probability))
+}
+/// A button that says what is chosen and opens the other choices.
+pub(super) fn picker(t: &Tokens, key: String, icon: Option<El>, text: &str, act: Act) -> El {
+    let e = row()
+        .key(key)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .border(1.0, t.line2)
+        .hover_fill(t.hover)
+        .held(t.pressed)
+        .max_w_full()
+        .children(icon)
+        .child(cut(text, MEDIUM, t.ink))
+        .child(ic(&icons::DOWN, 12.0, t.ink3))
+        .role("button")
+        .label(text)
+        .on_press(on(act));
+    focusable(e, t)
+}
+/// Puts the words into the clipboard and says so.
+pub(super) fn copy_it(words: String) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |s, tx| {
+        tx.copy(words.clone());
+        s.say(t!("crm_bring.copied"), ToastAct::None);
+    }
+}
+/// Two sheets that copy what stands beside them.
+pub(super) fn copy_button(t: &Tokens, words: String) -> El {
+    let e = row()
+        .size(24.0, 24.0)
+        .items_center()
+        .justify_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .child(ic(&icons::COPY, 14.0, t.ink3))
+        .role("button")
+        .label(t!("crm_bring.copy", words = words));
+    focusable(tip(e, t!("inbox.copy")).on_press(copy_it(words)), t)
+}
+/// Something that went wrong or was done, with what can be done about it.
+pub(super) fn callout(t: &Tokens, icon: El, words: &str, more: impl IntoIterator<Item = El>) -> El {
+    row()
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .items_center()
+        .flex_wrap()
+        .radius(8.0)
+        .border(1.0, t.line2)
+        .fill(t.field)
+        .child(icon)
+        .child(para(words, BODY, t.ink).grow(1.0).w(0.0).min_w(200.0))
+        .children(more)
+        .role("status")
 }
 
 /// Whether the place in the sidebar is the one on screen. The page of a record belongs to its list.

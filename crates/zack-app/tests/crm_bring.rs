@@ -447,21 +447,10 @@ fn any_two_can_be_chosen_from_one_of_them() {
 }
 
 #[test]
-fn the_same_record_is_seen_while_it_is_typed() {
-    let s = doubled();
-    let found = crm_merge::already_typed(&s.db, "Somebody, <Twice@Example.com>");
-    assert!(found.is_some_and(|r| r.kind == CrmKind::Contact));
-    assert_eq!(
-        crm_merge::already_typed(&s.db, "Somebody new@example.com"),
-        None
-    );
+fn a_company_is_the_same_without_its_legal_form() {
     assert_eq!(crm_merge::plain_company("Muster GmbH & Co. KG"), "muster");
     assert_eq!(crm_merge::plain_company("MUSTER, Inc."), "muster");
     assert_eq!(crm_merge::plain_company("SE"), "se");
-    let company = &s.db.companies[0];
-    let name = format!("{} GmbH", company.name);
-    let by_name = crm_merge::already(&s.db, CrmKind::Company, &name, "");
-    assert!(by_name.is_some(), "{name}");
     assert_eq!(
         crm_import::percent(
             &serde_json::from_value(

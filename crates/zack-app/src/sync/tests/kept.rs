@@ -1282,7 +1282,7 @@ fn a_field_on_a_screen_is_on_the_disk_after_the_next_action() {
     lands(&device, "the answer", |d| d.contains("TypedAnswer"));
     run(&mut ui, Act::Contact(ContactAct::Start));
     ui.frame(1.0);
-    ui.update(|s, _| s.contacts.add = TextEdit::new("TypedContact"));
+    ui.update(|s, _| s.crm.lists.add = TextEdit::new("TypedContact"));
     // Esc leaves the field.
     press(&mut ui, Key::Escape);
     lands(&device, "the contact", |d| {
@@ -1323,8 +1323,8 @@ fn what_somebody_types_outlives_a_crash_without_another_action() {
 
     let (_fake, device, mut ui) = with_lena();
     ui.hooks.on_key_capture = Some(crate::keys::capture);
-    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
-    types_and_pauses(&mut ui, "contact-note", "TypedNote");
+    open_person(&mut ui, C1);
+    types_and_pauses(&mut ui, "record-note", "TypedNote");
     lands(&device, "the note", |d| d.contains("TypedNote"));
     run(&mut ui, Act::Open("Z-42".into()));
     types_and_pauses(&mut ui, "comment", "TypedComment");
@@ -1337,8 +1337,8 @@ fn what_somebody_types_outlives_a_crash_without_another_action() {
     run(&mut ui, Act::Open("Z-42".into()));
     assert_eq!(ui.state.comment.text, "TypedComment");
     run(&mut ui, Act::OpenProject("checkout".into()));
-    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
-    assert_eq!(ui.state.contacts.note.text, "TypedNote");
+    open_person(&mut ui, C1);
+    assert_eq!(ui.state.crm.record.note.text, "TypedNote");
 }
 /// A title, a description and the details of a contact are saved once their field is left. A crash
 /// leaves it too: the next start saves the words, once, and says so.
@@ -1367,8 +1367,9 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     assert_eq!(all[0]["expected"], "4", "the version it was typed on");
 
     run(&mut ui, Act::OpenProject("checkout".into()));
-    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
-    types_and_pauses(&mut ui, "contact-name", " TypedName");
+    open_person(&mut ui, C1);
+    on_page(&mut ui, Rec::Edit("name".into()));
+    types_and_pauses(&mut ui, "record-field", " TypedName");
     lands(&device, "the contact", |d| d.contains("TypedName"));
     assert!(sent::<Value>(&fake, "contact.save").is_empty(), "too early");
     let mut ui = died(&device, ui);

@@ -1,17 +1,19 @@
 //! Numbers over a period. Every number and every bar opens the deals behind it.
 use super::Room;
+use super::crm::{picker, stage_ring};
 use super::issues::{ROOMY, TIGHT};
 use super::overlays::dialog;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::crm::CrmAct;
+use crate::state::crm_field::{brief, cash, sign};
 use crate::state::crm_report::{Do, Pick, Sheet, Source};
 use crate::state::{Act, State};
 use crate::theme::{Accent, Tokens};
 use chrono::{Datelike, NaiveDate};
 use rune::{Color, El, col, el, row};
-use zack_i18n::worded;
+use zack_i18n::{number, worded};
 use zack_proto::{CrmReportOutput, Money, ReportMonth, ReportPerson, ReportSum, StageKind};
 
 fn act(a: Do) -> Act {
@@ -39,38 +41,6 @@ fn paint(t: &Tokens) -> Paint {
 
 // ── Amounts ────────────────────────────────────────────────────────────────
 
-/// Whole units with the signs of the language: "1.240 EUR".
-pub(super) fn whole(cents: i64, currency: &str) -> String {
-    let point = if zack_i18n::now() == 0 { ',' } else { '.' };
-    let digits = ((cents.abs() + 50) / 100).to_string();
-    let mut text = String::from(if cents < 0 { "−" } else { "" });
-    for (n, c) in digits.chars().enumerate() {
-        if n > 0 && (digits.len() - n).is_multiple_of(3) {
-            text.push(point);
-        }
-        text.push(c);
-    }
-    format!("{text} {currency}")
-}
-/// For an axis: "25k", "1.5M", in German "25 Tsd.", "1,5 Mio.".
-fn short(cents: i64) -> String {
-    let units = cents as f64 / 100.0;
-    let text = |x: f64| {
-        let text = format!("{x:.1}");
-        let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-        match zack_i18n::now() {
-            0 => text,
-            _ => text.replace('.', ","),
-        }
-    };
-    if units >= 1_000_000.0 {
-        t!("crm_day.million", n = text(units / 1_000_000.0))
-    } else if units >= 1_000.0 {
-        t!("crm_day.thousand", n = text(units / 1_000.0))
-    } else {
-        text(units)
-    }
-}
 fn of(all: &[Money], currency: &str) -> i64 {
     let one = all.iter().find(|m| m.currency == currency);
     one.map_or(0, |m| m.cents)
@@ -156,27 +126,6 @@ pub fn view(s: &State, room: Room) -> El {
     page.child(scroll("crm-report").child(body))
 }
 
-/// A button that opens a menu and says what is chosen.
-fn choice(s: &State, key: &str, name: &str, icon: El, text: &str, act: Act) -> El {
-    let t = &s.t;
-    let e = row()
-        .key(key.to_string())
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .items_center()
-        .radius(6.0)
-        .border(1.0, t.line2)
-        .hover_fill(t.hover)
-        .max_w(260.0)
-        .child(icon)
-        .child(cut(text, MEDIUM, t.ink))
-        .child(ic(&icons::DOWN, 12.0, t.ink3))
-        .role("button")
-        .label(format!("{name}: {text}"))
-        .on_press(on(act));
-    focusable(e, t)
-}
 fn filters(s: &State, width: f32) -> El {
     let (t, x) = (&s.t, &s.crm.report);
     let mark = |i| ic(i, 14.0, t.ink2);
@@ -185,21 +134,23 @@ fn filters(s: &State, width: f32) -> El {
         Some(who) => (badge(s, who), s.db.name(who)),
         None => (mark(&icons::USERS), t!("crm_day.everybody")),
     };
+    let choice = |key: &str, name: &str, icon, text: &str, a| {
+        let e = picker(t, key.into(), Some(icon), text, act(a)).max_w(260.0);
+        e.label(format!("{name}: {text}"))
+    };
     let period = choice(
-        s,
         "report-period",
         t!("crm_day.period"),
         mark(&icons::CALENDAR),
         x.period.name(),
-        act(Do::PeriodMenu),
+        Do::PeriodMenu,
     );
     let person = choice(
-        s,
         "report-person",
         t!("crm_day.person"),
         face,
         name,
-        act(Do::PersonMenu),
+        Do::PersonMenu,
     );
     let mut e = row()
         .flex_wrap()
@@ -214,18 +165,17 @@ fn filters(s: &State, width: f32) -> El {
         let name = x.pipeline.and_then(|p| s.db.pipeline(&p)).map(|p| &*p.name);
         let name = name.unwrap_or(t!("crm_day.all_pipelines"));
         e = e.child(choice(
-            s,
             "report-pipeline",
             t!("crm_rules.pipeline"),
             mark(&icons::DEAL),
             name,
-            act(Do::PipelineMenu),
+            Do::PipelineMenu,
         ));
     }
     let all = s.report_currencies();
     if all.len() > 1 {
         let now = s.report_currency();
-        let part = |c: String| (None, c.clone(), c == now, act(Do::Currency(c)));
+        let part = |c: String| (None, sign(&c).to_owned(), c == now, act(Do::Currency(c)));
         let parts = all.into_iter().map(part).collect();
         let e_ = segment(t, t!("crm_rules.currency"), parts).key("report-currency");
         e = e.child(e_.help(t!("crm_day.one_currency")));
@@ -293,7 +243,7 @@ fn opens(s: &State, e: El, key: String, name: String, pick: Pick) -> El {
 fn figures(s: &State, out: &CrmReportOutput, width: f32) -> El {
     let t = &s.t;
     let currency = s.report_currency();
-    let amount = |all: &[Money]| whole(of(all, &currency), &currency);
+    let amount = |all: &[Money]| cash(of(all, &currency), &currency);
     let deals = |n: u32| tn!("crm_day.deals", n as usize);
     let closed = out.won.count + out.lost.count;
     let rate = f64::from(out.won.count) / f64::from(closed.max(1));
@@ -329,7 +279,7 @@ fn figures(s: &State, out: &CrmReportOutput, width: f32) -> El {
         (
             "created",
             t!("crm_day.new_deals"),
-            out.created.count.to_string(),
+            number(out.created.count),
             amount(&out.created.money),
             Pick::Created,
         ),
@@ -449,7 +399,7 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
         (swatch(p.rest), t!("crm_day.rest_open").into()),
     ];
     if let Some(goal) = goal {
-        let text = t!("crm_day.goal_a_month", goal = whole(goal, &currency));
+        let text = t!("crm_day.goal_a_month", goal = cash(goal, &currency));
         names.push((dashes(t, 16.0), text));
     }
     let names = legend(t, names);
@@ -466,7 +416,7 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
     let up = |cents: i64| (cents as f64 / top as f64) as f32 * HIGH;
     let lines = (0..=4).map(|n| {
         let y = HIGH - HIGH * n as f32 / 4.0;
-        let name = txt(short(top * n / 4), num(META), t.ink3);
+        let name = txt(brief(top * n / 4), num(META), t.ink3);
         row()
             .absolute(0.0, y - 9.0)
             .w(AXIS + plot)
@@ -508,7 +458,7 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
             (t!("crm_rules.state_open"), likely + rest),
             (t!("crm_day.weighted"), likely),
         ];
-        let said = all.map(|(name, cents)| format!("{name}: {}", whole(cents, &currency)));
+        let said = all.map(|(name, cents)| format!("{name}: {}", cash(cents, &currency)));
         let long = worded(&m.month.format("%B").to_string()).into_owned();
         let title = format!("{long} {}", m.month.year());
         let e = col()
@@ -590,7 +540,7 @@ fn columns(t: &Tokens, names: &[(&str, f32)]) -> El {
             }
         }))
 }
-fn number(text: String, w: f32, c: Color) -> El {
+fn right(text: String, w: f32, c: Color) -> El {
     row().w(w).justify_end().child(txt(text, num(BODY), c))
 }
 
@@ -666,19 +616,19 @@ fn pipeline(s: &State, out: &CrmReportOutput, width: f32) -> El {
                 e = e.child(track((width * 0.34).round(), part, p.likely));
             }
             e = e
-                .child(number(whole(cents, &currency), 104.0, t.ink))
-                .child(number(x.now.count.to_string(), count_w, t.ink2));
+                .child(right(cash(cents, &currency), 104.0, t.ink))
+                .child(right(number(x.now.count), count_w, t.ink2));
             if !tight {
                 e = e
-                    .child(number(went.clone().unwrap_or_else(dash), 78.0, t.ink2))
-                    .child(number(stay.clone().unwrap_or_else(dash), 78.0, t.ink2));
+                    .child(right(went.clone().unwrap_or_else(dash), 78.0, t.ink2))
+                    .child(right(stay.clone().unwrap_or_else(dash), 78.0, t.ink2));
             }
             if x.came > 0 {
                 e = e.help(t!("crm_day.went_on_of", n = x.went_on, all = x.came));
             }
             let words = [
                 stage.name.to_string(),
-                whole(cents, &currency),
+                cash(cents, &currency),
                 tn!("crm_day.deals", x.now.count as usize),
                 went.map_or_else(String::new, |w| format!("{} {w}", t!("crm_day.goes_on"))),
                 stay.unwrap_or_default(),
@@ -722,10 +672,10 @@ fn goals(s: &State, out: &CrmReportOutput, width: f32) -> El {
     let rows = all.into_iter().map(|x| {
         let (won, aim) = (of(&x.won.money, &currency), goal(x));
         let (face, name) = who(s, x.person);
-        let amount = whole(won, &currency);
+        let amount = cash(won, &currency);
         let of_ = (aim > 0).then(|| {
             let part = percent(won as f64 / aim as f64);
-            let text = t!("crm_day.of_goal", part = part, goal = whole(aim, &currency));
+            let text = t!("crm_day.of_goal", part = part, goal = cash(aim, &currency));
             txt(text, num(META), t.ink3)
         });
         let mark = (aim > 0).then(|| {
@@ -761,7 +711,7 @@ fn goals(s: &State, out: &CrmReportOutput, width: f32) -> El {
             _ => format!(
                 "{name}: {amount}, {} {}",
                 t!("inspector.goal"),
-                whole(aim, &currency)
+                cash(aim, &currency)
             ),
         };
         opens(s, e, key, words, Pick::Person(x.person))
@@ -788,9 +738,9 @@ fn activities(s: &State, out: &CrmReportOutput, width: f32) -> El {
         return card(t, title, None, nothing(t, t!("crm_day.nothing_done")));
     }
     let kinds = [
-        (&icons::PHONE, t!("crm_day.calls")),
-        (&icons::MAIL, t!("crm_day.mails")),
-        (&icons::USERS, t!("files.meetings")),
+        (&icons::PHONE, t!("crm_app.calls")),
+        (&icons::MAIL, t!("crm_app.mails")),
+        (&icons::USERS, t!("crm_app.meetings")),
         (&icons::PEN, t!("crm_day.notes")),
         (&icons::TASK, t!("crm_app.tasks")),
     ];
@@ -819,8 +769,8 @@ fn activities(s: &State, out: &CrmReportOutput, width: f32) -> El {
         let (face, name) = who(s, x.person);
         let counts = did(x).map(|n| {
             let ink = if n == 0 { t.ink3 } else { t.ink };
-            let text = if n == 0 { "–".into() } else { n.to_string() };
-            number(text, w, ink)
+            let text = if n == 0 { "–".into() } else { number(n) };
+            right(text, w, ink)
         });
         let e = row()
             .h(36.0)
@@ -869,7 +819,7 @@ fn reasons(s: &State, out: &CrmReportOutput, width: f32) -> El {
         let name = x.reason.as_deref().unwrap_or(t!("crm_day.no_reason"));
         let (count, amount) = (
             tn!("crm_day.deals", x.lost.count as usize),
-            whole(cents(x), &currency),
+            cash(cents(x), &currency),
         );
         let ink = if x.reason.is_some() { t.ink } else { t.ink3 };
         let e = col()
@@ -936,7 +886,7 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
     let sums = all.iter().filter_map(|c| {
         let its: Vec<_> = deals.iter().filter(|d| d.currency == **c).collect();
         let sum = its.iter().map(|d| d.cents.unwrap_or_default()).sum();
-        (!its.is_empty()).then(|| whole(sum, c))
+        (!its.is_empty()).then(|| cash(sum, c))
     });
     let sums: Vec<_> = sums.collect();
     let title = title_of(s, pick);
@@ -990,11 +940,6 @@ fn deal(s: &State, id: &str, n: usize, wide: bool) -> El {
     let t = &s.t;
     let Some(d) = s.db.deal(id) else { return el() };
     let stage = s.db.deal_stage(d);
-    let mark = match stage.map(|x| x.kind) {
-        Some(StageKind::Won) => ring(t, St::Done),
-        Some(StageKind::Lost) => ic(&icons::X, 14.0, t.ink3),
-        _ => ic(&icons::DEAL, 14.0, t.ink3),
-    };
     let cur = s.crm.report.sel == n;
     let mut e = row()
         .h(44.0)
@@ -1002,14 +947,14 @@ fn deal(s: &State, id: &str, n: usize, wide: bool) -> El {
         .gap(10.0)
         .items_center()
         .radius(6.0)
-        .child(row().w(16.0).justify_center().child(mark));
+        .children(stage.and_then(|x| stage_ring(s, x)));
     if cur {
         e = e.fill(t.cursor);
     }
     let day = d.close_on.map(|d| s.say_day(d));
     let below = [stage.map(|x| x.name.to_string()), day];
     let below: Vec<_> = below.into_iter().flatten().collect();
-    let amount = d.cents.map_or("–".into(), |c| whole(c, &d.currency));
+    let amount = d.cents.map_or("–".into(), |c| cash(c, &d.currency));
     let mut e = e.child(
         col()
             .grow(1.0)

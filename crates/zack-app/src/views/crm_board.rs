@@ -1,13 +1,17 @@
 //! Records as cards. Deals have a column for each stage, contacts and companies one for each step of
 //! the relationship.
-use super::crm_table::{act, held, is_late, pick, stage_ring};
+use super::crm::stage_ring;
+use super::crm_table::{act, held, is_late, pick};
 use super::issues::{blank_card, clamp, columns};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::State;
-use crate::state::crm_lists::entry::{self, brief_cash, cash, day_words, field_name, option_name};
+use crate::state::crm_field::{
+    brief_cash, cash, name as field_name, option as option_name, points_at,
+};
+use crate::state::crm_lists::entry;
 use crate::state::crm_lists::{Aim, Column, Do, List, Sum, currency_of, on_cards, only};
 use crate::state::crm_rules::now;
 use rune::{El, GrowthSpec, Tx, col, el, row};
@@ -65,7 +69,7 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32, tall: bo
         column: to.clone(),
         beside: None,
     });
-    let mark = stage.map(|x| stage_ring(s, x));
+    let mark = stage.and_then(|x| stage_ring(s, x));
     let sum = added(&c.sums, |x| x.cents);
     let fold = on(act(Do::Fold(c.key.clone())));
     if folded {
@@ -78,7 +82,7 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32, tall: bo
             .hover_fill(t.hover)
             .children(mark)
             .child(cut(&name, META_M, t.ink2).max_w(RAIL - 4.0))
-            .child(txt(count.to_string(), num(BODY), t.ink3))
+            .child(txt(zack_i18n::number(count), num(BODY), t.ink3))
             .child(ic(&icons::CHEV, 14.0, t.ink3))
             .self_start()
             .role("button")
@@ -96,7 +100,7 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32, tall: bo
         .items_center()
         .children(mark)
         .child(cut(&name, MEDIUM, t.ink2))
-        .child(txt(count.to_string(), num(BODY), t.ink3));
+        .child(txt(zack_i18n::number(count), num(BODY), t.ink3));
     if folds {
         top = top.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
     }
@@ -215,7 +219,7 @@ fn chips(s: &State, record: Record<'_>, chosen: &[String]) -> Option<El> {
                     .collect()
             }
             Is::Ids(all) => {
-                let name = |id: &Id| entry::points_at(&s.db, Points::Label, *id);
+                let name = |id: &Id| points_at(&s.db, Points::Label, *id);
                 let all = all.iter();
                 all.filter_map(|id| Some((id.to_string(), name(id)?)))
                     .collect()
@@ -305,7 +309,7 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -
         if let Some(day) = d.close_on {
             let late = is_late(s, record, "close_on", day);
             let ink = if late { t.needs.ink } else { t.ink3 };
-            let words = day_words(day, s.today());
+            let words = s.say_day(day);
             let e = row().gap(5.0).items_center();
             let e = e
                 .child(ic(&icons::CALENDAR, 13.0, ink))
@@ -336,7 +340,7 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -
         };
         let day = next.day.map(|d| {
             let ink = if d < s.today() { t.needs.ink } else { t.ink3 };
-            txt(day_words(d, s.today()), num(META), ink)
+            txt(s.say_day(d), num(META), ink)
         });
         let open = entry::open_tasks(&s.db, id);
         let more = open.saturating_sub(usize::from(next.task.is_some()));

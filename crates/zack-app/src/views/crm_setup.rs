@@ -1,14 +1,15 @@
 //! Own fields, pipelines and what holds for all customers of a team, as a page of the settings.
 use super::Room;
+use super::crm::{picker, stage_ring};
 use super::issues::{TIGHT, lifts};
 use super::overlays::{dialog, foot, leave};
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::crm::CrmAct;
+use crate::state::crm_field::{cash, kind_names, name as field_name, read_cash, sign, stage_glyph};
 use crate::state::crm_setup::{
-    self, ActionForm, Do, Part, Sheet, Tab, cents, holds, known_name, own_fields, stage_homes,
-    stage_stays, type_name,
+    self, ActionForm, Do, Part, Sheet, Tab, holds, own_fields, stage_homes, stage_stays, type_name,
 };
 use crate::state::{Act, State};
 use crate::theme::Tokens;
@@ -149,14 +150,6 @@ fn line(s: &State, key: String, name: &str, body: El, open: Do) -> El {
 
 // ── Fields ─────────────────────────────────────────────────────────────────
 
-fn kind_name(kind: CrmKind) -> &'static str {
-    match kind {
-        CrmKind::Contact => t!("crm_app.contacts"),
-        CrmKind::Company => t!("crm_app.companies"),
-        CrmKind::Deal => t!("crm_app.deals"),
-        CrmKind::Task => t!("crm_app.tasks"),
-    }
-}
 /// "Choice: Kiosk, Tablet" for a field.
 fn says(f: &Field) -> String {
     let kind = type_name(holds(f.r#type));
@@ -174,7 +167,7 @@ fn fields(s: &State, narrow: bool) -> Vec<El> {
     let t = &s.t;
     let x = &s.crm.setup;
     let kinds = [CrmKind::Contact, CrmKind::Company, CrmKind::Deal];
-    let kinds = kinds.map(|k| (None, kind_name(k).to_string(), x.of() == k, act(Do::Of(k))));
+    let kinds = kinds.map(|k| (None, kind_names(k).to_string(), x.of() == k, act(Do::Of(k))));
     let kinds = segment(t, t!("crm_day.fields_of"), kinds.into());
     let new = s
         .sets_up()
@@ -255,7 +248,7 @@ fn fields(s: &State, narrow: bool) -> Vec<El> {
     out.push(focusable(fold, t));
     if x.builtin {
         let all = own.into_iter();
-        out.extend(all.map(|f| quiet(t, &known_name(f), type_name(f.holds()).into(), None)));
+        out.extend(all.map(|f| quiet(t, field_name(f), type_name(f.holds()).into(), None)));
     }
     out
 }
@@ -274,14 +267,6 @@ fn quiet(t: &Tokens, name: &str, text: String, end: Option<El>) -> El {
 
 // ── Pipelines ──────────────────────────────────────────────────────────────
 
-fn stage_icon(t: &Tokens, kind: StageKind) -> El {
-    let e = match kind {
-        StageKind::Open => ring(t, St::Todo),
-        StageKind::Won => ring(t, St::Done),
-        StageKind::Lost => ic(&icons::X, 14.0, t.ink3),
-    };
-    row().w(16.0).justify_center().child(e)
-}
 fn stage_kind(kind: StageKind) -> &'static str {
     match kind {
         StageKind::Open => t!("crm_rules.state_open"),
@@ -338,7 +323,7 @@ fn stage(s: &State, all: &[(String, String, Holds)], x: &DealStage) -> El {
     let body = row()
         .gap(10.0)
         .items_center()
-        .child(stage_icon(t, x.kind))
+        .children(stage_ring(s, x))
         .child(
             col()
                 .grow(1.0)
@@ -480,14 +465,10 @@ fn goal(s: &State, id: Id, edit: &TextEdit) -> Option<El> {
         field(t, input, edit.focused)
             .min_h(30.0)
             .w(168.0)
-            .child(txt(currency, META, t.ink3))
+            .child(txt(sign(&currency).to_owned(), META, t.ink3))
     } else {
-        let amount = cents(&edit.text).unwrap_or_default();
-        txt(
-            super::crm_report::whole(amount, &currency),
-            num(BODY),
-            t.ink2,
-        )
+        let cents = read_cash(&edit.text).map_or(0, |c| c.0);
+        txt(cash(cents, &currency), num(BODY), t.ink2)
     };
     let e = row()
         .min_h(44.0)
@@ -566,25 +547,8 @@ fn general(s: &State) -> Vec<El> {
 
 // ── Dialogs ────────────────────────────────────────────────────────────────
 
-/// A button that opens a menu and says what is chosen.
 fn chooser(t: &Tokens, key: &str, name: &str, text: &str, a: Do) -> El {
-    let e = row()
-        .key(key.to_string())
-        .h(30.0)
-        .px(10.0)
-        .gap(6.0)
-        .items_center()
-        .radius(6.0)
-        .fill(t.control)
-        .border(1.0, t.line2)
-        .hover_fill(t.hover)
-        .max_w_full()
-        .child(cut(text, BODY, t.ink))
-        .child(ic(&icons::DOWN, 12.0, t.ink3))
-        .role("button")
-        .label(format!("{name}: {text}"))
-        .on_press(on(act(a)));
-    focusable(e, t)
+    picker(t, key.into(), None, text, act(a)).label(format!("{name}: {text}"))
 }
 /// A name above what belongs to it.
 fn labeled(t: &Tokens, name: &str, body: El) -> El {
@@ -824,7 +788,7 @@ fn stage_form(s: &State, size: (f32, f32)) -> El {
         Some(text) => row()
             .gap(8.0)
             .items_center()
-            .child(stage_icon(t, kind))
+            .children(glyph(s, &stage_glyph(kind, 0)))
             .child(para(text, BODY, t.ink2).grow(1.0).w(0.0)),
         None => {
             let one = |k| (None, stage_kind(k).to_string(), kind == k, act(Do::Kind(k)));
@@ -931,7 +895,7 @@ fn action(s: &State, n: usize, a: &ActionForm) -> El {
                 .on_edit(move |s: &mut State| s.crm.setup.action(n, true))
                 .on_submit(on(act(Do::SaveStage)));
             let who = name(to).unwrap_or_else(|| t!("crm_day.owner_of_deal").into());
-            let kind = crate::state::crm_tasks::kind_name(*task);
+            let kind = crate::state::crm_record::task_name(*task);
             let more = row()
                 .flex_wrap()
                 .gap(8.0)
@@ -1002,6 +966,8 @@ fn move_deals(s: &State, size: (f32, f32)) -> El {
     let name = f.name.text.trim();
     let homes = stage_homes(s).into_iter().map(|(id, name)| {
         let on_ = f.to == Some(id);
+        let mut all = s.db.pipelines.iter().flat_map(|p| &p.stages);
+        let stage = all.find(|x| x.id == id);
         let e = row()
             .key(format!("home-{id}"))
             .h(36.0)
@@ -1010,7 +976,7 @@ fn move_deals(s: &State, size: (f32, f32)) -> El {
             .items_center()
             .radius(6.0)
             .hover_fill(t.hover)
-            .child(stage_icon(t, f.kind.unwrap_or(StageKind::Open)))
+            .children(stage.and_then(|x| stage_ring(s, x)))
             .child(cut(&*name, BODY, t.ink).grow(1.0).w(0.0).min_w(0.0))
             .children(on_.then(|| tick(t)))
             .role("radio")

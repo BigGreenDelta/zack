@@ -1,17 +1,18 @@
 //! Everything from another program, once. Two ways in, one page that shows what will happen, one
 //! button, and all of it can be taken back.
 use super::Room;
+use super::crm::{callout, copy_it, picker};
 use super::overlays::{dialog, foot, leave};
 use super::widgets::*;
 use crate::icons;
 use crate::state::crm_import::{
     Do, HOST, RIGHTS, Sheet, Table, choose, column_key, does, glyph, kind_name, percent,
 };
-use crate::state::{Act, Screen, State, ToastAct};
+use crate::state::{Act, Screen, State};
 use crate::theme::Tokens;
 use rune::{El, Tx, col, el, row};
 use std::path::PathBuf;
-use zack_i18n::worded;
+use zack_i18n::{number, worded};
 use zack_proto::{
     CrmKind, ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep,
 };
@@ -153,21 +154,7 @@ fn failed(s: &State) -> Option<El> {
             does(Do::Again),
         )
     });
-    Some(callout(t, why, again).key("bring-failed"))
-}
-fn callout(t: &Tokens, words: String, more: Option<El>) -> El {
-    row()
-        .px(12.0)
-        .py(8.0)
-        .gap(10.0)
-        .items_center()
-        .radius(8.0)
-        .border(1.0, t.line2)
-        .fill(t.field)
-        .child(ic(&icons::WARN, 14.0, t.needs.ink))
-        .child(para(words, BODY, t.ink).grow(1.0).w(0.0).min_w(0.0))
-        .children(more)
-        .role("status")
+    Some(callout(t, ic(&icons::WARN, 14.0, t.needs.ink), &why, again).key("bring-failed"))
 }
 /// A button for the one thing to do here. It waits, faded, until it can.
 fn act_button(t: &Tokens, label: &str, ready: bool, act: Act) -> El {
@@ -220,13 +207,6 @@ fn todo(t: &Tokens, n: u32, words: &str, more: Vec<El>) -> El {
             .child(para(words, BODY, t.ink).w_full())
             .children(more),
     )
-}
-/// Puts the words into the clipboard and says so.
-fn copy_it(words: String) -> impl Fn(&mut State, &mut Tx) + 'static {
-    move |s, tx| {
-        tx.copy(words.clone());
-        s.say(t!("crm_bring.copied"), ToastAct::None);
-    }
 }
 /// A word to copy, as it stands in the other program.
 fn copy(s: &State, words: &str) -> El {
@@ -436,24 +416,9 @@ fn file(s: &State, n: usize, f: &Table) -> El {
         Some(of) => (glyph(of), kind_name(of)),
         None => (&icons::WARN, t!("crm_bring.what_is_in_it")),
     };
-    let what = {
-        let e = row()
-            .key(format!("bring-kind-{n}"))
-            .h(24.0)
-            .px(8.0)
-            .gap(6.0)
-            .items_center()
-            .radius(6.0)
-            .border(1.0, t.line2)
-            .hover_fill(t.hover)
-            .child(ic(icon, 12.0, t.ink2))
-            .child(txt(what, META_M, t.ink))
-            .child(ic(&icons::DOWN, 12.0, t.ink3))
-            .role("button")
-            .label(what)
-            .on_press(on(does(Do::PickKind(n))));
-        focusable(e, t)
-    };
+    let icon = ic(icon, 12.0, t.ink2);
+    let key = format!("bring-kind-{n}");
+    let what = picker(t, key, Some(icon), what, does(Do::PickKind(n)));
     let name = col()
         .grow(1.0)
         .w(0.0)
@@ -495,7 +460,7 @@ fn state_name(state: ImportState) -> &'static str {
 }
 /// What a run holds, in a few words: "120 contacts, 30 companies".
 fn holds(run: &ImportRun) -> String {
-    let of = |c: &zack_proto::ImportCount| format!("{} {}", c.all, kind_name(c.of));
+    let of = |c: &zack_proto::ImportCount| format!("{} {}", number(c.all), kind_name(c.of));
     let records = |c: &&zack_proto::ImportCount| {
         c.all > 0 && !matches!(c.of, ImportKind::Field | ImportKind::Pipeline)
     };
@@ -581,7 +546,7 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
     let waits = run
         .waits
         .clone()
-        .map(|w| callout(t, w, None).key("bring-waits"));
+        .map(|w| callout(t, ic(&icons::WARN, 14.0, t.needs.ink), &w, None).key("bring-waits"));
     let bottom = |all: Vec<El>| row().gap(8.0).items_center().flex_wrap().children(all);
     let under = source_name(run);
     let mut all = vec![];
@@ -589,7 +554,11 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
         ImportState::Reading => {
             let (title, far) = match s.crm.import.uploading() {
                 Some((done, lines)) => (
-                    t!("crm_bring.sending", done = done, all = lines),
+                    t!(
+                        "crm_bring.sending",
+                        done = number(done),
+                        all = number(lines)
+                    ),
                     (lines > 0).then(|| (done * 100 / lines) as u32),
                 ),
                 None => (t!("crm_bring.reading_title").to_owned(), percent(run)),
@@ -731,7 +700,7 @@ fn counts(s: &State, run: &ImportRun, shows: Shows, narrow: bool) -> Option<El> 
                 let words = values(c).into_iter().zip(cols);
                 let words: Vec<String> = words
                     .filter(|(n, _)| *n > 0 || matches!(shows, Shows::Progress))
-                    .map(|(n, c)| format!("{c}: {n}"))
+                    .map(|(n, c)| format!("{c}: {}", number(n)))
                     .collect();
                 col()
                     .py(8.0)
@@ -742,17 +711,12 @@ fn counts(s: &State, run: &ImportRun, shows: Shows, narrow: bool) -> Option<El> 
                     .child(para(words.join(" · "), num(META), t.ink2).pl(22.0))
             }
             false => {
-                let cells = values(c).into_iter().enumerate();
-                let last = cols.len() - 1;
                 table_row(t)
                     .h(36.0)
                     .child(cell(0.0, name))
-                    .children(cells.map(|(i, n)| {
-                        let e = cell(wide, row().child(txt(n.to_string(), num(BODY), ink(n))));
-                        match i == last {
-                            true => e.pr(0.0).justify_end(),
-                            false => e,
-                        }
+                    .children(values(c).into_iter().map(|n| {
+                        let n_ = txt(number(n), num(BODY), ink(n));
+                        cell(wide, row().child(n_)).pr(0.0).justify_end()
                     }))
             }
         };
@@ -772,25 +736,6 @@ fn order(of: ImportKind) -> u8 {
     }
 }
 
-/// A button that says what is chosen and opens the other choices.
-fn picker(t: &Tokens, key: String, words: &str, label: String, act: Act) -> El {
-    let e = row()
-        .key(key)
-        .h(26.0)
-        .px(8.0)
-        .gap(6.0)
-        .items_center()
-        .radius(6.0)
-        .border(1.0, t.line2)
-        .hover_fill(t.hover)
-        .max_w_full()
-        .child(cut(words, META_M, t.ink))
-        .child(ic(&icons::DOWN, 12.0, t.ink3))
-        .role("button")
-        .label(label)
-        .on_press(on(act));
-    focusable(e, t)
-}
 /// Who the people of the other program are here.
 fn people(s: &State, run: &ImportRun, narrow: bool) -> Option<El> {
     let t = &s.t;
@@ -803,13 +748,8 @@ fn people(s: &State, run: &ImportRun, narrow: bool) -> Option<El> {
         let words = here.unwrap_or_else(|| t!("crm_bring.nobody").into());
         let label = t!("crm_bring.person_is", name = p.name, here = words);
         let key = format!("bring-person-{}", p.outside);
-        let pick = picker(
-            t,
-            key,
-            &words,
-            label,
-            does(Do::PickPerson(p.outside.clone())),
-        );
+        let act = does(Do::PickPerson(p.outside.clone()));
+        let pick = picker(t, key, None, &words, act).label(label);
         let mail = p.email.clone().unwrap_or_default();
         let owns = tn!("crm_bring.records", p.records as usize);
         let under = match (mail.is_empty(), narrow) {
@@ -898,13 +838,8 @@ fn column(s: &State, c: &ImportColumn, narrow: bool) -> El {
     let samples = samples.cloned().collect::<Vec<_>>().join(" · ");
     let guessed = (c.guessed == Some(true)).then(|| tag(t, t!("crm_bring.guessed")));
     let label = t!("crm_bring.goes_to", column = c.column, field = to);
-    let pick = picker(
-        t,
-        column_key(c.of, &c.column),
-        &to,
-        label,
-        does(Do::PickColumn(c.of, c.column.clone())),
-    );
+    let act = does(Do::PickColumn(c.of, c.column.clone()));
+    let pick = picker(t, column_key(c.of, &c.column), None, &to, act).label(label);
     let name = cut(&c.column, MEDIUM, t.ink).help_when_truncated(c.column.clone());
     let samples = cut(samples, META, t.ink3);
     let line = match narrow {

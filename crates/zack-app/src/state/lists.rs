@@ -1399,7 +1399,7 @@ impl State {
         self.view = id;
         self.screen = Screen::Issues;
         self.proj = None;
-        self.contacts.leave();
+        self.contacts.on = false;
         self.open = None;
         self.ov = None;
         self.cur = self.first();

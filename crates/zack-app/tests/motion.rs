@@ -3,8 +3,12 @@
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::collections::HashMap;
 use zack_app::model::{St, Stage};
+use zack_app::state::contacts::ContactAct;
+use zack_app::state::crm::CrmAct;
+use zack_app::state::crm_lists::Do as List;
 use zack_app::state::{Act, Screen, State};
 use zack_app::{keys, views};
+use zack_proto::CrmLayout;
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -53,7 +57,9 @@ impl Ui {
             tx.instant();
             let project = s.db.contacts[0].project.clone();
             (s.screen, s.proj) = (Screen::Projects, Some(project));
-            (s.contacts.on, s.contacts.board) = (true, board);
+            s.run(Act::Contact(ContactAct::Tab(true)), tx);
+            let to = if board { CrmLayout::Board } else { CrmLayout::List };
+            s.run(Act::Crm(CrmAct::Lists(List::Layout(to))), tx);
         });
         self.0.frame(DT);
         self.settle();
@@ -354,7 +360,7 @@ fn a_dragged_card_leaves_a_hollow_and_keeps_the_cursor() {
             let first = |st| all.iter().find(|i| i.st == st && !i.draft).unwrap();
             (first(St::Working).id.clone(), first(St::Todo).id.clone())
         };
-        let card = |id: &str| format!("{}-{id}", if contacts { "contact" } else { "row" });
+        let card = |id: &str| format!("{}-{id}", if contacts { "crm" } else { "row" });
         // A contact sits in a row that has the same key, so the faintest of them counts.
         let see = |ui: &Ui| {
             let all = ui.0.elements();
@@ -372,11 +378,11 @@ fn a_dragged_card_leaves_a_hollow_and_keeps_the_cursor() {
             ui.0.frame(DT);
         }
         let cur = if contacts {
-            &ui.0.state.contacts.cur
+            ui.0.state.crm_cur()
         } else {
             &ui.0.state.cur
         };
-        assert_eq!(cur, &own, "the cursor went to what the card passes");
+        assert_eq!(cur, own, "the cursor went to what the card passes");
         assert_eq!(see(&ui), Some(0.4), "{own} leaves no hollow");
         ui.send(Key::Escape);
         ui.0.pointer_up(tx, ty);

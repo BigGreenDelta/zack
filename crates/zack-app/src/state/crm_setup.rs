@@ -4,12 +4,13 @@
 //! A field and a stage are changed in a dialog and saved as a whole. Order, names and goals change
 //! where they stand.
 use super::crm::{Field, SetUp};
+use super::crm_field::{name as field_name, number, read_cash, value as value_of};
 use super::*;
 use crate::sync::No;
 use rune::KeyEvent;
 use zack_proto::{
     DealStage, FieldOption, FieldType, FieldValue, Goal, Money, Short, StageAction, StageKind,
-    crm_fields::{self, Holds, Known, Points},
+    crm_fields::{self, Holds, Points},
     is_field_key,
 };
 
@@ -197,20 +198,6 @@ impl Local {
     }
 }
 
-/// The words of a field that every team has, by the key of its name.
-pub fn word(key: &str) -> &'static str {
-    use zack_i18n::{I18N, KEYS, Key};
-    match KEYS.contains(&key) {
-        true => I18N.text_in(zack_i18n::now(), Key::named(KEYS, key)),
-        false => "",
-    }
-}
-pub fn known_name(field: &Known) -> String {
-    match field {
-        Known::Builtin(b) => word(b.word).into(),
-        Known::Own(f) => f.name.clone(),
-    }
-}
 pub fn type_name(of: Holds) -> &'static str {
     match of {
         Holds::Text => t!("crm_day.type_text"),
@@ -302,40 +289,9 @@ fn key_for(name: &str, taken: &[&str]) -> String {
     let next = (2..).map(|n| format!("{key}_{n}"));
     next.into_iter().find(|k| free(k)).unwrap_or(key)
 }
-/// "25.000", "25000", "25,000.50" in cents.
-pub fn cents(text: &str) -> Option<i64> {
-    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let (whole, part) = match text.rfind([',', '.']) {
-        // Two digits behind the last sign are cents, three are thousands.
-        Some(n) if text.len() - n - 1 <= 2 => (&text[..n], &text[n + 1..]),
-        _ => (&*text, ""),
-    };
-    let whole = whole.replace([',', '.'], "");
-    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if whole.is_empty() || !digits(&whole) || !digits(part) || whole.len() > 12 {
-        return None;
-    }
-    let part: i64 = format!("{part:0<2}").parse().ok()?;
-    Some(whole.parse::<i64>().ok()? * 100 + part)
-}
+/// An amount in a field that has its currency beside it.
 fn amount(cents: i64) -> String {
-    let (group, point) = if zack_i18n::now() == 0 {
-        (',', '.')
-    } else {
-        ('.', ',')
-    };
-    let digits = (cents / 100).to_string();
-    let mut text = String::new();
-    for (n, c) in digits.chars().enumerate() {
-        if n > 0 && (digits.len() - n).is_multiple_of(3) {
-            text.push(group);
-        }
-        text.push(c);
-    }
-    match cents % 100 {
-        0 => text,
-        rest => format!("{text}{point}{rest:02}"),
-    }
+    number(cents as f64 / 100.0)
 }
 
 impl State {
@@ -357,7 +313,7 @@ impl State {
         let all = all
             .iter()
             .filter(|f| f.edits() && !FIXED.contains(&&*f.name()));
-        all.map(|f| (f.name().into_owned(), known_name(f), f.holds()))
+        all.map(|f| (f.name().into_owned(), field_name(f).to_owned(), f.holds()))
             .collect()
     }
     /// Those that it can fill in by itself, as long as a window can ask for the value.
@@ -374,31 +330,13 @@ impl State {
     }
     /// What can be chosen for a field of a deal: the value and its name.
     pub fn set_choices(&self, name: &str) -> Vec<(FieldValue, String)> {
-        let text = |s: &str| FieldValue::Text(Short::new(s).unwrap_or_default());
-        let own: Vec<zack_proto::Field> = self.db.fields.iter().map(|f| f.is.clone()).collect();
+        let own = self.record_fields(CrmKind::Deal);
         let Some(field) = crm_fields::find(CrmKind::Deal, name, &own) else {
             return vec![];
         };
-        match (field.holds(), &field) {
-            (Holds::Yesno, _) => vec![
-                (FieldValue::Yesno(true), t!("crm_day.yes").into()),
-                (FieldValue::Yesno(false), t!("crm_day.no").into()),
-            ],
-            (Holds::One(Points::Person), _) => self
-                .people()
-                .map(|w| (text(&self.wire_person(&w.id).to_string()), w.name.clone()))
-                .collect(),
-            (Holds::Choice, Known::Own(f)) => {
-                let all = f.options.iter().flatten();
-                all.map(|o| (text(&o.key), o.name.to_string())).collect()
-            }
-            (Holds::Choice, Known::Builtin(b)) => {
-                let all = b.options.iter();
-                all.map(|o| (text(o), word(&format!("{}_{o}", b.word)).into()))
-                    .collect()
-            }
-            _ => vec![],
-        }
+        let all = self.field_choices(&field, &Value::Null, false).into_iter();
+        all.filter_map(|c| Some((serde_json::from_value(c.value).ok()?, c.text)))
+            .collect()
     }
     fn people(&self) -> impl Iterator<Item = &Who> {
         self.db.who.iter().filter(|w| w.human && !w.gone)
@@ -944,14 +882,10 @@ fn read_action(s: &State, action: &StageAction) -> ActionForm {
         },
         StageAction::Tell { who } => ActionForm::Tell(Some(*who)),
         StageAction::Set { field, value } => {
-            let holds = s.stage_sets().into_iter().find(|f| *f.0 == **field);
-            let money = holds.is_some_and(|f| f.2 == Holds::Money);
-            let text = match value {
-                FieldValue::Number(n) if money => amount(*n as i64),
-                FieldValue::Number(n) => n.to_string(),
-                FieldValue::Text(t) => t.to_string(),
-                _ => String::new(),
-            };
+            let own = s.record_fields(CrmKind::Deal);
+            let known = crm_fields::find(CrmKind::Deal, field, &own);
+            let typed = |f| s.field_typed(&f, &json!(value), &Value::Null);
+            let text = known.map_or(String::new(), typed);
             ActionForm::Set {
                 field: field.to_string(),
                 value: Some(value.clone()),
@@ -989,15 +923,13 @@ fn write_action(s: &State, action: &ActionForm) -> Result<StageAction, String> {
                 .into_iter()
                 .find(|f| f.0 == *field)
                 .ok_or(t!("crm_day.choose_a_field"))?;
-            let typed = text.text.trim();
-            let number = || typed.replace(',', ".").parse::<f64>().ok();
+            let own = s.record_fields(CrmKind::Deal);
+            let known = crm_fields::find(CrmKind::Deal, &name, &own);
+            let read = |f| s.field_read(&f, &text.text).ok();
             let value = match holds {
                 Holds::Yesno | Holds::Choice | Holds::One(_) => value.clone(),
-                Holds::Money => cents(typed).map(|c| FieldValue::Number(c as f64)),
-                Holds::Number | Holds::Percent => number().map(FieldValue::Number),
-                _ => Short::new(typed)
-                    .filter(|t| !t.is_empty())
-                    .map(FieldValue::Text),
+                _ => (known.and_then(read))
+                    .and_then(|new| serde_json::from_value(value_of(&new, &name).clone()).ok()),
             };
             Ok(StageAction::Set {
                 field: Short::new(&name).unwrap_or_default(),
@@ -1027,8 +959,8 @@ fn part_menu(s: &mut State, n: usize, part: Part) {
         }
         (Part::Kind, ActionForm::Task { task, .. }) => {
             for kind in [TaskKind::Call, TaskKind::Email, TaskKind::Todo] {
-                let glyph = Glyph::Icon(crm_tasks::kind_icon(kind));
-                let name = crm_tasks::kind_name(kind);
+                let glyph = Glyph::Icon(crm_record::task_icon(kind));
+                let name = crm_record::task_name(kind);
                 items.push(item(glyph, name, *task == kind, pick(json!(kind))));
             }
         }
@@ -1442,8 +1374,8 @@ pub(super) fn commit(s: &mut State) {
         }
         let money = match text {
             "" => None,
-            text => match cents(text) {
-                Some(cents) => (cents > 0).then_some(cents),
+            text => match read_cash(text).filter(|c| c.0 >= 0) {
+                Some((cents, _)) => (cents > 0).then_some(cents),
                 None => {
                     wrong = true;
                     continue;
@@ -1496,27 +1428,6 @@ mod tests {
         assert_eq!(key_for("日本", &[]), "f");
         for name in ["Vertrag bis", "3 Läden", "日本", "_x"] {
             assert!(is_field_key(&key_for(name, &[])), "{name}");
-        }
-    }
-    #[test]
-    fn an_amount_reads_as_people_write_it() {
-        let all = [
-            ("25000", Some(2_500_000)),
-            ("25.000", Some(2_500_000)),
-            ("25,000.50", Some(2_500_050)),
-            ("25.000,5", Some(2_500_050)),
-            ("12 500", Some(1_250_000)),
-            ("0", Some(0)),
-            ("", None),
-            ("many", None),
-            ("-5", None),
-        ];
-        for (text, is) in all {
-            assert_eq!(cents(text), is, "{text}");
-        }
-        // What the page shows reads as the same again.
-        for n in [0, 5, 99_900, 100_000, 2_500_050, 123_456_789] {
-            assert_eq!(cents(&amount(n)), Some(n), "{}", amount(n));
         }
     }
 }

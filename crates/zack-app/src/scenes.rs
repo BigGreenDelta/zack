@@ -586,10 +586,13 @@ fn filtered(s: &mut State, to: Screen, rules: Rules, acts: impl IntoIterator<Ite
     crm_rules::put(s, of, rules);
     at(s, acts.into_iter().map(Act::from));
 }
-fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
-    at(s, [Act::OpenProject("checkout".into())]);
-    let acts = [ContactAct::Tab(true)].into_iter().chain(acts);
-    at(s, acts.map(Act::Contact));
+fn contacts(s: &mut State, acts: impl IntoIterator<Item = CrmAct>) {
+    let project = Act::OpenProject("checkout".into());
+    at(s, [project, Act::Contact(ContactAct::Tab(true))]);
+    at(s, acts.into_iter().map(Act::Crm));
+}
+fn lena() -> CrmAct {
+    CrmAct::Peek(RecordId::new(CrmKind::Contact, "lena"))
 }
 /// All issues, arranged like this.
 fn lists(s: &mut State, t: Theme, acts: impl IntoIterator<Item = Act>) {
@@ -1465,7 +1468,7 @@ pub static SCENES: &[Scene] = &[
         }
     }),
     ("speak-writing", |s| {
-        contacts(s, [ContactAct::Open("lena".into())]);
+        contacts(s, [lena()]);
         s.speech.now = Now::Writing(Field::Note("lena".into()));
     }),
     ("speak-page", |s| {
@@ -1974,8 +1977,10 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Deals), Act::Crm(CrmAct::Peek(on))]);
     }),
     ("contacts-list", |s| contacts(s, [])),
-    ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
+    ("contacts-board", |s| {
+        contacts(s, [CrmAct::Lists(List::Layout(CrmLayout::Board))])
+    }),
     ("contacts-open", |s| {
-        contacts(s, [ContactAct::Open("lena".into())])
+        contacts(s, [lena()])
     }),
 ];

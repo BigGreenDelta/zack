@@ -862,11 +862,6 @@ fn approve(s: &State, i: &Issue) -> El {
 
 /// A folded column, wide enough for "Verloren".
 const RAIL: f32 = 58.0;
-/// The room for a title on a card: the same shares as the layout below, so it can be cut between
-/// words before it is drawn.
-pub(super) fn title_width(width: f32, columns: usize, rail: bool) -> f32 {
-    share(width, columns, usize::from(rail)) - 8.0 - 28.0
-}
 pub(super) fn columns(key: &str) -> El {
     row()
         .key(key)
