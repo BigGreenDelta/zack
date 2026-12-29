@@ -158,7 +158,7 @@ fn state_of(c: &Computer) -> &'static str {
         (Stop::Asked, true) => "Removed, has not looked since",
         _ if c.closed => "Closed",
         _ if c.online && c.agents_allowed && c.screen.on => {
-            "On, agents may work there and ask for its screen"
+            t!("screens.on_for_agents")
         }
         _ if c.online && c.agents_allowed => "On, agents may work there",
         _ if c.online => "On, no agents",

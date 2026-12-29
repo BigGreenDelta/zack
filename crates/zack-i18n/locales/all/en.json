@@ -1390,6 +1390,7 @@
   "screens.no": "No",
   "screens.off": "Off",
   "screens.on": "On",
+  "screens.on_for_agents": "On, agents may work there and ask for its screen",
   "screens.one_hour": "1 hour",
   "screens.only_after_your_yes": "They could look at this screen, click and type, one job at a time and only after your yes.",
   "screens.others_need_agents_on": "Each job asks you first. Agents on your other computers cannot ask yet: run zack computer agents on in a terminal here.",

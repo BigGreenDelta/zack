@@ -1390,6 +1390,7 @@
   "screens.no": "Nein",
   "screens.off": "Aus",
   "screens.on": "An",
+  "screens.on_for_agents": "An, Agents dürfen dort arbeiten und nach dem Bildschirm fragen",
   "screens.one_hour": "1 Stunde",
   "screens.only_after_your_yes": "Sie könnten diesen Bildschirm sehen, klicken und tippen, immer nur für eine Aufgabe und erst nach deinem Ja.",
   "screens.others_need_agents_on": "Jede Aufgabe fragt dich zuerst. Agents auf deinen anderen Rechnern können noch nicht fragen: Führ hier in einem Terminal zack computer agents on aus.",

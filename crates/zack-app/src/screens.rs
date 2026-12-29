@@ -147,7 +147,7 @@ fn run(word: &Value) -> Result<String, String> {
         false => {
             let why = text(&done.stderr);
             let last = why.lines().next_back().unwrap_or_default();
-            Err(last.trim_start_matches("Error: ").to_owned())
+            Err(last.trim_start_matches("Error:").trim_start().to_owned())
         }
     }
 }
