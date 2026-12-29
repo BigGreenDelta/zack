@@ -64,6 +64,12 @@ fn view(row: &PgRow) -> Result<View, ErrorCode> {
         layout: row.code("layout")?,
         visibility: row.code("visibility")?,
         owner: row.get("owner_id"),
+        icon: row.get("icon"),
+        display: row.document("display")?,
+        archived: row
+            .get::<Option<Time>, _>("archived_at")
+            .is_some()
+            .then_some(true),
     })
 }
 
@@ -180,7 +186,7 @@ pub(crate) async fn views(
     ids: &[Id],
 ) -> Result<Vec<View>, ErrorCode> {
     sqlx::query(
-        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL
+        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2)
            AND (visibility='workspace' OR owner_id=$3 OR ($5 AND owner_id=$4)) ORDER BY id",
     )
     .bind(viewer.workspace)
@@ -203,7 +209,7 @@ pub(crate) async fn stored_views(
     ids: &[Id],
 ) -> Result<Vec<View>, ErrorCode> {
     let sql =
-        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL";
+        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2)";
     let rows = rows_by_id(tx, workspace, ids, sql).await?;
     rows.iter().map(view).collect()
 }
@@ -611,6 +617,16 @@ pub async fn view_save(
     input: ViewSaveInput,
 ) -> Result<ViewSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
+    if input
+        .icon
+        .as_ref()
+        .is_some_and(|i| i.is_empty() || i.len() > 40)
+    {
+        return Err(wrong("icon"));
+    }
+    if !viewer.human && input.archived == Some(true) {
+        return Err(Forbidden);
+    }
     let taken: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM saved_views WHERE workspace_id=$1 AND id=$2)",
     )
@@ -639,9 +655,10 @@ pub async fn view_save(
         }
     }
     let row = sqlx::query(
-        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility) VALUES($1,$2,$3,$4,$5,$6,$7)
+        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,filter=excluded.filter,layout=excluded.layout,
-           visibility=excluded.visibility,rev=saved_views.rev+1,updated_at=now() RETURNING *",
+           visibility=excluded.visibility,icon=excluded.icon,display=excluded.display,archived_at=excluded.archived_at,rev=saved_views.rev+1,updated_at=now() RETURNING *",
     )
     .bind(viewer.workspace)
     .bind(input.id)
@@ -650,6 +667,9 @@ pub async fn view_save(
     .bind(json(&input.filter)?)
     .bind(wire(&input.layout))
     .bind(wire(&input.visibility))
+    .bind(&input.icon)
+    .bind(input.display.as_ref().map(json).transpose()?)
+    .bind(input.archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

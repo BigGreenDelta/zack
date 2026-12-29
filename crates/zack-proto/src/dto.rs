@@ -469,6 +469,46 @@ pub struct View {
     pub layout: Layout,
     pub visibility: Scope,
     pub owner: Id,
+    /// The name of its picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+/// What groups or sorts issues. `manual` is the order set by hand.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    None,
+    Status,
+    Priority,
+    Assignee,
+    Project,
+    Milestone,
+    Cycle,
+    Label,
+    Parent,
+    Due,
+    Manual,
+    Newest,
+    Changed,
+    Title,
+}
+record! {
+    /// How a view shows its issues. `lanes` divides once more: rows across a board, groups inside the
+    /// groups of a list. `hidden` names columns that stay shut, such as `status:done`.
+    pub struct Display {
+        pub group: Option<By>,
+        pub lanes: Option<By>,
+        pub sort: Option<By>,
+        #[schemars(length(max = 50))]
+        pub hidden: Option<Vec<String>>,
+        pub children: Option<bool>,
+    }
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -584,7 +624,20 @@ record! {
         pub side: Option<Side>,
         /// Only what somebody could start now, or only the rest.
         pub ready: Option<bool>,
+        /// Any of these. `project` and `assignee` name exactly one.
+        pub projects: Option<Vec<Id>>,
+        pub assignees: Option<Vec<Id>>,
+        /// Open work with a due day before today, or in the next seven days.
+        pub due: Option<Soon>,
     }
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Soon {
+    Overdue,
+    Week,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -662,6 +715,7 @@ record! {
         pub planned_on: Option<Option<Date>>,
         pub renew_backlog: Option<bool>,
         pub archived: Option<bool>,
+        pub position: Option<f64>,
     }
 }
 #[derive(
@@ -740,6 +794,8 @@ issues! {
     pub updated_at: Time,
     /// Only there, as `true`, on an archived one.
     pub archived: Option<bool>,
+    // Its place in the order set by hand. Without one its number counts.
+    pub position: Option<f64>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1756,6 +1812,14 @@ pub struct ViewSaveInput {
     pub filter: Filter,
     pub layout: Layout,
     pub visibility: Scope,
+    /// Null or left out clears it, as with every field of a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 40))]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 pub type ViewSaveOutput = View;
 record! {
