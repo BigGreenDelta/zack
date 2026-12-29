@@ -1,0 +1,460 @@
+use super::*;
+
+fn part(text: &str) -> Value {
+    json!({"app":"Editor","session":"blue","part":1,"title":"Winter plans","text":text,
+        "started_at":"2026-01-02T12:00:00Z","ended_at":"2026-01-02T12:10:00Z",
+        "folder":"drafts","note":"Keep the plan","urgent":true})
+}
+
+async fn private_agent(lab: &Lab, cookie: &str) -> Device {
+    let agent = lab.connect(cookie, "Codex", "zack-cli").await;
+    lab.exec_with("UPDATE connections SET scopes=array_append(scopes,'private') WHERE workspace_id=$1 AND id=$2",
+        agent.id("connection_id")).await;
+    agent
+}
+
+#[tokio::test]
+async fn a_saved_chat_belongs_to_one_person_and_their_delegated_installations() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let agent = private_agent(&lab, &cookie).await;
+    let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
+    assert_eq!(limited.id("actor_id"), agent.id("actor_id"));
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let person = lab.connect(&other, "Zack for Mac", "zack-app").await;
+    let foreign = private_agent(&lab, &other).await;
+
+    let text = format!("Snowfall{}end", "☃".repeat(18000));
+    let input = part(&text);
+    let key = "saved-chats-first-key";
+    let add = async || agent.op(&lab, "saved.add", input.clone(), key).await;
+    let first = add().await.is(200).json();
+    assert_eq!(first, add().await.is(200).json());
+    agent
+        .op(&lab, "saved.add", part("changed"), key)
+        .await
+        .is(409);
+    let id = &first["data"]["id"];
+    let get = json!({"id":id});
+    let mark = json!({"id":id,"expected":"1","state":"skipped"});
+    for denied in [&person, &foreign, &limited] {
+        denied
+            .op(&lab, "saved.get", get.clone(), "saved-get-hidden")
+            .await
+            .is(404);
+        denied
+            .op(&lab, "saved.mark", mark.clone(), "saved-mark-hidden")
+            .await
+            .is(404);
+        let list = denied
+            .op(
+                &lab,
+                "saved.list",
+                json!({"query":"Snowfall"}),
+                "saved-list-hidden",
+            )
+            .await
+            .is(200);
+        assert_eq!(list.json()["data"]["total_count"], 0);
+        assert!(!list.body.contains("Winter plans"));
+        let events = denied
+            .op(&lab, "event.list", json!({}), "saved-events-hidden")
+            .await
+            .is(200);
+        assert!(!events.body.contains("saved.add"));
+    }
+    limited
+        .op(&lab, "saved.add", input.clone(), "saved-chat-no-grant")
+        .await
+        .is(403);
+    let own = lab
+        .browser_op(&cookie, "saved.get", &get)
+        .await
+        .is(200)
+        .json();
+    assert_eq!(own["data"]["chat"]["owner"], owner.to_string());
+    assert_eq!(own["data"]["chat"]["actor"], agent.text("actor_id"));
+    assert_eq!(own["data"]["chat"]["urgent"], true);
+    assert_eq!(own["data"]["note"], "Keep the plan");
+    let sync = agent.read(&lab, "/api/v1/sync?since=0").await.is(200);
+    assert!(!sync.body.contains("Snowfall"));
+    let args = json!({"op":"saved.get","input":get});
+    let reply = agent
+        .rpc(
+            &lab,
+            "/mcp",
+            "tools/call",
+            json!({"name":"zack_read","arguments":args}),
+        )
+        .await;
+    assert!(reply["result"].to_string().len() <= INLINE_LIMIT);
+    let compact: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let uri = compact["file"].as_str().unwrap();
+    let resource = async || {
+        agent
+            .rpc(
+                &lab,
+                "/mcp",
+                "resources/read",
+                json!({"uri":format!("{uri}?limit=262144")}),
+            )
+            .await
+    };
+    let first: Value = serde_json::from_str(
+        resource().await["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let next = json!({"id":id,"cursor":first["data"]["cursor"]});
+    let last = agent
+        .op(&lab, "saved.get", next.clone(), "saved-read-second")
+        .await
+        .is(200)
+        .json();
+    assert!(last["data"].get("cursor").is_none());
+    assert_eq!(
+        format!(
+            "{}{}",
+            first["data"]["text"].as_str().unwrap(),
+            last["data"]["text"].as_str().unwrap()
+        ),
+        text
+    );
+
+    lab.exec_with(
+        "UPDATE actors SET policy='{\"commit\":false}' WHERE workspace_id=$1 AND id=$2",
+        agent.id("actor_id"),
+    )
+    .await;
+    agent
+        .op(&lab, "saved.mark", mark, "saved-mark-restricted")
+        .await
+        .is(403);
+    lab.exec_with("UPDATE connections SET scopes=array_remove(scopes,'private') WHERE workspace_id=$1 AND id=$2",
+        agent.id("connection_id")).await;
+    assert_eq!(resource().await["error"]["data"]["status"], 404);
+    add().await.is(404);
+    agent
+        .op(&lab, "saved.get", next, "saved-read-revoked")
+        .await
+        .is(404);
+}
+
+#[tokio::test]
+async fn saved_parts_keep_the_original_and_only_link_to_open_pages() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (other, email) = lab.human("noor", "member").await;
+    let other_cookie = lab.sign_in(&email).await;
+    let call = async |op: &str, input: Value| {
+        lab.browser_op(&cookie, op, &input).await.is(200).json()["data"].clone()
+    };
+    let input = part("First snow");
+    let first = call("saved.add", input.clone()).await;
+    let id = &first["id"];
+    let mut retry = input.clone();
+    retry["title"] = json!("Overwritten");
+    assert_eq!(call("saved.add", retry).await, first);
+    let theirs = lab
+        .browser_op(&other_cookie, "saved.add", &input)
+        .await
+        .is(200)
+        .json();
+    assert_ne!(&theirs["data"]["id"], id);
+    let second = call("saved.add", part("Second snow")).await;
+    let mut query = json!({"query":"SNOW","state":"waiting","limit":1});
+    let latest = call("saved.list", query.clone()).await;
+    assert_eq!(latest["total_count"], 2);
+    assert_eq!(latest["items"][0]["id"], second["id"]);
+    query["cursor"] = latest["cursor"].clone();
+    let older = call("saved.list", query.clone()).await;
+    assert_eq!(&older["items"][0]["id"], id);
+    assert_eq!(older["items"][0]["title"], "Winter plans");
+    query["query"] = json!("rain");
+    lab.browser_op(&cookie, "saved.list", &query).await.is(410);
+    assert_eq!(
+        call("saved.list", json!({"query":"%"})).await["total_count"],
+        0
+    );
+
+    let private = lab.put_page(other, "book", "Hidden", "private", "").await;
+    let open = lab.put_page(other, "map", "Map", "workspace", "").await;
+    let mine = lab.put_page(owner, "diary", "Diary", "private", "").await;
+    let mut mark =
+        json!({"id":id,"expected":"1","state":"filed","result":"Two pages","pages":[private]});
+    lab.browser_op(&cookie, "saved.mark", &mark).await.is(404);
+    mark["pages"] = json!(["map", mine, "diary"]);
+    let agent = private_agent(&lab, &cookie).await;
+    let key = "saved-mark-first-key";
+    let filed = async || {
+        agent
+            .op(&lab, "saved.mark", mark.clone(), key)
+            .await
+            .is(200)
+            .json()
+    };
+    let receipt = filed().await;
+    assert_eq!(receipt["data"]["rev"], "2");
+    assert_eq!(filed().await, receipt);
+    lab.browser_op(&cookie, "saved.mark", &mark).await.is(409);
+    let get = json!({"id":id});
+    let detail = call("saved.get", get.clone()).await;
+    assert_eq!(detail["text"], "First snow");
+    assert_eq!(detail["result"], "Two pages");
+    assert_eq!(detail["pages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        call("saved.list", json!({"query":"plan","state":"filed"})).await["total_count"],
+        1
+    );
+    lab.exec_with(
+        "UPDATE pages SET scope='private' WHERE workspace_id=$1 AND id=$2",
+        open,
+    )
+    .await;
+    let detail = call("saved.get", get).await;
+    assert_eq!(detail["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["pages"][0]["page"], mine.to_string());
+}
+
+#[tokio::test]
+async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let page = lab
+        .put_page(owner, "plans", "Plans <here>", "private", "On paper")
+        .await;
+    let mut input = part("<script>hello()</script>\n**Snow** [[plans]]\u{202e}");
+    input["title"] = json!("A <winter> plan");
+    input["note"] = json!("Keep <this> & that");
+    let saved = lab
+        .browser_op(&cookie, "saved.add", &input)
+        .await
+        .is(200)
+        .json();
+    let id = saved["data"]["id"].as_str().unwrap();
+    let path = format!("/wiki/saved/{id}");
+    assert_eq!(saved["data"]["url"], path);
+    let mark = json!({"id":id,"expected":"1","state":"filed","pages":["plans"],"result":"Stored <safely>"});
+    lab.browser_op(&cookie, "saved.mark", &mark).await.is(200);
+    lab.put_page(
+        owner,
+        "saved/notes",
+        "Wiki notes",
+        "workspace",
+        "Still here",
+    )
+    .await;
+    let clash = lab
+        .put_page(
+            owner,
+            &format!("saved/{id}"),
+            "Wiki collision",
+            "private",
+            "Still readable",
+        )
+        .await;
+    let expired = lab.get("/wiki/saved?cursor=old", &cookie).await.is(410);
+    assert!(expired.body.contains("This link expired"));
+    let wiki = lab.get("/find?show=wiki", &cookie).await.is(200);
+    assert!(wiki.body.contains(r#"href="/wiki/saved">Saved chats"#));
+    assert!(wiki.body.contains(&format!("/wiki/{clash}")));
+    assert!(
+        lab.get(&format!("/wiki/{clash}"), &cookie)
+            .await
+            .is(200)
+            .body
+            .contains("Still readable")
+    );
+    assert!(
+        lab.get("/wiki/saved/notes", &cookie)
+            .await
+            .is(200)
+            .body
+            .contains("Still here")
+    );
+
+    let list = lab
+        .get("/wiki/saved?state=filed&q=snow", &cookie)
+        .await
+        .is(200);
+    check_page("saved list", &list);
+    assert!(list.body.contains(&path));
+    assert!(list.body.contains("A &lt;winter&gt; plan"));
+    for query in ["state=waiting", "q=rain"] {
+        let empty = lab
+            .get(&format!("/wiki/saved?{query}"), &cookie)
+            .await
+            .is(200);
+        assert!(!empty.body.contains(&path));
+    }
+    let detail = lab.get(&path, &cookie).await.is(200);
+    check_page("saved detail", &detail);
+    for shown in [
+        "&lt;script&gt;hello()&lt;/script&gt;\n**Snow** [[plans]]",
+        "Keep &lt;this&gt; &amp; that",
+        r"[[plans]]\u{202e}",
+        "Plans &lt;here&gt;",
+        "Stored &lt;safely&gt;",
+    ] {
+        assert!(detail.body.contains(shown), "{shown}");
+    }
+    assert!(detail.body.contains(&format!("/wiki/{page}")));
+    assert!(!detail.body.contains("Still readable"));
+    assert!(!lab.get(&path, "").await.body.contains("Snow"));
+    lab.get(&path, &other).await.is(404);
+    assert!(
+        !lab.get("/wiki/saved", &other)
+            .await
+            .is(200)
+            .body
+            .contains(&path)
+    );
+
+    let long = part(&format!("{}last line", "<".repeat(17000)));
+    let saved = lab
+        .browser_op(&cookie, "saved.add", &long)
+        .await
+        .is(200)
+        .json();
+    let path = saved["data"]["url"].as_str().unwrap();
+    let preview = lab.get(path, &cookie).await.is(200);
+    check_page("saved preview", &preview);
+    assert!(preview.body.contains("?all=1"));
+    let full = lab.get(&format!("{path}?all=1"), &cookie).await.is(200);
+    let cursor = full
+        .body
+        .split_once("?all=1&amp;cursor=")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let last = lab
+        .get(&format!("{path}?all=1&cursor={cursor}"), &cookie)
+        .await
+        .is(200);
+    assert!(last.body.contains("last line"));
+}
+
+#[tokio::test]
+async fn only_the_owner_can_erase_a_session_and_it_stays_erased() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let agent = private_agent(&lab, &cookie).await;
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let input = part(&"First snowfall".repeat(1200));
+    let add = async || {
+        agent
+            .op(&lab, "saved.add", input.clone(), "saved-first-part")
+            .await
+    };
+    let first = add().await.is(200).json();
+    let id = first["data"]["id"].as_str().unwrap();
+    let path = format!("/wiki/saved/{id}");
+    let mut next = part("Second snowfall");
+    next["part"] = json!(2);
+    lab.browser_op(&cookie, "saved.add", &next).await.is(200);
+    let mut keep = part("Keep this one");
+    keep["session"] = json!("green");
+    lab.browser_op(&cookie, "saved.add", &keep).await.is(200);
+    let delete = json!({"id":id,"expected":"1"});
+    let legacy = lab.v1_token(owner).await;
+    let app = lab.connect(&cookie, "Desktop", "zack-app").await;
+    for token in [legacy.as_str(), app.text("access_token")] {
+        lab.bare_op(token, "saved.delete", &delete).await.is(403);
+    }
+    let call = json!({"op":"saved.delete","input":delete,"idempotency_key":"mcp-cannot-delete"});
+    let (reply, failed) = app.tool(&lab, "/mcp", "zack_write", call).await;
+    assert!(failed, "{reply}");
+    assert_eq!(reply["error"]["code"], "forbidden");
+    agent
+        .op(&lab, "saved.delete", delete.clone(), "agent-cannot-delete")
+        .await
+        .is(403);
+    lab.browser_op(&other, "saved.delete", &delete)
+        .await
+        .is(404);
+    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"2"}))
+        .await
+        .is(409);
+
+    let answer = agent
+        .rpc(
+            &lab,
+            "/mcp",
+            "tools/call",
+            json!({
+                "name":"zack_read","arguments":{"op":"saved.get","input":{"id":id}}
+            }),
+        )
+        .await;
+    let compact: Value =
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let resource = async || {
+        agent
+            .rpc(
+                &lab,
+                "/mcp",
+                "resources/read",
+                json!({"uri":compact["file"]}),
+            )
+            .await
+    };
+    assert!(resource().await["result"]["contents"].is_array());
+
+    let page = lab.get(&path, &cookie).await.is(200);
+    let post = format!("/saved/{id}/delete");
+    assert!(page.body.contains(&format!(r#"action="{post}""#)));
+    assert!(page.body.contains("<summary>Delete chat</summary>"));
+    assert!(page.body.contains("Delete all parts permanently"));
+    let csrf = page.hidden("csrf");
+    let rev = page.hidden("rev");
+    lab.submit(&post, &cookie, &[("csrf", &csrf), ("rev", &rev)])
+        .await
+        .is(403);
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("rev", rev.as_str()),
+        ("action", "delete"),
+    ];
+    lab.submit(&post, &other, &fields).await.is(403);
+    for _ in 0..2 {
+        let reply = lab.submit(&post, &cookie, &fields).await.is(303);
+        assert_eq!(reply.header("location"), "/wiki/saved");
+    }
+    lab.get(&path, &cookie).await.is(404);
+    assert_eq!(resource().await["error"]["data"]["status"], 404);
+    add().await.is(404);
+    lab.browser_op(&cookie, "saved.add", &input).await.is(404);
+    next["part"] = json!(3);
+    agent
+        .op(&lab, "saved.add", next.clone(), "saved-later-part")
+        .await
+        .is(404);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND session='blue'")
+            .await,
+        0
+    );
+    assert_eq!(
+        lab.count(
+            "SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND transcript='Keep this one'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='saved.delete' AND subjects='{}' AND safe_changes='[]' AND NOT undoable").await, 1);
+    let history = lab
+        .browser_op(&cookie, "event.list", &json!({}))
+        .await
+        .is(200);
+    assert!(!history.body.contains("snowfall"));
+    assert!(!history.body.contains("Winter plans"));
+    lab.browser_op(&other, "saved.add", &next).await.is(200);
+}

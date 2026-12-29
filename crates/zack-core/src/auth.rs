@@ -508,7 +508,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
         IssueRelate IssueComment CommentEdit FileAdd FileGet ProposalList ProposalResolve PageGet PageSave PageReview PageDue PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
-        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
+        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave SavedAdd SavedList SavedGet SavedMark SavedDelete)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
 }
@@ -635,6 +635,10 @@ async fn replayed(
     result: serde_json::Value,
 ) -> Result<serde_json::Value, ErrorCode> {
     match input {
+        Input::SavedAdd(_) | Input::SavedMark(_) => {
+            crate::saved::check_receipt(tx, viewer, unjson(result.clone())?).await?;
+            Ok(result)
+        }
         Input::SessionBeat(_) => {
             let mut session: AgentSession = unjson(result)?;
             if let Some(issue) = session.issue
@@ -758,6 +762,7 @@ async fn replayed(
         | Input::CycleSave(_)
         | Input::LabelSave(_)
         | Input::ViewSave(_)
+        | Input::SavedDelete(_)
         | Input::ConnectorSave(_)
         | Input::KeyCollection(_)
         | Input::KeySet(_)
@@ -775,6 +780,8 @@ async fn replayed(
         | Input::EventList(_)
         | Input::ProjectList(_)
         | Input::ContactList(_)
+        | Input::SavedList(_)
+        | Input::SavedGet(_)
         | Input::IssueList(_)
         | Input::IssueToday(_)
         | Input::IssueNext(_)

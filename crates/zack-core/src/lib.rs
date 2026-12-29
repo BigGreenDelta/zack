@@ -13,6 +13,7 @@ pub mod migrate_v1;
 pub mod projects;
 pub mod requests;
 pub mod rights;
+pub mod saved;
 pub mod sweep;
 pub mod sync;
 use sqlx::{
@@ -362,6 +363,11 @@ impl Core {
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
             Input::FileAdd(v) => serde_json::to_value(files::add(tx, call, *v).await?),
             Input::FileGet(v) => serde_json::to_value(files::get(tx, call, *v).await?),
+            Input::SavedAdd(v) => serde_json::to_value(saved::add(tx, auth, *v).await?),
+            Input::SavedList(v) => serde_json::to_value(saved::list(tx, auth, *v).await?),
+            Input::SavedGet(v) => serde_json::to_value(saved::get(tx, auth, *v).await?),
+            Input::SavedDelete(v) => serde_json::to_value(saved::delete(tx, auth, *v).await?),
+            Input::SavedMark(v) => serde_json::to_value(saved::mark(tx, auth, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueToday(v) => serde_json::to_value(issues::plan::today(tx, call, *v).await?),
             Input::IssueNext(v) => serde_json::to_value(issues::plan::next(tx, call, *v).await?),

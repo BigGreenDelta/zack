@@ -2952,6 +2952,7 @@ async fn ops_names_all_and_explains_one() {
             "request.stop",
             "key.revoke",
             "key.receive",
+            "saved.delete",
             "key.call"
         ]
     );

@@ -73,6 +73,7 @@ pub(crate) struct Hub {
 struct Offload {
     text: String,
     sources: Vec<Source>,
+    saved_ids: Vec<Id>,
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -480,6 +481,11 @@ impl Named {
         let row = match answer.op {
             // The words of another service name no records of this one.
             KEY_CALL => return named,
+            // The transcript is plain text. Only the filing links name other records.
+            "saved.get" | "saved.list" => {
+                named.walk(&answer.value["data"]["pages"], "", None);
+                return named;
+            }
             "issue.list" | "issue.today" | "issue.next" | "issue.get" | "issue.create"
             | "issue.update" | "issue.transition" => Some("issue"),
             "issue.comment" | "comment.edit" => Some("comment"),
@@ -605,6 +611,11 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 /// Whether the caller may still read everything a stored result quotes.
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
+    if !offload.saved_ids.is_empty()
+        && !zack_core::saved::still_visible(&mut tx, &viewer, &offload.saved_ids).await?
+    {
+        return Ok(false);
+    }
     let (open, gone): (Vec<_>, Vec<_>) = offload
         .sources
         .iter()
@@ -629,6 +640,22 @@ async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool,
 }
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
+    let chat_id = |chat: &Value| {
+        chat["id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or(ErrorCode::NotFound)
+    };
+    let saved_ids = match answer.op {
+        "saved.get" => vec![chat_id(&answer.value["data"]["chat"])?],
+        "saved.list" => answer.value["data"]["items"]
+            .as_array()
+            .ok_or(ErrorCode::NotFound)?
+            .iter()
+            .map(chat_id)
+            .collect::<Result<_, _>>()?,
+        _ => vec![],
+    };
     let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
@@ -646,7 +673,11 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         .put(
             peer.caller.owner(),
             peer.session,
-            Offload { text, sources },
+            Offload {
+                text,
+                sources,
+                saved_ids,
+            },
             bytes,
         )
         .map_err(|code| {
