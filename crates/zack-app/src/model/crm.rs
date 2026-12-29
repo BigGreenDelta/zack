@@ -127,6 +127,31 @@ pub fn merge(data: &mut Value, patch: &Value) {
     }
 }
 
+/// A deal came to another stage by this save: `ends` is `open`, `won` or `lost`. The server does the
+/// same. The end has a day, and opening it again takes that away.
+pub fn moved(deal: &mut Value, ends: Option<&str>, by: &Value, now: DateTime<Utc>) {
+    deal["stage_since"] = json!(now);
+    match ends {
+        Some("won" | "lost") => {
+            if deal["closed"].is_null() {
+                deal["closed"] = json!(now);
+            }
+            // It closed on the day somebody named, if that is not still to come.
+            let today = now.with_timezone(&chrono::Local).date_naive();
+            let day = known::<NaiveDate>(&deal["close_on"]);
+            if day.is_none_or(|day| day > today) {
+                deal["close_on"] = json!(today);
+            }
+        }
+        Some(_) => {
+            deal["closed"] = Value::Null;
+            if by["reason"].is_null() {
+                deal["reason"] = Value::Null;
+            }
+        }
+        None => {}
+    }
+}
 /// A record has no `null`: what is empty is not there.
 fn without_nulls(v: &mut Value) {
     match v {

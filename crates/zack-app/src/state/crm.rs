@@ -5,7 +5,7 @@ use super::*;
 use crate::store::replacement;
 use crate::sync::{No, Seen};
 use rune::KeyEvent;
-use zack_proto::{Deal, StageKind, Time as At};
+use zack_proto::Time as At;
 
 pub(crate) type Field<'a> = (&'static str, &'a str, bool);
 pub(crate) type Hit<'a> = &'a dyn Fn(&str) -> bool;
@@ -800,12 +800,19 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
             }
         }
         CrmKind::Deal => {
-            let old = db.deal(id).map(|d| d.stage);
-            let new = db.deal(id).and_then(|d| d.patched(patch));
-            let Some(mut new) = new else { return };
-            if old != Some(new.is.stage) {
-                moved(db, &mut new.is, now);
+            let Some(new) = db.deal(id).and_then(|d| d.patched(patch)) else {
+                return;
+            };
+            let same = db.deal(id).is_some_and(|d| d.stage == new.stage);
+            let mut data = json!(new.is);
+            if !same {
+                let ends = db.deal_stage(&new).map(|s| json!(s.kind));
+                let ends = ends.as_ref().and_then(Value::as_str);
+                crate::model::moved(&mut data, ends, patch, now);
             }
+            let Some(new) = new.patched(&data) else {
+                return;
+            };
             if let Some(d) = db.deals.row(|d| d.id == *id) {
                 *d = Arc::new(new);
             }
@@ -839,17 +846,6 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
                 i.who = who;
             }
         }
-    }
-}
-/// A deal came to another stage. Won and lost set the day, and opening it again clears both.
-fn moved(db: &Db, d: &mut Deal, now: At) {
-    d.stage_since = now;
-    let kind = db.deal_stage(d).map(|s| s.kind);
-    if kind == Some(StageKind::Open) {
-        (d.closed, d.reason) = (None, None);
-    } else if d.closed.is_none() {
-        d.closed = Some(now);
-        d.close_on = Some(now.date_naive());
     }
 }
 fn add_record(db: &mut Db, r: &RecordId, data: &Value, now: At) {
