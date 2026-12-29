@@ -7,7 +7,10 @@ use crate::{
     scope::{OBJECTS, Viewer, object_ref, open},
     wire::{Cursor, count, db, from_micros, instant, page_size, rev, word},
 };
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 use zack_proto::*;
 
 /// A sum of `1 / (60 + rank)` kept as an exact fraction, because the rounded sum depends
@@ -70,30 +73,61 @@ const DOCUMENT_OF: &str = "(SELECT d.id FROM search_documents d
             WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id))";
 
 /// For a plain query a lexical match shares a lexeme with at least one of
-/// the three dictionaries. A trigram match must share at least 30% of the
-/// query's distinct grams, even if the best extent contains no other grams.
-/// Combining title and body can only add candidates. All are rechecked below.
+/// the three dictionaries. A whole title needs 30% of the query's grams.
+/// A passage needs 35%, even if the best extent contains no other grams.
+///
+/// Common grams (such as a mail suffix) can fetch most of a workspace. Sample
+/// the first 1/256 of the document UUID range to pick which lists to skip.
+/// Count every skipped gram as a match for every document. This can only
+/// add candidates. Keep at least two lists when two matches are required.
+/// The title lists and word lists are always read in full. Recheck spelling
+/// before loading parents, then authorize every result before ranking.
+/// OFFSET 0 keeps the concatenation out of the index condition under RLS.
 ///
 /// `matches` is counted once. Without `MATERIALIZED` a Postgres whose numbers about the table
 /// do not know this workspace yet expects one row and counts it all again for each document.
 const CANDIDATES: &str = r#"terms AS MATERIALIZED (
     SELECT tsvector_to_array(to_tsvector('german',$6)||to_tsvector('english',$6)||to_tsvector('simple',$6)) AS words,
            show_trgm(fuzzy) AS grams FROM q
+), skipped AS MATERIALIZED (
+    SELECT gram FROM terms,unnest(grams) gram
+    CROSS JOIN LATERAL (SELECT 't'||gram COLLATE "C" AS key OFFSET 0) k
+    CROSS JOIN LATERAL (
+        SELECT count(*) n FROM (SELECT 1 FROM search_postings
+            WHERE workspace_id=$1 AND term=k.key
+              AND document_id < '01000000-0000-0000-0000-000000000000' LIMIT 512) sample
+    ) freq
+    WHERE n>=16 ORDER BY n DESC,gram
+    LIMIT (SELECT greatest(0,(7*cardinality(grams)+19)/20-2) FROM terms)
 ), matches AS MATERIALIZED (
-    SELECT p.document_id FROM search_postings p
+    SELECT p.document_id,bool_or(left(p.term,1)='w') AS lexical,
+           count(*) FILTER (WHERE left(p.term,1)='h')*10 >= 3*(SELECT cardinality(grams) FROM terms) AS heading
+    FROM search_postings p
     WHERE p.workspace_id=$1 AND p.term=ANY(ARRAY(
-        SELECT 'w'||unnest(words) FROM terms UNION ALL SELECT 't'||unnest(grams) FROM terms
+        SELECT 'w'||unnest(words) FROM terms
+        UNION ALL SELECT 't'||gram FROM terms,unnest(grams) gram WHERE gram NOT IN (SELECT gram FROM skipped)
+        UNION ALL SELECT 'h'||unnest(grams) FROM terms
     ))
     GROUP BY p.document_id
-    HAVING bool_or(left(p.term,1)='w') OR count(*)*10 >= 3*(SELECT cardinality(grams) FROM terms)
+    HAVING bool_or(left(p.term,1)='w')
+        OR count(*) FILTER (WHERE left(p.term,1)='h')*10 >= 3*(SELECT cardinality(grams) FROM terms)
+        OR count(*) FILTER (WHERE left(p.term,1)='t') >= (SELECT (7*cardinality(grams)+19)/20 FROM terms)-(SELECT count(*) FROM skipped)
 ), candidates AS (
     SELECT $9::uuid AS object_id
     UNION ALL
-    SELECT object_id FROM search_sources WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
+    -- Keep the partial index scan even when the planner assumes two revision
+    -- columns almost always differ. A steady workspace has few pending rows.
+    (SELECT object_id FROM search_sources WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev ORDER BY object_id)
     UNION ALL
-    SELECT e.object_id FROM matches
-    JOIN search_documents d ON d.workspace_id=$1 AND d.id=matches.document_id
-    JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
+    SELECT e.object_id FROM matches m
+    CROSS JOIN q
+    JOIN LATERAL (SELECT title,normalized_text,entity_id FROM search_documents
+        WHERE workspace_id=$1 AND id=m.document_id LIMIT 1) d ON true
+    JOIN LATERAL (SELECT object_id FROM memory_entities
+        WHERE workspace_id=$1 AND id=d.entity_id LIMIT 1) e ON true
+    WHERE m.lexical OR (m.heading AND (similarity(lower(d.title),q.fuzzy)>=0.3::float8
+       OR word_similarity(q.fuzzy,lower(d.title))>=0.35::float8))
+       OR word_similarity(q.fuzzy,d.normalized_text)>=0.35::float8
 ), "#;
 
 /// The query as both ways through the search read it. `$7` has its words without operators, `$8`
@@ -132,7 +166,7 @@ const CLOSE: f64 = 0.5;
 const DOCUMENTS: &str = r#"CANDIDATE_CTE
 eligible AS MATERIALIZED (
     SELECT o.*,o.kind||':'||o.id AS ref,DOCUMENT_OF AS doc FROM objects o
-    WHERE CANDIDATE_FILTER NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
+    WHERE CANDIDATE_FILTER NOT o.archived AND ($4::text[] IS NULL OR o.kind=ANY($4))
     AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
     AND ELIGIBLE_OPEN
 ), loose AS MATERIALIZED (
@@ -158,7 +192,9 @@ eligible AS MATERIALIZED (
     SELECT ref,greatest(whole,heading,passage) AS score FROM similarities
         WHERE whole>=0.3::float8 OR heading>=0.35::float8 OR passage>=0.35::float8
 ), named AS (
-    SELECT ref,0::float8 AS score FROM eligible o,q WHERE IS_NAMED OR o.kind='issue' AND o.id=$9
+    SELECT ref,0::float8 AS score FROM eligible o,q
+    WHERE (IS_NAMED OR o.kind='issue' AND o.id=$9)
+        AND ($8='' OR ref IN (SELECT ref FROM similarities))
 )"#;
 /// An object with its places in the lists that name it.
 pub(crate) struct Found {
@@ -202,6 +238,41 @@ pub async fn search(
     search_for(tx, auth, input, question, true).await
 }
 
+// A pre-CRM installation can open a note only through a contact with a project.
+// Keep the note as the object being authorized, scored and excerpted.
+const FIRST_CONTACT: &str = "FROM contact_notes n CROSS JOIN LATERAL (
+    SELECT c.id,c.rev,c.name,c.project_id FROM unnest(n.contacts) WITH ORDINALITY a(id,ord)
+    JOIN contacts c ON c.workspace_id=$1 AND c.id=a.id
+    WHERE c.project_id IS NOT NULL AND c.archived_at IS NULL ORDER BY a.ord LIMIT 1
+) k WHERE n.workspace_id=$1 AND n.kind IN ('note','meeting')";
+
+async fn legacy_contacts(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    found: &[Found],
+) -> Result<HashMap<Id, (Id, i64, String)>, ErrorCode> {
+    let ids: Vec<_> = found
+        .iter()
+        .filter(|f| f.kind == "contact_note")
+        .map(|f| f.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Id, Id, i64, String)> = sqlx::query_as(&format!(
+        "SELECT n.id,k.id,k.rev,k.name {FIRST_CONTACT} AND n.id=ANY($2)"
+    ))
+    .bind(viewer.workspace)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|(note, id, rev, name)| (note, (id, rev, name)))
+        .collect())
+}
+
 /// Apply the reader's vocabulary before ranking and paging in both search paths.
 pub async fn search_for(
     tx: &mut Tx<'_>,
@@ -211,15 +282,29 @@ pub async fn search_for(
     crm: bool,
 ) -> Result<SearchOutput, ErrorCode> {
     let mut eligible = open("o.kind", "o.id");
-    if !crm {
-        eligible.push_str(" AND o.kind NOT IN ('company','deal','contact_note') AND (o.kind<>'contact' OR o.project_id IS NOT NULL)");
+    if crm {
+        eligible.push_str(" AND ($3::uuid IS NULL OR o.project_id=$3)");
+    } else {
+        eligible.push_str(&format!(
+            " AND o.kind NOT IN ('company','deal')
+            AND (o.kind<>'contact' OR o.project_id IS NOT NULL)
+            AND CASE WHEN o.kind='contact_note' THEN EXISTS (
+                SELECT 1 {FIRST_CONTACT} AND n.id=o.id AND ($3::uuid IS NULL OR k.project_id=$3)
+            ) ELSE $3::uuid IS NULL OR o.project_id=$3 END"
+        ));
     }
     let size = page_size(input.limit)?;
     if input.query.contains('\0') {
         return Err(ErrorCode::InvalidInput);
     }
     let kinds = input.kinds.as_ref().filter(|k| !k.is_empty());
-    let kinds: Option<Vec<String>> = kinds.map(|k| k.iter().map(word).collect());
+    let mut kinds: Option<Vec<String>> = kinds.map(|k| k.iter().map(word).collect());
+    if !crm
+        && let Some(kinds) = &mut kinds
+        && kinds.iter().any(|k| k == "contact")
+    {
+        kinds.push("contact_note".into());
+    }
 
     let viewer = &Viewer::load(tx, auth).await?;
     let cursor = Cursor::new(
@@ -277,11 +362,27 @@ pub async fn search_for(
             .collect();
         (lead, Rrf::new(&ranks))
     };
+    let mut contacts = if crm {
+        HashMap::new()
+    } else {
+        legacy_contacts(tx, viewer, &found).await?
+    };
     let mut hits: Vec<(String, Place, Found)> = found
         .into_iter()
         .map(|f| (format!("{}:{}", f.kind, f.id), place(&f), f))
         .collect();
     hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if !crm {
+        // Collapse several matching notes and a matching name before counting or paging.
+        let mut seen = HashSet::new();
+        hits.retain(|(_, _, hit)| match hit.kind.as_str() {
+            "contact" => seen.insert(hit.id),
+            "contact_note" => contacts
+                .get(&hit.id)
+                .is_some_and(|(id, _, _)| seen.insert(*id)),
+            _ => true,
+        });
+    }
     let total = hits.len() as i64;
     if let Some((last, reference)) = after {
         hits.retain(|(r, place, _)| *place < last || *place == last && *r > reference);
@@ -300,7 +401,16 @@ pub async fn search_for(
     let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question).await?;
     let items = hits
         .into_iter()
-        .map(|(reference, (_, rrf), hit)| {
+        .map(|(reference, (_, rrf), mut hit)| {
+            if hit.kind == "contact_note"
+                && let Some((id, rev, name)) = contacts.remove(&hit.id)
+            {
+                hit.kind = "contact".into();
+                hit.id = id;
+                hit.rev = rev;
+                hit.title = name;
+                hit.source_ref = None;
+            }
             Ok(Hit {
                 source: VersionedRef {
                     r#ref: object_ref(&hit.kind, hit.id),
@@ -340,6 +450,18 @@ async fn numbered(tx: &mut Tx<'_>, viewer: &Viewer, query: &str) -> Result<Optio
         .map_err(db)
 }
 
+/// Addresses, domains, phone numbers and hyphenated names use the same
+/// dictionaries and trigrams as the documents. A leading dash excludes a
+/// term, which can match a document without any of the query's lexemes.
+fn indexed_query(query: &str) -> bool {
+    query.split_whitespace().all(|term| {
+        !term.starts_with('-')
+            && term
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '@' | '.' | '+' | '-'))
+    })
+}
+
 /// The search by words and letters.
 async fn words(
     tx: &mut Tx<'_>,
@@ -351,14 +473,9 @@ async fn words(
     eligible: &str,
 ) -> Result<Vec<Found>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
-    // Score each body once. Evaluating the trigram operators and then the
-    // scores for all survivors would parse the same large text twice.
     // Operators, phrases and negations can match without a shared
     // input word. Keep the general retrieval path for those queries.
-    let plain = input
-        .query
-        .chars()
-        .all(|c| c.is_alphanumeric() || c.is_whitespace());
+    let plain = indexed_query(&input.query);
     let documents = DOCUMENTS
         .replace("ELIGIBLE_FOLDED", FOLDED)
         .replace("DOCUMENT_OF", DOCUMENT_OF)
@@ -514,7 +631,7 @@ async fn excerpts(
             FROM words CROSS JOIN (SELECT CASE WHEN t.shows THEN {} END AS ts OFFSET 0) x
          ) w {best}
          LEFT JOIN LATERAL (SELECT {} AS text OFFSET 0) h ON {passage} IS NULL
-         WHERE o.id=ANY($4) AND {}",
+         WHERE o.kind=ANY($3) AND o.id=ANY($4) AND {}",
         place("english"),
         read(body),
         place("german"),
@@ -588,6 +705,21 @@ pub(crate) fn vector_literal(unit: &[f32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_and_numbers_use_postings_but_exclusions_and_phrases_do_not() {
+        for term in [
+            "a.b+sales@cedarworks.test",
+            "cedarworks.test",
+            "+49 123-456",
+            "Arden-Pierce",
+        ] {
+            assert!(indexed_query(term));
+        }
+        for term in ["-closed", "team -sales", "\"exact words\""] {
+            assert!(!indexed_query(term));
+        }
+    }
 
     #[test]
     fn query_terms_split_by_polarity() {
