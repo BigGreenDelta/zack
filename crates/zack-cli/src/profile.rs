@@ -199,6 +199,26 @@ fn load(
     open(&mut value).map_err(Error::invalid)?;
     serde_json::from_value(value).map_err(|_| invalid())
 }
+fn lingering_listener(dir: &Dir, lingers: impl FnOnce() -> bool) -> bool {
+    let own = crate::road::trust::Own::load(dir).ok().flatten();
+    own.is_some_and(|o| o.lingers || lingers())
+}
+
+#[test]
+fn a_computer_that_already_lingered_keeps_its_file() {
+    use crate::road::trust::{Own, new_secret};
+    let own = Own::new(&new_secret(), Id::new_v4(), "https://example.org".into());
+    let root = std::env::temp_dir().join(format!("zack-linger-{}", Id::new_v4()));
+    let store = Store::open(&root).unwrap();
+    let dir = store.home();
+    assert!(!lingering_listener(dir, || true));
+    assert!(!own.lingers);
+    own.save(dir).unwrap();
+    assert!(!lingering_listener(dir, || false));
+    assert!(lingering_listener(dir, || true));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn save(dir: &Dir, profile: &Profile, file: bool, new: bool) -> Result<()> {
     let replacing = profile.credential_store.is_none();
     let value = serde_json::json!(profile);
@@ -206,10 +226,7 @@ fn save(dir: &Dir, profile: &Profile, file: bool, new: bool) -> Result<()> {
         zack_credentials::seal(value, file)
     } else {
         // A lingering listener must still start before anyone unlocks the keyring.
-        let lingers = crate::road::trust::Own::load(dir)
-            .ok()
-            .flatten()
-            .is_some_and(|o| o.lingers);
+        let lingers = lingering_listener(dir, os::service::lingers);
         zack_credentials::seal_existing(&value, file || lingers)
     }
     .map_err(Error::invalid)?;

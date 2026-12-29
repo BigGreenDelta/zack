@@ -65,6 +65,20 @@ pub fn from_0_1(store: &Store, id: &str, unit: &[u8]) -> bool {
         "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={home}\nExecStart={exe}{end}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={code}\nNoNewPrivileges=true\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
     )
 }
+fn linger_state() -> Result<(String, bool), String> {
+    let user = std::process::Command::new("id").arg("-un").output();
+    let user = user.map_err(|e| e.to_string())?.stdout;
+    let user = String::from_utf8_lossy(&user).trim().to_owned();
+    let is = PathBuf::from("/var/lib/systemd/linger")
+        .join(&user)
+        .exists();
+    Ok((user, is))
+}
+
+pub fn lingers() -> bool {
+    cfg!(target_os = "linux") && linger_state().is_ok_and(|(_, on)| on)
+}
+
 /// Has the system start the listener without a sign-in. `Ok(true)`: it did not before.
 pub fn linger(on: bool) -> std::result::Result<bool, String> {
     if cfg!(target_os = "macos") {
@@ -77,12 +91,7 @@ pub fn linger(on: bool) -> std::result::Result<bool, String> {
     {
         return Err("This system has no systemd.".into());
     }
-    let user = std::process::Command::new("id").arg("-un").output();
-    let user = user.map_err(|e| e.to_string())?.stdout;
-    let user = String::from_utf8_lossy(&user).trim().to_owned();
-    let is = PathBuf::from("/var/lib/systemd/linger")
-        .join(&user)
-        .exists();
+    let (user, is) = linger_state()?;
     if is == on {
         return Ok(false);
     }
