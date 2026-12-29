@@ -318,7 +318,9 @@ Three comparisons stand before the first write, and each stops the run:
 | Parent page | A link `part of` from the page to its parent, unless somebody placed the page in v2 |
 | Verified on | A note among the facts of the page |
 | Open question | A pending request with its deadline |
-| Pending page suggestion | A proposal to the same reviewer, for shared pages. It expires after seven days |
+| Pending page suggestions | One proposal per page and reviewer, for shared pages, with all of them in it. It expires after seven days. One that rewrites the same lines as an earlier one is only in the archive |
+| Backlog issue | 14 days from the run on, once, if no person changed it in v2 and it had less |
+| Label that is several, with commas | The single labels, unless somebody in v2 has changed the labels of its issues |
 | Contact and what was said | A contact of the project with its notes. A next step that is still a draft is not linked |
 | Everything else, such as history, time entries, clients and sources | `legacy_records` |
 
@@ -334,7 +336,7 @@ Three comparisons stand before the first write, and each stops the run:
 | `held_back` | Old versions, names, facts and links that only the owner of their page reads |
 | `newly_held_back` | Only with `--before-deploy`: how many of them the migrations add |
 | `archive` | `found`, `written` and `already_there` per v1 table |
-| `not_possible` | What stays in v1 on purpose, by reason and table or `table.column` |
+| `not_possible` | What stays in v1 on purpose, by reason and table or `table.column`. Also the suggestions that contradict an earlier one, which are in the archive |
 | `removed_secrets` | Values cut out of archived texts |
 
 ### Facts
