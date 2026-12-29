@@ -602,7 +602,7 @@ async fn the_customer_of_an_issue_is_a_property_like_its_project() {
         ..Filter::default()
     };
     a.state.apply(Act::Go(Screen::Issues));
-    a.state.apply(Act::SetFilter(filter.clone()));
+    a.state.apply(Act::SetFilter(filter.clone().into()));
     a.state.apply(Act::GroupBy(By::Customer));
     a.state.apply(lists::Do::Form(None).into());
     a.state.lists.form.name = TextEdit::new("Flowers");

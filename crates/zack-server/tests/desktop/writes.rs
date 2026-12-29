@@ -305,7 +305,7 @@ async fn desktop_writes() {
         prio: vec![4, 3],
         ..Default::default()
     };
-    ui.state.apply(Act::SetFilter(filter.clone()));
+    ui.state.apply(Act::SetFilter(filter.clone().into()));
     ui.state.apply(Act::Board(true));
     act!(Act::SaveView);
     assert_eq!(ui.state.db.views.len(), 1);
