@@ -400,10 +400,10 @@ impl State {
             _ => vec![],
         }
     }
-    /// What a field of a record says now, for a menu that is about it. `None`: the record is gone.
-    pub(super) fn record_field(&self, r: &RecordId, field: &str) -> Option<String> {
+    /// A record with the names of the protocol. `None`: it is gone.
+    pub fn record_data(&self, r: &RecordId) -> Option<Value> {
         let id = &r.id;
-        let all = match r.kind {
+        Some(match r.kind {
             CrmKind::Contact => json!(self.db.contact(id)?.wire(&self.db)),
             CrmKind::Company => json!(self.db.company(id)?.is),
             CrmKind::Deal => json!(self.db.deal(id)?.is),
@@ -413,12 +413,12 @@ impl State {
                 json!({"title": i.title, "assignee": i.who, "due_on": due, "task": i.task,
                     "due_time": i.due_time, "about": about(&i.about), "status": i.stored.wire()})
             }
-        };
-        let own = field.strip_prefix("fields.");
-        Some(
-            own.map_or(&all[field], |key| &all["fields"][key])
-                .to_string(),
-        )
+        })
+    }
+    /// What a field of a record says now, for a menu that is about it.
+    pub(super) fn record_field(&self, r: &RecordId, field: &str) -> Option<String> {
+        let all = self.record_data(r)?;
+        Some(crm_field::value(&all, field).to_string())
     }
     /// After a change here or news from the server: nobody stays on something that is gone, and every
     /// module looks at what it shows.
