@@ -53,20 +53,20 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
     .fetch_all(&core.pool)
     .await
     .map_err(db)?;
-    // What was said about an issue goes a month after it is closed. Nobody has a copy to tell.
-    sqlx::query(
-        "DELETE FROM talks t USING runs r,issues i WHERE r.workspace_id=t.workspace_id AND r.id=t.run_id
-           AND i.workspace_id=r.workspace_id AND i.id=r.issue_id
-           AND i.status IN ('done','canceled') AND i.updated_at<now()-interval '30 days'",
-    )
-    .execute(&core.pool)
-    .await
-    .map_err(db)?;
+    let talks: Vec<Id> = sqlx::query_scalar("SELECT DISTINCT workspace_id FROM talks")
+        .fetch_all(&core.pool)
+        .await
+        .map_err(db)?;
     let mut report = SweepReport::default();
     for workspace in workspaces {
         match sweep_workspace(core, workspace).await {
             Ok(one) => report.add(&one),
             Err(_) => report.failed += 1,
+        }
+    }
+    for workspace in talks {
+        if crate::runner::talk::tidy(core, workspace).await.is_err() {
+            report.failed += 1;
         }
     }
     Ok(report)
@@ -78,6 +78,8 @@ pub async fn sweep_workspace(core: &Core, workspace: Id) -> Result<SweepReport, 
     if let Some(hint) = hint {
         core.publish_hint(hint);
     }
+    // Also when nothing else is due.
+    crate::runner::talk::tidy(core, workspace).await?;
     Ok(report)
 }
 

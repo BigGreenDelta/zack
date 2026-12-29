@@ -3,7 +3,7 @@
 //! What a person allowed is asked before every step, and every step is on the disk before it
 //! happens. docs/RUNNER.md says who can say yes and what can go wrong.
 use crate::{
-    asks::{Ask, Out, Role},
+    asks::{Ask, Out, Role, Span},
     bridge::Posted,
     client::Client,
     connect::open_browser,
@@ -32,7 +32,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, watch};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+};
 use zack_proto::{
     ErrorCode, Id, Presence, Time,
     runner::{Arrived, Handed, Known, Leaving, Left, Said, Talk, Task, Work},
@@ -55,6 +58,8 @@ const SPEAK: Duration = Duration::from_secs(120);
 /// While it waits for an answer nothing new is said. Looking costs a process with OpenCode.
 const SILENT: Duration = Duration::from_secs(600);
 const SPOKEN: Duration = Duration::from_secs(30);
+/// Nobody waits longer than this for a conversation when the issue goes.
+const LAST_WORDS: Duration = Duration::from_secs(3);
 const NOT_HERE: &str = "you did not allow this folder here";
 /// `guard` holds the client until the server says that this computer still has the issue.
 const HELD: &str = "held";
@@ -178,9 +183,9 @@ impl Run {
         if !noted {
             said += " The notes are older than the last work.";
         }
-        if let Some(Talk { steps, keys, open }) = self.talk {
-            said += &format!(" {}", spoken(steps, keys));
-            if !open {
+        said += &format!(" {}", spoken(self.talk.as_ref()));
+        if let Some(talk) = &self.talk {
+            if !talk.open {
                 said += " It opens when the person there says yes.";
             }
         }
@@ -204,7 +209,9 @@ pub struct Runner {
     /// The client ended, and whether it said that all went well.
     ended: Arc<Notify>,
     /// When the course of which session went to the server, and what it was.
-    spoke: Mutex<Option<(Instant, String)>>,
+    spoke: Arc<Mutex<Option<(Instant, String)>>>,
+    /// The course that is on its way. It goes beside everything else, so nothing waits for it.
+    speaking: Mutex<Option<JoinHandle<Option<Spoken>>>>,
     /// It waited for an answer when that was sent, and has not been at work since.
     silent: AtomicBool,
     fine: Arc<AtomicBool>,
@@ -219,6 +226,7 @@ impl Runner {
             waker,
             ended: Default::default(),
             spoke: Default::default(),
+            speaking: Default::default(),
             silent: Default::default(),
             fine: Default::default(),
         })
@@ -311,7 +319,7 @@ impl Runner {
         if state == Some(Presence::Working) && !news && !held {
             self.silent.store(false, Relaxed);
             if let Some(run) = run.filter(|run| run.told && !self.spoke_within(SPEAK)) {
-                self.speak(run.issue, &run.seat).await;
+                self.speak(run.issue, &run.seat);
             }
             return Ok(LOOK);
         }
@@ -403,7 +411,7 @@ impl Runner {
             // It was handed in, never begun, or a person or another computer has it now.
             end(self.client.store(), &run).await?;
             if known.is_some_and(|k| matches!(&*k.status, "in_review" | "done")) {
-                self.speak(run.issue, &run.seat).await;
+                self.speak(run.issue, &run.seat);
                 self.settle(&run).await?;
             }
             return self.over();
@@ -411,7 +419,7 @@ impl Runner {
         // A turn is over. If this computer breaks tomorrow, what was said is not only here.
         let new = !(self.silent.load(Relaxed) && self.spoke_within(SILENT));
         if state != Presence::Working && run.told && run.allowed(known) && new {
-            self.speak(run.issue, &run.seat).await;
+            self.speak(run.issue, &run.seat);
         }
         self.silent.store(state != Presence::Working, Relaxed);
         let fresh = run.client.is_none();
@@ -489,7 +497,9 @@ impl Runner {
         let asks = &self.waker.asks;
         asks.forget(run.issue);
         asks.begin(run.issue, Role::Stand, false, run.seat.clone())?;
-        asks.change(run.issue, |ask| ask.known = true)?;
+        asks.change(run.issue, |ask| {
+            (ask.known, ask.span) = (true, Some(Span::default()));
+        })?;
         Ok(LOOK)
     }
     /// The issue says what the client started from, once it did. A program that is broken gets its
@@ -641,7 +651,7 @@ impl Runner {
                     self.arrived(&mut run.clone()).await?;
                 }
                 match bare {
-                    true => self.say_left(left, None, false).await?,
+                    true => self.say_left(left, None, false, false).await?,
                     false => self.give(left, &ask, may.then_some(consent)).await?,
                 }
             }
@@ -716,7 +726,7 @@ impl Runner {
         }
         // Before the issue goes: after that this computer has nothing to say about it.
         let talk = match consent {
-            Some(_) => self.speak(left.id, &ask.seat).await,
+            Some(_) => self.last_words(left.id, &ask.seat).await,
             None => None,
         };
         // An agent finds the files by itself, but not that some are missing.
@@ -724,56 +734,102 @@ impl Runner {
             && (left.person.is_some() || out.words.is_some())
         {
             let id = seat::digest(&format!("files:{}", left.run));
-            let talk = talk.map(|(steps, keys)| format!(" {}", spoken(steps, keys)));
-            let talk = talk.unwrap_or_default();
+            let talk = spoken(talk.as_ref());
             let body = match &out.words {
-                None => format!("All files are on the branch {branch}.{talk}"),
+                None => format!("All files are on the branch {branch}. {talk}"),
                 Some(_) => format!(
-                    "Part of the files is on the branch {branch}, commit {commit}. The rest is still on the computer where this was worked on.{talk}"
+                    "Part of the files is on the branch {branch}, commit {commit}. The rest is still on the computer where this was worked on. {talk}"
                 ),
             };
             let input = json!({"id":id,"issue":left.id,"body":body});
             told(self.client.call_op("issue.comment", &input, None).await)?;
         }
-        self.say_left(left, out.commit, out.noted).await
+        self.say_left(left, out.commit, out.noted, talk.is_some())
+            .await
     }
     fn spoke_within(&self, time: Duration) -> bool {
         let last = self.spoke.lock().ok();
         last.is_some_and(|last| last.as_ref().is_some_and(|(at, _)| at.elapsed() < time))
     }
-    /// Sends what was said and done in this session so far, and returns how many steps that is and
-    /// how many keys were taken out. Nothing waits for it: without it the notes go alone.
-    async fn speak(&self, issue: Id, seat: &Seat) -> Option<(i64, i64)> {
-        let send = async {
-            let course = course::of(seat).await;
+    /// Sends what was said and done about this issue so far, if nothing is on its way.
+    fn speak(&self, issue: Id, seat: &Seat) {
+        if let Ok(mut now) = self.speaking.lock()
+            && now.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            // Whoever handed it in has no note of it any more. The session began for this issue, and
+            // without a note of another one all of it is about it.
+            let asks = self.waker.asks.list().unwrap_or_default();
+            let mut asks = asks.iter().filter(|a| a.role == Role::Stand);
+            let span = match asks.clone().find(|a| a.request == issue) {
+                Some(ask) => ask.span.clone(),
+                None if asks.any(|a| a.seat.dir == seat.dir) => None,
+                None => Some(Span::default()),
+            };
+            *now = Some(self.send(issue, seat, span));
+        }
+    }
+    /// The same once more before the issue goes. `None`: what the server has is not all of it.
+    async fn last_words(&self, issue: Id, seat: &Seat) -> Option<Talk> {
+        // An older part must not arrive after this one.
+        if let Some(old) = self.speaking.lock().ok()?.take() {
+            old.abort();
+        }
+        let ask = self.waker.asks.get(issue).ok().flatten();
+        let mut send = self.send(issue, seat, ask.and_then(|ask| ask.span));
+        let sent = tokio::time::timeout(LAST_WORDS, &mut send).await;
+        if sent.is_err() {
+            send.abort();
+        }
+        let (steps, keys) = sent.ok()?.ok()??;
+        Some(Talk {
+            steps,
+            keys,
+            open: true,
+            until: None,
+        })
+    }
+    fn send(&self, issue: Id, seat: &Seat, span: Option<Span>) -> JoinHandle<Option<Spoken>> {
+        let (client, seat, last) = (self.client.clone(), seat.clone(), self.spoke.clone());
+        // Also what cannot be read is not read again at once.
+        if let Ok(mut last) = last.lock() {
+            let old = last.take().map(|last| last.1);
+            *last = Some((Instant::now(), old.unwrap_or_default()));
+        }
+        let send = async move {
+            let course = course::of(&seat, &span?).await?;
             let count = (course.steps.len() as i64, i64::from(course.keys));
             let said = Said {
                 issue,
                 steps: course.steps,
                 keys: course.keys,
             };
-            let body = serde_json::to_vec(&said).ok().filter(|_| count.0 > 0)?;
+            let body = serde_json::to_vec(&said).ok()?;
             let new = seat::digest(&String::from_utf8_lossy(&body)).to_string();
-            let same = |spoke: &(Instant, String)| spoke.1 == new;
-            if self.spoke.lock().ok()?.as_ref().is_some_and(same) {
-                *self.spoke.lock().ok()? = Some((Instant::now(), new));
+            if last.lock().ok()?.as_ref().is_some_and(|last| last.1 == new) {
                 return Some(count);
             }
             let target = format!("{ROUTE}/talk");
-            let sent = self.client.route(Method::POST, &target, &body).await;
+            let sent = client.route(Method::POST, &target, &body).await;
             let ok = sent.inspect_err(|e| eprintln!("The conversation stays here: {e}"));
             let kept = if ok.is_ok() { new } else { String::new() };
-            *self.spoke.lock().ok()? = Some((Instant::now(), kept));
+            *last.lock().ok()? = Some((Instant::now(), kept));
             ok.is_ok().then_some(count)
         };
-        tokio::time::timeout(SPOKEN, send).await.ok().flatten()
+        tokio::spawn(async move { tokio::time::timeout(SPOKEN, send).await.ok().flatten() })
     }
-    async fn say_left(&self, left: &Leaving, commit: Option<String>, noted: bool) -> Result<()> {
+    async fn say_left(
+        &self,
+        left: &Leaving,
+        commit: Option<String>,
+        noted: bool,
+        talk: bool,
+    ) -> Result<()> {
         let said = Left {
             issue: left.id,
             run: left.run,
             commit,
             noted,
+            talk,
         };
         let (body, target) = (json!(said).to_string(), format!("{ROUTE}/left"));
         told(
@@ -783,17 +839,26 @@ impl Runner {
         )
     }
 }
-/// How much of a conversation is there, for whoever goes on.
-fn spoken(steps: i64, keys: i64) -> String {
+/// How many steps, and how many keys were taken out of them.
+type Spoken = (i64, i64);
+/// How much of the conversation is there, for whoever goes on.
+fn spoken(talk: Option<&Talk>) -> String {
+    let Some(talk) = talk else {
+        return "The conversation is not with it.".into();
+    };
     let some = |n, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    let keys = match keys {
+    let keys = match talk.keys {
         0 => String::new(),
         keys => format!(", {} taken out", some(keys, "key")),
     };
-    format!(
-        "The conversation goes along: {}{keys}.",
-        some(steps, "step")
-    )
+    let steps = some(talk.steps, "step");
+    match &talk.until {
+        None => format!("The conversation goes along: {steps}{keys}."),
+        Some(until) => format!(
+            "The conversation goes along only up to {}: {steps}{keys}.",
+            until.format("%Y-%m-%d %H:%M UTC")
+        ),
+    }
 }
 /// What of the folder does not go over.
 fn stays(all: &Snapshot, dir: &Path) -> Option<String> {

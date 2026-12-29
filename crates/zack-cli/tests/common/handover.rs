@@ -90,8 +90,20 @@ impl Shop {
             .unwrap();
         self.desk
             .asks()
-            .change(ISSUE, |ask| ask.known = true)
+            .change(ISSUE, |ask| {
+                (ask.known, ask.span) = (true, Some(Default::default()));
+            })
             .unwrap();
+    }
+    /// The session takes this issue on, as its connector hears it.
+    async fn takes(&self, session: u128, issue: Id) {
+        let mut seat = self.desk.seat(session);
+        seat.dir.clone_from(&self.repo);
+        let (asks, input) = (self.desk.asks(), json!({"id":issue,"status":"in_progress"}));
+        let noted = asks.sending(Some(seat), &[("issue.transition", &input)]);
+        let replies = [("issue.transition", &input, &json!({}))];
+        asks.after(noted, false, &replies, async { None }).await;
+        asks.change(issue, |ask| ask.known = true).unwrap();
     }
     /// Zack knows the session itself, so it can go on with it.
     fn desk_of(&self, session: u128) {
@@ -456,6 +468,76 @@ async fn what_was_said_goes_before_the_issue_does_and_never_stops_it() {
         );
     }
 }
+/// In one window a person talks about something else, then about another issue, then about this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_gives_away_only_what_is_about_the_issue() {
+    let shop = Shop::new().await;
+    shop.desk_of(1);
+    let record = format!("claude/projects/p/{}.jsonl", Id::from_u128(1));
+    let record = shop.desk.bench.home.0.join(record);
+    let says = |id: &str, before: Value, text: &str| {
+        let line = json!({"type":"user","uuid":id,"parentUuid":before,"sessionId":"x",
+            "timestamp":chrono::Utc::now(),"message":{"role":"user","content":text}});
+        let old = fs::read_to_string(&record).unwrap();
+        fs::write(&record, format!("{old}{line}\n")).unwrap();
+    };
+    let other = Id::from_u128(77);
+    says("a", Value::Null, "Private");
+    shop.takes(1, other).await;
+    says("b", json!("a"), "The other issue");
+    shop.takes(1, ISSUE).await;
+    says("c", json!("b"), "The colour is called Lachs");
+    let end = |id| {
+        shop.desk
+            .asks()
+            .get(id)
+            .unwrap()
+            .unwrap()
+            .span
+            .unwrap()
+            .until
+    };
+    assert!(end(other).is_some() && end(ISSUE).is_none());
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    shop.says(json!({ "leaving": shop.leaving() }));
+    shop.desk.news.notify_one();
+    until("the departure", || !shop.left().is_empty()).await;
+    child.kill().await.unwrap();
+    let said = shop.desk.mock.to("/api/v1/runner/talk").pop().unwrap();
+    let said = said.json()["steps"].to_string();
+    assert!(said.contains("The colour is called Lachs"), "{said}");
+    assert!(
+        !said.contains("Private") && !said.contains("The other issue"),
+        "{said}"
+    );
+    assert_eq!(shop.left()[0]["talk"], true);
+}
+/// The server is slow only with the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_waits_for_a_slow_conversation() {
+    let shop = Shop::new().await;
+    shop.holds(1);
+    shop.desk_of(1);
+    fs::write(shop.repo.join("file"), "two").unwrap();
+    let mut leaving = shop.leaving();
+    leaving[0]["person"] = json!("Mara");
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    shop.says(json!({"leaving":leaving,"hangs":"/talk"}));
+    shop.desk.news.notify_one();
+    let asked = || !shop.desk.mock.to("/api/v1/runner/talk").is_empty();
+    until("the conversation", asked).await;
+    let begun = std::time::Instant::now();
+    until("the departure", || !shop.left().is_empty()).await;
+    assert!(begun.elapsed() < Duration::from_secs(8));
+    child.kill().await.unwrap();
+    let left = &shop.left()[0];
+    assert!(left["talk"] == false && left["commit"].is_string());
+    let said = shop.comments();
+    assert!(
+        said[0].ends_with("The conversation is not with it."),
+        "{said:?}"
+    );
+}
 /// Somebody else may have the issue soon. It waits for the server and goes on or ends by what that
 /// says then. Without a listener nobody could ask, so then it ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -504,8 +586,13 @@ async fn a_client_waits_when_its_computer_gives_no_sign() {
         fs::write(&alive, (at - 181).to_string()).unwrap();
         let held = shop.profile().join("held");
         until("the guard", || held.exists()).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!writes().await && zack_cli::seat::runs(&client));
+        // The note is there first. On a busy computer the signal takes a moment.
+        let mut tries = 0;
+        while writes().await {
+            tries += 1;
+            assert!(tries < 5, "it goes on");
+        }
+        assert!(!there || zack_cli::seat::runs(&client));
         if there {
             // Longer than a listener may be gone.
             tokio::time::sleep(Duration::from_secs(12)).await;

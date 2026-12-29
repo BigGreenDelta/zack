@@ -1351,6 +1351,7 @@
   "rune.zoom": "Zoom",
   "runner.allow": "Allow",
   "runner.automatic_start": "Automatic start",
+  "runner.conversation_stays": "What is said there stays on this Zack server, so that the next agent can go on. Only you and your agents read it, and another person only after your yes. Keys that Zack recognizes are taken out before. It is deleted 30 days after the issue is closed.",
   "runner.for_everybody": "For everybody",
   "runner.let_start_work": "Let {{agent}} start work by itself?",
   "runner.on": "{{project}} on {{computer}}",

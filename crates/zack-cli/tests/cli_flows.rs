@@ -4193,6 +4193,10 @@ impl Desk {
                         all if all["down"].as_str().is_some_and(|down| at.contains(down)) => {
                             refused(503, "unavailable")
                         }
+                        // It takes the call and never says anything.
+                        all if all["hangs"].as_str().is_some_and(|name| at.contains(name)) => {
+                            Answer::Stream(String::new())
+                        }
                         all if all["old"] == true && at.contains("held") => {
                             refused(400, "invalid_input")
                         }

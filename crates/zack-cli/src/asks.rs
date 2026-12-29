@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 use zack_proto::{ErrorCode, Id, NotStarted, Time};
 
 const ASKS: &str = "asks";
@@ -86,6 +86,31 @@ pub struct Ask {
     /// A person gave the issue to another agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaves: Option<Leaves>,
+    /// Of an issue: what of the session is about it. Without it nobody can tell, and nothing goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
+}
+/// Which words of a session are about its issue.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    /// The record of the client and its length when the session took the issue on. `None`: the
+    /// session was started for this issue alone.
+    pub record: Option<(PathBuf, u64)>,
+    pub from: Option<Time>,
+    /// From here on the session has another issue as well.
+    pub until: Option<Time>,
+}
+impl Span {
+    /// From this moment on. OpenCode has no record with an end, so there it is `None`.
+    fn here(seat: &Seat) -> Option<Self> {
+        let record = seat.record()?;
+        let length = std::fs::metadata(&record).ok()?.len();
+        Some(Self {
+            record: Some((record, length)),
+            from: Some(crate::now()),
+            until: None,
+        })
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leaves {
@@ -280,6 +305,7 @@ impl Asks {
             stand: false,
             bare: false,
             leaves: None,
+            span: None,
         })?;
         Ok(true)
     }
@@ -477,9 +503,29 @@ impl Asks {
         };
         match op {
             "issue.transition" if input["status"] == "in_progress" => {
+                let old = self.get(issue).ok().flatten();
+                let alone = |a: &Ask| a.span.as_ref().is_some_and(|s| s.record.is_none());
+                let old = old.filter(|a| a.seat.same(seat) && alone(a));
+                let span = old.map_or_else(|| Span::here(seat), |a| a.span);
                 // Whoever had it before this session has nothing to do with it any more.
                 self.forget(issue);
                 let _ = self.begin(issue, Role::Stand, false, seat.clone());
+                let _ = self.change(issue, |ask| ask.span = span);
+                // What is said now is not about what the session had before. A run of Codex does
+                // not know the name of its session at first.
+                let near = |a: &Ask| alone(a) && a.seat.host == seat.host && a.seat.dir == seat.dir;
+                for ask in self.list().unwrap_or_default() {
+                    if ask.role == Role::Stand
+                        && ask.request != issue
+                        && (ask.seat.same(seat) || near(&ask))
+                    {
+                        let _ = self.change(ask.request, |ask| {
+                            if let Some(span) = &mut ask.span {
+                                span.until.get_or_insert_with(crate::now);
+                            }
+                        });
+                    }
+                }
             }
             "issue.transition" => self.forget(issue),
             "issue.update" if input["patch"]["stand"].is_object() => {

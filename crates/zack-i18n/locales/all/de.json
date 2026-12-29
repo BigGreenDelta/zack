@@ -1351,6 +1351,7 @@
   "rune.zoom": "Zoomen",
   "runner.allow": "Erlauben",
   "runner.automatic_start": "Automatischer Start",
+  "runner.conversation_stays": "Das Gespräch bleibt auf diesem Zack-Server, damit der nächste Agent weitermachen kann. Nur du und deine Agents lesen es, jemand anders erst nach deinem Ja. Keys, die Zack erkennt, kommen vorher raus. 30 Tage nach dem Schließen des Issues wird es gelöscht.",
   "runner.for_everybody": "Für alle",
   "runner.let_start_work": "Darf {{agent}} von selbst anfangen?",
   "runner.on": "{{project}} auf {{computer}}",

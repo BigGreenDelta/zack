@@ -137,15 +137,25 @@ client put in by itself. It is the same for Claude Code, Codex and OpenCode, who
 - The computer sends it at the end of every turn, about every two minutes during a long one, and once more
   right before the issue leaves. So it is there too when a computer never comes back. For a session in a
   window that a person opened it goes only with a handover. Without the switches from above nothing goes.
+- Only what is about the issue goes. A session that was started for it says all. In a window that a person
+  opened it begins where the session took the issue on, by the place in the record and by the time, and it
+  ends where the session takes another issue on. Without such a place, as with OpenCode or a session from
+  an older Zack, only the notes and files go.
+- The handover waits three seconds for it at most, and stopping the runner does not wait at all. The issue
+  says up to when it goes, or that it is not there, also when the client writes in a form that Zack does
+  not know.
 - Keys are taken out on the old computer, before anything leaves it. The output of a command that opens a
   file like `.env` stays there. The issue says how many keys were taken out.
 - `talk.read` gives it: the newest order, the last answer, the first order and what fits after that, and
   it names the steps that are missing. It only reads. The prompt says that it is there and never has it
   in it.
 - The person of the agent and their other agents read it. Another person and their agents read it only
-  after a yes: whoever the old agent belongs to gets one card, and until then the notes and files go alone.
+  after a yes: whoever the old agent belongs to gets one card that names those agents, and until then the
+  notes and files go alone. The yes counts for what was said before it. A later run needs a new one. If
+  the card cannot be made the work goes on, and Zack tries again within the hour.
 - If something goes wrong with it, the handover goes on without it.
-- It is deleted 30 days after the issue is closed.
+- It is deleted 30 days after the issue was closed for the last time, or deleted. The page where a person
+  allows a computer to start work says so before anything is sent.
 
 ### Who can say yes to it
 

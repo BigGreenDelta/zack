@@ -41,7 +41,7 @@ impl Core {
             " IS NOT NULL AND ",
             issue_visible!(),
             " ON CONFLICT (workspace_id,run_id)
-              DO UPDATE SET steps=excluded.steps,keys=excluded.keys,updated_at=clock_timestamp()"
+              DO UPDATE SET steps=excluded.steps,keys=excluded.keys,whole=false,updated_at=clock_timestamp()"
         )
         .bind(input.issue)
         .bind(steps)
@@ -56,7 +56,8 @@ impl Core {
     }
 }
 
-/// Whether the person of the viewer may read what the agent of person `p` said on issue alias `i`.
+/// Whether the person of the viewer may read what the agent of person `p` said in run `own` of issue
+/// alias `i`. A yes counts for the runs that it was asked about, not for later ones.
 macro_rules! readable {
     () => {
         concat!(
@@ -64,18 +65,20 @@ macro_rules! readable {
             crate::human_of!("i.workspace_id", "i.assignee_id"),
             " AND EXISTS(SELECT FROM talk_shares s
                 JOIN requests r ON r.workspace_id=$1 AND r.id=s.request_id
-                JOIN request_messages m ON m.workspace_id=$1 AND m.request_id=r.id AND m.author_id=s.giver_id
-               WHERE s.workspace_id=$1 AND s.issue_id=i.id AND s.giver_id=p.id AND s.receiver_id=$3
+                JOIN request_messages m ON m.workspace_id=$1 AND m.request_id=r.id AND m.author_id=p.id
+               WHERE s.workspace_id=$1 AND s.run_id=own.id AND s.receiver_id=$3
                  AND m.reply->>'text'=r.body->'options'->>0))"
         )
     };
 }
 /// The newest talk about issue alias `i`, how long it is, how many keys were taken
-/// out, and whether the viewer may read it.
+/// out, up to when it goes if that is not until the newest run `run` left, and whether the viewer may
+/// read it.
 macro_rules! last_talk {
     () => {
         concat!(
-            "LATERAL (SELECT jsonb_array_length(t.steps) AS steps,t.keys,",
+            "LATERAL (SELECT jsonb_array_length(t.steps) AS steps,t.keys,
+               CASE WHEN t.whole AND own.id=run.id THEN NULL ELSE t.updated_at END AS until,",
             crate::runner::talk::readable!(),
             " AS open FROM talks t JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
                 JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
@@ -221,34 +224,67 @@ fn select(steps: &[TalkStep], mut room: usize) -> std::collections::BTreeSet<usi
     some
 }
 
+/// The last run `own` of each person `p` whose agent said something about issue alias `i`, while it is
+/// now with another person `q` whom nobody asked about yet. A run that goes on is not asked about.
+macro_rules! unasked {
+    () => {
+        concat!(
+            " FROM talks t JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
+              JOIN issues i ON i.workspace_id=$1 AND i.id=own.issue_id AND i.archived_at IS NULL AND i.status NOT IN ('done','canceled')
+              JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
+              JOIN actors p ON p.workspace_id=$1 AND p.id=a.owner_id
+              JOIN actors q ON q.workspace_id=$1 AND q.id=",
+            crate::human_of!("i.workspace_id", "i.assignee_id"),
+            " JOIN ",
+            last_run!(),
+            " run ON own.left_at IS NOT NULL OR own.id<>run.id
+              WHERE t.workspace_id=$1 AND p.id<>q.id AND NOT EXISTS(SELECT FROM talk_shares s
+                WHERE s.workspace_id=$1 AND s.run_id=own.id AND s.receiver_id=q.id)"
+        )
+    };
+}
 /// The issue has gone to another person. Whoever gave it is asked once whether that person may read
-/// what was said before. Until the yes nobody else reads it.
-pub(crate) async fn ask_to_share(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    issue: Id,
-) -> Result<(), ErrorCode> {
+/// what was said before. Until the yes nobody else reads it. The work goes on whatever becomes of the
+/// question: `tidy` asks again.
+pub(crate) async fn ask_to_share(tx: &mut Tx<'_>, call: Call<'_>, issue: Id) -> bool {
+    let Ok(mut point) = sqlx::Acquire::begin(&mut *tx).await else {
+        return false;
+    };
+    match share(&mut point, call, issue).await {
+        Ok(asked) => point.commit().await.is_ok() && asked,
+        Err(why) => {
+            tracing::warn!(?why, "nobody was asked about a conversation yet");
+            let _ = point.rollback().await;
+            false
+        }
+    }
+}
+async fn share(tx: &mut Tx<'_>, call: Call<'_>, issue: Id) -> Result<bool, ErrorCode> {
     let rows = sqlx::query(concat!(
-        "SELECT DISTINCT ON (p.id) own.actor_id,own.connection_id,p.id AS person,q.id AS receiver,q.name,i.number
-         FROM talks t JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
-         JOIN issues i ON i.workspace_id=$1 AND i.id=own.issue_id
-         JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
-         JOIN actors p ON p.workspace_id=$1 AND p.id=a.owner_id
-         JOIN actors q ON q.workspace_id=$1 AND q.id=",
-        crate::human_of!("i.workspace_id", "i.assignee_id"),
-        " JOIN connections c ON c.workspace_id=$1 AND c.id=own.connection_id AND c.revoked_at IS NULL
-         WHERE t.workspace_id=$1 AND i.id=$2 AND p.id<>q.id AND NOT EXISTS(SELECT FROM talk_shares s
-           WHERE s.workspace_id=$1 AND s.issue_id=i.id AND s.giver_id=p.id AND s.receiver_id=q.id)
-         ORDER BY p.id,own.seq DESC"
+        "SELECT DISTINCT ON (p.id) own.actor_id,own.connection_id,p.id AS person,q.id AS receiver,q.name,i.number,
+           ARRAY(SELECT g.name FROM actors g WHERE g.workspace_id=$1 AND g.owner_id=q.id AND g.kind='agent' AND g.enabled ORDER BY g.name) AS agents",
+        unasked!(),
+        " AND i.id=$2 AND EXISTS(SELECT FROM connections c WHERE c.workspace_id=$1 AND c.id=own.connection_id AND c.revoked_at IS NULL)
+          ORDER BY p.id,own.seq DESC"
     ))
     .bind(call.auth.workspace)
     .bind(issue)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    let mut asked = false;
     for row in rows {
         let (person, receiver): (Id, Id) = (row.get("person"), row.get("receiver"));
-        let name: String = row.get("name");
+        let (name, mut agents): (String, Vec<String>) = (row.get("name"), row.get("agents"));
+        let more = agents.len().saturating_sub(5);
+        agents.truncate(5);
+        if more > 0 {
+            agents.push(format!("{more} more"));
+        }
+        let agents = match agents.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", agents.join(", ")),
+        };
         let auth = crate::Principal {
             workspace: call.auth.workspace,
             actor: row.get("actor_id"),
@@ -260,7 +296,7 @@ pub(crate) async fn ask_to_share(
             to: person,
             issue: Some(issue),
             question: format!(
-                "Z-{} goes on with {name}. May {name} and the agent there read the conversation so far?",
+                "Z-{} goes on with {name}. May {name} and all agents of {name}{agents} read the conversation up to now? What is said later needs a new yes.",
                 row.get::<i64, _>("number")
             ),
             options: Some(vec![
@@ -279,15 +315,12 @@ pub(crate) async fn ask_to_share(
             idempotency_key: None,
             ..call
         };
-        match request_ask(tx, call, ask).await {
-            Ok(_) => {}
-            Err(ErrorCode::Unavailable) => return Err(ErrorCode::Unavailable),
-            // Without a question there is no yes, and the work goes on all the same.
-            Err(_) => continue,
-        }
-        sqlx::query(
-            "INSERT INTO talk_shares(workspace_id,issue_id,giver_id,receiver_id,request_id) VALUES($1,$2,$3,$4,$5)",
-        )
+        request_ask(tx, call, ask).await?;
+        sqlx::query(concat!(
+            "INSERT INTO talk_shares(workspace_id,run_id,receiver_id,request_id) SELECT $1,own.id,q.id,$5",
+            unasked!(),
+            " AND i.id=$2 AND p.id=$3 AND q.id=$4"
+        ))
         .bind(call.auth.workspace)
         .bind(issue)
         .bind(person)
@@ -296,6 +329,59 @@ pub(crate) async fn ask_to_share(
         .execute(&mut **tx)
         .await
         .map_err(db)?;
+        asked = true;
+    }
+    Ok(asked)
+}
+/// Takes away what was said about an issue a month after it was closed or deleted, and asks again
+/// what could not be asked when an issue went to another person.
+pub(crate) async fn tidy(core: &Core, workspace: Id) -> Result<(), ErrorCode> {
+    let mut tx = core.pool.begin().await.map_err(db)?;
+    crate::access::scope_tx(&mut tx, workspace, None).await?;
+    // From the last time that somebody closed it. A later change of its title is no reason to wait.
+    sqlx::query(concat!(
+        "WITH old AS (SELECT own.id FROM talks t JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
+             JOIN issues i ON i.workspace_id=$1 AND i.id=own.issue_id LEFT JOIN ",
+        last_change!("status"),
+        " moved ON true WHERE t.workspace_id=$1 AND (i.archived_at<now()-interval '30 days'
+             OR i.status IN ('done','canceled') AND COALESCE(moved.created_at,i.updated_at)<now()-interval '30 days')),
+           shares AS (DELETE FROM talk_shares s USING old WHERE s.workspace_id=$1 AND s.run_id=old.id)
+         DELETE FROM talks t USING old WHERE t.workspace_id=$1 AND t.run_id=old.id"
+    ))
+    .bind(workspace)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    let open = sqlx::query(concat!(
+        "SELECT DISTINCT ON (i.id) i.id,own.actor_id,own.connection_id",
+        unasked!(),
+        " ORDER BY i.id,own.seq DESC"
+    ))
+    .bind(workspace)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    for row in open {
+        let who = crate::Principal {
+            workspace,
+            actor: row.get("actor_id"),
+            connection: row.get("connection_id"),
+            private: false,
+        };
+        let call = Call {
+            core,
+            auth: who,
+            idempotency_key: None,
+            waits: false,
+        };
+        let issue: Id = row.get("id");
+        let (mut tx, _) = core.write(who).await?;
+        if ask_to_share(&mut tx, call, issue).await {
+            let (_, hint) = sync::publish(&mut tx, who, &format!("talk:{issue}")).await?;
+            tx.commit().await.map_err(db)?;
+            core.publish_hint(hint);
+        }
     }
     Ok(())
 }

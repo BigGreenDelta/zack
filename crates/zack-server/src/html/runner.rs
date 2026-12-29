@@ -106,13 +106,14 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         let allow = format!("class=\"p\" value=\"allow\">{}", t!("runner.allow"));
         let _ = write!(
             main,
-            "<section class=\"card\"><h1>{w0}</h1><p>{w1}</p><p><code>{}</code></p><p>{starts} {w2}</p><p>{w3}</p>{}</section>",
+            "<section class=\"card\"><h1>{w0}</h1><p>{w1}</p><p><code>{}</code></p><p>{starts} {w2}</p><p>{w3}</p><p>{w4}</p>{}</section>",
             tagless(&asked.folder),
             button(&token, "", &fields, &allow),
             w0 = t!("runner.let_start_work", agent = agent),
             w1 = t!("runner.on", project = project, computer = computer),
             w2 = t!("runner.works_in_its_own_copy", agent = agent),
-            w3 = t!("runner.this_turns_the_project_on")
+            w3 = t!("runner.this_turns_the_project_on"),
+            w4 = t!("runner.conversation_stays")
         );
     }
     let rows = sqlx::query(&format!(
@@ -176,7 +177,11 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
     }
     let list = match rows.is_empty() && others.is_empty() {
         true => format!("<p>{}</p>", t!("runner.run_in_the_folder")),
-        false => format!("<ul class=\"rows\">{}</ul>", list.html),
+        false => format!(
+            "<ul class=\"rows\">{}</ul><p>{}</p>",
+            list.html,
+            t!("runner.conversation_stays")
+        ),
     };
     let _ = write!(
         main,

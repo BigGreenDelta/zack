@@ -52,6 +52,9 @@ pub struct Left {
     pub commit: Option<String>,
     /// Its session wrote down where it stands.
     pub noted: bool,
+    /// The server has all that was said until now.
+    #[serde(default)]
+    pub talk: bool,
 }
 /// The client of this claim is at work.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,6 +87,9 @@ pub struct Talk {
     pub keys: i64,
     /// This agent may read it. Otherwise the person it came from was asked.
     pub open: bool,
+    /// What was said after this is not in it.
+    #[serde(default)]
+    pub until: Option<Time>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Files {

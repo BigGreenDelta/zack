@@ -1,11 +1,12 @@
 //! What was said and done in the session of an agent, in words that any other agent and any person can
 //! read: what the person said, what the agent said, which commands ran, which files changed. No
 //! thinking, nothing that a client put in by itself, and no keys. Reading it must never stop a
-//! handover: a line that nobody knows is skipped, and without any course the notes go alone.
+//! handover: without a course that is whole the notes and the files go alone, and the issue says so.
 //!
 //! The formats are those that transession and session-migrate describe (MIT, see
 //! THIRD-PARTY-NOTICES.md), checked with Claude Code 2.1.358, Codex 0.180.0 and OpenCode 2.6.7.
 use crate::{
+    asks::Span,
     seat::{Host, Seat},
     wake,
 };
@@ -40,28 +41,146 @@ pub struct Course {
     pub keys: u32,
 }
 
-/// The course of this session as its own client wrote it down.
-pub async fn of(seat: &Seat) -> Course {
-    let raw = match seat.host {
-        Host::Opencode => opencode(&wake::record(seat).await.unwrap_or_default()),
-        host => {
-            let (file, dir) = (seat.record(), seat.dir.clone());
-            let read = move || {
-                let lines = file.and_then(|file| lines(&file).ok()).unwrap_or_default();
-                match host {
-                    Host::Claude => claude(&lines, &dir),
-                    _ => codex(&lines),
-                }
-            };
-            tokio::task::spawn_blocking(read).await.unwrap_or_default()
+/// What this session said and did about its issue, as its own client wrote it down. `None`: nothing,
+/// or it cannot be read, or its end is in a form that nobody knows here.
+pub async fn of(seat: &Seat, span: &Span) -> Option<Course> {
+    let raw = if seat.host == Host::Opencode {
+        // Without a record there is no place where the issue began.
+        if span.record.is_some() {
+            return None;
         }
+        let mut said = wake::record(seat).await?;
+        said.retain(|m| within(span, time(&m["time"]["created"]), true));
+        // It says the newest first.
+        said.reverse();
+        ends_known(&said, Host::Opencode).then(|| opencode(&said))?
+    } else {
+        let (file, dir, host) = (seat.record()?, seat.dir.clone(), seat.host);
+        let span = span.clone();
+        let read = move || {
+            let lines = part(&file, &span)?;
+            ends_known(&lines, host).then(|| match host {
+                Host::Claude => claude(&lines, &dir),
+                _ => codex(&lines, &dir),
+            })
+        };
+        tokio::task::spawn_blocking(read).await.ok()??
     };
-    clean(raw)
+    Some(clean(raw)).filter(|course| !course.steps.is_empty())
 }
-fn lines(path: &Path) -> std::io::Result<Vec<Value>> {
+/// The lines of the record that belong to the issue.
+fn part(file: &Path, span: &Span) -> Option<Vec<Value>> {
+    let begin = match &span.record {
+        // Another file than the one it began in: nobody knows where in it.
+        Some((record, at)) => (record == file).then_some(*at)?,
+        None => 0,
+    };
+    let mut all = lines(file, begin).ok()?;
+    all.retain(|line| {
+        let says = ["user", "assistant", "response_item", "event_msg"];
+        let says = line["type"].as_str().is_some_and(|t| says.contains(&t));
+        // The client can write a line later than it was said.
+        within(span, time(&line["timestamp"]), !says || span.from.is_none())
+    });
+    Some(all)
+}
+/// `unknown` counts when nobody noted a time.
+fn within(span: &Span, at: Option<Time>, unknown: bool) -> bool {
+    let Some(at) = at else {
+        return unknown;
+    };
+    span.from.is_none_or(|from| at >= from) && span.until.is_none_or(|until| at < until)
+}
+/// Whether nothing that somebody said comes after the last words in a known form. A newer client may
+/// write in another one, and then this is not all.
+fn ends_known(lines: &[Value], host: Host) -> bool {
+    let last = lines.iter().rev().find_map(|line| known(line, host));
+    last != Some(false)
+}
+/// Whether this has words in a form that is known here. `None`: it has no words.
+fn known(line: &Value, host: Host) -> Option<bool> {
+    let has = |value: &Value| {
+        let full = |v: &Value| match v {
+            Value::String(text) => !text.is_empty(),
+            Value::Array(all) => !all.is_empty(),
+            Value::Object(all) => !all.is_empty(),
+            _ => false,
+        };
+        ["text", "content", "message", "parts"]
+            .iter()
+            .any(|name| full(&value[*name]))
+    };
+    // One block that can be read is enough. The others are pictures, thoughts and the like.
+    let blocks = |content: &Value| match content {
+        Value::String(_) => Some(true),
+        Value::Array(all) if all.is_empty() => None,
+        Value::Array(all) => Some(all.iter().any(|block| {
+            let kinds = [
+                "tool_use",
+                "tool_result",
+                "tool",
+                "thinking",
+                "redacted_thinking",
+                "reasoning",
+                "image",
+                "input_image",
+                "document",
+            ];
+            block["text"].is_string() || block["type"].as_str().is_some_and(|t| kinds.contains(&t))
+        })),
+        Value::Null => None,
+        _ => Some(false),
+    };
+    let kind = line["type"].as_str().unwrap_or_default();
+    match host {
+        Host::Claude => match kind {
+            "user" | "assistant" => Some(
+                blocks(&line["message"]["content"]) != Some(false) && line["message"].is_object(),
+            ),
+            "system" | "attachment" | "progress" | "queue-operation" | "summary" => None,
+            _ => has(line).then_some(false),
+        },
+        Host::Codex => {
+            let item = &line["payload"];
+            match (kind, item["type"].as_str().unwrap_or_default()) {
+                ("response_item", "message") => blocks(&item["content"]),
+                ("event_msg", "item_completed") => {
+                    let kind = item["item"]["type"].as_str().unwrap_or_default();
+                    let says = kind.ends_with("Message");
+                    says.then(|| blocks(&item["item"]["content"]) == Some(true))
+                }
+                (
+                    "response_item",
+                    "function_call"
+                    | "custom_tool_call"
+                    | "local_shell_call"
+                    | "function_call_output"
+                    | "custom_tool_call_output",
+                ) => Some(true),
+                ("event_msg" | "session_meta" | "turn_context" | "compacted", _)
+                | (
+                    "response_item",
+                    "reasoning" | "web_search_call" | "tool_search_call" | "tool_search_output"
+                    | "compaction" | "ghost_snapshot",
+                ) => None,
+                _ => has(item).then_some(false),
+            }
+        }
+        Host::Opencode => match kind {
+            "user" => Some(line["text"].is_string()),
+            "assistant" => blocks(&line["content"]),
+            "synthetic" | "system" | "shell" | "compaction" | "skill" => None,
+            _ => has(line).then_some(false),
+        },
+    }
+}
+fn lines(path: &Path, from: u64) -> std::io::Result<Vec<Value>> {
     let mut file = fs::File::open(path)?;
-    let begin = file.metadata()?.len().saturating_sub(MOST_FILE);
-    file.seek(SeekFrom::Start(begin))?;
+    let length = file.metadata()?.len();
+    if length < from {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    file.seek(SeekFrom::Start(from.max(length.saturating_sub(MOST_FILE))))?;
     let (mut file, mut all, mut line) = (BufReader::new(file), vec![], vec![]);
     loop {
         line.clear();
@@ -182,6 +301,7 @@ fn words(kind: StepKind, text: &str, at: Option<Time>) -> Option<Raw> {
         "Zack: ",
         "Another Claude session sent",
         "[Request interrupted",
+        "# AGENTS.md instructions for ",
     ];
     let person = kind != StepKind::Person || !theirs.iter().any(|begin| text.starts_with(begin));
     (person && !text.is_empty()).then(|| Raw::new(kind, text, at))
@@ -355,14 +475,46 @@ fn failed(output: &str) -> bool {
         |code| code != 0,
     )
 }
-fn codex(lines: &[Value]) -> Vec<Raw> {
+/// A newer Codex writes each message in two forms, one right after the other, and an older one only in
+/// the first. The second form comes without what Codex put around the words.
+#[derive(Default)]
+struct Twice {
+    kind: Option<StepKind>,
+    /// Messages in one row, which form each came in, and whether its other half is there.
+    row: Vec<(usize, bool, bool)>,
+}
+impl Twice {
+    fn say(&mut self, steps: &mut Vec<Raw>, said: Option<Raw>, plain: bool) {
+        let Some(said) = said else { return };
+        if self.kind != said.kind {
+            (self.kind, self.row) = (said.kind, vec![]);
+        }
+        let half = self.row.iter_mut().rev().find(|(at, form, both)| {
+            let old = &steps[*at].text;
+            let (whole, inner) = match plain {
+                true => (old, &said.text),
+                false => (&said.text, old),
+            };
+            !*both && *form != plain && (whole == inner || whole.contains(&**inner))
+        });
+        match half {
+            Some((at, _, both)) => {
+                *both = true;
+                if plain {
+                    steps[*at].text = said.text;
+                }
+            }
+            None => {
+                self.row.push((steps.len(), plain, false));
+                steps.push(said);
+            }
+        }
+    }
+}
+fn codex(lines: &[Value], dir: &Path) -> Vec<Raw> {
     let of = |line: &Value, kind: &str| line["payload"]["item"]["type"] == kind;
-    // Newer versions write what a person said a second time, without what Codex put around it.
-    let people = lines.iter().any(|line| of(line, "UserMessage"));
-    let is_agent =
-        |line: &Value| line["type"] == "response_item" && line["payload"]["role"] == "assistant";
-    let agents = lines.iter().any(is_agent);
-    let (mut steps, mut dir) = (Steps::default(), String::new());
+    let (mut steps, mut twice) = (Steps::default(), Twice::default());
+    let mut dir = dir.to_string_lossy().into_owned();
     for line in lines {
         let (at, item) = (time(&line["timestamp"]), &line["payload"]);
         match (line["type"].as_str(), item["type"].as_str()) {
@@ -370,15 +522,16 @@ fn codex(lines: &[Value]) -> Vec<Raw> {
                 dir = item["cwd"].as_str().map_or(dir, String::from);
             }
             (Some("event_msg"), Some("item_completed")) if of(line, "UserMessage") => {
-                let text = text(&item["item"]["content"]);
-                steps.all.extend(words(StepKind::Person, &text, at));
+                let said = words(StepKind::Person, &text(&item["item"]["content"]), at);
+                twice.say(&mut steps.all, said, true);
             }
-            (Some("event_msg"), Some("item_completed")) if of(line, "AgentMessage") && !agents => {
-                let text = text(&item["item"]["content"]);
-                steps.all.extend(words(StepKind::Agent, &text, at));
+            (Some("event_msg"), Some("item_completed")) if of(line, "AgentMessage") => {
+                let said = words(StepKind::Agent, &text(&item["item"]["content"]), at);
+                twice.say(&mut steps.all, said, true);
             }
             // The person went back so many turns.
             (Some("event_msg"), Some("thread_rolled_back")) => {
+                twice = Twice::default();
                 for _ in 0..item["num_turns"].as_u64().unwrap_or(0) {
                     let is = |step: &Raw| step.kind == Some(StepKind::Person);
                     let Some(at) = steps.all.iter().rposition(is) else {
@@ -390,16 +543,18 @@ fn codex(lines: &[Value]) -> Vec<Raw> {
             }
             (Some("response_item"), Some("message")) => {
                 let kind = match item["role"].as_str() {
-                    Some("user") if !people => StepKind::Person,
+                    Some("user") => StepKind::Person,
                     Some("assistant") => StepKind::Agent,
                     _ => continue,
                 };
-                for block in item["content"].as_array().into_iter().flatten() {
-                    let text = block["text"].as_str().unwrap_or_default();
-                    steps.all.extend(words(kind, text, at));
-                }
+                // Codex puts blocks of its own beside the words.
+                let blocks = item["content"].as_array().into_iter().flatten();
+                let blocks = blocks.filter_map(|b| words(kind, b["text"].as_str()?, at));
+                let blocks: Vec<String> = blocks.map(|b| b.text).collect();
+                twice.say(&mut steps.all, words(kind, &blocks.join("\n"), at), false);
             }
             (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                twice = Twice::default();
                 let input = [&item["arguments"], &item["input"]];
                 let input = input
                     .into_iter()
@@ -415,6 +570,7 @@ fn codex(lines: &[Value]) -> Vec<Raw> {
                 steps.call(&item["call_id"], step);
             }
             (Some("response_item"), Some("local_shell_call")) => {
+                twice = Twice::default();
                 let step = Raw::tool("shell", &item["action"], Path::new(&dir), at);
                 steps.call(&item["call_id"], step);
             }
@@ -431,10 +587,9 @@ fn codex(lines: &[Value]) -> Vec<Raw> {
 
 // ---- OpenCode ----
 
-/// Its server says it newest first.
 fn opencode(said: &[Value]) -> Vec<Raw> {
     let mut all = vec![];
-    for message in said.iter().rev() {
+    for message in said {
         let at = time(&message["time"]["created"]);
         let say = |kind, value: &Value| words(kind, value.as_str().unwrap_or_default(), at);
         if message["type"] == "user" {
@@ -761,7 +916,7 @@ mod tests {
             lines.push(says("assistant", "Sure"));
             lines.push(event(json!({"type":"thread_rolled_back","num_turns":1})));
             order(&mut lines, "Now the receipt");
-            let course = clean(codex(&lines));
+            let course = clean(codex(&lines, Path::new("")));
             let all = [
                 (Person, "The colour is called Lachs"),
                 (
@@ -778,8 +933,8 @@ mod tests {
     }
 
     #[test]
-    fn opencode_says_it_newest_first() {
-        let said_ = json!([
+    fn opencode_says_what_counts() {
+        let mut said_ = json!([
             {"type":"assistant","time":{"created":3},"content":[{"type":"reasoning","text":"hm"},{"type":"text","text":"Done"},
                 {"type":"tool","name":"bash","state":{"status":"error","input":{"command":"make"},"error":{"message":"refused"}}},
                 {"type":"tool","name":"execute","state":{"status":"completed","input":{"code":"await tools.zack.zack_read()"},"content":[]}},
@@ -787,7 +942,10 @@ mod tests {
             {"type":"synthetic","text":"reminder","time":{"created":2}},
             {"type":"user","text":"The colour is called Lachs","time":{"created":1_767_323_045_000_i64}},
         ]);
-        let course = clean(opencode(said_.as_array().unwrap()));
+        let said_ = said_.as_array_mut().unwrap();
+        said_.reverse();
+        assert!(ends_known(said_, Host::Opencode));
+        let course = clean(opencode(said_));
         let all = [
             (Person, "The colour is called Lachs"),
             (Agent, "Done"),
@@ -799,6 +957,158 @@ mod tests {
             course.steps[0].at.unwrap().to_rfc3339(),
             "2026-01-02T03:04:05+00:00"
         );
+    }
+
+    fn codex_line(at: u32, kind: &str, item: Value) -> Value {
+        json!({"timestamp":format!("2026-01-02T03:04:{at:02}Z"),"type":kind,"payload":item})
+    }
+    fn old(at: u32, role: &str, text: &str) -> Value {
+        let content = json!([{"type":"input_text","text":text}]);
+        let item = json!({"type":"message","role":role,"content":content});
+        codex_line(at, "response_item", item)
+    }
+    fn new(at: u32, kind: &str, text: &str) -> Value {
+        let item = json!({"type":kind,"content":[{"type":"text","text":text}]});
+        let item = json!({"type":"item_completed","item":item});
+        codex_line(at, "event_msg", item)
+    }
+
+    /// A session that an older Codex began and a newer one goes on with.
+    #[test]
+    fn a_new_form_of_codex_takes_nothing_away_and_repeats_nothing() {
+        let read = |lines: &[Value]| {
+            let course = clean(codex(lines, Path::new("")));
+            let all = course.steps.into_iter();
+            all.map(|step| step.text).collect::<Vec<_>>()
+        };
+        let mut lines = vec![old(1, "user", "A")];
+        assert_eq!(read(&lines), ["A"]);
+        // With and without an answer in between, and with what Codex puts around the words.
+        let context = old(2, "user", "# AGENTS.md instructions for /work\n\nBe kind");
+        lines.extend([
+            context,
+            old(3, "user", "Context\nB"),
+            new(3, "UserMessage", "B"),
+        ]);
+        assert_eq!(read(&lines), ["A", "B"]);
+        lines.extend([new(4, "AgentMessage", "Yes"), old(4, "assistant", "Yes")]);
+        // The same words once more are a message of their own, in whatever form.
+        lines.extend([old(5, "user", "B"), new(5, "UserMessage", "B")]);
+        lines.extend([old(6, "assistant", "Yes"), old(7, "user", "B")]);
+        lines.extend([new(8, "AgentMessage", "Yes"), new(9, "UserMessage", "C")]);
+        let all = ["A", "B", "Yes", "B", "Yes", "B", "Yes", "C"];
+        assert_eq!(read(&lines), all);
+        assert_eq!(read(&lines), all);
+        // Back by one turn takes one away, not two.
+        lines.push(codex_line(
+            10,
+            "event_msg",
+            json!({"type":"thread_rolled_back","num_turns":1}),
+        ));
+        assert_eq!(read(&lines), all[..7]);
+    }
+
+    /// In one window: first something else, then the issue, then another one.
+    #[test]
+    fn only_what_is_about_the_issue_goes() {
+        let file = std::env::temp_dir().join(format!("zack-course-{}", zack_proto::Id::new_v4()));
+        let at = |n: u32| format!("2026-01-02T03:04:{n:02}Z").parse::<Time>().unwrap();
+        let claude_line = |n: u32, text: &str| {
+            json!({"uuid":format!("u{n}"),"parentUuid":(n > 0).then(|| format!("u{}", n - 1)),
+                "type":"user","timestamp":at(n),"message":{"role":"user","content":text}})
+        };
+        let texts = ["Private", "Late", "The issue", "Its end", "Another issue"];
+        for host in [Host::Claude, Host::Codex] {
+            let line = |n: usize| {
+                let n32 = n as u32;
+                let line = match host {
+                    Host::Claude => claude_line(n32, texts[n]),
+                    _ => old(n32, "user", texts[n]),
+                };
+                format!("{line}\n")
+            };
+            fs::write(&file, line(0)).unwrap();
+            // "Late" was said before the session took the issue, and is written after that.
+            let length = fs::metadata(&file).unwrap().len();
+            let all: String = (0..5).map(line).collect();
+            fs::write(&file, &all).unwrap();
+            let read = |span: &Span| {
+                let lines = part(&file, span)?;
+                let raw = match host {
+                    Host::Claude => claude(&lines, Path::new("")),
+                    _ => codex(&lines, Path::new("")),
+                };
+                let steps = clean(raw).steps.into_iter();
+                Some(steps.map(|step| step.text).collect::<Vec<_>>())
+            };
+            let mut span = Span {
+                record: Some((file.clone(), length)),
+                from: Some(at(2)),
+                until: None,
+            };
+            assert_eq!(read(&span).unwrap(), &texts[2..]);
+            span.until = Some(at(4));
+            assert_eq!(read(&span).unwrap(), &texts[2..4]);
+            assert_eq!(read(&Span::default()).unwrap(), texts);
+            // Another file, or one that begins anew: nobody knows where the issue is in it.
+            span.record = Some((file.with_extension("old"), length));
+            assert!(read(&span).is_none());
+            span.record = Some((file.clone(), all.len() as u64 + 1));
+            assert!(read(&span).is_none());
+        }
+        fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn an_end_in_an_unknown_form_is_not_the_whole() {
+        let at = "2026-01-02T03:04:05Z";
+        let cases = [
+            (
+                Host::Claude,
+                json!({"type":"user","timestamp":at,"message":{"content":"Hello"}}),
+                [
+                    json!({"type":"turn","timestamp":at,"message":{"parts":["Hello"]}}),
+                    json!({"type":"assistant","timestamp":at,"message":{"content":[{"type":"speech","words":"Hello"}]}}),
+                ],
+                json!({"type":"file-history-snapshot","snapshot":{}}),
+            ),
+            (
+                Host::Codex,
+                old(1, "user", "Hello"),
+                [
+                    codex_line(
+                        2,
+                        "response_item",
+                        json!({"type":"utterance","content":"Hello"}),
+                    ),
+                    codex_line(
+                        2,
+                        "response_item",
+                        json!({"type":"message","role":"user","content":[{"type":"speech","words":"Hello"}]}),
+                    ),
+                ],
+                codex_line(3, "event_msg", json!({"type":"token_count"})),
+            ),
+            (
+                Host::Opencode,
+                json!({"type":"user","text":"Hello"}),
+                [
+                    json!({"type":"utterance","text":"Hello"}),
+                    json!({"type":"assistant","content":[{"type":"speech","words":"Hello"}]}),
+                ],
+                json!({"type":"model-switched"}),
+            ),
+        ];
+        for (host, fine, odd, silent) in cases {
+            for odd in odd {
+                let read = |all: &[&Value]| {
+                    let all: Vec<Value> = all.iter().map(|v| (*v).clone()).collect();
+                    ends_known(&all, host)
+                };
+                assert!(read(&[&fine, &silent]) && read(&[&odd, &fine]), "{odd}");
+                assert!(!read(&[&fine, &odd, &silent]) && !read(&[&odd]), "{odd}");
+            }
+        }
     }
 
     #[test]

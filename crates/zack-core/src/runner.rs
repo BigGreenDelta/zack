@@ -364,7 +364,14 @@ impl Core {
             waits: false,
         };
         crate::issues::hand_over(&mut tx, call, input.issue).await?;
-        talk::ask_to_share(&mut tx, call, input.issue).await?;
+        sqlx::query("UPDATE talks SET whole=$3 WHERE workspace_id=$1 AND run_id=$2")
+            .bind(who.workspace)
+            .bind(input.run)
+            .bind(input.talk)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        talk::ask_to_share(&mut tx, call, input.issue).await;
         let key = format!("left:{}", input.run);
         let (_, hint) = sync::publish(&mut tx, who, &key).await?;
         tx.commit().await.map_err(db)?;
@@ -394,7 +401,7 @@ pub(crate) async fn tasks(
            COALESCE(run.left_at IS NULL AND run.arrived_at IS NOT NULL AND run.actor_id=$2 AND run.connection_id=$5,false) AS mine,
            at_work.name AS from_name,at_work.id=source.id AND source.noted AS noted,
            source.commit,source.left_at,source.name AS files_name,
-           talk.steps AS talk_steps,talk.keys AS talk_keys,talk.open AS talk_open FROM issues i
+           talk.steps AS talk_steps,talk.keys AS talk_keys,talk.open AS talk_open,talk.until AS talk_until FROM issues i
          JOIN LATERAL (SELECT ",
         folder!("$5", "i.project_id"),
         " AS folder) own ON own.folder IS NOT NULL JOIN ",
@@ -462,6 +469,7 @@ pub(crate) async fn tasks(
                 steps: steps.into(),
                 keys: row.get("talk_keys"),
                 open: row.get("talk_open"),
+                until: row.get("talk_until"),
             }),
         };
         (task, row.get("orphan"))
