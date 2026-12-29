@@ -551,9 +551,9 @@ fn add_line(s: &State, width: f32) -> El {
         .child(ic(&icons::PLUS, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0));
     if !s.time.add.text.trim().is_empty() {
-        e = e.children(caps(t, "ret"));
+        e = e.children(caps(t, "ret", false));
     } else if !s.time.add.focused {
-        e = e.children(caps(t, "N"));
+        e = e.children(caps(t, "N", false));
     }
     e
 }
@@ -1031,7 +1031,7 @@ fn fix(s: &State, w: &Work) -> El {
         .fill(t.field)
         .border(1.0, t.accent.mark)
         .child(input.grow(1.0).min_w(0.0))
-        .children(caps(t, "ret"))
+        .children(caps(t, "ret", false))
 }
 
 // ── Elsewhere ──────────────────────────────────────────────────────────────

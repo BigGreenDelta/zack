@@ -135,7 +135,7 @@ pub fn fill(db: &mut Db, monday: NaiveDate) {
             timer: false,
             cut: false,
             billable: *billable,
-            rate: Some((9500, s("EUR"))).filter(|_| on == "checkout" || on.starts_with("Z-4")),
+            rate: Some((9500, s("EUR"))).filter(|_| *on == "checkout" || on.starts_with("Z-4")),
             locked: false,
             settled: false,
             late: false,

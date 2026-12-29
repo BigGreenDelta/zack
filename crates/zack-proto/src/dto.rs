@@ -2020,12 +2020,12 @@ record! {
         pub until: Date,
         /// Settled, if it is left out.
         pub state: Option<LockState>,
-        /// Why the week comes back.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "optional_text::<_, 1000>"
         )]
+        /// Why the week comes back.
         #[schemars(with = "String", length(max = 1000))]
         pub note: Option<String>,
         /// Opens the days again.

@@ -25,7 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
     Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
     Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
-    Status, Time, TimeEntry, Vouched, csv, sheet,
+    Status, Time, TimeEntry, Vouched, sheet,
 };
 
 #[derive(clap::Args)]

@@ -443,7 +443,7 @@ impl State {
         sum
     }
     /// Says something about days. That is no step to take back: the week has its own way back.
-    fn close(&mut self, c: Closed, gone: bool, msg: &str) {
+    fn say_closed(&mut self, c: Closed, gone: bool, msg: &str) {
         let input = json!({
             "id": c.id, "person": c.who.as_ref().map(|w| self.person_id(w)), "from": c.from, "until": c.until,
             "state": c.state, "note": Some(&c.note).filter(|n| !n.is_empty()), "archived": gone,
@@ -497,7 +497,7 @@ impl State {
             note: String::new(),
         };
         self.leave_time();
-        self.close(c, false, "Week handed in");
+        self.say_closed(c, false, "Week handed in");
     }
     fn closed(&self, id: &str) -> Option<Closed> {
         self.db.closed.iter().find(|c| c.id == id).cloned()
@@ -1389,7 +1389,7 @@ impl State {
             HandIn => self.hand_in(),
             TakeBack(id) => {
                 if let Some(c) = self.closed(&id) {
-                    self.close(c, true, "The week is open again");
+                    self.say_closed(c, true, "The week is open again");
                 }
             }
             Look(id) => {
@@ -1402,7 +1402,7 @@ impl State {
                 self.time.back = None;
                 if let Some(mut c) = self.closed(&id) {
                     c.state = LockState::Settled;
-                    self.close(c, false, "Week settled");
+                    self.say_closed(c, false, "Week settled");
                 }
             }
             Why(id) => {
@@ -1415,7 +1415,7 @@ impl State {
                 if let Some(mut c) = self.closed(&id) {
                     c.state = LockState::Returned;
                     c.note = self.time.why.text.trim().chars().take(1000).collect();
-                    self.close(c, false, "Week sent back");
+                    self.say_closed(c, false, "Week sent back");
                 }
             }
             SaveWorth(project) => self.save_worth_fields(&project),

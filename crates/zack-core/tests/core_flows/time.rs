@@ -793,9 +793,6 @@ async fn price(w: &World, place: &str, rev: &str, more: Value) {
     }
     w.ok(w.ada, "time.save", json!({ "project": input })).await;
 }
-fn team() -> Value {
-    json!({"team":true})
-}
 
 /// Somebody agreed to pay for these hours. An agent adds some and stops a timer, and that is all.
 #[tokio::test]

@@ -22,7 +22,7 @@ mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
+use zack_proto::{ErrorCode, Id, LockState, Seq, origin::is_loopback, proof};
 
 mod suggestion;
 const CHANGED_DECISION: &str =

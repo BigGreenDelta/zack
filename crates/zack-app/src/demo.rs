@@ -129,6 +129,7 @@ pub fn db() -> Db {
         archived: vec![].into(),
         work: vec![].into(),
         worth: vec![].into(),
+        closed: vec![].into(),
         me: s("leo"),
         who: people().into(),
         projects: projects().into(),
