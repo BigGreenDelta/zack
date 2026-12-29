@@ -596,7 +596,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
     let mut names: Vec<&'static str> = vec![];
     for name in reports
         .iter()
-        .map(|r| r.name)
+        .map(Report::client)
         .chain(cleaned.iter().map(|c| c.name))
     {
         if !names.contains(&name) {
@@ -606,7 +606,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
     names
         .into_iter()
         .map(|name| {
-            let mine = || reports.iter().filter(|r| r.name == name);
+            let mine = || reports.iter().filter(|r| r.client() == name);
             let cleaned = || cleaned.iter().filter(|c| c.name == name);
             let changed =
                 mine().any(|r| matches!(r.outcome, Outcome::Installed | Outcome::Updated));
@@ -668,7 +668,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             if name == t3::NAME && connected && !all_off {
                 text += ", in every thread, whoever starts it. zack connect --no-t3 takes it out";
             }
-            let own = skills.iter().filter(|r| r.name == name && !r.ok());
+            let own = skills.iter().filter(|r| r.client() == name && !r.ok());
             let useful = connected && old.is_empty();
             for note in old
                 .into_iter()
