@@ -217,7 +217,7 @@
   "company.report_sample": "Zack {{zack}}, Beispieldaten",
   "company.report_text": "Was eine Fehlermeldung braucht. Keine Namen, Adressen oder Keys, und nichts wird verschickt.",
   "company.sample_data": "Beispieldaten auf diesem Rechner",
-  "company.services_text": "Dienste, die deine Agents über Zack erreichen.",
+  "company.services_text": "Werkzeuge, die deine Agents über Zack nutzen.",
   "company.settings": "Einstellungen",
   "company.settings_also": "konto sprache benachrichtigungen slack bereiche version lestack fehler melden settings",
   "company.slack_muted": "Für dich aus.",
