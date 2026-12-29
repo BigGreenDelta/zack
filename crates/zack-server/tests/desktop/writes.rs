@@ -150,11 +150,16 @@ async fn desktop_writes() {
         },
     );
     act!(Act::UndoActivity(id.clone(), 0));
+    // That was no step of this window. The last one is the priority, which is taken back already.
+    until(&mut ui, "taken back", |s| {
+        s.queued == 0 && s.db.issue(&id).unwrap().prio == original
+    })
+    .await;
     ui.state.apply(Act::Undo { sure: false });
-    until(&mut ui, "no undo of undo", |s| {
+    until(&mut ui, "taken back only once", |s| {
         s.toast
             .as_ref()
-            .is_some_and(|t| t.text.contains("no further undo"))
+            .is_some_and(|t| t.text.contains("Could not undo"))
     })
     .await;
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
