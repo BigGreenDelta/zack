@@ -18,6 +18,8 @@ CREATE TABLE workspace_parts (
 -- The morning mail. Off until the person asks for it.
 ALTER TABLE actors ADD COLUMN digest boolean NOT NULL DEFAULT false;
 ALTER TABLE actors ADD COLUMN digest_zone text NOT NULL DEFAULT 'UTC';
+-- What it is written in, as a browser would ask for it. English without one.
+ALTER TABLE actors ADD COLUMN digest_language text;
 -- The last day it was looked at, so that two servers never send the same mail.
 ALTER TABLE actors ADD COLUMN digest_day date;
 

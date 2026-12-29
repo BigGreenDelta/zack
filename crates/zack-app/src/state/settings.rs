@@ -204,7 +204,7 @@ impl State {
         });
         if !started && self.live.is_some() {
             self.settings.lestack = before;
-            self.warn(NO_COMMAND, ToastAct::None);
+            self.warn(t!("company.no_command"), ToastAct::None);
         } else if !started {
             // The sample changes nothing on this computer.
             self.settings.lestack = if on { LeStack::On } else { LeStack::Off };
@@ -221,7 +221,7 @@ impl State {
             Do::NoLeStack => {
                 self.settings.asked = true;
                 self.save_prefs();
-                self.say("You find LeStack in Settings.", ToastAct::None);
+                self.say(t!("company.lestack_later"), ToastAct::None);
             }
             Do::Light(on) => {
                 self.settings.light = on;
@@ -230,7 +230,7 @@ impl State {
             }
             Do::System => {
                 if rune_notify::open_settings().is_err() {
-                    let text = "Open the notification settings of your system.";
+                    let text = t!("menu.open_the_notification_settings_of");
                     self.say(text, ToastAct::None);
                 }
             }
@@ -240,23 +240,20 @@ impl State {
                     Err(why) => s.warn(why, ToastAct::None),
                 });
                 if !started && self.live.is_some() {
-                    self.warn(NO_COMMAND, ToastAct::None);
+                    self.warn(t!("company.no_command"), ToastAct::None);
                 } else if !started {
                     let zack = crate::platform::VERSION;
-                    self.settings.report =
-                        Some(format!("Zack       {zack}\nServer     sample data"));
+                    self.settings.report = Some(t!("company.report_sample", zack = zack));
                 }
             }
             // Copied where the clipboard is at hand.
-            Do::CopyReport => self.say(
-                "Report copied. Read it before you paste it.",
-                ToastAct::None,
-            ),
+            Do::CopyReport => self.say(t!("company.report_copied"), ToastAct::None),
             Do::HideReport => self.settings.report = None,
             Do::Digest(on) => {
                 let zone = iana_time_zone::get_timezone().ok();
+                let mail = json!({"digest": on, "zone": zone, "language": zack_i18n::tag()});
                 match &mut self.live {
-                    Some(live) => live.settings(Some(json!({"digest": on, "zone": zone}))),
+                    Some(live) => live.settings(Some(mail)),
                     None => self.correct(|k| k.digest = on),
                 }
             }
@@ -278,6 +275,12 @@ impl State {
                     self.replace_db(db);
                 }
             },
+        }
+    }
+    /// The morning mail speaks like the window.
+    pub(super) fn settings_language(&mut self) {
+        if self.settings.known.as_ref().is_some_and(|k| k.digest) {
+            self.settings_act(Do::Digest(true));
         }
     }
     fn correct(&mut self, f: impl FnOnce(&mut Known)) {
@@ -315,8 +318,6 @@ impl State {
         }
     }
 }
-/// Every installed app has it beside itself.
-const NO_COMMAND: &str = "The zack command is missing here. Install Zack again.";
 /// The last line. Whatever a program says before it is for people.
 fn read(text: &str) -> Option<Value> {
     serde_json::from_str(text.lines().last()?).ok()
@@ -327,11 +328,11 @@ fn told(on: bool, v: &Value) -> String {
         all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
     };
     match (on, &*names("agents")) {
-        (true, "") => "You already have every one of these skills.".into(),
+        (true, "") => t!("company.lestack_had").into(),
         (true, agents) => {
-            format!("LeStack is there for {agents}. It counts from their next start.")
+            t!("company.lestack_on", agents = agents)
         }
-        (false, _) => "LeStack is gone from this computer.".into(),
+        (false, _) => t!("company.lestack_off").into(),
     }
 }
 

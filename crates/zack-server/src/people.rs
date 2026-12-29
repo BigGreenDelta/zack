@@ -454,13 +454,13 @@ impl Team {
         self.done(app, "person.invite", id).await?;
         if let Some(email) = email {
             let invitation = Mail {
-                subject: &format!("{me} invited you to Zack"),
-                title: &format!("{me} invited you"),
-                line: "Zack is where your team and its agents work on the same issues.",
+                subject: &t!("people.invited_you_to_zack", me = me),
+                title: &t!("people.invited_you_2", me = me),
+                line: t!("company.what_zack_is"),
                 body: Body::Nothing,
-                button: "Join Zack",
+                button: t!("people.join_zack"),
                 link: &link,
-                foot: "This link is only for you. It works once, for 7 days.",
+                foot: t!("people.this_link_is_only_for"),
             };
             mail::send(app, Id::new_v4(), email, &invitation);
         }

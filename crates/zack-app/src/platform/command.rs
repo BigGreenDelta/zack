@@ -21,14 +21,14 @@ pub fn run(
         let mut command = signin::behind(zack);
         command.args(words).stdin(Stdio::null());
         let said = match fork::patiently(|| command.output()) {
-            Err(e) => Err(format!("The zack command did not start: {e}")),
+            Err(e) => Err(t!("company.command_not_started", why = e)),
             Ok(done) => {
                 let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
                 if done.status.success() {
                     Ok(text(&done.stdout))
                 } else {
                     let why = text(&done.stderr);
-                    let why = why.lines().last().unwrap_or("The zack command failed.");
+                    let why = why.lines().last().unwrap_or(t!("company.command_failed"));
                     Err(why.trim_start_matches("error: ").into())
                 }
             }

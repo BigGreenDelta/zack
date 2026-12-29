@@ -581,7 +581,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1566,7 +1566,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2209,6 +2209,21 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 name = "rune-hunspell"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
+
+[[package]]
+name = "rune-i18n"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-json",
+ "rune-objc",
+ "rune-time",
+ "rune-win32",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "rune-image"
@@ -4231,6 +4246,7 @@ dependencies = [
  "toml",
  "tracing",
  "uuid",
+ "zack-i18n",
  "zack-proto",
 ]
 
@@ -4299,6 +4315,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zack-i18n"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "rune-i18n",
+]
+
+[[package]]
 name = "zack-memory"
 version = "1.0.0"
 dependencies = [
@@ -4359,6 +4383,7 @@ dependencies = [
  "zack-app",
  "zack-core",
  "zack-embed",
+ "zack-i18n",
  "zack-memory",
  "zack-proto",
  "zack-vault",

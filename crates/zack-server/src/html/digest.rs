@@ -80,7 +80,7 @@ pub async fn today(core: &Core, workspace: Id, actor: Id) -> Result<Option<Ready
         "UPDATE actors a SET digest_day=(now() AT TIME ZONE digest_zone)::date
          WHERE workspace_id=$1 AND id=$2 AND digest
            AND digest_day IS DISTINCT FROM (now() AT TIME ZONE digest_zone)::date
-         RETURNING name,verified_email,digest_day,(SELECT c.id FROM connections c
+         RETURNING name,verified_email,digest_day,digest_language,(SELECT c.id FROM connections c
            WHERE c.workspace_id=$1 AND c.actor_id=$2 AND c.revoked_at IS NULL AND c.archived_at IS NULL
            ORDER BY c.created_at DESC LIMIT 1) AS connection",
     )
@@ -91,31 +91,36 @@ pub async fn today(core: &Core, workspace: Id, actor: Id) -> Result<Option<Ready
     .map_err(db)?;
     let Some(row) = row else { return Ok(None) };
     // Signed out everywhere: nobody is there to read for.
-    let letter = match row.get::<Option<Id>, _>("connection") {
-        Some(connection) => {
-            let p = Principal {
-                workspace,
-                actor,
-                connection,
-                private: false,
-            };
-            letter(&mut tx, p, &row).await?
-        }
-        None => None,
+    let Some(connection) = row.get("connection") else {
+        tx.commit().await.map_err(db)?;
+        return Ok(None);
     };
+    let p = Principal {
+        workspace,
+        actor,
+        connection,
+        private: false,
+    };
+    // Nobody asks for this mail, so it speaks like the window that switched it on.
+    let language: Option<String> = row.get("digest_language");
+    let ready = crate::lang::follow(language.as_deref(), async {
+        let letter = letter(&mut tx, p, &row).await?;
+        Ok::<_, ErrorCode>(letter.map(|l| {
+            let mail = Mail {
+                subject: &l.line,
+                title: &l.title,
+                line: &format!("{}.", l.line),
+                body: Body::Lists(l.lists),
+                button: t!("auth.open_zack"),
+                link: &core.public_origin,
+                foot: t!("company.mail_foot"),
+            };
+            Ready::new(&core.public_origin, &l.to, &mail)
+        }))
+    });
+    let ready = ready.await?;
     tx.commit().await.map_err(db)?;
-    Ok(letter.map(|l| {
-        let mail = Mail {
-            subject: &l.line,
-            title: &l.title,
-            line: &format!("{}.", l.line),
-            body: Body::Lists(l.lists),
-            button: "Open Zack",
-            link: &core.public_origin,
-            foot: "You switched this mail on. You can turn it off in the Settings of Zack.",
-        };
-        Ready::new(&core.public_origin, &l.to, &mail)
-    }))
+    Ok(ready)
 }
 
 async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Letter>, ErrorCode> {
@@ -140,8 +145,12 @@ async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Let
         text: short(&question(row), 140),
         note: join([
             Some(chip(row.get("kind")).into()),
-            row.get::<Option<String>, _>("requester")
-                .map(|name| format!("from {}", short(&crate::spelled(&name), 60))),
+            row.get::<Option<String>, _>("requester").map(|name| {
+                t!(
+                    "company.mail_from",
+                    name = short(&crate::spelled(&name), 60)
+                )
+            }),
         ]),
         path: place(row),
     });
@@ -154,22 +163,20 @@ async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Let
         .iter()
         .map(|row| issue(row, when(row.get("due_on"), day)));
     let by = |row: &PgRow| {
-        format!(
-            "finished by {}",
-            short(&crate::spelled(row.get("name")), 60)
-        )
+        let name = short(&crate::spelled(row.get("name")), 60);
+        t!("company.mail_finished_by", name = name)
     };
     let ready = done.iter().map(|row| issue(row, by(row)));
     let lists = [
-        ("Needs you", some(asked)),
-        ("Due", some(late)),
-        ("Finished by your agents", some(ready)),
+        (t!("model.needs_you"), some(asked)),
+        (t!("issues.due"), some(late)),
+        (t!("company.mail_finished"), some(ready)),
     ];
     let first = who.get::<String, _>("name");
     let first = first.split_whitespace().next().unwrap_or_default();
     Ok(Some(Letter {
         to: who.get("verified_email"),
-        title: format!("Good morning, {}", short(first, 40)),
+        title: t!("company.mail_morning", name = short(first, 40)),
         line,
         lists: lists
             .into_iter()
@@ -183,8 +190,8 @@ fn some(all: impl ExactSizeIterator<Item = Item>) -> Vec<Item> {
     let mut items: Vec<Item> = all.take(ROWS).collect();
     if rest > 0 {
         items.push(Item {
-            text: format!("{rest} more"),
-            note: "in Zack".into(),
+            text: t!("company.mail_more", count = rest),
+            note: t!("company.mail_in_zack").into(),
             path: "/".into(),
         });
     }
@@ -193,32 +200,26 @@ fn some(all: impl ExactSizeIterator<Item = Item>) -> Vec<Item> {
 /// The one line that also is the subject. `None` on a quiet morning.
 fn sentence(waiting: usize, due: usize, done: usize) -> Option<String> {
     let mut parts = vec![];
-    match waiting {
-        0 => {}
-        1 => parts.push("1 thing needs you".to_owned()),
-        n => parts.push(format!("{n} things need you")),
+    if waiting > 0 {
+        parts.push(tn!("company.mail_waiting", waiting));
     }
-    match due {
-        0 => {}
-        1 => parts.push("1 issue is due".into()),
-        n => parts.push(format!("{n} issues are due")),
+    if due > 0 {
+        parts.push(tn!("company.mail_due", due));
     }
-    match done {
-        0 => {}
-        1 => parts.push("1 issue is finished".into()),
-        n => parts.push(format!("{n} issues are finished")),
+    if done > 0 {
+        parts.push(tn!("company.mail_done", done));
     }
     let last = parts.pop()?;
     Some(match parts.is_empty() {
         true => last,
-        false => format!("{} and {last}", parts.join(", ")),
+        false => t!("company.mail_and", first = parts.join(", "), last = last),
     })
 }
 fn when(due: NaiveDate, today: NaiveDate) -> String {
     match (today - due).num_days() {
-        ..=0 => "due today".into(),
-        1 => "due yesterday".into(),
-        n => format!("due {n} days ago"),
+        ..=0 => t!("company.mail_today").into(),
+        1 => t!("company.mail_yesterday").into(),
+        n => t!("company.mail_days_ago", count = n),
     }
 }
 

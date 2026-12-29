@@ -243,7 +243,7 @@ mod os {
         let chose = xdg::default_prefix(&update::linux()).as_deref() != root.parent();
         owned::may_take(root, chose)?;
         let (_alone, made) = owned::lock(root).map_err(|e| e.to_string())?;
-        let package = files(exe).map_err(|e| format!("the package cannot be read: {e}"))?;
+        let package = files(exe).map_err(|e| t!("install.the_package_cannot_be_read", e = e))?;
         owned::install(root, &package, VERSION, made)?;
         command(root);
         if show {
@@ -526,7 +526,7 @@ mod os {
         let packed = win::read_overlay_from_path(&exe);
         if f.payload.is_none() && !matches!(packed, Ok(Some(_))) {
             return match std::hint::black_box(&KIND).ends_with(b"set") {
-                true => Err("This download is not complete. Download it again.".into()),
+                true => Err(t!("install.this_download_is_not_complete").into()),
                 false => Ok(None),
             };
         }
@@ -541,7 +541,7 @@ mod os {
         owned::may_take(&root, chosen.is_some())?;
         let (_alone, made) = owned::lock(&root).map_err(|e| e.to_string())?;
         if !close_app(&root) {
-            return Err("Zack is still running. Quit it and start the installer again.".into());
+            return Err(t!("install.zack_is_still_running_quit_2").into());
         }
         let tree = root.with_file_name(format!(".new-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
@@ -550,10 +550,10 @@ mod os {
             (None, Some(p)) => fs::File::open(&exe)
                 .map_err(|e| e.to_string())
                 .and_then(|mut file| win::extract_overlay_payload(&mut file, p, &tree)),
-            (None, None) => Err("there is no package".into()),
+            (None, None) => Err(t!("install.there_is_no_package").into()),
         };
         let done = unpacked.and_then(|()| {
-            let top = top(&tree).ok_or("the package holds no Zack")?;
+            let top = top(&tree).ok_or(t!("install.the_package_holds_no_zack"))?;
             at.revalidate(&spec)?;
             note(&spec, &top, &root)?;
             let package = files(&top).map_err(|e| format!("{}: {e}", top.display()))?;
@@ -561,7 +561,7 @@ mod os {
         });
         // Made a moment ago, under a name nobody else has.
         win::remove_dir(&tree);
-        done.map_err(|e| format!("Zack was not installed: {e}"))?;
+        done.map_err(|e| t!("install.zack_was_not_installed", e = e))?;
         owned::sweep_old(&root);
         enter(spec, &root, f.desktop)?;
         if !f.stay {
@@ -569,7 +569,10 @@ mod os {
             start.current_dir(win::folders::profile().unwrap_or(std::env::temp_dir()));
             start.spawn().map_err(|e| e.to_string())?;
         }
-        Ok(Some(format!("Zack is installed in {}", root.display())))
+        Ok(Some(t!(
+            "install.zack_is_installed_in",
+            display = root.display()
+        )))
     }
     /// Rune's note about the installation at `root`, among the files that go there. Rune itself
     /// would write over whatever has that name later.
@@ -707,12 +710,9 @@ mod os {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        let root = f.root.ok_or("--root is missing")?;
+        let root = f.root.ok_or(t!("install.root_is_missing"))?;
         let Some(record) = owned::Record::of(&root) else {
-            return Err(format!(
-                "There is no Zack in {}. Nothing was changed.",
-                root.display()
-            ));
+            return Err(t!("install.there_is_no_zack_in", display = root.display()));
         };
         let alone = owned::lock(&root).map_err(|e| e.to_string())?;
         // The agents first. Only the command knows what it wrote for them, and it is in this folder.
@@ -721,10 +721,14 @@ mod os {
             Err(why) if f.anyway => why,
             Err(why) if f.quiet => return Err(why),
             Err(why) => {
-                let ask =
-                    format!("{why}\n\nRemove the app all the same? What is named above stays.");
-                if !rune_update::dialog::confirm("Zack", &ask, "Remove the app", "Keep Zack") {
-                    return Ok("Zack is still installed".into());
+                let ask = t!("install.n_nremove_the_app_all", why = why);
+                if !rune_update::dialog::confirm(
+                    t!("app.zack"),
+                    &ask,
+                    t!("install.remove_the_app"),
+                    t!("install.keep_zack"),
+                ) {
+                    return Ok(t!("install.zack_is_still_installed").into());
                 }
                 why
             }
@@ -733,7 +737,7 @@ mod os {
             said.push('\n');
         }
         if !close_app(&root) {
-            return Err("Zack is still running. Quit it and try again.".into());
+            return Err(t!("install.zack_is_still_running_quit").into());
         }
         // What the updater left beside the folder, such as a version that waits.
         for left in update::dir()
@@ -765,7 +769,7 @@ mod os {
         owned::sweep_around(&root, &record);
         if left != owned::Left::default() && !f.quiet {
             use rune_update::dialog::{Kind, alert};
-            alert(Kind::Info, "Zack", &gone(&root, &left));
+            alert(Kind::Info, t!("app.zack"), &gone(&root, &left));
         }
         Ok(said + &gone(&root, &left))
     }

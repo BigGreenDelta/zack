@@ -119,6 +119,7 @@ fn html(origin: &str, mail: &Mail<'_>) -> String {
     };
     format!(
         include_str!("mail.html"),
+        lang = zack_i18n::tag(),
         origin = esc(origin),
         title = esc(mail.title),
         preview = esc(mail.line),

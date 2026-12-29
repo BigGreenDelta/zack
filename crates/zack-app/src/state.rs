@@ -27,6 +27,7 @@ pub(crate) use drafts::Unsent;
 use lists::{By, Group};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
+use zack_i18n::worded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -349,6 +350,7 @@ pub enum Act {
     CheckUpdates,
     Theme(Theme),
     Accent(Accent),
+    Language(zack_i18n::Choice),
     /// 0 solid to 100 clear.
     Glass(u8),
     /// Choose a look by its id.
@@ -503,7 +505,7 @@ pub enum Looked {
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
 pub fn access_label(min: u16) -> String {
     if min < 60 {
-        format!("{min} m")
+        t!("state.access_minutes", min = min)
     } else {
         format!("{} h", min / 60)
     }
@@ -511,9 +513,9 @@ pub fn access_label(min: u16) -> String {
 /// "2 h 14 min", the countdown of a lease.
 pub fn left(min: i64) -> String {
     match (min / 60, min % 60) {
-        (0, m) => format!("{m} min"),
+        (0, m) => t!("model.min", min = m),
         (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
+        (h, m) => t!("state.h_min", h = h, m = m),
     }
 }
 /// Stands in an empty address field.
@@ -673,6 +675,7 @@ pub struct State {
     sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
+    pub language: zack_i18n::Choice,
     /// The switch in the theme popover.
     pub sounds: bool,
     pub settings: settings::Settings,
@@ -728,6 +731,10 @@ fn draft() -> Draft {
     }
 }
 
+/// What follows "due " in the palette. Both words count in both languages.
+fn after_due(q: &str) -> Option<&str> {
+    ["due ", "fällig "].iter().find_map(|w| q.strip_prefix(w))
+}
 fn typed(t: &TextEdit) -> bool {
     !t.text.trim().is_empty()
 }
@@ -842,6 +849,7 @@ impl State {
             sight: Default::default(),
             chord: None,
             prefs: None,
+            language: Default::default(),
             sounds: true,
             settings: settings::Settings::default(),
             play: |_| {},
@@ -915,6 +923,7 @@ impl State {
                 }
             }
         }
+        self.language = language(&path);
         self.prefs = Some(path);
         self.play = crate::sound::play;
         self
@@ -1074,8 +1083,8 @@ impl State {
     /// How that is said. Without a connection nobody else has it yet.
     fn created(&self, what: &str) -> String {
         match self.offline && self.live.is_some() {
-            true => format!("{what} saved on this computer. Others see it when you are online."),
-            false => format!("{what} created"),
+            true => t!("state.saved_on_this_computer_others", what = what),
+            false => t!("state.created", what = what),
         }
     }
     /// Security effects are no undo steps.
@@ -1233,7 +1242,7 @@ impl State {
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
         {
-            return self.warn("Choose a decision on this request.", ToastAct::None);
+            return self.warn(t!("state.choose_a_decision_on_this"), ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Proposal {
             return self.resolve(&ask, choice);
@@ -1248,20 +1257,17 @@ impl State {
             && ((ask.kind == AskKind::Handoff && !ask.key.is_empty())
                 || (ask.kind == AskKind::Keys && ticked));
         if grant && self.offline {
-            return self.warn(
-                "Needs a connection. Keys are never released offline.",
-                ToastAct::None,
-            );
+            return self.warn(t!("state.needs_a_connection_keys_are_2"), ToastAct::None);
         }
         if grant && self.live.is_some() {
             // The card goes when the decision arrives.
-            return self.say("Release it in your browser", ToastAct::None);
+            return self.say(t!("state.release_it_in_your_browser"), ToastAct::None);
         }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return self.warn("Pick at least one answer first.", ToastAct::None);
+            return self.warn(t!("state.pick_at_least_one_answer"), ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return self.warn("Select a key first.", ToastAct::None);
+            return self.warn(t!("state.select_a_key_first"), ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
             return;
@@ -1291,8 +1297,8 @@ impl State {
     /// Answers a suggestion by what the pressed option does.
     fn resolve(&mut self, ask: &Ask, choice: usize) {
         let (told, did, decision) = match ask.opts.get(choice).map(|o| o.does) {
-            Some(Does::Approve) => ("Approved", "You approved it.", "approve"),
-            Some(Does::Reject) => ("Rejected", "You rejected it.", "reject"),
+            Some(Does::Approve) => (t!("state.approved"), t!("state.you_approved_it"), "approve"),
+            Some(Does::Reject) => (t!("state.rejected"), t!("state.you_rejected_it"), "reject"),
             Some(Does::ShowAll) => {
                 self.full = ask.suggested.clone().map(|s| (ask.id.clone(), s.card));
                 return self.unfold();
@@ -1318,7 +1324,7 @@ impl State {
         let next = self.next_item(&ask.id);
         if keep {
             let gone = |db: &mut Db| db.inbox.retain(|a| a.id != ask.id);
-            self.settled("Kept for another week", gone);
+            self.settled(t!("state.kept_for_another_week"), gone);
             let patch = json!({"patch": {"renew_backlog": true}});
             self.send("issue.update", ask.remote.clone(), patch);
         } else {
@@ -1328,7 +1334,7 @@ impl State {
                 &ids,
                 "canceled".into(),
                 Issue::canceled,
-                |_, _| "let it go".into(),
+                |_, _| t!("state.let_it_go").into(),
                 gone,
             );
             for id in done {
@@ -1437,7 +1443,7 @@ impl State {
             return ids;
         }
         let what = if ids.len() > 1 {
-            format!("{} issues", ids.len())
+            t!("state.issues_2", ids = ids.len())
         } else {
             self.db.called(&ids[0])
         };
@@ -1491,33 +1497,39 @@ impl State {
         };
         match p {
             Prop::Status => (
-                "Status",
+                t!("actions.status"),
                 [St::Working, St::Todo, St::Backlog, St::Done]
                     .map(|s| item(Glyph::Ring(s), s.name(), s.name()))
                     .to_vec(),
             ),
             Prop::Priority => (
-                "Priority",
+                t!("actions.priority"),
                 (0..5u8)
                     .rev()
-                    .map(|p| item(Glyph::Prio(p), PRIORITY[p as usize], &p.to_string()))
+                    .map(|p| {
+                        item(
+                            Glyph::Prio(p),
+                            &worded(PRIORITY[p as usize]),
+                            &p.to_string(),
+                        )
+                    })
                     .collect(),
             ),
             Prop::Who => (
-                "Assign to",
+                t!("actions.assign_to"),
                 self.helpers()
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
             Prop::Project => (
-                "Project",
+                t!("actions.project"),
                 d.projects
                     .iter()
                     .map(|p| item(Glyph::Bead(p.bead), &p.name, &p.id))
                     .collect(),
             ),
             Prop::Lead | Prop::Due => (
-                "Lead",
+                t!("model.lead"),
                 d.who
                     .iter()
                     .filter(|w| !w.gone && w.human)
@@ -1525,7 +1537,7 @@ impl State {
                     .collect(),
             ),
             Prop::Kind => (
-                "Kind",
+                t!("state.kind"),
                 ["firma", "produkt", "beratung"]
                     .map(|k| item(Glyph::Icon(&icons::PROJECT), tier(k), k))
                     .to_vec(),
@@ -1533,21 +1545,22 @@ impl State {
             Prop::Private => ("", vec![]),
             Prop::Target if self.live.is_some() => {
                 let today = chrono::Local::now().date_naive();
-                let mut options = vec![item(Glyph::Icon(&icons::CALENDAR), "No date", "")];
+                let mut options =
+                    vec![item(Glyph::Icon(&icons::CALENDAR), t!("state.no_date"), "")];
                 for months in 1..=3 {
                     let date = today + chrono::Months::new(months);
                     let label = date.format("%b %-d %Y").to_string();
-                    options.push(item(Glyph::Icon(&icons::CALENDAR), &label, &label));
+                    options.push(item(Glyph::Icon(&icons::CALENDAR), &worded(&label), &label));
                 }
-                ("Target date", options)
+                (t!("state.target_date"), options)
             }
             Prop::Target => (
-                "Target date",
+                t!("state.target_date"),
                 ["", "Jan 30", "Feb 27", "Mar 27"]
                     .map(|x| {
                         item(
                             Glyph::Icon(&icons::CALENDAR),
-                            if x.is_empty() { "No date" } else { x },
+                            if x.is_empty() { t!("state.no_date") } else { x },
                             x,
                         )
                     })
@@ -1571,7 +1584,7 @@ impl State {
             let now = one
                 .and_then(|i| i.due.as_ref())
                 .map(|d| self.db.timeline.date(d.day));
-            return ("Due date", self.due_items(ids, now));
+            return (t!("actions.due_date"), self.due_items(ids, now));
         }
         let now = one.map(|i| match p {
             Prop::Status => i.st.name().into(),
@@ -1664,7 +1677,7 @@ impl State {
             return;
         };
         let (id, name, patch) = (i.id.clone(), i.called(), &edit["patch"]);
-        self.change(format!("{name} edited"), |db| {
+        self.change(t!("state.edited", name = name), |db| {
             if let Some(i) = db.issue_mut(&id) {
                 if let Some(title) = patch["title"].as_str() {
                     i.title = title.into();
@@ -1846,7 +1859,7 @@ impl State {
         };
         let here = |a: &&Ask| a.remote.as_ref().is_some_and(|r| p.input["id"] == r.id);
         let Some(ask) = self.db.inbox.iter().find(here).cloned() else {
-            return self.warn("This is no longer in your Inbox.", ToastAct::None);
+            return self.warn(t!("state.this_is_no_longer_in"), ToastAct::None);
         };
         let Some(Overlay::Conflict(p)) = self.ov.take() else {
             return;
@@ -1864,7 +1877,7 @@ impl State {
         {
             caret::put(self.write(&card), words);
         }
-        self.say("Nothing sent. Read it and decide again.", ToastAct::Undo);
+        self.say(t!("state.nothing_sent_read_it_and"), ToastAct::Undo);
         self.kept = Some(Kept::Conflict(p));
     }
     fn offer_conflict(&mut self) {
@@ -1963,11 +1976,7 @@ impl State {
         else {
             return;
         };
-        let msg = if count == 1 {
-            "Comment not saved. Edit and resend.".into()
-        } else {
-            format!("{count} comments not saved. Edit and resend.")
-        };
+        let msg = tn!("state.comments_not_saved", count);
         self.say(msg, ToastAct::Comment(i.id.clone()));
     }
 
@@ -2004,11 +2013,8 @@ impl State {
         }
         if let Some(last) = self.guard.take().filter(|_| !sure) {
             return match last {
-                Final::Key => self.warn(
-                    "Key changes have no undo. The Vault shows who has access.",
-                    ToastAct::Vault,
-                ),
-                Final::Decision => self.warn("This is final and has no undo.", ToastAct::None),
+                Final::Key => self.warn(t!("state.key_changes_have_no_undo"), ToastAct::Vault),
+                Final::Decision => self.warn(t!("state.this_is_final_and_has"), ToastAct::None),
             };
         }
         let Some((before, item, keys, pages)) = self.undo.pop() else {
@@ -2016,7 +2022,7 @@ impl State {
         };
         if !pages.is_empty() {
             return match self.undo_pages(pages) {
-                Ok(()) => self.say("Undone", ToastAct::None),
+                Ok(()) => self.say(t!("state.undone"), ToastAct::None),
                 Err(why) => self.warn(why, ToastAct::None),
             };
         }
@@ -2024,7 +2030,7 @@ impl State {
             && !keys.is_empty()
         {
             live.undo(keys);
-            return self.say("Undo requested", ToastAct::None);
+            return self.say(t!("state.undo_requested"), ToastAct::None);
         }
         if let Some(before) = before {
             let pages = self.db.pages.to_vec();
@@ -2033,7 +2039,7 @@ impl State {
         }
         self.item = item;
         self.repair();
-        self.say("Undone", ToastAct::None);
+        self.say(t!("state.undone"), ToastAct::None);
     }
     /// Whom the "@" before the caret of the comment can mean, and where it stands.
     pub fn mentions(&self) -> Option<(usize, Vec<&Who>)> {
@@ -2156,6 +2162,7 @@ impl State {
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        self.language = old.language;
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
         self.settings = settings::Settings::stays(&mut old.settings);
         // Nobody signs in there, so the address is for the copy in Applications.
@@ -2173,7 +2180,7 @@ impl State {
                 self.t = self.t.read(&dir);
                 self.apply(Act::Look(id));
             }
-            Err(why) => self.say(format!("Not a look: {why}"), ToastAct::None),
+            Err(why) => self.say(t!("state.not_a_look", why = why), ToastAct::None),
         }
     }
     fn open_looks(&mut self, tx: &mut Tx) {
@@ -2181,7 +2188,7 @@ impl State {
         let made = std::fs::create_dir_all(&dir);
         if made.is_err() || tx.open_path(&dir).is_err() {
             self.say(
-                format!("Your looks are in {}", dir.display()),
+                t!("state.your_looks_are_in", display = dir.display()),
                 ToastAct::None,
             );
         }
@@ -2200,6 +2207,8 @@ impl State {
         word(!self.sounds, "silent".into());
         word(self.settings.light, "light-icon".into());
         word(self.settings.asked, "lestack".into());
+        let language = self.language.id();
+        word(!language.is_empty(), format!("language:{language}"));
         word(self.board, "board".into());
         word(self.group != By::Status, format!("group:{:?}", self.group));
         word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
@@ -2270,7 +2279,7 @@ impl State {
             Act::CopyLook => {
                 if let Some(text) = self.t.sheet() {
                     tx.copy(text);
-                    self.say("Look copied", ToastAct::None);
+                    self.say(t!("state.look_copied"), ToastAct::None);
                 }
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
@@ -2488,7 +2497,7 @@ impl State {
                 w.lost = true;
             }
             _ => self.warn(
-                format!("Your browser did not open. Go to {url}"),
+                t!("state.your_browser_did_not_open", url = url),
                 ToastAct::None,
             ),
         }
@@ -2676,10 +2685,7 @@ impl State {
                             self.warn(text, ToastAct::None);
                         } else {
                             self.laid.push(drafts::laid(self.dialog_of("issue", &d)));
-                            self.warn(
-                                "Not saved. Open New issue to edit your draft.",
-                                ToastAct::None,
-                            );
+                            self.warn(t!("state.not_saved_open_new_issue"), ToastAct::None);
                         }
                     } else {
                         // An undo that was refused is refused again.
@@ -2782,16 +2788,12 @@ impl State {
             Timer::LiveEvents => {
                 self.secure(|db| {
                     if let Some(i) = db.issue_mut("Z-42") {
-                        log(
-                            i,
-                            "codex-hetzner",
-                            "replayed 3 live events, all signatures match",
-                        );
+                        log(i, "codex-hetzner", t!("state.replayed_3_live_events_all"));
                         i.stand = Some(Stand {
                             by: "codex-hetzner".into(),
                             at: "now".into(),
-                            done: "3 live events verified on hetzner-01".into(),
-                            next: "Reject events older than 5 minutes".into(),
+                            done: t!("state.3_live_events_verified_on").into(),
+                            next: t!("state.reject_events_older_than_5").into(),
                             ..Stand::default()
                         });
                     }
@@ -2838,8 +2840,8 @@ impl State {
                     id: ID.into(),
                     state: AgentState::Idle,
                     on: String::new(),
-                    machine: "Mac Studio".into(),
-                    wake: "Instantly".into(),
+                    machine: t!("demo.mac_studio").into(),
+                    wake: t!("demo.instantly").into(),
                     access: "issues".into(),
                     target: None,
                     heard: None,
@@ -2870,17 +2872,21 @@ impl State {
     /// person. Returns what there is to say if it changed nothing.
     pub(crate) fn fill_server(&mut self, origin: String) -> Option<String> {
         if let Some(live) = &self.live {
-            return Some(format!("This Zack belongs to {}", live.origin));
+            return Some(t!("state.this_zack_belongs_to", origin = live.origin));
         }
         let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
         let why = match self.unsent() {
-            _ if !self.welcome.as_ref().is_none_or(choosing) => "Zack is already signing in".into(),
-            _ if !self.server.text.trim().is_empty() => "There is an address already".into(),
-            Some(text) => format!("Your {} not sent", text.words()),
+            _ if !self.welcome.as_ref().is_none_or(choosing) => {
+                t!("state.zack_is_already_signing_in").into()
+            }
+            _ if !self.server.text.trim().is_empty() => {
+                t!("state.there_is_an_address_already").into()
+            }
+            Some(text) => t!("state.your_not_sent", words = text.words()),
             None => String::new(),
         };
         if !why.is_empty() {
-            return Some(format!("{why}, so the link changed nothing"));
+            return Some(t!("state.so_the_link_changed_nothing", why = why));
         }
         self.ov = None;
         self.server = TextEdit::new(origin.clone());
@@ -2907,7 +2913,7 @@ impl State {
             self.ov = None;
             self.welcome = Some(Welcome {
                 step: match shown {
-                    true => Step::Failed("Type the address of your team's server first.".into()),
+                    true => Step::Failed(t!("state.type_the_address_of_your").into()),
                     false => Step::Ready,
                 },
                 problem: self.welcome.take().and_then(|w| w.problem),
@@ -2921,7 +2927,7 @@ impl State {
             return;
         }
         let running = signin::root(|k| std::env::var_os(k))
-            .ok_or_else(|| "This device has no home folder for Zack.".to_string())
+            .ok_or_else(|| t!("state.this_device_has_no_home").to_string())
             .and_then(|root| {
                 if self.shell.away.is_some() {
                     return Err(crate::platform::moving::AWAY.into());
@@ -2990,12 +2996,8 @@ impl State {
             of.map(|a| a.name.as_str()).collect()
         };
         let (good, bad) = (names(true), names(false));
-        let bad = (!bad.is_empty()).then(|| {
-            format!(
-                "{} needs a look. Run zack doctor in a terminal.",
-                bad.join(", ")
-            )
-        });
+        let bad =
+            (!bad.is_empty()).then(|| t!("state.needs_a_look_run_zack", join = bad.join(", ")));
         // What is still open has a place of its own and stays there.
         let open = self.agents_open.is_some();
         let lines: Vec<String> = note.filter(|_| !open).into_iter().chain(bad).collect();
@@ -3005,9 +3007,9 @@ impl State {
             // More names than this do not fit in one line.
             let what = match good.len() {
                 ..=3 => good.join(", "),
-                n => format!("{n} agents"),
+                n => t!("state.agents_2", n = n),
             };
-            self.say(format!("Connected {what}"), ToastAct::None);
+            self.say(t!("state.connected", what = what), ToastAct::None);
         }
     }
     /// For an agent, which may not have the `zack` command yet.
@@ -3049,6 +3051,7 @@ impl State {
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
+                | Act::Language(_)
                 | Act::Mini
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         let same = match (&act, self.dialog()) {
@@ -3061,7 +3064,7 @@ impl State {
             return;
         }
         if !stays && self.deciding() {
-            return self.warn("Finish or close this dialog first", ToastAct::None);
+            return self.warn(t!("state.finish_or_close_this_dialog"), ToastAct::None);
         }
         if !stays && !self.lay_all() {
             return;
@@ -3083,7 +3086,7 @@ impl State {
         match act {
             Act::Go(Screen::Wiki) if self.off(Part::Wiki) => {
                 self.ov = None;
-                self.say("Your team has turned the wiki off.", ToastAct::None);
+                self.say(t!("company.wiki_is_off"), ToastAct::None);
             }
             Act::Go(v) => {
                 self.commit_inspector();
@@ -3148,7 +3151,7 @@ impl State {
                 if !text.is_empty() {
                     self.decide(&id, 0, Some(text));
                 } else if self.reviews(&id) {
-                    self.say("Say in one sentence what is missing.", ToastAct::None);
+                    self.say(t!("state.say_what_is_missing"), ToastAct::None);
                 }
             }
             Act::Tick(id, n) => {
@@ -3177,10 +3180,7 @@ impl State {
                 self.access.insert(id, min);
             }
             Act::SnoozeMenu(id) | Act::Dismiss(id) if self.reviews(&id) => {
-                self.say(
-                    "Accept it, or send it back with one sentence.",
-                    ToastAct::None,
-                );
+                self.say(t!("state.accept_it_or_send_it"), ToastAct::None);
             }
             Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
                 if self.ask(&id).is_some_and(|a| a.kind == AskKind::Proposal) =>
@@ -3190,7 +3190,7 @@ impl State {
             Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
                 if self.ask(&id).is_some_and(|a| a.kind == AskKind::Backlog) =>
             {
-                self.warn("Keep it or let it go.", ToastAct::None);
+                self.warn(t!("state.keep_it_or_let_it"), ToastAct::None);
             }
             Act::SnoozeMenu(id) => {
                 let item = |t: &str, z| MenuItem {
@@ -3200,11 +3200,16 @@ impl State {
                     act: Act::Snooze(id.clone(), z),
                 };
                 let items = vec![
-                    item("In 1 hour", Snooze::Hour),
-                    item("Tomorrow, 9:00", Snooze::Tomorrow),
-                    item("Monday, 9:00", Snooze::Monday),
+                    item(t!("state.in_1_hour"), Snooze::Hour),
+                    item(t!("state.tomorrow_9_00"), Snooze::Tomorrow),
+                    item(t!("state.monday_9_00"), Snooze::Monday),
                 ];
-                self.menu(About::Question(id), "Snooze until", "snooze", items);
+                self.menu(
+                    About::Question(id),
+                    t!("state.snooze_until"),
+                    "snooze",
+                    items,
+                );
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
@@ -3212,9 +3217,9 @@ impl State {
                     return;
                 };
                 let msg = match z {
-                    Snooze::Hour => "Snoozed for 1 hour",
-                    Snooze::Tomorrow => "Snoozed until tomorrow",
-                    Snooze::Monday => "Snoozed until Monday",
+                    Snooze::Hour => t!("state.snoozed_for_1_hour"),
+                    Snooze::Tomorrow => t!("state.snoozed_until_tomorrow"),
+                    Snooze::Monday => t!("state.snoozed_until_monday"),
                 };
                 self.settled(msg, |db| {
                     if let Some(n) = db.inbox.iter().position(|a| a.id == id) {
@@ -3232,18 +3237,21 @@ impl State {
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
                 if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
-                    self.settled("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                    self.settled(t!("state.dismissed"), |db| db.inbox.retain(|x| x.id != id));
                     self.send("request.stop", a.remote, json!({"reason":"Seen"}));
                     self.item = next;
                 } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.settled(
-                        format!("Closed without an answer.{}", blocks(&self.db, &a.issue)),
+                        t!(
+                            "state.closed_without_an_answer_2",
+                            issue = blocks(&self.db, &a.issue)
+                        ),
                         |db| {
                             db.inbox.retain(|x| x.id != id);
                             if let Some(i) = db.issue_mut(&a.issue) {
                                 i.unmet = true;
-                                log(i, &me, "closed the question without an answer");
+                                log(i, &me, t!("state.closed_the_question_without_an"));
                             }
                         },
                     );
@@ -3251,7 +3259,7 @@ impl State {
                         AskKind::Single | AskKind::Multi | AskKind::Review => self.send(
                             "request.stop",
                             a.remote,
-                            json!({"reason":"Closed without an answer"}),
+                            json!({"reason":t!("state.closed_without_an_answer")}),
                         ),
                         AskKind::Keys => self.send_answer(&a, 1, None, self.access_of(&a)),
                         AskKind::Proposal | AskKind::Backlog => {}
@@ -3265,7 +3273,7 @@ impl State {
                     self.item = next;
                 } else {
                     self.dismissed.insert(id.clone());
-                    self.settled("Dismissed", |db| db.quiet.retain(|x| x.id != id));
+                    self.settled(t!("state.dismissed"), |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
             }
@@ -3330,7 +3338,7 @@ impl State {
                     }
                     [one] if !self.sel.contains(one) => (format!("row-{one}"), self.db.called(one)),
                     [one] => (format!("bulk-{p:?}"), self.db.called(one)),
-                    _ => (format!("bulk-{p:?}"), format!("{} issues", ids.len())),
+                    _ => (format!("bulk-{p:?}"), t!("state.issues_2", ids = ids.len())),
                 };
                 let (title, items) = self.issue_items(p, &ids);
                 let title = format!("{title}, {what}");
@@ -3347,16 +3355,18 @@ impl State {
                         _ => self.sel.extend(ids),
                     }
                 }
-                self.query = TextEdit::new("due ");
+                self.query = TextEdit::new(format!("{} ", t!("state.due")));
                 self.pick_first();
             }
-            Act::Cancel(ids) => self.store_status(ids, Stored::Canceled, "Canceled", St::Done),
+            Act::Cancel(ids) => {
+                self.store_status(ids, Stored::Canceled, t!("state.canceled"), St::Done)
+            }
             Act::Archive(id) => {
                 self.commit_inspector();
                 let Some(i) = self.db.issue(&id).cloned() else {
                     return;
                 };
-                self.change(format!("{} archived", i.called()), |db| {
+                self.change(t!("state.archived", name = i.called()), |db| {
                     db.archive_issues(|i| i.id == id)
                 });
                 self.repair();
@@ -3368,7 +3378,9 @@ impl State {
                 let Some(p) = self.db.project(&id).cloned() else {
                     return;
                 };
-                self.change(format!("{} archived", p.name), |db| db.archive_project(&id));
+                self.change(t!("state.archived", name = p.name), |db| {
+                    db.archive_project(&id)
+                });
                 self.repair();
                 self.send("project.save", p.remote, json!({"archived": true}));
             }
@@ -3376,7 +3388,9 @@ impl State {
                 let Some(a) = self.db.archived.iter().find(|a| a.id() == id).cloned() else {
                     return;
                 };
-                self.change(format!("{} is back", a.name()), |db| db.bring_back(&id));
+                self.change(t!("state.is_back", name = a.name()), |db| {
+                    db.bring_back(&id)
+                });
                 match (a.project, a.issues.into_iter().next()) {
                     (Some(p), _) => {
                         self.send("project.save", p.remote, json!({"archived": false}));
@@ -3390,12 +3404,12 @@ impl State {
             }
             Act::Status(ids, st) => self.set_status(ids, st),
             Act::Priority(ids, p) => {
-                let name = PRIORITY[p as usize];
+                let name = worded(PRIORITY[p as usize]);
                 let done = self.set(
                     &ids,
-                    format!("set to {name}"),
+                    t!("state.set_to", name = name),
                     |i| i.prio == p,
-                    |_, _| format!("changed priority to {name}"),
+                    |_, _| t!("state.changed_priority_to", name = name),
                     |i| i.prio = p,
                 );
                 for id in done {
@@ -3415,9 +3429,9 @@ impl State {
                 let name = self.db.name(&who).to_string();
                 let done = self.set(
                     &ids,
-                    format!("assigned to {name}"),
+                    t!("state.assigned_to", name = name),
                     |i| i.who == who,
-                    |_, _| format!("changed assignee to {name}"),
+                    |_, _| t!("state.changed_assignee_to", name = name),
                     |i| {
                         i.who = who.clone();
                     },
@@ -3439,9 +3453,9 @@ impl State {
                     .unwrap_or_default();
                 let done = self.set(
                     &ids,
-                    format!("moved to {name}"),
+                    t!("state.moved_to", name = name),
                     |i| i.project == p,
-                    |_, _| format!("changed project to {name}"),
+                    |_, _| t!("state.changed_project_to", name = name),
                     |i| {
                         i.project = p.clone();
                     },
@@ -3461,12 +3475,12 @@ impl State {
                 let (what, of) = (a.called(), b.called());
                 let me = self.db.me.clone();
                 let ends = (self.remote(&by), self.remote(&id).map(|r| r.id));
-                self.change(format!("{what} is blocked by {of}"), |db| {
+                self.change(t!("state.is_blocked_by", what = what, of = of), |db| {
                     if let Some(b) = db.issue_mut(&by) {
                         b.blocks.push(id.clone());
                     }
                     if let Some(i) = db.issue_mut(&id) {
-                        log(i, &me, &format!("marked it as blocked by {of}"));
+                        log(i, &me, &t!("state.marked_it_as_blocked_by", of = of));
                     }
                 });
                 if let (Some(a), Some(b)) = ends {
@@ -3486,7 +3500,7 @@ impl State {
                 let live = self.live.is_some();
                 let here = self.db.issue(&id).filter(|i| !live || i.remote.is_some());
                 let Some(i) = here else {
-                    let why = format!("{GONE} Your question is kept.");
+                    let why = t!("state.your_question_is_kept", why = worded(GONE));
                     return self.warn(why, ToastAct::None);
                 };
                 let (name, issue) = (i.called(), i.remote.as_ref().map(|r| r.id.clone()));
@@ -3510,8 +3524,7 @@ impl State {
                     asked: me.clone(),
                     at: "now".into(),
                     q: text.clone(),
-                    cx: "You parked this question here. The issue continues once you answer it."
-                        .into(),
+                    cx: t!("state.you_parked_this_question_here").into(),
                     key: String::new(),
                     collection: String::new(),
                     opts: vec![],
@@ -3522,9 +3535,9 @@ impl State {
                 };
                 self.question.clear();
                 let to = self.person_id(&me);
-                self.settled(format!("{name} waits for your answer"), |db| {
+                self.settled(t!("state.waits_for_your_answer", name = name), |db| {
                     if let Some(i) = db.issue_mut(&id) {
-                        log(i, &me, &format!("asked: {text}"));
+                        log(i, &me, &t!("state.asked", text = text));
                     }
                     db.inbox.insert(0, ask.clone());
                 });
@@ -3537,7 +3550,7 @@ impl State {
             Act::Discard(id) => {
                 let remote = self.remote(&id);
                 self.open = None;
-                self.settled("Draft discarded", |db| {
+                self.settled(t!("state.draft_discarded"), |db| {
                     db.inbox.retain(|a| format!("draft-{}", a.id) != id);
                     db.issues.retain(|i| i.id != id);
                 });
@@ -3551,13 +3564,13 @@ impl State {
                     .and_then(|i| i.act.get(n))
                     .and_then(|a| a.event.clone());
                 if self.live.is_some() && event.is_none() {
-                    return self.warn("This change has no undo event.", ToastAct::None);
+                    return self.warn(t!("state.this_change_has_no_undo"), ToastAct::None);
                 }
                 self.change(
                     if self.live.is_some() {
-                        "Undo requested"
+                        t!("state.undo_requested")
                     } else {
-                        "Agent change undone"
+                        t!("state.agent_change_undone")
                     },
                     |db| {
                         let Some(i) = db.issue_mut(&id) else { return };
@@ -3590,7 +3603,7 @@ impl State {
                 let here = self.db.issue(&id);
                 if self.live.is_some() && here.is_none_or(|i| i.draft || i.remote.is_none()) {
                     let why = if here.is_some() { APPROVE } else { GONE };
-                    return self.warn(format!("{why} Your comment is kept."), ToastAct::None);
+                    return self.warn(t!("state.your_comment_is_kept", why = why), ToastAct::None);
                 }
                 self.comment.clear();
                 let me = self.db.me.clone();
@@ -3653,12 +3666,12 @@ impl State {
             }
             Act::FilterMenu => {
                 let items = [
-                    "Status",
-                    "Project",
-                    "Assignee",
-                    "Label",
-                    "Agent drafts",
-                    "High and urgent",
+                    t!("actions.status"),
+                    t!("actions.project"),
+                    t!("state.assignee_2"),
+                    t!("state.label_2"),
+                    t!("demo.agent_drafts"),
+                    t!("demo.high_and_urgent"),
                 ]
                 .iter()
                 .enumerate()
@@ -3669,7 +3682,7 @@ impl State {
                     act: Act::FilterBy(n as u8),
                 })
                 .collect();
-                self.menu(About::Nothing, "Filter by", "filter", items);
+                self.menu(About::Nothing, t!("state.filter_by"), "filter", items);
             }
             Act::FilterBy(n) => self.filter_by(n),
             Act::SetFilter(f) => {
@@ -3684,10 +3697,7 @@ impl State {
             Act::ClearFilter => self.apply(Act::SetFilter(Filter::default())),
             Act::SaveView => {
                 if !self.can_save_view() {
-                    return self.warn(
-                        "Remove the unsupported filter to save this view.",
-                        ToastAct::None,
-                    );
+                    return self.warn(t!("state.remove_the_unsupported_filter_to"), ToastAct::None);
                 }
                 let parts = self.filter_names();
                 let name = parts
@@ -3701,7 +3711,7 @@ impl State {
                     filter: self.filter.clone(),
                     caption: parts.join(", "),
                 };
-                self.change(format!("View “{name}” saved"), |db| {
+                self.change(t!("state.view_saved", name = name), |db| {
                     db.views.insert(0, view)
                 });
                 let input = sync::view_input(&name, &self.filter, self.board, &self.db);
@@ -3721,11 +3731,18 @@ impl State {
                 let Some(p) = p.filter(|p| p.health != h).cloned() else {
                     return;
                 };
-                self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
-                    if let Some(x) = db.projects.row(|x| x.id == p.id) {
-                        x.health = h;
-                    }
-                });
+                self.change(
+                    t!(
+                        "state.is",
+                        name = p.name,
+                        health = zack_i18n::lower(h.name())
+                    ),
+                    |db| {
+                        if let Some(x) = db.projects.row(|x| x.id == p.id) {
+                            x.health = h;
+                        }
+                    },
+                );
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
             }
             Act::Target(id, day) => {
@@ -3733,13 +3750,20 @@ impl State {
                     return;
                 };
                 let date = self.db.timeline.date(day);
-                self.change(format!("{} ends {}", p.name, date.format("%b %-d")), |db| {
-                    let all = db.projects.iter_mut();
-                    all.filter(|x| x.id == id).for_each(|x| {
-                        x.to = Some(day);
-                        x.target = date.format("%b %-d %Y").to_string();
-                    });
-                });
+                self.change(
+                    t!(
+                        "state.ends",
+                        name = p.name,
+                        date = worded(&date.format("%b %-d").to_string())
+                    ),
+                    |db| {
+                        let all = db.projects.iter_mut();
+                        all.filter(|x| x.id == id).for_each(|x| {
+                            x.to = Some(day);
+                            x.target = date.format("%b %-d %Y").to_string();
+                        });
+                    },
+                );
                 let input = json!({"target_date": date.to_string()});
                 self.send("project.save", p.remote, input);
             }
@@ -3785,7 +3809,7 @@ impl State {
                         .cloned()
                         .collect();
                     self.secure(|db| db.leases.retain(|l| l.who != id));
-                    self.say(format!("{id} can no longer read any key"), ToastAct::Vault);
+                    self.say(t!("state.can_no_longer_read_any", id = id), ToastAct::Vault);
                     for l in leases {
                         self.send("key.revoke", l.remote, json!({}));
                     }
@@ -3795,21 +3819,24 @@ impl State {
                     db.agents.retain(|a| a.id != id);
                     db.leases.retain(|l| l.who != id);
                 });
-                self.say(format!("{id} no longer has access"), ToastAct::None);
+                self.say(t!("state.no_longer_has_access", id = id), ToastAct::None);
             }
             Act::Revoke(id) => {
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
                     return;
                 };
                 self.secure(|db| db.leases.retain(|x| x.id != id));
-                self.say(format!("{} revoked for {}", l.key, l.who), ToastAct::None);
+                self.say(
+                    t!("state.revoked_for", key = l.key, who = l.who),
+                    ToastAct::None,
+                );
                 self.send("key.revoke", l.remote, json!({}));
             }
             Act::AddKey => self.say(
                 if self.offline {
-                    "Needs a connection. Keys are added in your browser."
+                    t!("state.needs_a_connection_keys_are")
                 } else {
-                    "Add it in your browser"
+                    t!("state.add_it_in_your_browser")
                 },
                 ToastAct::None,
             ),
@@ -3849,7 +3876,7 @@ impl State {
                 if self.evidence.text.trim().is_empty()
                     || serde_json::from_value::<zack_proto::Proof>(proof.clone()).is_err()
                 {
-                    return self.warn("Enter a source like Z-1 and a short note.", ToastAct::None);
+                    return self.warn(t!("state.enter_a_source_like_z"), ToastAct::None);
                 }
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
@@ -3871,9 +3898,9 @@ impl State {
                         }
                         self.say(
                             if p.delivery.is_some() {
-                                "Nothing sent"
+                                t!("state.nothing_sent")
                             } else {
-                                "Kept current version"
+                                t!("state.kept_current_version")
                             },
                             ToastAct::Undo,
                         );
@@ -3918,6 +3945,18 @@ impl State {
                 self.sound(Sound::Answer);
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
+            Act::Language(choice) => {
+                self.language = choice;
+                zack_i18n::follow(choice);
+                self.save_prefs();
+                self.settings_language();
+                // The rows are worded when they are read, so they are read again.
+                match &mut self.live {
+                    Some(live) => live.refresh(),
+                    None if self.demo && self.undo.is_empty() => self.apply(Act::ResetDemo),
+                    None => {}
+                }
+            }
             Act::Glass(to) => self.set_look(self.t.with_glass(to)),
             Act::Look(id) => {
                 if let Some(e) = self.t.shelf.find(&id) {
@@ -4001,7 +4040,7 @@ impl State {
                     who: d.who.clone(),
                     up: "now".into(),
                     desc: if desc.is_empty() && !live {
-                        "No details yet.".into()
+                        t!("state.no_details_yet").into()
                     } else {
                         desc.clone()
                     },
@@ -4010,7 +4049,7 @@ impl State {
                     remote: remote.clone(),
                     ..Issue::new(&id, &title, stored)
                 };
-                self.create(&issue.new_name("Issue"), |db| {
+                self.create(&issue.new_name(t!("state.issue")), |db| {
                     db.issues.insert(0, issue.into())
                 });
                 self.go_to(id);
@@ -4036,10 +4075,10 @@ impl State {
                 self.ov = Some(Overlay::NewProject);
             }
             Act::CreateProject => self.create_project(),
-            Act::CopyDraft => self.say("Draft copied", ToastAct::None),
-            Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
-            Act::CopyAddress(_) => self.say("Address copied", ToastAct::None),
-            Act::CopyLine(_) => self.say("Copied. Paste it into that session.", ToastAct::None),
+            Act::CopyDraft => self.say(t!("state.draft_copied"), ToastAct::None),
+            Act::CopyLink(_) => self.say(t!("state.link_copied"), ToastAct::None),
+            Act::CopyAddress(_) => self.say(t!("state.address_copied"), ToastAct::None),
+            Act::CopyLine(_) => self.say(t!("state.copied_paste_it_into_that"), ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
                 self.offline = !self.offline;
@@ -4150,7 +4189,7 @@ impl State {
                         act: Act::Block(id.clone(), i.id.clone()),
                     })
                     .collect();
-                let title = format!("Blocked by, {}", self.db.called(&id));
+                let title = t!("state.blocked_by", id = self.db.called(&id));
                 self.menu(
                     About::Blocker(id.clone()),
                     &title,
@@ -4165,9 +4204,9 @@ impl State {
     fn store_status(&mut self, ids: Vec<String>, stored: Stored, name: &str, st: St) {
         let done = self.set(
             &ids,
-            format!("moved to {name}"),
+            t!("state.moved_to", name = name),
             |i| i.stored == stored && !i.unmet,
-            |_, i| format!("changed status from {} to {name}", i.st.name()),
+            |_, i| t!("state.changed_status", from = i.st.name(), to = name),
             |i| {
                 i.stored = stored;
                 i.unmet = false;
@@ -4179,12 +4218,17 @@ impl State {
             && i.st != st
         {
             let why = if i.st == St::Needs {
-                "a question is still open"
+                t!("state.a_question_is_still_open")
             } else {
-                "another issue still blocks it"
+                t!("state.another_issue_still_blocks_it")
             };
             self.warn(
-                format!("{} is set to {name}, but {why}", i.called()),
+                t!(
+                    "state.is_set_to_but",
+                    called = i.called(),
+                    name = name,
+                    why = why
+                ),
                 match done.is_empty() {
                     true => ToastAct::None,
                     false => ToastAct::Undo,
@@ -4205,7 +4249,7 @@ impl State {
         if self.live.is_some() {
             let card = id.strip_prefix("draft-").filter(|c| self.ask(c).is_some());
             let Some(card) = card.map(str::to_owned) else {
-                return self.warn("Somebody else decides about this one.", ToastAct::None);
+                return self.warn(t!("state.somebody_else_decides_about_this"), ToastAct::None);
             };
             self.open = None;
             self.apply(Act::Go(Screen::Inbox));
@@ -4216,12 +4260,12 @@ impl State {
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
         self.sound(Sound::Answer);
-        self.settled(format!("Approved as {new}"), |db| {
+        self.settled(t!("state.approved_as", new = new), |db| {
             db.inbox.retain(|a| format!("draft-{}", a.id) != id);
             if let Some(i) = db.issue_mut(id) {
                 i.id = new.clone();
                 i.draft = false;
-                log(i, &me, "approved the draft");
+                log(i, &me, t!("state.approved_the_draft"));
             }
         });
         if self.open.as_deref() == Some(id) {
@@ -4321,13 +4365,13 @@ impl State {
         };
         let (title, items) = match n {
             0 => (
-                "Status",
+                t!("actions.status"),
                 St::ORDER
                     .map(|s| item(Glyph::Ring(s), s.name(), with(&|f| f.st = Some(s))))
                     .to_vec(),
             ),
             1 => (
-                "Project",
+                t!("actions.project"),
                 self.db
                     .projects
                     .iter()
@@ -4341,22 +4385,22 @@ impl State {
                     .collect(),
             ),
             2 => (
-                "Assignee",
+                t!("state.assignee_2"),
                 vec![
                     item(
                         Glyph::Icon(&icons::USERS),
-                        "People",
+                        t!("state.people"),
                         with(&|f| f.agent = Some(false)),
                     ),
                     item(
                         Glyph::Icon(&icons::BOLT),
-                        "Agents",
+                        t!("state.agents"),
                         with(&|f| f.agent = Some(true)),
                     ),
                 ],
             ),
             3 => (
-                "Label",
+                t!("state.label_2"),
                 self.db
                     .labels()
                     .iter()
@@ -4396,26 +4440,33 @@ impl State {
             out.push((name, x));
         };
         if let Some(s) = f.st {
-            add(format!("Status: {}", s.name()), &|f| f.st = None);
+            add(t!("state.status", name = s.name()), &|f| f.st = None);
         }
         if let Some(p) = &f.project {
             let name = self.db.project(p).map_or(p.as_str(), |p| &p.name);
-            add(format!("Project: {name}"), &|f| f.project = None);
+            add(t!("state.project", name = name), &|f| f.project = None);
         }
         if let Some(a) = f.agent {
             add(
-                format!("Assignee: {}", if a { "Agents" } else { "People" }),
+                t!(
+                    "state.assignee",
+                    t = if a {
+                        t!("state.agents")
+                    } else {
+                        t!("state.people")
+                    }
+                ),
                 &|f| f.agent = None,
             );
         }
         if let Some(l) = &f.label {
-            add(format!("Label: {l}"), &|f| f.label = None);
+            add(t!("state.label", l = l), &|f| f.label = None);
         }
         if f.draft {
-            add("Agent drafts".into(), &|f| f.draft = false);
+            add(t!("demo.agent_drafts").into(), &|f| f.draft = false);
         }
         if f.high {
-            add("High and urgent".into(), &|f| f.high = false);
+            add(t!("demo.high_and_urgent").into(), &|f| f.high = false);
         }
         out
     }
@@ -4457,10 +4508,14 @@ impl State {
         };
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<_> = ids.into_iter().filter(ready).collect();
-        let d = contacts::day(q.strip_prefix("due ")?, self.today()).filter(|_| !ids.is_empty())?;
+        let d = contacts::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
-            text: d.format("Due %A, %b %-d %Y").to_string(),
+            text: t!(
+                "state.due_on",
+                weekday = worded(&d.format("%A").to_string()),
+                date = worded(&d.format("%b %-d %Y").to_string())
+            ),
             number: String::new(),
             draft: false,
             keys: "",
@@ -4543,12 +4598,12 @@ impl State {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
             let waiting = waiting.filter(|i| seen.insert(&i.id));
             group(
-                "Waiting for you",
+                t!("state.waiting_for_you"),
                 waiting
                     .map(|i| row(i, Act::Answer(i.lasting().into())))
                     .collect(),
             );
-            group("Drafts", laid);
+            group(t!("state.drafts"), laid);
             group(this, here);
             cmds.truncate(8);
             group(app, cmds);
@@ -4556,7 +4611,7 @@ impl State {
         }
         cmds.truncate(7);
         if q == "due" && !here.is_empty() {
-            this = "Type a day: friday, jan 8, in 2 weeks";
+            this = t!("state.type_a_day_friday_jan");
         }
         here.splice(0..0, self.due_typed(&q));
         group(this, here);
@@ -4591,21 +4646,21 @@ impl State {
         };
         if named(&cmds) {
             group(app, cmds);
-            group("Issues", issues);
+            group(t!("state.issues"), issues);
         } else {
             // Who types a name means the person, not the issues that mention them.
             if named(&contacts) && !sure {
-                group("Contacts", std::mem::take(&mut contacts));
+                group(t!("state.contacts"), std::mem::take(&mut contacts));
             }
-            group("Issues", issues);
+            group(t!("state.issues"), issues);
             group(app, cmds);
         }
-        group("Contacts", contacts);
-        group("Drafts", laid);
+        group(t!("state.contacts"), contacts);
+        group(t!("state.drafts"), laid);
         let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
         projects.sort_by_key(|p| !whole(&p.name));
         group(
-            "Projects",
+            t!("actions.projects"),
             projects
                 .into_iter()
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
@@ -4616,7 +4671,7 @@ impl State {
         let mut pages: Vec<_> = pages.collect();
         pages.sort_by_key(|p| !whole(&p.name));
         group(
-            "Pages",
+            t!("state.pages"),
             pages
                 .into_iter()
                 .map(|p| {
@@ -4630,23 +4685,29 @@ impl State {
         );
         let agents = self.db.agents.iter().filter(|a| hit(&a.id));
         group(
-            "Agents",
+            t!("state.agents"),
             agents
                 .map(|a| plain(Glyph::Badge(a.id.clone()), &a.id, Act::Go(Screen::Agents)))
                 .collect(),
         );
         // "Other date…" starts with this word, and a mistyped day is no title.
         let day =
-            raw.starts_with("due ") && matches!(actions::current(self), actions::On::Issues(_));
+            after_due(raw).is_some() && matches!(actions::current(self), actions::On::Issues(_));
         if !day {
-            let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
-            group("Create", vec![plain(Glyph::Icon(&icons::PLUS), &name, new)]);
+            let (name, new) = (t!("state.new_issue", raw = raw), Act::New(raw.into()));
+            group(
+                t!("state.create"),
+                vec![plain(Glyph::Icon(&icons::PLUS), &name, new)],
+            );
         }
         // By text and meaning, without what is listed above. The rows are our own, so nothing shows
         // here that this window does not have. Last, because they come late: no row above may move
         // under the selection. What only means something similar stands apart, it may not answer.
         let (asked, hits) = &self.found;
-        for (title, related) in [("Found in text", false), ("Related", true)] {
+        for (title, related) in [
+            (t!("state.found_in_text"), false),
+            (t!("state.related"), true),
+        ] {
             let hits = hits.iter().filter(|h| asked == raw && h.related == related);
             let rows = hits.filter_map(|h| {
                 let same = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == h.id);
@@ -4679,6 +4740,13 @@ impl State {
     }
 }
 
+/// The language this device was set to, from the file that [`State::with_prefs`] reads.
+pub(crate) fn language(prefs: &std::path::Path) -> zack_i18n::Choice {
+    let text = std::fs::read_to_string(prefs).unwrap_or_default();
+    let mut words = text.split_whitespace();
+    let own = words.find_map(|w| w.strip_prefix("language:"));
+    zack_i18n::Choice::parse(own.unwrap_or_default())
+}
 pub fn log(i: &mut Issue, who: &str, text: &str) {
     i.act.insert(
         0,
@@ -4705,7 +4773,7 @@ pub fn wiki_links(s: &str) -> Vec<String> {
 fn blocks(db: &Db, issue: &str) -> String {
     match db.called(issue) {
         name if name.is_empty() => name,
-        name => format!(" {name} is blocked."),
+        name => t!("state.is_blocked", name = name),
     }
 }
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.
@@ -4751,30 +4819,30 @@ fn answer(
     if a.kind == AskKind::Review {
         if let Some(t) = text {
             stored = Some(Stored::Todo);
-            msg = format!("Sent {} back.", a.issue);
-            result = format!("You sent it back: “{t}”");
-            note = format!("sent it back: “{t}”");
+            msg = t!("state.sent_back", issue = a.issue);
+            result = t!("state.you_sent_it_back", t = t);
+            note = t!("state.sent_it_back", t = t);
         } else {
             stored = Some(Stored::Done);
-            msg = format!("Accepted. {} is done.", a.issue);
-            result = "You accepted it.".into();
-            note = "accepted the work".into();
+            msg = t!("state.accepted_is_done", issue = a.issue);
+            result = t!("state.you_accepted_it").into();
+            note = t!("state.accepted_the_work").into();
         }
     } else if let Some(t) = text {
         msg = if a.from == me {
-            "Answered.".into()
+            t!("state.answered_2").into()
         } else {
-            format!("Answer sent. {from} continues on {issue}.")
+            t!("state.answer_sent_continues_on", from = from, issue = issue)
         };
-        result = format!("You answered: “{t}”");
-        note = format!("answered: “{t}”");
+        result = t!("state.you_answered", t = t);
+        note = t!("state.answered", t = t);
         agent(db, &a.from, AgentState::Working, None);
     } else {
         match (a.kind, choice) {
             (AskKind::Handoff, c) if c >= 2 || (c == 1 && a.key.is_empty()) => {
-                msg = format!("{from} keeps {issue}.");
-                result = format!("You kept it with {from}.");
-                note = format!("kept the work with {from}");
+                msg = t!("state.keeps", from = from, issue = issue);
+                result = t!("state.you_kept_it_with", from = from);
+                note = t!("state.kept_the_work_with", from = from);
                 who = Some(a.from.clone());
                 agent(db, &a.from, AgentState::Working, None);
                 agent(db, &a.to, AgentState::Idle, Some(""));
@@ -4788,22 +4856,27 @@ fn answer(
                     grant = true;
                     let l = lease(0, &a.key, &a.to, machine(db, &a.to));
                     db.leases.insert(0, l);
-                    msg = format!("{issue} · {} started · key for {hrs}", a.to);
-                    result = format!("You released it with {} for {hrs}.", a.key);
-                    note = format!("released the handoff to {} with {} for {hrs}", a.to, a.key);
+                    msg = t!("state.started_key_for", issue = issue, to = a.to, hrs = hrs);
+                    result = t!("state.you_released_it_with_for", key = a.key, hrs = hrs);
+                    note = t!(
+                        "state.released_the_handoff_to_with",
+                        to = a.to,
+                        key = a.key,
+                        hrs = hrs
+                    );
                 } else {
-                    msg = format!("{issue} · {} started · no key", a.to);
-                    result = "You released it without a key.".into();
-                    note = "released the handoff without a key".into();
+                    msg = t!("state.started_no_key", issue = issue, to = a.to);
+                    result = t!("state.you_released_it_without_a").into();
+                    note = t!("state.released_the_handoff_without_a").into();
                 }
                 let needs = if key { String::new() } else { a.key.clone() };
                 stand = Some(Box::new(move |s| s.needs = needs.clone()));
             }
             (AskKind::Single, c) => {
                 let o = label(c);
-                msg = format!("{o}. {from} continues.");
-                result = format!("You chose: {o}.");
-                note = format!("decided: {o}");
+                msg = t!("state.continues", o = o, from = from);
+                result = t!("state.you_chose_2", o = o);
+                note = t!("state.decided", o = o);
                 agent(db, &a.from, AgentState::Working, None);
                 if a.issue == "Z-38" && a.remote.is_none() {
                     let o2 = o.clone();
@@ -4811,8 +4884,8 @@ fn answer(
                         *s = Stand {
                             by: "codex-mini".into(),
                             at: "now".into(),
-                            done: format!("Rule decided: {o2}"),
-                            next: "Build it, then unblock Z-40".into(),
+                            done: t!("state.rule_decided", o2 = o2),
+                            next: t!("state.build_it_then_unblock_z").into(),
                             ..Stand::default()
                         }
                     }));
@@ -4820,7 +4893,7 @@ fn answer(
                         for f in p
                             .facts
                             .iter_mut()
-                            .filter(|f| f.text == "Skip rows that already exist")
+                            .filter(|f| f.text == t!("demo.skip_rows_that_already_exist"))
                         {
                             f.superseded = Some("Dec 27".into());
                         }
@@ -4829,7 +4902,7 @@ fn answer(
                             Fact {
                                 date: "Dec 27".into(),
                                 text: o,
-                                source: "Your decision, Z-38".into(),
+                                source: t!("state.your_decision_z_38").into(),
                                 superseded: None,
                             },
                         );
@@ -4844,9 +4917,9 @@ fn answer(
                     .map(|k| k.name.as_str())
                     .collect();
                 if c != 0 || on.is_empty() {
-                    msg = format!("Declined.{}", blocks(db, &a.issue));
-                    result = "You declined the keys.".into();
-                    note = "declined the deploy keys".into();
+                    msg = t!("state.declined", blocked = blocks(db, &a.issue));
+                    result = t!("state.you_declined_the_keys").into();
+                    note = t!("state.declined_the_deploy_keys").into();
                     stored = None;
                     unmet = true;
                     agent(db, &a.from, AgentState::Idle, None);
@@ -4856,10 +4929,24 @@ fn answer(
                     for (n, k) in on.iter().enumerate().rev() {
                         db.leases.insert(0, lease(n, k, &a.from, m.clone()));
                     }
-                    let n = format!("{} {}", on.len(), if on.len() > 1 { "keys" } else { "key" });
-                    msg = format!("{issue} · {from} started · {n} for {hrs}");
-                    result = format!("You approved {n} for {hrs}.");
-                    note = format!("approved {} for {hrs}", on.join(", "));
+                    let n = format!(
+                        "{} {}",
+                        on.len(),
+                        if on.len() > 1 {
+                            t!("state.keys")
+                        } else {
+                            t!("state.key")
+                        }
+                    );
+                    msg = t!(
+                        "state.started_for",
+                        issue = issue,
+                        from = from,
+                        n = n,
+                        hrs = hrs
+                    );
+                    result = t!("state.you_approved_for", n = n, hrs = hrs);
+                    note = t!("state.approved_for", join = on.join(", "), hrs = hrs);
                     agent(db, &a.from, AgentState::Working, None);
                     stand = Some(Box::new(|s| s.needs.clear()));
                 }
@@ -4875,20 +4962,20 @@ fn answer(
                     .filter(|o| o.on)
                     .map(|o| o.label.as_str())
                     .collect();
-                msg = format!("{} confirmed.", on.join(" and "));
-                result = format!("You chose {}.", on.join(", "));
-                note = format!("confirmed {}", on.join(", "));
+                msg = t!("state.confirmed_2", join = on.join(" and "));
+                result = t!("state.you_chose", join = on.join(", "));
+                note = t!("state.confirmed", join = on.join(", "));
                 if a.issue == "Z-61"
                     && a.remote.is_none()
                     && let Some(p) = db.page_mut("regions")
                 {
-                    let text = format!("Launch in {}", on.join(" and "));
+                    let text = t!("state.launch_in", join = on.join(" and "));
                     p.facts.insert(
                         0,
                         Fact {
                             date: "Dec 27".into(),
                             text,
-                            source: "Your decision, Z-61".into(),
+                            source: t!("state.your_decision_z_61").into(),
                             superseded: None,
                         },
                     );

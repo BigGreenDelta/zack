@@ -75,6 +75,8 @@ struct Change {
     /// The morning mail, with the time zone the morning is in.
     digest: Option<bool>,
     zone: Option<String>,
+    /// What the mail is written in.
+    language: Option<String>,
     /// A part of Zack for everybody.
     part: Option<String>,
     on: Option<bool>,
@@ -95,6 +97,7 @@ async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem>
         Change {
             digest: Some(on),
             zone,
+            language,
             part: None,
             on: None,
         } => {
@@ -105,7 +108,9 @@ async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem>
             // The first one comes tomorrow, not in the middle of today.
             let changed = sqlx::query(
                 "UPDATE actors SET digest=$3,digest_zone=coalesce($4,digest_zone),
-                   digest_day=(now() AT TIME ZONE coalesce($4,digest_zone))::date
+                   digest_language=coalesce($5,digest_language),
+                   digest_day=CASE WHEN digest THEN digest_day
+                     ELSE (now() AT TIME ZONE coalesce($4,digest_zone))::date END
                  WHERE workspace_id=$1 AND id=$2
                    AND ($4::text IS NULL OR EXISTS(SELECT FROM pg_timezone_names WHERE name=$4))",
             )
@@ -113,6 +118,7 @@ async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem>
             .bind(p.actor)
             .bind(on)
             .bind(zone)
+            .bind(language.filter(|l| l.len() <= 35))
             .execute(&mut *tx)
             .await
             .map_err(db)?
@@ -127,6 +133,7 @@ async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem>
         Change {
             digest: None,
             zone: None,
+            language: None,
             part: Some(part),
             on: Some(on),
         } => {

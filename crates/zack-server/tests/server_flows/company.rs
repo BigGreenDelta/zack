@@ -138,4 +138,9 @@ async fn the_morning_mail_comes_once_and_only_with_something_to_say() {
     assert!(sent.text.contains(title) && sent.text.contains("due today"));
     assert!(sent.html.contains("Pay &lt;b&gt;the&lt;/b&gt; printer"));
     assert!(mail().await.is_none(), "twice on one day");
+    lab.exec("UPDATE actors SET digest_day=NULL,digest_language='de' WHERE workspace_id=$1")
+        .await;
+    let german = mail().await.expect("the same issue, in German");
+    assert_eq!(german.subject, "1 Issue ist fällig");
+    assert!(german.html.contains("<html lang=\"de\">"));
 }

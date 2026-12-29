@@ -6,6 +6,7 @@ use crate::state::settings::{Do, Known, LeStack, Page, Slack};
 use crate::state::{Act, Screen, State};
 use crate::theme::Tokens;
 use rune::{El, col, row};
+use zack_i18n::{Choice, worded};
 use zack_proto::parts::Part;
 
 /// A line of text is read to its end at this width.
@@ -29,10 +30,10 @@ pub fn view(s: &State) -> El {
     let page = s.settings.page;
     let tab = |name: &str, p| (name.to_string(), page == p, act(Do::Show(p)));
     let tabs = vec![
-        tab("You", Page::You),
-        tab("Look", Page::Look),
-        tab("This computer", Page::Computer),
-        tab("Team", Page::Team),
+        tab(t!("company.you"), Page::You),
+        tab(t!("company.look"), Page::Look),
+        tab(t!("company.this_computer"), Page::Computer),
+        tab(t!("overlays.team"), Page::Team),
     ];
     let (outer, inner) = tables("settings");
     let inner = inner.max_w(WIDTH).children(match page {
@@ -44,7 +45,7 @@ pub fn view(s: &State) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(t, "Settings", tabs, vec![]))
+        .child(header(t, t!("company.settings"), tabs, vec![]))
         .child(outer.child(inner))
 }
 
@@ -98,21 +99,29 @@ fn known(s: &State, lines: impl FnOnce(&Known) -> Vec<El>) -> Vec<El> {
         (Some(known), _) => lines(known),
         (None, Some(why)) => {
             let again = Act::Go(Screen::Settings);
-            let again = button(t, Kind::Secondary, None, "Try again", "", again);
-            vec![line(t, "Not loaded", why, Some(again)).role("status")]
+            let again = button(t, Kind::Secondary, None, t!("mod.try_again"), "", again);
+            vec![line(t, t!("company.not_loaded"), why, Some(again)).role("status")]
         }
-        (None, None) => vec![line(t, "Loading", "Asking your server.", None).role("status")],
+        (None, None) => vec![
+            line(
+                t,
+                t!("company.loading"),
+                t!("company.asking_your_server"),
+                None,
+            )
+            .role("status"),
+        ],
     }
 }
 
 fn you(s: &State) -> Vec<El> {
     let t = &s.t;
-    let mut all = vec![group(t, "Account")];
+    let mut all = vec![group(t, t!("company.account"))];
     all.extend(known(s, |k| {
         let role = match &*k.role {
-            "owner" => "Owner",
-            "admin" => "Admin",
-            _ => "Member",
+            "owner" => t!("people.owner"),
+            "admin" => t!("people.admin"),
+            _ => t!("people.member"),
         };
         let who = match &*k.email {
             "" => role.to_string(),
@@ -122,52 +131,84 @@ fn you(s: &State) -> Vec<El> {
     }));
     let server = match &s.live {
         Some(live) => live.origin.trim_start_matches("https://").to_string(),
-        None => "Sample data on this computer".into(),
+        None => t!("company.sample_data").into(),
     };
-    let other = button(t, Kind::Secondary, None, "Use another", "", Act::Connect);
-    all.push(line(t, "Server", server, Some(other)));
-    all.push(line(t, "Language", "English", None));
+    let other = button(
+        t,
+        Kind::Secondary,
+        None,
+        t!("company.use_another"),
+        "",
+        Act::Connect,
+    );
+    all.push(line(t, t!("overlays.server"), server, Some(other)));
+    let part = |name: &str, to| (None, name.to_string(), s.language == to, Act::Language(to));
+    let languages = segment(
+        t,
+        t!("wiki.language"),
+        vec![
+            part(t!("company.language_system"), Choice::System),
+            part(t!("company.language_english"), Choice::English),
+            part(t!("company.language_german"), Choice::German),
+        ],
+    );
+    all.push(line(
+        t,
+        t!("wiki.language"),
+        t!("company.language_text"),
+        Some(languages),
+    ));
 
-    all.push(group(t, "How you hear about a question"));
-    let here = "While this window is not in front. Your system can hold them back.";
+    all.push(group(t, t!("company.how_you_hear")));
+    let here = t!("company.notifications_text");
     let system = button(
         t,
         Kind::Secondary,
         None,
-        "System settings",
+        t!("company.system_settings"),
         "",
         act(Do::System),
     );
-    all.push(line(t, "Notifications here", here, Some(system)));
-    let sounds = "A quiet sound when somebody waits for you.";
+    all.push(line(
+        t,
+        t!("company.notifications_here"),
+        here,
+        Some(system),
+    ));
+    let sounds = t!("company.sounds_text");
     all.push(switch(
         t,
         "sounds",
-        "Sounds",
+        t!("overlays.sounds"),
         sounds,
         s.sounds,
         Some(Act::Sounds),
     ));
     all.extend(known(s, |k| {
         let mail = if k.mail {
-            "What waits for you, what is due and what your agents finished. On workdays, and never empty."
+            t!("company.morning_mail_text")
         } else {
-            "This server sends no mail yet."
+            t!("company.no_mail")
         };
         let to = (k.mail && !s.offline).then(|| act(Do::Digest(!k.digest)));
         let slack = match k.slack {
-            Slack::None => "This server is not connected to Slack.",
-            Slack::Unknown => "Zack does not know who you are in Slack.",
-            Slack::Muted => "Off for you.",
-            Slack::On => "Questions arrive as a direct message.",
+            Slack::None => t!("company.slack_none"),
+            Slack::Unknown => t!("company.slack_unknown"),
+            Slack::Muted => t!("company.slack_muted"),
+            Slack::On => t!("company.slack_on"),
         };
         vec![
-            switch(t, "digest", "Morning mail", mail, k.digest, to),
-            line(t, "Slack", slack, page(s, "Open", "/slack")),
+            switch(t, "digest", t!("company.morning_mail"), mail, k.digest, to),
+            line(t, "Slack", slack, page(s, t!("actions.open"), "/slack")),
         ]
     }));
-    let phone = "Open this page on your phone and tap Turn on.";
-    all.push(line(t, "Phone", phone, page(s, "Open", "/notifications")));
+    let phone = t!("company.phone_text");
+    all.push(line(
+        t,
+        t!("contacts.phone"),
+        phone,
+        page(s, t!("actions.open"), "/notifications"),
+    ));
     all
 }
 
@@ -185,71 +226,82 @@ pub fn icon(s: &State) -> El {
     col()
         .px(6.0)
         .gap(4.0)
-        .child(txt("App icon", META, t.ink3))
+        .child(txt(t!("company.app_icon"), META, t.ink3))
         .child(row().child(segment(
             t,
-            "App icon",
-            vec![part("Dark", false), part("Light", true)],
+            t!("company.app_icon"),
+            vec![
+                part(t!("company.dark"), false),
+                part(t!("company.light"), true),
+            ],
         )))
-        .child(para(LIGHT, META, t.ink3))
+        .child(para(worded(LIGHT), META, t.ink3))
 }
 
 fn computer(s: &State) -> Vec<El> {
     let t = &s.t;
     let agents = s.db.agents.iter().count();
     let agents = match agents {
-        0 => "None is connected yet.".to_string(),
-        1 => "1 is connected.".into(),
-        n => format!("{n} are connected."),
+        0 => t!("company.no_agent").to_string(),
+        n => tn!("company.agents", n),
     };
     let there = button(
         t,
         Kind::Secondary,
         None,
-        "Open",
+        t!("actions.open"),
         "",
         Act::Go(Screen::Agents),
     );
     let mut all = vec![
-        group(t, "Agents"),
-        line(t, "Agents & Vault", agents, Some(there)),
+        group(t, t!("state.agents")),
+        line(t, t!("actions.agents_vault"), agents, Some(there)),
         lestack(s),
         group(t, "Zack"),
     ];
+    let here = crate::platform::VERSION;
     let version = match (&s.settings.known, s.shell.update.offer()) {
-        (_, Some(new)) => format!(
-            "{} here. {} is ready, see the sidebar.",
-            crate::platform::VERSION,
-            new.version()
-        ),
+        (_, Some(new)) => t!("company.version_new", here = here, new = new.version()),
         (Some(k), None) if !k.server.is_empty() => {
-            format!(
-                "{} here, {} on the server.",
-                crate::platform::VERSION,
-                k.server
-            )
+            t!("company.version_both", here = here, server = k.server)
         }
-        _ => format!("{} here.", crate::platform::VERSION),
+        _ => t!("company.version_here", here = here),
     };
     let check = button(
         t,
         Kind::Secondary,
         None,
-        "Check for updates",
+        t!("actions.check_for_updates"),
         "",
         Act::CheckUpdates,
     );
-    all.push(line(t, "Version", version, Some(check)));
-    let what = "What a bug report needs. No names, addresses or keys, and nothing is sent.";
+    all.push(line(t, t!("company.version"), version, Some(check)));
+    let what = t!("company.report_text");
     all.push(match &s.settings.report {
         None => {
-            let show = button(t, Kind::Secondary, None, "Show", "", act(Do::Report));
-            line(t, "Report a bug", what, Some(show))
+            let show = button(
+                t,
+                Kind::Secondary,
+                None,
+                t!("keys.show"),
+                "",
+                act(Do::Report),
+            );
+            line(t, t!("company.report"), what, Some(show))
         }
         Some(text) => {
-            let hide = button(t, Kind::Quiet, None, "Close", "", act(Do::HideReport));
+            let hide = button(
+                t,
+                Kind::Quiet,
+                None,
+                t!("overlays.close"),
+                "",
+                act(Do::HideReport),
+            );
             col()
-                .child(line(t, "Report a bug", what, Some(hide)).border_sides([0.0; 4], t.line))
+                .child(
+                    line(t, t!("company.report"), what, Some(hide)).border_sides([0.0; 4], t.line),
+                )
                 .child(
                     col()
                         .key("report")
@@ -269,24 +321,22 @@ fn computer(s: &State) -> Vec<El> {
                             t,
                             Kind::Primary,
                             Some(&icons::COPY),
-                            "Copy",
+                            t!("inbox.copy"),
                             "",
                             act(Do::CopyReport),
                         ))
-                        .child(open(t, "New issue on GitHub", ISSUES.into())),
+                        .child(open(t, t!("company.new_issue_on_github"), ISSUES.into())),
                 )
         }
     });
     all
 }
-pub const LESTACK: &str =
-    "Skills that make your agents better at planning, checking and finishing.";
 fn lestack(s: &State) -> El {
     let (on_, to, text) = match s.settings.lestack {
-        LeStack::Unknown => (false, None, "No agent on this computer reads skills."),
-        LeStack::Busy => (true, None, "One moment."),
-        LeStack::Off => (false, Some(true), LESTACK),
-        LeStack::On => (true, Some(false), LESTACK),
+        LeStack::Unknown => (false, None, t!("company.lestack_no_agent")),
+        LeStack::Busy => (true, None, t!("company.lestack_busy")),
+        LeStack::Off => (false, Some(true), t!("company.lestack_text")),
+        LeStack::On => (true, Some(false), t!("company.lestack_text")),
     };
     let to = to.map(|to| act(Do::LeStack(to)));
     switch(&s.t, "lestack", "LeStack", text, on_, to)
@@ -296,28 +346,33 @@ fn team(s: &State) -> Vec<El> {
     let t = &s.t;
     let people = s.db.who.iter().filter(|w| w.human && !w.gone).count();
     let people = match people {
-        1 => "Only you so far.".to_string(),
-        n => format!("{n} people."),
+        1 => t!("company.only_you").to_string(),
+        n => t!("company.people", count = n),
     };
     let mut all = vec![
-        group(t, "Team"),
-        line(t, "People", people, page(s, "Open", "/people")),
-        group(t, "Parts"),
+        group(t, t!("overlays.team")),
+        line(
+            t,
+            t!("state.people"),
+            people,
+            page(s, t!("actions.open"), "/people"),
+        ),
+        group(t, t!("company.parts")),
     ];
     all.extend(known(s, |k| {
         let note = if k.admin() {
-            "Turn off what your team does not use. It leaves the sidebar, the search and what your agents see. Nothing in it is deleted."
+            t!("company.parts_admin")
         } else {
-            "An owner or an admin decides which parts your team uses."
+            t!("company.parts_member")
         };
         let parts = Part::ALL.map(|part| {
             let on_ = !k.off.contains(&part);
             let (name, text) = match part {
-                Part::Contacts => ("Contacts", "People and companies in a project, by stage."),
-                Part::Time => ("Time", "Who worked on what, and for how long."),
-                Part::Wiki => ("Wiki & Memory", "Pages and facts for you and your agents."),
-                Part::Cycles => ("Cycles", "Work in weeks with a start and an end."),
-                Part::Services => ("Services", "Tools your agents reach through Zack."),
+                Part::Contacts => (t!("state.contacts"), t!("company.contacts_text")),
+                Part::Time => (t!("company.time"), t!("company.time_text")),
+                Part::Wiki => (t!("actions.wiki_memory"), t!("company.wiki_text")),
+                Part::Cycles => (t!("projects.cycles"), t!("company.cycles_text")),
+                Part::Services => (t!("rune.services"), t!("company.services_text")),
             };
             let to = (k.admin() && !s.offline).then(|| act(Do::Part(part, !on_)));
             switch(t, part.name(), name, text, on_, to)

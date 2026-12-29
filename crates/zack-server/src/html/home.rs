@@ -176,10 +176,16 @@ fn span(text: &str) -> Option<(String, usize)> {
 
 // Sign-in
 
-const INTRO: &str = "<h1>Sign in to Zack</h1><p>We mail you a code. There is no password.</p>";
+const INTRO: Words = Words(|| intro(t!("html.sign_in_to_zack"), t!("home.we_mail_you_a_code")));
 
 /// Below the sign-in and at the end of the home page.
-pub(super) const GET_ZACK: &str = "<p class=\"more\"><a href=\"/download\">Get the Zack app</a><a href=\"/connect\">Enter a code</a></p>";
+pub(super) const GET_ZACK: Words = Words(|| {
+    format!(
+        "<p class=\"more\"><a href=\"/download\">{w0}</a><a href=\"/connect\">{w1}</a></p>",
+        w0 = t!("html.get_the_zack_app"),
+        w1 = t!("home.enter_a_code")
+    )
+});
 pub(super) fn front(path: &str) -> SignIn<'_> {
     SignIn {
         path,
@@ -209,8 +215,11 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
                     .scoped(caller.principal.workspace, caller.principal.actor)
                     .await?;
                 let list = computers(&app, &mut tx, &caller, 28_000).await?;
-                let body = format!("<h1>Signed in as you</h1>{list}{BACK}");
-                Ok(page(200, "Signed in as you", &body))
+                let body = format!(
+                    "<h1>{w0}</h1>{list}{BACK}",
+                    w0 = t!("home.signed_in_as_you")
+                );
+                Ok(page(200, t!("home.signed_in_as_you"), &body))
             }
             Some(caller) => overview(&app, &caller).await,
             None if crate::people::waiting(&app).await? => Ok(people::nobody_yet()),
@@ -261,15 +270,23 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
-        "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
-<section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
+        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
         mark::one("slack"),
-        csrf(app, &holder(caller), "/logout")
+        csrf(app, &holder(caller), "/logout"),
+        w0 = t!("model.needs_you"),
+        w1 = t!("home.signed_in_as"),
+        w2 = t!("home.notifications"),
+        w3 = t!("state.people"),
+        w4 = t!("state.agents"),
+        w5 = t!("home.sign_out"),
+        w6 = t!("home.signed_in_as_you"),
+        w7 = t!("runner.automatic_start")
     );
-    Ok(phone::shell(200, "Inbox", "/", 0, &main))
+    Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }
 /// The query that shows every computer.
 const ALL: &str = "computers=all";
@@ -313,19 +330,25 @@ async fn computers(
         let (name, place): (&str, &str) = (row.get("name"), row.get("place"));
         let title = match (row.get("web"), me) {
             (true, _) => cut(place, 80),
-            (_, true) => format!("You on {}", cut(place, 80)),
-            (_, false) => format!("{} on {}", cut(name, 80), cut(place, 80)),
+            (_, true) => t!("home.you_on", place = cut(place, 80)),
+            (_, false) => t!("sync.on", client = cut(name, 80), machine = cut(place, 80)),
         };
         let used = match row.get::<Option<Time>, _>("used") {
-            Some(at) => format!("Last used {}", ago(at)),
-            None => format!("Signed in {}", ago(row.get("created_at"))),
+            Some(at) => t!("home.last_used", at = ago(at)),
+            None => t!("home.signed_in", get = ago(row.get("created_at"))),
         };
         let end = if id == p.connection {
-            "<span class=\"chip\">This browser</span>".into()
+            format!(
+                "<span class=\"chip\">{w0}</span>",
+                w0 = t!("home.this_browser")
+            )
         } else {
-            format!("<button name=\"action\" value=\"end:{id}\">Sign out</button>")
+            format!(
+                "<button name=\"action\" value=\"end:{id}\">{w0}</button>",
+                w0 = t!("home.sign_out")
+            )
         };
-        let whose = if me { "" } else { "Your agent · " };
+        let whose = if me { "" } else { t!("home.your_agent") };
         let piece = format!(
             "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
         );
@@ -337,8 +360,9 @@ async fn computers(
     let total = rows.first().map_or(0, |r| r.get::<i64, _>("total"));
     let more = if total > shown {
         format!(
-            "<p class=\"fine\">{} more. <a href=\"/?{ALL}\">Show all</a></p>",
-            total - shown
+            "<p class=\"fine\">{w0} <a href=\"/?{ALL}\">{w1}</a></p>",
+            w0 = t!("home.more", shown = total - shown),
+            w1 = t!("model.show_all")
         )
     } else {
         String::new()
@@ -351,13 +375,16 @@ async fn computers(
 }
 pub(super) fn ago(at: Time) -> String {
     let minutes = (Utc::now() - at).num_minutes();
-    let (n, unit) = match minutes {
-        ..=0 => return "just now".into(),
-        1..=59 => (minutes, "minute"),
-        60..=1439 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    match minutes {
+        ..=0 => t!("home.just_now").into(),
+        1..=59 => tn!("home.minutes_ago", minutes),
+        60..=1439 => tn!("home.hours_ago", minutes / 60),
+        _ => tn!("home.days_ago", minutes / 1440),
+    }
+}
+/// `Dec 27, 2026` as the reader writes it.
+fn day(at: Time) -> String {
+    worded(&at.format("%b %-d, %Y").to_string()).into_owned()
 }
 /// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
 /// rows that are left.
@@ -407,8 +434,11 @@ pub(super) fn list<T>(
 fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -> String {
     let total = rows.first().map_or(0, |row| row.get::<i64, _>("total")) - from;
     let next = from + ROWS.min(rows.len() as i64);
-    let more = format!("<a href=\"/find?show={show}&amp;from={next}\">Show more</a>");
-    list(rows, total, 30_000, "Nothing here.", &more, item)
+    let more = format!(
+        "<a href=\"/find?show={show}&amp;from={next}\">{w0}</a>",
+        w0 = t!("home.show_more")
+    );
+    list(rows, total, 30_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
     pub href: String,
@@ -428,7 +458,14 @@ pub(super) fn words(code: &str) -> String {
     if let Some(first) = text.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    text
+    worded(&text).into_owned()
+}
+/// A priority in words. In German "None" depends on what there is none of.
+pub(super) fn priority(code: &str) -> String {
+    match code {
+        "none" => t!("home.none_priority").into(),
+        _ => words(code),
+    }
 }
 
 /// Everything `/approve/{id}` would let this person decide now, by the rules of
@@ -507,12 +544,12 @@ pub(super) fn place(row: &PgRow) -> String {
 /// What a row of `needs` is, in one word.
 pub(super) fn chip(kind: &str) -> &'static str {
     match kind {
-        "key" => "Key",
-        "handoff" => "Handoff",
-        "ask" => "Question",
-        "approval" => "Approval",
-        "review" => "Finished work",
-        _ => "Proposal",
+        "key" => t!("agents.key"),
+        "handoff" => t!("home.handoff"),
+        "ask" => t!("overlays.question"),
+        "approval" => t!("home.approval"),
+        "review" => t!("home.finished_work"),
+        _ => t!("home.proposal"),
     }
 }
 /// What a row of `needs` asks, in one sentence.
@@ -524,15 +561,15 @@ pub(super) fn question(row: &PgRow) -> String {
         "key" => key_question(&receiver, keys),
         "handoff" => release_question(&receiver),
         "ask" | "review" => title,
-        "approval" => APPROVAL_QUESTION.into(),
+        "approval" => t!("html.approve_this_change").into(),
         op => proposal_question(op, &title, Some(&title), row.get("replaces")),
     }
 }
 async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
     let rows = needs(tx, viewer, ROWS).await?;
-    let empty = "All clear. Nothing waiting on you.";
+    let empty = t!("home.all_clear_nothing_waiting_on");
     let total = rows.first().map_or(0, |row| row.get("total"));
-    let more = "And # more in the Zack app.";
+    let more = t!("home.and_more_in_the_zack");
     Ok(list(&rows, total, 8_000, empty, more, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
         let kind = row.get("kind");
@@ -542,7 +579,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             href: place(row),
             title,
             detail: joined(&[
-                text("requester").map(|name| format!("From {name}")),
+                text("requester").map(|name| t!("home.from", name = name)),
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
@@ -620,8 +657,8 @@ pub(super) async fn pages(
         detail: row.get("slug"),
         from_agent: None,
         chip: match row.get("scope") {
-            "private" => "Private".into(),
-            _ => "Shared".into(),
+            "private" => t!("widgets.private").into(),
+            _ => t!("home.shared").into(),
         },
     }))
 }
@@ -632,9 +669,11 @@ pub(super) async fn pages(
 fn missing() -> Response {
     page(
         404,
-        "Not found",
+        t!("home.not_found"),
         &format!(
-            "<h1>Nothing to see here</h1><p>The link is wrong, or you have no access to what it names.</p>{BACK}"
+            "<h1>{w0}</h1><p>{w1}</p>{BACK}",
+            w0 = t!("home.nothing_to_see_here"),
+            w1 = t!("home.the_link_is_wrong_or")
         ),
     )
 }
@@ -699,23 +738,32 @@ pub(super) fn unread(code: ErrorCode) -> Response {
 }
 /// Whose word a proof is, and what they cite. An agent stays an agent, whoever it cites.
 fn whose(proof: &Vouched, name: Option<&str>) -> String {
-    let cites = proof.cites.as_deref().map(|c| format!(", citing {c}"));
+    let cites = proof
+        .cites
+        .as_deref()
+        .map(|c| t!("suggestion.citing", c = c));
     match (proof.by, name) {
-        (VouchedBy::PullRequest, _) => "The pull request was merged".into(),
+        (VouchedBy::PullRequest, _) => t!("suggestion.the_pull_request_was_merged").into(),
         (_, Some(name)) => format!("{name}{}", cites.unwrap_or_default()),
-        (VouchedBy::Person, None) => "A person".into(),
-        (VouchedBy::Agent, None) => "An agent".into(),
+        (VouchedBy::Person, None) => t!("suggestion.a_person").into(),
+        (VouchedBy::Agent, None) => t!("suggestion.an_agent").into(),
     }
 }
 /// Somebody asked for all of a long text.
 fn all(parts: &Parts) -> bool {
     parts.uri.query() == Some("all=1")
 }
-fn part(full: bool) -> &'static str {
+fn part(full: bool) -> String {
     if full {
-        "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>"
+        format!(
+            "<p class=\"fine\">{w0}</p>",
+            w0 = t!("home.this_is_not_all_of_2")
+        )
     } else {
-        "<p class=\"more\"><a href=\"?all=1\">This is not all of it. Show all</a></p>"
+        format!(
+            "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+            w0 = t!("home.this_is_not_all_of")
+        )
     }
 }
 
@@ -791,45 +839,56 @@ pub(super) async fn issue_page(
             .get::<Option<String>, _>(name)
             .unwrap_or_else(|| none.into())
     };
-    fact("Priority", &words(issue.get("priority")));
-    fact("Project", &or("project", "None"));
-    fact("Assignee", &or("assignee", "Nobody"));
+    fact(t!("actions.priority"), &priority(issue.get("priority")));
+    fact(t!("actions.project"), &or("project", t!("home.none")));
+    fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [
-        ("Goal", "goal"),
-        ("Done", "done"),
-        ("Next", "next"),
-        ("Where", "where"),
-        ("Open", "open"),
+        (t!("inspector.goal"), "goal"),
+        (t!("model.done"), "done"),
+        (t!("inbox.next"), "next"),
+        (t!("agents.where"), "where"),
+        (t!("actions.open"), "open"),
     ] {
         let text = stand.as_ref().and_then(|s| s[name].as_str());
         fact(label, text.unwrap_or_default());
     }
     if let Some(proof) = proof {
         let canceled = issue.get::<&str, _>("status") == "canceled";
-        fact(if canceled { "Reason" } else { "Proof" }, &proof.note);
-        fact("Whose word", &whose(&proof, who.as_deref()));
-        fact("Quote", proof.quote.as_deref().unwrap_or_default());
+        fact(
+            if canceled {
+                t!("suggestion.reason")
+            } else {
+                t!("inspector.proof")
+            },
+            &proof.note,
+        );
+        fact(t!("home.whose_word"), &whose(&proof, who.as_deref()));
+        fact(t!("wiki.quote"), proof.quote.as_deref().unwrap_or_default());
     }
     if let Some(source) = cited {
         let text = cut(&source.text, 200);
         facts.push(&match source.path {
             Some(link) => format!(
-                "<dt>Source</dt><dd><a href=\"{}\">{text}</a></dd>",
-                esc(&link)
+                "<dt>{w0}</dt><dd><a href=\"{}\">{text}</a></dd>",
+                esc(&link),
+                w0 = t!("inspector.source")
             ),
-            None => format!("<dt>Source</dt><dd>{text}</dd>"),
+            None => format!("<dt>{w0}</dt><dd>{text}</dd>", w0 = t!("inspector.source")),
         });
     }
     let mut body = Bounded::new(room(10_000));
     markdown(&or("body", ""), &mut body);
     let private = if issue.get::<&str, _>("scope") == "private" {
-        "<span class=\"chip\">Private</span>"
+        &format!(
+            "<span class=\"chip\">{w0}</span>",
+            w0 = t!("widgets.private")
+        )
     } else {
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
@@ -838,8 +897,9 @@ pub(super) async fn issue_page(
         if body.full || facts.full {
             part(full)
         } else {
-            ""
-        }
+            String::new()
+        },
+        w0 = t!("home.comments")
     );
     if let Some(first) = comments.first() {
         let left = room(CARD.saturating_sub(main.len()));
@@ -850,11 +910,16 @@ pub(super) async fn issue_page(
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             markdown(comment.get("body"), &mut piece);
             let fits = out.push(&format!(
-                "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
+                "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}{}</p>{}{}</div>",
                 cut(comment.get("name"), 80),
-                at.format("%b %-d, %Y, %H:%M UTC"),
+                day(at),
+                at.format(", %H:%M UTC"),
                 piece.html,
-                if piece.full { part(full) } else { "" }
+                if piece.full {
+                    part(full)
+                } else {
+                    String::new()
+                }
             ));
             if !fits {
                 break;
@@ -865,9 +930,15 @@ pub(super) async fn issue_page(
         let older = if total > shown {
             let older = total - shown;
             if full {
-                format!("<p class=\"fine\">{older} older in the Zack app.</p>")
+                format!(
+                    "<p class=\"fine\">{w0}</p>",
+                    w0 = t!("home.older_in_the_zack_app", older = older)
+                )
             } else {
-                format!("<p class=\"more\"><a href=\"?all=1\">Show {older} older</a></p>")
+                format!(
+                    "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+                    w0 = t!("home.show_older", older = older)
+                )
             }
         } else {
             String::new()
@@ -912,33 +983,34 @@ async fn wiki_page(
     let mut text = Bounded::new(room(18_000));
     markdown(&page.markdown, &mut text);
     let mut main = format!(
-        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
+        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>{w0}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
-        page.updated_at.format("%b %-d, %Y"),
         cut(&page.title, 180),
         text.html,
-        if text.full { part(full) } else { "" }
+        if text.full { part(full) } else { String::new() },
+        w0 = t!("home.updated", updated_at = day(page.updated_at))
     );
     let mut facts = Bounded::new(room(10_000));
     for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
-            "<li><div><span>{}<small>Since {}</small></span><span class=\"chip\">{}</span></div></li>",
+            "<li><div><span>{}<small>{w0}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
-            fact.valid_from.format("%b %-d, %Y"),
-            words(kind.as_str().unwrap_or_default())
+            words(kind.as_str().unwrap_or_default()),
+            w0 = t!("home.since", valid_from = day(fact.valid_from))
         ));
     }
     if !facts.html.is_empty() {
         let more = if facts.full || known.cursor.is_some() {
             part(full)
         } else {
-            ""
+            String::new()
         };
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Known facts</h2><ul class=\"rows\">{}</ul>{more}</section>",
-            facts.html
+            "<section class=\"card\"><h2>{w0}</h2><ul class=\"rows\">{}</ul>{more}</section>",
+            facts.html,
+            w0 = t!("home.known_facts")
         );
     }
     let extra = if full { 2 * WHOLE } else { 0 };
