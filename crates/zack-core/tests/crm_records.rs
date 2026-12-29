@@ -240,7 +240,7 @@ async fn a_company_is_saved_found_and_counted() {
         .company(
             w.ada,
             json!({"name":" Acme GmbH ","domain":"https://www.Acme.com/de","domains":["acme.de","ACME.com","acme.de"],
-              "size":12,"city":"Berlin","phone":" ","about":"100% steel","owner":w.bob.actor}),
+              "city":"Berlin","phone":" ","about":"100% steel","owner":w.bob.actor}),
         )
         .await;
     assert_eq!(
@@ -248,7 +248,7 @@ async fn a_company_is_saved_found_and_counted() {
         (&json!("Acme GmbH"), &json!("acme.com"), &json!(["acme.de"]))
     );
     assert!(acme.get("phone").is_none());
-    let zeta = w.company(w.bob, json!({"name":"Zeta"})).await;
+    w.company(w.bob, json!({"name":"Zeta"})).await;
     let mut names_of = vec![];
     for fields in [
         json!({"text":"steel berlin"}),
@@ -286,8 +286,6 @@ async fn a_company_is_saved_found_and_counted() {
         ("domains", json!(["acme.net", "x y"])),
         ("owner", json!(id())),
         ("labels", json!([id()])),
-        ("parent", json!(id())),
-        ("parent", acme["id"].clone()),
         ("fields", json!({"unknown":1})),
     ] {
         let input = saving(Some(&acme), json!({(field):value}));
@@ -299,21 +297,6 @@ async fn a_company_is_saved_found_and_counted() {
     }
     let stale = json!({"id":acme["id"],"expected":"7","name":"X"});
     assert_eq!(w.err(w.ada, "company.save", stale).await.0, StaleRevision);
-
-    // Companies in a ring have no top.
-    let zeta = w
-        .save(
-            w.ada,
-            "company.save",
-            Some(&zeta),
-            json!({"parent":acme["id"]}),
-        )
-        .await;
-    let ring = saving(Some(&acme), json!({"parent":zeta["id"]}));
-    assert_eq!(
-        w.err(w.ada, "company.save", ring).await,
-        (InvalidInput, "parent".into())
-    );
 
     // What it is worth, without what the reader may not know.
     let anna = w
@@ -369,11 +352,6 @@ async fn shared_never_points_at_private() {
     let (code, words) = w.err(w.ada, "contact.save", contact(&link, "Shared")).await;
     assert_eq!(code, InvalidTransition);
     assert!(words.contains("Secret is private"), "{words}");
-    let input = saving(None, json!({"name":"Child","parent":secret["id"]}));
-    assert_eq!(
-        w.err(w.ada, "company.save", input).await.0,
-        InvalidTransition
-    );
     let input = json!({"title":"Call","about":link});
     assert_eq!(w.issue(w.ada, input).await, Err(InvalidTransition));
 
@@ -561,7 +539,6 @@ async fn undone(kind: &str) {
         ("mobile", json!("1"), json!("2")),
         ("phone", json!("1"), json!("2")),
         ("website", json!("a.com"), json!("b.com")),
-        ("linkedin", json!("a"), json!("b")),
         ("address", json!("a"), json!("b")),
         ("zip", json!("1"), json!("2")),
         ("city", json!("a"), json!("b")),
@@ -577,14 +554,12 @@ async fn undone(kind: &str) {
         ("no_mail", json!(true), json!(false)),
         ("company", json!("Typed"), json!("Other")),
         ("role", json!("a"), json!("b")),
+        ("linkedin", json!("a"), json!("b")),
     ];
     let company = [
         ("domain", json!("one.com"), json!("two.com")),
         ("domains", json!(["three.com"]), json!(["four.com"])),
-        ("industry", json!("a"), json!("b")),
-        ("size", json!(1), json!(2)),
         ("about", json!("a"), json!("b")),
-        ("parent", a["id"].clone(), b["id"].clone()),
     ];
     let own = match kind {
         "contact" => &contact[..],

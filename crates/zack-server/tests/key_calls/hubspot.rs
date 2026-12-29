@@ -106,7 +106,7 @@ impl Account {
                     ),
                     (
                         "502".into(),
-                        json!({"name": "Lund Bau", "domain": "lund.example"}),
+                        json!({"name": "Lund Bau", "domain": "lund.example", "hs_parent_company_id": "501"}),
                     ),
                 ],
             ),
@@ -475,6 +475,14 @@ fn count<'a>(run: &'a Value, of: &str) -> &'a Value {
         .unwrap()
 }
 
+/// What the run says for this reason.
+fn said(run: &Value, why: &str) -> Vec<String> {
+    let all = run["problems"].as_array().unwrap().iter();
+    let all = all.filter(|p| p["why"] == why);
+    all.map(|p| p["says"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 #[tokio::test]
 async fn an_account_comes_over_with_everything_that_belongs_together() {
     let m = Move::new(Account::new(), false).await;
@@ -502,6 +510,11 @@ async fn an_account_comes_over_with_everything_that_belongs_together() {
         .find(|p| p["why"] == "files")
         .unwrap();
     assert_eq!(files["says"], "2 files stay in HubSpot.");
+    let parents = said(&look, "parents");
+    assert_eq!(
+        parents,
+        ["Which company belongs to which stays in HubSpot."]
+    );
     // The stage of a customer is its deal, so these two go nowhere unless somebody wants one.
     let columns = look["columns"].as_array().unwrap();
     let goes = |name: &str| {
@@ -511,6 +524,7 @@ async fn an_account_comes_over_with_everything_that_belongs_together() {
     };
     assert_eq!(goes("lifecyclestage"), ["-"]);
     assert_eq!(goes("hs_lead_status"), ["-"]);
+    assert_eq!(goes("industry"), ["-"]);
     assert_eq!(goes("coffee_order"), ["fields.coffee_order"]);
     assert_eq!(goes("num_notes"), Vec::<&str>::new());
     m.import(json!({"run": {"id": run, "step": "look", "into": [
@@ -545,11 +559,8 @@ async fn an_account_comes_over_with_everything_that_belongs_together() {
         "{ida}"
     );
     // The main company is the first one, wherever it stood in the answer.
-    let firm = m.row("SELECT c.name,c.industry FROM contacts k JOIN companies c ON c.workspace_id=$1 AND c.id=k.companies[1] WHERE k.workspace_id=$1 AND k.name='Ida Holm'").await;
-    assert_eq!(
-        firm,
-        json!({"name": "Nordlicht Werke", "industry": "Machinery"})
-    );
+    let firm = m.row("SELECT c.name,c.fields FROM contacts k JOIN companies c ON c.workspace_id=$1 AND c.id=k.companies[1] WHERE k.workspace_id=$1 AND k.name='Ida Holm'").await;
+    assert_eq!(firm, json!({"name": "Nordlicht Werke", "fields": {}}));
     let hall = m.row("SELECT d.*,s->>'name' AS stage_name FROM deals d JOIN crm_pipelines p ON p.workspace_id=$1 AND p.id=d.pipeline_id CROSS JOIN LATERAL jsonb_array_elements(p.stages) s
         WHERE d.workspace_id=$1 AND d.name='Halle 4' AND s->>'id'=d.stage_id::text").await;
     assert_eq!(
@@ -750,6 +761,46 @@ async fn it_waits_goes_on_and_says_which_right_is_missing() {
         (&json!("day_over"), &json!("reading")),
         "{waits}"
     );
+}
+
+/// The key reads deals and people, and not which of them belong together.
+#[tokio::test]
+async fn links_that_the_key_does_not_open_are_said_once() {
+    let mut account = Account::new();
+    account.closed = vec!["/associations/2026-09/deals/contacts"];
+    // Several pages of deals, and each of them asks for its links.
+    account.size = 1;
+    account.records.get_mut("contacts").unwrap().truncate(3);
+    let m = Move::new(account, false).await;
+    m.release().await;
+    let run = m.begin(false).await;
+    let look = m.state(&run, "ready").await;
+    assert_eq!(count(&look, "deal")["new"], 2);
+    assert_eq!(
+        said(&look, "no_links"),
+        [
+            "The key has no right to read what belongs to it. Add crm.objects.contacts.read to it in HubSpot, then import again."
+        ]
+    );
+    m.step(&run, "write").await;
+    let done = m.state(&run, "done").await;
+    assert_eq!(said(&done, "no_links").len(), 1);
+    let hall = m
+        .row("SELECT cardinality(contacts) AS people,cardinality(companies) AS firms FROM deals WHERE workspace_id=$1 AND name='Halle 4'")
+        .await;
+    assert_eq!(hall, json!({"people": 0, "firms": 1}));
+
+    // With the right it is all there.
+    m.fake().closed.clear();
+    let again = m.begin(false).await;
+    let look = m.state(&again, "ready").await;
+    assert_eq!(said(&look, "no_links"), Vec::<String>::new());
+    m.step(&again, "write").await;
+    m.state(&again, "done").await;
+    m.row(
+        "SELECT * FROM deals WHERE workspace_id=$1 AND name='Halle 4' AND cardinality(contacts)=3",
+    )
+    .await;
 }
 
 #[tokio::test]
