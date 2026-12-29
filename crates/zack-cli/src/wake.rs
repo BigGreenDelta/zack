@@ -1327,7 +1327,7 @@ impl Waker {
         desk.groups
             .retain(|c| os::is_left(c, mark.unwrap_or_default()));
         let guard = match mark {
-            Some(mark) => Some((mark, runner::lease(&self.client)?)),
+            Some(mark) => Some((mark, runner::Lease::of(&self.client)?)),
             None => None,
         };
         let ended = move |_| ended();
@@ -1519,7 +1519,7 @@ impl Waker {
         let at = crate::now().timestamp();
         self.beat(id, state, listener).await?;
         if listener && id == self.client.profile().connection_id {
-            let dir = runner::lease(&self.client)?;
+            let dir = runner::Lease::of(&self.client)?.dir;
             own::write(&dir, runner::LEASE, at.to_string().as_bytes())?;
         }
         Ok(())
@@ -1679,7 +1679,7 @@ pub(crate) fn halt(store: &Store, profile: &str, seat: &Seat) -> Result<Vec<Stri
 /// starts inherits the mark, if it gets one, and with one it is guarded: see `runner::guard`.
 /// `ended` hears whether it said that all went well.
 pub(crate) async fn launch(
-    guard: Option<(&str, Dir)>,
+    guard: Option<(&str, runner::Lease)>,
     allowed: &Allowed,
     args: &[&str],
     out: Stdio,

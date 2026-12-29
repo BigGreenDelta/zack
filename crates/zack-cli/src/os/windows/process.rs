@@ -131,6 +131,7 @@ pub fn is_left(_client: &str, _mark: &str) -> bool {
 pub async fn end_all(_clients: &[String], _mark: &str) -> bool {
     true
 }
+pub async fn hold(_client: &str, _mark: &str, _held: bool) {}
 /// The time is that of `began`, in the ticks of the system.
 pub fn started(pid: u32) -> Started {
     match began(pid) {
