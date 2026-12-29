@@ -1237,7 +1237,11 @@ impl Mapper<'_> {
         let mut sources = HashMap::new();
         for item in &self.items {
             let alias = match item.table {
-                "issues" => format!("Z-{}", item.row["number"]),
+                "issues" => {
+                    let n = &item.row["number"];
+                    sources.insert(format!("ZCK-{n}"), item.target.clone());
+                    format!("Z-{n}")
+                }
                 "pages" => format!("wiki:{}", item.row["slug"].as_str().unwrap_or_default()),
                 "projects" => format!("project:{}", item.row["slug"].as_str().unwrap_or_default()),
                 "actors" | "comments" => item.target.to_string(),
@@ -1293,10 +1297,11 @@ impl Mapper<'_> {
                 self.report
                     .note("facts that ended without a link to their replacement");
             }
+            let label = text(e, "source");
             let reference = text(e, "source_ref");
-            let source = reference.and_then(|r| sources.get(r.trim()));
+            let source = reference.or(label).and_then(|r| sources.get(r.trim()));
             let origin: Vec<String> = [
-                ("Reference", reference.filter(|_| source.is_none())),
+                ("Reference", reference.filter(|_| source.is_none() && reference != label)),
                 ("Said by", text(e, "said_by")),
             ]
             .into_iter()
@@ -1308,7 +1313,7 @@ impl Mapper<'_> {
             }
             let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":source.cloned().unwrap_or_else(|| object("page",page)),"valid_from":from,
-                "source":text(e, "source"),"quote":text(e, "quote"),
+                "source":label,"quote":text(e, "quote"),
                 "valid_until":until,"superseded_by":linked});
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }

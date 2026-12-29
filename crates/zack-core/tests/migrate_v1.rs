@@ -101,7 +101,9 @@ async fn unowned(source: String, target: String) {
          INSERT INTO doc_entry(id,doc_id,at,kind,text,source,quote,source_ref,actor_id) VALUES
            ('42000000-0000-4000-8000-000000000009','40000000-0000-4000-8000-000000000001','2025-01-07Z','decision','Bot fact','chat','Open Monday','comment:32000000-0000-4000-8000-000000000009','10000000-0000-4000-8000-000000000009');
          UPDATE doc_entry SET source_ref='Z-1' WHERE text='Port is 1';
-         UPDATE doc_entry SET source_ref='old notebook' WHERE text='Port is 2';",
+         UPDATE doc_entry SET source_ref='old notebook' WHERE text='Port is 2';
+         INSERT INTO doc_entry(doc_id,at,kind,text,source,actor_id) VALUES
+           ('40000000-0000-4000-8000-000000000001','2025-01-08Z','note','Another fact','ZCK-2','10000000-0000-4000-8000-000000000009');",
     )
     .execute(&v1)
     .await
@@ -151,6 +153,7 @@ async fn unowned(source: String, target: String) {
            AND author_id='10000000-0000-4000-8000-000000000009' AND source='chat' AND quote='Open Monday'
            AND text='Bot fact' AND source_ref='comment:32000000-0000-4000-8000-000000000009'",
         "SELECT count(*) FROM memory_facts WHERE text='Port is 1' AND source_ref='issue:30000000-0000-4000-8000-000000000001'",
+        "SELECT count(*) FROM memory_facts WHERE text='Another fact' AND source='ZCK-2' AND source_ref='issue:30000000-0000-4000-8000-000000000002'",
         "SELECT count(*) FROM memory_facts WHERE text=E'Port is 2\n\nReference: old notebook'
            AND source_ref='page:40000000-0000-4000-8000-000000000001'",
     ] {
