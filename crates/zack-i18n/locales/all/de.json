@@ -185,7 +185,7 @@
   "company.mail_due.one": "1 Issue ist fällig",
   "company.mail_due.other": "{{count}} Issues sind fällig",
   "company.mail_finished": "Deine Agents sind fertig",
-  "company.mail_finished_by": "fertig durch {{name}}",
+  "company.mail_finished_by": "von {{name}} fertig gemacht",
   "company.mail_foot": "Du hast diese Mail eingeschaltet. In den Einstellungen von Zack schaltest du sie aus.",
   "company.mail_from": "von {{name}}",
   "company.mail_in_zack": "in Zack",
