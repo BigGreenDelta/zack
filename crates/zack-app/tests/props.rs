@@ -166,7 +166,7 @@ fn day(label: &str, day: i32) -> Option<Due> {
 #[test]
 fn only_what_is_set_is_shown_and_the_plus_has_the_rest() {
     let mut ui = Ui::open(bare);
-    assert_eq!(ui.shown("prop-"), ["prop-Status", "prop-more"]);
+    assert_eq!(ui.shown("prop-"), ["prop-Status", "prop-Time", "prop-more"]);
     ui.click("prop-more");
     let offered = ui.shown("choice-");
     for id in [

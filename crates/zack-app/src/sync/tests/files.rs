@@ -138,6 +138,32 @@ fn a_switch_during_the_upload_changes_nothing_on_its_way() {
     let said = ui.state.toast.clone().unwrap().text;
     assert!(said.contains("Only you"), "{said}");
 }
+/// One is for one person and one is for the team, so the message for both says nothing about it.
+#[test]
+fn two_uploads_for_different_people_share_no_promise() {
+    let (fake, _device, mut ui) = open_window();
+    drop_on(&mut ui, &["report.pdf"], None);
+    run(&mut ui, Add::Save);
+    run(&mut ui, Add::Private);
+    ui.update(|s, _| {
+        let mut second = s.adding.items[0].clone();
+        let Stage::Going(_, paper) = second.stage.clone() else {
+            panic!("it is on its way");
+        };
+        (second.id, second.page) = (u64::MAX, Id::new_v4());
+        second.stage = Stage::Ready(paper);
+        s.adding.items.push(second);
+    });
+    run(&mut ui, Add::Save);
+    wait(&mut ui, "all four", |_| saves(&fake).len() == 4);
+    let all = saves(&fake);
+    let scopes = all.iter().filter_map(|s| s.1["scope"].as_str());
+    let mut scopes: Vec<_> = scopes.collect();
+    scopes.sort_unstable();
+    assert_eq!(scopes, ["private", "workspace"]);
+    let said = ui.state.toast.clone().unwrap().text;
+    assert_eq!(said, "2 documents added.");
+}
 /// The answer got lost. Another try is the same file for the same page.
 #[test]
 fn another_try_is_no_second_file() {
