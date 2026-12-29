@@ -134,7 +134,7 @@ impl Record {
             return Ok(());
         };
         match self.body[GIVES] == true {
-            true => crate::issues::give(tx, call, issue, [self.requester, to]).await,
+            true => Box::pin(crate::issues::give(tx, call, issue, [self.requester, to])).await,
             false => Ok(()),
         }
     }

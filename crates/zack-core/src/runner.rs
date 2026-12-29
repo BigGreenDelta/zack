@@ -78,7 +78,7 @@ macro_rules! asks {
     };
 }
 
-/// The last time an agent began issue alias `i`, and how it left it. See migration 0079.
+/// The last time an agent began issue alias `i`, and how it left it. See migration 0074.
 macro_rules! last_run {
     () => {
         "LATERAL (SELECT r.* FROM runs r WHERE r.workspace_id=$1 AND r.issue_id=i.id ORDER BY r.seq DESC LIMIT 1)"
