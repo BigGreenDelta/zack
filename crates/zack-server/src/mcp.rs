@@ -601,9 +601,8 @@ impl Named {
             // The words of another service, a page or a file name no records of this one.
             KEY_CALL | "tool.find" | "tool.call" | "file.find" | "file.read" | WEB_SEARCH
             | WEB_READ | WEB_BROWSE => return named,
-            "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
-                Some("issue")
-            }
+            "issue.today" | "issue.next" | "issue.list" | "issue.get" | "issue.create"
+            | "issue.update" | "issue.transition" => Some("issue"),
             "issue.comment" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
@@ -666,6 +665,7 @@ impl Named {
                 for (name, value) in map {
                     let row = match name.as_str() {
                         "items" | "id" | "current" | "outcome" => row,
+                        "issue" if row == Some("issue") => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
                         "value" | "proposal" | "contact" | "entry" => row,
@@ -1216,6 +1216,12 @@ mod tests {
             [named.rows, named.others]
                 .map(|set| set.iter().map(ToString::to_string).collect::<Vec<_>>())
         };
+        for (op, data) in [
+            ("issue.today", json!({"items":[{"id":id(1)}]})),
+            ("issue.next", json!({"issue":{"id":id(1)}})),
+        ] {
+            assert_eq!(list(op, data)[0], [named("issue", 1)]);
+        }
         let [rows, others] = list(
             "issue.get",
             json!({ "id": id(1), "creator": id(9), "children": [id(2)], "body": "Z-7",

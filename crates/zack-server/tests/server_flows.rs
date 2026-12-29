@@ -793,6 +793,8 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "time.list",
     "time.save",
     "issue.list",
+    "issue.today",
+    "issue.next",
     "issue.get",
     "issue.create",
     "issue.update",

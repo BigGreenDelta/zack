@@ -430,6 +430,8 @@ impl Core {
             Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::TalkRead(v) => serde_json::to_value(runner::talk::read(tx, call, *v).await?),
+            Input::IssueToday(v) => serde_json::to_value(issues::plan::today(tx, call, *v).await?),
+            Input::IssueNext(v) => serde_json::to_value(issues::plan::next(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
                 serde_json::to_value(issues::issue_create(tx, call, *v).await?)

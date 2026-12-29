@@ -508,6 +508,8 @@ fn operations(w: &World) -> Vec<Row> {
             json!({"person":w.noor.id}),
             "200 200 403 200 401",
         ),
+        ("issue.today", "", json!({}), "200 200 200 200 401"),
+        ("issue.next", "", json!({}), "200 200 200 200 401"),
         ("issue.list", "", json!({}), "200 200 200 200 401"),
         (
             "issue.list",

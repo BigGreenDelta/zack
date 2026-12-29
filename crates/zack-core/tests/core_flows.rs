@@ -15,6 +15,8 @@ mod common;
 mod house;
 #[path = "core_flows/lists.rs"]
 mod lists;
+#[path = "core_flows/plan.rs"]
+mod plan;
 #[path = "core_flows/ready.rs"]
 mod ready;
 #[path = "core_flows/runner.rs"]

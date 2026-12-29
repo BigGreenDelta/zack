@@ -21,7 +21,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-59 operations. 24 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+61 operations. 26 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -84,6 +84,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 57 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 | 58 | `file.find` | read | `query?:string,folder?:string` | `{untrusted:true,folders?:{ref,name,of,level}[],files?:{ref,name,kind,changed?,folder}[],more?:true,next_step}` | zack_read |
 | 59 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,from:u32,next?:u32,note}` | zack_read |
+| 60 | `issue.today` | read | `zone?:str,P` | `List<Issue> + {day:Date}` | zack_read |
+| 61 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
 
 ## Shared records
 
@@ -334,6 +336,9 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 
 ## Ready, blocked and finished
 
+- `issue.today` lists the caller's own visible open assignments. Due or overdue comes first, then planned for the day, then earlier plans, once each in issue number order. Carrying over leaves `planned_on` alone. The cursor expires when the day changes.
+- `issue.next` returns one of the caller's ready assignments. Reasons in order are `overdue`, `due_today`, `carried`, `planned_today`, `unplanned` and `later`. Priority, due date, planned date and issue number break ties. With no match the reason is `none` and there is no issue. This starts or claims nothing. Two sessions may see the same assignment.
+- Both reads use the person's time zone (the owner's for an agent, UTC by default). Give `zone` a time zone name such as `Europe/Berlin` for one read.
 - `ready`: status `todo`, not archived, project not archived, no open blocker, no open child. `issue.list` filters by the same rule. Open means neither `done` nor `canceled` nor archived.
 - `blocked`: at least one open issue blocks this one. Both flags count issues the caller may not see. Nothing names those.
 - A blocked issue cannot move to `in_progress`, also not through undo. The answer is `invalid_transition`.

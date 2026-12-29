@@ -55,6 +55,8 @@ macro_rules! issue_columns {
     };
 }
 
+pub(crate) mod plan;
+
 /// A locked issue with the facts its guards need.
 pub(crate) struct Loaded {
     pub issue: Issue,
