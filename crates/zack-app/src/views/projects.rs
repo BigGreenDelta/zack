@@ -1,4 +1,4 @@
-//! Projects: overview, roadmap, cycles, project page. Also the list of saved views.
+//! Projects: overview, roadmap, cycles, project page.
 use super::contacts;
 use super::issues::{TIGHT, capsule, groups};
 use super::widgets::*;
