@@ -424,7 +424,7 @@ async fn fits(
     let rows: Vec<(String, Id, bool)> = sqlx::query_as(&format!(
         "SELECT f.key,f.id,f.domain FROM ({found}) f JOIN {} k ON k.workspace_id=$1 AND k.id=f.id
          WHERE k.archived_at IS NULL AND k.scope=$2 AND (k.scope='workspace' OR {}=$3)
-           AND NOT EXISTS(SELECT FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$5 AND r.is_id=k.id AND r.does='new')",
+           AND k.id<>ALL(ARRAY(SELECT is_id FROM import_rows WHERE workspace_id=$1 AND run_id=$5 AND of=$6 AND is_id IS NOT NULL AND does='new'))",
         table(of).1,
         human_of!("k.workspace_id", "k.creator_id"),
     ))
@@ -433,6 +433,7 @@ async fn fits(
     .bind(viewer.owner)
     .bind(texts)
     .bind(run.id)
+    .bind(wire(&of))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
