@@ -1182,7 +1182,7 @@ impl Team {
 /// The customer stands where the furthest of its people does: won, offer, talking, lead, lost.
 #[tokio::test]
 async fn a_customer_stands_where_the_furthest_of_its_people_does() {
-    let mut t = Team::updated(&[
+    let t = Team::updated(&[
         ("Ann", Some("Alder"), "won"),
         ("Abe", Some("Alder"), "won"),
         ("Bea", Some("Birch"), "offer"),
@@ -1281,34 +1281,15 @@ async fn a_customer_stands_where_the_furthest_of_its_people_does() {
     assert_eq!(done, Err(ErrorCode::Forbidden));
     assert_eq!(t.customer("Fay").await["firm"], Value::Null);
 
-    // A next step in words goes where the update puts it, with its day, and once per text.
+    // 1.0 has no next step in words, so one leads nowhere.
+    let before = t.customer("Eli").await;
     let step = json!({"next_step":"Call","next_on":"2027-01-15"});
-    for _ in 0..2 {
-        t.old(bob, "Eli", step.clone()).await.unwrap();
-        assert_eq!(t.customer("Eli").await["next"], "Call (2027-01-15)");
-    }
-    let rev = t.customer("Eli").await["rev"].clone();
-    t.old(bob, "Eli", json!({"phone":"+49 30 2"}))
-        .await
-        .unwrap();
-    assert_eq!(t.customer("Eli").await["rev"], rev);
-    t.old(bob, "Eve", json!({"next_step":"Send samples"}))
-        .await
-        .unwrap();
-    let input = json!({"next_step":"Write","next_on":null});
-    t.old(bob, "Eli", input).await.unwrap();
-    assert_eq!(t.customer("Eli").await["next"], "Send samples; Write");
-    for (who, left) in [("Eve", json!("Write")), ("Eli", Value::Null)] {
-        t.old(bob, who, json!({"next_step":null})).await.unwrap();
-        assert_eq!(t.customer(who).await["next"], left);
-    }
-    t.new_one(bob, "Hal", step).await;
-    assert_eq!(t.customer("Hal").await["next"], "Call (2027-01-15)");
+    t.old(bob, "Eli", step).await.unwrap();
+    assert_eq!(t.customer("Eli").await, before);
     t.end().await;
 }
 
-/// What the update does with a note about two people, with a next step in words, and with more people
-/// than a deal can name.
+/// What the update does with a note about two people, and with more people than a deal can name.
 #[tokio::test]
 async fn nobody_and_nothing_said_is_left_out() {
     let many: Vec<String> = (0..51).map(|n| format!("Oak {n}")).collect();
@@ -1363,8 +1344,6 @@ async fn nobody_and_nothing_said_is_left_out() {
         .unwrap();
         notes.insert(text, id);
     }
-    t.sql("UPDATE contacts SET next_step='Call',next_on='2027-01-15' WHERE name='Kai'")
-        .await;
     let since = t.page(t.ada, Seq::ZERO, true).await["high_water"].clone();
     let since: Seq = serde_json::from_value(since).unwrap();
     t.ok(t.bob, "crm.setup", json!({})).await;
@@ -1424,7 +1403,6 @@ async fn nobody_and_nothing_said_is_left_out() {
             assert_eq!(all.contains(&id), sees, "{text}");
         }
     }
-    assert_eq!(kai["next"], "Call (2027-01-15)");
 
     // A deal names 50 people at most. The one who is left belongs to the firm all the same, and what
     // happens to them in 1.0 happens to the customer.
