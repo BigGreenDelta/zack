@@ -10,7 +10,12 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{
+    collections::HashSet,
+    io::{Read as _, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use zack_proto::{ErrorCode, Id, NotStarted, Time};
 
 const ASKS: &str = "asks";
@@ -93,23 +98,63 @@ pub struct Ask {
 /// Which words of a session are about its issue.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
-    /// The record of the client and its length when the session took the issue on. `None`: the
-    /// session was started for this issue alone.
-    pub record: Option<(PathBuf, u64)>,
+    /// Where the record of the client ended when the session took the issue on. `None`: the session
+    /// was started for this issue alone.
+    pub record: Option<Place>,
+    /// The version of the issue that this made. The same call once more gets the same one back.
+    #[serde(default)]
+    pub rev: Option<String>,
     pub from: Option<Time>,
     /// From here on the session has another issue as well.
     pub until: Option<Time>,
 }
 impl Span {
     /// From this moment on. OpenCode has no record with an end, so there it is `None`.
-    fn here(seat: &Seat) -> Option<Self> {
-        let record = seat.record()?;
-        let length = std::fs::metadata(&record).ok()?.len();
+    fn here(seat: &Seat, rev: Option<&str>) -> Option<Self> {
         Some(Self {
-            record: Some((record, length)),
+            record: Some(Place::end(seat.record()?)?),
+            rev: rev.map(Into::into),
             from: Some(crate::now()),
             until: None,
         })
+    }
+}
+/// The start of a line in a record that only grows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub file: PathBuf,
+    pub at: u64,
+    /// What stands right before it, as a digest. In a file that was written anew it is something else.
+    before: Id,
+}
+impl Place {
+    /// Behind the last whole line.
+    pub fn end(file: PathBuf) -> Option<Self> {
+        let length = std::fs::metadata(&file).ok()?.len();
+        let tail = Self::tail(&file, length, 64 << 10)?;
+        let at = match tail.iter().rposition(|b| *b == b'\n') {
+            Some(n) => length - (tail.len() - n - 1) as u64,
+            None if tail.len() as u64 == length => 0,
+            None => return None,
+        };
+        let before = Self::digest(&file, at)?;
+        Some(Self { file, at, before })
+    }
+    /// Whether this is still the same place in the same file.
+    pub fn is_in(&self, file: &Path) -> bool {
+        self.file == file && Self::digest(file, self.at) == Some(self.before)
+    }
+    fn digest(file: &Path, at: u64) -> Option<Id> {
+        let tail = Self::tail(file, at, 1 << 10)?;
+        Some(seat::digest(&String::from_utf8_lossy(&tail)))
+    }
+    /// The last bytes before `at`, `None` if the file is shorter.
+    fn tail(file: &Path, at: u64, most: u64) -> Option<Vec<u8>> {
+        let mut file = std::fs::File::open(file).ok()?;
+        let mut tail = vec![0; at.min(most) as usize];
+        file.seek(SeekFrom::Start(at - tail.len() as u64)).ok()?;
+        file.read_exact(&mut tail).ok()?;
+        Some(tail)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,7 +527,7 @@ impl Asks {
                 let begun = self.begin(id, Role::Asked, true, seat.clone());
                 noted.lost |= begun.is_err();
             }
-            self.stand(seat, op, input);
+            self.stand(seat, op, input, data);
             let id = data["id"].as_str().and_then(|id| id.parse().ok());
             if let (Some(id), Some(state)) = (id, data["state"].as_str())
                 && noted.begun.contains(&id)
@@ -497,7 +542,7 @@ impl Asks {
         decided
     }
     /// Work that a session took on needs a Stand before the session ends.
-    fn stand(&self, seat: &Seat, op: &str, input: &Value) {
+    fn stand(&self, seat: &Seat, op: &str, input: &Value, data: &Value) {
         let Some(issue) = input["id"].as_str().and_then(|id| id.parse().ok()) else {
             return;
         };
@@ -505,8 +550,15 @@ impl Asks {
             "issue.transition" if input["status"] == "in_progress" => {
                 let old = self.get(issue).ok().flatten();
                 let alone = |a: &Ask| a.span.as_ref().is_some_and(|s| s.record.is_none());
-                let old = old.filter(|a| a.seat.same(seat) && alone(a));
-                let span = old.map_or_else(|| Span::here(seat), |a| a.span);
+                let old = old.filter(|a| a.seat.same(seat));
+                let rev = data["rev"].as_str();
+                // The same call once more changed nothing, so the issue began where it did.
+                let again = |a: &Ask| a.span.as_ref().is_some_and(|s| s.rev.as_deref() == rev);
+                if rev.is_some() && old.as_ref().is_some_and(again) {
+                    return;
+                }
+                let old = old.filter(alone);
+                let span = old.map_or_else(|| Span::here(seat, rev), |a| a.span);
                 // Whoever had it before this session has nothing to do with it any more.
                 self.forget(issue);
                 let _ = self.begin(issue, Role::Stand, false, seat.clone());

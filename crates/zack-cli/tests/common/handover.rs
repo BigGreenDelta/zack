@@ -96,12 +96,12 @@ impl Shop {
             .unwrap();
     }
     /// The session takes this issue on, as its connector hears it.
-    async fn takes(&self, session: u128, issue: Id) {
+    async fn takes(&self, session: u128, issue: Id, rev: &str) {
         let mut seat = self.desk.seat(session);
         seat.dir.clone_from(&self.repo);
         let (asks, input) = (self.desk.asks(), json!({"id":issue,"status":"in_progress"}));
         let noted = asks.sending(Some(seat), &[("issue.transition", &input)]);
-        let replies = [("issue.transition", &input, &json!({}))];
+        let replies = [("issue.transition", &input, &json!({ "rev": rev }))];
         asks.after(noted, false, &replies, async { None }).await;
         asks.change(issue, |ask| ask.known = true).unwrap();
     }
@@ -482,11 +482,16 @@ async fn a_window_gives_away_only_what_is_about_the_issue() {
         fs::write(&record, format!("{old}{line}\n")).unwrap();
     };
     let other = Id::from_u128(77);
+    // It had this issue once before. Taken on anew, it begins anew.
+    shop.takes(1, ISSUE, "2").await;
     says("a", Value::Null, "Private");
-    shop.takes(1, other).await;
+    shop.takes(1, other, "3").await;
     says("b", json!("a"), "The other issue");
-    shop.takes(1, ISSUE).await;
+    shop.takes(1, ISSUE, "7").await;
     says("c", json!("b"), "The colour is called Lachs");
+    // The same call once more changes nothing, so the issue still begins where it did.
+    shop.takes(1, ISSUE, "7").await;
+    says("d", json!("c"), "And the door is green");
     let end = |id| {
         shop.desk
             .asks()
@@ -505,7 +510,9 @@ async fn a_window_gives_away_only_what_is_about_the_issue() {
     child.kill().await.unwrap();
     let said = shop.desk.mock.to("/api/v1/runner/talk").pop().unwrap();
     let said = said.json()["steps"].to_string();
-    assert!(said.contains("The colour is called Lachs"), "{said}");
+    for text in ["The colour is called Lachs", "And the door is green"] {
+        assert!(said.contains(text), "{said}");
+    }
     assert!(
         !said.contains("Private") && !said.contains("The other issue"),
         "{said}"

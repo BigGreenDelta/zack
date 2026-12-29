@@ -71,8 +71,8 @@ pub async fn of(seat: &Seat, span: &Span) -> Option<Course> {
 /// The lines of the record that belong to the issue.
 fn part(file: &Path, span: &Span) -> Option<Vec<Value>> {
     let begin = match &span.record {
-        // Another file than the one it began in: nobody knows where in it.
-        Some((record, at)) => (record == file).then_some(*at)?,
+        // Another file than the one it began in, or written anew: nobody knows where in it.
+        Some(place) => place.is_in(file).then_some(place.at)?,
         None => 0,
     };
     let mut all = lines(file, begin).ok()?;
@@ -128,7 +128,7 @@ fn known(line: &Value, host: Host) -> Option<bool> {
             ];
             block["text"].is_string() || block["type"].as_str().is_some_and(|t| kinds.contains(&t))
         })),
-        Value::Null => None,
+        // Somebody said something, and it stands somewhere else.
         _ => Some(false),
     };
     let kind = line["type"].as_str().unwrap_or_default();
@@ -771,6 +771,7 @@ fn fit(mut steps: Vec<Step>) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asks::Place;
     use serde_json::json;
 
     fn said(course: &Course) -> Vec<(StepKind, &str)> {
@@ -1029,7 +1030,7 @@ mod tests {
             };
             fs::write(&file, line(0)).unwrap();
             // "Late" was said before the session took the issue, and is written after that.
-            let length = fs::metadata(&file).unwrap().len();
+            let place = Place::end(file.clone()).unwrap();
             let all: String = (0..5).map(line).collect();
             fs::write(&file, &all).unwrap();
             let read = |span: &Span| {
@@ -1042,7 +1043,8 @@ mod tests {
                 Some(steps.map(|step| step.text).collect::<Vec<_>>())
             };
             let mut span = Span {
-                record: Some((file.clone(), length)),
+                record: Some(place),
+                rev: None,
                 from: Some(at(2)),
                 until: None,
             };
@@ -1050,11 +1052,24 @@ mod tests {
             span.until = Some(at(4));
             assert_eq!(read(&span).unwrap(), &texts[2..4]);
             assert_eq!(read(&Span::default()).unwrap(), texts);
-            // Another file, or one that begins anew: nobody knows where the issue is in it.
-            span.record = Some((file.with_extension("old"), length));
-            assert!(read(&span).is_none());
-            span.record = Some((file.clone(), all.len() as u64 + 1));
-            assert!(read(&span).is_none());
+            // Written anew: shorter, then grown until the old place is in the middle of a line, or
+            // at the start of another one. Nobody knows where the issue is in it.
+            let at = span.record.as_ref().unwrap().at as usize;
+            let long = |n: usize| line(4).replace("Another", &"x".repeat(n));
+            for new in [
+                "\n".into(),
+                long(at) + &long(9),
+                " ".repeat(at - 1) + "\n" + &line(4),
+            ] {
+                fs::write(&file, &new).unwrap();
+                assert!(read(&span).is_none(), "{new}");
+            }
+            // A line that is only half there belongs to what comes.
+            fs::write(&file, line(0) + "{\"type\"").unwrap();
+            let half = Place::end(file.clone()).unwrap();
+            assert_eq!(half.at as usize, line(0).len());
+            fs::write(&file, "").unwrap();
+            assert_eq!(Place::end(file.clone()).unwrap().at, 0);
         }
         fs::remove_file(&file).unwrap();
     }
@@ -1099,7 +1114,18 @@ mod tests {
                 json!({"type":"model-switched"}),
             ),
         ];
-        for (host, fine, odd, silent) in cases {
+        // A known role whose words stand somewhere else.
+        let moved = [
+            json!({"type":"assistant","timestamp":at,"message":{"role":"assistant","parts":[{"text":"Hello"}]}}),
+            codex_line(
+                2,
+                "response_item",
+                json!({"type":"message","role":"assistant","parts":[{"text":"Hello"}]}),
+            ),
+            json!({"type":"assistant","parts":[{"type":"text","text":"Hello"}]}),
+        ];
+        for ((host, fine, odd, silent), moved) in cases.into_iter().zip(moved) {
+            let odd = odd.into_iter().chain([moved]);
             for odd in odd {
                 let read = |all: &[&Value]| {
                     let all: Vec<Value> = all.iter().map(|v| (*v).clone()).collect();

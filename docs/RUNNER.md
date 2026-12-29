@@ -139,8 +139,8 @@ client put in by itself. It is the same for Claude Code, Codex and OpenCode, who
   window that a person opened it goes only with a handover. Without the switches from above nothing goes.
 - Only what is about the issue goes. A session that was started for it says all. In a window that a person
   opened it begins where the session took the issue on, by the place in the record and by the time, and it
-  ends where the session takes another issue on. Without such a place, as with OpenCode or a session from
-  an older Zack, only the notes and files go.
+  ends where the session takes another issue on. Without such a place, as with OpenCode, a session from
+  an older Zack or a record that the client wrote anew, only the notes and files go.
 - The handover waits three seconds for it at most, and stopping the runner does not wait at all. The issue
   says up to when it goes, or that it is not there, also when the client writes in a form that Zack does
   not know.
