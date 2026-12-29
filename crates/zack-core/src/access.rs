@@ -39,6 +39,8 @@ pub enum Why {
     Link,
     /// The person who was asked to open something cannot open it.
     Giver,
+    /// An agent uses the computer that this yes comes from.
+    Driven,
     /// The company does not use this part of Zack.
     Off(zack_proto::parts::Part),
 }
@@ -55,7 +57,7 @@ pub fn why() -> Option<Why> {
 pub fn wrong_field() -> Option<&'static str> {
     match why()? {
         Why::Field(name) | Why::Children(name) => Some(name),
-        Why::Switch | Why::Link | Why::Giver | Why::Off(_) => None,
+        Why::Switch | Why::Link | Why::Giver | Why::Driven | Why::Off(_) => None,
     }
 }
 pub(crate) fn because(why: impl Into<Option<Why>>) {

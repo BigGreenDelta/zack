@@ -4,7 +4,8 @@ use super::*;
 use zack_core::access::{Viewer, scope_tx};
 use zack_core::runner::places;
 use zack_core::runner::work;
-use zack_proto::runner::{Arrived, Handed, Known, Leaving, Left, Place, Readiness, Work};
+use zack_proto::dto::{Step, StepKind};
+use zack_proto::runner::{Arrived, Handed, Known, Leaving, Left, Place, Readiness, Said, Work};
 
 struct Shop {
     w: World,
@@ -93,6 +94,12 @@ impl Shop {
     }
 }
 impl World {
+    /// What the server does every hour for its one workspace.
+    async fn core_sweep(&self) {
+        zack_core::sweep::sweep_workspace(&self.core, self.ws)
+            .await
+            .unwrap();
+    }
     async fn app(&self, who: Principal, client: &str) -> Principal {
         let new = self.connect(who.actor).await;
         sqlx::query("UPDATE connections SET client_id=$3 WHERE workspace_id=$1 AND id=$2")
@@ -434,6 +441,7 @@ impl Shop {
             run: *run,
             commit: commit.map(Into::into),
             noted: true,
+            talk: true,
         };
         self.w.core.leave(who, left).await
     }
@@ -451,6 +459,7 @@ impl Shop {
             run: self.held(from, issue).await.unwrap().run,
             commit: None,
             noted: false,
+            talk: false,
         };
         self.w.core.leave(from, left).await.unwrap();
     }
@@ -1110,6 +1119,290 @@ async fn words_that_change_after_the_pick_wait_for_a_person() {
             }
             let starts = starts && !(late && who.actor == w.ada_agent.actor);
             assert_eq!(shop.starts_for(other, &issue).await, starts, "{patch}");
+        }
+    }
+}
+
+/// What the computer of an agent sends of its session.
+impl Shop {
+    async fn speaks(&self, who: Principal, issue: &Value, all: &[&str]) -> Result<(), ErrorCode> {
+        let steps = all.iter().enumerate().map(|(n, text)| Step {
+            kind: if n == 0 {
+                StepKind::Person
+            } else {
+                StepKind::Command
+            },
+            text: (*text).into(),
+            at: None,
+            failed: None,
+        });
+        let said = Said {
+            issue: s(&issue["id"]).parse().unwrap(),
+            steps: steps.collect(),
+            keys: 2,
+        };
+        self.w.core.talk(who, said).await
+    }
+    /// The texts that this one may read.
+    async fn heard(&self, who: Principal, issue: &Value) -> Result<Vec<String>, ErrorCode> {
+        let input = json!({"issue":issue["id"]});
+        let said = self.w.call(who, "talk.read", input).await?;
+        let steps = said["steps"].as_array().unwrap();
+        Ok(steps.iter().map(|step| s(&step["text"]).into()).collect())
+    }
+}
+
+#[tokio::test]
+async fn what_was_said_goes_along_with_the_work() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let issue = shop.at_work().await;
+    let none = Err(ErrorCode::NotFound);
+    assert_eq!(shop.heard(other, &issue).await, none);
+    shop.speaks(w.ada_agent, &issue, &["The colour is Lachs"])
+        .await
+        .unwrap();
+    // Every turn says all of it again.
+    let all = ["The colour is Lachs", "$ make"];
+    shop.speaks(w.ada_agent, &issue, &all).await.unwrap();
+    // It is no news to the one who says it, and not for anybody else who sees the issue.
+    for who in [w.ada_agent, w.bob_agent, shop.bob] {
+        assert_eq!(shop.heard(who, &issue).await, none);
+    }
+    assert_eq!(shop.heard(shop.ada, &issue).await.unwrap(), all);
+    // Only the computer that has the work says something about it, and only agents do.
+    for who in [other, w.bob_agent] {
+        let said = shop.speaks(who, &issue, &all).await;
+        assert_eq!(said, Err(ErrorCode::InvalidTransition));
+    }
+    for (who, all) in [(shop.ada, &all[..]), (w.ada_agent, &[])] {
+        let said = shop.speaks(who, &issue, all).await;
+        assert_eq!(said, Err(ErrorCode::InvalidInput));
+    }
+    let long = "x".repeat(16_001);
+    let said = shop.speaks(w.ada_agent, &issue, &[&long]).await;
+    assert_eq!(said, Err(ErrorCode::TooLarge));
+
+    shop.moves(w.ada_agent, &issue, other, Some(COMMIT)).await;
+    let late = shop.speaks(w.ada_agent, &issue, &["Late"]).await;
+    assert_eq!(late, Err(ErrorCode::InvalidTransition));
+    let id: Id = s(&issue["id"]).parse().unwrap();
+    let work = shop.asks(other, None).await.unwrap();
+    let task = work.issues.into_iter().find(|t| t.id == id).unwrap();
+    let talk = task.talk.unwrap();
+    assert_eq!((talk.steps, talk.keys, talk.open), (2, 2, true));
+    assert!(talk.until.is_none());
+    let claim = shop.claims(other, &issue).await;
+    shop.arrives(other, &issue, &claim).await.unwrap();
+    assert_eq!(shop.heard(other, &issue).await.unwrap(), all);
+    // The one after that reads what both said, in this order.
+    shop.speaks(other, &issue, &["Now the receipt"])
+        .await
+        .unwrap();
+    assert_eq!(shop.heard(other, &issue).await.unwrap(), all);
+    shop.moves(other, &issue, w.ada_agent, None).await;
+    let both = ["The colour is Lachs", "$ make", "Now the receipt"];
+    assert_eq!(shop.heard(w.ada_agent, &issue).await.unwrap(), both);
+    // The person of this computer switched it off.
+    shop.claims(w.ada_agent, &issue).await;
+    shop.set("UPDATE connections SET starts_work=false WHERE workspace_id=$1 AND id=$2 AND $3::uuid IS NOT NULL", w.ada_agent).await;
+    let said = shop.speaks(w.ada_agent, &issue, &all).await;
+    assert_eq!(said, Err(ErrorCode::InvalidTransition));
+}
+
+impl Shop {
+    /// Ada gives it to the agent of Bob, who takes it, and her computer lets it go.
+    async fn to_bob(&self, issue: &Value) {
+        let w = &self.w;
+        self.give(self.ada, issue, w.bob_agent).await;
+        let card = w.inbox(self.bob).await;
+        let card = card.iter().find(|c| c["kind"] == "proposal").unwrap();
+        let takes = json!({"id":card["id"],"expected":card["rev"],"decision":"approve"});
+        w.ok(self.bob, "proposal.resolve", takes).await;
+        let run = self.held(w.ada_agent, issue).await.unwrap().run;
+        self.says(w.ada_agent, issue, &run, Some(COMMIT))
+            .await
+            .unwrap();
+    }
+    /// The questions whether somebody else may read it, the oldest first.
+    async fn shares(&self, issue: &Value) -> Vec<Value> {
+        let ids: Vec<Id> = sqlx::query_scalar(
+            "SELECT q.id FROM requests q WHERE q.workspace_id=$1 AND EXISTS(SELECT FROM talk_shares s
+               JOIN runs r ON r.workspace_id=$1 AND r.id=s.run_id
+               WHERE s.workspace_id=$1 AND s.request_id=q.id AND r.issue_id=$2) ORDER BY q.created_at",
+        )
+        .bind(self.w.ws)
+        .bind(s(&issue["id"]).parse::<Id>().unwrap())
+        .fetch_all(&self.w.admin)
+        .await
+        .unwrap();
+        let mut all = vec![];
+        for id in ids {
+            all.push(self.w.request(self.ada, &json!({ "id": id })).await);
+        }
+        all
+    }
+}
+
+#[tokio::test]
+async fn another_person_reads_it_only_after_a_yes() {
+    let shop = Shop::new().await;
+    let w = &shop.w;
+    let none = Err(ErrorCode::NotFound);
+    for yes in [
+        "The conversation too",
+        "Only the notes and the files",
+        "Maybe",
+    ] {
+        let issue = shop.at_work().await;
+        shop.speaks(w.ada_agent, &issue, &["First"]).await.unwrap();
+        // Nobody is asked while it still goes on.
+        w.core_sweep().await;
+        assert!(shop.shares(&issue).await.is_empty());
+        shop.to_bob(&issue).await;
+        let asks = shop.shares(&issue).await;
+        assert_eq!(asks.len(), 1);
+        assert_eq!(shop.heard(w.bob_agent, &issue).await, none);
+        let question = s(&asks[0]["body"]["question"]);
+        let agent: String = sqlx::query_scalar("SELECT name FROM actors WHERE id=$1")
+            .bind(w.bob_agent.actor)
+            .fetch_one(&w.admin)
+            .await
+            .unwrap();
+        assert!(question.contains("read the conversation") && question.contains(&agent));
+        let answer = |ask: &Value, yes: &str| json!({"id":ask["id"],"expected":ask["rev"],"reply":{"type":"answer","text":yes}});
+        // Only whoever it is about says yes.
+        let bobs = w.call(shop.bob, "request.answer", answer(&asks[0], yes));
+        assert!(bobs.await.is_err());
+        w.ok(shop.ada, "request.answer", answer(&asks[0], yes))
+            .await;
+        let open = yes == "The conversation too";
+        for who in [w.bob_agent, shop.bob] {
+            let heard = shop.heard(who, &issue).await;
+            assert_eq!(heard.is_ok(), open, "{yes}");
+        }
+        assert_eq!(shop.heard(shop.ada, &issue).await.unwrap(), ["First"]);
+        // It is for whoever has the work now.
+        shop.give(shop.ada, &issue, w.ada_agent).await;
+        assert_eq!(shop.heard(w.bob_agent, &issue).await, none);
+        // What is said after the yes needs one of its own.
+        shop.claims(w.ada_agent, &issue).await;
+        shop.speaks(w.ada_agent, &issue, &["Second"]).await.unwrap();
+        shop.to_bob(&issue).await;
+        let asks = shop.shares(&issue).await;
+        assert_eq!(asks.len(), 2, "{yes}");
+        let before = match open {
+            true => Ok(vec!["First".to_owned()]),
+            false => none.clone(),
+        };
+        assert_eq!(shop.heard(w.bob_agent, &issue).await, before);
+        let new = asks.iter().find(|a| a["state"] == "pending").unwrap();
+        w.ok(
+            shop.ada,
+            "request.answer",
+            answer(new, "The conversation too"),
+        )
+        .await;
+        let after = shop.heard(w.bob_agent, &issue).await.unwrap();
+        assert_eq!(after.last().unwrap(), "Second");
+        assert_eq!(after.len(), 1 + usize::from(open), "{yes}");
+    }
+}
+
+/// The files and the notes are with the other one already. The question comes later.
+#[tokio::test]
+async fn a_question_that_fails_does_not_hold_the_work_back() {
+    let shop = Shop::new().await;
+    let w = &shop.w;
+    let issue = shop.at_work().await;
+    shop.speaks(w.ada_agent, &issue, &["First"]).await.unwrap();
+    let name = format!("no_share_{}", w.ws.simple());
+    let broken = format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'broken'; END $$;
+         CREATE TRIGGER {name} BEFORE INSERT ON talk_shares FOR EACH ROW WHEN (NEW.workspace_id='{}') EXECUTE FUNCTION {name}()",
+        w.ws
+    );
+    sqlx::raw_sql(&broken).execute(&w.admin).await.unwrap();
+    shop.to_bob(&issue).await;
+    assert_eq!(shop.status(&issue).await, "todo");
+    let run = shop.last_run(&issue).await;
+    let commit: Option<String> = sqlx::query_scalar("SELECT commit FROM runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(commit.as_deref(), Some(COMMIT));
+    assert!(shop.shares(&issue).await.is_empty());
+    assert_eq!(
+        shop.heard(w.bob_agent, &issue).await,
+        Err(ErrorCode::NotFound)
+    );
+    let whole = format!("DROP TRIGGER {name} ON talk_shares; DROP FUNCTION {name}()");
+    sqlx::raw_sql(&whole).execute(&w.admin).await.unwrap();
+    for _ in 0..2 {
+        w.core_sweep().await;
+        assert_eq!(shop.shares(&issue).await.len(), 1);
+    }
+}
+
+/// The new one hears up to when the conversation goes, if its end is missing.
+#[tokio::test]
+async fn an_old_end_of_a_conversation_is_named() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let issue = shop.at_work().await;
+    let id: Id = s(&issue["id"]).parse().unwrap();
+    shop.speaks(w.ada_agent, &issue, &["First"]).await.unwrap();
+    shop.gives_up(w.ada_agent, &issue, other).await;
+    let work = shop.asks(other, None).await.unwrap();
+    let task = work.issues.into_iter().find(|t| t.id == id).unwrap();
+    let last: zack_proto::Time = sqlx::query_scalar(
+        "SELECT t.updated_at FROM talks t JOIN runs r ON r.id=t.run_id WHERE r.issue_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(task.talk.unwrap().until, Some(last));
+}
+
+/// The way that a server for one workspace goes, when nothing else is due.
+#[tokio::test]
+async fn a_conversation_goes_a_month_after_the_issue_was_closed() {
+    let shop = Shop::new().await;
+    let w = &shop.w;
+    let mut all = vec![];
+    for (closed, days) in [(true, 31), (true, 29), (false, 31), (false, 29)] {
+        let issue = shop.at_work().await;
+        shop.speaks(w.ada_agent, &issue, &["First"]).await.unwrap();
+        shop.to_bob(&issue).await;
+        assert_eq!(shop.shares(&issue).await.len(), 1);
+        let id: Id = s(&issue["id"]).parse().unwrap();
+        if closed {
+            w.to(shop.ada, &issue, "canceled").await;
+            // Only the last close counts, not what was changed after it.
+            let back = "UPDATE audit_events SET created_at=now()-make_interval(days=>$2) WHERE subjects[1]='issue:'||$1::text";
+            let done = sqlx::query(back).bind(id).bind(days);
+            assert!(done.execute(&w.admin).await.unwrap().rows_affected() > 0);
+        } else {
+            let back = "UPDATE issues SET archived_at=now()-make_interval(days=>$2) WHERE id=$1";
+            let done = sqlx::query(back).bind(id).bind(days);
+            done.execute(&w.admin).await.unwrap();
+        }
+        all.push((id, days));
+    }
+    w.core_sweep().await;
+    for (id, days) in all {
+        for table in ["talks", "talk_shares"] {
+            let count = format!(
+                "SELECT count(*) FROM {table} t JOIN runs r ON r.id=t.run_id WHERE r.issue_id=$1"
+            );
+            let count: i64 = sqlx::query_scalar(&count)
+                .bind(id)
+                .fetch_one(&w.admin)
+                .await
+                .unwrap();
+            assert_eq!(count, i64::from(days == 29), "{table}");
         }
     }
 }

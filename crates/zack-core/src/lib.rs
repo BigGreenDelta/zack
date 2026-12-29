@@ -9,6 +9,7 @@ pub mod contacts;
 mod index;
 pub use index::{announce_made, catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
+pub mod machines;
 pub mod meaning;
 mod mentions;
 pub mod migrate_v1;
@@ -19,8 +20,10 @@ pub mod projects;
 pub mod ready;
 pub mod requests;
 pub mod rights;
+pub mod rooms;
 pub mod runner;
 pub mod services;
+pub mod shelves;
 pub mod sources;
 pub mod sweep;
 pub mod sync;
@@ -366,7 +369,7 @@ impl Core {
             }
             Input::Ops(v) => {
                 let off = parts::off(tx, auth.workspace).await?;
-                serde_json::to_value(sync::ops(auth, &v, false, &off)?)
+                serde_json::to_value(sync::ops(auth, &v, zack_proto::WebAccess::None, &off)?)
             }
             Input::Search(v) => {
                 serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
@@ -398,6 +401,7 @@ impl Core {
             Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
             Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
+            Input::TalkRead(v) => serde_json::to_value(runner::talk::read(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
                 serde_json::to_value(issues::issue_create(tx, call, *v).await?)
@@ -523,8 +527,10 @@ impl Core {
                 serde_json::to_value(connectors::connector_save(tx, call, *v).await?)
             }
             Input::ToolFind(v) => serde_json::to_value(services::tool_find(tx, call, *v).await?),
-            // It leaves the house, so the server makes it and nothing of it is written here.
-            Input::ToolCall(_) => return Err(ErrorCode::Unavailable),
+            // They leave the house, so the server makes them and nothing of them is written here.
+            Input::ToolCall(_) | Input::FileFind(_) | Input::FileRead(_) => {
+                return Err(ErrorCode::Unavailable);
+            }
         }
         .map_err(|_| ErrorCode::Unavailable)?;
         Ok(Output::Public(value))

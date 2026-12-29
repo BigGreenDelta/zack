@@ -31,6 +31,8 @@ pub struct SweepReport {
     pub leases: u32,
     pub credentials: u32,
     pub quiet: u32,
+    /// What was open to somebody outside until now.
+    pub rooms: u32,
     /// Agents that fell silent at work.
     pub silent: u32,
 }
@@ -44,6 +46,7 @@ impl SweepReport {
         self.leases += other.leases;
         self.credentials += other.credentials;
         self.quiet += other.quiet;
+        self.rooms += other.rooms;
         self.silent += other.silent;
     }
     fn changed(&self) -> bool {
@@ -68,18 +71,29 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM key_leases WHERE workspace_id=w.id AND state='active' AND expires_at<=now())
          OR EXISTS(SELECT FROM one_use_secrets WHERE workspace_id=w.id AND wrapped_dek IS NOT NULL AND expires_at<=now())
          OR EXISTS(SELECT FROM projects WHERE workspace_id=w.id AND archived_at IS NULL AND quiet_from<=now()-interval '14 days')
+         OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NULL AND until<=now())
          OR EXISTS(SELECT FROM time_entries WHERE workspace_id=w.id AND agent AND ended_at IS NULL AND archived_at IS NULL)
+         OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NOT NULL AND notice_id IS NOT NULL)
          OR EXISTS(SELECT FROM files f WHERE f.workspace_id=w.id AND {lost})
          ORDER BY w.id",
     ), lost = lost()))
     .fetch_all(&core.pool)
     .await
     .map_err(db)?;
+    let talks: Vec<Id> = sqlx::query_scalar("SELECT DISTINCT workspace_id FROM talks")
+        .fetch_all(&core.pool)
+        .await
+        .map_err(db)?;
     let mut report = SweepReport::default();
     for workspace in workspaces {
         match sweep_workspace(core, workspace).await {
             Ok(one) => report.add(&one),
             Err(_) => report.failed += 1,
+        }
+    }
+    for workspace in talks {
+        if crate::runner::talk::tidy(core, workspace).await.is_err() {
+            report.failed += 1;
         }
     }
     Ok(report)
@@ -91,6 +105,8 @@ pub async fn sweep_workspace(core: &Core, workspace: Id) -> Result<SweepReport, 
     if let Some(hint) = hint {
         core.publish_hint(hint);
     }
+    // Also when nothing else is due.
+    crate::runner::talk::tidy(core, workspace).await?;
     Ok(report)
 }
 
@@ -161,6 +177,7 @@ async fn overdue(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hi
     report.credentials = credentials(&mut tx, workspace, time).await?;
     report.silent = crate::time::sweep(&mut tx, workspace, time).await?;
     report.quiet = quiet(&mut tx, workspace, time).await?;
+    report.rooms = crate::rooms::expire(&mut tx, workspace).await?;
     if !report.changed() {
         tx.rollback().await.map_err(db)?;
         return Ok((report, None));

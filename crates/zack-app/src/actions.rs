@@ -5,10 +5,11 @@ use crate::platform::context::{self, Entry};
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::lists::{self, By, Group};
+use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
 use crate::state::voice::{Voice, mb};
 use crate::state::wiki::Do;
-use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
+use crate::state::{Act, AgentTab, Glyph, PTab, Prop, Screen, State};
 use crate::state::{plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
@@ -110,6 +111,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
                     Act::Adding(Add::Open(Some(id.clone()))),
                 )
             });
+            out.extend(outside(s, t!("rooms.page_for_a_customer"), on));
             out.push(away(
                 t!("actions.archive_project"),
                 Act::ArchiveProject(id.clone()),
@@ -124,7 +126,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             let mut out = work(s, id);
             // The row on the page asks once more, as its own button does.
             let ask = Act::Sure(Some(format!("a:{id}")));
-            if s.screen == Screen::Agents && !s.vault_tab {
+            if s.screen == Screen::Agents && s.agent_tab == AgentTab::Agents {
                 out.push(away(t!("linear-lists.revoke_access"), ask));
             }
             out
@@ -301,6 +303,10 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         }
         let link = Act::CopyLink(i.id.clone());
         out.push(row(&icons::LINK, t!("actions.copy_link"), "", 2, link));
+        if !matches!(i.stored, Stored::Done | Stored::Canceled) {
+            let on = On::Issues(vec![i.lasting().into()]);
+            out.extend(outside(s, t!("rooms.ask_outside"), &on));
+        }
     }
     // A draft only waits for a yes or a no.
     let ids = lasting(found.iter().filter(|i| !i.draft));
@@ -384,6 +390,15 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     out
 }
 
+/// A link lets a stranger in, so only a person in the browser makes one.
+fn outside(s: &State, name: &str, on: &On) -> Option<Row> {
+    s.outside_page(on)?;
+    Some(Row {
+        also: t!("rooms.also"),
+        ..row(&icons::USERS, name, "", 2, Act::Outside(on.clone()))
+    })
+}
+
 fn page(s: &State, id: &str) -> Vec<Row> {
     // The house rules stay at their place, so there is nothing to do with them but open them.
     let Some(p) = s.db.page(id).filter(|p| !p.house()) else {
@@ -429,6 +444,7 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
         act(t!("actions.stage"), &icons::SIGNAL, "S", 1, StageMenu(id())),
         act(t!("actions.owner"), &icons::USER, "A", 1, OwnerMenu(id())),
     ];
+    out.extend(help(s, 2, &id()));
     // Private means whoever added it alone, so nobody else may look after it.
     let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
     if mine && s.db.is_mine(&c.creator) {
@@ -444,6 +460,16 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
         Act::Contact(Archive(id())),
     ));
     out
+}
+
+/// The page that makes the link is for people alone, so the browser opens it.
+fn help(s: &State, group: u8, contact: &str) -> Option<Row> {
+    let act = Act::Help(contact.into());
+    s.help_page(contact)?;
+    Some(Row {
+        also: t!("access.also_help"),
+        ..row(&icons::SCREEN, t!("visit.help_a_customer"), "", group, act)
+    })
 }
 
 fn app(s: &State) -> Vec<Row> {
@@ -484,6 +510,7 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::VIEWS, t!("actions.views"), "G V", Views),
         go(&icons::WIKI, t!("actions.wiki_memory"), "G W", Wiki),
         go(&icons::CLOCK, t!("time.time"), "G T", Time),
+        go(&icons::SHIELD, t!("access.access"), "G E", Access),
         go(&icons::KEY, t!("actions.agents_vault"), "G K", Agents),
         Row {
             also: t!("actions.also_wall"),
@@ -493,6 +520,12 @@ fn app(s: &State) -> Vec<Row> {
             also: t!("company.settings_also"),
             ..go(&icons::SETTINGS, t!("company.settings"), "G S", Settings)
         },
+        c(
+            &icons::MAP,
+            t!("access.open_map"),
+            "",
+            Act::Map(MapAct::Back),
+        ),
         c(&icons::CAL2, t!("actions.open_roadmap"), "", roadmap),
         c(
             &icons::PROJECT,
@@ -546,6 +579,13 @@ fn app(s: &State) -> Vec<Row> {
     if s.off(Part::Time) && s.running().is_none() {
         v.retain(|r| !matches!(r.act, Act::Go(Time) | Act::Time(_)));
     }
+    // With a contact at hand the action for that one stands above in Cmd K.
+    if !matches!(current(s), On::Contact(_)) {
+        v.extend(help(s, 0, ""));
+    }
+    v.extend(
+        outside(s, t!("rooms.open_to_people_outside"), &On::App).map(|r| Row { group: 0, ..r }),
+    );
     if s.screen == Issues {
         v.push(c(
             &icons::FILTER,

@@ -4,29 +4,23 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::marks;
 use crate::model::*;
-use crate::state::{Act, State, left};
+use crate::state::{Act, AgentTab, State};
 use crate::theme::Tokens;
 use rune::{El, Icon, col, el, row};
 
 pub fn view(s: &State, width: f32) -> El {
-    let t = &s.t;
-    let tab = |l: &str, v| (l.to_string(), s.vault_tab == v, Act::VaultTab(v));
+    let tab = |l: &str, v| (l.to_string(), s.agent_tab == v, Act::AgentTab(v));
+    let tabs = vec![
+        tab(t!("state.agents"), AgentTab::Agents),
+        tab(t!("agents.vault"), AgentTab::Vault),
+    ];
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(
-            t,
-            t!("actions.agents_vault"),
-            vec![
-                tab(t!("state.agents"), false),
-                tab(t!("agents.vault"), true),
-            ],
-            vec![],
-        ))
-        .child(if s.vault_tab {
-            vault(s)
-        } else {
-            agents(s, width)
+        .child(header(&s.t, t!("actions.agents_vault"), tabs, vec![]))
+        .child(match s.agent_tab {
+            AgentTab::Agents => agents(s, width),
+            AgentTab::Vault => vault(s),
         })
 }
 
@@ -207,103 +201,32 @@ fn window_note(t: &Tokens) -> El {
     para(note, BODY, t.ink3).px(8.0).py(12.0)
 }
 
-/// Columns of the vault. What a key may do starts exactly under "Machine".
-const KEY_W: f32 = 0.32;
-const AGENT_W: f32 = 0.38;
-const WHERE_W: f32 = 0.3;
-const ENDS_W: f32 = 100.0;
-const ACTS_W: f32 = 250.0;
+/// Columns of the vault: a name, and what is said about it.
+const NAME_W: f32 = 0.55;
+const ABOUT_W: f32 = 0.45;
 
-/// Name side of a collection row, as wide as "Key" and "Agent" together. Padding counts toward a
-/// share, so it carries the padding of both cells and anything inside is indented by a spacer.
+/// Name side of a collection row. Anything inside is indented by a spacer.
 fn named() -> El {
     row()
-        .grow((KEY_W + AGENT_W) * 10.0)
+        .grow(NAME_W * 10.0)
         .w(0.0)
         .min_w(0.0)
-        .pr(24.0)
+        .pr(12.0)
         .gap(8.0)
         .items_center()
 }
-/// What is said about a key or a collection. It starts at "Machine", runs on under "Ends in" and ends
-/// where the row ends.
-fn about(t: &Tokens, words: &str) -> [El; 2] {
-    let more = ENDS_W + ACTS_W;
-    let words = row()
-        .pin(Some(0.0), Some(0.0), Some(-more), Some(0.0))
+/// What is said about a key or a collection.
+fn about(t: &Tokens, words: &str) -> El {
+    row()
+        .grow(ABOUT_W * 10.0)
+        .w(0.0)
+        .min_w(0.0)
         .items_center()
-        .child(cut(words, BODY, t.ink3));
-    [
-        el().grow(WHERE_W * 10.0)
-            .w(0.0)
-            .min_w(0.0)
-            .pr(12.0)
-            .h_full()
-            .child(words),
-        el().w(more),
-    ]
+        .child(cut(words, BODY, t.ink3).help_when_truncated(words))
 }
 
 fn vault(s: &State) -> El {
     let t = &s.t;
-    let heads = [
-        (t!("agents.key"), KEY_W),
-        (t!("agents.agent"), AGENT_W),
-        (t!("agents.machine"), WHERE_W),
-        (t!("agents.ends_in"), ENDS_W),
-        ("", ACTS_W),
-    ];
-    let rows = s.db.leases.iter().map(|l| {
-        let id = format!("l:{}", l.id);
-        let place = if l.all {
-            t!("agents.all_agents", machine = l.machine)
-        } else {
-            l.machine.clone()
-        };
-        let ends = if l.min < 10 { t.needs.ink } else { t.ink };
-        table_row(t)
-            .key(format!("lease-{}", l.id))
-            .child(cell(
-                KEY_W,
-                row()
-                    .child(logo(t, &l.key, &icons::LOCK))
-                    .child(cut(&l.key, MONO, t.ink)),
-            ))
-            .child(cell(
-                AGENT_W,
-                row()
-                    .child(badge(s, &l.who))
-                    .child(cut(&l.who, BODY, t.ink)),
-            ))
-            .child(cell(
-                WHERE_W,
-                row()
-                    .child(logo(t, &l.machine, &icons::MONITOR))
-                    .child(cut(place, BODY, t.ink2)),
-            ))
-            .child(cell(ENDS_W, row().child(txt(left(l.min), num(BODY), ends))))
-            .child(acts(ACTS_W).children(revoke(
-                s,
-                id,
-                &t!("agents.for", key = l.key, who = l.who),
-                Act::Revoke(l.id.clone()),
-            )))
-    });
-    let mut access = col()
-        .child(table_title(t, t!("agents.active_access")))
-        .child(table_head(t, &heads))
-        .children(rows);
-    if s.db.leases.is_empty() {
-        access = access.child(table_row(t).child(txt(
-            if s.vault_unavailable {
-                t!("agents.access_unavailable_reopen_the_vault")
-            } else {
-                t!("agents.no_agent_can_read_a")
-            },
-            BODY,
-            t.ink3,
-        )));
-    }
     let cols = s.db.vault.iter().map(|c| {
         let open = s.cols.contains(&c.name);
         let n = c.keys.len();
@@ -327,7 +250,7 @@ fn vault(s: &State) -> El {
             .hover_fill(t.hover)
             .child(name);
         if s.live.is_none() {
-            head = head.children(about(t, &used));
+            head = head.child(about(t, &used));
         }
         let head = head
             .role("button")
@@ -354,14 +277,13 @@ fn vault(s: &State) -> El {
                                     .child(logo(t, k, &icons::LOCK))
                                     .child(cut(k, MONO, t.ink)),
                             )
-                            .children(about(t, right))
+                            .child(about(t, right))
                     })),
             );
         }
         e
     });
     let cols = col()
-        .mt(28.0)
         .child(
             table_title(t, t!("agents.collections")).child(gap()).child(
                 button(
@@ -380,24 +302,6 @@ fn vault(s: &State) -> El {
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
                 .children(cols),
         );
-    let services = col()
-        .mt(28.0)
-        .child(
-            table_title(t, t!("hub.tools")).child(gap()).child(
-                button(
-                    t,
-                    Kind::Secondary,
-                    None,
-                    t!("hub.app_open"),
-                    "",
-                    Act::Services,
-                )
-                .key("services"),
-            ),
-        )
-        .child(el().py(8.0).child(cut(t!("hub.app_about"), BODY, t.ink3)));
-    // Nothing of a part that the company does not use.
-    let services = (!s.off(zack_proto::parts::Part::Services)).then_some(services);
     let (outer, inner) = tables("vault");
-    outer.child(inner.child(access).child(cols).children(services))
+    outer.child(inner.child(cols))
 }

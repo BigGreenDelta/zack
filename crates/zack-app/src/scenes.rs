@@ -16,7 +16,7 @@ use crate::state::time::{Doubt, Spot as Cell, TimeAct};
 use crate::state::voice::{Fetching, Field, Now, Place, Voice};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
-use chrono::{TimeDelta, Utc};
+use chrono::{TimeDelta, TimeZone, Utc};
 use rune::TextEdit;
 use serde_json::json;
 use std::collections::HashSet;
@@ -28,7 +28,10 @@ use zack_proto::{
     parts::Part,
     phrase,
     runner::Halted,
+    screen::TurnState,
 };
+
+pub mod map;
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
@@ -107,6 +110,13 @@ fn interrupted(s: &mut State, t: Theme) {
     s.replace_db(db);
     s.after_news(before, false);
 }
+fn agent_here(s: &mut State) {
+    at(s, [Act::Go(Screen::Issues)]);
+    s.agents_here = vec![crate::signin::Visitor {
+        name: "web-1".into(),
+        profile: String::new(),
+    }];
+}
 /// The dialog for documents with these in it.
 fn adding(s: &mut State, items: Vec<(&str, Stage)>) {
     at(s, [Act::Go(Screen::Wiki), Act::Adding(Add::Open(None))]);
@@ -137,6 +147,122 @@ fn speaks(s: &mut State, into: Field) {
         held: None,
         end: std::sync::mpsc::channel().0,
     };
+}
+/// The computers that reach each other, for what agents do at their screens.
+fn computers(s: &mut State) {
+    let some = [
+        ("studio", "macOS", true, false, false, "no"),
+        ("web-2", "Linux", true, false, false, "done"),
+        ("laptop", "Windows", false, false, false, "no"),
+        ("build", "Linux", true, true, false, "done"),
+        ("old-server", "Linux", false, false, false, "asked"),
+        ("lost-laptop", "macOS", false, false, true, "asked"),
+    ];
+    let all = some.iter().zip(1..).map(|(c, n)| {
+        let (name, system, online, closed, removed, stop) = c;
+        let (id, key) = (format!("{n:032x}"), format!("{n:064x}"));
+        let signed = json!({"by": key, "at": 0, "reaches": n == 1, "signature": ""});
+        json!({
+            "id": id, "key": key, "name": name, "system": system, "root": *name == "web-2",
+            "closed": closed, "online": online, "removed": removed, "stop": stop, "asked": 0,
+            "signed": signed, "agents_allowed": *name == "studio",
+        })
+    });
+    let all = serde_json::from_value(all.collect()).expect("computers");
+    s.computers = Some(all);
+    access(s, AccessTab::List, Theme::Dark);
+}
+fn access(s: &mut State, tab: AccessTab, t: Theme) {
+    at(s, [Act::Theme(t), Act::AccessTab(tab)]);
+}
+/// Every state that a computer can have, one after the other, and a service that lost its sign-in.
+fn access_states(s: &mut State) {
+    use zack_proto::access::{Stands, What};
+    let all = s.allowed.as_mut().expect("the sample");
+    let one = all.things[1].clone();
+    let service = all.things.iter_mut().find(|t| t.kind == What::Service);
+    service.expect("a service").state = Stands::SignIn;
+    let some = [
+        ("web-2", Stands::Closing),
+        ("build", Stands::Closed),
+        ("lost-laptop", Stands::Leaving),
+    ];
+    for (n, (name, state)) in some.into_iter().enumerate() {
+        let mut thing = one.clone();
+        thing.id = zack_proto::Id::from_u128(150 + n as u128);
+        (thing.name, thing.at, thing.state) = (name.into(), Some(name.into()), state);
+        thing.removable = state != Stands::Leaving;
+        thing.ways[0].id = thing.id;
+        thing.ways.truncate(1);
+        thing.ways[0].ends = false;
+        thing.ways[0].ending = true;
+        if state != Stands::Closing {
+            thing.ways.clear();
+        }
+        all.things.insert(3 + n, thing);
+    }
+    access(s, AccessTab::List, Theme::Dark);
+}
+/// An agent at a screen: `on` one of the computers, or this one.
+fn screen(s: &mut State, here: &str, turns: &[(&str, &str)]) {
+    computers(s);
+    s.freeze();
+    s.screens.here = Some(here.into());
+    let until = Utc.with_ymd_and_hms(2026, 7, 16, 14, 30, 0).unwrap();
+    let all = s.computers.iter_mut().flatten();
+    for c in all.filter(|c| c.name == here || turns.iter().any(|(on, _)| *on == c.name)) {
+        let turn = turns.iter().zip(1..).find(|((on, _), _)| *on == c.name);
+        let turn = turn.map(|((_, state), n)| {
+            json!({
+                "id": format!("{n:032x}"), "from": "studio", "agent": "Claude Code", "state": state, "until": until,
+                "job": "Open the invoice from the printer shop in the mail program and save it under Taxes 2026",
+            })
+        });
+        c.agents_allowed = turn.is_some();
+        c.screen = serde_json::from_value(json!({"on": true, "turn": turn})).expect("screen");
+    }
+}
+/// What was said on an issue before somebody else went on with it.
+fn conversation(s: &mut State, t: Theme) {
+    issues(s);
+    at(s, [Act::Theme(t), Act::Open("Z-42".into()), Act::Talk]);
+    let step = |n: u32, by: &str, kind: &str, text: &str| json!({"n":n,"by":by,"kind":kind,"text":text,"failed":n == 4});
+    let steps = [
+        step(
+            1,
+            "Mara",
+            "person",
+            "Refuse webhooks without a valid signature. Keep the old address until Friday.",
+        ),
+        step(
+            2,
+            "Claude",
+            "agent",
+            "The check goes into the receiver, before anything is stored. I write the test first.",
+        ),
+        step(
+            3,
+            "Claude",
+            "files",
+            "src/webhooks/verify.ts\ntests/verify.test.ts",
+        ),
+        step(
+            4,
+            "Claude",
+            "command",
+            "$ bun test verify\n✓ takes a valid signature\n✗ refuses an old one\n1 pass, 1 fail",
+        ),
+        step(41, "Mara", "person", "Five minutes are enough."),
+        step(
+            42,
+            "Codex",
+            "agent",
+            "Taken over. Signatures older than five minutes are refused now, all 14 checks pass.",
+        ),
+    ];
+    let talk = json!({"note":"","steps":steps,"total":42,"keys":1,"left_out":"5-40"});
+    s.talk = serde_json::from_value(talk).ok();
+    s.scene_scroll = Some("conversation");
 }
 /// One question alone in the Inbox.
 fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
@@ -814,6 +940,8 @@ pub static SCENES: &[Scene] = &[
         s.cur = "Z-45".into();
         s.sel.extend(["Z-45".to_string(), "Z-53".to_string()]);
     }),
+    ("conversation-dark", |s| conversation(s, Theme::Dark)),
+    ("conversation-light", |s| conversation(s, Theme::Light)),
     ("board-dark", |s| {
         at(s, [Act::Go(Screen::Issues), Act::Board(true)])
     }),
@@ -929,6 +1057,46 @@ pub static SCENES: &[Scene] = &[
         theme(s, Theme::Light);
         threads(s);
     }),
+    ("access-dark", |s| access(s, AccessTab::List, Theme::Dark)),
+    ("access-light", |s| access(s, AccessTab::List, Theme::Light)),
+    ("access-states", access_states),
+    ("access-new", |s| {
+        s.allowed = Some(Default::default());
+        s.db.leases = vec![].into();
+        access(s, AccessTab::List, Theme::Dark);
+    }),
+    ("access-map-dark", |s| {
+        access(s, AccessTab::Map, Theme::Dark)
+    }),
+    ("access-map-light", |s| {
+        access(s, AccessTab::Map, Theme::Light);
+    }),
+    ("screen-asks", |s| screen(s, "studio", &[("web-2", "asks")])),
+    ("screen-asks-light", |s| {
+        screen(s, "studio", &[("web-2", "asks")]);
+        s.apply(Act::Theme(Theme::Light));
+    }),
+    ("screen-acts", |s| {
+        screen(s, "web-2", &[("web-2", "acts")]);
+        s.apply(Act::Go(Screen::Inbox));
+    }),
+    ("screen-acts-light", |s| {
+        screen(s, "web-2", &[("web-2", "acts")]);
+        s.apply(Act::Theme(Theme::Light));
+        s.apply(Act::Go(Screen::Inbox));
+    }),
+    // Two at once, and one that was told to stop.
+    ("screen-two", |s| {
+        screen(s, "studio", &[("web-2", "looks"), ("build", "acts")]);
+        let all = s.computers.iter_mut().flatten();
+        let turns = all.filter_map(|c| c.screen.turn.as_mut());
+        turns.for_each(|turn| turn.stopping = turn.state == TurnState::Acts);
+    }),
+    ("screen-off", |s| {
+        screen(s, "studio", &[]);
+        let me = s.computers.iter_mut().flatten().next().expect("one");
+        me.screen = Default::default();
+    }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("project-heard", |s| heard(s, false)),
     ("project-heard-light", |s| {
@@ -1000,6 +1168,42 @@ pub static SCENES: &[Scene] = &[
     }),
     ("import-ticktick", import),
     ("vault-dark", |s| at(s, [Act::OpenVault])),
+    ("map-0-dark", |s| map::show(s, map::company(0), Theme::Dark)),
+    ("map-0-light", |s| {
+        map::show(s, map::company(0), Theme::Light)
+    }),
+    ("map-3-dark", |s| map::show(s, map::company(3), Theme::Dark)),
+    ("map-3-light", |s| {
+        map::show(s, map::company(3), Theme::Light)
+    }),
+    ("map-12-dark", |s| {
+        map::show(s, map::company(12), Theme::Dark)
+    }),
+    ("map-12-light", |s| {
+        map::show(s, map::company(12), Theme::Light)
+    }),
+    ("map-60-dark", |s| {
+        map::show(s, map::company(60), Theme::Dark)
+    }),
+    ("map-60-light", |s| {
+        map::show(s, map::company(60), Theme::Light)
+    }),
+    ("map-200-dark", |s| {
+        map::show(s, map::company(200), Theme::Dark)
+    }),
+    ("map-200-light", |s| {
+        map::show(s, map::company(200), Theme::Light)
+    }),
+    ("map-long-12", |s| map::show(s, map::long(12), Theme::Dark)),
+    ("map-long-60", |s| map::show(s, map::long(60), Theme::Dark)),
+    ("map-glass", |s| {
+        map::show(s, map::company(12), Theme::Glass)
+    }),
+    ("map-lit", |s| {
+        map::show(s, map::company(60), Theme::Dark);
+        let who = s.db.agents[0].id.clone();
+        s.map.pin = Some(crate::map::Kind::Agents.of(&who));
+    }),
     ("welcome-dark", |s| welcome(s, Step::Ready)),
     ("welcome-light", |s| {
         theme(s, Theme::Light);
@@ -1023,6 +1227,11 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Inbox)]);
         s.agents_open =
             Some("The agents on this computer may still belong to somebody else.".into());
+    }),
+    ("agent-here", agent_here),
+    ("agent-here-light", |s| {
+        at(s, [Act::Theme(Theme::Light)]);
+        agent_here(s);
     }),
     ("welcome-sample", |s| {
         *s = State::demo();

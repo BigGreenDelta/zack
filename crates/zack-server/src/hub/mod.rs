@@ -128,7 +128,7 @@ pub(crate) fn known(slug: &str) -> Option<&'static Known> {
 pub(crate) struct Hub {
     /// Opens public addresses only.
     pub(crate) http: reqwest::Client,
-    seats: Seats,
+    pub(crate) seats: Seats,
     /// One sign-in is renewed once, however many calls wait for it.
     renewing: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
 }

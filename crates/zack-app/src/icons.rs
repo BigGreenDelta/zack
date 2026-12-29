@@ -29,6 +29,7 @@ lucide! {
     PEN = "pencil", r##"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>"##;
     CLIP = "paperclip", r##"<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>"##;
     SEARCH = "search", r##"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"##;
+    SCREEN = "screen", r##"<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>"##;
     PANEL = "panel", r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"##;
     PLUS = "plus", r##"<path d="M5 12h14"/><path d="M12 5v14"/>"##;
     LIST = "list", r##"<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>"##;
@@ -36,6 +37,7 @@ lucide! {
     FILTER = "filter", r##"<path d="M2 5h20"/><path d="M6 12h12"/><path d="M9 19h6"/>"##;
     MIC = "mic", r##"<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"##;
     STOP = "square", r##"<rect width="14" height="14" x="5" y="5" rx="2" fill="currentColor"/>"##;
+    EYE = "eye", r##"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"##;
     X = "x", r##"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"##;
     CHECK = "check", r##"<path d="M20 6 9 17l-5-5"/>"##;
     RIGHT = "right", r##"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"##;
@@ -65,6 +67,8 @@ lucide! {
     CALENDAR = "calendar", r##"<path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/>"##;
     CYCLE = "cycle", r##"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"##;
     PLUG = "plug", r##"<path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="m2 22 3-3"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m18 3-4 4h6l-4 4"/>"##;
+    MAP = "map", r##"<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>"##;
+    SHIELD = "shield", r##"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"##;
     LOCK = "lock", r##"<circle cx="12" cy="16" r="1"/><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/>"##;
     CAL2 = "cal2", r##"<path d="M6 5h12"/><path d="M4 12h10"/><path d="M12 19h8"/>"##;
     COMMENT = "comment", r##"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>"##;

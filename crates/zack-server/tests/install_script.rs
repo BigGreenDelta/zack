@@ -45,7 +45,10 @@ impl Lab {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
         let log = dir.join("log");
-        let note = |name: &str| format!("echo \"{name} $*\" >>'{}'", log.display());
+        let note = |name: &str| {
+            let line = "${ZACK_COMPUTER_LINE:+ as $ZACK_COMPUTER_LINE}${ZACK_KEY:+ knows the key}";
+            format!("echo \"{name} $*{line}\" >>'{}'", log.display())
+        };
         // As much of `zack setup install` as the script needs afterwards.
         let zack = note("zack")
             + r#"
@@ -107,6 +110,7 @@ fi"#;
             .replace("@KEY@", pem.trim_end())
             .replace("@SSH_KEY@", &format!("ssh-ed25519 {ssh}"))
             .replace("@FROM@", "https://zack.example")
+            .replace("@CODE@", "")
             .replace("@ORIGIN@", "https://zack.example");
         fs::write(&lab.script, text).unwrap();
         lab
@@ -219,6 +223,23 @@ fn the_new_command_installs_and_connects_and_the_app_opens() {
     let open = format!("open -a {}/apps/Zack.app", lab.dir.display());
     assert_eq!(calls(&lab), ["zack --version", &install, CONNECT, &open]);
 }
+/// `curl <zack>/<code> | ZACK_KEY=<key> sh`: the command that signs in gets both halves of the line.
+#[test]
+fn a_line_that_adds_a_computer_needs_both_halves() {
+    let lab = Lab::new("Linux");
+    let text = fs::read_to_string(&lab.script).unwrap();
+    fs::write(&lab.script, text.replace("CODE=''", "CODE='code'")).unwrap();
+    let ssh = ("SSH_CONNECTION", "1 2 3 4");
+    let half = lab.run(&[], &[ssh]);
+    assert!(!half.status.success());
+    assert!(String::from_utf8_lossy(&half.stderr).contains("not complete"));
+    assert_eq!(calls(&lab), Vec::<String>::new());
+    lab.ok(&[], &[ssh, ("ZACK_KEY", "key")]);
+    assert_eq!(
+        calls(&lab).last().unwrap(),
+        &format!("{CONNECT} as code key")
+    );
+}
 /// The scripts beside the files of a release know no server, so the app asks for one.
 #[test]
 fn without_a_server_the_app_opens_and_nobody_signs_in() {
@@ -247,7 +268,14 @@ fn without_a_server_the_app_opens_and_nobody_signs_in() {
     for name in ["install.sh", "install.ps1"] {
         let text = fs::read_to_string(lab.dir.join(name)).unwrap();
         assert!(text.contains(&format!("https://newest.example/{name} |")));
-        let marks = ["@BASE@", "@FROM@", "@KEY@", "@SSH_KEY@", "@ORIGIN@"];
+        let marks = [
+            "@BASE@",
+            "@FROM@",
+            "@KEY@",
+            "@SSH_KEY@",
+            "@ORIGIN@",
+            "@CODE@",
+        ];
         assert!(!marks.iter().any(|mark| text.contains(mark)), "{name}");
     }
 }

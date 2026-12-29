@@ -370,7 +370,7 @@ async fn vault_refusal_does_not_lock_issues_or_poll_on_every_edit() {
     })
     .await;
     assert_eq!(rules.lock().unwrap().vault_reads, reads);
-    ui.state.apply(Act::OpenVault);
+    ui.state.apply(Act::Go(Screen::Access));
     until(&mut ui, "vault warning", |s| {
         s.vault_unavailable && rules.lock().unwrap().vault_reads > reads
     })

@@ -25,9 +25,16 @@ const FILES: &[&str] = &[
     "icons.rs",
     "alone.rs",
     "main.rs",
+    "terminal.rs",
+    // What an agent reads at the address of a link.
+    "plain.rs",
+    // Says both languages by itself: a customer has no language in Zack.
+    "help.rs",
 ];
 /// Names, keys on a keyboard, and what other programs read. The same in every language.
 const NAMES: &[&str] = &[
+    "Google Drive",
+    "← Google Drive",
     "Alt ↑ ↓",
     "CARGO_PKG_VERSION",
     "Cmd ",
@@ -36,6 +43,7 @@ const NAMES: &[&str] = &[
     "Enter",
     "Esc",
     "Google",
+    "Google Drive",
     "Shift",
     "Shift V",
     "Alt Space",
@@ -46,6 +54,8 @@ const NAMES: &[&str] = &[
     "Tab",
     "Zack",
     "Zack ",
+    "zack {}",
+    "zack computer agents on",
     "cmd ret",
     "Alt",
     "Cmd",
@@ -80,6 +90,8 @@ const NAMES: &[&str] = &[
     "All",
     "Active",
     "Untitled",
+    "{} KB",
+    "{}.{} MB",
     // Marks in a text: `[!NOTE]`.
     "Note",
     "Tip",
@@ -89,6 +101,7 @@ const NAMES: &[&str] = &[
     "Image",
     // An agent or a program reads these.
     "Seen",
+    "No",
     "No such route.",
     "Read {0}/setup.md and run zack connect --url {0} to connect yourself to this workspace.",
     "Connect to my Zack workspace: open https://zack.example/connect/K7Q4-M2XD and follow the steps there. The code works once and expires in 10 minutes.",
@@ -107,6 +120,18 @@ const NAMES: &[&str] = &[
     // Keys of what somebody has begun to type.
     "name {project}",
     "goal {project}",
+    // Names of the demo, and what is no name of a computer.
+    "Leo",
+    "Jonas",
+    "Mara",
+    "Railway",
+    "Linux, as administrator",
+    "Unknown",
+    "Google",
+    // Goes into a terminal.
+    "zack {}",
+    "zack computer agents on",
+    "zack: This line was used already or is too old. Run zack computer add again. Nothing was changed here.",
     // Only with a flag for developers.
     "Ship the importer today?",
     "asking: focused {}",
@@ -301,9 +326,20 @@ fn spoken(text: &str) -> bool {
         "ALTER ",
         "CREATE ",
         "default-src ",
+        "worker-src ",
     ];
     // `{:?}` is for developers, the setup is for a terminal and an agent.
-    let machine = [":?}", "/install.sh | sh", "cargo install ", "# Set up Zack"];
+    let machine = [
+        ":?}",
+        "/install.sh | sh",
+        "cargo install ",
+        "# Set up Zack",
+        "zack: ",
+        "Error: ",
+        "worker-src ",
+        // Written into the record of a decision, in English for everybody.
+        "Everyone here may ask for the folder ",
+    ];
     if NAMES.contains(&text) || machine.iter().any(|m| text.contains(m)) {
         return false;
     }
@@ -358,7 +394,10 @@ fn sources(at: &Path, out: &mut Vec<PathBuf>) {
         return;
     }
     let name = at.file_name().unwrap().to_string_lossy();
-    let test = name.contains("test") || at.components().any(|c| c.as_os_str() == "tests");
+    let test = name.contains("test")
+        || at
+            .components()
+            .any(|c| c.as_os_str() == "tests" || c.as_os_str() == "scenes");
     if name.ends_with(".rs") && !test && !FILES.contains(&&*name) {
         out.push(at.into());
     }

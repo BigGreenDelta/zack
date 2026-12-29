@@ -1,9 +1,13 @@
 //! What somebody asks a person to open for them, all of it on one card.
 use super::{Give, give_pass, pass};
 use crate::access::{Viewer, Why, because, db};
-use crate::{Tx, services};
+use crate::{Tx, services, shelves};
 use chrono::{TimeDelta, Utc};
 use zack_proto::{ErrorCode::*, *};
+
+/// How long a folder stays open when nobody says otherwise, and at most.
+const DAY: u32 = 24 * 60;
+const LONGEST: u32 = 31 * DAY;
 
 /// How long access lasts that an agent asked for without an issue.
 pub const WEEK: TimeDelta = TimeDelta::days(7);
@@ -63,8 +67,38 @@ pub async fn sentences(
     let ends = number.map_or(Ends::After(WEEK), Ends::Issue);
     let all = open.iter();
     Ok(all
-        .map(|one| says(&who, &one.name, one.level, ends))
+        .map(|one| match one.kind {
+            PassKind::Shelf => {
+                format!("{who} may read what you pick in the folder {}.", one.name)
+            }
+            _ => says(&who, &one.name, one.level, ends),
+        })
         .collect())
+}
+/// What a person agrees to when others may ask for a folder.
+pub fn may_ask(who: &str, folder: &str) -> String {
+    let folder = format!("the folder {folder}");
+    says(who, &folder, Level::Ask, Ends::Never)
+}
+/// What a person agrees to for a folder. `what` is the names of the parts, or nothing for all of it.
+pub fn reads(who: &str, folder: &str, what: &[&str], until: Option<Time>) -> String {
+    let what = match what {
+        [] => format!("everything in the folder {folder}, also what is put there later"),
+        names => {
+            let mut all: String = names.join(", ").chars().take(1500).collect();
+            if all.len() < names.join(", ").len() {
+                all.push('…');
+            }
+            format!("{all} in the folder {folder}")
+        }
+    };
+    match until {
+        Some(until) => format!("{who} may read {what}, until {}.", moment(until)),
+        None => format!("{who} may read {what}."),
+    }
+}
+fn moment(at: Time) -> String {
+    at.format("%b %-d, %H:%M UTC").to_string()
 }
 
 /// Only what the caller may ask for has a name here, and `to` has to be somebody who can give it.
@@ -76,13 +110,28 @@ pub(crate) async fn asked(
 ) -> Result<Vec<Opens>, ErrorCode> {
     let mut open: Vec<Opens> = vec![];
     for want in wants {
-        // Only services so far. The other kinds follow with their modules.
-        if want.kind != PassKind::Service || want.level == Level::Ask {
+        if want.level == Level::Ask {
             return Err(InvalidInput);
         }
-        let (id, name, changes) = services::named(tx, viewer.workspace, viewer.actor, &want.name)
-            .await?
-            .ok_or(NotFound)?;
+        let (id, name, changes) = match want.kind {
+            PassKind::Service => {
+                services::named(tx, viewer.workspace, viewer.actor, &want.name).await?
+            }
+            // Nothing in a folder is ever changed from here.
+            PassKind::Shelf => {
+                let held = shelves::held(tx, viewer.workspace, viewer.actor).await?;
+                let found = shelves::named(&held, &want.name);
+                if let Some(found) = found {
+                    // A yes needs it too, and nobody is asked for what cannot be given.
+                    let object = found.shelf.object();
+                    pass(tx, viewer.workspace, viewer.actor, object, Level::Ask).await?;
+                }
+                found.map(|held| (held.shelf.id, held.shelf.name.clone(), false))
+            }
+            // The other kinds follow with their modules.
+            _ => return Err(InvalidInput),
+        }
+        .ok_or(NotFound)?;
         if open.iter().all(|one| one.id != id) {
             open.push(Opens {
                 kind: want.kind,
@@ -93,14 +142,26 @@ pub(crate) async fn asked(
             });
         }
     }
-    if !open.is_empty() && !gives(tx, viewer.workspace, to).await? {
-        because(Why::Giver);
-        return Err(Forbidden);
+    for one in &open {
+        if !gives(tx, viewer.workspace, to, one).await? {
+            because(Why::Giver);
+            return Err(Forbidden);
+        }
     }
     Ok(open)
 }
+/// Whether this person decides about it.
+async fn gives(tx: &mut Tx<'_>, workspace: Id, person: Id, one: &Opens) -> Result<bool, ErrorCode> {
+    match one.kind {
+        PassKind::Shelf => {
+            let shelf = shelves::one(tx, workspace, one.id).await?;
+            Ok(shelf.is_some_and(|shelf| shelf.owner == person))
+        }
+        _ => runs(tx, workspace, person).await,
+    }
+}
 /// Services belong to everybody here, so owners and admins decide about them.
-async fn gives(tx: &mut Tx<'_>, workspace: Id, person: Id) -> Result<bool, ErrorCode> {
+async fn runs(tx: &mut Tx<'_>, workspace: Id, person: Id) -> Result<bool, ErrorCode> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND kind='human'
            AND role IN ('owner','admin') AND enabled AND archived_at IS NULL)",
@@ -119,15 +180,27 @@ pub(crate) async fn opened(
     requester: Id,
     issue: Option<Id>,
     open: &[Opens],
+    (parts, minutes): (&[Part], Option<u32>),
 ) -> Result<String, ErrorCode> {
     if open.is_empty() {
         return Err(InvalidTransition);
     }
-    if !gives(tx, viewer.workspace, viewer.actor).await? {
-        return Err(Forbidden);
+    for one in open {
+        if !gives(tx, viewer.workspace, viewer.actor, one).await? {
+            return Err(Forbidden);
+        }
     }
-    let human: bool =
-        sqlx::query_scalar("SELECT kind='human' FROM actors WHERE workspace_id=$1 AND id=$2")
+    let minutes = minutes.unwrap_or(DAY);
+    let ours = |part: &Part| {
+        let of = |one: &Opens| one.kind == PassKind::Shelf && one.id == part.id;
+        open.iter().any(of)
+    };
+    if !(1..=LONGEST).contains(&minutes) || !parts.iter().all(ours) {
+        return Err(InvalidInput);
+    }
+    let until = crate::access::now(tx).await? + TimeDelta::minutes(minutes.into());
+    let (human, who): (bool, String) =
+        sqlx::query_as("SELECT kind='human',name FROM actors WHERE workspace_id=$1 AND id=$2")
             .bind(viewer.workspace)
             .bind(requester)
             .fetch_one(&mut **tx)
@@ -139,6 +212,7 @@ pub(crate) async fn opened(
         PassTo::Agent(requester)
     };
     let told = sentences(tx, viewer.workspace, requester, issue, open).await?;
+    let mut names = vec![];
     for (one, decision) in open.iter().zip(&told) {
         let object = PassObject {
             kind: one.kind,
@@ -156,8 +230,42 @@ pub(crate) async fn opened(
             parent: None,
             decision,
         };
-        give_pass(tx, viewer.workspace, viewer.actor, give).await?;
+        if one.kind != PassKind::Shelf {
+            give_pass(tx, viewer.workspace, viewer.actor, give).await?;
+            names.push(one.name.clone());
+            continue;
+        }
+        let mut picked: Vec<&Part> = parts.iter().filter(|part| part.id == one.id).collect();
+        // Nobody opens a whole folder by leaving something out.
+        if picked.is_empty() {
+            return Err(InvalidInput);
+        }
+        if let Some(&whole) = picked.iter().find(|part| part.scope.is_none()) {
+            picked = vec![whole];
+        }
+        for part in picked {
+            let name = part.name.as_deref().unwrap_or("a file");
+            let what: &[&str] = if part.scope.is_none() { &[] } else { &[name] };
+            let give = Give {
+                scope: part.scope.as_deref(),
+                until: Some(until),
+                decision: &reads(&who, &one.name, what, Some(until)),
+                ..give
+            };
+            give_pass(tx, viewer.workspace, viewer.actor, give).await?;
+            names.push(match part.scope {
+                None => format!("all of {}", one.name),
+                Some(_) => format!("{name} in {}", one.name),
+            });
+        }
     }
-    let names: Vec<_> = open.iter().map(|one| one.name.as_str()).collect();
-    Ok(format!("Yes, open to you now: {}.", names.join(", ")))
+    let mut text = format!("Yes, open to you now: {}.", names.join(", "));
+    if open.iter().any(|one| one.kind == PassKind::Shelf) {
+        text = text.chars().take(3500).collect();
+        text += &format!(
+            " Folders until {}. file.find lists what you may read.",
+            moment(until)
+        );
+    }
+    Ok(text)
 }

@@ -3,9 +3,9 @@
 //! agent on that computer can read.
 use super::*;
 use crate::hub::{
-    self, KNOWN, Known, SignsIn, Trouble,
+    self, Known, SignsIn, Trouble,
     account::{self, Allowed, CALLBACK},
-    setup::{self, Change, Mine, Reach, Shown, Somebody},
+    setup::{self, Change, Mine, Shown, Somebody},
 };
 use axum::extract::Query;
 use zack_core::{
@@ -15,12 +15,14 @@ use zack_core::{
 use zack_proto::{Level, PassTo, Role};
 
 const PATH: &str = "/tools";
+/// To connect one that Zack does not know.
+pub(super) const OWN: &str = "/tools/another";
 const INTRO: Words = Words(|| intro(t!("hub.intro_title"), t!("hub.intro_text")));
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route(PATH, routing::get(list).post(list_post))
         .route(CALLBACK, routing::get(back))
+        .route(OWN, routing::get(own_show).post(own_post))
         .route("/tools/{slug}", routing::get(one).post(one_post))
         .route(
             account::CLIENT,
@@ -56,109 +58,54 @@ pub(super) fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> 
     layout(status, title, " class=\"wide\"", &main)
 }
 
-// The list
+// A service that Zack does not know
 
-async fn list_page(
+async fn own_page(
     app: &App,
     caller: &Caller,
     message: Option<&str>,
 ) -> Result<Response, ErrorCode> {
-    let p = caller.principal;
-    let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let mine = setup::reach(&mut tx, p.workspace, p.actor).await?;
-    let servers = hub::servers(&mut tx, p.workspace).await?;
-    drop(tx);
-    let mut rows = String::new();
-    let own = servers
-        .iter()
-        .filter(|one| one.own && one.listed_at.is_some());
-    let own: Vec<Known> = own.map(hub::Server::known).collect();
-    for known in KNOWN.iter().chain(&own) {
-        let server = servers.iter().find(|server| server.slug == known.slug);
-        let connected = server.is_some_and(|server| server.listed_at.is_some());
-        let furthest = |agent: bool| {
-            let here = |one: &&Reach| {
-                one.agent == agent && server.is_some_and(|server| server.id == one.server)
-            };
-            mine.iter().filter(here).map(|one| one.level).max()
-        };
-        let (level, agents) = (furthest(false), furthest(true));
-        // Whoever cannot connect it learns only of what they may use or ask for.
-        if !caller.admin && (!connected || level.max(agents).is_none()) {
-            continue;
-        }
-        let chip = match (connected, level) {
-            (false, _) => t!("hub.connect"),
-            (true, Some(Level::Look | Level::Work)) => t!("hub.open_to_you"),
-            (true, _) if agents > Some(Level::Ask) => t!("hub.open_to_agent"),
-            (true, None) if agents.is_none() => t!("hub.not_open"),
-            (true, _) => t!("hub.may_ask_you"),
-        };
-        let _ = write!(
-            rows,
-            "<li><a href=\"{}\"><span><b>{}{}</b><small>{}</small></span><span class=\"chip\">{chip}</span></a></li>",
-            path(known),
-            mark::service(&known.name),
-            esc(&known.name),
-            esc(&worded(&known.about))
-        );
+    if !caller.admin {
+        return Err(ErrorCode::Forbidden);
     }
-    let what = match (rows.is_empty(), caller.admin) {
-        (true, _) => t!("hub.nothing_yet"),
-        (_, true) => t!("hub.list_admin"),
-        (_, false) => t!("hub.list_member"),
-    };
-    let csrf = csrf(app, &holder(caller), PATH);
-    let more = match caller.admin {
-        true => format!(
-            "<details{}><summary>{another}</summary><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><p>{another_text}</p><label class=\"f\">{name}<input class=\"t\" name=\"name\" maxlength=\"40\" autocomplete=\"off\" required></label><label class=\"f\">{address}<input class=\"t\" name=\"endpoint\" type=\"url\" placeholder=\"https://mcp.example.com\" autocomplete=\"off\" required></label><label class=\"f\">{key_if_any}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\"></label><button class=\"p\" name=\"action\" value=\"add\">{connect}</button></form></details>",
-            if message.is_some() { " open" } else { "" },
-            another = t!("hub.another"),
-            another_text = t!("hub.another_text"),
-            name = t!("hub.name"),
-            address = t!("hub.address"),
-            key_if_any = t!("hub.key_if_any"),
-            connect = t!("hub.connect")
-        ),
-        false => String::new(),
-    };
+    let csrf = csrf(app, &holder(caller), OWN);
     let main = format!(
-        "<section class=\"card\">{}<h1>{tools}</h1><p>{what}</p><ul class=\"rows\">{rows}</ul>{more}<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{}</form></section>",
+        "<section class=\"card\">{}<h1>{another}</h1><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><p>{any_mcp}</p><label class=\"f\">{name}<input class=\"t\" name=\"name\" maxlength=\"40\" autocomplete=\"off\" required></label><label class=\"f\">{address}<input class=\"t\" name=\"endpoint\" type=\"url\" placeholder=\"https://mcp.example.com\" autocomplete=\"off\" required></label><label class=\"f\">{key_if_given}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\"></label><button class=\"p\" name=\"action\" value=\"add\">{connect}</button></form></section>",
         note(message),
-        signed_in_as(caller),
-        tools = t!("hub.tools")
+        connect = t!("hub.connect"),
+        another = t!("access.another_service"),
+        name = t!("hub.name"),
+        any_mcp = t!("hub.another_text"),
+        address = t!("hub.address"),
+        key_if_given = t!("hub.key_if_any")
     );
     Ok(wide(
         200,
-        t!("hub.tools"),
-        ("/", t!("hub.back_home")),
+        t!("access.another_service"),
+        (access::PATH, t!("tools.back_to_access")),
         &main,
     ))
 }
-async fn list(State(app): AppRef, request: Request) -> Response {
+async fn own_show(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let run = async {
         match person(&app, &parts).await? {
-            None => Ok(sign_in(PATH).show(&app, &parts, 200, None)),
-            Some(caller) => list_page(&app, &caller, None).await,
+            None => Ok(sign_in(OWN).show(&app, &parts, 200, None)),
+            Some(caller) => own_page(&app, &caller, None).await,
         }
     };
     run.await.unwrap_or_else(failed)
 }
-async fn list_post(State(app): AppRef, request: Request) -> Response {
+async fn own_post(State(app): AppRef, request: Request) -> Response {
     let run = async {
         let (parts, form) = submitted(&app, request).await?;
         let Some(caller) = person(&app, &parts).await? else {
-            return Ok(sign_in(PATH).post(&app, &parts, &form).await);
+            return Ok(sign_in(OWN).post(&app, &parts, &form).await);
         };
-        if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
+        if !csrf_valid(&app, &holder(&caller), OWN, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
-        match form.action.as_str() {
-            "signout" => Ok(sign_out(&app, &caller, PATH).await),
-            "add" => add(&app, &caller, &form).await,
-            _ => Err(ErrorCode::Forbidden),
-        }
+        add(&app, &caller, &form).await
     };
     run.await.unwrap_or_else(failed)
 }
@@ -172,8 +119,9 @@ fn own(name: &str, address: &str) -> Result<Known, &'static str> {
         || !ascii
         || !(1..=40).contains(&slug.len())
         || !slug.starts_with(|c: char| c.is_ascii_lowercase())
-        // The address of the page that ends a sign-in.
+        // The addresses of pages of their own.
         || slug == "callback"
+        || slug == "another"
     {
         return Err(t!("hub.bad_name"));
     }
@@ -196,12 +144,12 @@ async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, E
     drop(Change::begin(app, caller).await?);
     let mut known = match own(&form.name, &form.endpoint) {
         Ok(known) => known,
-        Err(why) => return list_page(app, caller, Some(why)).await,
+        Err(why) => return own_page(app, caller, Some(why)).await,
     };
     let change = Change::begin(app, caller).await?;
     if !change.free(app, &known.slug).await? {
         let why = t!("hub.name_taken");
-        return list_page(app, caller, Some(why)).await;
+        return own_page(app, caller, Some(why)).await;
     }
     let key = form
         .value
@@ -210,7 +158,7 @@ async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, E
     if let Some(key) = key {
         known.signs_in = SignsIn::Key;
         let Ok(allowed) = Allowed::key(&known, key) else {
-            return list_page(app, caller, Some(t!("hub.bad_key"))).await;
+            return own_page(app, caller, Some(t!("hub.bad_key"))).await;
         };
         return connect(app, caller, &known, Some(allowed)).await;
     }
@@ -226,13 +174,13 @@ async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, E
             go(app, caller, &known).await
         }
         Err(Trouble::Code(code)) => Err(code),
-        Err(trouble) => list_page(app, caller, Some(&words(&known, &trouble))).await,
+        Err(trouble) => own_page(app, caller, Some(&words(&known, &trouble))).await,
     }
 }
 
 // One service
 
-fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
+pub(super) fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
     let named = |id: &Id| team.iter().find(|one| one.id == *id);
     match to {
         PassTo::Everyone => t!("hub.everyone").into(),
@@ -254,7 +202,7 @@ fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
     }
 }
 /// How a form names a receiver.
-fn chosen(text: &str) -> Option<PassTo> {
+pub(super) fn chosen(text: &str) -> Option<PassTo> {
     Some(match text.split_once(':') {
         None if text == "everyone" => PassTo::Everyone,
         None if text == "owners" => PassTo::Role(Role::Owner),
@@ -347,7 +295,12 @@ fn connect_page(
         note(message),
         mark::service(&known.name)
     );
-    wide(200, &known.name, (PATH, t!("hub.back_to_tools")), &main)
+    wide(
+        200,
+        &known.name,
+        (access::PATH, t!("tools.back_to_access")),
+        &main,
+    )
 }
 fn key_field(known: &Known) -> String {
     match known.signs_in {
@@ -378,13 +331,18 @@ fn service_page(
         )
     };
     let open = |pass: &&Given| pass.level > Level::Ask;
+    // Whoever may only ask learns its name, and neither where it is nor how it stands.
+    let sees = caller.admin || shown.level > Some(Level::Ask);
+    let about = match sees {
+        true => format!("<p>{}</p>", esc(&worded(&known.about))),
+        false => String::new(),
+    };
     let mut main = format!(
-        "<section class=\"card\">{}<h1>{}{name}</h1><p>{}</p>",
+        "<section class=\"card\">{}<h1>{}{name}</h1>{about}",
         note(message),
-        mark::service(&known.name),
-        esc(&worded(&known.about))
+        mark::service(&known.name)
     );
-    if shown.signed_out {
+    if sees && shown.signed_out {
         let _ = write!(main, "<p>{ended}</p>", ended = t!("hub.ended", name = name));
         if caller.admin {
             main += &form(&format!(
@@ -504,7 +462,6 @@ fn service_page(
         }
         main += "</section>";
     }
-    let sees = caller.admin || shown.level > Some(Level::Ask);
     if sees {
         main += &tools_card(caller, shown, &form);
     }
@@ -526,7 +483,12 @@ fn service_page(
             nobody = t!("hub.nobody_more", name = name)
         );
     }
-    wide(200, &known.name, (PATH, t!("hub.back_to_tools")), &main)
+    wide(
+        200,
+        &known.name,
+        (access::PATH, t!("tools.back_to_access")),
+        &main,
+    )
 }
 fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> String {
     let mut out = format!(
@@ -593,9 +555,14 @@ async fn named(app: &App, caller: &Caller, slug: &str) -> Result<Known, ErrorCod
     }
     let found = setup::show(app, caller, slug).await?;
     let found = found.ok_or(ErrorCode::NotFound)?;
-    match caller.admin || found.level.is_some() {
-        true => Ok(found.server.known()),
-        false => Err(ErrorCode::NotFound),
+    match (caller.admin, found.level) {
+        (true, _) | (_, Some(Level::Look | Level::Work)) => Ok(found.server.known()),
+        // Its host is no news for whoever may only ask, on no page of it.
+        (_, Some(Level::Ask)) => Ok(Known {
+            about: "".into(),
+            ..found.server.known()
+        }),
+        (_, None) => Err(ErrorCode::NotFound),
     }
 }
 /// Whichever page this person gets of this service.
@@ -763,7 +730,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
             }
             (_, "disconnect") => {
                 change.disconnect(&app, server).await?;
-                return Ok(redirect(PATH));
+                return Ok(redirect(access::PATH));
             }
             _ => return Err(ErrorCode::InvalidInput),
         }
@@ -783,7 +750,7 @@ async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) ->
     let (parts, _) = request.into_parts();
     let run = async {
         let Some(caller) = person(&app, &parts).await? else {
-            return Ok(redirect(PATH));
+            return Ok(redirect(access::PATH));
         };
         let state = back.state.as_deref().unwrap_or_default();
         let (code, issuer) = (back.code.as_deref(), back.iss.as_deref());

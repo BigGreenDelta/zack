@@ -865,6 +865,10 @@ fn examples() -> Vec<(Event, &'static str)> {
             "A request ran out of time",
         ),
         (
+            save("time.save", "time_entry", json!([])),
+            "Mira changed tracked time",
+        ),
+        (
             save("something.new", "thing", json!([])),
             "Mira changed this",
         ),
@@ -938,7 +942,15 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
 /// Every kind of event the server can record, as found in its code.
 fn recorded() -> BTreeSet<String> {
     // Database settings and other services' methods, file names, and signals that are no events.
-    const ELSEWHERE: [&str; 10] = [
+    const ELSEWHERE: [&str; 18] = [
+        "drive",
+        "example",
+        "files",
+        "one",
+        "reactions",
+        "run",
+        "something",
+        "token",
         "zack",
         "auth",
         "chat",
@@ -950,8 +962,8 @@ fn recorded() -> BTreeSet<String> {
         "fcm",
         "updates",
     ];
-    const FILES: [&str; 10] = [
-        "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html",
+    const FILES: [&str; 13] = [
+        "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
     ];
     // Columns as the report of the import names them.
     const COLUMNS: [&str; 5] = [
@@ -961,7 +973,11 @@ fn recorded() -> BTreeSet<String> {
         "began.sync_seq",
         "cards.issue",
     ];
-    const SIGNALS: [&str; 7] = [
+    const SIGNALS: [&str; 10] = [
+        // Sentences of a page.
+        "runner.passes",
+        "runner.waits",
+        "issue.made",
         // What a sealed text is for.
         "slack.answer",
         "issue.assigned",
@@ -1011,10 +1027,12 @@ fn recorded() -> BTreeSet<String> {
 fn every_event_the_server_records_has_a_sentence() {
     let kinds = recorded();
     assert!(kinds.len() >= 45, "{kinds:?}");
-    for op in &kinds {
-        let line = plain(&sentence(&issue(op, json!([])), &ON_Z12));
-        assert!(!line.contains("changed this"), "{op}: {line}");
-    }
+    let told = |op: &String| plain(&sentence(&issue(op, json!([])), &ON_Z12));
+    let mute: Vec<_> = kinds
+        .iter()
+        .filter(|op| told(op).contains("changed this"))
+        .collect();
+    assert!(mute.is_empty(), "{mute:?}");
     let unknown = issue("thing.explode", json!([]));
     assert_eq!(plain(&sentence(&unknown, &ON_Z12)), "Mira changed this");
 }

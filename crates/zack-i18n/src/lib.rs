@@ -78,10 +78,15 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "rights.ask_until"),
         Key::named(KEYS, "rights.ask"),
         Key::named(KEYS, "rights.look_until"),
+        Key::named(KEYS, "rights.look_days"),
         Key::named(KEYS, "rights.look"),
         Key::named(KEYS, "rights.work_until"),
+        Key::named(KEYS, "rights.work_days"),
         Key::named(KEYS, "rights.work"),
+        Key::named(KEYS, "rights.folder"),
         Key::named(KEYS, "rights.and_their_agents"),
+        Key::named(KEYS, "access.agent_of"),
+        Key::named(KEYS, "access.as_administrator"),
         // The last one fits what is said by the three before it.
         Key::named(KEYS, "card.pick_at_least"),
         Key::named(KEYS, "card.pick_up_to"),
@@ -430,6 +435,9 @@ mod tests {
             ("Pick up to 3", "Wähle höchstens 3"),
             ("Pick 1 to 3", "Wähle 1 bis 3"),
             ("Pick a color", "Pick a color"),
+            ("Kim and their agents", "Kim mit eigenen Agents"),
+            ("Codex, agent of Kim", "Codex, Agent von Kim"),
+            ("Linux, as administrator", "Linux, als Administrator"),
             ("", ""),
         ] {
             assert_eq!(worded(en), de);

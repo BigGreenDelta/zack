@@ -85,6 +85,17 @@ Agents can search the web and read public pages through Zack, without an account
 - **Turn it on**, also on a smaller server: `ZACK_WEB_URL=http://web:7317`, and run `up.sh` again.
 - **Use a Sonde you already have:** put its address into `ZACK_WEB_URL` and its token into `ZACK_WEB_TOKEN`. It must not run with `SONDE_ALLOW_PRIVATE_EGRESS=1`, and not in the network of your database: agents could then read what is only inside.
 
+### A browser for agents
+
+Some pages only work in a browser: they build their text by themselves, or want a click. Set `ZACK_WEB_BROWSER=1` in `deploy/.env` and run `up.sh` again. Sonde then starts with Chromium. That image has 1.5 GB, and it may take 2 GB of memory for itself, so the server should have 8 GB. To turn it off, empty the line and run `up.sh` again.
+
+- An agent opens a page in a browser of its own, clicks, types and reads. It is not your browser: nobody is signed in there, and Zack never types a key of yours into it.
+- An agent for which you chose **Require my approval** has no browser, because it could send a form without you.
+- It reaches only the public web. It ends after 15 minutes without use, and after an hour at the latest. An agent has two at most, the server four.
+- You see each one at the top of `/agents`: whose it is, where it is and what it showed last. **Stop** ends it at once. So does removing the person, signing the agent out or choosing **Require my approval**.
+- Known limit: a page can lead to another port of a public address than the usual ones. Your own network stays closed to it.
+- With a Sonde of your own, `ZACK_WEB_BROWSER=1` says that it runs a browser.
+
 What an agent searches for goes to public search engines, and a site sees the address of your server. Zack writes who searched or read, and the host of the page, into its own log, but neither the query nor the rest of the address.
 
 Some sites turn servers away, for example behind a check for bots. The agent is told so. A proxy can help there: add `SONDE_FALLBACK_PROXY=` with its address to `deploy/.env`. If the search engines turn your server away, add a key for the Brave search as `SONDE_BRAVE_API_KEY=`.
@@ -191,6 +202,7 @@ All of them are in `deploy/.env`. After a change, run `up.sh` again.
 | `RESEND_API_KEY`, `RESEND_FROM` | Sign-in email |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | Links pull requests to issues |
 | `ZACK_WEB_URL`, `ZACK_WEB_TOKEN` | [Web access](#web-access) for agents. Empty address: none |
+| `ZACK_WEB_BROWSER` | `1`: [a browser for agents](#a-browser-for-agents) as well |
 | `SONDE_FALLBACK_PROXY`, `SONDE_BRAVE_API_KEY` | Help where sites or search engines turn the server away |
 
 **Your own Postgres.** `up.sh` always starts its own. To use another one, run the image yourself with what [`compose.yml`](../deploy/compose.yml) gives to `zack`. Set `MIGRATION_DATABASE_URL` to the login that owns the database and `DATABASE_URL` to one that is a member of `zack_runtime`, because row security applies to the second one. The database needs the extensions `vector`, `pgcrypto` and `pg_trgm`. `backup.sh` and `restore.sh` do not work with it.

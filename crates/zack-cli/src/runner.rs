@@ -3,7 +3,7 @@
 //! What a person allowed is asked before every step, and every step is on the disk before it
 //! happens. docs/RUNNER.md says who can say yes and what can go wrong.
 use crate::{
-    asks::{Ask, Asks, Out, Role},
+    asks::{Ask, Asks, Out, Role, Span},
     bridge::Posted,
     client::Client,
     connect::open_browser,
@@ -16,6 +16,7 @@ use crate::{
     os,
     profile::Store,
     seat::{self, Host, Seat},
+    talk,
     terms::Allowed,
     wake::{self, Waker},
 };
@@ -27,15 +28,20 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, watch};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+};
 use zack_proto::{
     ErrorCode, Id, Presence, Time,
-    runner::{Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Task, Work},
+    runner::{
+        Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Said, Talk, Task, Work,
+    },
 };
 
 const ROUTE: &str = "/api/v1/runner";
@@ -58,6 +64,13 @@ const SAID: &str = "said.jsonl";
 /// How often a client at work is looked at, and the server when no hint came.
 const LOOK: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
+/// How often the course of a session at work goes to the server, and how long that may take.
+const SPEAK: Duration = Duration::from_secs(120);
+/// While it waits for an answer nothing new is said. Looking costs a process with OpenCode.
+const SILENT: Duration = Duration::from_secs(600);
+const SPOKEN: Duration = Duration::from_secs(30);
+/// Nobody waits longer than this for a conversation when the issue goes.
+const LAST_WORDS: Duration = Duration::from_secs(3);
 const NOT_HERE: &str = "you did not allow this folder here";
 /// Its client was gone before anything of it could be seen.
 const NOT_BEGUN: &str = "It did not start: its client ended before it began.";
@@ -130,6 +143,9 @@ pub(crate) struct Run {
     /// Who had it before, and with which files it goes on.
     #[serde(default)]
     handed: Option<Handed>,
+    /// What was said and done on it before.
+    #[serde(default)]
+    talk: Option<Talk>,
     /// How the server knows this very claim. One from before that has none.
     #[serde(default)]
     claim: Option<String>,
@@ -199,6 +215,10 @@ impl Run {
         if !noted {
             said += " The notes are older than the last work.";
         }
+        said += &format!(" {}", spoken(self.talk.as_ref()));
+        if self.talk.as_ref().is_some_and(|talk| !talk.open) {
+            said += " It opens when the person there says yes.";
+        }
         Some(said)
     }
     /// Whether a person still allows it in the folder it was given for.
@@ -218,6 +238,12 @@ pub struct Runner {
     place: Dir,
     /// The client ended, and whether it said that all went well.
     ended: Arc<Notify>,
+    /// When the course of which session went to the server, and what it was.
+    spoke: Arc<Mutex<Option<(Instant, String)>>>,
+    /// The course that is on its way. It goes beside everything else, so nothing waits for it.
+    speaking: Mutex<Option<JoinHandle<Option<Spoken>>>>,
+    /// It waited for an answer when that was sent, and has not been at work since.
+    silent: AtomicBool,
     fine: Arc<AtomicBool>,
 }
 /// The project that a person names on the command line.
@@ -246,6 +272,9 @@ impl Runner {
             client,
             waker,
             ended: Default::default(),
+            spoke: Default::default(),
+            speaking: Default::default(),
+            silent: Default::default(),
             fine: Default::default(),
         })
     }
@@ -350,6 +379,10 @@ impl Runner {
             self.arrived(run).await?;
         }
         if state == Some(Presence::Working) && !news && !held {
+            self.silent.store(false, Relaxed);
+            if let Some(run) = run.filter(|run| run.told && !self.spoke_within(SPEAK)) {
+                self.speak(run.issue, &run.seat);
+            }
             return Ok(LOOK);
         }
         let consent: Consent = load(&self.dir, CONSENT)?.unwrap_or_default();
@@ -416,6 +449,7 @@ impl Runner {
             prepared: false,
             client: None,
             handed: task.handed.clone(),
+            talk: task.talk.clone(),
             claim: work.hands_over.then(|| claim.clone()),
             branch: None,
             since: None,
@@ -444,10 +478,17 @@ impl Runner {
             // It was handed in, never begun, or a person or another computer has it now.
             end(self.client.store(), &run).await?;
             if known.is_some_and(|k| matches!(&*k.status, "in_review" | "done")) {
+                self.speak(run.issue, &run.seat);
                 self.settle(&run).await?;
             }
             return self.over();
         };
+        // A turn is over. If this computer breaks tomorrow, what was said is not only here.
+        let new = !(self.silent.load(Relaxed) && self.spoke_within(SILENT));
+        if state != Presence::Working && run.told && run.allowed(known) && new {
+            self.speak(run.issue, &run.seat);
+        }
+        self.silent.store(state != Presence::Working, Relaxed);
         let fresh = run.client.is_none();
         let ended = self.ended(&run);
         let why: String = match state {
@@ -537,7 +578,9 @@ impl Runner {
         let asks = &self.waker.asks;
         asks.forget(run.issue);
         asks.begin(run.issue, Role::Stand, false, run.seat.clone())?;
-        asks.change(run.issue, |ask| ask.known = true)?;
+        asks.change(run.issue, |ask| {
+            (ask.known, ask.span) = (true, Some(Span::default()));
+        })?;
         Ok(LOOK)
     }
     /// The issue says what the client started from, once it did. A program that is broken gets its
@@ -828,7 +871,7 @@ impl Runner {
                     self.arrived(&mut run.clone()).await?;
                 }
                 match bare {
-                    true => self.say_left(left, None, false).await?,
+                    true => self.say_left(left, None, false, false).await?,
                     false => self.give(left, &ask, may.then_some(consent)).await?,
                 }
             }
@@ -902,28 +945,112 @@ impl Runner {
             self.card(&name, left.id, &format!("Z-{number} went on {words}"))
                 .await?;
         }
+        // Before the issue goes: after that this computer has nothing to say about it.
+        let talk = match consent {
+            Some(_) => self.last_words(left.id, &ask.seat).await,
+            None => None,
+        };
         // An agent finds the files by itself, but not that some are missing.
         if let (Some(commit), Some(branch)) = (&out.commit, &out.branch)
             && (left.person.is_some() || out.words.is_some())
         {
             let id = seat::digest(&format!("files:{}", left.run));
+            let talk = spoken(talk.as_ref());
             let body = match &out.words {
-                None => format!("All files are on the branch {branch}."),
+                None => format!("All files are on the branch {branch}. {talk}"),
                 Some(_) => format!(
-                    "Part of the files is on the branch {branch}, commit {commit}. The rest is still on the computer where this was worked on."
+                    "Part of the files is on the branch {branch}, commit {commit}. The rest is still on the computer where this was worked on. {talk}"
                 ),
             };
             let input = json!({"id":id,"issue":left.id,"body":body});
             told(self.client.call_op("issue.comment", &input, None).await)?;
         }
-        self.say_left(left, out.commit, out.noted).await
+        self.say_left(left, out.commit, out.noted, talk.is_some())
+            .await
     }
-    async fn say_left(&self, left: &Leaving, commit: Option<String>, noted: bool) -> Result<()> {
+    fn spoke_within(&self, time: Duration) -> bool {
+        let last = self.spoke.lock().ok();
+        last.is_some_and(|last| last.as_ref().is_some_and(|(at, _)| at.elapsed() < time))
+    }
+    /// Sends what was said and done about this issue so far, if nothing is on its way.
+    fn speak(&self, issue: Id, seat: &Seat) {
+        if let Ok(mut now) = self.speaking.lock()
+            && now.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            // Whoever handed it in has no note of it any more. The session began for this issue, and
+            // without a note of another one all of it is about it.
+            let asks = self.waker.asks.list().unwrap_or_default();
+            let mut asks = asks.iter().filter(|a| a.role == Role::Stand);
+            let span = match asks.clone().find(|a| a.request == issue) {
+                Some(ask) => ask.span.clone(),
+                None if asks.any(|a| a.seat.dir == seat.dir) => None,
+                None => Some(Span::default()),
+            };
+            *now = Some(self.send(issue, seat, span));
+        }
+    }
+    /// The same once more before the issue goes. `None`: what the server has is not all of it.
+    async fn last_words(&self, issue: Id, seat: &Seat) -> Option<Talk> {
+        // An older part must not arrive after this one.
+        if let Some(old) = self.speaking.lock().ok()?.take() {
+            old.abort();
+        }
+        let ask = self.waker.asks.get(issue).ok().flatten();
+        let mut send = self.send(issue, seat, ask.and_then(|ask| ask.span));
+        let sent = tokio::time::timeout(LAST_WORDS, &mut send).await;
+        if sent.is_err() {
+            send.abort();
+        }
+        let (steps, keys) = sent.ok()?.ok()??;
+        Some(Talk {
+            steps,
+            keys,
+            open: true,
+            until: None,
+        })
+    }
+    fn send(&self, issue: Id, seat: &Seat, span: Option<Span>) -> JoinHandle<Option<Spoken>> {
+        let (client, seat, last) = (self.client.clone(), seat.clone(), self.spoke.clone());
+        // Also what cannot be read is not read again at once.
+        if let Ok(mut last) = last.lock() {
+            let old = last.take().map(|last| last.1);
+            *last = Some((Instant::now(), old.unwrap_or_default()));
+        }
+        let send = async move {
+            let course = talk::of(&seat, &span?).await?;
+            let count = (course.steps.len() as i64, i64::from(course.keys));
+            let said = Said {
+                issue,
+                steps: course.steps,
+                keys: course.keys,
+            };
+            let body = serde_json::to_vec(&said).ok()?;
+            let new = seat::digest(&String::from_utf8_lossy(&body)).to_string();
+            if last.lock().ok()?.as_ref().is_some_and(|last| last.1 == new) {
+                return Some(count);
+            }
+            let target = format!("{ROUTE}/talk");
+            let sent = client.route(Method::POST, &target, &body).await;
+            let ok = sent.inspect_err(|e| eprintln!("The conversation stays here: {e}"));
+            let kept = if ok.is_ok() { new } else { String::new() };
+            *last.lock().ok()? = Some((Instant::now(), kept));
+            ok.is_ok().then_some(count)
+        };
+        tokio::spawn(async move { tokio::time::timeout(SPOKEN, send).await.ok().flatten() })
+    }
+    async fn say_left(
+        &self,
+        left: &Leaving,
+        commit: Option<String>,
+        noted: bool,
+        talk: bool,
+    ) -> Result<()> {
         let said = Left {
             issue: left.id,
             run: left.run,
             commit,
             noted,
+            talk,
         };
         let (body, target) = (json!(said).to_string(), format!("{ROUTE}/left"));
         told(
@@ -931,6 +1058,27 @@ impl Runner {
                 .route(Method::POST, &target, body.as_bytes())
                 .await,
         )
+    }
+}
+/// How many steps, and how many keys were taken out of them.
+type Spoken = (i64, i64);
+/// How much of the conversation is there, for whoever goes on.
+fn spoken(talk: Option<&Talk>) -> String {
+    let Some(talk) = talk else {
+        return "The conversation is not with it.".into();
+    };
+    let some = |n, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let keys = match talk.keys {
+        0 => String::new(),
+        keys => format!(", {} taken out", some(keys, "key")),
+    };
+    let steps = some(talk.steps, "step");
+    match &talk.until {
+        None => format!("The conversation goes along: {steps}{keys}."),
+        Some(until) => format!(
+            "The conversation goes along only up to {}: {steps}{keys}.",
+            until.format("%Y-%m-%d %H:%M UTC")
+        ),
     }
 }
 /// What of the folder does not go over.
@@ -1257,12 +1405,18 @@ fn prompt(run: &Run) -> String {
         .origin()
         .map(|from| format!("{from} Its Stand says how far that is. "))
         .unwrap_or_default();
+    let talk = match run.talk {
+        Some(Talk { open: true, .. }) => {
+            "What was said and done before is in talk.read: read it before you begin. "
+        }
+        _ => "",
+    };
     let commit = match run.seat.host {
         Host::Claude => "Commit there.",
         _ => "Leave your changes uncommitted, Zack commits them when you hand in.",
     };
     format!(
-        "Zack: a person gave you issue Z-{number} (issue:{id}) and is not here. {from}Read it with issue.get, with its comments. \
+        "Zack: a person gave you issue Z-{number} (issue:{id}) and is not here. {from}Read it with issue.get, with its comments. {talk}\
 This folder is a git worktree on branch {branch}, only for this issue. {commit} Do not merge, push or release. \
 If you need a decision, ask with request.ask on this issue and end your turn: the answer wakes you. \
 When it is done, hand it in with issue.transition to in_review and evidence. \
@@ -1461,6 +1615,7 @@ mod tests {
             client: None,
             mark: None,
             handed: None,
+            talk: None,
             claim: None,
             branch: None,
             since: None,

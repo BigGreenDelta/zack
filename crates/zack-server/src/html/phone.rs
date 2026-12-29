@@ -172,7 +172,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                 _ => (FIND.into(), ""),
             };
             Item {
-                href: path,
+                href: Some(path),
                 title: hit.title.clone(),
                 detail: hit.excerpt.replace("**", ""),
                 from_agent: None,
@@ -182,6 +182,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                         t!("phone.related", to_lowercase = zack_i18n::lower(chip))
                     }
                 },
+                until: None,
             }
         },
     ))
@@ -409,7 +410,7 @@ pub(super) async fn write(
     api::run(app, caller, op, input, Some(key), deadline, source).await
 }
 /// The id of what this form creates.
-fn born(form: &Form) -> Id {
+pub(super) fn born(form: &Form) -> Id {
     let digest = sha256(format!("born {}", form.csrf).as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("32 bytes")).into_uuid()
 }

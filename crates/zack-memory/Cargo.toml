@@ -14,7 +14,7 @@ tracing.workspace = true
 
 sha2.workspace = true
 hex.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
-uuid.workspace = true
 tokio.workspace = true

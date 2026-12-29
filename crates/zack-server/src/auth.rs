@@ -114,7 +114,7 @@ pub fn needs(input: &Input) -> Needs {
         Input::KeySsh(v) if v.verified => Needs::Browser,
         Input::RequestAnswer(v) => match v.reply {
             Reply::Progress { .. } => Needs::Rights,
-            Reply::ReleaseWithKey { .. } | Reply::Allow {} => Needs::Browser,
+            Reply::ReleaseWithKey { .. } | Reply::Allow { .. } => Needs::Browser,
             _ => Needs::Person,
         },
         Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
@@ -123,6 +123,16 @@ pub fn needs(input: &Input) -> Needs {
         // One names who approves, the other is the key.
         Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
         _ => Needs::Rights,
+    }
+}
+/// Whether this lets somebody have or do something that they could not before. A no is none.
+pub fn is_yes(input: &Input) -> bool {
+    match input {
+        Input::ProposalResolve(v) => v.decision == Review::Approve,
+        Input::KeyRevoke(_) => false,
+        Input::KeyGrant(v) => v.decision == Review::Approve,
+        Input::KeyExtend(_) | Input::KeyCollection(_) | Input::KeySet(_) => true,
+        input => needs(input) != Needs::Rights,
     }
 }
 /// A verified identity. `principal.private` is set by a bound proof, and by the page that takes
@@ -144,6 +154,27 @@ pub struct Caller {
     scopes: Vec<String>,
 }
 impl Caller {
+    #[cfg(test)]
+    pub(crate) fn of_a_test(actor: Id) -> Self {
+        Self {
+            principal: Principal {
+                workspace: Id::nil(),
+                actor,
+                connection: Id::new_v4(),
+                private: false,
+            },
+            via: Via::Cookie,
+            human: true,
+            admin: false,
+            name: "mara".into(),
+            of: None,
+            epoch: 0,
+            head: 0,
+            family: None,
+            expires_at: None,
+            scopes: Vec::new(),
+        }
+    }
     pub fn owner(&self) -> Owner {
         Owner {
             workspace: self.principal.workspace,
@@ -184,6 +215,10 @@ impl Caller {
     }
     pub fn reads(&self) -> bool {
         self.via != Via::Bearer || self.scopes.iter().any(|s| s == "read")
+    }
+    /// It may change something. The same scope as for an operation that does.
+    pub fn writes(&self) -> bool {
+        self.via != Via::Bearer || self.scopes.iter().any(|s| s == "write")
     }
     /// Scopes narrow a connection. They never add to the actor's own rights.
     pub fn permits(&self, op: &Operation) -> bool {
@@ -1200,5 +1235,34 @@ mod tests {
             "claude-on-leo-s-macbook"
         );
         assert_eq!(handle("—"), "zack");
+    }
+    /// Every kind of decision that a person takes over the wire. Whoever adds one says here which it is.
+    #[test]
+    fn a_yes_is_told_from_a_no() {
+        use serde_json::json;
+        let id = "00000000-0000-0000-0000-000000000001";
+        let is_yes = |name: &str, rest: serde_json::Value| {
+            let mut input = json!({"id":id,"expected":"1"});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(rest.as_object().unwrap().clone());
+            let operation = zack_proto::OPERATIONS.iter().find(|op| op.name == name);
+            let input = operation.unwrap().parse(input.to_string().as_bytes(), true);
+            super::is_yes(&input.unwrap_or_else(|e| panic!("{name}: {e:?}")))
+        };
+        for (decision, yes) in [("approve", true), ("reject", false)] {
+            let decided = json!({"decision":decision});
+            assert_eq!(is_yes("proposal.resolve", decided), yes, "{decision}");
+        }
+        assert!(is_yes(
+            "request.answer",
+            json!({"reply":{"type":"release_without_key"}})
+        ));
+        assert!(is_yes(
+            "key.extend",
+            json!({"target":{"actor":id,"connection":id}})
+        ));
+        assert!(!is_yes("key.revoke", json!({})));
     }
 }

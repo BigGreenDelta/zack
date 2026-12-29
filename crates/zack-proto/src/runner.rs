@@ -53,6 +53,9 @@ pub struct Left {
     pub commit: Option<String>,
     /// Its session wrote down where it stands.
     pub noted: bool,
+    /// The server has all that was said until now.
+    #[serde(default)]
+    pub talk: bool,
 }
 /// The client of this claim is at work.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,6 +64,15 @@ pub struct Arrived {
     pub issue: Id,
     pub claim: String,
 }
+/// What the session of an agent has said and done so far on an issue.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Said {
+    pub issue: Id,
+    pub steps: Vec<crate::dto::Step>,
+    /// How many keys were taken out of it.
+    pub keys: u32,
+}
 /// Who worked on it before, and the files to go on with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Handed {
@@ -68,6 +80,17 @@ pub struct Handed {
     /// Its notes are as new as its work.
     pub noted: bool,
     pub files: Option<Files>,
+}
+/// What was said and done on an issue before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Talk {
+    pub steps: i64,
+    pub keys: i64,
+    /// This agent may read it. Otherwise the person it came from was asked.
+    pub open: bool,
+    /// What was said after this is not in it.
+    #[serde(default)]
+    pub until: Option<Time>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Files {
@@ -85,6 +108,8 @@ pub struct Task {
     pub folder: String,
     #[serde(default)]
     pub handed: Option<Handed>,
+    #[serde(default)]
+    pub talk: Option<Talk>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Known {

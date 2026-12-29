@@ -89,6 +89,41 @@ async fn contacts_reach_a_project_that_is_no_product() {
     let anna = anna.unwrap().id.clone();
     ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
 
+    // Help for this contact, in its menu and once in Cmd K, on the page for exactly this one. Offline there is none.
+    ui.state
+        .apply(Act::Contact(ContactAct::MoreMenu(anna.clone())));
+    let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
+        panic!("no menu");
+    };
+    assert!(menu.items.iter().any(|i| i.text == "Help a customer"));
+    ui.state.apply(Act::Close);
+    ui.state.apply(Act::Palette);
+    ui.state.query = rune::TextEdit::new("help a customer");
+    let found: Vec<_> = ui.state.results().into_iter().flatten().collect();
+    let mut helps = found.iter().filter(|i| i.text == "Help a customer");
+    let (Some(help), None) = (helps.next(), helps.next()) else {
+        panic!("{:?}", found.iter().map(|i| &i.text).collect::<Vec<_>>());
+    };
+    assert!(matches!(&help.act, Act::Help(id) if *id == anna));
+    let id = ui
+        .state
+        .db
+        .contact(&anna)
+        .unwrap()
+        .remote
+        .clone()
+        .unwrap()
+        .id;
+    let page = format!("{}/help?contact={id}", stack.origin);
+    assert_eq!(ui.state.help_page(&anna), Some(page));
+    let page = format!("{}/help", stack.origin);
+    assert_eq!(ui.state.help_page(""), Some(page));
+    ui.state.offline = true;
+    assert_eq!(ui.state.help_page(&anna), None);
+    ui.state.offline = false;
+    ui.state.apply(Act::Close);
+    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+
     // The next step becomes an issue, here without a side.
     ui.state.contacts.step.text = "Send the offer tomorrow".into();
     act!(

@@ -1877,7 +1877,7 @@ pub fn team(s: &State) -> El {
             .child(txt(t!("agents.connect_an_agent"), MEDIUM, t.ink))
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 // The other half of that screen shows keys.
-                on(Act::VaultTab(false))(s, tx);
+                on(Act::AgentTab(AgentTab::Agents))(s, tx);
                 on(Act::Go(Screen::Agents))(s, tx);
             });
         held = held
@@ -1944,9 +1944,9 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         ToastAct::Vault => {
             let open = micro(
                 t,
-                t!("inbox.open_vault"),
-                t!("inbox.open_vault").into(),
-                Act::OpenVault,
+                t!("access.open_access"),
+                t!("access.open_access").into(),
+                Act::AccessTab(AccessTab::List),
             );
             e.pr(11.0).gap(12.0).child(open)
         }

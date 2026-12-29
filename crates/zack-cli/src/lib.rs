@@ -2,6 +2,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod adapters;
+pub mod agent;
 pub mod argv;
 pub mod asks;
 pub mod bridge;
@@ -31,10 +32,14 @@ pub mod profile;
 pub mod proof;
 pub mod receipt;
 pub mod report;
+pub mod road;
 pub mod runner;
+pub mod screen;
 pub mod seat;
 pub mod setup;
+pub mod share;
 pub mod t3;
+mod talk;
 pub mod terms;
 pub mod tidy;
 pub mod time;
@@ -99,6 +104,11 @@ pub enum Command {
         #[arg(long)]
         no_t3: bool,
     },
+    /// Your own agent, on this computer or with its hands on another one.
+    Agent(agent::Args),
+    /// The other end of `zack agent --on`: one session over stdin and stdout.
+    #[command(hide = true)]
+    Hands(Hands),
     /// Check the setup on this computer and repair it.
     Doctor,
     /// Sign this computer out and remove Zack from every agent client.
@@ -156,6 +166,42 @@ pub enum Command {
     /// Claude Code runs this when it asks its person something.
     #[command(hide = true)]
     Hook,
+    /// Your computers reach each other: ssh web-2.zack
+    Computer {
+        #[command(subcommand)]
+        action: ComputerAction,
+    },
+    /// Let your agents see and use the screen of this computer, one job at a time.
+    Screen {
+        #[command(subcommand)]
+        action: ScreenAction,
+    },
+    /// Run a command on another one of your computers. Without a command it opens a shell.
+    On {
+        name: String,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// For `ssh`, which speaks to another computer through this.
+    #[command(hide = true)]
+    Road {
+        #[command(subcommand)]
+        action: RoadAction,
+    },
+    /// Let others read a folder of this computer. You share it in the browser and say with whom.
+    Share {
+        /// Without it, the folders that are shared from here.
+        folder: Option<PathBuf>,
+        /// The name that others see. Default: the name of the folder.
+        #[arg(long, requires = "folder")]
+        name: Option<String>,
+        /// For how many days this computer hands it out.
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=90))]
+        days: u32,
+        /// Stop sharing it from here. Without a folder it stops all of them.
+        #[arg(long, conflicts_with_all = ["name", "days"])]
+        stop: bool,
+    },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
     /// Take messages out of your own T3 Code threads into the wiki, as a suggestion only you see.
@@ -326,6 +372,27 @@ pub enum Command {
 }
 
 #[derive(Args)]
+pub struct Hands {
+    /// look or work
+    level: zack_hands::Level,
+    /// At most 8 hours.
+    #[arg(value_parser = clap::value_parser!(u64).range(1..=8 * 3600))]
+    seconds: u64,
+}
+impl Hands {
+    /// Only for whoever came through `road`, because that asked this computer and can be stopped here.
+    pub fn serve(&self) -> Result<u8> {
+        if profile::var(road::host::VISIT).is_none() {
+            return Err(Error::invalid(
+                "This works only for an agent on another computer: zack agent --on NAME",
+            ));
+        }
+        let time = Duration::from_secs(self.seconds);
+        zack_hands::stdio(zack_hands::Session::new(self.level, Some(time)))
+    }
+}
+
+#[derive(Args)]
 #[command(disable_help_flag = true)]
 pub struct OpArgs {
     /// Clap's own flag would describe the noun even when an operation is named.
@@ -375,6 +442,79 @@ pub enum RunnerAction {
         mark: String,
         lease: PathBuf,
         socket: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ComputerAction {
+    /// Add one. It prints a line for the new computer and waits for your yes.
+    Add {
+        /// Run that line there over ssh, for example root@web-2.example.com.
+        to: Option<String>,
+        /// What it is called from now on. Default: its own name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Your computers, and who is on this one now.
+    List,
+    /// The agents that work here now, for the app.
+    #[command(hide = true)]
+    Here,
+    /// Who came to this computer and where it went.
+    Log,
+    /// Let nobody in any more, here or on the named one.
+    Close { name: Option<String> },
+    /// Let the others in again. Only on this computer itself.
+    Open,
+    /// Let one in that cannot come here yet.
+    Allow { name: String },
+    /// Whether your agents may work on this computer, from your other ones. They may not at first.
+    Agents { allowed: OnOff },
+    /// Take one out and sign it out.
+    Remove { name: String },
+    /// Get the newest version, here or on the named one. If it finds no way back, the old one returns.
+    Update { name: Option<String> },
+}
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
+}
+#[derive(Subcommand)]
+pub enum ScreenAction {
+    /// Your agents may ask for this screen. Every job still needs your yes.
+    On,
+    /// No agent gets to this screen any more.
+    Off,
+    /// Your computers, and what agents do at their screens.
+    List,
+    /// See what an agent asks for, and say yes or no.
+    Allow {
+        /// The computer whose screen it is. Not needed for a single question.
+        name: Option<String>,
+        /// How long it may.
+        #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(screen::HOURS))]
+        hours: u8,
+    },
+    /// Say no.
+    No { name: Option<String> },
+    /// End what an agent does at a screen.
+    Stop { name: Option<String> },
+    #[command(hide = true)]
+    Say,
+}
+#[derive(Subcommand)]
+pub enum RoadAction {
+    To {
+        name: String,
+        /// For an agent, also when a person started it.
+        #[arg(long)]
+        agent: bool,
+    },
+    /// The second half of `computer update`, in a process of its own.
+    Renew {
+        #[arg(long, default_value_t = road::renew::PATIENCE)]
+        seconds: u64,
     },
 }
 
@@ -546,6 +686,13 @@ fn parse_env_name(text: &str) -> Result<String, String> {
     Ok(text.into())
 }
 
+/// This program, as the system finds it again. A Mac names the link that started this. Linux names the file in the app
+/// behind it.
+pub(crate) fn exe(store: &Store) -> Result<PathBuf> {
+    let file = std::env::current_exe().at("zack binary")?;
+    let link = receipt::Receipt::of(store)?.link_to(&file);
+    Ok(link.unwrap_or(file))
+}
 /// Returns the process exit status.
 pub async fn run(cli: Cli) -> Result<u8> {
     let profile = cli.profile;
@@ -563,12 +710,6 @@ pub async fn run(cli: Cli) -> Result<u8> {
             name: format!("{noun}.{}", op.action.unwrap_or_default()),
             args,
         }
-    };
-    // A Mac names the link that started this. Linux names the file in the app behind it.
-    let exe = |store: &Store| -> Result<PathBuf> {
-        let file = std::env::current_exe().at("zack binary")?;
-        let link = receipt::Receipt::of(store)?.link_to(&file);
-        Ok(link.unwrap_or(file))
     };
     match cli.command {
         Command::Connect {
@@ -599,6 +740,12 @@ pub async fn run(cli: Cli) -> Result<u8> {
             };
             connect::run(&store, options).await?;
         }
+        Command::Agent(args) => {
+            let store = Store::from_env()?;
+            let exe = exe(&store)?;
+            return agent::run(store, profile.as_deref(), &exe, args).await;
+        }
+        Command::Hands(hands) => return hands.serve(),
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -706,6 +853,72 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let profile = store.select(profile.as_deref())?;
             window::hook(store, &profile).await;
         }
+        Command::Computer { action } => {
+            let store = Store::from_env()?;
+            if matches!(action, ComputerAction::Here) {
+                return commands::print_line(&road::here::agents(&store)?.to_string()).map(|()| 0);
+            }
+            let id = store.select(profile.as_deref())?;
+            let what = match action {
+                ComputerAction::Here => return Ok(0),
+                ComputerAction::Add { to, name } => road::Do::Add { to, name },
+                ComputerAction::List => road::Do::List,
+                ComputerAction::Log => road::Do::Log,
+                ComputerAction::Close { name } => road::Do::Close(name),
+                ComputerAction::Open => road::Do::Open,
+                ComputerAction::Allow { name } => road::Do::Allow(name),
+                ComputerAction::Agents { allowed } => road::Do::Agents(allowed == OnOff::On),
+                ComputerAction::Remove { name } => road::Do::Remove(name),
+                ComputerAction::Update { name } => road::Do::Update(name),
+            };
+            road::run(&store, &id, &exe(&store)?, what).await?;
+        }
+        Command::Screen { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let what = match action {
+                ScreenAction::On => screen::Do::On,
+                ScreenAction::Off => screen::Do::Off,
+                ScreenAction::List => screen::Do::List,
+                ScreenAction::Allow { name, hours } => screen::Do::Allow { on: name, hours },
+                ScreenAction::No { name } => screen::Do::No(name),
+                ScreenAction::Stop { name } => screen::Do::Stop(name),
+                ScreenAction::Say => screen::Do::Say,
+            };
+            screen::run(&store, &id, &exe(&store)?, what).await?;
+        }
+        Command::On { name, command } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            return road::on(&store, &id, &exe(&store)?, &name, &command).await;
+        }
+        Command::Road { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let exe = exe(&store)?;
+            match action {
+                RoadAction::To { name, agent } => {
+                    match road::to(&store, &id, &exe, &name, agent).await? {}
+                }
+                RoadAction::Renew { seconds } => {
+                    let homes = adapters::Homes::from_env()?;
+                    road::renew::run(&store, &id, &exe, &homes, seconds).await?;
+                }
+            }
+        }
+        Command::Share {
+            folder,
+            name,
+            days,
+            stop,
+        } => {
+            let client = open()?;
+            commands::print_line(&match folder {
+                folder if stop => share::stop(&client, folder.as_deref())?,
+                None => share::list(&client)?,
+                Some(folder) => share::add(&client, &folder, name.as_deref(), days).await?,
+            })?;
+        }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Keep { project } => {
             commands::print_line(&keep::run(&open()?, &project).await?)?;
@@ -756,13 +969,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
                     let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
                     // It works without a sign-in, which then has nothing to leave out.
                     let (web, off) = match open() {
-                        Ok(client) if asked => {
-                            let (web, off) = tokio::join!(client.web(), client.hidden());
-                            (web == Some(true), off)
-                        }
-                        Ok(client) => (false, client.hidden().await),
-                        Err(_) => (false, vec![]),
+                        Ok(client) if asked => tokio::join!(client.web(), client.hidden()),
+                        Ok(client) => (None, client.hidden().await),
+                        Err(_) => (None, vec![]),
                     };
+                    let web = web.unwrap_or(zack_proto::WebAccess::None);
                     commands::local_ops(name, kind, output, web, &off)?
                 }
             }
@@ -975,6 +1186,9 @@ mod tests {
             "connect --switch --json",
             "connect --no-t3",
             "connect --t3",
+            "agent",
+            "agent --on far --hours 8 --look",
+            "hands look 3600",
             "doctor",
             "disconnect",
             "connect --url https://example.org",
@@ -986,6 +1200,20 @@ mod tests {
             "wait --cursor 0",
             "mcp --code --profile p",
             "--profile p daemon --foreground",
+            "computer add",
+            "computer add root@web-2.example.com --name web-2",
+            "computer close",
+            "computer close web-2",
+            "computer update web-2",
+            "screen on",
+            "screen allow",
+            "screen allow web-2 --hours 8",
+            "screen stop web-2",
+            "on web-2 -- ls -la",
+            "on web-2",
+            "road to web-2.zack",
+            "road to --agent web-2.zack",
+            "road renew --seconds 5",
             "ops --names",
             "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",
@@ -1009,6 +1237,13 @@ mod tests {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();
         }
         for args in [
+            "screen allow --hours 9",
+            "agent --hours 2",
+            "agent --on far --hours 9",
+            "hands all 3600",
+            "hands work",
+            "hands work 0",
+            "hands work 28801",
             "keys set mail/KEY plaintext",
             "keys run mail/KEY",
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env PATH -- cmd",

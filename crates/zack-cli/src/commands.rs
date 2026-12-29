@@ -8,9 +8,9 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, ErrorCode, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref,
-    RequestDeliverInput, Rev, Seq, WEB_READ, WEB_SEARCH, callable, card::spelled_json, offered,
-    parts::Part, web_operation,
+    Brief, Delivery, ErrorCode, HELP_LOOK, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref,
+    RequestDeliverInput, Rev, SCREEN_LIST, SCREEN_USE, Seq, WEB_BROWSE, WEB_READ, WEB_SEARCH,
+    WebAccess, callable, card::spelled_json, offered, parts::Part, web_operation,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -307,7 +307,7 @@ pub fn local_ops(
     name: Option<&str>,
     kind: Option<Kind>,
     output: bool,
-    web: bool,
+    web: WebAccess,
     off: &[Part],
 ) -> Result<()> {
     if let Some(name) = name {
@@ -327,6 +327,12 @@ fn unknown(name: &str) -> Error {
     if name == KEY_CALL {
         return Error::invalid("Use zack keys call. Run zack keys call --help.");
     }
+    if [SCREEN_LIST, SCREEN_USE].contains(&name) {
+        return Error::invalid("Agents use it over MCP. For a person there is zack screen.");
+    }
+    if name == HELP_LOOK {
+        return Error::invalid("help.look answers with a picture. Use the tool zack_read.");
+    }
     Error::invalid(format!(
         "Unknown operation {name:?}. Run zack ops for the list."
     ))
@@ -336,7 +342,8 @@ pub fn asks_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h" | "help")
 }
 fn verbs(noun: &str) -> impl Iterator<Item = (&'static str, &'static zack_proto::Operation)> {
-    let web = [WEB_SEARCH, WEB_READ].into_iter().filter_map(web_operation);
+    let web = [WEB_SEARCH, WEB_READ, WEB_BROWSE];
+    let web = web.into_iter().filter_map(web_operation);
     OPERATIONS
         .iter()
         .chain(web)
@@ -558,7 +565,7 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
         }
     }
     if let Some(raw) = positional {
-        let name = ["ref", "query", "url", "id", "page", "parent"]
+        let name = ["act", "ref", "query", "url", "id", "page", "parent"]
             .into_iter()
             .find(|n| fields.property(n).is_some())
             .ok_or_else(|| Error::invalid(format!("Unexpected argument {raw:?}.")))?;
@@ -708,7 +715,7 @@ mod tests {
     }
     #[test]
     fn ops_of_a_part_that_is_off_are_refused_by_name() {
-        let ask = |off: &[Part]| local_ops(Some("page.get"), None, false, false, off);
+        let ask = |off: &[Part]| local_ops(Some("page.get"), None, false, WebAccess::None, off);
         let told = ask(&[Part::Wiki]).unwrap_err().to_string();
         assert!(
             told.contains("Wiki is switched off in this workspace."),
@@ -786,7 +793,7 @@ mod tests {
     }
     #[test]
     fn usage_covers_every_operation() {
-        for op in offered(true) {
+        for op in offered(WebAccess::Browses) {
             assert!(usage(op).contains("--json"), "{}", op.name);
         }
     }

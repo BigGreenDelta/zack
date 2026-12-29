@@ -7,9 +7,24 @@ use std::{
     ptr::null,
 };
 use windows_sys::Win32::System::Console::{
-    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, GetConsoleMode, ReadConsoleW, SetConsoleMode,
+    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, FlushConsoleInputBuffer, GetConsoleMode, ReadConsoleW,
+    SetConsoleMode,
 };
 use zeroize::Zeroizing;
+
+/// The console of whoever started this, also where the input is something else. What was typed before
+/// this moment answers no question that comes after it.
+pub fn person() -> Option<File> {
+    let input = File::options().read(true).write(true).open("CONIN$").ok()?;
+    // SAFETY: the handle is open.
+    (unsafe { FlushConsoleInputBuffer(input.as_raw_handle()) } != 0).then_some(input)
+}
+
+/// Whether a process has a terminal, where a person could sit. This system tells only whether it has a
+/// console, and one without a window counts there too.
+pub fn has_terminal(_: u32) -> Option<bool> {
+    None
+}
 
 /// Shows it again when it is dropped.
 pub struct Terminal {
