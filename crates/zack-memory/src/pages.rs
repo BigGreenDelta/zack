@@ -272,6 +272,19 @@ pub async fn save_with_grant(
         viewer.actor
     };
     let evidence = match &input.evidence {
+        Some(
+            evidence @ Proof {
+                source_ref: Ref::Object { kind, id },
+                ..
+            },
+        ) if kind == "saved" => {
+            nonblank(&evidence.note)?;
+            let quote = crate::saved::verify(tx, viewer, *id, evidence.quote.as_deref()).await?;
+            Some(Proof {
+                quote,
+                ..evidence.clone()
+            })
+        }
         Some(evidence) => Some(verify(tx, viewer, evidence, input.scope == Scope::Private).await?),
         None => None,
     };
@@ -608,7 +621,7 @@ pub async fn history(
     // Older forms of a reference the migration could not resolve name no record, so they stay out.
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT v.rev,v.title,v.slug,v.markdown,v.author_id,v.created_at,
-            CASE WHEN v.evidence IS NULL THEN NULL WHEN {} THEN v.evidence END,v.review
+            CASE WHEN v.evidence IS NULL THEN NULL WHEN v.evidence->>'source_ref' LIKE 'saved:%' OR {} THEN v.evidence END,v.review
          FROM page_versions v WHERE v.workspace_id=$1 AND v.page_id=$3 AND (v.scope='workspace' OR v.owner_id=$2)
             AND ($4::bigint IS NULL OR v.rev<$4)
          ORDER BY v.rev DESC LIMIT $5",
@@ -623,7 +636,7 @@ pub async fn history(
     .await
     .map_err(db)?;
     let more = rows.len() > size;
-    let items = rows
+    let mut items = rows
         .into_iter()
         .take(size)
         .map(
@@ -642,6 +655,9 @@ pub async fn history(
             },
         )
         .collect::<Result<Vec<_>, ErrorCode>>()?;
+    for version in &mut items {
+        crate::saved::proof(tx, viewer, version).await?;
+    }
     Ok(List {
         cursor: items
             .last()

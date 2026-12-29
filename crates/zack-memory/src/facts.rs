@@ -1,6 +1,6 @@
 //! Temporal facts with half-open validity `[valid_from, valid_until)`.
 use crate::{
-    Tx, index,
+    Tx, index, saved,
     scope::{self, Viewer, object_ref, open},
     wire::{
         Cursor, count, db, from_micros, instant, micros, nonblank, page_size, rev, unword, word,
@@ -109,11 +109,12 @@ pub async fn list(
     .await
     .map_err(db)?;
     let more = rows.len() > size;
-    let items = rows
+    let mut items = rows
         .into_iter()
         .take(size)
         .map(fact)
         .collect::<Result<Vec<_>, _>>()?;
+    saved::citations(tx, auth, &mut items).await?;
     Ok(List {
         cursor: items.last().filter(|_| more).map(|f| {
             cursor.encode(&[
@@ -152,32 +153,44 @@ pub async fn record_with_grant(
     let viewer = &Viewer::load(tx, auth).await?;
     let caller = scope::caller(tx, viewer).await?;
     let page = scope::resolve(tx, viewer, &object_ref("page", input.page)).await?;
-    let source = scope::resolve(tx, viewer, &input.source_ref).await?;
-    // A shared page must not republish what a private source says.
     let private = scope::is_private(tx, viewer.workspace, &page).await?;
-    if !private && scope::is_private(tx, viewer.workspace, &source).await? {
-        return Err(ErrorCode::Forbidden);
-    }
     if private
         && caller.kind == ActorKind::Agent
         && !(writes_pages && caller.owner == Some(viewer.reader))
     {
         return Err(ErrorCode::Forbidden);
     }
-    if let Some(label) = &input.source {
-        nonblank(label)?;
-        if label.chars().count() > 400 {
+    let (reference, label, quote, citation) = if let Some(chat) = saved::id(&input.source_ref) {
+        // A saved title and passage are read privately from the live transcript.
+        if input.source.is_some() {
             return Err(ErrorCode::InvalidInput);
         }
-    }
-    if let Some(quote) = &input.quote {
-        nonblank(quote)?;
-        if quote.chars().count() > 4000
-            || !(source.title.contains(quote) || source.body.contains(quote))
-        {
-            return Err(ErrorCode::InvalidInput);
+        let location = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
+        (page.canonical(), None, None, Some((chat, location)))
+    } else {
+        let source = scope::resolve(tx, viewer, &input.source_ref).await?;
+        if !private && scope::is_private(tx, viewer.workspace, &source).await? {
+            return Err(ErrorCode::Forbidden);
         }
-    }
+        if let Some(label) = &input.source {
+            nonblank(label)?;
+            if label.chars().count() > 400 {
+                return Err(ErrorCode::InvalidInput);
+            }
+        }
+        if let Some(quote) = &input.quote {
+            nonblank(quote)?;
+            if quote.chars().count() > 4000
+                || !(source.title.contains(quote) || source.body.contains(quote))
+            {
+                return Err(ErrorCode::InvalidInput);
+            }
+        }
+        let label = input
+            .source
+            .unwrap_or_else(|| source.title.chars().take(400).collect());
+        (source.canonical(), Some(label), input.quote, None)
+    };
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
         scope::standing("'fact'", "f.id", "$2", "$2")
@@ -210,14 +223,27 @@ pub async fn record_with_grant(
     .bind(viewer.actor)
     .bind(&input.text)
     .bind(word(input.kind))
-    .bind(source.canonical().to_string())
+    .bind(reference.to_string())
     .bind(from)
     .bind(until)
-    .bind(input.source.unwrap_or_else(|| source.title.chars().take(400).collect()))
-    .bind(input.quote)
+    .bind(label)
+    .bind(quote)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    if let Some((chat, location)) = citation {
+        sqlx::query(
+            "INSERT INTO saved_citations(workspace_id,fact_id,chat_id,location)
+                     VALUES($1,$2,$3,$4)",
+        )
+        .bind(viewer.workspace)
+        .bind(id)
+        .bind(chat)
+        .bind(location)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
     for id in old.into_iter().chain([id]) {
         index::refresh(tx, viewer.workspace, EntityKind::Fact, id).await?;
     }

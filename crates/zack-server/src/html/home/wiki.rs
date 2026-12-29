@@ -10,6 +10,7 @@ fn citation(
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
     let path = match &fact.source_ref {
+        Ref::Object { kind, id } if kind == "saved" => Some(format!("/wiki/saved/{id}")),
         Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
         Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
         Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),

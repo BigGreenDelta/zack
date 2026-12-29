@@ -16,6 +16,7 @@ mod phone;
 pub(crate) mod push;
 mod rooms;
 mod runner;
+mod saved;
 mod ssh;
 mod tools;
 
@@ -123,6 +124,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/", routing::get(home::home).post(home::home_post))
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
+        .route("/saved/{id}/{action}", routing::post(saved::change))
         .merge(people::routes())
         .merge(tools::routes())
         .merge(folders::routes())
@@ -371,6 +373,7 @@ fn failed(code: ErrorCode) -> Response {
         return notice(403, t!("screens.driven"), t!("screens.driven_next"));
     }
     let (title, body) = match code {
+        ErrorCode::CursorExpired => (t!("saved.expired"), t!("saved.fresh")),
         ErrorCode::RateLimited => (
             t!("html.too_many_attempts"),
             t!("html.wait_a_few_minutes_then"),

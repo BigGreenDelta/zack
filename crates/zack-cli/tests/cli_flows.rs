@@ -4,6 +4,8 @@
 #[cfg(unix)]
 #[path = "common/handover.rs"]
 mod handover;
+#[path = "cli_flows/save.rs"]
+mod save;
 #[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
@@ -2322,7 +2324,7 @@ fn base_skill_is_installed_byte_for_byte() {
             .iter()
             .filter(|r| r.outcome == Outcome::Installed)
             .count(),
-        2
+        6
     );
     assert!(
         reports
@@ -2335,13 +2337,29 @@ fn base_skill_is_installed_byte_for_byte() {
         let bytes = fs::read(path).unwrap();
         assert_eq!(bytes, zack_proto::BASE_SKILL_MD.as_bytes());
     }
+    for name in ["save", "save-asap"] {
+        for client in [".claude", ".codex"] {
+            let path = home
+                .0
+                .join(client)
+                .join("skills")
+                .join(name)
+                .join("SKILL.md");
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/agents/skills")
+                .join(name)
+                .join("SKILL.md");
+            assert_eq!(fs::read(path).unwrap(), fs::read(source).unwrap());
+        }
+        assert!(!home.0.join(".gemini/config/skills").join(name).exists());
+    }
     let again = install_skills(&homes, &bench.store);
     assert_eq!(
         again
             .iter()
             .filter(|r| r.outcome == Outcome::Unchanged)
             .count(),
-        2
+        6
     );
     // A copy the user edited after installation is theirs.
     fs::write(&claude, "edited").unwrap();
@@ -3988,6 +4006,7 @@ async fn ops_names_all_and_explains_one() {
             "request.stop",
             "key.revoke",
             "key.receive",
+            "saved.delete",
             "key.call",
             "screen.use",
         ]

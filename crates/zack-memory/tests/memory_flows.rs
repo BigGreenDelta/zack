@@ -2092,14 +2092,15 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     .execute(&pool)
     .await
     .unwrap();
-    // Today's reader also needs these indexes and nullable columns.
-    // The pre-0008 audience must still come from 0007.
+    // Exercise today's writer on both sides of 0008. Install the derived indexes
+    // and private citation tables here so the pre-0008 audience still comes from 0007.
     for file in [
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
         "9004_page_review.sql",
         "9008_russian_search.sql",
+        "9011_saved_chats.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)
@@ -2240,7 +2241,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         2
     );
     // The three that stand in for the hours have no rule of their own.
-    assert_eq!(tables(&pool).await, (51, 48));
+    assert_eq!(tables(&pool).await, (54, 51));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();

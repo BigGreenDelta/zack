@@ -367,8 +367,10 @@ pub const KNOWS: &str = "x-zack-knows";
 pub const COMMENT_EDIT: &str = "comment-edit";
 /// Page checks and fact citations.
 pub const PAGE_REVIEW: &str = "page-review";
+/// Saved chats and the same citation fields as page checks.
+pub const SAVED_CHATS: &str = "saved-chats";
 /// The newest addition, for the CLI's update hint.
-pub const NEWEST: &str = PAGE_REVIEW;
+pub const NEWEST: &str = SAVED_CHATS;
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -473,13 +475,14 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
     ),
     (
         PAGE_REVIEW,
-        &[
-            (
-                &["page.get", "page.history", "page.save", "row.page"],
-                &["review"],
-            ),
-            (&["fact.", "row.fact"], &["source", "quote"]),
-        ],
+        &[(
+            &["page.get", "page.history", "page.save", "row.page"],
+            &["review"],
+        )],
+    ),
+    (
+        SAVED_CHATS,
+        &[(&["fact.", "row.fact"], &["source", "quote"])],
     ),
 ];
 /// What this version knows, for that header.
@@ -500,7 +503,9 @@ pub fn unknown_fields(place: &str, known: &str) -> Vec<&'static str> {
     };
     ADDITIONS
         .iter()
-        .filter(|(name, _)| !names(known, name))
+        .filter(|(name, _)| {
+            !(names(known, name) || *name == SAVED_CHATS && names(known, PAGE_REVIEW))
+        })
         .flat_map(|(_, all)| *all)
         .filter(|(places, _)| places.iter().any(fits))
         .flat_map(|(_, fields)| fields.iter().copied())

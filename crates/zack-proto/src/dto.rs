@@ -91,6 +91,9 @@ macro_rules! record {
         record! { @ $head { $($done)* $(#[$at])* pub $name: $type, } $($rest)* }
     };
 }
+mod saved;
+pub use saved::*;
+
 /// Takes back the `null` that schemars adds to the schema of an `Option`.
 fn never_null(schema: &mut schemars::Schema) {
     use serde_json::Value;
@@ -2730,11 +2733,12 @@ record! {
         #[serde(deserialize_with = "text::<_, 4000>")]
         #[schemars(length(max = 4000))]
         pub text: String,
+        /// Use saved:<id> to cite a private chat as its owner. Only you see the citation.
         pub source_ref: Ref,
-        /// A short label for the source. Defaults to its title when recorded.
+        /// A short label for an ordinary source. A saved chat supplies its own title.
         #[schemars(length(min = 1, max = 400))]
         pub source: Option<String>,
-        /// Exact words from the source title or text.
+        /// Words from the title or text, or a passage in a saved chat.
         #[schemars(length(min = 1, max = 4000))]
         pub quote: Option<String>,
         pub valid_from: Time,

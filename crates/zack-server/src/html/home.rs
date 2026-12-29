@@ -480,7 +480,7 @@ pub(super) fn ago(at: Time) -> String {
     }
 }
 /// `Dec 27, 2026` as the reader writes it.
-fn day(at: Time) -> String {
+pub(super) fn day(at: Time) -> String {
     worded(&at.format("%b %-d, %Y").to_string()).into_owned()
 }
 /// How far a time is that comes. A page without a script does not know the clock of its reader.
@@ -863,7 +863,7 @@ pub(super) async fn pages(
 ) -> Result<String, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
     let rows = sqlx::query(&format!(
-        "SELECT p.slug,p.title,p.scope,count(*) OVER () AS total,
+        "SELECT p.id,p.slug,p.title,p.scope,count(*) OVER () AS total,
                 CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                   AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
          FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
@@ -881,8 +881,11 @@ pub(super) async fn pages(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(paged(&rows, show, from, |row| Item {
-        href: Some(format!("/wiki/{}", row.get::<&str, _>("name"))),
+    let pages = paged(&rows, show, from, |row| Item {
+        href: Some(match row.get::<&str, _>("name") {
+            slug if saved::address(slug).is_some() => format!("/wiki/{}", row.get::<Id, _>("id")),
+            slug => format!("/wiki/{slug}"),
+        }),
         title: row.get("title"),
         detail: row.get("slug"),
         from_agent: None,
@@ -891,7 +894,11 @@ pub(super) async fn pages(
             _ => t!("home.shared").into(),
         },
         until: None,
-    }))
+    });
+    Ok(format!(
+        r#"<a href="/wiki/saved">{}</a>{pages}"#,
+        t!("saved.chats")
+    ))
 }
 
 // Issues and pages
@@ -983,7 +990,15 @@ pub(super) async fn wiki(
                 let kept = t!("company.off_is_kept");
                 Ok(notice(403, t!("company.wiki_is_off"), kept))
             }
-            Some(caller) => wiki_page(&app, &caller, slug, all(&parts)).await,
+            Some(caller) => {
+                if let Some(address) = saved::address(&slug) {
+                    match saved::show(&app, &caller, address, &parts).await {
+                        Err(ErrorCode::NotFound) => (),
+                        result => return result,
+                    }
+                }
+                wiki_page(&app, &caller, slug, all(&parts)).await
+            }
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
     };

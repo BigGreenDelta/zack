@@ -120,7 +120,8 @@ pub fn needs(input: &Input) -> Needs {
         Input::KeyGrant(_)
         | Input::KeyRevoke(_)
         | Input::ProposalResolve(_)
-        | Input::PageReview(_) => Needs::Person,
+        | Input::PageReview(_)
+        | Input::SavedDelete(_) => Needs::Person,
         // The house rules are orders to every agent.
         Input::PageSave(v) if House::reserved(&v.slug) => Needs::Person,
         // One names who approves, the other is the key.
