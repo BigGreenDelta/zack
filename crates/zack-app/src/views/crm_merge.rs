@@ -51,7 +51,7 @@ pub(super) fn already(s: &State, r: &RecordId) -> Option<El> {
     let t = &s.t;
     let found = s.db.record_name(r)?.to_owned();
     let words = t!("crm_bring.already", name = found);
-    let open = ghost(t, t!("actions.open"), t.ink, Act::Crm(CrmAct::Peek(r.clone())));
+    let open = ghost(t, t!("actions.open"), t.ink, Act::Crm(CrmAct::Open(r.clone())));
     Some(
         row()
             .key("crm-already")

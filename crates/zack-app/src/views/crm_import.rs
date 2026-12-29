@@ -349,7 +349,7 @@ fn by_key(s: &State) -> El {
             t!("crm_bring.store_key"),
             vec![copy(s, HOST), open_keys, chosen],
         ))
-        .child(row().child(go))
+        .child(row().child(go.key("bring-look-key")))
         .child(para(t!("crm_bring.key_stays"), META, t.ink3))
 }
 fn by_files(s: &State) -> El {
@@ -398,7 +398,13 @@ fn by_files(s: &State) -> El {
         .child(para(t!("crm_bring.export_how"), BODY, t.ink))
         .child(zone)
         .children((!here.files.is_empty()).then(|| col().children(files)))
-        .child(row().gap(10.0).items_center().child(go).children(sending))
+        .child(
+            row()
+                .gap(10.0)
+                .items_center()
+                .child(go.key("bring-look-files"))
+                .children(sending),
+        )
 }
 fn file(s: &State, n: usize, f: &Table) -> El {
     let t = &s.t;

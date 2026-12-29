@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use zack_proto::crm_columns::{self, Goes};
 use zack_proto::{
-    Collection, ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep, KeyRef,
+    ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep, KeyRef,
     csv,
 };
 
@@ -83,7 +83,6 @@ pub struct Table {
 }
 /// The lines of the files on their way, one request after the other.
 struct Upload {
-    run: Id,
     all: Vec<Value>,
     next: usize,
 }
@@ -593,8 +592,7 @@ fn look(s: &mut State, source: ImportSource) {
             if all.is_empty() || here.files.iter().any(|f| f.of.is_none()) {
                 return;
             }
-            let (run, next) = (id, 0);
-            here.upload = Some(Upload { run, all, next });
+            here.upload = Some(Upload { all, next: 0 });
         }
     }
     if let Some(start) = start.as_object_mut() {
@@ -673,11 +671,12 @@ fn heard(s: &mut State, sent: Sent, said: Result<Value, No>) {
         Err(no) => return refused(s, sent, no),
     };
     if sent.want == Want::Keys {
-        let all = value["items"].as_array().cloned().unwrap_or_default();
-        let all = all
-            .into_iter()
-            .filter_map(|c| serde_json::from_value::<Collection>(c).ok());
-        let mut keys: Vec<KeyRef> = all.flat_map(|c| c.keys).map(|k| k.key_ref).collect();
+        // Only the names count here, so a newer server with more to say changes nothing.
+        let collections = value["items"].as_array().into_iter().flatten();
+        let all = collections.flat_map(|c| c["keys"].as_array().into_iter().flatten());
+        let mut keys: Vec<KeyRef> = all
+            .filter_map(|k| serde_json::from_value(k["key_ref"].clone()).ok())
+            .collect();
         let hubspot = |k: &KeyRef| k.r#ref.to_string().to_lowercase().contains("hubspot");
         keys.sort_by_key(|k| (!hubspot(k), k.r#ref.to_string()));
         let here = &mut s.crm.import;

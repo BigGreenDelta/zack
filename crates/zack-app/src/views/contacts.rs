@@ -9,6 +9,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::sound::Sound;
+use crate::state::crm_merge;
 use crate::state::contacts::{ContactAct, read_step, step_title};
 use crate::state::voice::Place;
 use crate::state::{Act, State, wiki_links};
@@ -121,7 +122,10 @@ fn add_line(s: &State, width: f32) -> El {
     } else if !s.contacts.add.focused {
         e = e.children(caps(t, "N", false));
     }
-    e
+    // Somebody may be writing down a person who is there.
+    let there = crm_merge::already_typed(&s.db, &s.contacts.add.text).filter(|_| s.has_crm());
+    let there = there.and_then(|r| super::crm_merge::already(s, &r));
+    col().child(e).children(there.map(|x| x.px(16.0)))
 }
 
 // ── List and board ─────────────────────────────────────────────────────────

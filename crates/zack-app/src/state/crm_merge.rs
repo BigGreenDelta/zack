@@ -197,6 +197,13 @@ pub fn already(db: &Db, kind: CrmKind, name: &str, address: &str) -> Option<Reco
     found.map(|id| RecordId::new(kind, id))
 }
 
+/// The person with an address that stands in a typed line.
+pub fn already_typed(db: &Db, line: &str) -> Option<RecordId> {
+    let words = line.split([' ', ',', ';', '<', '>', '\t']);
+    let address = words.into_iter().find(|w| w.contains('@'))?;
+    already(db, CrmKind::Contact, "", address)
+}
+
 /// Records of the same kind as `first` that fit what is typed. Without words, the ones that look
 /// like it.
 pub fn choices(s: &State, first: &RecordId) -> Vec<RecordId> {
