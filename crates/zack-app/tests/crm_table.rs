@@ -418,7 +418,9 @@ fn a_line_adds_somebody_with_a_company() {
     let mut ui = Ui::new(Screen::Contacts);
     let before = (ui.s().db.contacts.len(), ui.s().db.companies.len());
     ui.keys("n");
+    assert!(ui.s().crm.lists.add.focused, "the caret is in the line");
     ui.keys("Vera Lind, vera@lind-moebel.example, Lind GmbH");
+    assert_eq!(ui.s().crm.lists.add.text.len(), 46);
     ui.key(Key::Enter);
     assert_eq!(
         (ui.s().db.contacts.len(), ui.s().db.companies.len()),

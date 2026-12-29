@@ -26,6 +26,7 @@ pub(crate) mod caret;
 pub mod clips;
 pub mod contacts;
 pub mod crm;
+pub mod crm_field;
 pub mod crm_import;
 pub mod crm_lists;
 pub mod crm_merge;
@@ -735,8 +736,9 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// What a change touched, the item, the writes it sent, or what was done to whole wiki pages instead.
-type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
+/// What its changes touched, one after the other, the item, the writes they sent, or what was done to
+/// whole wiki pages instead.
+type Undo = (Vec<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
@@ -1395,7 +1397,7 @@ impl State {
         self.kept = None;
         let before = self.db.changed(f);
         self.undo
-            .push((Some(before), self.item.clone(), vec![], vec![]));
+            .push((vec![before], self.item.clone(), vec![], vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -1403,6 +1405,22 @@ impl State {
         let msg = msg.into();
         if !msg.is_empty() {
             self.say(msg, ToastAct::Undo);
+        }
+    }
+    /// Everything that this changes goes back with one undo.
+    fn one_step(&mut self, f: impl FnOnce(&mut Self)) {
+        let older = std::mem::take(&mut self.undo);
+        f(self);
+        let made = std::mem::replace(&mut self.undo, older);
+        let one = made.into_iter().reduce(|mut one, next| {
+            one.0.extend(next.0);
+            one.2.extend(next.2);
+            one.3.extend(next.3);
+            one
+        });
+        self.undo.extend(one);
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
         }
     }
     #[cfg(test)]
@@ -1436,7 +1454,7 @@ impl State {
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn finally<T>(&mut self, f: impl Fn(&mut Db) -> T) -> T {
-        for b in self.undo.iter_mut().filter_map(|u| u.0.as_mut()) {
+        for b in self.undo.iter_mut().flat_map(|u| &mut u.0) {
             f(&mut b.rows);
         }
         let out = f(&mut self.db);
@@ -2339,7 +2357,7 @@ impl State {
             return;
         }
         let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
-        let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
+        let old = self.undo.iter_mut().flat_map(|step| &mut step.0);
         for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             db.quiet.retain(|q| q.id != card || q.made.is_none());
         }
@@ -2533,9 +2551,11 @@ impl State {
             live.undo(keys);
             return self.say(t!("state.undo_requested"), ToastAct::None);
         }
-        if let Some(before) = before {
+        if !before.is_empty() {
             let pages = self.db.pages.to_vec();
-            self.db.rewind(before);
+            for before in before.into_iter().rev() {
+                self.db.rewind(before);
+            }
             self.keep_pages(pages);
         }
         self.item = item;
@@ -2628,7 +2648,7 @@ impl State {
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
             for step in &mut self.undo {
-                step.0 = None;
+                step.0.clear();
             }
         }
         // What somebody types in goes away. The words are sent while Zack still knows where they
