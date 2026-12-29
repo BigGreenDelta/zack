@@ -607,7 +607,7 @@ fn view_form(s: &mut State, t: Theme) {
         st,
         ..Filter::default()
     };
-    at(s, [Act::SetFilter(filter), Do::Form(None).into()]);
+    at(s, [Act::SetFilter(filter.into()), Do::Form(None).into()]);
 }
 
 /// The open issue with two files under it.
@@ -1074,7 +1074,7 @@ pub static SCENES: &[Scene] = &[
             agent: Some(true),
             ..Filter::default()
         };
-        lists(s, Theme::Dark, [Act::SetFilter(filter)]);
+        lists(s, Theme::Dark, [Act::SetFilter(filter.into())]);
     }),
     ("lists-drag", |s| {
         lists(s, Theme::Dark, [Act::SortBy(By::Hand)]);
@@ -1120,7 +1120,7 @@ pub static SCENES: &[Scene] = &[
             customer: Some(true),
             ..Filter::default()
         };
-        for_customers(s, [Act::SetFilter(filter)]);
+        for_customers(s, [Act::SetFilter(filter.into())]);
     }),
     ("lists-views", |s| at(s, [Act::Go(Screen::Views)])),
     ("lists-views-light", |s| {

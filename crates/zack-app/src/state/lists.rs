@@ -1283,7 +1283,7 @@ impl State {
                 glyph,
                 text: text.into(),
                 on,
-                act: Act::SetFilter(x),
+                act: Act::SetFilter(x.into()),
             }
         };
         let icon = |i| Glyph::Icon(i);

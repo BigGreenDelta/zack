@@ -387,7 +387,7 @@ fn nothing_stays_marked_that_nobody_sees() {
     };
     for act in [
         Act::Fold(crate::state::lists::Group::Status(St::Todo)),
-        Act::SetFilter(high),
+        Act::SetFilter(high.into()),
         Act::Go(Screen::My),
         Act::Go(Screen::Inbox),
         Act::OpenPage("payments".into()),
@@ -1510,7 +1510,7 @@ fn a_filter_that_changes_leaves_both_ends_in_reach() {
                     draft,
                     ..Filter::default()
                 };
-                d.act(Act::SetFilter(filter));
+                d.act(Act::SetFilter(filter.into()));
                 d.rest();
                 let first = if draft { "row-n01" } else { "row-n00" };
                 d.ends(pane, first, "row-n71", &format!("drafts {draft}"));

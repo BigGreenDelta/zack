@@ -582,7 +582,7 @@ fn a_filter_narrows_the_list_and_every_part_goes_away_alone() {
     let parts = ui.s().filter_parts();
     let named: Vec<_> = parts.iter().map(|p| &*p.name).collect();
     assert_eq!(named, ["Stage: Offer", "No next step"]);
-    ui.run(Act::SetFilter(parts[1].rest.clone()));
+    ui.run(Act::SetFilter(parts[1].rest.clone().into()));
     assert_eq!(ui.rows(), offers);
     ui.run(Act::ClearFilter);
     assert_eq!((ui.rows(), ui.has("chips")), (all, false));
@@ -636,7 +636,7 @@ fn a_view_of_customers_is_saved_with_its_tab_and_its_look() {
     assert_eq!(ui.rows(), mine);
     // A change stays here until somebody saves it.
     let parts = ui.s().filter_parts();
-    ui.run(Act::SetFilter(parts[0].rest.clone()));
+    ui.run(Act::SetFilter(parts[0].rest.clone().into()));
     assert!(ui.s().strayed() && ui.has("update-view"));
     ui.run(Views::Reset(v.id.clone()).into());
     assert!(!ui.s().strayed() && ui.rows() == mine);

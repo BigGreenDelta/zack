@@ -452,7 +452,7 @@ fn the_parts_of_a_filter_combine() {
         due: Some(Soon::Overdue),
         ..Filter::default()
     };
-    s.apply(Act::SetFilter(f));
+    s.apply(Act::SetFilter(f.into()));
     assert!(!s.ordered().is_empty());
     for i in s.ordered() {
         assert!(i.prio >= 3 && ["checkout", "import"].contains(&&*i.project));
@@ -463,7 +463,7 @@ fn the_parts_of_a_filter_combine() {
     assert_eq!(parts.len(), 3);
     let few = s.ordered().len();
     for p in parts {
-        s.apply(Act::SetFilter(p.rest));
+        s.apply(Act::SetFilter(p.rest.into()));
         assert!(s.ordered().len() > few, "{}", p.name);
     }
 }
@@ -568,7 +568,7 @@ fn the_form_of_a_view_comes_back_as_it_was_left() {
     ui.run(Do::Form(None));
     assert_ne!(ui.s().lists.form.name.text, "Hot");
     ui.run(Act::CloseOverlay);
-    ui.run(Act::SetFilter(first.clone()));
+    ui.run(Act::SetFilter(first.clone().into()));
     ui.run(Do::Form(None));
     let form = &ui.s().lists.form;
     assert_eq!((&*form.name.text, form.private), ("Hot", true));
@@ -690,7 +690,7 @@ fn a_filter_of_an_agent_is_shown_and_applied() {
     s.db.issue_mut("Z-5").unwrap().sided = true;
     s.db.derive();
     let mut show = |f: Filter| {
-        s.apply(Act::SetFilter(f));
+        s.apply(Act::SetFilter(f.into()));
         assert_eq!(s.filter_parts().len(), 1);
         ids(&s).join(" ")
     };
@@ -817,7 +817,7 @@ fn sales() -> (State, [String; 2], String) {
 fn a_filter_asks_for_customers() {
     let (mut s, [firm, other], who) = sales();
     let mut asked = |f: Filter| {
-        s.apply(Act::SetFilter(f));
+        s.apply(Act::SetFilter(f.into()));
         ids(&s).join(" ")
     };
     let has = |yes| Filter {

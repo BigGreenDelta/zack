@@ -245,7 +245,7 @@ impl State {
                 _ => now.clone(),
             };
             flip(&mut new, v);
-            let act = Act::SetFilter(self.asked().with(&part, new));
+            let act = Act::SetFilter(self.asked().with(&part, new).into());
             MenuItem::new(glyph, text, act).on(on)
         });
         Some((title, items.collect()))

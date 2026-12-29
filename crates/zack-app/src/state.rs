@@ -431,7 +431,7 @@ pub enum Act {
     View(String),
     FilterMenu,
     FilterBy(u8),
-    SetFilter(Filter),
+    SetFilter(Box<Filter>),
     ClearFilter,
     SaveView,
     ProjectTab(PTab),
@@ -4699,7 +4699,7 @@ impl State {
             Act::View(id) => self.open_view(id),
             Act::FilterMenu => self.filter_menu(),
             Act::FilterBy(n) => self.filter_by(n),
-            Act::SetFilter(f) => self.set_filter(f),
+            Act::SetFilter(f) => self.set_filter(*f),
             // A saved view without its filter is another list.
             Act::ClearFilter if self.on_customers() => {
                 let tab = self.crm.lists.tab;

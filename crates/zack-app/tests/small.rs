@@ -581,12 +581,12 @@ fn every_filter_can_be_reached_beside_an_open_issue() {
             }
             let rt = zoomed(size, steps, |s| {
                 s.apply(Act::Go(Screen::Issues));
-                s.apply(Act::SetFilter(Filter {
+                s.apply(Act::SetFilter(Box::new(Filter {
                     st: vec![St::Needs],
                     project: vec!["checkout".into()],
                     prio: Filter::HIGH.into(),
                     ..Filter::default()
-                }));
+                })));
                 if open {
                     s.apply(Act::Open("Z-42".into()));
                 }
@@ -724,12 +724,12 @@ fn growing() -> Vec<(&'static str, Box<Runtime<State>>)> {
             (i.st, i.project, i.prio) = (one.st, one.project.clone(), one.prio);
         }
         s.apply(Act::Go(Screen::Issues));
-        s.apply(Act::SetFilter(Filter {
+        s.apply(Act::SetFilter(Box::new(Filter {
             st: vec![one.st],
             project: vec![one.project],
             prio: Filter::HIGH.into(),
             ..Filter::default()
-        }));
+        })));
     });
     let mut project = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
     down(&mut project);

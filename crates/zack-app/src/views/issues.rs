@@ -138,7 +138,7 @@ pub(super) fn chips(s: &State, covered: f32) -> Option<El> {
             .child(ic(&icons::X, 12.0, t.ink2))
             .role("button")
             .label(t!("linear-lists.remove_filter", name = p.name))
-            .on_press(on(Act::SetFilter(p.rest)));
+            .on_press(on(Act::SetFilter(p.rest.into())));
         row()
             .key(format!("chip-{}", p.name))
             .h(22.0)
