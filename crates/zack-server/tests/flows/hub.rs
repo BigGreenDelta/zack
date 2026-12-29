@@ -463,10 +463,10 @@ impl Hub {
         let path = format!("/tools/{slug}");
         // Whoever may not press anything finds no form, and makes one up.
         let page = self.lab.get(&path, cookie).await;
-        let csrf = match page.body.contains("name=\"csrf\"") {
-            true => page.hidden("csrf"),
-            false => "made-up".into(),
-        };
+        // The last form is the one of the service. Gmail has another one before it.
+        let forms = page.body.rsplit_once("name=\"csrf\" value=\"");
+        let csrf = forms.map_or("made-up", |(_, rest)| rest.split('"').next().unwrap());
+        let csrf = csrf.to_owned();
         let mut all = vec![("csrf", csrf.as_str())];
         all.extend(fields);
         self.lab.submit(&path, cookie, &all).await
