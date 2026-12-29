@@ -968,7 +968,7 @@ fn stage_chip(
     open_form: &str,
     setup: &CrmSetupOutput,
     deal: Option<&Deal>,
-    also: bool,
+    named: bool,
 ) -> Option<String> {
     let pipeline = match deal {
         Some(deal) => setup.pipelines.iter().find(|p| p.id == deal.pipeline)?,
@@ -977,7 +977,7 @@ fn stage_chip(
     let now = deal.map(|d| d.stage);
     let at = now.and_then(|now| stage_of(setup, now));
     let mut said = at.map_or_else(|| t!("crm_phone.no_stage").to_owned(), |s| cut(&s.name, 40));
-    if let Some(deal) = deal.filter(|_| also) {
+    if let Some(deal) = deal.filter(|_| named) {
         let _ = write!(said, " · {}", cut(&deal.name, 60));
     }
     let choices: String = pipeline
@@ -1122,8 +1122,8 @@ async fn customer_page(
     let form = opening(app, caller, &here);
     let mut chips: String = shown
         .iter()
-        .enumerate()
-        .filter_map(|(n, d)| stage_chip(&form, &setup, Some(d), n > 0))
+        // With more than one, every menu says which it moves.
+        .filter_map(|d| stage_chip(&form, &setup, Some(d), deals.len() > 1))
         .collect();
     if shown.is_empty() {
         chips = stage_chip(&form, &setup, None, false).unwrap_or_default();

@@ -158,6 +158,13 @@ async fn one_line_leads_to_one_list_by_stage() {
     let list = round.page("/crm").await.body;
     assert_eq!(list.matches(&row).count(), 2);
     assert!(list.contains("<b>Nordwind Optik</b> <span>Second shop</span>"));
+    // With two, each stage menu on the page says which it moves. One alone says no name.
+    let page = round.page(&round.firm()).await.body;
+    assert!(
+        page.contains("Lead · New till for two shops</summary>"),
+        "{page}"
+    );
+    assert!(page.contains("Lead · Second shop</summary>"), "{page}");
 
     // Found by the firm, by the person and by what the deal is called, once, with its stage.
     for q in ["nordwind", "berger", "two+shops"] {
