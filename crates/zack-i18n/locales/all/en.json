@@ -1599,6 +1599,8 @@
   "hub.card_give": "Give access",
   "hub.card_gone": "This is not there any more, or only an owner or admin can open it. Nothing was changed.",
   "hub.card_no": "No",
+  "hub.card_no_why": "Or say no, and why",
+  "hub.card_say_no": "Say no",
   "hub.card_says": "{{name}} says",
   "hub.card_with": "With",
   "hub.changed": "Changed. Look at them before anybody uses them",

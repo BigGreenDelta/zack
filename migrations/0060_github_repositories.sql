@@ -41,10 +41,13 @@ BEGIN
     END LOOP;
 END $$;
 -- A repository moves issues through one connector. Where several were switched on, the one that was
--- changed last stays.
+-- changed last stays. This crosses tenants, and forced row security would hide every row from an owner
+-- that is not a superuser.
+ALTER TABLE connectors NO FORCE ROW LEVEL SECURITY;
 UPDATE connectors c SET enabled=false,rev=c.rev+1,updated_at=now()
 WHERE c.provider='github' AND c.enabled AND c.archived_at IS NULL AND EXISTS(
     SELECT FROM connectors o WHERE o.workspace_id=c.workspace_id AND o.provider='github' AND o.enabled
       AND o.archived_at IS NULL AND o.config->>'repo_id'=c.config->>'repo_id' AND (o.updated_at,o.id)>(c.updated_at,c.id));
+ALTER TABLE connectors FORCE ROW LEVEL SECURITY;
 CREATE UNIQUE INDEX github_repository ON connectors(workspace_id,(config->>'repo_id'))
     WHERE provider='github' AND enabled AND archived_at IS NULL;

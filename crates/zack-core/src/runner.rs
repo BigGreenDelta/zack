@@ -161,6 +161,7 @@ macro_rules! asked {
 }
 
 pub(crate) mod talk;
+pub use talk::readable_talks;
 
 /// What connection $5 of the viewer may start, how the issue in `known` stands, and which of `held`
 /// it has to give away. Without `held` it is a computer that cannot take over what another one had.

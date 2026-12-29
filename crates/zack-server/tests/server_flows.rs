@@ -42,6 +42,8 @@ mod key_calls;
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/rights_table.rs"]
+mod rights_table;
 #[path = "flows/rooms.rs"]
 mod rooms;
 #[path = "flows/trust.rs"]

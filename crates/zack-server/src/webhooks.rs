@@ -1710,6 +1710,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         || digest != sha256(card.to_string().as_bytes())
         // A message from before may still have the buttons.
         || crate::hides(&card)
+        || zack_core::requests::gives(&card)
     {
         settle(&mut tx, ws, delivery, "ignored").await?;
         refresh_tap(

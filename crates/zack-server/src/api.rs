@@ -189,6 +189,13 @@ fn off_text() -> Option<String> {
         _ => None,
     }
 }
+/// The refusal of a part that is off.
+pub(crate) fn off_error(code: ErrorCode) -> Option<ApiError> {
+    let mut error = problem(code, Some(off_text()?));
+    error.next_step =
+        "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+    Some(error)
+}
 /// The parts that this company does not use.
 pub(crate) async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
     let p = caller.principal;
@@ -334,13 +341,10 @@ pub(crate) async fn failure(
     id: Option<Id>,
     wanted: Option<&Outline>,
 ) -> ApiError {
-    let mut error = problem(code, None);
-    if let Some(message) = off_text() {
-        error.message = message;
-        error.next_step =
-            "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+    if let Some(error) = off_error(code) {
         return error;
     }
+    let mut error = problem(code, None);
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (
@@ -406,6 +410,14 @@ pub(crate) async fn failure(
     }
     if why() == Some(Why::Driven) {
         (error.message, error.next_step) = (DRIVEN.into(), DRIVEN_NEXT.into());
+        return error;
+    }
+    if let (Some(Why::Words), Some(id)) = (why(), id) {
+        error.message = "This asks for access, and access is given in the browser.".into();
+        error.next_step = format!(
+            "Decide it in the browser: {}/approve/{id}. Here only a no counts.",
+            app.core.public_origin
+        );
         return error;
     }
     if let (true, false, Some(message)) = (

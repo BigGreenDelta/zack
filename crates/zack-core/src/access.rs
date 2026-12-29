@@ -43,6 +43,8 @@ pub enum Why {
     Gives,
     /// An agent uses the computer that this yes comes from.
     Driven,
+    /// Plain words open nothing. The yes is given on the page of the request.
+    Words,
     /// The company does not use this part of Zack.
     Off(zack_proto::parts::Part),
 }
@@ -59,7 +61,8 @@ pub fn why() -> Option<Why> {
 pub fn wrong_field() -> Option<&'static str> {
     match why()? {
         Why::Field(name) | Why::Children(name) => Some(name),
-        Why::Switch | Why::Link | Why::Giver | Why::Gives | Why::Driven | Why::Off(_) => None,
+        Why::Switch | Why::Link | Why::Giver | Why::Gives => None,
+        Why::Driven | Why::Words | Why::Off(_) => None,
     }
 }
 pub(crate) fn because(why: impl Into<Option<Why>>) {

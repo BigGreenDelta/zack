@@ -28,6 +28,7 @@ use zack_core::{
     Deadline, Output, Tx,
     access::{self, Standing, Viewer},
     rights,
+    services::{self, No},
 };
 use zack_proto::{
     ApiError, ErrorCode, HELP_LOOK, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref,
@@ -78,6 +79,82 @@ struct Offload {
     sources: Vec<Source>,
     /// The parts of Zack it tells something of.
     parts: Vec<Part>,
+    basis: Basis,
+    /// What the caller was then. An answer to an admin is not read by somebody who is none any more.
+    caller: Standards,
+}
+/// Why the caller got an answer. The same is asked again before a stored one is read.
+#[derive(Clone, Debug, PartialEq)]
+enum Basis {
+    /// The records that it names. They are checked for every answer.
+    Records,
+    /// Words of the public web. Nobody ends an access to them.
+    Web,
+    /// The tool of a service.
+    Tool(String),
+    /// A call with a key, by its idempotency key.
+    Key(String),
+    /// These conversations about an issue.
+    Talks(Id, Vec<Id>),
+    /// Nothing can be asked again, so nothing is stored.
+    Unknown,
+}
+impl Basis {
+    /// That of every operation whose name says enough. A new one has to say here what its answer rests on.
+    fn of(op: &str) -> Self {
+        match op {
+            "prime" | "ops" | "search" | "directory" | "session.beat" | "inbox.list" => {
+                Self::Records
+            }
+            WEB_SEARCH | WEB_READ | WEB_BROWSE => Self::Web,
+            _ => match op.split_once('.').map_or(op, |(kind, _)| kind) {
+                "event" | "project" | "milestone" | "cycle" | "label" | "view" | "contact"
+                | "note" | "time" | "issue" | "proposal" | "page" | "fact" | "request"
+                | "connector" => Self::Records,
+                // The answer of `key.call` is no record of this place.
+                "key" if op != KEY_CALL => Self::Records,
+                _ => Self::Unknown,
+            },
+        }
+    }
+    /// Whether the caller would still get it.
+    async fn stands(&self, tx: &mut Tx<'_>, viewer: &Viewer) -> Result<bool, ErrorCode> {
+        match self {
+            Self::Records | Self::Web => Ok(true),
+            Self::Tool(name) => {
+                match services::usable(tx, viewer.workspace, viewer.actor, name).await {
+                    Err(No::Code(code)) => Err(code),
+                    usable => Ok(usable.is_ok()),
+                }
+            }
+            Self::Key(key) => {
+                zack_vault::calls::stands(tx, viewer.workspace, viewer.connection, key).await
+            }
+            Self::Talks(issue, quoted) => {
+                let open = zack_core::runner::readable_talks(tx, viewer, *issue).await?;
+                Ok(quoted.iter().all(|run| open.contains(run)))
+            }
+            Self::Unknown => Ok(false),
+        }
+    }
+}
+/// What the rights of a caller come from, beside the records.
+#[derive(PartialEq)]
+struct Standards {
+    admin: bool,
+    delegated: bool,
+    capabilities: Vec<String>,
+    policy: Value,
+}
+impl From<&Viewer> for Standards {
+    fn from(viewer: &Viewer) -> Self {
+        Self {
+            admin: viewer.admin,
+            delegated: viewer.delegated,
+            capabilities: viewer.capabilities.clone(),
+            policy: viewer.policy.clone(),
+        }
+    }
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -505,6 +582,7 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
 struct Answer {
     value: Value,
     op: &'static str,
+    basis: Basis,
 }
 
 // Offloads
@@ -649,6 +727,11 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 /// Whether the caller may still read everything a stored result quotes.
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
+    let still = offload.caller == Standards::from(&viewer)
+        && offload.basis.stands(&mut tx, &viewer).await?;
+    if !still {
+        return Ok(false);
+    }
     let (open, gone): (Vec<_>, Vec<_>) = offload
         .sources
         .iter()
@@ -672,6 +755,14 @@ async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool,
             == references.len())
 }
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
+    if answer.basis == Basis::Unknown {
+        let mut error = problem(
+            ErrorCode::TooLarge,
+            Some("The result is too long to send at once.".into()),
+        );
+        error.next_step = "Ask for less of it.".into();
+        return Err(error);
+    }
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
     let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
     let off = zack_core::parts::off(&mut tx, viewer.workspace).await?;
@@ -706,6 +797,8 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
                 text,
                 sources,
                 parts,
+                basis: answer.basis.clone(),
+                caller: (&viewer).into(),
             },
             bytes,
         )
@@ -981,6 +1074,7 @@ async fn run(
         return Ok(Answer {
             value: json!({ "data": data }),
             op: KEY_CALL,
+            basis: Basis::Key(key.unwrap_or_default().into()),
         });
     }
     if (tool, args.op.as_str()) == ("zack_read", HELP_LOOK) {
@@ -990,6 +1084,7 @@ async fn run(
         return Ok(Answer {
             value: json!({ "data": data }),
             op: HELP_LOOK,
+            basis: Basis::Unknown,
         });
     }
     if let Some(op) = web_operation(&args.op).filter(|op| op.tool() == Some(tool)) {
@@ -998,6 +1093,7 @@ async fn run(
         return Ok(Answer {
             value: json!({ "data": data }),
             op: op.name,
+            basis: Basis::of(op.name),
         });
     }
     if [SCREEN_LIST, SCREEN_USE].contains(&&*args.op) {
@@ -1011,10 +1107,12 @@ async fn run(
     }
     if let Input::ToolCall(input) = input {
         let key = args.idempotency_key.unwrap_or_default();
+        let name = input.name.clone();
         let answer = hub::call(app, caller, *input, &key).await?;
         return Ok(Answer {
             value: json!({ "data": answer }),
             op: op.name,
+            basis: Basis::Tool(name),
         });
     }
     let looked = match &input {
@@ -1026,8 +1124,22 @@ async fn run(
         return Ok(Answer {
             value: json!({ "data": looked }),
             op: op.name,
+            basis: Basis::of(op.name),
         });
     }
+    let basis = match &input {
+        // Asked before the answer: what is taken away in between is missing afterwards.
+        Input::TalkRead(input) => {
+            let (mut tx, viewer) = viewer(app, caller).await?;
+            let open = zack_core::runner::readable_talks(&mut tx, &viewer, input.issue).await?;
+            Basis::Talks(input.issue, open)
+        }
+        Input::ToolFind(input) => match &input.name {
+            Some(name) => Basis::Tool(name.clone()),
+            None => Basis::Unknown,
+        },
+        _ => Basis::of(op.name),
+    };
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());
     let wanted = rights::outline(&input);
@@ -1046,6 +1158,7 @@ async fn run(
         Ok(reply) => Ok(Answer {
             value: entry(reply)?,
             op: op.name,
+            basis,
         }),
         Err(code) => Err(api::failure(app, caller, (op, needs), code, id, wanted.as_ref()).await),
     }
@@ -1071,6 +1184,26 @@ mod tests {
         );
     }
     #[test]
+    fn an_answer_is_stored_only_if_its_right_can_be_asked_again() {
+        // These say themselves what they rest on, or are never stored.
+        let own = [
+            "talk.read",
+            "tool.find",
+            "tool.call",
+            "file.find",
+            "file.read",
+            KEY_CALL,
+            HELP_LOOK,
+            SCREEN_LIST,
+            SCREEN_USE,
+        ];
+        for op in zack_proto::offered(WebAccess::Browses) {
+            let own = own.contains(&op.name);
+            assert_eq!(Basis::of(op.name) == Basis::Unknown, own, "{}", op.name);
+        }
+        assert_eq!(Basis::of("something.new"), Basis::Unknown);
+    }
+    #[test]
     fn every_record_in_a_result_is_named() {
         let id = |n: u128| Id::from_u128(n);
         let named = |kind: &str, n| format!("{kind}:{}", id(n));
@@ -1078,6 +1211,7 @@ mod tests {
             let named = Named::from(&Answer {
                 value: json!({ "data": data }),
                 op,
+                basis: Basis::of(op),
             });
             [named.rows, named.others]
                 .map(|set| set.iter().map(ToString::to_string).collect::<Vec<_>>())

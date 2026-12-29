@@ -984,3 +984,85 @@ async fn signed_out_helper_can_sign_in_on_visit_page() {
     let twice = desk.lab.submit(&ours, &done.cookie(), &verify).await;
     assert_eq!(twice.is(303).header("location"), ours);
 }
+
+#[tokio::test]
+async fn what_a_crash_left_open_is_over_after_the_start() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let (project, contact) = (Id::new_v4(), Id::new_v4());
+    let save = json!({ "id": project, "expected": "0", "name": "Till", "slug": "till", "tier": "firma",
+        "health": "unknown", "archived": false });
+    lab.browser_op(&desk.cookie, "project.save", &save)
+        .await
+        .is(200);
+    let save =
+        json!({ "id": contact, "expected": "0", "project": project, "name": "Praxis am Markt" });
+    lab.browser_op(&desk.cookie, "contact.save", &save)
+        .await
+        .is(200);
+    // One of somebody who is still signed in, and one of somebody who is not. One is over already.
+    let (gone, _) = lab.human("gone", "member").await;
+    let owner = "(SELECT owner_id FROM actors WHERE workspace_id=$1 AND kind='agent' AND owner_id IS NOT NULL LIMIT 1)";
+    lab.exec(&format!(
+        "INSERT INTO visits(workspace_id,id,actor_id,contact_id,created_at,ended_at,ended_by) VALUES
+         ($1,gen_random_uuid(),{owner},'{contact}',now()-interval '20 minutes',NULL,NULL),
+         ($1,gen_random_uuid(),{owner},'{contact}',now()-interval '1 day',now()-interval '23 hours','helper'),
+         ($1,gen_random_uuid(),'{gone}','{contact}',now()-interval '1 hour',NULL,NULL)"
+    ))
+    .await;
+    lab.exec(&format!(
+        "WITH p AS (INSERT INTO passes(workspace_id,object_kind,object_id,to_kind,level,given_by,decision)
+           VALUES($1,'service',gen_random_uuid(),'everyone','look',{owner},'May look.') RETURNING id)
+         INSERT INTO pass_uses(workspace_id,pass_id,actor_id,what,started_at)
+         SELECT $1,p.id,{owner},'look',now()-interval '20 minutes' FROM p"
+    ))
+    .await;
+    let open = "SELECT (SELECT count(*) FROM visits WHERE workspace_id=$1 AND ended_at IS NULL)
+        +(SELECT count(*) FROM pass_uses WHERE workspace_id=$1 AND ended_at IS NULL)";
+    assert_eq!(lab.count(open).await, 3);
+    let notes = "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND text LIKE '%The server restarted.'";
+    for _ in 0..2 {
+        zack_server::help::sweep(&lab.core, lab.ws).await.unwrap();
+        assert_eq!(lab.count(open).await, 0);
+        assert_eq!(lab.count(notes).await, 1);
+    }
+    let by = "SELECT count(*) FROM visits WHERE workspace_id=$1 AND ended_by='server'";
+    assert_eq!(lab.count(by).await, 2);
+}
+
+#[tokio::test]
+async fn a_screen_whose_time_is_over_is_not_open() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let turn = Id::new_v4();
+    let key = keys::sha256(turn.as_bytes());
+    let screen = |until: chrono::DateTime<Utc>| {
+        json!({ "on": true, "turn": { "id": turn, "from": "a", "agent": "Codex", "job": "Read the letter",
+            "state": "acts", "until": until } })
+    };
+    sqlx::query(
+        "INSERT INTO machines(workspace_id,person_id,connection_id,key,system,root,name,signed_by,signed_ms,signature,reaches,screen,screen_stop)
+         SELECT $1,a.owner_id,c.id,$2,'Linux',false,'b',$2,1,$3,false,$4,$5
+         FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
+         WHERE c.workspace_id=$1 AND a.kind='agent' LIMIT 1",
+    )
+    .bind(lab.ws)
+    .bind(&key[..])
+    .bind(&[7_u8; 64][..])
+    .bind(screen(Utc::now() + TimeDelta::hours(1)))
+    .bind(turn)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    // Somebody told it to stop, and its computer never answers.
+    let page = lab.get("/access", &desk.cookie).await.is(200).body;
+    assert!(page.contains("Read the letter"), "{page}");
+    sqlx::query("UPDATE machines SET screen=$2 WHERE workspace_id=$1")
+        .bind(lab.ws)
+        .bind(screen(Utc::now() - TimeDelta::seconds(1)))
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let page = lab.get("/access", &desk.cookie).await.is(200).body;
+    assert!(!page.contains("Read the letter"), "{page}");
+}

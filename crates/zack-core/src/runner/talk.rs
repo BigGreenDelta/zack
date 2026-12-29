@@ -89,6 +89,31 @@ macro_rules! last_talk {
 }
 pub(super) use {last_talk, readable};
 
+/// The runs of an issue whose conversation this viewer may read now.
+pub async fn readable_talks(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    issue: Id,
+) -> Result<Vec<Id>, ErrorCode> {
+    let rows = asked!(
+        viewer,
+        "SELECT own.id FROM talks t
+         JOIN runs own ON own.workspace_id=$1 AND own.id=t.run_id
+         JOIN issues i ON i.workspace_id=$1 AND i.id=own.issue_id
+         JOIN actors a ON a.workspace_id=$1 AND a.id=own.actor_id
+         JOIN actors p ON p.workspace_id=$1 AND p.id=a.owner_id
+         WHERE t.workspace_id=$1 AND i.id=$6 AND $2::uuid IS NOT NULL AND $5::uuid IS NOT NULL AND ",
+        issue_visible!(),
+        " AND ",
+        readable!()
+    )
+    .bind(issue)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     call: Call<'_>,
