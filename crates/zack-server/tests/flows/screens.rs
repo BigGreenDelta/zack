@@ -481,10 +481,10 @@ async fn a_real_program_is_used_over_the_road() {
 
     // A person at that computer presses Escape twice.
     for _ in 0..2 {
-        let pressed = Command::new("xdotool").args(["key", "--delay", "60", "Escape"]);
-        let mut pressed = pressed.spawn().unwrap();
-        assert!(pressed.wait().await.unwrap().success());
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut press = Command::new("xdotool");
+        press.args(["keydown", "Escape", "sleep", "0.1", "keyup", "Escape"]);
+        assert!(press.status().await.unwrap().success());
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let over = agent.fails("b", job, "computer", json!({})).await;
     assert!(over.contains("pressed Escape twice"), "{over}");

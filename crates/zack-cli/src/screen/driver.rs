@@ -366,4 +366,69 @@ mod tests {
         assert!(kept.get("_meta").is_none());
         assert_eq!(block(json!({"type":"resource"})), None);
     }
+
+    /// On a real Windows and a real Mac, in CI: the pinned program is downloaded, opens an editor, types and reads it
+    /// back. Linux has more of it, see scripts/screen-test.sh.
+    #[tokio::test]
+    #[ignore = "downloads cua-driver and needs a screen"]
+    async fn the_real_one_types_and_reads_it_back() {
+        // Short, because a Mac allows 104 bytes for the name of a socket.
+        let root = if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            "/tmp".into()
+        };
+        let root = root.join(format!("zs-{}", crate::proof::random_hex::<4>()));
+        let store = Store::open(&root).unwrap();
+        let program = install(&store).await.unwrap();
+        println!("program: {}", program.display());
+        // The step that switches the two rights on needs to know where it is.
+        if std::env::var_os("ZACK_TEST_ONLY_INSTALL").is_some() {
+            return;
+        }
+        let session = super::super::session::find().await.unwrap();
+        let mut driver = Driver::start(&store, &session, true).await.unwrap();
+        let args = |v: Value| v.as_object().unwrap().clone();
+        let words = |v: &Value| v["content"][0]["text"].as_str().unwrap_or("").to_owned();
+        let editor = if cfg!(windows) { "notepad" } else { "TextEdit" };
+        let launch = args(json!({"launch":editor}));
+        let opened = driver.call(ScreenTool::Apps, &launch).await.unwrap();
+        println!("opened: {}", words(&opened));
+        if cfg!(target_os = "macos") {
+            // It opens with a list of files. This makes an empty page.
+            let _ = std::process::Command::new("/usr/bin/open")
+                .args(["-e", "/tmp/zack-screen.txt"])
+                .status();
+        }
+        let line = "Zack was here";
+        let mut read = String::new();
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let seen = driver
+                .call(ScreenTool::Computer, &Map::new())
+                .await
+                .unwrap();
+            read = words(&seen);
+            println!("sees: {read}");
+            let picture = seen["content"].as_array().unwrap().iter();
+            let mut picture = picture.filter(|b| b["type"] == "image");
+            if read.contains(line) {
+                let data = picture.next().expect("a picture")["data"].as_str().unwrap();
+                assert!(data.len() > 1000);
+                break;
+            }
+            let digits = read.split("view").nth(1).unwrap_or("");
+            let digits = digits.trim_start_matches(|c: char| !c.is_ascii_digit());
+            let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
+            let Ok(view) = digits.parse::<u64>() else {
+                continue;
+            };
+            let act = json!({"view":view,"actions":[{"insert":line}],"wait_ms":1000});
+            let done = driver.call(ScreenTool::Computer, &args(act)).await.unwrap();
+            println!("typed: {}", words(&done));
+        }
+        drop(driver);
+        assert!(read.contains(line), "{read}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
