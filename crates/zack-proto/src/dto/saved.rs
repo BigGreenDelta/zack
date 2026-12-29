@@ -1,0 +1,128 @@
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedState {
+    Waiting,
+    Filed,
+    Skipped,
+    Failed,
+}
+
+record! {
+    /// Save one part of a private chat. Remove secrets before sending it.
+    pub struct SavedAddInput {
+        #[serde(deserialize_with = "text::<_, 180>")]
+        #[schemars(length(min = 1, max = 180))]
+        pub app: String,
+        #[serde(deserialize_with = "text::<_, 180>")]
+        #[schemars(length(min = 1, max = 180))]
+        pub session: String,
+        #[schemars(range(min = 1))]
+        pub part: u32,
+        #[serde(deserialize_with = "text::<_, 180>")]
+        #[schemars(length(min = 1, max = 180))]
+        pub title: String,
+        #[schemars(length(max = 4000))]
+        pub folder: Option<String>,
+        pub started_at: Option<Time>,
+        pub ended_at: Option<Time>,
+        #[schemars(length(max = 4000))]
+        pub note: Option<String>,
+        #[schemars(length(min = 1, max = 2000000))]
+        pub text: String,
+        pub urgent: Option<bool>,
+    }
+    /// Find private chats, newest first.
+    pub struct SavedListInput {
+        pub state: Option<SavedState>,
+        #[schemars(length(max = 4000))]
+        pub query: Option<String>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    /// Read the original private chat. Follow cursor for the rest.
+    pub struct SavedGetInput {
+        pub id: Id,
+        pub cursor: Option<String>,
+    }
+    /// Replace the filing result. This leaves the original chat alone.
+    pub struct SavedMarkInput {
+        pub id: Id,
+        pub expected: Rev,
+        pub state: SavedState,
+        #[schemars(length(max = 4000))]
+        pub result: Option<String>,
+        /// Pages it was filed to, by UUID or wiki slug.
+        #[schemars(length(max = 50))]
+        pub pages: Option<Vec<String>>,
+    }
+    pub struct SavedReceipt {
+        pub id: Id,
+        pub rev: Rev,
+        pub url: String,
+    }
+    pub struct SavedChat {
+        pub id: Id,
+        pub rev: Rev,
+        pub owner: Id,
+        pub actor: Id,
+        pub title: String,
+        pub app: String,
+        pub session: String,
+        pub part: u32,
+        pub state: SavedState,
+        pub urgent: bool,
+        pub created_at: Time,
+        pub started_at: Option<Time>,
+        pub ended_at: Option<Time>,
+    }
+    pub struct SavedPage {
+        pub page: Id,
+        pub slug: String,
+        pub title: String,
+    }
+    pub struct SavedGetOutput {
+        pub chat: SavedChat,
+        pub folder: Option<String>,
+        pub note: Option<String>,
+        pub text: String,
+        pub result: Option<String>,
+        pub pages: Vec<SavedPage>,
+        pub cursor: Option<String>,
+    }
+}
+
+fn short(s: &str) -> bool {
+    !s.contains('\0') && s.chars().count() <= 4000
+}
+
+impl SavedAddInput {
+    pub(crate) fn valid(&self) -> bool {
+        (1..=i32::MAX as u32).contains(&self.part)
+            && self
+                .started_at
+                .zip(self.ended_at)
+                .is_none_or(|(a, b)| a <= b)
+            && [&self.app, &self.session, &self.title]
+                .into_iter()
+                .all(|s| !s.contains('\0'))
+            && self.note.as_deref().is_none_or(short)
+            && self.folder.as_deref().is_none_or(short)
+            && !self.text.trim().is_empty()
+            && !self.text.contains('\0')
+            && self.text.chars().count() <= 2_000_000
+    }
+}
+
+impl SavedMarkInput {
+    pub(crate) fn valid(&self) -> bool {
+        self.result.as_deref().is_none_or(short)
+            && self.pages.as_ref().is_none_or(|p| {
+                p.len() <= 50
+                    && p.iter()
+                        .all(|s| s.len() <= 120 && crate::types::slug(s, true))
+            })
+    }
+}

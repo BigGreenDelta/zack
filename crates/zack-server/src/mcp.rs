@@ -73,6 +73,7 @@ pub(crate) struct Hub {
 struct Offload {
     text: String,
     sources: Vec<Source>,
+    saved_owner: Option<Id>,
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -480,6 +481,11 @@ impl Named {
         let row = match answer.op {
             // The words of another service name no records of this one.
             KEY_CALL => return named,
+            // The transcript is plain text. Only the filing links name other records.
+            "saved.get" | "saved.list" => {
+                named.walk(&answer.value["data"]["pages"], "", None);
+                return named;
+            }
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -605,6 +611,12 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 /// Whether the caller may still read everything a stored result quotes.
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
+    if offload
+        .saved_owner
+        .is_some_and(|id| !viewer.reads_private_of(id))
+    {
+        return Ok(false);
+    }
     let (open, gone): (Vec<_>, Vec<_>) = offload
         .sources
         .iter()
@@ -629,6 +641,20 @@ async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool,
 }
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
+    let saved_owner = match answer.op {
+        "saved.get" => Some(&answer.value["data"]["chat"]["owner"]),
+        "saved.list" => Some(&answer.value["data"]["items"][0]["owner"]),
+        _ => None,
+    };
+    let saved_owner = saved_owner
+        .map(|owner| {
+            owner
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .filter(|id| viewer.reads_private_of(*id))
+                .ok_or(ErrorCode::NotFound)
+        })
+        .transpose()?;
     let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
@@ -646,7 +672,11 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         .put(
             peer.caller.owner(),
             peer.session,
-            Offload { text, sources },
+            Offload {
+                text,
+                sources,
+                saved_owner,
+            },
             bytes,
         )
         .map_err(|code| {

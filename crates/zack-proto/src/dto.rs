@@ -76,6 +76,9 @@ macro_rules! record {
         record! { @ $head { $($done)* $(#[$at])* pub $name: $type, } $($rest)* }
     };
 }
+mod saved;
+pub use saved::*;
+
 /// Takes back the `null` that schemars adds to the schema of an `Option`.
 fn never_null(schema: &mut schemars::Schema) {
     use serde_json::Value;

@@ -33,6 +33,8 @@ mod key_calls;
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/saved.rs"]
+mod saved;
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -734,6 +736,10 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "key.list",
     "key.get",
     "connector.list",
+    "saved.add",
+    "saved.list",
+    "saved.get",
+    "saved.mark",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user

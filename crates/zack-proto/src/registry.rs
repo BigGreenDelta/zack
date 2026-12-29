@@ -171,6 +171,10 @@ registry! {
 "key.receive",KeyReceive,KeyReceiveInput,KeyReceiveOutput,Destructive,Private,false;
 "connector.list",ConnectorList,ConnectorListInput,ConnectorListOutput,Read,Public,true;
 "connector.save",ConnectorSave,ConnectorSaveInput,ConnectorSaveOutput,Write,Public,false;
+"saved.add",SavedAdd,SavedAddInput,SavedReceipt,Write,Public,true;
+"saved.list",SavedList,SavedListInput,List<SavedChat>,Read,Public,true;
+"saved.get",SavedGet,SavedGetInput,SavedGetOutput,Read,Public,true;
+"saved.mark",SavedMark,SavedMarkInput,SavedReceipt,Write,Public,true;
 }
 
 pub fn operation(name: &str) -> Option<&'static Operation> {
@@ -215,6 +219,7 @@ impl Input {
             EventList(v) => v.limit,
             ProjectList(v) => v.limit,
             ContactList(v) => v.limit,
+            SavedList(v) => v.limit,
             IssueList(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
@@ -231,6 +236,7 @@ impl Input {
         }
         let existing_revision = match self {
             IssueUpdate(v) => Some(v.expected),
+            SavedMark(v) => Some(v.expected),
             IssueTransition(v) => Some(v.expected),
             IssueRelate(v) => Some(v.expected),
             ProposalResolve(v) => Some(v.expected),
@@ -264,6 +270,12 @@ impl Input {
             return Err(ErrorCode::InvalidInput);
         }
         let valid = match self {
+            SavedAdd(v) => v.valid(),
+            SavedMark(v) => v.valid(),
+            SavedList(v) => v
+                .query
+                .as_ref()
+                .is_none_or(|s| !s.contains('\0') && s.chars().count() <= 4000),
             FactRecord(v) => v.valid_until.is_none_or(|t| t > v.valid_from),
             IssueRelate(v) => v.to != v.id,
             KeyRedeem(v) => crate::fsm::vault::valid_refs(&v.refs) && !v.leases.is_empty(),

@@ -14,7 +14,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+56 operations. 21 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -70,6 +70,16 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 50 | `key.receive` | destructive | `V` | `Secret` | none |
 | 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 53 | `saved.add` | write | `app:str,session:str,part:uint,title:str,folder?:str,started_at?:Time,ended_at?:Time,note?:str,text:str,urgent?:bool` | `SavedReceipt` | zack_write |
+| 54 | `saved.list` | read | `state?:SavedState,query?:str,P` | `List<SavedChat>` | zack_read |
+| 55 | `saved.get` | read | `id:Id,cursor?:str` | `SavedGetOutput` | zack_read |
+| 56 | `saved.mark` | write | `V,state:SavedState,result?:str,pages?:str[]` | `SavedReceipt` | zack_write |
+
+### Saved chats
+
+Only the person and their agent installations with the private grant can open a saved chat. The usual write restrictions apply. Remove secrets before sending text. A part starts at 1 and holds up to 2,000,000 characters within the transport limit. The server assigns the ID. Sending the same text for the same person, session and part returns its original address. A different text stays separate.
+
+Search matches a literal part of the title, note or transcript without regard to case. The newest saves come first. Follow the cursor of `saved.get` to read the rest of a transcript in chunks of 16,384 characters. `saved.mark` replaces the filing result and up to 50 page links by ID or slug. A link appears only while the reader can open the page. Saved chats stay out of replicas and shared search.
 
 ## Shared records
 
@@ -77,6 +87,10 @@ The notation `+ X` flattens X into the record. JSON denotes a JSON value, JSONSc
 
 ```text
 Row = {id:Id,rev:Rev}
+SavedState = waiting | filed | skipped | failed
+SavedReceipt = {+ Row,url:str}
+SavedChat = {+ Row,owner:Id,actor:Id,app:str,session:str,part:uint,title:str,state:SavedState,urgent:bool,created_at:Time,started_at?:Time,ended_at?:Time}
+SavedGetOutput = {chat:SavedChat,folder?:str,note?:str,text:str,result?:str,pages:{page:Id,slug:str,title:str}[],cursor?:str}
 Scope = private | workspace
 EntityKind = issue | project | page | fact | actor | comment | contact
 Kind = read | write | destructive
@@ -299,7 +313,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list","saved.list","saved.get"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","saved.add","saved.mark","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:
