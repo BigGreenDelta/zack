@@ -96,6 +96,13 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             let _ = daemon.fatal.send(error);
         }
     });
+    tasks.spawn({
+        let daemon = daemon.clone();
+        async move {
+            let error = crate::share::run(daemon.client.clone()).await;
+            let _ = daemon.fatal.send(error);
+        }
+    });
     let runner = Arc::new(Runner::new(daemon.client.clone(), daemon.waker.clone())?);
     // On Windows nothing could end what it starts.
     if !cfg!(windows) {

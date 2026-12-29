@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod calls;
+mod files;
 pub mod health;
 pub mod html;
 mod hub;
@@ -127,6 +128,7 @@ pub struct App {
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
     pub(crate) hub: hub::Hub,
+    pub(crate) folders: files::computer::Desk,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
     home: OnceLock<Id>,
@@ -403,6 +405,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
         hub: hub::Hub::new(config.outside.as_ref()),
+        folders: files::computer::Desk::default(),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),
@@ -411,12 +414,14 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     });
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
+        tokio::spawn(files::meetings::run(app.clone(), stop.clone()));
         tokio::spawn(html::push::run(app.clone(), stop));
     }
     Router::new()
         .merge(api::routes())
         .merge(auth::routes())
         .merge(calls::routes())
+        .merge(files::computer::routes())
         .merge(oauth::routes())
         .merge(health::routes())
         .merge(html::routes())

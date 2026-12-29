@@ -319,26 +319,32 @@ fn vault(s: &State) -> El {
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
                 .children(cols),
         );
-    let services = col()
-        .mt(28.0)
-        .child(
-            table_title(t, "Tools").child(gap()).child(
-                button(
-                    t,
-                    Kind::Secondary,
-                    None,
-                    "Open in browser",
-                    "",
-                    Act::Services,
-                )
-                .key("services"),
-            ),
-        )
-        .child(el().py(8.0).child(cut(
-            "Services like Railway that agents use without seeing the sign-in",
-            BODY,
-            t.ink3,
-        )));
+    // What is decided in the browser: a title, what it is, and the way there.
+    let elsewhere = |title, about, act, key| {
+        let open = button(t, Kind::Secondary, None, "Open in browser", "", act).key(key);
+        col()
+            .mt(28.0)
+            .child(table_title(t, title).child(gap()).child(open))
+            .child(el().py(8.0).child(cut(about, BODY, t.ink3)))
+    };
+    let services = elsewhere(
+        "Tools",
+        "Services like Railway that agents use without seeing the sign-in",
+        Act::Services,
+        "services",
+    );
+    let folders = elsewhere(
+        "Folders",
+        "Google Drive and folders of a computer that agents read, and colleagues ask you for",
+        Act::Folders,
+        "folders",
+    );
     let (outer, inner) = tables("vault");
-    outer.child(inner.child(access).child(cols).child(services))
+    outer.child(
+        inner
+            .child(access)
+            .child(cols)
+            .child(services)
+            .child(folders),
+    )
 }

@@ -6,6 +6,7 @@
 pub(crate) mod account;
 pub(crate) mod catalog;
 mod client;
+pub(crate) mod google;
 pub(crate) mod setup;
 
 use crate::{
@@ -63,8 +64,8 @@ pub(crate) fn known(slug: &str) -> Option<&'static Known> {
 }
 
 pub(crate) struct Hub {
-    http: reqwest::Client,
-    seats: Seats,
+    pub(crate) http: reqwest::Client,
+    pub(crate) seats: Seats,
     /// One sign-in is renewed once, however many calls wait for it.
     renewing: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
 }

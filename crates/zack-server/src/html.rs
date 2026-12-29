@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
+mod folders;
 mod home;
 mod keys;
 pub(crate) mod mark;
@@ -40,8 +41,9 @@ use std::{
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens, PageGetInput,
-    Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
+    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens, PageGetInput, Part,
+    PassKind, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target,
+    Time,
     card::{self, Base, Card, Named, Offer},
     operation,
 };
@@ -95,6 +97,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/logout", routing::post(home::logout))
         .merge(people::routes())
         .merge(tools::routes())
+        .merge(folders::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -1069,6 +1072,9 @@ struct Decision {
     several: bool,
     /// What a yes opens, one sentence each.
     opens: Vec<String>,
+    /// The folders among it. Their owner picks what is read in them.
+    shelves: Vec<Id>,
+    picks: Vec<Pick>,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1082,6 +1088,15 @@ struct Decision {
     expires: Option<Time>,
     /// An answer that was not taken.
     typed: String,
+}
+/// What the owner of a folder can tick, searched with the words of the question.
+struct Pick {
+    shelf: Id,
+    name: String,
+    files: Vec<crate::files::Item>,
+    more: bool,
+    /// Why there are none.
+    trouble: Option<String>,
 }
 enum Decider {
     You,
@@ -1236,6 +1251,76 @@ impl Decision {
             let (text, _) = fit(text, room - TAGS);
             room = room.saturating_sub(TAGS + text.len());
             let _ = write!(out, "<p>{text}</p>");
+        }
+        out
+    }
+    /// The files to tick, and for how long.
+    fn pick(&self) -> String {
+        let mut out = String::new();
+        let mut n = 0;
+        for Pick {
+            shelf,
+            name,
+            files,
+            more,
+            trouble,
+        } in &self.picks
+        {
+            let _ = write!(
+                out,
+                "<fieldset><legend>What may be read in {}</legend>",
+                cut(name, 80)
+            );
+            if let Some(trouble) = trouble {
+                let _ = write!(out, "<p role=\"status\">{}</p>", esc(trouble));
+            }
+            let mut tick = |value: &str, title: &str, about: &str| {
+                n += 1;
+                format!(
+                    "<label class=\"c\"><input type=\"checkbox\" name=\"pick{n}\" value=\"{}\"><span class=\"pick\"><b>{}</b><small>{}</small></span></label>",
+                    esc(value),
+                    cut(title, 120),
+                    cut(about, 160)
+                )
+            };
+            for file in files {
+                let mut about = match file.id.rsplit_once('/') {
+                    Some((above, _)) => format!("{} in {above}", file.kind()),
+                    None => file.kind().to_owned(),
+                };
+                if let Some(changed) = file.changed {
+                    about += &changed.format(", changed %b %-d, %Y").to_string();
+                }
+                if let Some(owner) = &file.owner {
+                    about += &format!(". Belongs to {owner}");
+                }
+                let value = format!("{shelf}/{}\t{}", file.id, short(&file.name, 200));
+                out += &tick(&value, &file.name, &about);
+            }
+            out += &tick(
+                &shelf.to_string(),
+                "The whole folder",
+                "Everything in it, also what is put there later",
+            );
+            if *more {
+                let _ = write!(
+                    out,
+                    "<p class=\"fine\">There are more files. These fit the question best.</p>"
+                );
+            }
+            out += "</fieldset>";
+        }
+        if !self.picks.is_empty() {
+            out +=
+                "<fieldset><legend>Access ends by itself after</legend><div class=\"seg three\">";
+            for (minutes, label) in [(60, "1 hour"), (24 * 60, "1 day"), (7 * 24 * 60, "1 week")] {
+                let on = if minutes == 24 * 60 { " checked" } else { "" };
+                let _ = write!(
+                    out,
+                    "<label><input type=\"radio\" name=\"minutes\" value=\"{minutes}\"{on}><span>{label}</span></label>"
+                );
+            }
+            out += "</div></fieldset>";
         }
         out
     }
@@ -1441,6 +1526,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         notice: body["notice"] == true,
         several: body["several"] == true,
         opens: vec![],
+        shelves: vec![],
+        picks: vec![],
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1579,6 +1666,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             serde_json::from_value(body["open"].clone()).map_err(|_| ErrorCode::Unavailable)?;
         let (from, issue) = (row.get("requester_id"), row.get("issue_id"));
         found.opens = zack_core::rights::sentences(&mut tx, workspace, from, issue, &open).await?;
+        let shelves = open.iter().filter(|one| one.kind == PassKind::Shelf);
+        found.shelves = shelves.map(|one| one.id).collect();
     }
     Ok(Some(found))
 }
@@ -1840,6 +1929,8 @@ async fn proposal(
         notice: false,
         several: false,
         opens: vec![],
+        shelves: vec![],
+        picks: vec![],
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2078,6 +2169,7 @@ fn card(
                 );
             }
             if !d.opens.is_empty() {
+                out.push_str(&d.pick());
                 out.push_str(&button("p", "allow", "Give access"));
                 out.push_str(&button("", "no", "No"));
             }
@@ -2146,17 +2238,81 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
         if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
             return Ok(redirect(&format!("/approve/{handoff}")));
         }
-        let found = decision(&app, &caller, id)
+        let mut found = decision(&app, &caller, id)
             .await?
             .ok_or(ErrorCode::NotFound)?;
+        look(&app, &caller, &mut found).await?;
         Ok(card(&app, &caller, &found, full, 200, None))
     };
     run.await.unwrap_or_else(failed)
 }
 
+/// Looks into the folders that a question is about, for their owner and nobody else.
+async fn look(app: &Arc<App>, caller: &Caller, d: &mut Decision) -> Result<(), ErrorCode> {
+    if !d.open() || d.withheld {
+        return Ok(());
+    }
+    let p = caller.principal;
+    let words = format!("{} {}", d.question, d.context.join(" "));
+    for id in d.shelves.clone() {
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let shelf = zack_core::shelves::one(&mut tx, p.workspace, id).await?;
+        drop(tx);
+        let Some(shelf) = shelf.filter(|shelf| shelf.owner == p.actor) else {
+            continue;
+        };
+        let found = crate::files::candidates(app, p.workspace, &shelf, &words).await;
+        let trouble = found.as_ref().err().map(|trouble| trouble.told(&shelf));
+        let (files, more) = found.unwrap_or_default();
+        d.picks.push(Pick {
+            shelf: id,
+            name: shelf.name,
+            files,
+            more,
+            trouble,
+        });
+    }
+    Ok(())
+}
+/// What was ticked. The whole folder has no file, a file has its name after a tab.
+fn picked(form: &Form) -> Result<Vec<Part>, ErrorCode> {
+    let ticks = form.ticks.iter();
+    let mut ticks: Vec<_> = ticks.filter(|(name, _)| name.starts_with("pick")).collect();
+    ticks.sort();
+    let part = |value: &str| {
+        let (at, name) = value.split_once('\t').unwrap_or((value, ""));
+        let (shelf, file) = at.split_once('/').unwrap_or((at, ""));
+        Ok(Part {
+            id: shelf.parse().map_err(|_| ErrorCode::InvalidInput)?,
+            scope: (!file.is_empty()).then(|| file.to_owned()),
+            name: (!name.is_empty()).then(|| name.chars().take(300).collect()),
+        })
+    };
+    ticks.into_iter().map(|(_, value)| part(value)).collect()
+}
+
 /// The typed operation behind a button, or `None` for a button this card lacks.
 fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
     let expected = Rev::new(d.rev)?;
+    if d.kind == Kind::Ask && form.action == "allow" && !d.opens.is_empty() {
+        let parts = picked(form)?;
+        let all = |id: &Id| parts.iter().any(|part| part.id == *id);
+        if !d.shelves.iter().all(all) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        return Ok(Some(Input::RequestAnswer(Box::new(RequestAnswerInput {
+            id: d.id,
+            expected,
+            reply: Reply::Allow {
+                minutes: form
+                    .minutes
+                    .filter(|_| !d.shelves.is_empty())
+                    .map(Into::into),
+                parts,
+            },
+            told: form.told.is_some(),
+        }))));
+    }
     let minutes = match form.minutes {
         Some(n) => Some(Minutes::try_from(n)?),
         None => d.minutes.map(Minutes::try_from).transpose()?,
@@ -2189,7 +2345,6 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             }
             Some(answer(Reply::Answer { text: text.into() }))
         }
-        (Kind::Ask, "allow") if !d.opens.is_empty() => Some(answer(Reply::Allow {})),
         (Kind::Ask, "no") if !d.opens.is_empty() => {
             Some(answer(Reply::Answer { text: "No".into() }))
         }
@@ -2259,6 +2414,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                 let found = decision(&app, caller, id).await?;
                 let mut found = found.ok_or(ErrorCode::NotFound)?;
                 found.typed.clone_from(&typed);
+                look(&app, caller, &mut found).await?;
                 Ok(card(&app, caller, &found, false, 200, Some(message)))
             };
             return phone::back_in(&app, &mut parts, &form, door, draw).await;
@@ -2289,6 +2445,11 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         // Nobody decides about something that is hidden from them.
         if current.withheld {
             return Ok(withheld(403));
+        }
+        // Only a form that is shown again needs the files.
+        let moved = form.rev.map(Rev::get) != Some(current.rev);
+        if !valid || moved || command(&current, &form).is_err() {
+            look(&app, &caller, &mut current).await?;
         }
         let again =
             |status, message| Ok(card(&app, &caller, &current, full, status, Some(message)));
@@ -2321,7 +2482,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             Ok(None) => return Err(ErrorCode::InvalidInput),
             Err(_) => {
                 let wrong = phone::too_long(form.answer.trim(), 4_000);
-                let first = "Pick an option or write an answer first.";
+                let first = match form.action.as_str() {
+                    "allow" => "Tick what may be read first.",
+                    _ => "Pick an option or write an answer first.",
+                };
                 return again(400, wrong.as_deref().unwrap_or(first));
             }
         };
@@ -2335,6 +2499,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                 let latest = decision(&app, &caller, id).await?;
                 let mut latest = latest.ok_or(ErrorCode::NotFound)?;
                 latest.typed = typed;
+                look(&app, &caller, &mut latest).await?;
                 let message = match code {
                     ErrorCode::StaleRevision => {
                         "This changed while you decided. Here is the current version, nothing was decided."
@@ -2346,7 +2511,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                         "The device that asked is no longer connected. Nothing was released."
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound if !latest.opens.is_empty() => {
-                        "This is not there any more, or only an owner or admin can open it. Nothing was changed."
+                        "This is not there any more, or somebody else decides about it. Nothing was changed."
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         "You may not decide this. Nothing was changed."
@@ -2685,6 +2850,8 @@ mod tests {
             notice: false,
             several: false,
             opens: vec![],
+            shelves: vec![],
+            picks: vec![],
             record: None,
             card: Card::new(Base::Same),
             said: None,

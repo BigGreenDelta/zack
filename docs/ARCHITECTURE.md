@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **58 application tables** including 51 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **61 application tables** including 54 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -84,8 +84,11 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 56 | hub_sign_ins | A sign-in on its way through a browser: digest of the state, actor, browser session, sealed verifier. Ten minutes, once |
 | 57 | hub_tools | name, about, input, read_only, destructive, fingerprint, state (on, off, waits), gone, words for `tool.find` |
 | 58 | hub_calls | Every tool call, noted before it leaves: actor, connection, use_id, tool, idempotency key, outcome (answered, failed, empty when unknown). Never what was sent or answered |
-| 59 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 60 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 59 | shelves | A shared folder: owner, name as its owner wrote it, kind (drive, link, computer), place (its id or path), connection_id of the computer, where its meetings go and since when, closed_at. Never what is in it |
+| 60 | file_reads | Who read which file: use_id (in `pass_uses`, with actor and time), shelf_id, file, name. Never what was in it |
+| 61 | shelf_meetings | The page that a meeting became, its revision as Zack wrote it, and the files it was made of |
+| 62 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 63 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
@@ -210,6 +213,18 @@ Zack is a client of other MCP servers, so an agent needs no account of its own t
 - **Look means look.** Only a tool that its service marks as reading can be called. Names that speak of secrets start switched off. A tool that turns harmless later waits for a person, by a fingerprint of all that the service says about it.
 - **Noted first, then sent.** A call uses up its idempotency key before it leaves. The same key never reaches the service twice, also when no answer came.
 - **Only the open internet.** Every address, also those the service names for its sign-in, has to be a public name on port 443, checked at the moment of connecting (`outside.rs`, shared with `key.call`). No redirects.
+
+### Folders of others
+
+Agents read files that lie elsewhere without an account there. `files/` in `zack-server` reads, `zack_core::shelves` says who may, and `/folders` is where people decide.
+
+- **Three places.** Google Drive with the sign-in of the person who shares. A Drive folder that is open to everybody with its link, which needs no app and no sign-in, and where only names can be searched. A folder of a computer.
+- **Google once for a company.** Google lets no program in that it does not know, so an owner or admin makes one app there and puts its two values on `/folders`. They lie in `hub_accounts` like the sign-in of a service, in the row without a person, and each person's own sign-in beside them. The only scope is `drive.readonly`, and Drive only ever gets GET.
+- **It starts closed.** A new folder is open to its owner and their agents. The owner can let others ask for it, and then they learn its name and whose it is. No answer says whether a file exists: a real one and an invented one read the same.
+- **The owner picks.** `request.ask` with `open` of kind `shelf` goes to the owner of the folder and nobody else. The card lists the files that fit the words of the question, and the owner ticks one, some or all of it, for a time. Without a time it is a day, and never more than 31. The browser is needed, as for every pass.
+- **Read where it lies now.** Before each read the way from the file up to the folder is asked for live, so a file that was moved out is closed at once. Links and shortcuts are not followed. The read is noted before the file is fetched, and nothing of a file is stored.
+- **A computer answers for itself.** `zack share` writes the folder on a list in the private folder of the profile and opens the page where the person says yes. The listener then holds one request open and answers what is asked for, in folders on that list only. It resolves every path itself, skips hidden files and follows no link. Nothing on the computer listens to the network.
+- **Meetings.** A Drive folder can turn new recordings, transcripts and notes of Google Meet into one page for each meeting, in a project or for the owner alone. It is off until the owner says where. A page that somebody changed is left alone.
 
 ### OAuth token rotation
 

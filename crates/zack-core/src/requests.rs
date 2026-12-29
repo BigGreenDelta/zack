@@ -1725,7 +1725,7 @@ pub async fn request_answer(
             return Err(InvalidInput);
         }
         Reply::Progress { .. } => Event::Progress,
-        Reply::Answer { .. } | Reply::Allow {} => Event::Answer,
+        Reply::Answer { .. } | Reply::Allow { .. } => Event::Answer,
         Reply::Approve {} => Event::Approve,
         Reply::Reject {} => Event::Reject,
         Reply::ReleaseWithKey { .. } | Reply::ReleaseWithoutKey => {
@@ -1741,12 +1741,13 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
-    if input.reply == (Reply::Allow {}) {
+    if let Reply::Allow { parts, minutes } = &input.reply {
         let RequestBody::Ask { open, .. } = r.body()? else {
             return Err(InvalidTransition);
         };
         // Everybody else reads an answer like any other.
-        let text = crate::rights::opened(tx, &viewer, r.requester, r.issue, &open).await?;
+        let what = (parts.as_slice(), *minutes);
+        let text = crate::rights::opened(tx, &viewer, r.requester, r.issue, &open, what).await?;
         input.reply = Reply::Answer { text };
     }
     let reply = json(&input.reply)?;

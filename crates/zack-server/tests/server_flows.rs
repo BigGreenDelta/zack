@@ -28,6 +28,8 @@ use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/files.rs"]
+mod files;
 #[path = "flows/hub.rs"]
 mod hub;
 mod key_calls;
@@ -743,6 +745,9 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     // The sign-in that a call uses is given out in the browser, and no answer has it.
     "tool.find",
     "tool.call",
+    // The same for folders. What is in a file is read by whoever its owner opened it to.
+    "file.find",
+    "file.read",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user

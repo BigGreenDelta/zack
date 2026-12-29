@@ -37,7 +37,7 @@ pub(crate) const CLIENT: &str = "/oauth/client.json";
 /// The answers of a sign-in server are short.
 const LARGEST: usize = 1024 * 1024;
 /// Shorter than any lock in the database waits.
-const RENEWAL: Duration = Duration::from_secs(10);
+pub(super) const RENEWAL: Duration = Duration::from_secs(10);
 const SIGN_IN: Duration = Duration::from_secs(30);
 
 /// The names that the vault binds to. `vault.rs` checks the first one too.
@@ -186,7 +186,7 @@ struct Begun {
     state: StoredAuthorizationState,
 }
 
-fn binding<'a>(workspace: Id, collection: Id, object: Id, name: &'a str) -> Binding<'a> {
+pub(super) fn binding<'a>(workspace: Id, collection: Id, object: Id, name: &'a str) -> Binding<'a> {
     Binding {
         workspace,
         collection,
@@ -196,7 +196,7 @@ fn binding<'a>(workspace: Id, collection: Id, object: Id, name: &'a str) -> Bind
         r#use: None,
     }
 }
-fn sealed(
+pub(super) fn sealed(
     root: &VaultRoot,
     b: &Binding<'_>,
     value: &impl Serialize,
@@ -204,7 +204,7 @@ fn sealed(
     let text = serde_json::to_string(value).map_err(|_| ErrorCode::Unavailable)?;
     seal(root, b, &Secret::new(text)?)
 }
-fn opened<T: DeserializeOwned>(
+pub(super) fn opened<T: DeserializeOwned>(
     root: &VaultRoot,
     b: &Binding<'_>,
     row: &sqlx::postgres::PgRow,
@@ -213,7 +213,7 @@ fn opened<T: DeserializeOwned>(
     let value = unseal(root, b, &Envelope::from_parts(row.get("epoch"), parts)?)?;
     serde_json::from_str(value.expose()).map_err(|_| ErrorCode::Unavailable)
 }
-fn root(app: &App) -> Result<&VaultRoot, ErrorCode> {
+pub(super) fn root(app: &App) -> Result<&VaultRoot, ErrorCode> {
     app.core.root.as_ref().ok_or(ErrorCode::Unavailable)
 }
 
@@ -319,7 +319,7 @@ async fn renewed(
     last?;
     account.token(None).ok_or(Trouble::Away)
 }
-async fn save(
+pub(super) async fn save(
     mut tx: Tx<'_>,
     workspace: Id,
     id: Id,
@@ -561,11 +561,13 @@ pub(crate) async fn forget(tx: &mut Tx<'_>, workspace: Id, server: Id) -> Result
         .map_err(db)?;
     Ok(())
 }
-/// The sign-ins of people who leave go with them.
+/// The sign-ins of people who leave go with them. The app that a company has at a service where
+/// everybody signs in for themself is no sign-in, and stays.
 pub(crate) async fn leave(tx: &mut Tx<'_>, workspace: Id, actors: &[Id]) -> Result<(), ErrorCode> {
     sqlx::query(
         "DELETE FROM hub_accounts
-         WHERE workspace_id=$1 AND (signed_in_by=ANY($2) OR actor_id=ANY($2))",
+         WHERE workspace_id=$1 AND (signed_in_by=ANY($2) OR actor_id=ANY($2)) AND NOT (actor_id IS NULL
+           AND server_id IN (SELECT id FROM hub_servers WHERE workspace_id=$1 AND account='each'))",
     )
     .bind(workspace)
     .bind(actors)
@@ -593,7 +595,8 @@ pub(crate) async fn rewrap(
     for row in &rows {
         let id: Id = row.get("id");
         let b = binding(workspace, row.get("server_id"), id, ACCOUNT);
-        let account: Account = opened(old, &b, row)?;
+        // Whatever it is. The one of Google looks different.
+        let account: Value = opened(old, &b, row)?;
         let envelope = sealed(new, &b, &account)?;
         sqlx::query("UPDATE hub_accounts SET epoch=$3,envelope=$4 WHERE workspace_id=$1 AND id=$2")
             .bind(workspace)

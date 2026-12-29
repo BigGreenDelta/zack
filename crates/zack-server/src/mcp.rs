@@ -3,7 +3,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, hub, is_json, json, not_json,
+    calls, files, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -478,8 +478,8 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
-            // The words of another service name no records of this one.
-            KEY_CALL | "tool.find" | "tool.call" => return named,
+            // The words of another service or of a file name no records of this one.
+            KEY_CALL | "tool.find" | "tool.call" | "file.find" | "file.read" => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -909,6 +909,17 @@ async fn run(
         let answer = hub::call(app, caller, *input, &key).await?;
         return Ok(Answer {
             value: json!({ "data": answer }),
+            op: op.name,
+        });
+    }
+    let looked = match &input {
+        Input::FileFind(input) => json!(files::find(app, caller, *input.clone()).await?),
+        Input::FileRead(input) => json!(files::read(app, caller, *input.clone()).await?),
+        _ => Value::Null,
+    };
+    if !looked.is_null() {
+        return Ok(Answer {
+            value: json!({ "data": looked }),
             op: op.name,
         });
     }

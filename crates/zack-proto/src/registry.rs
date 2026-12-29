@@ -173,6 +173,8 @@ registry! {
 "connector.save",ConnectorSave,ConnectorSaveInput,ConnectorSaveOutput,Write,Public,false;
 "tool.find",ToolFind,ToolFindInput,ToolFindOutput,Read,Public,true;
 "tool.call",ToolCall,ToolCallInput,ToolCallOutput,Write,Public,true;
+"file.find",FileFind,FileFindInput,FileFindOutput,Read,Public,true;
+"file.read",FileRead,FileReadInput,FileReadOutput,Read,Public,true;
 }
 
 pub fn operation(name: &str) -> Option<&'static Operation> {

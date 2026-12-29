@@ -27,6 +27,7 @@ pub mod receipt;
 pub mod runner;
 pub mod seat;
 pub mod setup;
+pub mod share;
 pub mod terms;
 pub mod tidy;
 pub mod toml_section;
@@ -117,6 +118,17 @@ pub enum Command {
     Runner {
         #[command(subcommand)]
         action: RunnerAction,
+    },
+    /// Let others read a folder of this computer. You share it in the browser and say with whom.
+    Share {
+        /// Without it, the folders that are shared from here.
+        folder: Option<PathBuf>,
+        /// The name that others see. Default: the name of the folder.
+        #[arg(long, requires = "folder")]
+        name: Option<String>,
+        /// Stop sharing it from here.
+        #[arg(long, requires = "folder", conflicts_with = "name")]
+        stop: bool,
     },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
@@ -573,6 +585,14 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 RunnerAction::On { project } => runner()?.on(&project).await?,
                 RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
                 RunnerAction::Status => runner()?.status().await?,
+            })?;
+        }
+        Command::Share { folder, name, stop } => {
+            let client = open()?;
+            commands::print_line(&match folder {
+                None => share::list(&client)?,
+                Some(folder) if stop => share::stop(&client, &folder)?,
+                Some(folder) => share::add(&client, &folder, name.as_deref())?,
             })?;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,

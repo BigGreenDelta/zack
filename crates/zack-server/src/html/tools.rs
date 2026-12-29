@@ -37,7 +37,7 @@ fn sign_in(path: &str) -> SignIn<'_> {
 fn path(known: &Known) -> String {
     format!("{PATH}/{}", known.slug)
 }
-fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> Response {
+pub(super) fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> Response {
     let main = format!(
         "<div class=\"bar\"><p><a href=\"{}\">← Back to {}</a></p></div>{main}",
         back.0, back.1
@@ -118,7 +118,7 @@ async fn list_post(State(app): AppRef, request: Request) -> Response {
 
 // One service
 
-fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
+pub(super) fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
     let named = |id: &Id| team.iter().find(|one| one.id == *id);
     match to {
         PassTo::Everyone => "Everyone here".into(),
@@ -136,7 +136,7 @@ fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
     }
 }
 /// How a form names a receiver.
-fn chosen(text: &str) -> Option<PassTo> {
+pub(super) fn chosen(text: &str) -> Option<PassTo> {
     Some(match text.split_once(':') {
         None if text == "everyone" => PassTo::Everyone,
         None if text == "owners" => PassTo::Role(Role::Owner),
@@ -422,8 +422,8 @@ async fn connect(
     }
 }
 /// The way to another site. A form may not lead there itself, so the page does.
-fn onward(known: &Known, address: &str) -> Response {
-    let (name, address) = (known.name, esc(address));
+pub(super) fn onward(name: &str, address: &str) -> Response {
+    let address = esc(address);
     let head = format!("<meta http-equiv=\"refresh\" content=\"0;url={address}\">");
     let body = format!(
         "<article class=\"card\"><h1>On to {name}</h1><p>Press Allow there. You come back here on your own.</p><a class=\"p\" href=\"{address}\">Continue to {name}</a></article>"
@@ -458,7 +458,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                 return connect(&app, &caller, known, None).await;
             }
             return match account::begin(&app, &caller, known).await {
-                Ok(address) => Ok(onward(known, &address)),
+                Ok(address) => Ok(onward(known.name, &address)),
                 Err(Trouble::Code(code)) => Err(code),
                 Err(trouble) => shown(&app, &caller, known, Some(&words(known, &trouble))).await,
             };

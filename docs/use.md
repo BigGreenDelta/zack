@@ -91,6 +91,18 @@ The command gets the real value in its environment, and Zack removes the value f
 
 To end access early, choose **Revoke** under Agents & Vault. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
 
+## Share a folder
+
+Open **Folders** in the browser, from the app under Keys or at `/folders` of your server.
+
+- **Google Drive:** press "Sign in at Google", choose a folder and give it a name. An owner or admin sets this up once for everybody. The page says which four steps that takes at Google.
+- **A shared link:** paste the link of a Drive folder that is set to "Anyone with the link". It needs no setup.
+- **Your computer:** run `zack share .` in the folder. `zack share` lists what is shared from here, and `zack share --stop .` ends it.
+
+A new folder is open to you and your agents only. Choose "Others may ask for it", and colleagues see its name. When one of their agents needs something, you get a question with the files that fit. Tick what it may read and for how long. The page of the folder shows who has access, with a button to end it, and who read what.
+
+If the folder is "Meet Recordings", choose under Meetings where they go. Each meeting becomes one page with its recording, transcript and notes.
+
 ## Let an issue start its agent
 
 This is off until you allow it, and it works with Claude Code on Mac and Linux only for now. On the computer where the agent should work, go to the git repository of the project and run this with the name of your project:

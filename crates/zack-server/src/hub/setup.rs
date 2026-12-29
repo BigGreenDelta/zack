@@ -1,5 +1,5 @@
 //! What owners and admins decide about services, from their browser: connect, give, end, switch.
-use super::{Known, Server, account, servers};
+use super::{Known, Server, account, google, servers};
 use crate::{App, auth::Caller, db, oauth};
 use sqlx::Row;
 use zack_core::{
@@ -78,6 +78,17 @@ impl Change {
         all.into_iter()
             .find(|server| server.id == id)
             .ok_or(ErrorCode::Unavailable)
+    }
+    /// The app of the company at Google, for everybody here who signs in there.
+    pub async fn google(
+        mut self,
+        app: &App,
+        caller: &Caller,
+        id: &str,
+        secret: &str,
+    ) -> Result<(), ErrorCode> {
+        let server = google::set_client(&mut self.tx, app, caller, id, secret).await?;
+        self.done(app, "service.connect", server).await
     }
     /// `decision` is what the person read before they pressed.
     pub async fn give(
@@ -168,6 +179,32 @@ pub(crate) struct Shown {
     pub given: Vec<Given>,
     pub team: Vec<Somebody>,
 }
+/// Everybody here, `first` first.
+pub(crate) async fn team(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    first: Id,
+) -> Result<Vec<Somebody>, ErrorCode> {
+    let rows = sqlx::query(
+        "SELECT a.id,a.name,a.kind='human' AS human,o.name AS of FROM actors a
+         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
+         WHERE a.workspace_id=$1 AND a.enabled AND a.archived_at IS NULL
+           AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))
+         ORDER BY a.id<>$2,a.kind<>'human',lower(a.name),a.id LIMIT 200",
+    )
+    .bind(workspace)
+    .bind(first)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let somebody = |row: &sqlx::postgres::PgRow| Somebody {
+        id: row.get("id"),
+        name: row.get("name"),
+        human: row.get("human"),
+        of: row.get("of"),
+    };
+    Ok(rows.iter().map(somebody).collect())
+}
 pub(crate) async fn show(
     app: &App,
     caller: &Caller,
@@ -197,18 +234,7 @@ pub(crate) async fn show(
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
-    let team = sqlx::query(
-        "SELECT a.id,a.name,a.kind='human' AS human,o.name AS of FROM actors a
-         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
-         WHERE a.workspace_id=$1 AND a.enabled AND a.archived_at IS NULL
-           AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))
-         ORDER BY a.id<>$2,a.kind<>'human',lower(a.name),a.id LIMIT 200",
-    )
-    .bind(p.workspace)
-    .bind(p.actor)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db)?;
+    let team = team(&mut tx, p.workspace, p.actor).await?;
     let given = rights::given(&mut tx, p.workspace, PassKind::Service, &[server.id]).await?;
     Ok(Some(Shown {
         server,
@@ -223,14 +249,6 @@ pub(crate) async fn show(
             })
             .collect(),
         given,
-        team: team
-            .iter()
-            .map(|row| Somebody {
-                id: row.get("id"),
-                name: row.get("name"),
-                human: row.get("human"),
-                of: row.get("of"),
-            })
-            .collect(),
+        team,
     }))
 }

@@ -168,9 +168,9 @@ impl Service {
         at
     }
 }
-struct Tls {
-    tcp: TcpListener,
-    tls: TlsAcceptor,
+pub(super) struct Tls {
+    pub tcp: TcpListener,
+    pub tls: TlsAcceptor,
 }
 impl axum::serve::Listener for Tls {
     type Io = TlsStream<tokio::net::TcpStream>;
@@ -1022,7 +1022,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
         .unwrap();
     let refused = sends(&ask(ben, both.clone())).await.is(403);
     let error = refused.json()["error"].clone();
-    let says = "The person in to cannot decide this. An owner or admin can.";
+    let says = "The person in to cannot decide this. An owner or admin decides about a service, and a folder belongs to one person.";
     assert_eq!(error["message"], says);
 
     // Nobody answers it for the person: no agent, and not the sign-in of the app.

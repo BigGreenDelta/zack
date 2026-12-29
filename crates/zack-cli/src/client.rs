@@ -703,7 +703,11 @@ impl Client {
             body,
             headers: key.iter().map(|k| ("Idempotency-Key", k.clone())).collect(),
             // The server gives a service one minute.
-            timeout: Some(if tool { TOOL } else { TIMEOUT }),
+            timeout: Some(if tool || name.starts_with("file.") {
+                TOOL
+            } else {
+                TIMEOUT
+            }),
         };
         let mut attempt = 0;
         loop {
@@ -753,6 +757,17 @@ impl Client {
             timeout: Some(TIMEOUT * 2),
         };
         Ok(self.fetch(&request).await?.1)
+    }
+    /// One signed POST to a route that is no operation, with bytes that are no JSON.
+    pub async fn post(&self, target: &str, body: &[u8]) -> Result<()> {
+        let request = Request {
+            method: Method::POST,
+            target,
+            body,
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        self.fetch(&request).await.map(drop)
     }
     pub async fn get_ops(
         &self,

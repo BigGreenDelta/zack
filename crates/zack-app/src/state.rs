@@ -331,6 +331,8 @@ pub enum Act {
     Revoke(String),
     AddKey,
     Services,
+    /// The page in the browser where folders are shared.
+    Folders,
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -2280,6 +2282,10 @@ impl State {
                 let live = self.live.as_ref();
                 live.map(|l| format!("{}/tools", l.origin))
             }
+            Act::Folders if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}/folders", l.origin))
+            }
             _ => None,
         };
         if let Some(url) = page {
@@ -3788,6 +3794,14 @@ impl State {
                     "Needs a connection. Keys are added in your browser."
                 } else {
                     "Add it in your browser"
+                },
+                ToastAct::None,
+            ),
+            Act::Folders => self.say(
+                if self.offline {
+                    "Needs a connection. Folders are shared in your browser."
+                } else {
+                    "Share them in your browser"
                 },
                 ToastAct::None,
             ),

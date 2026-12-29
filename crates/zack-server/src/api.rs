@@ -510,8 +510,10 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
         return;
     }
     if why() == Some(Why::Giver) {
-        error.message = "The person in to cannot decide this. An owner or admin can.".into();
-        error.next_step = "Ask one of them instead.".into();
+        error.message = "The person in to cannot decide this. An owner or admin decides about a service, and a folder belongs to one person.".into();
+        error.next_step =
+            "Ask one of them instead. file.find says whose a folder is, and directory has the ids."
+                .into();
         return;
     }
     if why() == Some(Why::Link) {
@@ -629,6 +631,31 @@ async fn op(
         let answer = crate::hub::call(&app, &caller, *input, &key).await;
         let reply = ApiReply::Success {
             data: answer.map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
+    // Nothing of a file is written here, and nothing else changes by looking.
+    let looked = match &input {
+        Input::FileFind(input) => Some(
+            crate::files::find(&app, &caller, *input.clone())
+                .await
+                .map(serde_json::to_value),
+        ),
+        Input::FileRead(input) => Some(
+            crate::files::read(&app, &caller, *input.clone())
+                .await
+                .map(serde_json::to_value),
+        ),
+        _ => None,
+    };
+    if let Some(answer) = looked {
+        let reply = ApiReply::Success {
+            data: answer
+                .map_err(Problem)?
+                .map_err(|_| ErrorCode::Unavailable)?,
             seq: head(&app, &caller).await?,
             event_id: None,
         };

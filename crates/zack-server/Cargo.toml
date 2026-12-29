@@ -29,11 +29,15 @@ rmcp.workspace = true
 futures-util = { version = "0.3", default-features = false }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Read Word, slides, tables and PDF for `file.read`.
+anydoc = "0.2.5"
+pdf-inspector = "1.14.2"
 # Pages repeat their style and wordmark. Compressed they are about 4 kB.
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }
 
 # `tests/full_stack_e2e.rs` drives the real server with the real clients.
 [dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # The other half of it is the service that `tests/hub` calls.
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 tear-pbt.workspace = true
