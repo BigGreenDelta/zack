@@ -8,6 +8,8 @@ use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use crate::state::{plan, props, templates};
 use rune::{El, Icon};
+use zack_i18n::Choice;
+use zack_i18n::worded;
 
 /// What an action is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,18 +31,18 @@ pub enum On {
 impl On {
     pub fn title(&self) -> &'static str {
         match self {
-            On::Issues(ids) if ids.len() > 1 => "Selected issues",
-            On::Issues(_) => "This issue",
-            On::Project(_) => "This project",
-            On::Milestone(_) => "This milestone",
-            On::Cycle(_) => "This cycle",
-            On::Page(_) => "This page",
-            On::Contact(_) => "This contact",
-            On::View(_) => "This view",
-            On::Agent(_) => "This agent",
-            On::Person(_) => "This person",
-            On::Group(_) => "This group",
-            On::App => "Commands",
+            On::Issues(ids) if ids.len() > 1 => t!("actions.selected_issues"),
+            On::Issues(_) => t!("actions.this_issue"),
+            On::Project(_) => t!("actions.this_project"),
+            On::Milestone(_) => t!("linear-lists.this_milestone"),
+            On::Cycle(_) => t!("linear-lists.this_cycle"),
+            On::Page(_) => t!("actions.this_page"),
+            On::Contact(_) => t!("actions.this_contact"),
+            On::View(_) => t!("linear-lists.this_view"),
+            On::Agent(_) => t!("linear-lists.this_agent"),
+            On::Person(_) => t!("linear-lists.this_person"),
+            On::Group(_) => t!("linear-lists.this_group"),
+            On::App => t!("actions.commands"),
         }
     }
 }
@@ -72,7 +74,7 @@ fn row(icon: &'static Icon, name: &str, keys: &'static str, group: u8, act: Act)
 
 fn away(name: &str, act: Act) -> Row {
     Row {
-        also: "delete remove",
+        also: t!("actions.delete_remove"),
         ..row(&icons::X, name, "", AWAY, act)
     }
 }
@@ -83,11 +85,14 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         On::Issues(ids) => issues(s, ids),
         On::Project(id) => {
             let open = Act::OpenProject(id.clone());
-            let mut out = vec![row(&icons::PROJECT, "Open", "", 0, open)];
+            let mut out = vec![row(&icons::PROJECT, t!("actions.open"), "", 0, open)];
             out.extend(plan::rows(s, on));
             let keep = Act::Template(templates::Do::SaveProject(id.clone()));
             out.push(row(&icons::PAGE, "Save as template", "", 2, keep));
-            out.push(away("Archive project", Act::ArchiveProject(id.clone())));
+            out.push(away(
+                t!("actions.archive_project"),
+                Act::ArchiveProject(id.clone()),
+            ));
             out
         }
         On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
@@ -99,7 +104,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             // The row on the page asks once more, as its own button does.
             let ask = Act::Sure(Some(format!("a:{id}")));
             if s.screen == Screen::Agents && !s.vault_tab {
-                out.push(away("Revoke access…", ask));
+                out.push(away(t!("linear-lists.revoke_access"), ask));
             }
             out
         }
@@ -120,16 +125,25 @@ fn work(s: &State, id: &str) -> Vec<Row> {
     };
     let show = lists::Do::Show(filter).into();
     let new = lists::Do::New(Group::Who(w.id.clone())).into();
-    let mut out = vec![row(&icons::ISSUES, "Show its issues", "", 0, show)];
+    let mut out = vec![row(
+        &icons::ISSUES,
+        t!("linear-lists.show_its_issues"),
+        "",
+        0,
+        show,
+    )];
     if !w.gone {
-        out.push(row(&icons::PLUS, "New issue for it", "", 1, new));
+        out.push(row(
+            &icons::PLUS,
+            t!("linear-lists.new_issue_for_it"),
+            "",
+            1,
+            new,
+        ));
     }
     let ids: Vec<String> = s.sel.iter().cloned().collect();
     if !ids.is_empty() && !w.gone {
-        let name = match ids.len() {
-            1 => "Assign the selected issue".into(),
-            n => format!("Assign the {n} selected issues"),
-        };
+        let name = tn!("linear-lists.assign_selected", ids.len());
         let act = Act::Assign(ids, w.id.clone());
         out.push(row(&icons::USER, &name, "", 1, act));
     }
@@ -143,16 +157,34 @@ fn view(s: &State, id: &str) -> Vec<Row> {
     let id = || id.to_string();
     let act = |icon, name, group, act: lists::Do| row(icon, name, "", group, act.into());
     let mut out = vec![
-        row(&icons::VIEWS, "Open", "", 0, Act::View(id())),
-        act(&icons::PAGE, "Edit…", 1, lists::Do::Form(Some(id()))),
+        row(&icons::VIEWS, t!("actions.open"), "", 0, Act::View(id())),
+        act(
+            &icons::PAGE,
+            t!("linear-lists.edit_view"),
+            1,
+            lists::Do::Form(Some(id())),
+        ),
     ];
     if s.view == v.id && s.strayed() {
         let update = lists::Do::Update(id());
-        out.push(act(&icons::CHECK, "Update to what is shown", 1, update));
+        out.push(act(
+            &icons::CHECK,
+            t!("linear-lists.update_to_shown"),
+            1,
+            update,
+        ));
         let reset = lists::Do::Reset(id());
-        out.push(act(&icons::UNDO, "Back to how it was saved", 1, reset));
+        out.push(act(
+            &icons::UNDO,
+            t!("linear-lists.back_to_saved"),
+            1,
+            reset,
+        ));
     }
-    out.push(away("Delete view", lists::Do::Drop(id()).into()));
+    out.push(away(
+        t!("linear-lists.delete_view"),
+        lists::Do::Drop(id()).into(),
+    ));
     out
 }
 
@@ -164,7 +196,7 @@ fn group(s: &State, g: &Group) -> Vec<Row> {
     let new = matches!(g, Group::Who(_) | Group::Project(_) | Group::Priority(_));
     if new {
         let new = lists::Do::New(g.clone()).into();
-        out.push(act(&icons::PLUS, "New issue here", 0, new));
+        out.push(act(&icons::PLUS, t!("linear-lists.new_issue_here"), 0, new));
     }
     let here = |i: &&Issue| match lane {
         true => s.lane_of(i).as_ref() == Some(g),
@@ -174,18 +206,27 @@ fn group(s: &State, g: &Group) -> Vec<Row> {
     let ids: Vec<_> = all.filter(here).map(|i| i.id.clone()).collect();
     if !ids.is_empty() && !s.folded(g) {
         let act_ = lists::Do::PickAll(ids).into();
-        out.push(act(&icons::CHECK, "Select all here", 0, act_));
+        out.push(act(
+            &icons::CHECK,
+            t!("linear-lists.select_all_here"),
+            0,
+            act_,
+        ));
     }
     let (icon, name, fold): (_, _, Act) = if lane {
         let shut = s.shut(Some(g));
-        let name = if shut { "Open" } else { "Close" };
+        let name = if shut {
+            t!("actions.open")
+        } else {
+            t!("overlays.close")
+        };
         (&icons::DOWN, name, lists::Do::Lane(g.clone()).into())
     } else {
         let name = match (s.is_board(), s.folded(g)) {
-            (true, false) => "Hide column",
-            (true, true) => "Show column",
-            (false, false) => "Close",
-            (false, true) => "Open",
+            (true, false) => t!("linear-lists.hide_column"),
+            (true, true) => t!("linear-lists.show_column"),
+            (false, false) => t!("overlays.close"),
+            (false, true) => t!("actions.open"),
         };
         (&icons::DOWN, name, Act::Fold(g.clone()))
     };
@@ -201,19 +242,37 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     let mut out = vec![];
     if let [i] = found[..] {
         let id = i.lasting().to_string();
-        out.push(row(&icons::RIGHT, "Open", "ret", 0, Act::Open(id.clone())));
+        out.push(row(
+            &icons::RIGHT,
+            t!("actions.open"),
+            "ret",
+            0,
+            Act::Open(id.clone()),
+        ));
         if s.open.is_none() {
             let peek = Act::Peek(id.clone());
-            out.push(row(&icons::SEARCH, "Peek", "Space", 0, peek));
-            out.push(row(&icons::CHECK, "Select", "X", 0, Act::Pick(id.clone())));
+            out.push(row(
+                &icons::SEARCH,
+                t!("actions.peek"),
+                t!("actions.space"),
+                0,
+                peek,
+            ));
+            out.push(row(
+                &icons::CHECK,
+                t!("actions.select"),
+                "X",
+                0,
+                Act::Pick(id.clone()),
+            ));
         }
         if i.draft {
             let yes = Act::Approve(id.clone());
-            out.push(row(&icons::CHECK, "Approve", "", 1, yes));
-            out.push(away("Discard draft", Act::Discard(id)));
+            out.push(row(&icons::CHECK, t!("actions.approve"), "", 1, yes));
+            out.push(away(t!("actions.discard_draft"), Act::Discard(id)));
         }
         let link = Act::CopyLink(i.id.clone());
-        out.push(row(&icons::LINK, "Copy link", "", 2, link));
+        out.push(row(&icons::LINK, t!("actions.copy_link"), "", 2, link));
     }
     // A draft only waits for a yes or a no.
     let ids = lasting(found.iter().filter(|i| !i.draft));
@@ -223,11 +282,31 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             ..row(&icons::X, name, keys, 1, Act::PropMenu(p, ids.clone()))
         };
         out.extend([
-            prop(Glyph::Ring(St::Working), "Status", "S", Prop::Status),
-            prop(Glyph::Prio(3), "Priority", "P", Prop::Priority),
-            prop(Glyph::Icon(&icons::USER), "Assign to", "A", Prop::Who),
-            prop(Glyph::Icon(&icons::CALENDAR), "Due date", "D", Prop::Due),
-            prop(Glyph::Icon(&icons::PROJECT), "Project", "", Prop::Project),
+            prop(
+                Glyph::Ring(St::Working),
+                t!("actions.status"),
+                "S",
+                Prop::Status,
+            ),
+            prop(Glyph::Prio(3), t!("actions.priority"), "P", Prop::Priority),
+            prop(
+                Glyph::Icon(&icons::USER),
+                t!("actions.assign_to"),
+                "A",
+                Prop::Who,
+            ),
+            prop(
+                Glyph::Icon(&icons::CALENDAR),
+                t!("actions.due_date"),
+                "D",
+                Prop::Due,
+            ),
+            prop(
+                Glyph::Icon(&icons::PROJECT),
+                t!("actions.project"),
+                "",
+                Prop::Project,
+            ),
         ]);
         out.extend(props::rows(s, &ids));
     }
@@ -237,18 +316,21 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         let keep = templates::Do::SaveIssue(i.lasting().into());
         let keep = Act::Template(keep);
         out.push(row(&icons::PAGE, "Save as template", "", 2, keep));
-        out.push(away("Archive issue", Act::Archive(i.id.clone())));
+        out.push(away(
+            t!("actions.archive_issue"),
+            Act::Archive(i.id.clone()),
+        ));
     }
     if ids.len() > 1 {
-        let name = format!("Archive {} issues", ids.len());
+        let name = tn!("linear-lists.archive_issues", ids.len());
         out.push(away(&name, lists::Do::Archive(ids).into()));
     }
     let running = |i: &&&Issue| s.db.takes(i, Stored::Canceled);
     let ids = lasting(found.iter().filter(running));
     if !ids.is_empty() {
         let name = match ids.len() {
-            1 => "Cancel issue".into(),
-            n => format!("Cancel {n} issues"),
+            1 => t!("actions.cancel_issue").into(),
+            n => t!("actions.cancel_issues", n = n),
         };
         out.push(away(&name, Act::Cancel(ids)));
     }
@@ -263,20 +345,20 @@ fn page(s: &State, id: &str) -> Vec<Row> {
     let act = |name, icon, group, act| row(icon, name, "", group, Act::Wiki(act));
     let id = || id.to_string();
     let mut out = vec![
-        row(&icons::PAGE, "Open", "", 0, Act::OpenPage(id())),
+        row(&icons::PAGE, t!("actions.open"), "", 0, Act::OpenPage(id())),
         act(
-            "New page inside",
+            t!("actions.new_page_inside"),
             &icons::PLUS,
             1,
             Do::New(Some(id()), p.private),
         ),
-        act("Rename", &icons::PAGE, 1, Do::Rename(id())),
+        act(t!("actions.rename"), &icons::PAGE, 1, Do::Rename(id())),
     ];
     if p.parent.is_some() && p.part_of.is_none() {
         let top = Do::Move(id(), None);
-        out.push(act("Move to the top", &icons::PAGE, 1, top));
+        out.push(act(t!("actions.move_to_the_top"), &icons::PAGE, 1, top));
     }
-    out.push(away("Archive", Act::Wiki(Do::Archive(id()))));
+    out.push(away(t!("actions.archive"), Act::Wiki(Do::Archive(id()))));
     out
 }
 
@@ -288,44 +370,58 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
     let id = || id.to_string();
     let act = |name, icon, keys, group, act| row(icon, name, keys, group, Act::Contact(act));
     let mut out = vec![
-        act("Open", &icons::RIGHT, "ret", 0, Open(id())),
-        act("Stage", &icons::SIGNAL, "S", 1, StageMenu(id())),
-        act("Owner", &icons::USER, "A", 1, OwnerMenu(id())),
+        act(t!("actions.open"), &icons::RIGHT, "ret", 0, Open(id())),
+        act(t!("actions.stage"), &icons::SIGNAL, "S", 1, StageMenu(id())),
+        act(t!("actions.owner"), &icons::USER, "A", 1, OwnerMenu(id())),
     ];
     // Private means whoever added it alone, so nobody else may look after it.
     let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
     if mine && s.db.is_mine(&c.creator) {
         let name = if c.private {
-            "Share with everyone"
+            t!("actions.share_with_everyone")
         } else {
-            "Make private"
+            t!("actions.make_private")
         };
         out.push(act(name, &icons::LOCK, "", 2, Private(id(), !c.private)));
     }
-    out.push(away("Remove from project", Act::Contact(Archive(id()))));
+    out.push(away(
+        t!("actions.remove_from_project"),
+        Act::Contact(Archive(id())),
+    ));
     out
 }
 
 fn app(s: &State) -> Vec<Row> {
     use Screen::*;
     let c = |icon, name: &str, keys, act| row(icon, name, keys, 0, act);
-    let go = |icon, name: &str, keys, to| c(icon, &format!("Go to {name}"), keys, Act::Go(to));
+    let go =
+        |icon, name: &str, keys, to| c(icon, &t!("actions.go_to", name = name), keys, Act::Go(to));
     let roadmap = Act::ProjectTab(PTab::Roadmap);
     let mut v = vec![
-        c(&icons::PLUS, "New issue", "C", Act::New(String::new())),
+        c(
+            &icons::PLUS,
+            t!("actions.new_issue"),
+            "C",
+            Act::New(String::new()),
+        ),
         Row {
             also: "todo note notiz private",
             ..c(&icons::BOLT, "Quick capture", "Q", Act::Capture)
         },
-        go(&icons::INBOX, "Inbox", "G I", Inbox),
-        go(&icons::USER, "My Issues", "G M", My),
-        go(&icons::ISSUES, "All Issues", "G A", Issues),
-        go(&icons::PROJECT, "Projects", "G P", Projects),
-        go(&icons::VIEWS, "Views", "G V", Views),
-        go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
-        go(&icons::KEY, "Agents & Vault", "G K", Agents),
-        c(&icons::CAL2, "Open roadmap", "", roadmap),
-        c(&icons::PROJECT, "New project", "", Act::NewProject),
+        go(&icons::INBOX, t!("actions.inbox"), "G I", Inbox),
+        go(&icons::USER, t!("actions.my_issues"), "G M", My),
+        go(&icons::ISSUES, t!("actions.all_issues"), "G A", Issues),
+        go(&icons::PROJECT, t!("actions.projects"), "G P", Projects),
+        go(&icons::VIEWS, t!("actions.views"), "G V", Views),
+        go(&icons::WIKI, t!("actions.wiki_memory"), "G W", Wiki),
+        go(&icons::KEY, t!("actions.agents_vault"), "G K", Agents),
+        c(&icons::CAL2, t!("actions.open_roadmap"), "", roadmap),
+        c(
+            &icons::PROJECT,
+            t!("actions.new_project"),
+            "",
+            Act::NewProject,
+        ),
         Row {
             also: "sprint zyklus",
             ..c(
@@ -339,10 +435,15 @@ fn app(s: &State) -> Vec<Row> {
     if s.proj.is_some() {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
-        v.push(c(&icons::USERS, "Add contact", keys, act));
+        v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));
     }
     if s.screen == Issues {
-        v.push(c(&icons::FILTER, "Filter", "F", Act::FilterMenu));
+        v.push(c(
+            &icons::FILTER,
+            t!("actions.filter"),
+            "F",
+            Act::FilterMenu,
+        ));
     }
     let layout = match (s.screen, s.on_contacts()) {
         (_, true) => {
@@ -357,39 +458,44 @@ fn app(s: &State) -> Vec<Row> {
     };
     if let Some((board, act)) = layout {
         let (icon, name) = if board {
-            (&icons::LIST, "Show as list")
+            (&icons::LIST, t!("actions.show_as_list"))
         } else {
-            (&icons::BOARD, "Show as board")
+            (&icons::BOARD, t!("actions.show_as_board"))
         };
         v.push(c(icon, name, "V", act));
     }
     if s.is_list() {
         type To = fn(By) -> Act;
         let lanes = if s.is_board() {
-            "Rows by"
+            t!("linear-lists.rows_by")
         } else {
-            "Then group by"
+            t!("linear-lists.then_group_by")
         };
         let lane: To = |by| lists::Do::Lanes(by).into();
         for (icon, verb, all, act) in [
             (
                 &icons::LIST,
-                "Group by",
+                t!("issues.group_by"),
                 &By::GROUPS[..],
                 Act::GroupBy as To,
             ),
             (&icons::LIST, lanes, &By::GROUPS[..], lane),
-            (&icons::ARROWDOWN, "Sort by", &By::SORTS[..], Act::SortBy),
+            (
+                &icons::ARROWDOWN,
+                t!("issues.sort_by"),
+                &By::SORTS[..],
+                Act::SortBy,
+            ),
         ] {
             v.extend(all.iter().map(|by| {
-                let name = format!("{verb} {}", by.name().to_lowercase());
+                let name = format!("{verb} {}", zack_i18n::lower(by.name()));
                 c(icon, &name, "", act(*by))
             }));
         }
         let nest = s.shape().nest;
         let name = match nest {
-            true => "Show sub-issues like all others",
-            false => "Show sub-issues under their parent",
+            true => t!("linear-lists.nest_off"),
+            false => t!("linear-lists.nest_on"),
         };
         v.push(c(&icons::SUB, name, "", lists::Do::Nest(!nest).into()));
     }
@@ -398,7 +504,7 @@ fn app(s: &State) -> Vec<Row> {
             also: "save list filter",
             ..c(
                 &icons::VIEWS,
-                "Save as a new view",
+                t!("linear-lists.save_as_a_new_view"),
                 "",
                 lists::Do::Form(None).into(),
             )
@@ -409,31 +515,82 @@ fn app(s: &State) -> Vec<Row> {
         }
     }
     let theme = Act::ThemePicker;
-    let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
+    let sounds = t!(
+        "actions.turn_sounds",
+        t = if s.sounds {
+            t!("actions.off")
+        } else {
+            t!("actions.on")
+        }
+    );
     if s.shell.away.is_none() {
-        v.push(c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt));
+        v.push(c(
+            &icons::COPY,
+            t!("actions.copy_connect_prompt"),
+            "",
+            Act::CopyPrompt,
+        ));
     }
     v.extend([
         Row {
-            also: "light dark color",
-            ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)
+            also: t!("actions.light_dark_color"),
+            ..c(
+                &icons::PALETTE,
+                t!("actions.theme_and_accent"),
+                t!("actions.shift_v"),
+                theme,
+            )
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
     ]);
+    // Each language is named in itself, so it is found from either side.
+    v.extend(
+        [
+            (t!("actions.language_of_the_system_sprache"), Choice::System),
+            (t!("actions.language_english"), Choice::English),
+            (t!("actions.sprache_deutsch"), Choice::German),
+        ]
+        .map(|(name, to)| c(&icons::PALETTE, name, "", Act::Language(to))),
+    );
     if s.demo {
-        v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));
+        v.push(c(&icons::PLUG, t!("actions.sign_in"), "", Act::SignIn));
     }
     v.extend([
-        c(&icons::UNDO, "Undo", "Z", Act::Undo { sure: false }),
-        c(&icons::PANEL, "Sidebar", "[", Act::Mini),
-        c(&icons::CMD, "Keyboard shortcuts", "?", Act::Shortcuts),
-        c(&icons::CYCLE, "Check for updates", "", Act::CheckUpdates),
+        c(
+            &icons::UNDO,
+            t!("actions.undo"),
+            "Z",
+            Act::Undo { sure: false },
+        ),
+        c(&icons::PANEL, t!("actions.sidebar"), "[", Act::Mini),
+        c(
+            &icons::CMD,
+            t!("actions.keyboard_shortcuts"),
+            "?",
+            Act::Shortcuts,
+        ),
+        c(
+            &icons::CYCLE,
+            t!("actions.check_for_updates"),
+            "",
+            Act::CheckUpdates,
+        ),
     ]);
     if s.live.is_none() {
         let (offline, reset) = (Act::ToggleOffline, Act::ResetDemo);
         v.extend([
-            c(&icons::OFF, "Demo: toggle offline state", "", offline),
-            c(&icons::UNDO, "Demo: reset the sample data", "", reset),
+            c(
+                &icons::OFF,
+                t!("actions.demo_toggle_offline_state"),
+                "",
+                offline,
+            ),
+            c(
+                &icons::UNDO,
+                t!("actions.demo_reset_the_sample_data"),
+                "",
+                reset,
+            ),
         ]);
     }
     v

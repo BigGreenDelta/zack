@@ -21,14 +21,21 @@ pub fn view(s: &State) -> El {
     let archive = Act::Archive(i.id.clone());
     let head = head
         .child(gap())
-        .children((!i.draft).then(|| icon_button(t, &icons::ARCHIVE, "Archive", archive)))
+        .children(
+            (!i.draft).then(|| icon_button(t, &icons::ARCHIVE, t!("actions.archive"), archive)),
+        )
         .child(icon_button(
             t,
             &icons::LINK,
-            "Copy link",
+            t!("actions.copy_link"),
             Act::CopyLink(i.id.clone()),
         ))
-        .child(icon_button(t, &icons::X, "Close, Esc", Act::Close));
+        .child(icon_button(
+            t,
+            &icons::X,
+            t!("contacts.close_esc"),
+            Act::Close,
+        ));
     let commit = |s: &mut State, tx: &mut rune::Tx| {
         tx.instant();
         s.pointer = false;
@@ -37,8 +44,8 @@ pub fn view(s: &State) -> El {
     };
     let title = text_input(&s.title_edit, QUESTION)
         .key("issue-title")
-        .label("Title")
-        .placeholder("Title", t.ink3)
+        .label(t!("inspector.title"))
+        .placeholder(t!("inspector.title"), t.ink3)
         .color(t.ink)
         .wrap()
         .on_edit(|s: &mut State| &mut s.title_edit)
@@ -60,12 +67,19 @@ pub fn view(s: &State) -> El {
                 .radius(8.0)
                 .border(1.0, t.idle)
                 .border_dash(3.0, 3.0)
-                .child(cut(format!("Draft by {}", s.db.name(&i.who)), BODY, t.ink).grow(1.0))
+                .child(
+                    cut(
+                        t!("inspector.draft_by", who = s.db.name(&i.who)),
+                        BODY,
+                        t.ink,
+                    )
+                    .grow(1.0),
+                )
                 .child(button(
                     t,
                     Kind::Quiet,
                     None,
-                    "Discard",
+                    t!("inspector.discard"),
                     "",
                     Act::Discard(i.id.clone()),
                 ))
@@ -73,7 +87,7 @@ pub fn view(s: &State) -> El {
                     t,
                     Kind::Primary,
                     None,
-                    "Approve",
+                    t!("actions.approve"),
                     "",
                     Act::Approve(i.id.clone()),
                 )),
@@ -89,8 +103,8 @@ pub fn view(s: &State) -> El {
     body = body.child(
         text_input(&s.desc_edit, CONTEXT)
             .key("issue-desc")
-            .label("Description")
-            .placeholder("Add details", t.ink3)
+            .label(t!("inspector.description"))
+            .placeholder(t!("inspector.add_details"), t.ink3)
             .color(t.ink)
             .wrap()
             .return_inserts_newline(true)
@@ -105,8 +119,8 @@ pub fn view(s: &State) -> El {
     body = body.child(activity(s, i));
     let input = text_input(&s.comment, BODY)
         .key("comment")
-        .label("Comment")
-        .placeholder("Comment, or @ an agent to wake it", t.ink3)
+        .label(t!("inspector.comment"))
+        .placeholder(t!("inspector.comment_or_an_agent_to"), t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
         .on_input_change(|s: &mut State, _| s.mention = Some(0))
@@ -155,7 +169,11 @@ fn mentions(s: &State) -> Option<El> {
             .preserve_focus_on_press(true)
             .on_press(on(Act::Mention(n)))
     });
-    let list = col().w(260.0).padding(4.0).role("listbox").label("Mention");
+    let list = col()
+        .w(260.0)
+        .padding(4.0)
+        .role("listbox")
+        .label(t!("inspector.mention"));
     let list = overlay(t, list.children(rows)).key("mentions");
     let list = list.anchored("comment", Edge::Top, Align::Start, 14.0);
     Some(list.paint_order(30))
@@ -261,23 +279,23 @@ pub fn stand(s: &State, x: &Stand, full: bool) -> El {
     let t = &s.t;
     let by = match ago(&x.at).as_str() {
         "" => s.db.name(&x.by).to_string(),
-        "now" => format!("{}, just now", s.db.name(&x.by)),
-        at => format!("{}, {at} ago", s.db.name(&x.by)),
+        "now" => t!("inbox.just_now", verb = s.db.name(&x.by)),
+        at => t!("inbox.ago", verb = s.db.name(&x.by), at = worded(at)),
     };
     let mut rows = vec![];
     if full && !x.goal.is_empty() {
-        rows.push(("Goal", x.goal.clone(), t.ink));
+        rows.push((t!("inspector.goal"), x.goal.clone(), t.ink));
     }
-    rows.push(("Done", x.done.clone(), t.ink));
-    rows.push(("Next", x.next.clone(), t.ink));
+    rows.push((t!("model.done"), x.done.clone(), t.ink));
+    rows.push((t!("inbox.next"), x.next.clone(), t.ink));
     if !x.at_place.is_empty() {
-        rows.push(("Where", x.at_place.clone(), t.ink));
+        rows.push((t!("agents.where"), x.at_place.clone(), t.ink));
     }
     if !x.needs.is_empty() {
-        rows.push(("Needs", x.needs.clone(), t.needs.ink));
+        rows.push((t!("inspector.needs"), x.needs.clone(), t.needs.ink));
     }
-    rows.push(("From", by, t.ink2));
-    facts(t, "Handoff stand", rows)
+    rows.push((t!("inspector.from"), by, t.ink2));
+    facts(t, t!("inspector.handoff_stand"), rows)
 }
 /// What an ended issue rests on: the words, whose they are, and where they stand.
 fn proof(s: &State, i: &Issue) -> Option<El> {
@@ -286,18 +304,26 @@ fn proof(s: &State, i: &Issue) -> Option<El> {
         .proof
         .as_ref()
         .filter(|(r, _)| i.remote.as_ref() == Some(r))?;
-    let name = if i.canceled() { "Reason" } else { "Proof" };
+    let name = if i.canceled() {
+        t!("suggestion.reason")
+    } else {
+        t!("inspector.proof")
+    };
     let mut rows = vec![];
     match looked {
         Looked::Asked | Looked::At(None) => return None,
-        Looked::Failed => rows.push((name, "Cannot be loaded right now.".into(), t.ink2)),
+        Looked::Failed => rows.push((
+            name,
+            t!("inspector.cannot_be_loaded_right_now").into(),
+            t.ink2,
+        )),
         Looked::At(Some(p)) => {
             rows.push((name, p.note.clone(), t.ink));
             if !p.quote.is_empty() {
-                rows.push(("Quote", p.quote.clone(), t.ink));
+                rows.push((t!("wiki.quote"), p.quote.clone(), t.ink));
             }
-            rows.push(("Word of", p.by.clone(), t.ink));
-            rows.push(("Source", p.source.clone(), t.ink2));
+            rows.push((t!("inspector.word_of"), p.by.clone(), t.ink));
+            rows.push((t!("inspector.source"), p.source.clone(), t.ink2));
         }
     }
     Some(facts(t, name, rows))
@@ -316,10 +342,18 @@ fn facts(t: &Tokens, label: &str, rows: Vec<(&'static str, String, Color)>) -> E
                 .gap(8.0)
                 .child(low20(txt(k, META.lh(20.0), t.ink3)).w(52.0))
                 .child(
-                    para(v, if k == "Needs" { MEDIUM } else { BODY }, c)
-                        .grow(1.0)
-                        .w(0.0)
-                        .min_w(0.0),
+                    para(
+                        v,
+                        if k == t!("inspector.needs") {
+                            MEDIUM
+                        } else {
+                            BODY
+                        },
+                        c,
+                    )
+                    .grow(1.0)
+                    .w(0.0)
+                    .min_w(0.0),
                 )
         }))
 }
@@ -347,7 +381,7 @@ fn activity(s: &State, i: &Issue) -> El {
         let e = ghost(t, "Show earlier", t.ink2, Act::EarlierPast);
         row().pt(6.0).child(e.key("past-earlier"))
     });
-    section(s, "Activity", "")
+    section(s, t!("inspector.activity"), "")
         .children(all.into_iter().map(|x| x.1))
         .children(none)
         .children(failed)
@@ -374,7 +408,7 @@ fn undo(s: &State, key: String, what: &str, act: Act) -> El {
         .radius(4.0)
         .hover_group()
         .child(ic(&icons::UNDO, 12.0, t.ink2).group_color(t.ink))
-        .child(txt("Undo", MEDIUM, t.ink2).group_color(t.ink));
+        .child(txt(t!("actions.undo"), MEDIUM, t.ink2).group_color(t.ink));
     let u = u.role("button").label(format!("Undo: {what}"));
     focusable(u.key(key).on_press(on(act)), t)
 }

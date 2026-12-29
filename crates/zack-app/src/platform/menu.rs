@@ -3,6 +3,7 @@
 use super::{update, window};
 use crate::state::{Act, Overlay, Screen, State};
 use rune::{App, KeyEvent, MenuItem, Tx};
+use zack_i18n::worded;
 
 type Run = fn(&mut State, &mut Tx);
 struct Command {
@@ -109,7 +110,7 @@ pub(super) fn act(s: &mut State, tx: &mut Tx, a: Act) {
     // The first screen has no workspace to do anything in.
     let anywhere = matches!(a, Act::Connect | Act::ThemePicker | Act::OpenUrl(_));
     if s.welcome.is_some() && !anywhere {
-        s.say("Sign in first", crate::state::ToastAct::None);
+        s.say(t!("menu.sign_in_first"), crate::state::ToastAct::None);
         return s.arm(tx);
     }
     s.pointer = false;
@@ -124,11 +125,13 @@ fn split(key: &str) -> (bool, &str) {
 }
 
 pub(super) fn add(app: App<State>) -> App<State> {
+    // Rune asks again each time it shows one, so its words follow the language too.
+    rune::set_labels(|l| Some(worded(&rune::labels::english(l)).into_owned()));
     COMMANDS.iter().fold(app.standard_menus(), |app, c| {
         let mut i = if c.title.is_empty() {
             MenuItem::separator()
         } else {
-            MenuItem::new(c.title, c.run)
+            MenuItem::new(worded(c.title), c.run)
         };
         if c.menu != APP {
             i = i.menu(c.menu);

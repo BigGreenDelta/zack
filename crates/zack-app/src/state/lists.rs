@@ -2,6 +2,7 @@
 //! by hand and where a dragged issue lands. The due date of an issue is here too.
 use super::*;
 use chrono::{Datelike, Days, NaiveDate};
+use zack_i18n::worded;
 use zack_proto as wire;
 
 /// The field that groups or sorts.
@@ -52,20 +53,20 @@ impl By {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            By::None => "Nothing",
-            By::Status => "Status",
-            By::Priority => "Priority",
-            By::Who => "Assignee",
-            By::Project => "Project",
-            By::Milestone => "Milestone",
-            By::Cycle => "Cycle",
-            By::Label => "Label",
-            By::Parent => "Parent issue",
-            By::Due => "Due date",
-            By::Hand => "Manual order",
-            By::Newest => "Newest",
-            By::Changed => "Last change",
-            By::Title => "Title",
+            By::None => t!("linear-lists.nothing"),
+            By::Status => t!("actions.status"),
+            By::Priority => t!("actions.priority"),
+            By::Who => t!("state.assignee_2"),
+            By::Project => t!("actions.project"),
+            By::Milestone => t!("card.milestone"),
+            By::Cycle => t!("card.cycle"),
+            By::Label => t!("state.label_2"),
+            By::Parent => t!("linear-lists.parent_issue"),
+            By::Due => t!("linear-lists.due_date"),
+            By::Hand => t!("linear-lists.manual_order"),
+            By::Newest => t!("linear-lists.newest"),
+            By::Changed => t!("linear-lists.last_change"),
+            By::Title => t!("inspector.title"),
         }
     }
     const WIRE: [(By, wire::By); 14] = [
@@ -262,19 +263,21 @@ pub struct Lists {
     pub form: Form,
 }
 /// The menus of a filter.
-const FILTERS: [&str; 11] = [
-    "Status",
-    "Project",
-    "Assignee",
-    "Label",
-    "Agent drafts",
-    "High and urgent",
-    "Priority",
-    "Due date",
-    "Milestone",
-    "Cycle",
-    "Private",
-];
+fn filters() -> [&'static str; 11] {
+    [
+        t!("actions.status"),
+        t!("actions.project"),
+        t!("state.assignee_2"),
+        t!("state.label_2"),
+        t!("demo.agent_drafts"),
+        t!("demo.high_and_urgent"),
+        t!("actions.priority"),
+        t!("linear-lists.due_date"),
+        t!("card.milestone"),
+        t!("card.cycle"),
+        t!("widgets.private"),
+    ]
+}
 /// One chip above a list.
 pub struct Part {
     /// The menu it came from.
@@ -521,30 +524,33 @@ impl State {
         match g {
             Group::All => "All".into(),
             Group::Status(st) => st.name().into(),
-            Group::Priority(p) => PRIORITY[*p as usize].into(),
-            Group::Who(w) if w.is_empty() => "Nobody".into(),
+            Group::Priority(p) => worded(PRIORITY[*p as usize]).into(),
+            Group::Who(w) if w.is_empty() => t!("lists.nobody").into(),
             Group::Who(w) => d.name(w).into(),
-            Group::Project(p) => d.project(p).map_or("No project", |p| &p.name).into(),
+            Group::Project(p) => d
+                .project(p)
+                .map_or(t!("lists.no_project"), |p| &p.name)
+                .into(),
             Group::Milestone(m) => match d.milestone(m) {
                 // Two projects may both have a "Launch".
                 Some((p, m)) if self.proj.is_none() => format!("{}, {}", m.name, p.name),
                 Some((_, m)) => m.name.clone(),
-                None => "No milestone".into(),
+                None => t!("linear-lists.no_milestone").into(),
             },
             Group::Cycle(c) => match d.cycles.iter().find(|x| x.id == *c) {
                 Some(c) => c.name.clone(),
-                None => "No cycle".into(),
+                None => t!("linear-lists.no_cycle").into(),
             },
-            Group::Label(l) if l.is_empty() => "No label".into(),
+            Group::Label(l) if l.is_empty() => t!("linear-lists.no_label").into(),
             Group::Label(l) => l.clone(),
             Group::Parent(p) => match d.issue(p) {
                 Some(i) => format!("{} {}", i.number(), i.title),
-                None => "No parent issue".into(),
+                None => t!("linear-lists.no_parent_issue").into(),
             },
-            Group::Due(When::Overdue) => "Overdue".into(),
-            Group::Due(When::Week) => "Next 7 days".into(),
-            Group::Due(When::Later) => "Later".into(),
-            Group::Due(When::Never) => "No due date".into(),
+            Group::Due(When::Overdue) => t!("lists.overdue").into(),
+            Group::Due(When::Week) => t!("lists.next_7_days").into(),
+            Group::Due(When::Later) => t!("lists.later").into(),
+            Group::Due(When::Never) => t!("lists.no_due_date").into(),
         }
     }
     fn sort(&self, pool: &mut [(usize, &Issue)], by: By) {
@@ -716,49 +722,53 @@ impl State {
             Group::Status(st) => {
                 // A question or a blocker is only for work that goes on.
                 if i.stored.plain() == St::Done && st.writes() != Some(Stored::Todo) {
-                    return Some("Todo first");
+                    return Some(t!("lists.todo_first"));
                 }
                 let to = st.writes()?;
-                (i.stored != to && !d.takes(i, to)).then_some("Still blocked")
+                (i.stored != to && !d.takes(i, to)).then_some(t!("lists.still_blocked"))
             }
-            Group::Who(w) => (i.private && !w.is_empty() && *w != d.me).then_some("Private"),
-            Group::Project(_) if !i.parent.is_empty() => Some("Sub-issue"),
+            Group::Who(w) => {
+                (i.private && !w.is_empty() && *w != d.me).then_some(t!("widgets.private"))
+            }
+            Group::Project(_) if !i.parent.is_empty() => Some(t!("linear-lists.refuses_sub_issue")),
             Group::Project(_) if d.issues.iter().any(|x| x.parent == i.id) => {
-                Some("Has sub-issues")
+                Some(t!("linear-lists.refuses_has_sub_issues"))
             }
             Group::Project(_) => None,
             Group::Milestone(m) if m.is_empty() => None,
             Group::Milestone(m) => {
                 let (p, _) = d.milestone(m)?;
-                (p.id != i.project).then_some("Other project")
+                (p.id != i.project).then_some(t!("linear-lists.refuses_other_project"))
             }
             Group::Cycle(c) => {
                 let c = d.cycles.iter().find(|x| x.id == *c)?;
-                elsewhere(&c.project).then_some("Other project")
+                elsewhere(&c.project).then_some(t!("linear-lists.refuses_other_project"))
             }
             Group::Label(_) => {
                 // It has to end where it was dropped, and the first label decides.
                 let mut left = i.clone();
                 self.relabel(&mut left, on.id());
-                (!self.holds(on, &left)).then_some("Has other labels")
+                (!self.holds(on, &left)).then_some(t!("linear-lists.refuses_other_labels"))
             }
             Group::Parent(p) if p.is_empty() => None,
             Group::Parent(p) => {
                 let up = d.issue(p)?;
                 if up.project != i.project {
-                    return Some("Other project");
+                    return Some(t!("linear-lists.refuses_other_project"));
                 }
                 let mut at = Some(up);
                 for _ in 0..50 {
                     match at {
-                        Some(x) if x.id == i.id => return Some("Below it"),
+                        Some(x) if x.id == i.id => {
+                            return Some(t!("linear-lists.refuses_below_it"));
+                        }
                         Some(x) => at = d.issue(&x.parent),
                         None => break,
                     }
                 }
                 None
             }
-            Group::Due(_) => Some("Not a date"),
+            Group::Due(_) => Some(t!("linear-lists.refuses_no_date")),
         }
     }
     /// Leaves the group of its first label for that of `to`.
@@ -950,11 +960,12 @@ impl State {
             };
             let why = to.iter().find_map(|g| self.refuses(g, old).map(|w| (g, w)));
             if let Some((g, why)) = why {
-                let why = why.to_lowercase();
-                let text = format!(
-                    "{} cannot go to {}: {why}",
-                    old.called(),
-                    self.group_name(g)
+                let why = zack_i18n::lower(why);
+                let text = t!(
+                    "linear-lists.cannot_go_to",
+                    what = old.called(),
+                    to = self.group_name(g),
+                    why = why
                 );
                 return self.warn(text, ToastAct::None);
             }
@@ -962,8 +973,12 @@ impl State {
             for g in to.iter().filter(|g| !self.holds(g, old)) {
                 status = self.belong(&mut new, g, &mut patch).or(status);
                 let name = self.group_name(g);
-                let what = g.by().name().to_lowercase();
-                log(&mut new, &me, &format!("changed {what} to {name}"));
+                let what = zack_i18n::lower(g.by().name());
+                log(
+                    &mut new,
+                    &me,
+                    &t!("linear-lists.changed_to", what = what, name = name),
+                );
                 fields = true;
                 // A person or a project this window has only on paper cannot be sent.
                 let field = match g.by() {
@@ -1003,12 +1018,12 @@ impl State {
         }
         let what = match ids.len() {
             1 => self.db.called(&first),
-            n => format!("{n} issues"),
+            n => tn!("linear-lists.issues", n),
         };
         let names: Vec<_> = to.iter().map(|g| self.group_name(g)).collect();
         let text = match fields {
-            true => format!("{what} moved to {}", names.join(", ")),
-            false => format!("{what} moved"),
+            true => t!("linear-lists.moved_to", what = what, to = names.join(", ")),
+            false => t!("linear-lists.moved", what = what),
         };
         let new: Vec<_> = steps.iter().map(|s| (s.0.clone(), s.1.clone())).collect();
         self.change(text, move |db| {
@@ -1030,7 +1045,7 @@ impl State {
     }
     fn step(&mut self, by: i32) {
         if self.shape().sort != By::Hand {
-            let text = "Sort by manual order to move issues up and down.";
+            let text = t!("linear-lists.sort_by_hand_first");
             return self.warn(text, ToastAct::None);
         }
         let actions::On::Issues(ids) = actions::current(self) else {
@@ -1064,13 +1079,18 @@ impl State {
     // ── Filters and saved views ────────────────────────────────────────────
 
     pub(super) fn filter_menu(&mut self) {
-        let items = (0..).zip(FILTERS).map(|(n, text)| MenuItem {
+        let items = (0..).zip(filters()).map(|(n, text)| MenuItem {
             glyph: Glyph::None,
             text: text.into(),
             on: false,
             act: Act::FilterBy(n),
         });
-        self.menu(About::Nothing, "Filter by", "filter", items.collect());
+        self.menu(
+            About::Nothing,
+            t!("state.filter_by"),
+            "filter",
+            items.collect(),
+        );
     }
     /// The values of one part of the filter. Each goes on or off, and the parts combine.
     pub(super) fn filter_by(&mut self, n: u8) {
@@ -1117,8 +1137,8 @@ impl State {
                     item(Glyph::Badge(w.id.clone()), &w.name, on, &set)
                 });
                 let kinds = [
-                    kind(icon(&icons::USERS), "People", false),
-                    kind(icon(&icons::BOLT), "Agents", true),
+                    kind(icon(&icons::USERS), t!("state.people"), false),
+                    kind(icon(&icons::BOLT), t!("state.agents"), true),
                 ];
                 kinds.into_iter().chain(who).collect()
             }
@@ -1142,16 +1162,19 @@ impl State {
                 .map(|p| {
                     let on = f.prio.contains(&p);
                     let set = |f: &mut Filter| flip(&mut f.prio, p);
-                    item(Glyph::Prio(p), PRIORITY[p as usize], on, &set)
+                    item(Glyph::Prio(p), &worded(PRIORITY[p as usize]), on, &set)
                 })
                 .collect(),
-            7 => [("Overdue", Soon::Overdue), ("Next 7 days", Soon::Week)]
-                .map(|(text, soon)| {
-                    item(icon(&icons::CALENDAR), text, f.due == Some(soon), &|f| {
-                        f.due = (f.due != Some(soon)).then_some(soon);
-                    })
+            7 => [
+                (t!("lists.overdue"), Soon::Overdue),
+                (t!("lists.next_7_days"), Soon::Week),
+            ]
+            .map(|(text, soon)| {
+                item(icon(&icons::CALENDAR), text, f.due == Some(soon), &|f| {
+                    f.due = (f.due != Some(soon)).then_some(soon);
                 })
-                .into(),
+            })
+            .into(),
             8 => {
                 let all = d.projects.iter().flat_map(|p| p.milestones());
                 let all = all.map(|m| {
@@ -1178,9 +1201,12 @@ impl State {
         {
             return self.apply(only.act.clone());
         }
-        let title = FILTERS[usize::from(n).min(FILTERS.len() - 1)];
+        let title = filters()[usize::from(n).min(10)];
         if items.is_empty() {
-            let text = format!("There is no {} yet.", title.to_lowercase());
+            let text = t!(
+                "linear-lists.there_is_none_yet",
+                what = zack_i18n::lower(title)
+            );
             return self.warn(text, ToastAct::None);
         }
         self.menu(About::Nothing, title, "filter", items);
@@ -1218,54 +1244,72 @@ impl State {
             |all: &[String], to: fn(String) -> Group| named(all.iter().cloned().map(to).collect());
         if !f.st.is_empty() {
             let name = named(f.st.iter().copied().map(Group::Status).collect());
-            add(0, format!("Status: {name}"), &|f| f.st.clear());
+            add(0, t!("linear-lists.filter_status", name = name), &|f| {
+                f.st.clear()
+            });
         }
         if !f.project.is_empty() {
             let name = ids(&f.project, Group::Project);
-            add(1, format!("Project: {name}"), &|f| f.project.clear());
+            add(1, t!("linear-lists.filter_project", name = name), &|f| {
+                f.project.clear()
+            });
         }
         if let Some(a) = f.agent {
-            let name = if a { "Agents" } else { "People" };
-            add(2, format!("Assignee: {name}"), &|f| f.agent = None);
+            let name = if a {
+                t!("state.agents")
+            } else {
+                t!("state.people")
+            };
+            add(2, t!("linear-lists.filter_assignee", name = name), &|f| {
+                f.agent = None
+            });
         }
         if !f.who.is_empty() {
             let name = ids(&f.who, Group::Who);
-            add(2, format!("Assignee: {name}"), &|f| f.who.clear());
+            add(2, t!("linear-lists.filter_assignee", name = name), &|f| {
+                f.who.clear()
+            });
         }
         if !f.label.is_empty() {
             let name = f.label.join(" and ");
-            add(3, format!("Label: {name}"), &|f| f.label.clear());
+            add(3, t!("linear-lists.filter_label", name = name), &|f| {
+                f.label.clear()
+            });
         }
         if f.draft {
-            add(4, "Agent drafts".into(), &|f| f.draft = false);
+            add(4, t!("demo.agent_drafts").into(), &|f| f.draft = false);
         }
         if !f.prio.is_empty() {
             let name = match f.prio[..] == Filter::HIGH {
-                true => "High and urgent".into(),
+                true => t!("demo.high_and_urgent").into(),
                 false => {
                     let all = f.prio.iter().copied().map(Group::Priority);
-                    format!("Priority: {}", named(all.collect()))
+                    t!("linear-lists.filter_priority", name = named(all.collect()))
                 }
             };
             add(6, name, &|f| f.prio.clear());
         }
         if let Some(soon) = f.due {
             let name = match soon {
-                Soon::Overdue => "Overdue",
-                Soon::Week => "Due in 7 days",
+                Soon::Overdue => t!("lists.overdue"),
+                Soon::Week => t!("linear-lists.due_in_7_days"),
             };
             add(7, name.into(), &|f| f.due = None);
         }
         if let Some(m) = &f.milestone {
             let name = self.group_name(&Group::Milestone(m.clone()));
-            add(8, format!("Milestone: {name}"), &|f| f.milestone = None);
+            add(8, t!("linear-lists.filter_milestone", name = name), &|f| {
+                f.milestone = None
+            });
         }
         if let Some(c) = &f.cycle {
             let name = self.group_name(&Group::Cycle(c.clone()));
-            add(9, format!("Cycle: {name}"), &|f| f.cycle = None);
+            add(9, t!("linear-lists.filter_cycle", name = name), &|f| {
+                f.cycle = None
+            });
         }
         if f.private {
-            add(10, "Private".into(), &|f| f.private = false);
+            add(10, t!("widgets.private").into(), &|f| f.private = false);
         }
         out
     }
@@ -1273,10 +1317,13 @@ impl State {
     pub fn view_caption(&self, v: &SavedView) -> String {
         let mut all = self.filter_names(&v.filter);
         if all.is_empty() {
-            all.push("All issues".into());
+            all.push(t!("linear-lists.all_issues").into());
         }
         if v.shape.group != By::Status {
-            all.push(format!("by {}", v.shape.group.name().to_lowercase()));
+            all.push(t!(
+                "linear-lists.by",
+                what = zack_i18n::lower(v.shape.group.name())
+            ));
         }
         all.join(", ")
     }
@@ -1308,8 +1355,11 @@ impl State {
         let names = self.filter_names(&filter);
         let short = names.iter().map(|p| p.rsplit(": ").next().unwrap_or(p));
         let name = match (&self.view[..], names.is_empty()) {
-            ("Active", _) if self.filter.is_empty() => "Active issues".into(),
-            (_, true) => format!("By {}", self.shape().group.name().to_lowercase()),
+            ("Active", _) if self.filter.is_empty() => t!("linear-lists.active_issues").into(),
+            (_, true) => t!(
+                "linear-lists.by_name",
+                what = zack_i18n::lower(self.shape().group.name())
+            ),
             _ => short.collect::<Vec<_>>().join(", "),
         };
         SavedView {
@@ -1329,7 +1379,7 @@ impl State {
     fn check_view(&mut self) -> bool {
         let ok = self.can_save_view();
         if !ok {
-            let text = "Remove the unsupported filter to save this view.";
+            let text = t!("state.remove_the_unsupported_filter_to");
             self.warn(text, ToastAct::None);
         }
         ok
@@ -1344,7 +1394,7 @@ impl State {
         let input = sync::view_input(&view, &self.db);
         let (id, shape) = (view.id.clone(), view.shape.clone());
         self.filter = view.filter.clone();
-        self.change(format!("View “{}” saved", view.name), |db| {
+        self.change(t!("linear-lists.view_saved", name = view.name), |db| {
             db.views.retain(|v| v.id != view.id);
             db.views.insert(0, view);
         });
@@ -1352,7 +1402,12 @@ impl State {
         self.lists.view = shape;
         self.view = id;
     }
-    fn change_view(&mut self, id: &str, said: &str, edit: impl FnOnce(&mut SavedView)) {
+    fn change_view(
+        &mut self,
+        id: &str,
+        said: fn(&str) -> String,
+        edit: impl FnOnce(&mut SavedView),
+    ) {
         let Some(old) = self.db.views.iter().find(|v| v.id == id) else {
             return;
         };
@@ -1363,7 +1418,7 @@ impl State {
         }
         let input = sync::view_input(&view, &self.db);
         let remote = view.remote.clone();
-        self.change(format!("View “{}” {said}", view.name), |db| {
+        self.change(said(&view.name), |db| {
             if let Some(v) = db.views.row(|v| v.id == view.id) {
                 *v = view;
             }
@@ -1431,8 +1486,8 @@ impl State {
                 let remotes: Vec<_> = ids.iter().map(|id| self.remote(id)).collect();
                 let text = match &ids[..] {
                     [] => return self.warn(GONE, ToastAct::None),
-                    [one] => format!("{} archived", self.db.called(one)),
-                    all => format!("{} issues archived", all.len()),
+                    [one] => t!("linear-lists.archived", what = self.db.called(one)),
+                    all => tn!("linear-lists.issues_archived", all.len()),
                 };
                 self.sel.retain(|id| !ids.contains(id));
                 self.change(text, |db| db.archive_issues(|i| ids.contains(&i.id)));
@@ -1472,7 +1527,7 @@ impl State {
                 let form = self.lists.form.clone();
                 let name = form.name.text.trim().to_string();
                 if name.is_empty() {
-                    return self.warn("Give the view a name.", ToastAct::None);
+                    return self.warn(t!("linear-lists.give_it_a_name"), ToastAct::None);
                 }
                 self.ov = None;
                 let edit = |v: &mut SavedView| {
@@ -1481,7 +1536,9 @@ impl State {
                     v.private = form.private;
                 };
                 match form.of {
-                    Some(id) => self.change_view(&id, "changed", edit),
+                    Some(id) => {
+                        self.change_view(&id, |n| t!("linear-lists.view_changed", name = n), edit)
+                    }
                     None => self.save_view(edit),
                 }
             }
@@ -1490,10 +1547,14 @@ impl State {
                     return;
                 }
                 let (filter, shape) = (self.filter.clone(), self.shape().clone());
-                self.change_view(&id, "updated", |v| {
-                    v.filter = filter;
-                    v.shape = shape;
-                });
+                self.change_view(
+                    &id,
+                    |n| t!("linear-lists.view_updated", name = n),
+                    |v| {
+                        v.filter = filter;
+                        v.shape = shape;
+                    },
+                );
             }
             Do::Reset(id) => self.open_view(id),
             Do::Drop(id) => {
@@ -1502,7 +1563,7 @@ impl State {
                 };
                 let mut input = sync::view_input(&v, &self.db);
                 input["archived"] = json!(true);
-                self.change(format!("View “{}” deleted", v.name), |db| {
+                self.change(t!("linear-lists.view_deleted", name = v.name), |db| {
                     db.views.retain(|v| v.id != id);
                 });
                 self.send("view.save", v.remote, input);
@@ -1584,7 +1645,7 @@ impl State {
             let act = show(&|f| f.who = vec![w.id.clone()]);
             item(
                 Glyph::Badge(w.id.clone()),
-                &format!("Issues of {}", w.name),
+                &t!("linear-lists.issues_of", name = w.name),
                 act,
             )
         });
@@ -1603,11 +1664,11 @@ impl State {
             item(Glyph::Icon(&icons::MILESTONE), &name, act)
         });
         vec![
-            ("Views", views.take(6).collect()),
-            ("People and agents", who.take(6).collect()),
-            ("Labels", labels.take(6).collect()),
-            ("Cycles", cycles.take(4).collect()),
-            ("Milestones", milestones.take(4).collect()),
+            (t!("actions.views"), views.take(6).collect()),
+            (t!("linear-lists.people_and_agents"), who.take(6).collect()),
+            (t!("card.labels"), labels.take(6).collect()),
+            (t!("projects.cycles"), cycles.take(4).collect()),
+            (t!("projects.milestones"), milestones.take(4).collect()),
         ]
     }
 
@@ -1629,10 +1690,10 @@ impl State {
             act,
         };
         let mut all: Vec<_> = [
-            ("Today", 0),
-            ("Tomorrow", 1),
-            ("Monday", monday),
-            ("In two weeks", 14),
+            (t!("contacts.today"), 0),
+            (t!("lists.tomorrow"), 1),
+            (t!("lists.monday"), monday),
+            (t!("lists.in_two_weeks"), 14),
         ]
         .into_iter()
         .map(|(text, n)| {
@@ -1640,18 +1701,30 @@ impl State {
             item(text, now == Some(d), Act::Due(ids.to_vec(), Some(d)))
         })
         .collect();
-        all.push(item("Other date…", false, Act::OtherDay(ids.to_vec())));
-        all.push(item("No due date", false, Act::Due(ids.to_vec(), None)));
+        all.push(item(
+            t!("lists.other_date"),
+            false,
+            Act::OtherDay(ids.to_vec()),
+        ));
+        all.push(item(
+            t!("lists.no_due_date"),
+            false,
+            Act::Due(ids.to_vec(), None),
+        ));
         all
     }
     pub(super) fn set_due(&mut self, ids: Vec<String>, to: Option<NaiveDate>) {
         let due = to.map(|d| self.due_on(d));
         let verb = due
             .as_ref()
-            .map_or("has no due date".into(), |d| format!("is due {}", d.label));
-        let note = due.as_ref().map_or("removed the due date".into(), |d| {
-            format!("set the due date to {}", d.label)
-        });
+            .map_or(t!("lists.has_no_due_date").into(), |d| {
+                t!("lists.is_due", label = worded(&d.label))
+            });
+        let note = due
+            .as_ref()
+            .map_or(t!("lists.removed_the_due_date").into(), |d| {
+                t!("lists.set_the_due_date_to", label = worded(&d.label))
+            });
         let day = due.as_ref().map(|d| d.day);
         let done = self.set(
             &ids,

@@ -20,9 +20,9 @@ pub fn page(s: &State) -> El {
             row()
                 .gap(6.0)
                 .child(ic(&icons::LOCK, 12.0, t.ink3))
-                .child(cut("Only you", BODY, t.ink2))
+                .child(cut(t!("linear-lists.only_you"), BODY, t.ink2))
         } else {
-            row().child(cut("Everyone", BODY, t.ink2))
+            row().child(cut(t!("linear-lists.everyone"), BODY, t.ink2))
         };
         let count = txt(n.to_string(), num(BODY), t.ink);
         let e = table_row(t)
@@ -43,18 +43,18 @@ pub fn page(s: &State) -> El {
     let head = table_head(
         t,
         &[
-            ("View", 240.0),
-            ("Shows", 0.0),
-            ("Who sees it", 110.0),
-            ("Issues", 60.0),
+            (t!("menu.view"), 240.0),
+            (t!("linear-lists.shows"), 0.0),
+            (t!("linear-lists.who_sees_it"), 110.0),
+            (t!("state.issues"), 60.0),
         ],
     );
-    let hint = "Filter, group or sort any issue list, then save it as a view.";
+    let hint = t!("linear-lists.views_hint");
     let hint = txt(hint, META, t.ink3).px(8.0).mt(14.0);
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(t, "Views", vec![], vec![]))
+        .child(header(t, t!("actions.views"), vec![], vec![]))
         .child(outer.child(inner.child(head).children(rows).child(hint)))
 }
 
@@ -63,8 +63,8 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
     let form = &s.lists.form;
     let name = typed_in(t, text_input(&form.name, SECTION))
         .key("view-name")
-        .label("Name")
-        .placeholder(clear("Name of the view"), t.ink3)
+        .label(t!("contacts.name_2"))
+        .placeholder(clear(t!("linear-lists.name_of_the_view")), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.lists.form.name)
@@ -90,7 +90,10 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
             .on_press(on(Do::Icon(i.name).into()));
         focusable(e, t)
     });
-    let who = [("Everyone", false), ("Only you", true)];
+    let who = [
+        (t!("linear-lists.everyone"), false),
+        (t!("linear-lists.only_you"), true),
+    ];
     let who = who.map(|(text, private)| {
         let on = form.private == private;
         (None, text.to_string(), on, Do::Private(private).into())
@@ -109,20 +112,26 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
             row()
                 .key("pictures")
                 .role("radiogroup")
-                .label("Picture")
+                .label(t!("linear-lists.picture"))
                 .flex_wrap()
                 .gap(2.0)
                 .ml(-6.0)
                 .children(pictures),
         )
-        .children(mine.then(|| row().child(segment(t, "Who sees it", who.into()))));
-    let text = if of.is_some() { "Save" } else { "Save view" };
+        .children(
+            mine.then(|| row().child(segment(t, t!("linear-lists.who_sees_it"), who.into()))),
+        );
+    let text = if of.is_some() {
+        t!("phone.save")
+    } else {
+        t!("linear-lists.save_view")
+    };
     let save = button(t, Kind::Primary, None, text, "ret", Do::Named.into());
     let bar = foot(s).child(leave(t)).child(save.key("save-view-form"));
     let title = if of.is_some() {
-        "Edit view"
+        t!("linear-lists.edit_view_title")
     } else {
-        "Save view"
+        t!("linear-lists.save_view")
     };
     let all = col().child(body).child(bar).child(el());
     dialog(s, size, title, 460.0, all)

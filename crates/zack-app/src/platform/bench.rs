@@ -373,10 +373,7 @@ pub fn why() -> Option<String> {
         Ok(b) => b.blocked()?,
         Err(what) => what.clone(),
     };
-    Some(format!(
-        "{} is in the way, so Zack does not replace itself",
-        what.display()
-    ))
+    Some(t!("bench.is_in_the_way_so", display = what.display()))
 }
 /// After a download.
 pub fn unpacked() {
