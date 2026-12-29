@@ -149,8 +149,8 @@ async fn ends(dir: &Path, env: &[(&str, &str)]) -> Result<&'static str> {
 async fn theirs(dir: &Path, name: &str) -> String {
     let ask = ["config", "--show-scope", "--get-all", name];
     let all = git(dir, &ask).await.unwrap_or_default();
-    let all = all.lines().filter_map(|line| line.split_once('\t'));
-    let last = all.filter(|(scope, _)| *scope != "command").next_back();
+    let mut all = all.lines().filter_map(|line| line.split_once('\t'));
+    let last = all.rfind(|(scope, _)| *scope != "command");
     last.map_or(String::new(), |(_, value)| value.to_lowercase())
 }
 fn yes(value: &str) -> bool {
