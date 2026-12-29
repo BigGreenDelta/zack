@@ -5,6 +5,8 @@ pub(super) fn plain(html: &str) -> String {
     let mut out = Out::default();
     let mut rest = html;
     let mut link: Option<(String, usize)> = None;
+    // Inside a point of a list a paragraph is only a line.
+    let mut points = 0u32;
     while let Some(at) = rest.find(['<', '&']) {
         out.words(&rest[..at]);
         rest = &rest[at..];
@@ -45,13 +47,17 @@ pub(super) fn plain(html: &str) -> String {
             }
             "br" => out.line(1),
             "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "table" | "ul"
-            | "ol" | "pre" => out.line(2),
+            | "ol" | "pre" => out.line(if points > 0 { 1 } else { 2 }),
             "div" | "tr" | "section" | "article" | "hr" => out.line(1),
             "li" if !closes => {
+                points += 1;
                 out.line(1);
                 out.words("- ");
             }
-            "li" => out.line(1),
+            "li" => {
+                points = points.saturating_sub(1);
+                out.line(1);
+            }
             "td" | "th" if closes => out.words(" "),
             "a" if !closes => link = address(tag).map(|to| (to, out.text.len())),
             "a" => {
