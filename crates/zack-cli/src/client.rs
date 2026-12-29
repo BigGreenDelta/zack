@@ -786,6 +786,31 @@ impl Client {
         serde_json::from_slice(&bytes)
             .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
     }
+    /// Sends a file. The same one twice is no second one, so a lost answer is asked for again.
+    pub async fn put_file(&self, target: &str, body: &[u8]) -> Result<Value> {
+        let request = Request {
+            method: Method::PUT,
+            target,
+            body,
+            headers: vec![],
+            timeout: Some(Duration::from_secs(150)),
+        };
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self.fetch(&request).await {
+                Ok((_, bytes)) => {
+                    return serde_json::from_slice(&bytes).map_err(|_| {
+                        Error::Network("The server sent an unreadable reply.".into())
+                    });
+                }
+                Err(Error::Network(_)) if attempt < ATTEMPTS => {
+                    tokio::time::sleep(backoff(attempt)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
     /// Sends one request through Zack. Never repeated on its own, because the service may
     /// have acted on a request whose answer was lost.
     pub async fn key_call(&self, input: &KeyCallInput, key: Option<&str>) -> Result<KeyAnswer> {

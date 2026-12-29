@@ -152,6 +152,20 @@ pub enum Command {
         #[arg(long)]
         id: Option<Id>,
     },
+    /// Hang pictures, films or other files on an issue or a request.
+    Attach {
+        /// Z-12, or request:<id>.
+        on: String,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Save a file that issue get or request list names.
+    File {
+        id: Id,
+        /// Where to. Default: its id, here.
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
     /// Find issues, pages and facts with their sources.
     Search {
         query: String,
@@ -616,6 +630,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             seconds,
             id,
         } => commands::wait(&open()?, cursor, seconds, id).await?,
+        Command::Attach { on, files } => commands::attach(&open()?, &on, &files).await?,
+        Command::File { id, to } => commands::file(&open()?, id, to).await?,
         Command::Search {
             query,
             project,
