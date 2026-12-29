@@ -602,7 +602,6 @@ pub struct Looked {
     kin: Memo<Kin>,
     notes: Memo<Places>,
     tasks: Memo<Places>,
-    pub(super) around: Memo<super::found::Around>,
 }
 /// It says nothing that the tables do not say.
 impl PartialEq for Looked {

@@ -10,93 +10,13 @@ use zack_proto::phrase;
 /// The day on which the sample stands still.
 pub(super) const TODAY: (i32, u32, u32) = (2026, 12, 27);
 
-/// What the shop makes, as the companies here call it, then where it is, its country and its people.
-type Firm = (&'static str, &'static str, &'static str, &'static str, u32);
-/// After the five shops of the pilot, which come from its contacts.
-const FIRMS: [Firm; 35] = [
-    ("Albers Papier", "Stationery", "Hamburg", "DE", 14),
-    ("Harbour Lane Bakery", "Bakery", "Bristol", "GB", 22),
-    ("Brandner Optik", "Optician", "Graz", "AT", 9),
-    ("Northfield Cycles", "Bicycles", "Leeds", "GB", 17),
-    ("Weinhaus Seidl", "Wine", "Wien", "AT", 11),
-    ("Pinewood Outdoor", "Sports", "Denver", "US", 64),
-    ("Möbel Hartwig", "Furniture", "Kassel", "DE", 120),
-    ("Clearwater Ceramics", "Ceramics", "Portland", "US", 8),
-    ("Buchhandlung Rieger", "Books", "Freiburg", "DE", 12),
-    ("Alder & Finch", "Clothing", "Edinburgh", "GB", 31),
-    ("Käserei Imhof", "Food", "Luzern", "CH", 26),
-    ("Greenhill Garden Centre", "Garden", "Cork", "IE", 45),
-    ("Spielwaren Lindner", "Toys", "Nürnberg", "DE", 19),
-    ("Maple Street Records", "Music", "Toronto", "CA", 6),
-    ("Goldschmiede Arnold", "Jewellery", "Pforzheim", "DE", 5),
-    ("Summit Coffee Roasters", "Coffee", "Seattle", "US", 38),
-    ("Teehaus Winkler", "Tea", "Bremen", "DE", 7),
-    ("Fairview Pharmacy", "Pharmacy", "Dublin", "IE", 28),
-    ("Radhaus Steiner", "Bicycles", "Salzburg", "AT", 15),
-    ("Lakeside Interiors", "Furniture", "Chicago", "US", 52),
-    ("Naturkost Behrens", "Food", "Oldenburg", "DE", 33),
-    ("Oakridge Hardware", "Hardware", "Austin", "US", 74),
-    ("Schuhhaus Metzler", "Shoes", "Stuttgart", "DE", 41),
-    ("Bluebell Florists", "Flowers", "York", "GB", 4),
-    ("Uhren Zimmermann", "Watches", "Basel", "CH", 10),
-    ("Willow Kids", "Toys", "Boston", "US", 13),
-    ("Hofladen Petersen", "Food", "Flensburg", "DE", 8),
-    ("Copper Kettle Kitchens", "Kitchens", "Manchester", "GB", 57),
-    ("Musikhaus Berger", "Music", "Leipzig", "DE", 21),
-    ("Seaview Surf Shop", "Sports", "San Diego", "US", 9),
-    ("Stoffe Engel", "Fabrics", "Krefeld", "DE", 16),
-    ("Riverside Books", "Books", "Oxford", "GB", 11),
-    ("Bäckerei Thoma", "Bakery", "Ulm", "DE", 36),
-    ("Fernwood Pets", "Pets", "Vancouver", "CA", 24),
-    ("Sanitätshaus Krüger", "Health", "Dortmund", "DE", 48),
-];
-const FIRST: [&str; 38] = [
-    "Katharina",
-    "Oliver",
-    "Birgit",
-    "Daniel",
-    "Hannah",
-    "Stefan",
-    "Emily",
-    "Markus",
-    "Claire",
-    "Tobias",
-    "Grace",
-    "Andreas",
-    "Megan",
-    "Florian",
-    "Rachel",
-    "Ulrike",
-    "Simon",
-    "Martina",
-    "Edward",
-    "Sabine",
-    "Lucas",
-    "Franziska",
-    "Henry",
-    "Monika",
-    "Victoria",
-    "Matthias",
-    "Alice",
-    "Dominik",
-    "Laura",
-    "Georg",
-    "Charlotte",
-    "Philipp",
-    "Heather",
-    "Susanne",
-    "Patrick",
-    "Julia",
-    "Robert",
-    "Eva",
-];
-const LAST: [&str; 41] = [
-    "Albrecht", "Bennett", "Dietrich", "Carter", "Ebert", "Fletcher", "Fuchs", "Gibson", "Haas",
-    "Harding", "Jansen", "Hughes", "Kaiser", "Lawson", "Kuhn", "Mitchell", "Lorenz", "Osborne",
-    "Maurer", "Palmer", "Neumann", "Reynolds", "Pfeiffer", "Sanders", "Reuter", "Turner", "Sauer",
-    "Walsh", "Schuster", "Whitaker", "Seidel", "Barnes", "Thiele", "Cooper", "Ulrich", "Ellis",
-    "Wagner", "Foster", "Ziegler", "Graham", "Busch",
-];
+/// Invented names, a line each: city, country and people of the five shops of the pilot, then the
+/// other firms with their names first, then the first and the last names of the people in them.
+const NAMES: &str = include_str!("customers.txt");
+fn names(part: usize) -> Vec<&'static str> {
+    let part = NAMES.split("\n\n").nth(part);
+    part.unwrap_or_default().lines().collect()
+}
 const OWNERS: [&str; 5] = ["mara", "jonas", "leo", "mara", ""];
 /// How many of the 45 deals stand in each stage.
 const IN_STAGE: [usize; 7] = [9, 8, 7, 5, 4, 8, 4];
@@ -174,12 +94,10 @@ fn setup(db: &mut Db) {
         stage(5, t!("crm_app.sample_won"), "won", 100),
         stage(6, t!("crm_app.sample_lost"), "lost", 0),
     ];
-    let goal = |who: &str, cents: i64| json!({"person": key_id(who), "money": {"currency": "EUR", "cents": cents}});
     db.pipelines.extend(row(
         "crm_pipeline",
         &id("pipeline", 0),
-        json!({"name": t!("crm_app.sample_pipeline"), "position": 1.0, "stages": stages,
-            "goals": [goal("mara", 2_500_000), goal("jonas", 2_000_000)]}),
+        json!({"name": t!("crm_app.sample_pipeline"), "position": 1.0, "stages": stages}),
     ));
     let option = |key: &str, name: &str| json!({"key": key, "name": name});
     let fields = [
@@ -197,48 +115,29 @@ fn setup(db: &mut Db) {
         field["position"] = json!(n as f64 + 1.0);
         db.fields.extend(row("crm_field", &id("field", n), field));
     }
-    let views = [
-        json!({"of": "contact", "name": t!("crm_app.sample_view_customers"), "layout": "list",
-            "rules": {"any": [{"all": [{"field": "lifecycle", "is": "is", "value": "customer"}]}]},
-            "columns": ["name", "companies", "email", "phone", "last"]}),
-        json!({"of": "company", "name": t!("crm_app.sample_view_germany"), "layout": "list",
-            "rules": {"any": [{"all": [{"field": "country", "is": "is", "value": "DE"}]}]},
-            "columns": ["name", "city", "fields.till", "owner", "last"]}),
-        json!({"of": "deal", "name": t!("crm_app.sample_view_big"), "layout": "board",
-            "rules": {"any": [{"all": [{"field": "cents", "is": "more", "value": 1_000_000}]}]},
-            "pipeline": id("pipeline", 0)}),
-    ];
-    for (n, mut view) in views.into_iter().enumerate() {
-        view["position"] = json!(n as f64 + 1.0);
-        db.crm_views
-            .extend(row("crm_view", &id("crm-view", n), view));
-    }
-    let settings = json!({"currency": "EUR", "company_by_mail": true});
-    let of = key_id("workspace").to_string();
-    db.crm_settings.extend(row("crm_settings", &of, settings));
 }
 
 fn companies(db: &mut Db) {
     let pilot = [
-        (t!("demo.vogt_flowers"), "Flowers", "Berlin", 6),
-        (t!("demo.keller_coffee_gmbh"), "Coffee", "München", 18),
-        (t!("demo.marin_books"), "Books", "Köln", 9),
-        (t!("demo.ott_bikes"), "Bicycles", "Münster", 12),
-        (t!("demo.roth_sons"), "Wine", "Mainz", 27),
+        t!("demo.vogt_flowers"),
+        t!("demo.keller_coffee_gmbh"),
+        t!("demo.marin_books"),
+        t!("demo.ott_bikes"),
+        t!("demo.roth_sons"),
     ];
-    let pilot = pilot.map(|(name, does, city, size)| (name, does, city, "DE", size));
-    for (n, (name, does, city, country, size)) in pilot.into_iter().chain(FIRMS).enumerate() {
+    let pilot = pilot.into_iter().zip(names(0));
+    let others = names(1).into_iter().filter_map(|firm| firm.split_once('|'));
+    for (n, (name, rest)) in pilot.chain(others).enumerate() {
+        let mut rest = rest.split('|');
+        let (city, country) = (rest.next(), rest.next());
+        let size = rest.next().and_then(|n| n.parse::<u32>().ok());
         let domain = format!("{}.example.com", plain(name));
         let owner = OWNERS[dice(n, OWNERS.len())];
         let till = ["counter", "tablet", "none"][dice(n + 70, 3)];
-        let life = match n {
-            3 => "customer",
-            _ => ["lead", "sales_lead", "opportunity", "customer"][dice(n + 7, 4)],
-        };
         let data = json!({"name": name, "domain": domain, "website": format!("https://{domain}"),
-            "industry": does, "city": city, "country": country, "size": size,
+            "city": city, "country": country, "size": size,
             "phone": format!("+49 30 5550 {:03}", 200 + n),
-            "owner": (!owner.is_empty()).then(|| key_id(owner)), "lifecycle": life,
+            "owner": (!owner.is_empty()).then(|| key_id(owner)),
             // One firm with two shops of its own.
             "parent": (n == 23).then(|| id("company", 8)),
             "fields": {"till": till, "shops": 1 + dice(n + 30, 6)},
@@ -254,10 +153,6 @@ fn people(db: &mut Db) {
     for (n, of) in first.into_iter().enumerate() {
         if let Some(c) = db.contact_mut(of) {
             c.companies = vec![id("company", n)];
-            c.lifecycle = Some(match of {
-                "paul" => Lifecycle::Customer,
-                _ => Lifecycle::Opportunity,
-            });
             c.created = Some(ago(60 + n as i64, 11, 0));
         }
     }
@@ -268,12 +163,10 @@ fn people(db: &mut Db) {
         t!("crm_app.sample_shop_manager"),
         "",
     ];
+    let (first, last) = (names(2), names(3));
     for n in 0..114 {
-        let name = format!(
-            "{} {}",
-            FIRST[n % FIRST.len()],
-            LAST[(n * 7 + 3) % LAST.len()]
-        );
+        let family = last[(n * 7 + 3) % last.len()];
+        let name = format!("{} {family}", first[n % first.len()]);
         // Every ninth stands alone. The others go around, so each company has two or three.
         let at = (n % 9 != 8).then_some(n % 40);
         let firm = at.and_then(|at| db.companies.get(at));
@@ -314,14 +207,6 @@ fn people(db: &mut Db) {
             city: s(firm.and_then(|c| c.city.as_deref()).unwrap_or_default()),
             owner: s(owner),
             creator: s("leo"),
-            lifecycle: Some(match dice(n + 23, 6) {
-                0 => Lifecycle::Subscriber,
-                1 | 2 => Lifecycle::Lead,
-                3 => Lifecycle::SalesLead,
-                4 => Lifecycle::Opportunity,
-                _ => Lifecycle::Customer,
-            }),
-            lead: (n % 4 == 1).then_some(LeadStatus::Open),
             no_mail: n % 29 == 7,
             fields,
             source: s(if n % 3 == 0 { "import" } else { "" }),

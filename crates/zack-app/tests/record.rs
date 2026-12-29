@@ -1,10 +1,10 @@
-//! The page of a contact, a company and a deal, and the same beside a list: fields that change where
-//! they stand, what is written down, what belongs together, and the stages of a deal.
+//! A contact, a company and a deal beside their list: fields that change where they stand, what is
+//! written down, what belongs together, and the stages of a deal.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
-use zack_app::state::crm_record::{Do, Hit, Seek, Tab, Write};
+use zack_app::state::crm_record::{Do, Hit, Seek, Write};
 use zack_app::state::{Act, Overlay, Screen, State};
 use zack_app::{keys, views};
 
@@ -19,7 +19,7 @@ impl Ui {
         ui.settle();
         ui
     }
-    /// The page of this record.
+    /// The panel of this record.
     fn on(r: &RecordId) -> Self {
         let mut ui = Self::sized(State::mock(), (1440.0, 900.0));
         ui.open(r);
@@ -134,16 +134,16 @@ fn a_field_changes_where_it_stands() {
     assert_eq!(role(&ui), "Buyer 2");
     assert_eq!(ui.s().crm.record.typing(), Some("email"));
     ui.keys("new@example.com");
-    ui.act(Do::Tab(Tab::Calls));
+    ui.act(Do::Older);
     assert_eq!(ui.s().db.contact(&r.id).unwrap().email, "new@example.com");
 
-    // Escape leaves the field, not the page.
+    // Escape leaves the field, not the panel.
     let phone = |ui: &Ui| ui.s().db.contact(&r.id).unwrap().phone.clone();
     let had = phone(&ui);
     ui.click("field-phone");
     ui.key(Key::Escape);
     assert_eq!(phone(&ui), had);
-    assert_eq!(ui.s().screen, Screen::Record);
+    assert_eq!(ui.s().record(), Some(&r));
 }
 
 #[test]
@@ -298,6 +298,17 @@ fn an_entry_can_be_corrected_pinned_and_removed() {
     assert!(note(&ui).is_none());
     ui.undo();
     assert!(note(&ui).is_some());
+    // Whoever only looks after the person removes the words of a colleague and never rewrites them.
+    ui.0.update(|s, _| {
+        s.db.me = "mara".into();
+        s.db.contact_mut(&r.id).unwrap().owner = "mara".into();
+    });
+    ui.act(Do::More(id.clone()));
+    let Some(Overlay::Menu(m)) = &ui.s().ov else {
+        panic!("no menu")
+    };
+    let all: Vec<_> = m.items.iter().map(|i| &*i.text).collect();
+    assert!(!all.contains(&"Edit") && all.contains(&"Remove"), "{all:?}");
 }
 
 #[test]
@@ -479,8 +490,6 @@ fn a_long_list_is_sorted_and_searched_once() {
         std::sync::Arc::new(c)
     });
     s.db.contacts.extend(many);
-    let r = RecordId::new(CrmKind::Contact, &*one.id);
-    s.apply(Act::Crm(CrmAct::Open(r.clone())));
     let once_each = |what: &str, ask: &dyn Fn()| {
         let first = std::time::Instant::now();
         ask();
@@ -490,7 +499,6 @@ fn a_long_list_is_sorted_and_searched_once() {
         let again = again.elapsed();
         assert!(again < first * 10, "{what}: {first:?}, then {again:?}");
     };
-    once_each("the arrows", &|| drop(s.around(&r)));
     let on = deal(&s, true);
     s.apply(Act::Crm(CrmAct::Open(on)));
     s.apply(Act::Crm(CrmAct::Record(Do::Seek(Seek::Of(
@@ -562,47 +570,25 @@ fn a_stage_asks_for_what_it_needs() {
     assert_eq!(ui.s().crm.record.typing(), Some("cents"));
 }
 
+/// The people and the company of a deal know about what is written there.
 #[test]
-fn the_arrows_go_through_the_list_somebody_came_from() {
-    let mut ui = Ui::sized(State::mock(), (1440.0, 900.0));
-    let list: Vec<RecordId> = [4, 2, 7].map(|n| contact(ui.s(), n)).into();
-    let order = list.clone();
-    ui.0.update(|s, _| s.crm.record.around = order);
-    ui.run(Act::Crm(CrmAct::Open(list[0].clone())));
-    ui.key(Key::Down);
-    assert_eq!(ui.s().record(), Some(&list[1]));
-    ui.keys("j");
-    assert_eq!(ui.s().record(), Some(&list[2]));
-    ui.key(Key::Down);
-    assert_eq!(ui.s().record(), Some(&list[2]), "the last one");
-    ui.keys("k");
-    assert_eq!(ui.s().record(), Some(&list[1]));
-}
-
-#[test]
-fn beside_a_list_it_does_the_same() {
-    let mut ui = Ui::sized(State::mock(), (1440.0, 900.0));
-    ui.run(Act::Go(Screen::Deals));
-    let r = deal(ui.s(), true);
-    ui.run(Act::Crm(CrmAct::Peek(r.clone())));
+fn a_note_of_a_deal_is_one_of_its_people_too() {
+    let r = deal(&State::mock(), true);
+    let mut ui = Ui::on(&r);
     ui.keys("n");
     ui.keys("From the side");
     ui.send();
     let all = ui.s().db.notes_of(&r.id);
     assert_eq!(all[0].text, "From the side");
-    // The people and the company of the deal know about it too.
     let kinds: Vec<CrmKind> = all[0].about.iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [CrmKind::Contact, CrmKind::Company, CrmKind::Deal]);
-    ui.click("stage-2");
-    let line = &ui.s().db.pipelines[0];
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[2].id);
 }
 
 /// The board moves deals too, and there no record is open.
 #[test]
-fn the_dialog_of_a_stage_works_without_a_page() {
+fn the_dialog_of_a_stage_works_without_a_panel() {
     let mut ui = Ui::sized(State::mock(), (1440.0, 900.0));
-    ui.run(Act::Go(Screen::Deals));
+    ui.run(Act::Go(Screen::Customers));
     let r = deal(ui.s(), true);
     let lost = ui.s().db.pipelines[0].stages[6].id;
     let to = r.clone();
@@ -617,59 +603,29 @@ fn the_dialog_of_a_stage_works_without_a_page() {
     assert_eq!((d.stage, d.reason.as_deref()), (lost, Some("Too late")));
 }
 
-/// Every kind of record with every tab: nothing panics, and there is always a place to write.
-fn pages(width: f32) {
+/// Every kind of record: there is always a place to write, and the longest form fits.
+fn fits(width: f32) {
     let mut ui = Ui::sized(State::mock(), (width, 844.0));
     let s = ui.s();
     let deals = [deal(s, true), deal(s, false)];
     let company = RecordId::new(CrmKind::Company, &*s.db.companies[13].id);
     // Nothing ever happened with this one.
-    let new =
-        s.db.contacts
-            .iter()
-            .find(|c| s.db.notes_of(&c.id).is_empty());
+    let mut all = s.db.contacts.iter();
+    let new = all.find(|c| s.db.notes_of(&c.id).is_empty());
     let new = RecordId::new(CrmKind::Contact, &*new.unwrap().id);
-    for r in deals.into_iter().chain([company, new, contact(ui.s(), 0)]) {
-        ui.0.update(|s, tx| s.run(Act::Crm(CrmAct::Open(r.clone())), tx));
-        for tab in Tab::ALL {
-            let act = Act::Crm(CrmAct::Record(Do::Tab(tab)));
-            ui.0.update(|s, tx| s.run(act, tx));
-            ui.0.frame(DT);
-        }
+    for r in deals.into_iter().chain([company, new, contact(s, 0)]) {
+        ui.open(&r);
         assert!(ui.has("record-note"), "{r:?} at {width}");
-        // On a wide page the fields and what is linked have room to be read.
-        if width >= 1440.0 {
-            for side in ["facts", "links"] {
-                let [_, _, w, _] = ui.rect(&format!("record-{side}-{}", r.id));
-                assert!((256.0..=340.0).contains(&w), "{side} is {w} wide");
-            }
-        }
     }
-    // The longest form of all, on the page and beside the list.
-    let r = contact(ui.s(), 0);
-    for open in [CrmAct::Open(r.clone()), CrmAct::Peek(r)] {
-        if matches!(open, CrmAct::Peek(_)) {
-            ui.run(Act::Go(Screen::Contacts));
-        }
-        ui.run(Act::Crm(open));
-        ui.act(Do::Write(Write::Call));
-        let [_, _, w, _] = ui.rect("record-then");
-        assert!(w >= 120.0, "the next step has {w} at {width}");
-        for key in ["record-save", "record-note", "record-then"] {
-            let [x, _, w, _] = ui.rect(key);
-            assert!(x >= 0.0 && x + w <= width, "{key} at {width}");
-        }
+    ui.act(Do::Write(Write::Call));
+    let [_, _, w, _] = ui.rect("record-then");
+    assert!(w >= 120.0, "the next step has {w} at {width}");
+    for key in ["record-save", "record-note", "record-then"] {
+        let [x, _, w, _] = ui.rect(key);
+        assert!(x >= 0.0 && x + w <= width, "{key} at {width}");
     }
 }
 #[test]
-fn every_page_fits_a_phone() {
-    pages(390.0);
-}
-#[test]
-fn every_page_fits_a_small_window() {
-    pages(960.0);
-}
-#[test]
-fn every_page_fits_a_large_window() {
-    pages(1440.0);
+fn every_panel_fits_its_window() {
+    [390.0, 960.0, 1440.0].into_iter().for_each(fits);
 }

@@ -4,6 +4,8 @@ use rune::{AudioClip, Env, Key, KeyEvent, Mods, Runtime};
 use std::cell::RefCell;
 use zack_app::model::*;
 use zack_app::sound::Sound;
+use zack_app::state::crm::CrmAct;
+use zack_app::state::crm_lists::Do as List;
 use zack_app::state::{Act, Screen, State};
 use zack_app::store::Pending;
 use zack_app::sync::{self, News};
@@ -123,23 +125,20 @@ fn a_card_is_heard_only_when_it_changes_its_column() {
 }
 
 #[test]
-fn a_contact_is_heard_only_when_it_changes_its_column() {
+fn a_customer_is_heard_only_when_the_stage_changes() {
     let mut ui = Ui::new();
-    let c = ui.0.state.db.contacts[0].clone();
-    let away = Stage::ALL
-        .into_iter()
-        .find(|s| *s != c.stage && *s != Stage::Lost);
-    let project = c.project.clone();
-    ui.0.update(move |s, tx| {
+    ui.0.update(|s, tx| {
         tx.instant();
-        (s.screen, s.proj) = (Screen::Projects, Some(project));
-        (s.contacts.on, s.contacts.board) = (true, true);
+        s.run(Act::Go(Screen::Customers), tx);
+        s.run(Act::Crm(CrmAct::Lists(List::Board(true))), tx);
     });
     ui.wait(0.2);
-    for (to, sound) in [(c.stage, vec![]), (away.unwrap(), vec![Sound::Drop])] {
-        ui.drag(&format!("contact-{}", c.id), &format!("stage-col-{to:?}"));
+    let all = ui.0.state.crm_list();
+    let (id, now, away) = (all[0].rows[0].id.clone(), &all[0].key, &all[1].key);
+    for (to, sound) in [(now, vec![]), (away, vec![Sound::Drop])] {
+        ui.drag(&format!("crm-{id}"), &format!("crm-column-{to}"));
         assert_eq!(heard(), sound, "{to:?}");
-        assert_eq!(ui.0.state.db.contact(&c.id).unwrap().stage, to);
+        assert_eq!(ui.0.state.db.deal(&id).unwrap().stage.to_string(), *to);
     }
 }
 

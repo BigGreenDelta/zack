@@ -711,7 +711,7 @@ async fn list_page(app: &App, caller: &Caller, look: &Look) -> Result<Response, 
     let mut found = out.html;
     if !any {
         found = match q.is_empty() {
-            true => format!("<p>{}</p>", t!("crm_app.nothing_yet")),
+            true => format!("<p>{}</p>", t!("crm_phone.nothing_yet")),
             false => format!("<p>{}</p>", t!("phone.nothing_found")),
         };
     }
@@ -1216,7 +1216,7 @@ async fn customer_page(
     let past = history(&notes, &moved, &local, &setup, &clock, &name_of, &here);
     let past = format!(
         "<article class=\"card crm\" id=\"history\"><h2>{}</h2>{past}</article>",
-        t!("crm_app.history")
+        t!("crm_phone.history")
     );
     let entry = entry_box(&form, view.typed);
 
@@ -1301,7 +1301,7 @@ fn history(
         all.push((*at, format!("<li><small>{}</small></li>", dotted(meta))));
     }
     if all.is_empty() {
-        return format!("<p>{}</p>", t!("crm_app.nothing_yet"));
+        return format!("<p>{}</p>", t!("crm_phone.nothing_yet"));
     }
     all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let mut out = Bounded::new(12_000);

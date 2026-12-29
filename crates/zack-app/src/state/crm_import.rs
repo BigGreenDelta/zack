@@ -1,6 +1,7 @@
 //! Everything from another program, once. The server does the work of a run; here somebody gives it a
 //! key or files, looks at what will happen, says who is who, and can take it all back.
 use super::crm::{Asker, Field, Sheet as CrmSheet};
+use super::crm_field::kind_icon;
 use super::*;
 use crate::sync::No;
 use rune::{FileDialogOptions, KeyEvent};
@@ -436,10 +437,10 @@ pub fn kind_name(of: ImportKind) -> &'static str {
 }
 pub fn glyph(of: ImportKind) -> &'static rune::Icon {
     match of {
-        ImportKind::Contact => &icons::USERS,
-        ImportKind::Company => &icons::COMPANY,
-        ImportKind::Deal => &icons::DEAL,
-        ImportKind::Task => &icons::TASK,
+        ImportKind::Contact => kind_icon(CrmKind::Contact),
+        ImportKind::Company => kind_icon(CrmKind::Company),
+        ImportKind::Deal => kind_icon(CrmKind::Deal),
+        ImportKind::Task => kind_icon(CrmKind::Task),
         _ => &icons::PAGE,
     }
 }
@@ -501,15 +502,8 @@ pub fn field_name(s: &State, of: ImportKind, field: &str) -> String {
     if !only.is_empty() {
         return only.into();
     }
-    match kind.and_then(|k| zack_proto::crm_fields::find(k, field, &[])) {
-        Some(zack_proto::crm_fields::Known::Builtin(b)) => word(b.word).into(),
-        _ => field.into(),
-    }
-}
-/// The word of a field from its key in the word files.
-pub(crate) fn word(key: &'static str) -> &'static str {
-    let key = zack_i18n::Key::named(zack_i18n::KEYS, key);
-    zack_i18n::I18N.text_in(zack_i18n::now(), key)
+    let known = kind.and_then(|k| zack_proto::crm_fields::find(k, field, &[]));
+    known.map_or(field, |f| crm_field::name(&f)).into()
 }
 
 fn pick_column(s: &mut State, of: ImportKind, column: String) {
