@@ -157,8 +157,8 @@ impl Sheet {
             Kind::Cycle => t!("linear-edit.cycle"),
             Kind::Planned => t!("overlays.start_date"),
             Kind::Parent => t!("linear-edit.sub_issue_of_2"),
-            Kind::BlockedBy => "Blocked by",
-            Kind::Blocks => "Blocks",
+            Kind::BlockedBy => t!("inspector.blocked_by"),
+            Kind::Blocks => t!("inspector.blocks"),
             Kind::Relates => t!("linear-edit.relates_to_2"),
             Kind::Duplicate => t!("linear-edit.duplicate_of_2"),
         }
@@ -1264,7 +1264,7 @@ impl State {
     }
     fn new_label(&mut self, ids: Vec<String>, name: String) {
         let name = name.trim().to_string();
-        if !self.fits(&name, "A label") || self.taken(&name, "") {
+        if !self.fits(&name, t!("linear-edit.a_label")) || self.taken(&name, "") {
             return;
         }
         let ids = self.those(ids, |_| true);
@@ -1310,7 +1310,7 @@ impl State {
             return;
         };
         let name = name.trim().to_string();
-        if !self.fits(&name, "A label") || self.taken(&name, id) {
+        if !self.fits(&name, t!("linear-edit.a_label")) || self.taken(&name, id) {
             return;
         }
         self.change(
@@ -1505,7 +1505,7 @@ impl State {
         });
         for (a, b) in pairs {
             if let (Some(a), Some(b)) = (self.remote(&a), self.remote(&b)) {
-                let input = json!({t!("html.to"): b.id, "relation": link.wire(), "remove": remove});
+                let input = json!({"to": b.id, "relation": link.wire(), "remove": remove});
                 self.send("issue.relate", Some(a), input);
             }
         }
@@ -1530,7 +1530,7 @@ impl State {
 
     fn add_sub(&mut self, id: &str) {
         let title = self.props.sub.text.trim().to_string();
-        if self.fits(&title, "A title") && self.sub_issue(id, &title) {
+        if self.fits(&title, t!("linear-edit.a_title")) && self.sub_issue(id, &title) {
             // It is in the list and on its way, so the field is for the next one.
             self.props.sub.clear();
             self.keep_begun();

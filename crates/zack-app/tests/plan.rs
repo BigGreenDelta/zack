@@ -1,6 +1,7 @@
 //! Projects, milestones and cycles as a person changes them, in the window without a server.
 use chrono::NaiveDate;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use std::sync::Arc;
 use zack_app::actions::{self, On};
 use zack_app::model::*;
 use zack_app::state::plan::{Do, End, Sheet, Tier, read_day, read_days};
@@ -289,10 +290,8 @@ fn a_cycle_over_new_year_runs_on_both_sides_of_it() {
     ui.write("dec 20 to jan 9");
     ui.key(Key::Enter);
     let c = ui.s().db.cycle.clone().unwrap();
-    assert_eq!(
-        (c.dates.as_str(), c.note.as_str()),
-        ("Dec 20 to Jan 9", "13 days left")
-    );
+    assert_eq!(c.dates, "Dec 20 to Jan 9");
+    assert!(ui.says("13 days left"));
 }
 
 #[test]
@@ -302,6 +301,7 @@ fn earlier_cycles_fold_and_count_what_is_done() {
         s.db.issues
             .iter_mut()
             .filter(|i| !i.draft)
+            .map(Arc::make_mut)
             .take(4)
             .enumerate()
     {

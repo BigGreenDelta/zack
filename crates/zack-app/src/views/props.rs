@@ -26,7 +26,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
     };
     let sheet = |key: &str, name: &str, g: El, l: &str, kind| {
         let name = format!("{name}: {l}");
-        prop_chip(s, format!("prop-{key}"), name, g, l, open(kind, i))
+        prop_chip(s, key.into(), name, g, l, open(kind, i))
     };
     let st = if i.canceled() {
         t!("state.canceled")
@@ -51,7 +51,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
         let text = t!("linear-edit.starts_3", a = worded(&d.label));
         let g = small(&icons::CLOCK);
         e = e.child(sheet(
-            t!("linear-edit.planned"),
+            "prop-Planned",
             t!("overlays.start_date"),
             g,
             &text,
@@ -68,7 +68,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
         let names = i.labels.join(", ");
         let g = small(&icons::TAG);
         e = e.child(sheet(
-            t!("linear-edit.labels"),
+            "prop-Labels",
             t!("linear-edit.labels"),
             g,
             &names,
@@ -80,7 +80,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
     if let Some(m) = milestone {
         let g = small(&icons::MILESTONE);
         e = e.child(sheet(
-            t!("linear-edit.milestone"),
+            "prop-Milestone",
             t!("linear-edit.milestone"),
             g,
             &m.name,
@@ -90,7 +90,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
     if let Some(c) = s.db.cycles.iter().find(|c| c.id == i.cycle) {
         let g = small(&icons::CYCLE);
         e = e.child(sheet(
-            t!("linear-edit.cycle"),
+            "prop-Cycle",
             t!("linear-edit.cycle"),
             g,
             &c.name,

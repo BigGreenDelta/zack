@@ -11,7 +11,6 @@ use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use crate::state::{plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
-use zack_i18n::worded;
 use zack_proto::parts::Part;
 
 /// What an action is about.
