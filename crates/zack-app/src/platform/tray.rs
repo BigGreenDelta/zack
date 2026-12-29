@@ -2,18 +2,17 @@
 //! answers it, and whoever pressed is back at work. The icon is there only while something waits.
 //!
 //! An answer is offered only if the menu shows all of the question. Everything else opens the card.
-use super::{links, menu};
+use super::links;
 use crate::model::{Ask, AskKind};
 use crate::state::{Act, State};
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use zack_proto::card::spelled;
 
 /// Letters in a line of the menu, and lines that a question may take.
 const WIDE: usize = 72;
 const LINES: usize = 6;
-const OPEN: &str = "open";
 const INBOX: &str = "inbox";
-const PICK: &str = "pick:";
 
 #[derive(Default)]
 pub struct Corner {
@@ -27,7 +26,7 @@ pub struct Corner {
 }
 
 /// What the menu says, and which question it is about, as it was when it was shown.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 struct Shown {
     count: usize,
     ask: String,
@@ -36,6 +35,14 @@ struct Shown {
     answers: Vec<String>,
 }
 impl Shown {
+    /// The name of an entry. An open menu keeps standing while the next question comes in, so every
+    /// entry says what it was shown for: `n` is an answer, and without it the question opens.
+    fn entry(&self, n: Option<usize>) -> String {
+        let mut h = DefaultHasher::new();
+        (&self.ask, &self.said, &self.answers).hash(&mut h);
+        let n = n.map(|n| n.to_string()).unwrap_or_default();
+        format!("{:x}:{n}:{}", h.finish(), self.ask)
+    }
     fn menu(&self) -> Vec<TrayItem> {
         let line = |text: &String| TrayItem::Action {
             id: String::new(),
@@ -45,11 +52,11 @@ impl Shown {
         let mut all: Vec<TrayItem> = self.said.iter().map(line).collect();
         all.push(TrayItem::Separator);
         let picks = self.answers.iter().enumerate();
-        all.extend(picks.map(|(n, label)| TrayItem::action(format!("{PICK}{n}"), label)));
+        all.extend(picks.map(|(n, label)| TrayItem::action(self.entry(Some(n)), label)));
         if !self.answers.is_empty() {
             all.push(TrayItem::Separator);
         }
-        all.push(TrayItem::action(OPEN, "Open this question"));
+        all.push(TrayItem::action(self.entry(None), "Open this question"));
         if self.count > 1 {
             let more = format!("All {} questions", self.count);
             all.push(TrayItem::action(INBOX, more));
@@ -98,6 +105,7 @@ fn show(s: &State, a: &Ask, count: usize) -> Shown {
     let exact = |text: &str| lines(text).join("\n") == text;
     let whole = a.kind == AskKind::Single
         && !s.hides(a)
+        && a.files.is_empty()
         && question.len() + context.len() <= LINES
         && exact(&a.cx)
         && question.iter().chain(&context).chain(&answers).all(short);
@@ -185,24 +193,30 @@ pub(super) fn poll(s: &mut State) {
 }
 
 fn pressed(s: &mut State, id: &str, tx: &mut Tx) {
-    let Some(shown) = s.shell.corner.shown.clone() else {
-        return;
-    };
-    let pick = id.strip_prefix(PICK).and_then(|n| n.parse::<usize>().ok());
-    if let Some(n) = pick {
-        // It counts only for what the menu showed. Meanwhile it may be answered, or say something else.
-        let ask = s.db.inbox.iter().find(|a| a.id == shown.ask);
-        let same = ask.map(|a| show(s, a, shown.count)) == Some(shown.clone());
-        if same && s.free() && n < shown.answers.len() {
-            return menu::act(s, tx, Act::Choose(shown.ask, n));
-        }
+    if s.locked.is_some() || s.welcome.is_some() {
+        return rune_notify::bring_to_front();
+    }
+    let mut parts = id.splitn(3, ':').skip(1);
+    let n = parts.next().and_then(|n| n.parse::<usize>().ok());
+    let about = parts.next().unwrap_or_default().to_owned();
+    // It counts only for what the menu showed. Meanwhile it may be answered, or say something else.
+    let ask = s.db.inbox.iter().find(|a| a.id == about);
+    let now = ask.map(|a| show(s, a, 1));
+    if let Some(n) = n
+        && s.free()
+        && now.is_some_and(|now| n < now.answers.len() && now.entry(Some(n)) == id)
+    {
+        // The menu showed every letter of the question, so nobody has to have seen its card.
+        s.pointer = false;
+        return s.apply(Act::Choose(about, n));
     }
     let link = match id {
         INBOX => links::Link::Go(crate::state::Screen::Inbox),
-        _ => links::Link::Ask(shown.ask),
+        _ => links::Link::Ask(about),
     };
     rune_notify::bring_to_front();
-    links::follow(s, link, tx.activation_token(), tx);
+    let token = tx.activation_token().map(str::to_owned);
+    links::follow(s, link, token.as_deref(), tx);
 }
 
 /// The Z of the app's icon, tile by tile, in one colour. A Mac and Windows tint it for their bar.
@@ -265,14 +279,18 @@ mod tests {
         let at = s.db.inbox.iter().position(|x| x.id == a.id).unwrap();
         s.db.inbox[at] = a.clone();
         let there = |s: &State| s.db.inbox.iter().any(|x| x.id == a.id);
-        s.shell.corner.shown = Some(show(&s, &a, 1));
+        let yes = show(&s, &a, 1).entry(Some(0));
         let mut tx = Tx::default();
-        // It says something else by now, so the card opens instead.
+        // It says something else by now, or another question stands there: the card opens instead.
         s.db.inbox[at].q = "Delete it?".into();
-        pressed(&mut s, "pick:0", &mut tx);
+        pressed(&mut s, &yes, &mut tx);
         assert!(there(&s));
+        let other = s.db.inbox.iter().find(|x| x.id != a.id).unwrap().id.clone();
+        let count = s.db.inbox.len();
+        pressed(&mut s, &yes.replace(&a.id, &other), &mut tx);
+        assert_eq!(s.db.inbox.len(), count);
         s.db.inbox[at].q = "Ship it?".into();
-        pressed(&mut s, "pick:0", &mut tx);
+        pressed(&mut s, &yes, &mut tx);
         assert!(!there(&s));
     }
     #[test]

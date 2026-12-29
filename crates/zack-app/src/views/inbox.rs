@@ -353,7 +353,7 @@ pub fn view(s: &State, room: Room) -> El {
         .child(body);
     // Always the same place in the tree, so nothing on the card starts anew when the line goes.
     // Named, or the drawer of the next page would pass for it and slide in from here.
-    let side = takes_files(s, col())
+    let side = col()
         .key("beside-list")
         .on_wheel(|s: &mut State, e, tx| s.flick(&e, tx))
         .grow(1.0)
@@ -362,6 +362,7 @@ pub fn view(s: &State, room: Room) -> El {
         .children(one.then(|| back(s, d.inbox.len())))
         .child(s.frame(pane, false))
         .child(foot(s, fit, ask.is_some() && s.unread()).fill(t.recess));
+    let side = takes_files(s, side);
     if one {
         return page.child(side);
     }

@@ -69,10 +69,14 @@ mod tests {
     use super::*;
 
     fn moved(dx: f32) -> WheelEvent {
-        WheelEvent {
-            dx,
-            ..Default::default()
-        }
+        let mut e = WheelEvent::default();
+        e.dx = dx;
+        e
+    }
+    fn began(dx: f32, momentum: bool) -> WheelEvent {
+        let mut e = moved(dx);
+        (e.phase, e.momentum) = (GesturePhase::Began, momentum);
+        e
     }
 
     #[test]
@@ -83,18 +87,9 @@ mod tests {
         assert_eq!(f.feed(&moved(-40.0), ms(16)), 1);
         // It goes on, coasts, and turns nothing more.
         assert_eq!(f.feed(&moved(-400.0), ms(32)), 0);
-        let coast = WheelEvent {
-            momentum: true,
-            phase: GesturePhase::Began,
-            ..moved(-300.0)
-        };
-        assert_eq!(f.feed(&coast, ms(48)), 0);
+        assert_eq!(f.feed(&began(-300.0, true), ms(48)), 0);
         // Fingers down again while it still coasts: a new one, and the other way.
-        let began = WheelEvent {
-            phase: GesturePhase::Began,
-            ..moved(80.0)
-        };
-        assert_eq!(f.feed(&began, ms(64)), -1);
+        assert_eq!(f.feed(&began(80.0, false), ms(64)), -1);
         assert_eq!(f.feed(&moved(-90.0), ms(400)), 1);
     }
 

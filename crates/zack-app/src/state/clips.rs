@@ -37,6 +37,8 @@ pub struct Held {
 /// The answer that waits for its files, and the question as it was when it was given.
 struct Going {
     ask: Ask,
+    /// The answers that were on the card, because `choice` counts them.
+    offered: Vec<Opt>,
     choice: usize,
     text: Option<String>,
 }
@@ -236,8 +238,12 @@ impl State {
                 live.hang_file(h.id, on, h.name.clone(), h.bytes.clone());
             }
         }
+        let Some(card) = self.ask(&ask.id).cloned() else {
+            return true;
+        };
         self.clips.going = Some(Going {
-            ask: ask.clone(),
+            ask: card,
+            offered: ask.opts.clone(),
             choice,
             text: text.map(str::to_owned),
         });
@@ -253,7 +259,9 @@ impl State {
             self.clips.held.remove(&going.ask.id);
             return true;
         };
-        if !self.same(&going.ask, &now) {
+        // The words, and for several answers what was ticked.
+        let same = self.card(&going.ask) == self.card(&now) && self.offered(&now) == going.offered;
+        if !same {
             let why = "The question changed. Look at it again before you answer.";
             self.warn(why, ToastAct::None);
             return true;
@@ -313,11 +321,11 @@ impl State {
         }
         self.clips.develop()
     }
-    #[cfg(any(test, feature = "tooling"))]
+    #[cfg(any(debug_assertions, feature = "tooling"))]
     pub fn sample_picture(&mut self, id: Id, bytes: Vec<u8>) {
         self.clip_moved(id, Moved::Seen(Ok(bytes)));
     }
-    #[cfg(any(test, feature = "tooling"))]
+    #[cfg(any(debug_assertions, feature = "tooling"))]
     pub fn sample_held(&mut self, ask: &str, name: &str) {
         self.clip_add(ask, name, vec![0]);
     }
