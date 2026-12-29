@@ -87,7 +87,7 @@ fn merged(base: &str, mine: &str, theirs: &str, pick: Option<Pick>) -> Option<St
 pub struct Form {
     pub team: Rules,
     pub own: Rules,
-    /// Which box the examples go into.
+    /// Which box the examples go into when neither has the caret.
     pub own_last: bool,
     /// Whether the server hands the rules to agents. None until it has said.
     pub handed_on: Option<bool>,
@@ -100,7 +100,8 @@ impl Form {
     /// there, and the refused edit they are from.
     pub(super) fn unsaved(&self) -> Value {
         let both = [("team", &self.team), ("own", &self.own)].into_iter();
-        let typed = both.filter(|(_, r)| r.changed() && !r.text.text.trim().is_empty());
+        // A box somebody emptied is an edit like any other.
+        let typed = both.filter(|(_, r)| r.changed());
         let typed = typed.map(|(k, r)| (k.into(), json!([r.filled, r.text.text, r.refused])));
         Value::Object(typed.collect())
     }
@@ -225,7 +226,9 @@ impl State {
                 self.house_sync();
             }
             Do::Example(n) => {
-                let own = self.house.own_last && self.house_slug(true).is_some();
+                let form = &self.house;
+                let last = form.own_last && !form.team.text.focused;
+                let own = (form.own.text.focused || last) && self.house_slug(true).is_some();
                 let Some(words) = EXAMPLES.get(n) else { return };
                 let rules = self.house_box_mut(own);
                 if rules.text.text.contains(words) {
@@ -328,5 +331,43 @@ impl State {
             ..Page::default()
         }));
         self.db.sort_pages();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Act;
+    use crate::theme::{Accent, Theme};
+
+    #[test]
+    fn an_emptied_rule_waits_over_a_restart() {
+        for own in [false, true] {
+            let mut s = State::new(crate::demo::db(), Theme::Dark, Accent::Steel);
+            let slug = s.house_slug(own).unwrap();
+            s.db.pages.push(Arc::new(Page {
+                id: slug.clone(),
+                md: "Friday".into(),
+                ..Page::default()
+            }));
+            s.apply(Act::OpenPage(House::Team.slug()));
+            s.house_sync();
+            assert_eq!(s.house_box(own).text.text, "Friday");
+            s.house_box_mut(own).text = TextEdit::new("");
+
+            let mut next = State::new(s.db.clone(), Theme::Dark, Accent::Steel);
+            next.page = House::Team.slug();
+            next.house.bring_back(&s.house.unsaved());
+            next.house_sync();
+            let rules = next.house_box(own);
+            assert_eq!(
+                (&*rules.text.text, rules.changed()),
+                ("", true),
+                "own {own}"
+            );
+            next.house_do(Do::Revert(own));
+            let rules = next.house_box(own);
+            assert_eq!((&*rules.text.text, rules.changed()), ("Friday", false));
+        }
     }
 }

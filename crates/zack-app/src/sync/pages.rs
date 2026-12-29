@@ -735,28 +735,25 @@ impl Worker {
         }
         // Ours becomes an edit of their page that started from nothing, so both are there to compare.
         if let Some(page) = e["house"].as_str() {
-            let ours = self.store.work(id, |w| {
+            let take = |w: &mut Work| {
                 let mut all = w.clone();
                 let ours = all.refuse(&p.key, e).then(|| all.kept.pop()).flatten();
                 if ours.is_some() {
                     (w.queue, w.kept) = Default::default();
                 }
                 ours
-            });
-            if let Some(mut ours) = ours.map_err(sql)? {
+            };
+            let put = |w: &mut Work, mut ours: Held| {
                 ours.input["id"] = json!(page);
-                self.store
-                    .work(page, |w| {
-                        if w.kept.is_empty() {
-                            w.kept.push(ours);
-                        } else {
-                            w.join(&ours.input);
-                            w.kept[0].remote = ours.remote;
-                        }
-                    })
-                    .map_err(sql)?;
-                self.tell_work(page).map_err(sql)?;
-            }
+                if w.kept.is_empty() {
+                    w.kept.push(ours);
+                } else {
+                    w.join(&ours.input);
+                    w.kept[0].remote = ours.remote;
+                }
+            };
+            self.store.hand_over(id, page, take, put).map_err(sql)?;
+            self.tell_work(page).map_err(sql)?;
             self.tell_work(id).map_err(sql)?;
             return Ok(true);
         }
