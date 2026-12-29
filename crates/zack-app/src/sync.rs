@@ -3850,7 +3850,6 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let halted = target.and_then(|t| serde_json::from_value(t["halted"].clone()).ok());
         db.agents.push(Agent {
             id,
-            session: r.id.clone(),
             state,
             halted,
             on: number(&r.data["issue"]),
@@ -3890,7 +3889,6 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let caps = a.data["capabilities"].as_array().into_iter().flatten();
         db.agents.push(Agent {
             id,
-            session: String::new(),
             state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
             halted: serde_json::from_value(target["halted"].clone()).ok(),
             on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),

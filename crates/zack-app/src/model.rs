@@ -469,8 +469,6 @@ impl AgentState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
     pub id: String,
-    /// The one of its sessions that this row stands for. Empty before the first one.
-    pub session: String,
     pub state: AgentState,
     /// Its account cannot work now. Read it with `account`, because a limit ends by itself.
     pub halted: Option<Halted>,
@@ -480,7 +478,7 @@ pub struct Agent {
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
-    /// The row of its session, to say something to it.
+    /// The one of its sessions that this row stands for, to say something to it. None before the first.
     pub session: Option<String>,
     /// The last word of it. The computer under it sends signs of its own.
     pub heard: Option<chrono::DateTime<chrono::Utc>>,

@@ -32,7 +32,6 @@ fn ms(name: &str, date: &str, day: i32) -> Milestone {
 fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, access: &str) -> Agent {
     Agent {
         id: s(id),
-        session: s(id),
         state,
         halted: None,
         on: s(on),
@@ -40,7 +39,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         wake: s(wake),
         access: s(access),
         target: None,
-        session: None,
+        session: Some(s(id)),
         heard: None,
         t3: None,
     }

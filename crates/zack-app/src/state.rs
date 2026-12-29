@@ -31,6 +31,7 @@ pub mod lists;
 pub mod pad;
 pub mod plan;
 pub mod props;
+pub mod settings;
 mod shown;
 mod target;
 pub mod templates;
@@ -3238,7 +3239,6 @@ impl State {
             if db.agent(ID).is_none() {
                 let a = Agent {
                     id: ID.into(),
-                    session: String::new(),
                     state: AgentState::Idle,
                     halted: None,
                     on: String::new(),

@@ -825,7 +825,7 @@ impl State {
         }
     }
     /// New places for these issues beside another one, and for those behind it if there is no room.
-    fn places(&self, ids: &[String], (beside, below): &Beside) -> Vec<(String, f64)> {
+    fn places_beside(&self, ids: &[String], (beside, below): &Beside) -> Vec<(String, f64)> {
         let groups = self.groups();
         let has = |l: &Vec<usize>| l.iter().any(|n| self.db.issues[*n].id == *beside);
         let list = groups.into_iter().map(|g| g.1).find(has);
@@ -950,7 +950,7 @@ impl State {
         }
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<String> = ids.into_iter().filter(ready).collect();
-        let places = at.map_or(vec![], |at| self.places(&ids, &at));
+        let places = at.map_or(vec![], |at| self.places_beside(&ids, &at));
         let (me, live) = (self.db.me.clone(), self.live.is_some());
         let mut steps = vec![];
         let mut fields = false;

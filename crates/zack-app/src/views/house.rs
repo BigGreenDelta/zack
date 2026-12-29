@@ -216,7 +216,7 @@ fn examples(s: &State) -> Option<El> {
             .into_iter()
             .any(|own| s.house_box(own).text.text.contains(&*worded(words)))
     };
-    let chips = sentences()
+    let chips = EXAMPLES
         .into_iter()
         .enumerate()
         .filter(|(_, w)| !written(w));

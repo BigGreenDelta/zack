@@ -204,7 +204,7 @@ impl State {
             Add::Open(project) => {
                 self.add_open(project);
             }
-            Add::Files(files, project) => self.add_files(files, project),
+            Add::Files(files, project) => self.take_files(files, project),
             Add::Choose => {}
             Add::Leave(id) => {
                 let gone = |i: &Item| i.id == id && !matches!(i.stage, Stage::Going(..));
@@ -240,7 +240,7 @@ impl State {
         }
         true
     }
-    fn add_files(&mut self, files: Vec<PathBuf>, project: Option<String>) {
+    fn take_files(&mut self, files: Vec<PathBuf>, project: Option<String>) {
         if files.is_empty() || !self.add_open(project) {
             return;
         }

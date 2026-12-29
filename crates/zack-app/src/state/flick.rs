@@ -37,7 +37,7 @@ impl Flick {
 
 impl State {
     /// The open question that lies `by` steps from this one. None at either end.
-    pub fn leaf(&self, by: i32) -> Option<String> {
+    pub fn leaf_to(&self, by: i32) -> Option<String> {
         let all = &self.db.inbox;
         let cur = self.item.as_deref();
         let to = match all.iter().position(|a| Some(a.id.as_str()) == cur) {
@@ -53,7 +53,7 @@ impl State {
             return false;
         }
         let by = self.flick.feed(e, Instant::now());
-        if let Some(id) = (by != 0).then(|| self.leaf(by)).flatten() {
+        if let Some(id) = (by != 0).then(|| self.leaf_to(by)).flatten() {
             let row = format!("item-{id}");
             self.pointer = false;
             tx.instant();
@@ -98,12 +98,12 @@ mod tests {
         let mut s = State::mock();
         let ids: Vec<_> = s.db.inbox.iter().map(|a| a.id.clone()).collect();
         s.item = Some(ids[0].clone());
-        assert_eq!(s.leaf(-1), None);
-        assert_eq!(s.leaf(1).as_ref(), ids.get(1));
+        assert_eq!(s.leaf_to(-1), None);
+        assert_eq!(s.leaf_to(1).as_ref(), ids.get(1));
         s.item = ids.last().cloned();
-        assert_eq!(s.leaf(1), None);
+        assert_eq!(s.leaf_to(1), None);
         s.item = Some("handled long ago".into());
-        assert_eq!(s.leaf(1).as_ref(), ids.first());
+        assert_eq!(s.leaf_to(1).as_ref(), ids.first());
     }
 
     #[test]

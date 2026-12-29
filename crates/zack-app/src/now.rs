@@ -127,7 +127,7 @@ impl State {
     }
     /// Whether the server has to be asked. Without a session of theirs nobody has a line.
     pub(crate) fn wants_lives(&self, visible: bool) -> bool {
-        let mine = |a: &Agent| self.db.is_mine(&a.id) && !a.session.is_empty();
+        let mine = |a: &Agent| self.db.is_mine(&a.id) && a.session.is_some();
         visible && self.shows_lives() && self.db.agents.iter().any(mine)
     }
     /// In how many seconds a word about time on the screen is over.
@@ -141,7 +141,8 @@ impl State {
     /// What stands beside an agent: what it does, if it is one of yours, and otherwise how long it
     /// has been quiet.
     pub(crate) fn agent_line(&self, a: &Agent) -> Option<Line> {
-        self.lives.session(&a.session).or_else(|| {
+        let life = a.session.as_deref().and_then(|id| self.lives.session(id));
+        life.or_else(|| {
             let words = a.quiet(&self.db)?;
             Some(Line {
                 standing: Standing::Quiet,
