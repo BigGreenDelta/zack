@@ -3,6 +3,7 @@ pub use super::motion::{self, Held};
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
+use crate::now::AtWork;
 use crate::now::Line;
 use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
@@ -220,12 +221,21 @@ pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
         .children(age)
 }
 /// How many sessions wait for this person and how many are at work.
-pub fn tally(wait: usize, work: usize) -> String {
-    match (wait, work) {
-        (0, 0) => t!("mod.all_quiet").into(),
-        (w, 0) => tn!("mod.waiting", w),
-        (0, w) => tn!("mod.working", w),
-        (a, b) => format!("{} · {}", tn!("mod.waiting", a), tn!("mod.working", b)),
+pub fn tally(at: AtWork) -> String {
+    let own = [
+        (at.waiting > 0).then(|| tn!("mod.waiting", at.waiting)),
+        (at.working > 0).then(|| tn!("mod.working", at.working)),
+    ];
+    let mut all: Vec<String> = own.into_iter().flatten().collect();
+    if at.others > 0 {
+        all.push(match all.is_empty() {
+            true => tn!("mod.others_work", at.others),
+            false => tn!("mod.of_others", at.others),
+        });
+    }
+    match all.is_empty() {
+        true => t!("mod.all_quiet").into(),
+        false => all.join(" · "),
     }
 }
 /// What a session does with an issue, as a list says it. One that waits for an answer is said by its
@@ -363,6 +373,18 @@ pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
     let late = d.day < s.db.timeline.today;
     let ink = if late { s.t.needs.ink } else { s.t.ink3 };
     txt(worded(&d.label), num(style), ink)
+}
+
+/// The logo a name brings, else the plain icon of what it names. One box for all of them, in every
+/// list, so the words behind them start on one line.
+pub fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
+    let plain = || ic(plain, 14.0, t.ink3);
+    let mark = crate::marks::known(name, 16.0, t.ink2).unwrap_or_else(plain);
+    row()
+        .size(16.0, 16.0)
+        .items_center()
+        .justify_center()
+        .child(mark)
 }
 
 // ── Badges ─────────────────────────────────────────────────────────────────
@@ -595,6 +617,14 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
         .hover_fill(t.hover)
         .child(txt(label, META_M, c));
     focusable(e.role("button").label(label).on_press(on(act)), t)
+}
+/// What a menu of an open issue hangs below. The "+" stands at the end of its line, and a menu below
+/// it would lie over the list beside the panel, so it takes the whole line.
+pub fn below(anchor: &str) -> String {
+    match anchor {
+        "prop-more" => "props".into(),
+        key => key.into(),
+    }
 }
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
     icon_press(t, i, name, on(act))
@@ -984,7 +1014,7 @@ pub fn table_head(t: &Tokens, cells: &[(&str, f32)]) -> El {
         .px(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .children(cells.iter().enumerate().map(|(n, (c, w))| {
-            let e = cell(*w, row().child(txt(*c, META, t.ink3)));
+            let e = cell(*w, row().child(cut(*c, META, t.ink3)));
             // The last column is right-aligned, like its values.
             if n + 1 == cells.len() {
                 e.pr(0.0).justify_end()

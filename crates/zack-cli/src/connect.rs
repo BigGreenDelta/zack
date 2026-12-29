@@ -689,7 +689,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
     let mut names: Vec<&'static str> = vec![];
     for name in reports
         .iter()
-        .map(|r| r.name)
+        .map(Report::client)
         .chain(cleaned.iter().map(|c| c.name))
     {
         if !names.contains(&name) {
@@ -699,7 +699,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
     names
         .into_iter()
         .map(|name| {
-            let mine = || reports.iter().filter(|r| r.name == name);
+            let mine = || reports.iter().filter(|r| r.client() == name);
             let cleaned = || cleaned.iter().filter(|c| c.name == name);
             let changed =
                 mine().any(|r| matches!(r.outcome, Outcome::Installed | Outcome::Updated));
@@ -761,7 +761,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             if name == t3::NAME && connected && !all_off {
                 text += ", in every thread, whoever starts it. zack connect --no-t3 takes it out";
             }
-            let own = skills.iter().filter(|r| r.name == name && !r.ok());
+            let own = skills.iter().filter(|r| r.client() == name && !r.ok());
             let useful = connected && old.is_empty();
             for note in old
                 .into_iter()
@@ -1112,6 +1112,22 @@ pub async fn install_listener(
     service::start(store, id, homes, changed, false).await?;
     Ok(file)
 }
+/// What 0.1 set up is ours too, only without a line in the receipt.
+fn know_the_listener_of_0_1(
+    store: &Store,
+    receipt: &Receipt<'_>,
+    id: &str,
+    homes: &Homes,
+) -> Result<()> {
+    for file in service::service_files(store, id, homes) {
+        let plain = std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
+        let old = plain.then(|| std::fs::read(&file).ok()).flatten();
+        if let Some(old) = old.filter(|old| service::from_0_1(store, id, old)) {
+            receipt.expect(What::Listener, &file, &crate::receipt::digest(&old))?;
+        }
+    }
+    Ok(())
+}
 /// Returns the file and whether it is new.
 fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<(PathBuf, bool)> {
     let (file, text) = service::service_file(store, id, exe, homes)?;
@@ -1119,7 +1135,9 @@ fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<
     if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
         return Ok((file, false));
     }
-    match Receipt::of(store)?.place(What::Listener, &file, text.as_bytes(), 0o644)? {
+    let receipt = Receipt::of(store)?;
+    know_the_listener_of_0_1(store, &receipt, id, homes)?;
+    match receipt.place(What::Listener, &file, text.as_bytes(), 0o644)? {
         Outcome::Collision(_) => Err(Error::invalid(format!(
             "The listener is not set up, because {} is not as Zack left it. Remove that file, then run zack connect",
             file.display()
@@ -1134,6 +1152,7 @@ async fn end_listener(
     id: &str,
     homes: &Homes,
 ) -> Result<Vec<String>> {
+    know_the_listener_of_0_1(store, receipt, id, homes)?;
     let files = service::service_files(store, id, homes);
     let theirs = files.iter().filter(|f| receipt.state(f) == State::Theirs);
     let theirs = theirs.map(|file| {
@@ -1628,4 +1647,45 @@ async fn verify(launch: &Launch, env: &BTreeMap<String, String>, store: &Store) 
     tokio::time::timeout(Duration::from_secs(10), exchange)
         .await
         .map_err(|_| failed())?
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// The unit as 0.1.0 wrote it, without a receipt and for a program in another folder.
+    fn of_0_1(root: &Path, id: &str, more: &str) -> String {
+        let root = root.display();
+        format!(
+            "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment=\"ZACK_HOME={root}\"\nExecStart=\"/old place/50%%/zack\" --profile {id} daemon --foreground\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus=77\nNoNewPrivileges=true\nUMask=0077\n{more}\n[Install]\nWantedBy=default.target\n"
+        )
+    }
+
+    #[test]
+    fn the_listener_of_0_1_is_ours_and_a_changed_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("zack-unit-{}", Id::new_v4()));
+        let root = dir.join(".zack");
+        std::fs::create_dir_all(dir.join(".config/systemd/user")).unwrap();
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&dir, private).unwrap();
+        let store = Store::open(&root).unwrap();
+        let homes = Homes::at(&dir);
+        let id = "example-0123456789abcdef";
+        let exe = Path::new("/new/zack");
+        let (file, new) = service::service_file(&store, id, exe, &homes).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        // Somebody added a line of their own. It stays, and the sentence says what to do.
+        let theirs = of_0_1(store.root(), id, "Nice=5\n");
+        std::fs::write(&file, &theirs).unwrap();
+        let why = place_listener(&store, id, exe, &homes).unwrap_err();
+        assert!(why.to_string().contains("is not as Zack left it"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+
+        std::fs::write(&file, of_0_1(store.root(), id, "")).unwrap();
+        let placed = place_listener(&store, id, exe, &homes).unwrap();
+        assert_eq!(placed, (file.clone(), true));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

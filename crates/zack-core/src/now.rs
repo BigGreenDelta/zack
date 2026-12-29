@@ -10,7 +10,7 @@ use crate::{Tx, issue_live, issue_visible};
 use sqlx::Row;
 use zack_proto::{
     ErrorCode, Id, Time,
-    now::{Did, Doing, Heard, Live, Now, SESSIONS, Told},
+    now::{Did, Doing, Heard, Live, Now, Other, SESSIONS, Told},
 };
 
 /// Longer than this ago says no more than this.
@@ -176,8 +176,39 @@ pub async fn shown(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Time, Vec<Shown>
 }
 pub async fn now(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Now, ErrorCode> {
     let (at, all) = shown(tx, viewer).await?;
+    let others = match viewer.human {
+        true => Some(others(tx, viewer).await?),
+        false => None,
+    };
     Ok(Now {
         at,
         sessions: all.into_iter().map(|s| s.live).collect(),
+        others,
     })
+}
+/// The sessions of everybody else's agents that are not idle, by the same clock as the own ones.
+pub async fn others(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Other>, ErrorCode> {
+    let rows = sqlx::query(
+        "SELECT s.id,s.state FROM agent_sessions s
+         JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id
+         JOIN actors a ON a.workspace_id=s.workspace_id AND a.id=c.actor_id
+         WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND c.revoked_at IS NULL
+           AND a.kind='agent' AND a.enabled AND a.archived_at IS NULL AND a.owner_id IS DISTINCT FROM $2
+           AND s.listener AND s.last_seen>clock_timestamp()-make_interval(secs=>$3)
+           AND s.session_id<>s.connection_id AND s.state<>'idle'
+         ORDER BY s.created_at,s.id",
+    )
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(STALE_SECONDS as f64)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let one = |row: &sqlx::postgres::PgRow| {
+        Ok(Other {
+            session: row.get("id"),
+            state: row.code("state")?,
+        })
+    };
+    rows.iter().map(one).collect()
 }

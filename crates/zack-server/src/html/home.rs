@@ -255,7 +255,7 @@ pub(super) async fn home_post(State(app): AppRef, request: Request) -> Response 
             return Err(ErrorCode::Forbidden);
         }
         let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        oauth::end_own(&app, &caller, id).await?;
+        oauth::end_own(&app, &caller, id, false).await?;
         Ok(redirect("/#computers"))
     };
     run.await.unwrap_or_else(failed)
@@ -286,9 +286,9 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<section class=\"card\" id=\"road\"><h2>{act}</h2><p class=\"fine\">{as_of}</p>{road}</section>
+<details class=\"card you\" id=\"road\"><summary>{act}</summary><p class=\"fine\">{as_of}</p>{road}</details>
 <details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
-<div class=\"ways\"><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/access\">{access}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/outside\">{w12}</a><a href=\"/slack\">{}Slack</a>{}</div>
+<div class=\"ways\"><a href=\"/access\">{access}</a><a href=\"/agents\">{w4}</a><a href=\"/people\">{w3}</a><a href=\"/notifications\">{w2}</a><a href=\"/slack\">{}Slack</a>{}</div>
 <section id=\"computers\"><h2>{w6}</h2>{computers}</section>
 <form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"q\">{w5}</button></form></details>
 {GET_ZACK}<script>{FRESH}</script>",
@@ -307,10 +307,6 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w4 = t!("state.agents"),
         w5 = t!("home.sign_out"),
         w6 = t!("home.signed_in_as_you"),
-        w7 = t!("runner.automatic_start"),
-        w8 = t!("trust.keys_in_use"),
-        w9 = t!("trust.ssh_key"),
-        w12 = t!("rooms.outside_page"),
         act = t!("map.current_activity"),
         as_of = t!("map.as_of", time = clock(Utc::now())),
         access = t!("access.access")
@@ -577,7 +573,8 @@ pub(super) async fn needs(
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
-                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces
+                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces,
+                  (SELECT o.id FROM rooms o WHERE o.workspace_id=r.workspace_id AND o.notice_id=r.id) AS room
            FROM requests r
            JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
            LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
@@ -601,7 +598,7 @@ pub(super) async fn needs(
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
                     WHEN 'label.save' THEN p.frozen_input->>'name'
-                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0
+                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0,NULL::uuid
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
@@ -609,7 +606,7 @@ pub(super) async fn needs(
              AND p.state='pending' AND p.expires_at>now()
            UNION ALL
            SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
-                  i.title,NULL,true FROM issues i
+                  i.title,NULL,true,NULL::uuid FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
            WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
@@ -630,6 +627,10 @@ pub(super) async fn needs(
 }
 /// Where a person decides about a row of `needs`. The page of an issue shows finished work.
 pub(super) fn place(row: &PgRow) -> String {
+    // What came from outside is read where it stands.
+    if let Some(room) = row.get::<Option<Id>, _>("room") {
+        return format!("/outside/{room}");
+    }
     let page = match row.get("kind") {
         "review" => "issues",
         _ => "approve",
@@ -656,6 +657,11 @@ pub(super) fn question(row: &PgRow) -> String {
     match row.get("kind") {
         "key" => key_question(&receiver, keys),
         "handoff" => release_question(&receiver),
+        "ask" if row.get::<Option<Id>, _>("room").is_some() => {
+            zack_proto::card::announced(&zack_i18n::own(&title))
+                .0
+                .to_owned()
+        }
         "ask" => zack_i18n::own(&title).into_owned(),
         "review" | "mention" => title,
         "approval" => t!("html.approve_this_change").into(),
@@ -681,7 +687,11 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                 text("detail"),
             ]),
             from_agent: row.get("tool"),
-            chip: chip(kind).into(),
+            chip: match row.get::<Option<Id>, _>("room") {
+                Some(_) => t!("home.answer"),
+                None => chip(kind),
+            }
+            .into(),
             until: None,
         }
     }))

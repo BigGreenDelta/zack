@@ -958,6 +958,7 @@ GET /api/v1/ops: 200 200 200 200 401
 GET /api/v1/access: 200 200 200 403 401
 POST /api/v1/access/end her folder: 200 200 404 403 401
 POST /api/v1/access/end her computer: 404 200 404 403 401
+POST /api/v1/connections/end her agent: 200 200 404 403 401
 GET /api/v1/stream: 200 200 200 200 401
 GET /api/v1/sync: 200 200 200 200 401
 GET /api/v1/now: 200 200 200 200 401
@@ -1026,7 +1027,7 @@ GET /folders/new: 200 200 200 200 200
 GET /google: 200 200 200 200 200
 GET /outside: 200 200 200 200 200
 GET /agents: 200 200 200 200 200
-GET /computers: 200 200 200 200 200
+GET /computers: 303 303 303 303 303
 GET /runner: 200 200 200 200 200
 GET /keys: 200 200 200 200 200
 GET /keys/collections: 200 200 200 303 303
@@ -1098,7 +1099,7 @@ POST /outside/{id} hers: 404 303 404 403 403
 POST /outside/{id}/files hers: 400 400 400 403 303
 POST /outside hers: 303 303 404 403 403
 POST /access her folder: 303 303 303 403 403
-POST /computers hers: 404 303 404 403 403
+POST /access her computer: 303 303 303 403 403
 POST /outside/project/{id}: 400 400 400 403 403
 POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
@@ -1178,6 +1179,14 @@ fn ways(w: &World) -> Vec<Way> {
         "her computer",
         at("/api/v1/access/end"),
         end("machine", &id("machine"), &id("machine")),
+    );
+    add(
+        "POST",
+        "/api/v1/connections/end",
+        App,
+        "her agent",
+        at("/api/v1/connections/end"),
+        json!({"id":w.agent.text("connection_id")}).to_string(),
     );
     add(
         "GET",
@@ -1703,10 +1712,10 @@ fn ways(w: &World) -> Vec<Way> {
             format!("action=end:shelf:{}:{}", id("shelf"), pass("shelf pass")),
         ),
         (
-            "/computers",
-            "hers",
-            at("/computers"),
-            format!("action=remove&computer={}", id("machine")),
+            "/access",
+            "her computer",
+            at("/access"),
+            format!("action=remove:machine:{}:", id("machine")),
         ),
         (
             "/outside/project/{id}",
@@ -2051,8 +2060,8 @@ async fn an_end_reaches_the_call_the_stream_and_what_was_kept() {
             ),
             _ => (
                 NOOR,
-                "/computers".into(),
-                format!("csrf=CSRF&action=remove&computer={}", w.id("machine")),
+                "/access".into(),
+                format!("csrf=CSRF&action=remove:machine:{}:", w.id("machine")),
             ),
         };
         let (status, said) = w.knock(who, Page, "POST", &path, &body).await;

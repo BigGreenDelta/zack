@@ -4,9 +4,9 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::marks;
 use crate::model::*;
-use crate::state::{Act, AgentTab, State};
+use crate::state::{Act, AgentTab, Screen, State, left};
 use crate::theme::Tokens;
-use rune::{El, Icon, col, el, row};
+use rune::{El, col, el, row};
 
 pub fn view(s: &State, width: f32) -> El {
     let tab = |l: &str, v| (l.to_string(), s.agent_tab == v, Act::AgentTab(v));
@@ -37,37 +37,38 @@ fn state_dot(s: &State, a: AgentState) -> El {
     row().w(12.0).justify_center().items_center().child(g)
 }
 
-/// "Keep" takes the spot of "Revoke", so a double click never revokes.
-fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
+/// "Keep" takes the spot of "Disconnect", so a double click never disconnects. Whoever may not end an
+/// agent has no button there.
+fn disconnect(s: &State, a: &Agent) -> Vec<El> {
     let t = &s.t;
+    let id = a.ends();
+    if !s.may_disconnect(a) {
+        return vec![];
+    }
+    if a.connection()
+        .is_some_and(|c| s.leaving.iter().any(|l| l == c))
+    {
+        return vec![txt(t!("access.ending"), META_M, t.ink3).key(format!("leaving-{id}"))];
+    }
     if s.sure.as_ref() == Some(&id) {
+        let act = Act::Disconnect(a.id.clone(), a.connection().map(str::to_owned));
         vec![
-            edged(t, t!("agents.revoke_now"), t.needs.ink, act).key("revoke-now"),
+            edged(t, t!("agents.disconnect_now"), t.needs.ink, act).key("disconnect-now"),
             edged(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"),
         ]
     } else {
         vec![
             edged(
                 t,
-                t!("agents.revoke_2"),
+                t!("agents.disconnect"),
                 t.ink2,
                 Act::Sure(Some(id.clone())),
             )
-            .label(t!("agents.revoke", what = what))
-            .key(format!("revoke-{id}")),
+            .label(t!("agents.disconnect_it", id = a.id, machine = a.machine))
+            .help(t!("agents.disconnect_does"))
+            .key(format!("disconnect-{id}")),
         ]
     }
-}
-
-/// The logo a name brings, else the plain icon of what it names.
-fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
-    let plain = || ic(plain, 14.0, t.ink3);
-    let mark = marks::known(name, 16.0, t.ink2).unwrap_or_else(plain);
-    row()
-        .size(16.0, 16.0)
-        .items_center()
-        .justify_center()
-        .child(mark)
 }
 
 /// Actions at the end of a row. The columns keep the width the table head has.
@@ -75,11 +76,14 @@ fn acts(width: f32) -> El {
     row().w(width).gap(8.0).items_center().justify_end()
 }
 
+/// Room for the question at the end of a row, in every language.
+const ACTS: f32 = 168.0;
+
 fn agents(s: &State, width: f32) -> El {
     // What an agent does is a sentence. Where room is short it gets some from the words beside it.
-    let [name, state_w, machine_w, wake, access] = match width < 900.0 {
-        true => [0.24, 0.35, 0.17, 0.13, 0.11],
-        false => [0.25, 0.27, 0.18, 0.15, 0.15],
+    let [name, state_w, machine_w, wake] = match width < 900.0 {
+        true => [0.26, 0.38, 0.21, 0.15],
+        false => [0.29, 0.33, 0.21, 0.17],
     };
     let t = &s.t;
     let live = s.live.is_some();
@@ -118,8 +122,7 @@ fn agents(s: &State, width: f32) -> El {
         (t!("agents.state"), state_w),
         (t!("agents.machine"), machine_w),
         (t!("agents.wake"), wake),
-        (t!("agents.access"), access),
-        ("", 126.0),
+        ("", ACTS),
     ];
     let rows = s.agents().into_iter().map(|a| {
         let line = s.agent_line(a);
@@ -151,29 +154,32 @@ fn agents(s: &State, width: f32) -> El {
                 .child(logo(t, &a.machine, &icons::MONITOR))
                 .child(cut(&a.machine, BODY, t.ink2)),
         };
-        let what = if live {
-            t!("agents.all_key_access_of", id = a.id)
-        } else {
-            a.id.clone()
-        };
+        // Whose it is stands there when it is not yours.
+        let owner = s.db.person(&a.id).map_or("", |w| &*w.boss);
+        let whose = (!s.db.is_mine(&a.id)).then(|| {
+            let words = match owner {
+                "" => t!("agents.of_nobody").into(),
+                _ => t!("agents.of", who = s.db.name(owner)),
+            };
+            cut(&words, META, t.ink3).key(format!("of-{}", a.id))
+        });
         let e = table_row(t)
             .key(format!("agent-{}", a.id))
             .child(cell(
                 name,
-                row()
-                    .child(badge(s, &a.id))
-                    .child(cut(&a.id, MEDIUM, t.ink)),
+                row().child(badge(s, &a.id)).child(
+                    col()
+                        .grow(1.0)
+                        .w(0.0)
+                        .min_w(0.0)
+                        .child(cut(&a.id, MEDIUM, t.ink))
+                        .children(whose),
+                ),
             ))
             .child(cell(state_w, state))
             .child(cell(machine_w, machine))
             .child(cell(wake, row().child(cut(&a.wake, BODY, t.ink2))))
-            .child(cell(access, row().child(cut(&a.access, BODY, t.ink3))))
-            .child(acts(126.0).children(revoke(
-                s,
-                format!("a:{}", a.id),
-                &what,
-                Act::RevokeAgent(a.id.clone()),
-            )));
+            .child(acts(ACTS).children(disconnect(s, a)));
         let e = actions::menu(e, On::Agent(a.id.clone()));
         motion::fade(s.newcomer.as_ref() == Some(&a.id), e)
     });
@@ -198,7 +204,7 @@ fn agents(s: &State, width: f32) -> El {
 /// would look like good news.
 fn window_note(t: &Tokens) -> El {
     let note = t!("agents.when_claude_code_or_opencode_waits");
-    para(note, BODY, t.ink3).px(8.0).py(12.0)
+    para(note, META, t.ink3).px(8.0).py(12.0)
 }
 
 /// Columns of the vault: a name, and what is said about it.
@@ -268,6 +274,16 @@ fn vault(s: &State) -> El {
                     .px(8.0)
                     .pb(10.0)
                     .children(c.keys.iter().map(|(k, right)| {
+                        // Who can use it right now is worth more than what it is for.
+                        let used = s.uses_key(&c.name, k).map(|l| {
+                            let words = format!("{} · {}", l.who, left(l.left(s.db.now())));
+                            let e = link_cut(t, &words, t.ink, Act::Go(Screen::Access));
+                            row()
+                                .grow(ABOUT_W * 10.0)
+                                .w(0.0)
+                                .min_w(0.0)
+                                .child(e.key(format!("in-use-{k}")))
+                        });
                         row()
                             .h(32.0)
                             .items_center()
@@ -277,7 +293,7 @@ fn vault(s: &State) -> El {
                                     .child(logo(t, k, &icons::LOCK))
                                     .child(cut(k, MONO, t.ink)),
                             )
-                            .child(about(t, right))
+                            .child(used.unwrap_or_else(|| about(t, right)))
                     })),
             );
         }

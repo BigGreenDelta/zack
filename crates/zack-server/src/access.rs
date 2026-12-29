@@ -35,6 +35,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/access", routing::get(list))
         .route("/api/v1/access/end", routing::post(stop))
+        .route("/api/v1/connections/end", routing::post(disconnect))
 }
 /// The app of a person, never an agent.
 async fn person(app: &App, request: Request) -> Result<(Caller, axum::body::Bytes), Problem> {
@@ -57,6 +58,23 @@ async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem>
     }
     let what: End = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     end(&app, &caller, what, false).await?;
+    Ok(crate::json(200, b"{}".to_vec()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    id: Id,
+}
+/// Ends an agent as its person does in the browser: its sign-in, its keys and what it has open.
+/// Whoever runs the workspace may do that to every agent.
+async fn disconnect(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (caller, body) = person(&app, request).await?;
+    if !caller.writes() {
+        return Err(ErrorCode::Forbidden.into());
+    }
+    let Connection { id } = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    oauth::end_own(&app, &caller, id, caller.admin).await?;
     Ok(crate::json(200, b"{}".to_vec()))
 }
 
@@ -111,7 +129,8 @@ async fn computers(
             (Stop::Asked, true) => Stands::Leaving,
             (Stop::Asked, false) => Stands::Closing,
             _ if c.closed => Stands::Closed,
-            _ if c.online => Stands::On,
+            // Somebody is at its screen right now, whatever its last sign was.
+            _ if c.online || c.screen.turn.is_some() => Stands::On,
             _ => Stands::Off,
         };
         let row = rows.get(&c.id).ok_or(ErrorCode::Unavailable)?;
@@ -148,8 +167,7 @@ async fn computers(
             at: row.get("device_label"),
             sealed: vec![],
             state,
-            // What agents did on its screen.
-            page: Some("/computers".into()),
+            page: None,
             removable: !c.removed,
             ways,
         });
@@ -195,7 +213,7 @@ fn screen(c: &Computer) -> Option<Thing> {
         } else {
             state
         },
-        page: Some("/computers".into()),
+        page: None,
         removable: false,
         ways: vec![way],
     })

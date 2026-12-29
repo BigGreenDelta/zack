@@ -208,6 +208,7 @@ impl Lab {
     /// An operation with a bearer and nothing that proves who holds it.
     async fn bare_op(&self, token: &str, name: &str, input: &Value) -> Res {
         let request = Request::post(format!("/api/v1/op/{name}"))
+            .header(zack_proto::KNOWS, zack_proto::knows())
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header("idempotency-key", format!("bare-{}", Id::new_v4()));
@@ -217,6 +218,7 @@ impl Lab {
     /// An operation as a page of our own origin would send it.
     async fn browser_op(&self, cookie: &str, name: &str, input: &Value) -> Res {
         let request = Request::post(format!("/api/v1/op/{name}"))
+            .header(zack_proto::KNOWS, zack_proto::knows())
             .header(header::COOKIE, cookie)
             .header(header::ORIGIN, "null")
             .header("sec-fetch-site", "same-origin")
@@ -249,7 +251,9 @@ impl Lab {
         }
     }
     async fn get(&self, path: &str, cookie: &str) -> Res {
-        let request = Request::get(path).header(header::COOKIE, cookie);
+        let request = Request::get(path)
+            .header(header::COOKIE, cookie)
+            .header(zack_proto::KNOWS, zack_proto::knows());
         self.send(request.body(Body::empty()).unwrap()).await
     }
     async fn post_json(&self, path: &str, body: Value) -> Res {
@@ -492,7 +496,13 @@ impl Device {
         .await
     }
     async fn read(&self, lab: &Lab, path: &str) -> Res {
-        let request = Request::get(path).header(header::AUTHORIZATION, self.bearer());
+        self.read_knowing(lab, path, &zack_proto::knows()).await
+    }
+    /// The same from a program that names only this in the header.
+    async fn read_knowing(&self, lab: &Lab, path: &str, known: &str) -> Res {
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, self.bearer())
+            .header(zack_proto::KNOWS, known);
         lab.send(request.body(Body::empty()).unwrap()).await
     }
 }
@@ -3310,6 +3320,65 @@ async fn the_agent_carries_the_program_it_was_last_at_work_in() {
     let sheet = lab.get(&sheet, "").await.is(200);
     assert!(sheet.header("content-type").starts_with("text/css"));
     assert!(sheet.body.contains(".mk-codex{--mk:url(/marks/codex.svg)}"));
+}
+
+/// The released app and command name nothing in the header. They stop at a field they do not know.
+#[tokio::test]
+async fn an_older_program_gets_and_saves_only_what_it_knows() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (view, who) = (Id::new_v4(), device.text("actor_id"));
+    let mut input = json!({"id": view, "expected": "0", "name": "Mine", "layout": "list",
+        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true},
+        "display": {"sort": "manual"}, "icon": "bolt"});
+    let made = device.op(&lab, "view.save", input.clone(), "older-view-0000001");
+    assert_eq!(made.await.is(200).json()["data"]["icon"], "bolt");
+
+    // It saves what it can show, which is less than there is.
+    input["expected"] = json!("1");
+    input["name"] = json!("Renamed");
+    input["filter"] = json!({"status": ["todo"]});
+    for field in ["icon", "display"] {
+        input.as_object_mut().unwrap().remove(field);
+    }
+    let path = "/api/v1/op/view.save";
+    let (bearer, body) = (device.bearer(), input.to_string());
+    let extra = [
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", "older-view-0000002"),
+    ];
+    // Sent twice, as after an answer that was lost.
+    for _ in 0..2 {
+        let token = device.text("access_token");
+        let kind = "application/json";
+        let sent = lab.proven(&device.key, "POST", path, kind, body.clone(), token, &extra);
+        let sent = sent.await.is(200);
+        assert_eq!(sent.header(zack_proto::KNOWS), zack_proto::knows());
+        let saved = sent.json()["data"].take();
+        assert_eq!(saved["filter"], json!({"status": ["todo"]}), "{saved}");
+        assert!(saved.get("icon").is_none() && saved.get("display").is_none());
+    }
+    let sync = "/api/v1/sync?since=0&limit=500";
+    let row = |page: Value| {
+        let mut rows = page["objects"].as_array().unwrap().iter();
+        let row = rows.find(|r| r["id"] == json!(view));
+        row.expect("the view")["data"].clone()
+    };
+    let old = device.read_knowing(&lab, sync, "").await.is(200).json();
+    let old = row(old);
+    assert_eq!(old["filter"], json!({"status": ["todo"]}));
+    assert!(old.get("icon").is_none() && old.get("display").is_none());
+    let new = row(device.read(&lab, sync).await.is(200).json());
+    assert_eq!(
+        new["filter"],
+        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true})
+    );
+    assert_eq!(
+        (&new["name"], &new["icon"]),
+        (&json!("Renamed"), &json!("bolt"))
+    );
+    assert_eq!(new["display"], json!({"sort": "manual"}));
 }
 
 #[tokio::test]

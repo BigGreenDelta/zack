@@ -347,7 +347,7 @@ fn a_page_with_the_typed_title_comes_before_issues_that_contain_it() {
 }
 
 #[test]
-fn the_assign_menu_has_you_then_people_then_agents_by_name() {
+fn the_assign_menu_has_you_then_people_then_your_agents_then_others_by_name() {
     let mut ui = Ui::new();
     ui.0.update(|s, _| s.db.who.reverse());
     ui.keys("a");
@@ -362,7 +362,10 @@ fn the_assign_menu_has_you_then_people_then_agents_by_name() {
             Glyph::Badge(id) => d.person(id),
             _ => None,
         })
-        .map(|w| (w.id != d.me, !w.human, w.name.to_lowercase()))
+        .map(|w| {
+            let others = !w.human && !d.is_mine(&w.id);
+            (w.id != d.me, !w.human, others, w.name.to_lowercase())
+        })
         .collect();
     assert!(shown.len() > 3 && !shown[0].0);
     assert!(shown.is_sorted(), "{shown:?}");

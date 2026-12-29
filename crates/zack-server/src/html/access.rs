@@ -5,7 +5,10 @@ use crate::{
     access, hub,
     road::{self, Asker, Beside},
 };
-use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
+use zack_proto::{
+    access::{End, Reads, Receiver, Stands, Thing, Way, What},
+    screen::{Did, Ended, TurnState, What as Act},
+};
 
 pub(super) const PATH: &str = "/access";
 
@@ -13,8 +16,9 @@ pub(super) fn routes() -> Router<Arc<App>> {
     let here = || routing::get(async || redirect(PATH));
     Router::new()
         .route(PATH, routing::get(show).post(save))
-        // What was a list of its own once.
+        // What were lists of their own once.
         .route("/tools", here())
+        .route("/computers", here())
 }
 const INTRO: Words = Words(|| format!("<h1>{}</h1>", t!("access.sign_in")));
 fn sign_in() -> SignIn<'static> {
@@ -26,7 +30,6 @@ fn sign_in() -> SignIn<'static> {
     }
 }
 const ADD: &str = "<code>zack computer add</code>";
-const AGENTS: &str = "<code>zack computer agents on</code>";
 /// The words above a kind of thing, and what stands there while there is none.
 fn kinds() -> [(What, &'static str, String); 6] {
     let none = String::new;
@@ -135,6 +138,31 @@ fn pressed(action: &str) -> Option<End> {
     };
     Some(end)
 }
+fn tick(computer: Id) -> String {
+    format!("others-{computer}")
+}
+/// Whatever else is signed in on this computer would stay behind when it is removed. So it is named, and
+/// goes as well as long as nobody says otherwise.
+fn others(beside: &[Beside], computer: Id) -> String {
+    let mut names: Vec<String> = vec![];
+    for one in beside.iter().filter(|one| one.computer == computer) {
+        let name = match one.own {
+            true => t!("road.the_app").into(),
+            false => cut(&one.name, 80),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<label class=\"c\"><input type=\"checkbox\" name=\"{}\" value=\"1\" checked><span>{}</span></label>",
+        tick(computer),
+        t!("road.beside", names = names.join(", "))
+    )
+}
 /// `failed` is the press that did not work: its row says so.
 fn block(thing: &Thing, beside: &[Beside], failed: Option<End>) -> String {
     let here = |way: Option<Id>| {
@@ -155,6 +183,12 @@ fn block(thing: &Thing, beside: &[Beside], failed: Option<End>) -> String {
             _ => 120,
         },
     );
+    // The logo is that of the system of a computer. Its name is what a person called it.
+    let logo = mark::known(match thing.kind {
+        What::Machine | What::Screen => &thing.about,
+        What::Visit => "",
+        _ => &thing.name,
+    });
     let linked = match &thing.page {
         Some(page) => format!("<a href=\"{}\">{name}</a>", esc(page)),
         None => name.clone(),
@@ -165,7 +199,7 @@ fn block(thing: &Thing, beside: &[Beside], failed: Option<End>) -> String {
     };
     let says = worded(thing.says());
     let mut out = format!(
-        "<li class=\"thing\"><p><b>{linked}</b><small>{about}{says}</small></p>{}",
+        "<li class=\"thing\"><p><b>{logo}{linked}</b><small>{about}{says}</small></p>{}",
         here(None)
     );
     for way in &thing.ways {
@@ -190,9 +224,6 @@ fn block(thing: &Thing, beside: &[Beside], failed: Option<End>) -> String {
             here(Some(way.id))
         );
     }
-    if thing.kind == What::Machine && thing.ways.iter().any(|way| way.ends) {
-        let _ = write!(out, "<div><small>{}</small></div>", t!("road.shares_end"));
-    }
     if thing.ways.is_empty() && !matches!(thing.state, Stands::Leaving) {
         let _ = write!(out, "<div><small>{}</small></div>", t!("access.nobody_may"));
     }
@@ -202,12 +233,50 @@ fn block(thing: &Thing, beside: &[Beside], failed: Option<End>) -> String {
             "<details><summary>{}</summary><p>{}</p>{}<button name=\"action\" value=\"{}\">{}</button></details>",
             t!("access.remove_more"),
             t!("access.remove_about"),
-            computers::others(beside, thing.id),
+            others(beside, thing.id),
             value("remove", thing, None),
             t!("access.remove_name", name = name)
         );
     }
     out + "</li>"
+}
+
+/// What agents wanted and did at the screens, for the person whose computers these are.
+fn history(all: &[(String, Did)]) -> String {
+    let mut list = Bounded::new(24_000);
+    for (to, did) in all.iter().take(50) {
+        let (agent, from, to) = (esc(&did.agent), esc(&did.from), esc(to));
+        let what = match did.what {
+            Act::Now(TurnState::Asks) => t!("screens.did_ask"),
+            Act::Now(TurnState::Looks) => t!("screens.did_look"),
+            Act::Now(TurnState::Acts) => t!("screens.did_act"),
+            Act::Ended(Ended::Refused) => t!("screens.did_refused"),
+            Act::Ended(Ended::Unanswered) => t!("screens.did_unanswered"),
+            Act::Ended(Ended::Stopped) => t!("screens.did_stopped"),
+            Act::Ended(Ended::Escape) => t!("screens.did_escape"),
+            Act::Ended(Ended::Off) => t!("screens.did_off"),
+            Act::Ended(Ended::Time) => t!("screens.did_time"),
+            Act::Ended(Ended::Left) => t!("screens.did_left"),
+            Act::Ended(Ended::Unheard) => t!("screens.did_unheard"),
+        };
+        list.push(&format!(
+            "<li><p><b>{}</b><small>{what} · {}</small></p></li>",
+            t!("screens.did_who", agent = agent, from = from, to = to),
+            home::clock(did.at),
+        ));
+    }
+    format!(
+        "<details><summary>{}</summary><ul class=\"rows\">{}</ul></details>",
+        t!("screens.history"),
+        list.html
+    )
+}
+/// What belongs to a kind and is looked at once in a while. This is the only way there.
+fn more(pages: &[(&str, &str)]) -> String {
+    let links = pages
+        .iter()
+        .map(|(page, name)| format!("<a href=\"{page}\">{name}</a>"));
+    format!("<p class=\"more\">{}</p>", links.collect::<String>())
 }
 
 /// With a press that did not work it is the same list, with its row saying so. Without that row there
@@ -222,6 +291,7 @@ async fn page(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let asker = Asker::of(&mut tx, p, true).await?;
     let beside = road::beside(&mut tx, &asker).await?;
+    let log = asker.log(&mut tx).await?;
     drop(tx);
     if let Some((end, code)) = failed {
         let way = |t: &Thing| end.way.is_none_or(|id| t.ways.iter().any(|w| w.id == id));
@@ -234,7 +304,7 @@ async fn page(
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\" id=\"access\"><h1>{}</h1><p>{}</p><p class=\"fine\">{}</p></section>",
-        t!("access.back_to_home"),
+        t!("html.back_to_inbox"),
         t!("access.access"),
         t!("access.intro"),
         t!("map.as_of", time = home::clock(Utc::now()))
@@ -246,18 +316,27 @@ async fn page(
             What::Service if caller.admin => offers(&things),
             What::Machine if !things.is_empty() => {
                 format!(
-                    "<p class=\"fine\">{}</p>",
-                    t!("access.about_the_way", add = ADD, agents = AGENTS)
+                    "{}<p class=\"fine\">{}</p>{}",
+                    if log.is_empty() {
+                        String::new()
+                    } else {
+                        history(&log)
+                    },
+                    t!("access.about_the_way", add = ADD),
+                    more(&[
+                        ("/runner", t!("runner.automatic_start")),
+                        ("/ssh-key", t!("trust.ssh_key")),
+                    ])
                 )
             }
-            What::Visit => format!(
-                "<p class=\"more\"><a href=\"/help\">{}</a></p>",
-                t!("access.help_a_customer")
-            ),
-            What::Key => format!(
-                "<p class=\"more\"><a href=\"/keys\">{}</a></p>",
-                t!("access.stored_keys")
-            ),
+            What::Visit => more(&[
+                ("/help", t!("access.help_a_customer")),
+                ("/outside", t!("rooms.open_to_people_outside")),
+            ]),
+            What::Key => more(&[
+                ("/keys", t!("access.stored_keys")),
+                ("/keys/use", t!("trust.keys_in_use")),
+            ]),
             _ => String::new(),
         };
         if things.is_empty() && none.is_empty() {
@@ -281,6 +360,10 @@ async fn page(
                 card,
                 "<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><ul class=\"rows ends\">{rows}</ul></form>"
             );
+            // Whoever ends agents at a computer also ends what it hands out.
+            if kind == What::Machine && things.iter().any(|t| t.ways.iter().any(|way| way.ends)) {
+                let _ = write!(card, "<p class=\"fine\">{}</p>", t!("road.shares_end"));
+            }
             if room.full {
                 let _ = write!(card, "<p>{}</p>", t!("access.there_are_more"));
             }
@@ -303,7 +386,8 @@ fn offers(connected: &[&Thing]) -> String {
         if connected.iter().all(|one| one.page.as_ref() != Some(&page)) {
             let _ = write!(
                 rows,
-                "<li><a href=\"{page}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
+                "<li><a href=\"{page}\"><span><b>{}{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
+                mark::known(&known.name),
                 known.name,
                 worded(&known.about),
                 t!("access.connect")
@@ -315,9 +399,14 @@ fn offers(connected: &[&Thing]) -> String {
         tools::OWN,
         t!("access.another_service")
     );
-    match rows.is_empty() {
-        true => own,
-        false => format!("<ul class=\"rows\">{rows}</ul>{own}"),
+    // Whoever has one already came for that one.
+    match (rows.is_empty(), connected.is_empty()) {
+        (true, _) => own,
+        (_, true) => format!("<ul class=\"rows\">{rows}</ul>{own}"),
+        _ => format!(
+            "<details><summary>{}</summary><ul class=\"rows\">{rows}</ul>{own}</details>",
+            t!("access.connect_a_service")
+        ),
     }
 }
 async fn show(State(app): AppRef, request: Request) -> Response {
@@ -340,7 +429,7 @@ async fn save(State(app): AppRef, request: Request) -> Response {
             return Err(ErrorCode::Forbidden);
         }
         let what = pressed(&form.action).ok_or(ErrorCode::InvalidInput)?;
-        let beside = form.ticks.contains_key(&computers::tick(what.thing));
+        let beside = form.ticks.contains_key(&tick(what.thing));
         match access::end(&app, &caller, what, beside).await {
             // It ended by itself in between, or in another window. That is what they wanted.
             Ok(()) | Err(ErrorCode::NotFound) => Ok(redirect(PATH)),

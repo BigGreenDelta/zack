@@ -2,7 +2,6 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod access;
 mod agents;
-mod computers;
 pub mod digest;
 mod folders;
 pub(crate) mod github;
@@ -136,10 +135,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/ssh-key", routing::get(ssh::show).post(ssh::save))
         .route("/agents", routing::get(agents::show).post(agents::save))
         .merge(access::routes())
-        .route(
-            "/computers",
-            routing::get(computers::show).post(computers::save),
-        )
         // One form of line: the server knows what a code is for.
         .route("/{code}", routing::any(line))
         .route("/agents/browser/{id}", routing::get(agents::picture))
@@ -298,6 +293,13 @@ fn fit(text: &str, room: usize) -> (String, bool) {
 pub(crate) fn page(status: u16, title: &str, body: &str) -> Response {
     let card = format!("<article class=\"card\">{body}</article>");
     layout(status, title, "", &card)
+}
+/// The same with its way back to the start above it.
+pub(crate) fn below(back: &str, title: &str, body: &str) -> Response {
+    let main = format!(
+        "<div class=\"bar\"><p><a href=\"/\">{back}</a></p></div><article class=\"card\">{body}</article>"
+    );
+    layout(200, title, " class=\"wide\"", &main)
 }
 /// `attributes` go on the body element, `main` holds the cards.
 fn layout(status: u16, title: &str, attributes: &str, main: &str) -> Response {
@@ -2511,7 +2513,7 @@ fn card(
         if !whole && !full && !matches!(offer, Offer::Never(_)) {
             out.push_str(&all);
         }
-        if d.mention {
+        if d.notice {
             let _ = write!(
                 out,
                 "<p class=\"ok\" role=\"status\">{w0}</p>{BACK}",
@@ -2535,7 +2537,8 @@ fn card(
         );
         return finish(out);
     }
-    if d.mention {
+    // What only tells somebody something is put away once it was read.
+    if d.notice {
         let _ = write!(
             out,
             "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"seen\">{w0}</button></form>",
@@ -2543,8 +2546,6 @@ fn card(
             d.rev,
             w0 = t!("first-morning.done")
         );
-    }
-    if d.notice {
         let _ = write!(out, "{BACK}");
         return finish(out);
     }
@@ -2895,7 +2896,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             Some(answer(Reply::Answer { text }))
         }
         (Kind::Ask, "no") if d.gives() => Some(answer(Reply::Answer { text: "No".into() })),
-        (Kind::Ask, "seen") if d.mention => {
+        (Kind::Ask, "seen") if d.notice => {
             Some(Input::RequestStop(Box::new(zack_proto::RequestStopInput {
                 id: d.id,
                 expected,

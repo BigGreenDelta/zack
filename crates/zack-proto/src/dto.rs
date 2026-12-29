@@ -1820,6 +1820,11 @@ macro_rules! replica_kinds {
     ($($kind:literal => $variant:ident),+ $(,)?) => {
         pub const REPLICA_KINDS: &str = concat!($($kind, " ",)+);
 
+        /// What each kind of record holds, for the test that compares it with older clients.
+        pub fn replica_schemas() -> Vec<(&'static str, schemars::Schema)> {
+            vec![$(($kind, schemars::schema_for!($variant)),)+]
+        }
+
         pub fn decode_replica_data(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
             match kind {
                 $($kind => serde_json::from_value(data)
@@ -2174,13 +2179,20 @@ pub struct ViewSaveInput {
     pub filter: Filter,
     pub layout: Layout,
     pub visibility: Scope,
-    // Null or left out clears it, as with every field of a save.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Left out they stay as they are: whoever saves may not know them. Null clears.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     #[schemars(length(min = 1, max = 40))]
-    pub icon: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = never_null)]
-    pub display: Option<Display>,
+    pub icon: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub display: Option<Option<Display>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = never_null)]
     pub archived: Option<bool>,

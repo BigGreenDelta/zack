@@ -723,8 +723,9 @@ pub async fn view_save(
     let viewer = Viewer::load(tx, call.auth).await?;
     if input
         .icon
-        .as_ref()
-        .is_some_and(|i| i.is_empty() || i.len() > 40)
+        .iter()
+        .flatten()
+        .any(|i| i.is_empty() || i.len() > 40)
     {
         return Err(wrong("icon"));
     }
@@ -758,6 +759,14 @@ pub async fn view_save(
             }
         }
     }
+    let kept = before.as_ref();
+    let icon = input
+        .icon
+        .unwrap_or_else(|| kept.and_then(|v| v.icon.clone()));
+    let display = input
+        .display
+        .unwrap_or_else(|| kept.and_then(|v| v.display.clone()));
+    let archived = input.archived.or(kept.and_then(|v| v.archived));
     let row = sqlx::query(
         "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END)
@@ -771,9 +780,9 @@ pub async fn view_save(
     .bind(json(&input.filter)?)
     .bind(wire(&input.layout))
     .bind(wire(&input.visibility))
-    .bind(&input.icon)
-    .bind(input.display.as_ref().map(json).transpose()?)
-    .bind(input.archived == Some(true))
+    .bind(icon)
+    .bind(display.as_ref().map(json).transpose()?)
+    .bind(archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

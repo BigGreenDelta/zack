@@ -68,6 +68,11 @@ impl Ui {
             .and_then(|e| e.label.clone())
             .unwrap_or_default()
     }
+    fn rect(&self, key: &str) -> [f32; 4] {
+        let all = self.0.elements();
+        let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+        e.unwrap_or_else(|| panic!("no {key}")).rect
+    }
     fn focused(&self) -> String {
         let all = self.0.elements();
         let focus = all.iter().find(|e| e.focused);
@@ -109,7 +114,7 @@ fn enter_releases_z42_in_the_next_frame() {
         Some(s.db.inbox[0].id.as_str()),
         "the next card is up"
     );
-    assert_eq!(ui.label("inbox-count"), "3 waiting for you");
+    assert_eq!(ui.label("inbox-count"), "3 need you");
     assert_eq!(
         ui.label("toast"),
         "Z-42 · codex-hetzner started · key for 8 h"
@@ -728,8 +733,8 @@ impl Ui {
 #[test]
 fn a_computer_is_removed_with_the_second_press_only() {
     let mut ui = scene("access-states");
-    ui.words("Asked to close. It has not looked since");
-    ui.words("Removed. It has not looked since");
+    ui.words("Closing");
+    ui.words("Being removed");
     // When that will be, nobody knows.
     let web = ui.s().things().iter().find(|t| t.name == "web-2").unwrap();
     let row = format!("access-{}", web.id);
@@ -737,10 +742,41 @@ fn a_computer_is_removed_with_the_second_press_only() {
     let all = ui.0.elements();
     assert!(!all.iter().any(|e| e.path.contains(&row) && no_end(e)));
     let id = ui.s().things()[1].id;
-    ui.click(&format!("remove-{id}"));
+    // Whoever may use it ends beside their name. The computer itself goes from its menu.
+    ui.click(&format!("thing-{id}"));
+    // The last line takes it away. One that is on can also be opened.
+    let last = if ui.has("menu-1") { "menu-1" } else { "menu-0" };
+    ui.click(last);
     assert_eq!(ui.s().sure, Some(format!("c:{id}")));
     ui.click("keep");
     assert_eq!(ui.s().sure, None);
+}
+
+/// What is rare has no button of its own, but a line in the menu of its place.
+#[test]
+fn the_menus_hold_the_other_order_and_the_microphone() {
+    let mut ui = show("inbox-order", Ui::sized(1440.0, 900.0));
+    let [x, _, w, _] = ui.rect("menu");
+    let [left, _, wide, _] = ui.rect("inbox-list");
+    assert!(x + w <= left + wide, "over the card beside it");
+    ui.click("menu-0");
+    assert!(ui.s().people && ui.has("people-first"));
+    let ui = scene("wiki-menu");
+    let all = ui.0.elements();
+    let speaks = |text: &str| text.starts_with("Speak, ");
+    let there = all.iter().any(|e| e.text.as_deref().is_some_and(speaks));
+    assert_eq!(there, ui.s().speech.works());
+}
+
+/// The "+" stands at the end of a line, and its menu stays in the panel of the issue.
+#[test]
+fn the_properties_open_inside_the_panel() {
+    for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
+        let ui = show("issue-properties", Ui::sized(w, h));
+        let [title, ..] = ui.rect("issue-title");
+        let [x, _, wide, _] = ui.rect("props-sheet");
+        assert!(x >= title - 24.0 && x + wide <= w, "{x} {title}");
+    }
 }
 
 /// Above every screen of the app, in the smallest window too, and nothing lies over anything else.
@@ -1161,7 +1197,7 @@ fn a_key_that_an_agent_asks_for_starts_with_the_logo_of_its_service() {
 fn what_a_key_may_do_starts_under_the_last_use() {
     let ui = scene("vault-dark");
     let x = ui.words("Never used")[0];
-    assert!((ui.words("Test mode")[0] - x).abs() <= 0.5);
+    assert!((ui.words("Signs exports")[0] - x).abs() <= 0.5);
 }
 
 #[test]
@@ -2463,7 +2499,7 @@ fn filter_opens_below_filter() {
 #[test]
 fn nobody_waits_for_a_person_with_an_empty_inbox() {
     let mut ui = Ui::new();
-    assert!(ui.label("presence").contains("3 waiting for you"));
+    assert!(ui.label("presence").contains("3 need you"));
     for id in ["i1", "i2", "i3", "i4"] {
         ui.run(Act::Item(id.into()));
         ui.rest();
@@ -2472,8 +2508,8 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
         let left = ui.s().db.inbox.iter().any(|a| a.id == id);
         assert!(!left, "{id}: {}", ui.said());
     }
-    assert!(ui.label("presence").contains(" 0 waiting for you"));
-    ui.words("2 working");
+    assert!(ui.label("presence").contains(" 0 need you"));
+    ui.words("1 working · 1 of others");
 }
 
 fn cmd(cmd: bool) -> Mods {
@@ -2728,10 +2764,10 @@ fn connected_agents_are_ticks_and_names_in_the_middle() {
 
 /// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
 #[test]
-fn revoke_is_a_quiet_button_with_an_edge() {
+fn ending_is_a_quiet_button_with_an_edge() {
     let all = [
         ("access-dark", "end-", "End"),
-        ("agents-connect", "revoke-", "Revoke"),
+        ("agents-connect", "disconnect-", "Disconnect"),
     ];
     for (name, keys, says) in all {
         let ui = scene(name);
@@ -2754,6 +2790,44 @@ fn revoke_is_a_quiet_button_with_an_edge() {
             assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
         }
     }
+}
+
+/// Only who may end an agent has a button for it, and an agent of somebody else says whose it is.
+#[test]
+fn an_agent_is_disconnected_by_its_person_or_an_admin() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Agents));
+    let has = |ui: &Ui, key: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.key.as_deref() == Some(key))
+    };
+    // Leo runs this workspace.
+    for id in ["codex-mini", "claude-mara"] {
+        assert!(has(&ui, &format!("disconnect-a:{id}")), "{id}");
+    }
+    assert!(has(&ui, "of-claude-mara") && !has(&ui, "of-codex-mini"));
+    ui.words("of Mara");
+    ui.0.update(|s, _| {
+        for w in s.db.who.iter_mut() {
+            w.admin = false;
+        }
+    });
+    ui.rest();
+    assert!(has(&ui, "disconnect-a:codex-mini"));
+    assert!(!has(&ui, "disconnect-a:claude-mara"));
+    let menu = |ui: &Ui, id: &str| {
+        let rows = zack_app::actions::rows(ui.s(), &zack_app::actions::On::Agent(id.into()));
+        rows.iter().any(|r| r.name == "Disconnect…")
+    };
+    assert!(menu(&ui, "codex-mini") && !menu(&ui, "claude-mara"));
+
+    ui.click("disconnect-a:codex-mini");
+    assert!(ui.s().db.agent("codex-mini").is_some(), "it asks once");
+    ui.click("disconnect-now");
+    assert!(ui.s().db.agent("codex-mini").is_none());
+    assert!(ui.s().db.leases.iter().all(|l| l.who != "codex-mini"));
+    let said = "codex-mini is disconnected: signed out, its keys ended, what it had open closed";
+    assert_eq!(ui.said(), said);
 }
 
 /// How many facts there are stands once, above them.

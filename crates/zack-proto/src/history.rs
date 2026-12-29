@@ -183,6 +183,7 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "room.file" => l.say("{actor} put a file into a room", &[]),
         "room.unfile" => l.say("{actor} took a file out of a room", &[]),
         "room.prolong" => l.say("{actor} kept a room open for longer", &[]),
+        "room.seen" => l.say("{actor} looked at a room", &[]),
         "room.end" => l.say("{actor} closed a room", &[]),
         "room.delete" => l.say("{actor} deleted a room", &[]),
         "runner.left" => l.say("{actor} left work for another computer", &[]),

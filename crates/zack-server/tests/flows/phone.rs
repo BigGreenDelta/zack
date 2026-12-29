@@ -307,7 +307,7 @@ async fn the_start_page_lists_what_is_on_its_way() {
     let road = async |cookie: &str| {
         let page = lab.get("/", cookie).await.is(200).body;
         let (_, road) = page.split_once("id=\"road\"").expect("a section");
-        road.split_once("</section>").unwrap().0.to_owned()
+        road.split_once("</details>").unwrap().0.to_owned()
     };
     assert!(road(&cookie).await.contains("Nothing is on its way."));
 

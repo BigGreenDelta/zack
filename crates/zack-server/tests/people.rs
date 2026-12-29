@@ -159,6 +159,8 @@ impl Lab {
     }
     async fn send(&self, request: Request<Body>) -> Res {
         let mut request = request;
+        let knows = zack_proto::knows().parse().unwrap();
+        request.headers_mut().insert(zack_proto::KNOWS, knows);
         let peer: std::net::SocketAddr = "127.0.0.1:40000".parse().unwrap();
         request
             .extensions_mut()

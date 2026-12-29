@@ -407,7 +407,7 @@ fn below(s: &State, p: &Project) -> Option<El> {
             .hover_fill(t.hover)
             .held(t.pressed)
             .child(ic(mark, 12.0, t.ink3))
-            .child(says)
+            .child(says.min_w(0.0).shrink())
             .children(n.map(|n| txt(n.to_string(), num(BODY), t.ink3)))
             .role("button")
             .label(name)

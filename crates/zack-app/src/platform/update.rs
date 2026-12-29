@@ -24,7 +24,7 @@ use rune_update::trust::{TrustPolicy, check_monotonic_sequence};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use zack_proto::fork::Held;
 
 /// The Ed25519 key that signs releases, base64. The release workflow takes it from
@@ -243,9 +243,9 @@ impl Seen {
             old.is_none_or(|old| compare_semver(version, &old).is_some_and(Ordering::is_ge))
         })
     }
-    /// Changes whenever another version is noted.
-    fn stamp(&self) -> Option<SystemTime> {
-        std::fs::metadata(self.newest()).ok()?.modified().ok()
+    /// What is noted. It is another one whenever another version is.
+    fn stamp(&self) -> Option<String> {
+        std::fs::read_to_string(self.newest()).ok()
     }
 }
 /// The feed, which tells the store which version it is about.
@@ -469,7 +469,7 @@ pub struct Update {
     install: Option<Ticket>,
     offer: Option<Offer>,
     /// The last version that came up and what is known about it, as of the newest one then.
-    judged: Option<(String, Option<SystemTime>, Verdict)>,
+    judged: Option<(String, Option<String>, Verdict)>,
     looking: bool,
     /// Somebody asked from the search, which cannot start a check itself.
     pub(crate) wanted: bool,
@@ -598,7 +598,7 @@ fn examine(up: &mut Update, version: &str, go: bool) {
         app.update(move |s: &mut State, tx: &mut Tx| judge(s, (version, stamp, verdict), go, tx));
     });
 }
-fn judge(s: &mut State, seen: (String, Option<SystemTime>, Verdict), go: bool, tx: &mut Tx) {
+fn judge(s: &mut State, seen: (String, Option<String>, Verdict), go: bool, tx: &mut Tx) {
     let up = &mut s.shell.update;
     up.looking = false;
     let verdict = seen.2.clone();

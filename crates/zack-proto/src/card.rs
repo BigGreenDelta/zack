@@ -330,6 +330,21 @@ fn spell(text: &str, how: impl Fn(char, &mut String)) -> Cow<'_, str> {
     }
     out.into()
 }
+/// What Zack tells, without the last sentence that only leads to a page, and the address of that
+/// page. Any other text comes back as it is.
+pub fn announced(text: &str) -> (&str, Option<&str>) {
+    let whole = (text, None);
+    let Some((words, to)) = text.trim_end().rsplit_once(' ') else {
+        return whole;
+    };
+    if !(to.starts_with("https://") || to.starts_with("http://")) || !words.ends_with(':') {
+        return whole;
+    }
+    match words.rfind(". ") {
+        Some(end) => (&words[..=end], Some(to)),
+        None => whole,
+    }
+}
 /// The text without what nobody sees, for a page that somebody only reads.
 pub fn cleaned(text: &str) -> String {
     let seen = signs(text).filter(|(_, sign)| *sign != Sign::Deceiving);
@@ -886,6 +901,20 @@ mod tests {
         suggestion("issue.update", &input, Some(&now), Base::Same, names)
     }
 
+    #[test]
+    fn what_zack_tells_has_its_address_apart() {
+        let told = "Acme answered “A. B”. Read it: https://zack.example.com/outside/1";
+        let to = "https://zack.example.com/outside/1";
+        assert_eq!(announced(told), ("Acme answered “A. B”.", Some(to)));
+        for same in [
+            "Look at https://example.com",
+            "Read it: later",
+            "",
+            "One. Two",
+        ] {
+            assert_eq!(announced(same), (same, None));
+        }
+    }
     #[test]
     fn records_with_one_name_are_told_apart() {
         let names = [

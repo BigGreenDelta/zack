@@ -306,6 +306,7 @@ impl Stack {
             .request(method, format!("{}{path}", self.origin))
             .header("cookie", &self.cookie)
             .header("origin", &self.origin)
+            .header(zack_proto::KNOWS, zack_proto::knows())
     }
     async fn get(&self, path: &str) -> Res {
         self.send(self.browser(Method::GET, path)).await
@@ -1484,7 +1485,6 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
         named,
         [
             ("Claude Code", "connected", true),
-            ("Questions of Claude Code", "connected", true),
             ("Codex", "connected", true)
         ]
     );

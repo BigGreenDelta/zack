@@ -26,26 +26,15 @@ const DIM: f32 = 0.28;
 const NAMES: usize = 12;
 
 /// What the header says about all of it. The question that waits for you is a button.
-pub fn tools(s: &State, room: Room) -> Vec<El> {
+pub fn tools(s: &State) -> Vec<El> {
     let (t, w) = (&s.t, s.world());
     if deserted(s, &w) {
         return vec![];
     }
-    let (moving, mine) = w.count();
+    let (_, mine) = w.count();
     let mut line = row().items_center();
-    if room.list() >= NARROW {
-        let words = format!(
-            "{} · {}",
-            tn!("map.points", w.spots.len()),
-            t!("map.moving", moving = moving)
-        );
-        line = line.child(txt(words, num(META), t.ink3));
-    }
     if let Some(id) = w.first_ask() {
         let words = tn!("map.waiting_for_you", mine);
-        if room.list() >= NARROW {
-            line = line.child(txt(" · ", META, t.ink3));
-        }
         let act = Act::Map(MapAct::Decide(id.into()));
         line = line.child(focusable(
             row()
@@ -374,6 +363,10 @@ impl Draw<'_> {
         });
         let all = under.iter().map(|f| (f, false));
         for (f, mine) in all.chain(over.iter().map(|f| (f, true))) {
+            // The ways that rest are there when somebody points at a name.
+            if self.near.is_none() && !mine {
+                continue;
+            }
             let ink = match (&self.near, mine) {
                 (_, true) => t.ink2,
                 (None, _) => faint(t, 0.13),
@@ -774,7 +767,6 @@ impl Draw<'_> {
                 line(1.0, 19.0, 2.0, c).line([10.0, 8.0], [19.0, 8.0], 2.75, LineCap::Round, t.ink),
                 t!("map.legend_moves"),
             ),
-            (line(1.0, 19.0, 1.0, faint(t, 0.13)), t!("map.legend_quiet")),
             (
                 open.stroke(circle(mid, 6.0, 0.7), 2.0, c),
                 t!("map.legend_open"),

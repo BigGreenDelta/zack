@@ -205,18 +205,14 @@ fn you(s: &State) -> Vec<El> {
             Slack::Muted => t!("company.slack_muted"),
             Slack::On => t!("company.slack_on"),
         };
-        vec![
-            switch(t, "digest", t!("company.morning_mail"), mail, k.digest, to),
-            line(t, "Slack", slack, page(s, t!("actions.open"), "/slack")),
-        ]
+        let slack = page(s, t!("actions.open"), "/slack").map(|b| line(t, "Slack", slack, Some(b)));
+        let digest = switch(t, "digest", t!("company.morning_mail"), mail, k.digest, to);
+        std::iter::once(digest).chain(slack).collect()
     }));
     let phone = t!("company.phone_text");
-    all.push(line(
-        t,
-        t!("contacts.phone"),
-        phone,
-        page(s, t!("actions.open"), "/notifications"),
-    ));
+    // Without a server there is no such page, and a row that leads nowhere looks broken.
+    let open = page(s, t!("actions.open"), "/notifications");
+    all.extend(open.map(|b| line(t, t!("contacts.phone"), phone, Some(b))));
     all
 }
 
@@ -339,16 +335,12 @@ fn team(s: &State) -> Vec<El> {
         1 => t!("company.only_you").to_string(),
         n => t!("company.people", count = n),
     };
-    let mut all = vec![
-        group(t, t!("overlays.team")),
-        line(
-            t,
-            t!("state.people"),
-            people,
-            page(s, t!("actions.open"), "/people"),
-        ),
-        group(t, t!("company.parts")),
-    ];
+    let mut all = vec![];
+    if let Some(invite) = page(s, t!("people.invite_somebody"), "/people") {
+        all.push(group(t, t!("overlays.team")));
+        all.push(line(t, t!("state.people"), people, Some(invite)));
+    }
+    all.push(group(t, t!("company.parts")));
     all.extend(known(s, |k| {
         let note = if k.admin() {
             t!("company.parts_admin")

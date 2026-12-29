@@ -29,6 +29,7 @@ pub mod wiki;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
+use crate::now::AtWork;
 use crate::platform::frame::Frame;
 use crate::signin::Visitor;
 use crate::state::lists::{Aim, Group};
@@ -623,6 +624,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     }
     // The places scroll, so a long list of projects never pushes the dock out of the window.
     // The count on the collapsed inbox sticks out by 2, and the region would cut it.
+    // In a low window the groups stand closer, so that the last place is whole.
+    let apart = if height < 660.0 { 5.0 } else { 12.0 };
     let mut places = scroll("places")
         .mx(-8.0)
         .px(8.0)
@@ -636,7 +639,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             "G A",
             Screen::Issues,
         ))
-        .child(el().h(12.0))
+        .child(el().h(apart))
         .child(go(
             &icons::PROJECT,
             t!("actions.projects"),
@@ -683,7 +686,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             places = places.child(focusable(k, t));
         }
     }
-    places = places.child(el().h(12.0)).child(go(
+    places = places.child(el().h(apart)).child(go(
         &icons::VIEWS,
         t!("actions.views"),
         "G V",
@@ -701,7 +704,9 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         places = places.child(go(&icons::CLOCK, t!("time.time"), "G T", Screen::Time));
     }
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
-    let access = go(&icons::SHIELD, t!("access.access"), "G E", Screen::Access);
+    // An older server cannot say who may use what.
+    let access =
+        (!s.db.older).then(|| go(&icons::SHIELD, t!("access.access"), "G E", Screen::Access));
     let agents = go(
         &icons::KEY,
         t!("actions.agents_vault"),
@@ -714,7 +719,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         "G S",
         Screen::Settings,
     );
-    let more = [access, agents, set, presence(s, mini)];
+    let more = access.into_iter().chain([agents, set, presence(s, mini)]);
     let timer = time::timer(s, mini);
     let low = height < if timer.is_some() { 620.0 } else { 520.0 };
     let mut dock = vec![];
@@ -820,10 +825,19 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
 fn presence(s: &State, mini: bool) -> El {
     let t = &s.t;
     let d = &s.db;
-    let (wait, work) = (d.waiting().count(), d.working().count());
+    let at = s.at_work();
     let shown = if mini { 1 } else { 3 };
-    let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
-    let words = tally(wait, work);
+    let mut lead: Vec<_> = d.waiting().chain(d.working()).collect();
+    // The own ones first, as the words say it.
+    lead.sort_by_key(|a| a.state != AgentState::Waiting && !d.is_mine(&a.id));
+    lead.truncate(shown);
+    // Next to two numbers of your own there is no room for a third one. The label and the open team
+    // have it.
+    let full = at.waiting > 0 && at.working > 0;
+    let words = tally(AtWork {
+        others: if full { 0 } else { at.others },
+        ..at
+    });
     // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
     // on the edges of their neighbors.
     let need = rune::text::measure(&words, &[], num(META), None).0.ceil();
@@ -868,9 +882,13 @@ fn presence(s: &State, mini: bool) -> El {
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
     }
-    let working = tn!("mod.working", work);
-    let waiting = tn!("mod.waiting_for_you", wait);
-    let label = format!("{working}, {waiting}. {}", t!("mod.open_team"));
+    let working = tn!("mod.working", at.working);
+    let waiting = tn!("mod.waiting_for_you", at.waiting);
+    let others = match at.others {
+        0 => String::new(),
+        n => format!(", {}", tn!("mod.of_others", n)),
+    };
+    let label = format!("{working}{others}, {waiting}. {}", t!("mod.open_team"));
     focusable(
         e.role("button")
             .label(label)

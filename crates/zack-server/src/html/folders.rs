@@ -258,7 +258,7 @@ async fn list_page(
     Ok(wide(
         status,
         t!("files.title"),
-        ("/", t!("html.back_to_inbox")),
+        (access::PATH, t!("tools.back_to_access")),
         &main,
     ))
 }

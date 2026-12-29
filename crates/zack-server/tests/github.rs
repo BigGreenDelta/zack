@@ -369,7 +369,9 @@ impl Lab {
             ..ServerConfig::default()
         }
     }
-    async fn send(&self, request: Request<Body>) -> Res {
+    async fn send(&self, mut request: Request<Body>) -> Res {
+        let knows = zack_proto::knows().parse().unwrap();
+        request.headers_mut().insert(zack_proto::KNOWS, knows);
         let reply = self.router.clone().oneshot(request).await.unwrap();
         let (parts, body) = reply.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();

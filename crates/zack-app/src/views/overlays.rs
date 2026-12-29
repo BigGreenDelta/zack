@@ -326,10 +326,16 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
 
 fn menu(s: &State, m: &Menu) -> El {
     let t = &s.t;
+    let place = |i: &MenuItem| match &i.glyph {
+        Glyph::Badge(who) => s.whereabouts(who),
+        _ => None,
+    };
+    // The name of a computer is as long as a person made it, and it is what one chooses by.
+    let wide = m.items.iter().any(|i| place(i).is_some());
     let e = col()
         .key("menu")
-        .min_w(200.0)
-        .max_w(300.0)
+        .min_w(if wide { 340.0 } else { 200.0 })
+        .max_w(if wide { 420.0 } else { 300.0 })
         .padding(4.0)
         .max_h(360.0)
         .scroll(ScrollSpec::default());
@@ -344,9 +350,17 @@ fn menu(s: &State, m: &Menu) -> El {
         } else {
             r.hover_fill(t.hover).held(t.pressed)
         };
+        let at = place(i);
         r = r
             .children(glyph(s, &i.glyph))
-            .child(cut(&i.text, BODY, t.ink).grow(1.0));
+            .child(match at.is_some() {
+                true => txt(&*i.text, BODY, t.ink),
+                false => cut(&i.text, BODY, t.ink).grow(1.0),
+            })
+            .children(
+                at.as_ref()
+                    .map(|at| row().grow(1.0).justify_end().child(cut(at, META, t.ink3))),
+            );
         if i.on {
             r = r.child(ic(&icons::CHECK, 14.0, t.ink3));
         } else if n < 9 {
@@ -355,7 +369,10 @@ fn menu(s: &State, m: &Menu) -> El {
         r.key(format!("menu-{n}"))
             .role("menuitem")
             .checked(i.on)
-            .label(&*i.text)
+            .label(match at {
+                Some(at) => format!("{}, {at}", i.text),
+                None => i.text.clone(),
+            })
             .on_press(on(Act::MenuRun(n)))
     }));
     let e = e.child(motion::pop(s.pointer, held, motion::Corner::TopLeft));
@@ -364,13 +381,13 @@ fn menu(s: &State, m: &Menu) -> El {
     } else {
         m.title.clone()
     });
-    // To the right of Filter are other controls, and its menu does not hang over them.
+    // To the right of these stands something else, and their menu does not hang over it.
     let align = match &*m.anchor {
-        "filter" => Align::End,
+        "filter" | "inbox-more" => Align::End,
         _ => Align::Start,
     };
     e.modal_tx(true, close)
-        .anchored(m.anchor.clone(), Edge::Bottom, align, 4.0)
+        .anchored(below(&m.anchor), Edge::Bottom, align, 4.0)
 }
 
 /// The app in small, drawn from the tokens it stands for.
@@ -1841,10 +1858,7 @@ pub fn team(s: &State) -> El {
     );
     let mut held = col();
     for (title, rows) in [
-        (
-            t!("state.waiting_for_you"),
-            agents(AgentState::Waiting, true),
-        ),
+        (t!("model.needs_you"), agents(AgentState::Waiting, true)),
         (t!("model.working"), working),
         (
             t!("model.handing_off"),

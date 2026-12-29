@@ -34,7 +34,7 @@ pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
     ErrorCode, Id, LockState, Seq, TalkReadOutput,
     access::{Access, End},
-    now::{Live, Now},
+    now::Now,
     nudge::Nudge,
     origin::is_loopback,
     pick::Pick,
@@ -65,6 +65,15 @@ pub enum Ended {
     /// No answer came. It can have worked all the same, and only the next list says so.
     Unknown,
 }
+impl Ended {
+    fn of(answer: Res<Value>) -> Self {
+        match answer {
+            Ok(_) => Self::Done,
+            Err(Fail::No(_) | Fail::Lost(_)) => Self::Refused,
+            Err(Fail::Uncertain | Fail::Later(_) | Fail::Reset) => Self::Unknown,
+        }
+    }
+}
 /// Worker to UI.
 pub enum News {
     Unreadable(Legacy),
@@ -76,6 +85,8 @@ pub enum News {
     Access(Option<Access>),
     /// What the server said to a press there.
     Ended(End, Ended),
+    /// The same for an agent, by its ID here and its connection.
+    Left(String, String, Ended),
     /// The agents from other computers that work on this one.
     AgentsHere(Vec<Visitor>),
     Link {
@@ -169,6 +180,8 @@ enum Cmd {
     Access(bool),
     /// No agents on this computer any more.
     End(End),
+    /// The end of an agent: its ID here, and its connection.
+    Disconnect(String, String),
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
     Keep(String, bool),
@@ -509,6 +522,10 @@ impl Handle {
     pub fn end(&mut self, what: End) {
         self.submit(Cmd::End(what));
     }
+    /// Ends an agent for good. Answered by [`News::Left`].
+    pub fn disconnect(&mut self, id: String, connection: String) {
+        self.submit(Cmd::Disconnect(id, connection));
+    }
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
@@ -797,7 +814,7 @@ impl Login {
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
         }
-        response(r.body(body), Some(op), &mut None).await
+        response(r.body(body), Some(op), &mut Stamp::default()).await
     }
     async fn settings(&self, http: &reqwest::Client, change: Option<Value>) -> Res<Value> {
         const TARGET: &str = "/api/v1/settings";
@@ -811,7 +828,7 @@ impl Login {
             }
         };
         let r = r.timeout(std::time::Duration::from_secs(30));
-        response(r, None, &mut None).await
+        response(r, None, &mut Stamp::default()).await
     }
     /// These are routes of the server and no operations. `id` for the one that something happens to.
     async fn computers(&self, http: &reqwest::Client, route: &str, id: Option<Id>) -> Res<Value> {
@@ -824,6 +841,15 @@ impl Login {
         };
         let body = body.unwrap_or_default();
         let r = self.sign(r, method, &target, &body);
+        let r = r.header("Content-Type", "application/json");
+        reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
+    }
+    /// The end of one agent, as its person ends it in the browser.
+    async fn disconnect(&self, http: &reqwest::Client, connection: &str) -> Res<Value> {
+        const TARGET: &str = "/api/v1/connections/end";
+        let url = self.url(TARGET).map_err(Fail::Later)?;
+        let body = json!({ "id": connection }).to_string().into_bytes();
+        let r = self.sign(http.post(url), "POST", TARGET, &body);
         let r = r.header("Content-Type", "application/json");
         reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
     }
@@ -855,7 +881,9 @@ impl Login {
         target: &str,
         body: &[u8],
     ) -> reqwest::RequestBuilder {
-        let r = r.bearer_auth(&self.token);
+        let r = r
+            .bearer_auth(&self.token)
+            .header(zack_proto::KNOWS, zack_proto::knows());
         let Some(key) = &self.key else { return r };
         let (at, nonce) = (
             Utc::now().timestamp().to_string(),
@@ -1032,6 +1060,7 @@ struct Worker {
 
     access_open: bool,
     ends: Vec<End>,
+    leaves: Vec<(String, String)>,
     /// The import that waits for its preview. The last one counts.
     tries: Option<(String, Vec<Value>)>,
     rejected: Vec<News>,
@@ -1060,6 +1089,10 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
+    /// Whether the server is older than this version. Nobody knows before its first answer.
+    older: Option<bool>,
+    /// The window heard that something waits for a newer server.
+    older_told: bool,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<(String, String), Own>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -1169,6 +1202,7 @@ impl Worker {
             computers_changed: Default::default(),
             access_open: false,
             ends: Vec::new(),
+            leaves: Vec::new(),
             tries: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
@@ -1182,6 +1216,8 @@ impl Worker {
             done: HashMap::new(),
             uncertain: HashSet::new(),
             clock: None,
+            older: None,
+            older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             cards: vec![],
@@ -1490,6 +1526,17 @@ impl Worker {
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        if self.older == Some(true) {
+            db.older = true;
+            // It answers nothing about these, so they are not offered.
+            db.off = vec![
+                zack_proto::parts::Part::Time,
+                zack_proto::parts::Part::Services,
+            ];
+            if !rows.iter().any(|r| r.kind == "contact") {
+                db.off.push(zack_proto::parts::Part::Contacts);
+            }
+        }
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         rows.retain(|r| {
@@ -1999,6 +2046,7 @@ impl Worker {
             Cmd::Signs => self.signs_dirty = true,
             Cmd::Access(open) => self.access_open = open,
             Cmd::End(what) => self.ends.push(what),
+            Cmd::Disconnect(id, connection) => self.leaves.push((id, connection)),
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
             Cmd::Undo(keys) => self.undo(keys),
@@ -2084,7 +2132,8 @@ impl Worker {
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
         // Timers wait as long as nobody said when they began. That holds nothing else back.
-        let mut blocked = unknown.clone();
+        let mut blocked = unknown;
+        let mut unsure = false;
         // A command taken during a request can lock the window. Then nothing more is sent.
         while self.proven
             && let Some(store::Delivery {
@@ -2196,6 +2245,25 @@ impl Worker {
                 }
                 // Not about this write. It stays queued until somebody signs in again.
                 Err(Fail::No(e)) if e["code"] == "unauthenticated" => return Err(Fail::No(e)),
+                // Nothing is wrong with it, so it waits here until the server is newer.
+                Err(Fail::No(e)) if too_new(p.wire().0, &e) => {
+                    let (op, mut input) = p.wire();
+                    let less = for_older(op, &mut input);
+                    if self.older.replace(true) != Some(true) && less {
+                        continue;
+                    }
+                    blocked.insert(p.subject().to_owned());
+                    if let Some(id) = p.input["id"].as_str() {
+                        blocked.insert(id.into());
+                    }
+                    if new {
+                        self.unsent.insert(p.key.clone());
+                        self.join_next(&p);
+                    }
+                    if !std::mem::replace(&mut self.older_told, true) {
+                        self.tell(News::Warn(t!("sync.server_older").into()));
+                    }
+                }
                 Err(Fail::No(mut e)) => {
                     if e["code"] == "forbidden"
                         && let Err(lost) = self.recheck().await
@@ -2299,6 +2367,7 @@ impl Worker {
                     }
                 }
                 Err(Fail::Uncertain) => {
+                    unsure = true;
                     blocked.insert(p.subject().to_owned());
                     if let Some(id) = p.input["id"].as_str() {
                         blocked.insert(id.into());
@@ -2314,11 +2383,7 @@ impl Worker {
                 }
             }
         }
-        if blocked == unknown {
-            Ok(())
-        } else {
-            Err(Fail::Uncertain)
-        }
+        if unsure { Err(Fail::Uncertain) } else { Ok(()) }
     }
 
     async fn proof(&mut self, issue: &str) -> Option<Option<Proof>> {
@@ -2502,12 +2567,13 @@ impl Worker {
         let (http, login) = (self.http.clone(), self.login.clone());
         for end in std::mem::take(&mut self.ends) {
             let done = self.receiving(login.access(&http, Some(end))).await;
-            let done = match done {
-                Ok(_) => Ended::Done,
-                Err(Fail::No(_) | Fail::Lost(_)) => Ended::Refused,
-                Err(Fail::Uncertain | Fail::Later(_) | Fail::Reset) => Ended::Unknown,
-            };
-            self.tell(News::Ended(end, done));
+            self.tell(News::Ended(end, Ended::of(done)));
+        }
+        for (id, connection) in std::mem::take(&mut self.leaves) {
+            let done = self.receiving(login.disconnect(&http, &connection)).await;
+            // Its keys ended with it. The next round asks what is left.
+            self.leases_dirty = true;
+            self.tell(News::Left(id, connection, Ended::of(done)));
         }
         // What agents want at a screen is asked for wherever somebody is in the app.
         let changed = ok && self.computers_changed.swap(false, Ordering::Relaxed);
@@ -2638,7 +2704,10 @@ impl Worker {
     }
 
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
-        let (op, input) = p.wire();
+        let (op, mut input) = p.wire();
+        if self.older == Some(true) {
+            for_older(op, &mut input);
+        }
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
         if !zack_proto::operation(op).is_some_and(|op| op.parse(&body, false).is_ok()) {
@@ -2722,10 +2791,14 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let mut clock = None;
-            let v = self.receiving(response(r, None, &mut clock)).await;
+            let mut heard = Stamp::default();
+            let v = self.receiving(response(r, None, &mut heard)).await;
+            if v.is_ok() && self.older != Some(heard.older) {
+                (self.older, self.stale) = (Some(heard.older), true);
+                self.older_told &= heard.older;
+            }
             // The header has whole seconds, so only more than that is news.
-            let news = clock.filter(|(at, now)| {
+            let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
                 old.is_none_or(|old| (*at - old).num_seconds().abs() > 1)
             });
@@ -2920,13 +2993,54 @@ impl SyncPage {
 
 /// The status decides first. A proxy may refuse us with an empty body or a page of its own.
 async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
-    response(r, None, &mut None).await
+    response(r, None, &mut Stamp::default()).await
 }
-async fn response(
-    r: reqwest::RequestBuilder,
-    op: Option<&str>,
-    clock: &mut Option<(DateTime<Utc>, Instant)>,
-) -> Res<Value> {
+/// What an answer says about the server, whatever else is in it.
+#[derive(Default)]
+struct Stamp {
+    clock: Option<(DateTime<Utc>, Instant)>,
+    /// It does not name what came with this version.
+    older: bool,
+}
+/// Whether an older server stopped at something that it does not know yet. This app checks each
+/// write against its own contract first, so the write itself is right. Those servers only have words
+/// for it.
+fn too_new(op: &str, refusal: &Value) -> bool {
+    let said = refusal["message"].as_str().unwrap_or_default();
+    refusal["older"] == true
+        && refusal["code"] == "invalid_input"
+        && (said == format!("{op} is not an operation.")
+            || said.starts_with(&format!("A field of {op} has the wrong type"))
+            || [
+                "has no field",
+                "needs the field",
+                "does not accept this value",
+            ]
+            .iter()
+            .any(|why| said.starts_with(&format!("{op} {why} "))))
+}
+/// A write as an older server takes it, without what says nothing there. True when that is less.
+fn for_older(op: &str, input: &mut Value) -> bool {
+    let Some(fields) = input.as_object_mut() else {
+        return false;
+    };
+    let before = fields.len();
+    match op {
+        // It asks for no such word, so nobody misses it.
+        "request.answer" => drop(fields.remove("told")),
+        // Nothing to clear where nothing can be set.
+        "project.save" | "view.save" => {
+            // Every view has this look there.
+            let usual = json!(Shape::default().wire());
+            fields.retain(|k, v| {
+                !["color", "icon", "display"].contains(&&**k) || !v.is_null() && *v != usual
+            });
+        }
+        _ => {}
+    }
+    fields.len() < before
+}
+async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stamp) -> Res<Value> {
     let res = r.send().await.map_err(|e| {
         if op.is_some() && !e.is_connect() {
             Fail::Uncertain
@@ -2936,7 +3050,10 @@ async fn response(
     })?;
     let date = res.headers().get("date").and_then(|d| d.to_str().ok());
     let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
-    *clock = date.map(|d| (d.to_utc(), Instant::now()));
+    heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
+    let knows = res.headers().get(zack_proto::KNOWS);
+    let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
+    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3008,7 +3125,11 @@ async fn response(
             None => Err(Fail::No(refused(status, None))),
         };
     }
-    Err(Fail::No(refused(status, body.ok())))
+    let mut why = refused(status, body.ok());
+    if heard.older && op.is_some() {
+        why["older"] = json!(true);
+    }
+    Err(Fail::No(why))
 }
 /// The error of a refusal, with or without a readable one in its body. For 401 and 403 the status
 /// has the last word on the code.
@@ -3101,7 +3222,7 @@ async fn now(
 ) {
     use std::time::Duration;
     const TARGET: &str = "/api/v1/now";
-    let mut told: Option<(Login, Vec<Live>, Instant)> = None;
+    let mut told: Option<(Login, Now, Instant)> = None;
     // The last answer, and whether it was already said that there is none any more.
     let (mut heard, mut lost) = (Instant::now(), false);
     loop {
@@ -3117,17 +3238,23 @@ async fn now(
             && let Ok(url) = login.url(TARGET)
         {
             let ask = login.sign(http.get(url), "GET", TARGET, b"");
-            let answer = response(ask.timeout(Duration::from_secs(10)), None, &mut None).await;
+            let answer = response(
+                ask.timeout(Duration::from_secs(10)),
+                None,
+                &mut Stamp::default(),
+            )
+            .await;
             // The login may have been refused while the answer was on its way.
             let same = |l: &Login| l.same_credentials(&login);
             match answer.map(serde_json::from_value::<Now>) {
                 Ok(Ok(now)) if logins.borrow().as_ref().is_some_and(same) => {
                     (heard, lost) = (Instant::now(), false);
-                    let known = |(l, old, at): &(Login, Vec<Live>, Instant)| {
-                        same(l) && *old == now.sessions && at.elapsed() < AGAIN
+                    let known = |(l, old, at): &(Login, Now, Instant)| {
+                        let says = |n: &Now| (n.sessions.clone(), n.others.clone());
+                        same(l) && says(old) == says(&now) && at.elapsed() < AGAIN
                     };
                     if !told.as_ref().is_some_and(known) {
-                        told = Some((login, now.sessions.clone(), heard));
+                        told = Some((login, now.clone(), heard));
                         tell(News::Now(Box::new(now)));
                     }
                 }
@@ -3440,9 +3567,8 @@ pub fn view_input(v: &SavedView, db: &Db) -> Value {
         "layout": if v.shape.board { "board" } else { "list" },
         "visibility": if v.private { "private" } else { "workspace" },
         "display": v.shape.wire()});
-    if !v.icon.is_empty() {
-        input["icon"] = json!(v.icon);
-    }
+    // Null takes it away. Left out the server keeps it.
+    input["icon"] = json!(Some(&v.icon).filter(|i| !i.is_empty()));
     if let Some(k) = &v.kept {
         if k.read.0 == v.filter {
             input["filter"] = k.filter.clone();
@@ -4480,6 +4606,10 @@ fn project_rows(
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]));
+        // Its sign-in was ended, and nothing of it is there any more.
+        if target.is_none() && actor.is_some_and(|a| a.data["targets"].is_array()) {
+            continue;
+        }
         let halted = target.and_then(|t| serde_json::from_value(t["halted"].clone()).ok());
         db.agents.push(Agent {
             id,

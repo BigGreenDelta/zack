@@ -420,7 +420,11 @@ async fn new_page(
         return Ok(wide(409, title, (&back.0, back.1), "", &main));
     }
     let first = Form {
-        title: row.get("title"),
+        // The issue is not the question. It stands above the field.
+        title: match customer {
+            true => row.get("title"),
+            false => String::new(),
+        },
         text: row.get::<Option<String>, _>("body").unwrap_or_default(),
         company: company.clone().unwrap_or_default(),
         days: Some(if customer { 90 } else { 7 }),
@@ -458,8 +462,12 @@ async fn new_page(
             tagless(value)
         )
     };
+    let about = match customer {
+        true => String::new(),
+        false => format!("<p><b>{}</b></p>", cut(row.get("title"), 180)),
+    };
     let main = format!(
-        "<article class=\"card\">{}<h1>{title}</h1><p>{}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\">{}<datalist id=\"known\">{names}</datalist>{}<label class=\"f\">{}<textarea class=\"t\" name=\"text\" rows=\"8\" maxlength=\"{}\">\n{}</textarea></label>{}{}{company}<button class=\"p\" name=\"action\" value=\"open\">{w0}</button></form></article>",
+        "<article class=\"card\">{}<h1>{title}</h1>{about}<p>{}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\">{}<datalist id=\"known\">{names}</datalist>{}<label class=\"f\">{}<textarea class=\"t\" name=\"text\" rows=\"8\" maxlength=\"{}\">\n{}</textarea></label>{}{}{company}<button class=\"p\" name=\"action\" value=\"open\">{w0}</button></form></article>",
         note(message),
         if customer {
             t!("rooms.customer_sees")
@@ -485,7 +493,13 @@ async fn new_page(
             },
             "title",
             &form.title,
-            "maxlength=\"180\""
+            &match customer {
+                true => "maxlength=\"180\"".to_owned(),
+                false => format!(
+                    "maxlength=\"180\" placeholder=\"{}\"",
+                    t!("rooms.for_example")
+                ),
+            }
         ),
         if customer {
             t!("rooms.read_first")
@@ -622,23 +636,29 @@ async fn room_page(
     let customer = matches!(room.about, About::Project(_));
     let outside: Vec<&Grant> = grants.iter().filter(|g| g.role.outside()).collect();
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>{}</b><span class=\"chip\">{}</span></div><h1>{}</h1>",
+        "<article class=\"card\">{}<div class=\"top\"><b>{}</b></div><h1>{}</h1>",
         note(message),
         if customer {
             t!("rooms.page_for_a_customer")
         } else {
             t!("rooms.question_outside")
         },
-        if room.open {
-            t!("rooms.open_until", day = day(room.until))
-        } else {
-            t!("rooms.ended").into()
-        },
         cut(&room.title, 180)
     );
     // Once somebody has answered, the link is not what the host comes for.
     let answered = said.iter().any(Message::outside);
+    // What is rarely needed waits behind one word at the end of the page.
+    let mut more = String::new();
     if room.open {
+        let _ = write!(
+            main,
+            "<div class=\"fine state\">{}{}</div>",
+            t!("rooms.open_until", day = day(room.until)),
+            form(&format!(
+                "<button class=\"q\" name=\"action\" value=\"end\">{}</button>",
+                t!("rooms.end_now")
+            ))
+        );
         let mut links = String::new();
         let open: Vec<_> = outside.iter().filter(|g| g.open).collect();
         for grant in &open {
@@ -659,19 +679,46 @@ async fn room_page(
         }
         let _ = if answered {
             write!(
-                main,
+                more,
                 "<details><summary>{a0}</summary>{links}</details>",
                 a0 = t!("rooms.link")
             )
         } else {
             write!(main, "<p>{w0}</p>{links}", w0 = t!("rooms.send_link"))
         };
-        main += &form(&format!(
-            "<button name=\"action\" value=\"end\">{w0}</button>",
-            w0 = t!("rooms.end_now")
-        ));
+        let _ = write!(
+            more,
+            "<details><summary>{w0}</summary><p>{w1}</p>{}</details>",
+            form(&format!(
+                "{}<button name=\"action\" value=\"invite\">{a0}</button>",
+                field(
+                    t!("rooms.name"),
+                    "",
+                    "name=\"name\" autocomplete=\"off\" required maxlength=\"80\""
+                ),
+                a0 = t!("rooms.create_link")
+            )),
+            w0 = t!("rooms.somebody_else"),
+            w1 = t!("rooms.own_link")
+        );
+        let all = if customer { CUSTOMER } else { QUESTION };
+        let _ = write!(
+            more,
+            "<details><summary>{w0}</summary>{}</details>",
+            form(&format!(
+                "{}<button name=\"action\" value=\"longer\">{a0}</button>",
+                days(all, all[1]),
+                a0 = t!("rooms.save")
+            )),
+            w0 = t!("rooms.open_longer")
+        );
     } else {
-        main += &format!("<p>{w0}</p>", w0 = t!("rooms.over"));
+        let _ = write!(
+            main,
+            "<p class=\"fine\">{}</p><p>{}</p>",
+            t!("rooms.ended"),
+            t!("rooms.over")
+        );
         main += &delete(&form(&format!(
             "<button name=\"action\" value=\"delete\">{w0}</button>",
             w0 = t!("rooms.delete")
@@ -719,49 +766,59 @@ async fn room_page(
     });
     main += "</div>";
     if room.open {
-        main += "<div data-live=\"suggested\">";
+        // What came back after a refusal stands here once, so nothing that is new takes its place.
+        main += match typed.is_empty() {
+            true => "<div data-live=\"suggested\">",
+            false => "<div>",
+        };
+        let own = |more: &str, words: &str| {
+            form(&format!(
+                "<input type=\"hidden\" name=\"challenge\" value=\"{}\">{more}<textarea class=\"t\" name=\"text\" rows=\"4\" required maxlength=\"{}\" aria-label=\"{}\" placeholder=\"{}\">\n{}</textarea><button name=\"action\" value=\"say\">{}</button>",
+                Id::new_v4(),
+                rooms::TEXT,
+                t!("rooms.message"),
+                t!("rooms.write_to_them"),
+                tagless(words),
+                t!("rooms.send")
+            ))
+        };
+        // One "Send" at a time: whoever has a suggestion in front of them decides about that first, and
+        // their own words start from it.
         if let Some(suggestion) = &room.suggestion {
             let version = format!(
-                "<input type=\"hidden\" name=\"challenge\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">",
-                Id::new_v4(),
+                "<input type=\"hidden\" name=\"rev\" value=\"{}\">",
                 room.suggested
             );
             let _ = write!(
                 main,
-                "<div class=\"say\"><p class=\"fine\"><b>{}</b></p><p class=\"exact\">{}</p>{}<details><summary>{}</summary>{}</details></div>",
+                "<div class=\"say\"><p class=\"fine\"><b>{}</b></p><p class=\"exact\">{}</p>{}</div><details{}><summary>{}</summary>{}</details>",
                 t!("rooms.agent_suggests"),
                 esc(suggestion),
                 form(&format!(
-                    "{version}<button class=\"p\" name=\"action\" value=\"suggested\">{}</button><button name=\"action\" value=\"unsuggest\">{}</button>",
+                    "<input type=\"hidden\" name=\"challenge\" value=\"{}\">{version}<div class=\"two\"><button class=\"p\" name=\"action\" value=\"suggested\">{}</button><button name=\"action\" value=\"unsuggest\">{}</button></div>",
+                    Id::new_v4(),
                     t!("rooms.send"),
                     t!("rooms.throw_away")
                 )),
-                t!("rooms.change"),
-                form(&format!(
-                    "{version}<textarea class=\"t\" name=\"text\" rows=\"6\" required maxlength=\"{}\" aria-label=\"{}\">\n{}</textarea><button name=\"action\" value=\"say\">{}</button>",
-                    rooms::TEXT,
-                    t!("rooms.message"),
-                    tagless(suggestion),
-                    t!("rooms.send")
-                ))
+                if typed.is_empty() { "" } else { " open" },
+                t!("rooms.write_yourself"),
+                own(&version, if typed.is_empty() { suggestion } else { typed })
             );
+        } else {
+            main += &own("", typed);
         }
         main += "</div>";
-        main += &form(&format!(
-            "<input type=\"hidden\" name=\"challenge\" value=\"{}\"><textarea class=\"t\" name=\"text\" rows=\"3\" required maxlength=\"{}\" aria-label=\"{a0}\" placeholder=\"{w0}\">\n{}</textarea><button name=\"action\" value=\"say\">{a1}</button>",
-            Id::new_v4(),
-            rooms::TEXT,
-            tagless(typed),
-            a0 = t!("rooms.message"),
-            a1 = t!("rooms.send"),
-            w0 = t!("rooms.write_to_them")
-        ));
     }
     main += "</section>";
+    let _ = write!(
+        main,
+        "<details class=\"card you\"><summary>{}</summary>{more}",
+        t!("contacts.more")
+    );
     if room.open {
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>{}</h2>",
+            "<details><summary>{}</summary>",
             t!("rooms.your_agent")
         );
         match grants.iter().find(|g| g.open && g.role == Role::Helper) {
@@ -788,11 +845,11 @@ async fn room_page(
                 );
             }
         }
-        main += "</section>";
+        main += "</details>";
     }
     let _ = write!(
         main,
-        "<section class=\"card\"><h2>{w0}</h2>{}",
+        "<details><summary>{w0}</summary>{}",
         if sees.is_empty() {
             format!("<p>{w0}</p>", w0 = t!("rooms.only_title"))
         } else {
@@ -827,34 +884,8 @@ async fn room_page(
             w0 = t!("rooms.add_file"),
             w1 = t!("rooms.file_note")
         );
-        let _ = write!(
-            main,
-            "<details><summary>{w0}</summary><p>{w1}</p>{}</details>",
-            form(&format!(
-                "{}<button name=\"action\" value=\"invite\">{a0}</button>",
-                field(
-                    t!("rooms.name"),
-                    "",
-                    "name=\"name\" autocomplete=\"off\" required maxlength=\"80\""
-                ),
-                a0 = t!("rooms.create_link")
-            )),
-            w0 = t!("rooms.somebody_else"),
-            w1 = t!("rooms.own_link")
-        );
-        let all = if customer { CUSTOMER } else { QUESTION };
-        let _ = write!(
-            main,
-            "<details><summary>{w0}</summary>{}</details>",
-            form(&format!(
-                "{}<button name=\"action\" value=\"longer\">{a0}</button>",
-                days(all, all[1]),
-                a0 = t!("rooms.save")
-            )),
-            w0 = t!("rooms.open_longer")
-        );
     }
-    main += "</section>";
+    main += "</details></details>";
     let back = match room.about {
         About::Issue(id) => (format!("/issues/{id}"), t!("rooms.back_to_issue")),
         About::Project(_) => (PATH.into(), t!("rooms.back_to_open")),
@@ -882,7 +913,9 @@ async fn one(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respon
         let ask = Query::<Ask>::try_from_uri(&parts.uri);
         let ask = ask.map_err(|_| ErrorCode::NotFound)?.0;
         let Some(seen) = ask.news else {
-            return room_page(&app, &caller, id, 200, None, "", ask.before).await;
+            let page = room_page(&app, &caller, id, 200, None, "", ask.before).await?;
+            app.core.room_seen(caller.principal, id).await?;
+            return Ok(page);
         };
         let reader = Reader::Host(caller.principal, id);
         let last = news(&app, &parts, seen, reader).await?;
@@ -1253,7 +1286,7 @@ async fn list_page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     Ok(wide(
         200,
         t!("rooms.open_to_people_outside"),
-        ("/", t!("html.back_to_inbox")),
+        ("/access", t!("tools.back_to_access")),
         "",
         &main,
     ))

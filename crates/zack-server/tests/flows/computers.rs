@@ -492,7 +492,7 @@ async fn a_line_opens_a_computer_for_ssh() {
     );
     let page = stack.get("/access").await.is(200).body;
     assert!(
-        page.contains(">b</a></b>") && page.contains("zack computer add"),
+        page.contains("</i>b</b>") && page.contains("zack computer add"),
         "{page}"
     );
     let diary = b.says(&["computer", "log"]).await;
@@ -865,10 +865,9 @@ async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
     self::echo(&mut input, &mut output, "one\n").await;
     // On the phone it can only be taken away, and whoever is there has to go. Shared folders end too.
     let ends = b.ends();
-    let words = "Shared folders of this computer end too.";
-    let page = stack.get("/computers").await.is(200);
-    assert!(page.body.contains("Agents may work there"), "{}", page.body);
-    assert!(page.body.contains(words), "{}", page.body);
+    let words = "Close a computer or end its agents, and its shared folders end too.";
+    let old = stack.get("/computers").await.is(303);
+    assert_eq!(old.location, "/access");
     let page = stack.get("/access").await.is(200);
     assert_eq!(page.body.matches("Your agents<small>").count(), 1);
     assert!(page.body.contains(words), "{}", page.body);

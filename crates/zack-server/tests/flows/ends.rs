@@ -188,17 +188,14 @@ async fn nothing_of_a_sign_in_is_left_when_it_ends() {
                     press("/", &ada, &[("action", &action)]).await;
                 }
                 "removed" => {
-                    press(
-                        "/computers",
-                        &ada,
-                        &[("action", "remove"), ("computer", &id)],
-                    )
-                    .await;
+                    let action = format!("remove:machine:{id}:");
+                    press("/access", &ada, &[("action", &action)]).await;
                 }
                 "beside" => {
                     let others = format!("others-{id}");
-                    let fields = [("action", "remove"), ("computer", &*id), (&*others, "1")];
-                    let page = press("/computers", &ada, &fields).await;
+                    let action = format!("remove:machine:{id}:");
+                    let fields = [("action", &*action), (&*others, "1")];
+                    let page = press("/access", &ada, &fields).await;
                     let line = format!("name=\"{others}\" value=\"1\" checked");
                     assert!(page.contains(&line), "{page}");
                     assert!(page.contains("Sign out there too: Claude Code<"), "{page}");

@@ -1129,6 +1129,8 @@ struct Fake {
     said: usize,
     /// The sessions at `/api/v1/now`. Without them the server is one from before that.
     live: Option<Value>,
+    /// Those of other people's agents there. Null from a server that does not speak of them.
+    others: Value,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// Who may use what, and nothing for a server that does not know the page.
@@ -1143,6 +1145,8 @@ struct Fake {
     written: HashMap<String, Value>,
     /// Pages of `more` are refused and replaced as the service does it: by revision and by address.
     checked: bool,
+    /// A server from before this app: it says nothing of what it knows, and refuses the rest.
+    older: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
@@ -1259,6 +1263,7 @@ impl Fake {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
             "project.save" => (json!({}), input),
+            "view.save" => (json!({"owner":actor}), input),
             "page.save" => (json!({"author":actor,"updated_at":AT,"links":[],"backlinks":[]}), input),
             "issue.create" => (json!({"number":number(),"status":"triage","priority":"none","scope":"workspace",
                 "creator":actor,"updated_at":AT}), &input["fields"]),
@@ -1481,7 +1486,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         (404, json!({"error": {"code": "not_found"}}))
     } else if line == NOW {
         match &f.live {
-            Some(live) => (200, json!({"at": Utc::now(), "sessions": live})),
+            Some(live) => (
+                200,
+                json!({"at": Utc::now(), "sessions": live, "others": f.others}),
+            ),
             None => (404, json!({"error": {"code": "not_found"}})),
         }
     } else if line.contains("since=0") {
@@ -1589,6 +1597,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
+        let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
+        (400, json!({ "error": error }))
     } else if let Some(refusal) = f.checked_page(&line, &body) {
         refusal
     } else {
@@ -1618,6 +1629,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         body: serde_json::from_slice(&body).unwrap_or_default(),
     }));
     let ahead = f.ahead;
+    let knows = match f.older {
+        true => String::new(),
+        false => format!("{}: {}\r\n", zack_proto::KNOWS, zack_proto::knows()),
+    };
     drop(f);
     if status == 0 {
         return;
@@ -1629,9 +1644,23 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let date = (Utc::now() + ahead).to_rfc2822();
     let _ = write!(
         c,
-        "HTTP/1.1 {status} X\r\nDate: {date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        "HTTP/1.1 {status} X\r\nDate: {date}\r\n{knows}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
         text.len()
     );
+}
+/// How the released server refuses what it does not know, in its words.
+fn too_new_for(line: &str, body: &[u8]) -> Option<String> {
+    let op = line.strip_prefix("POST /api/v1/op/")?;
+    let input: Value = serde_json::from_slice(body).ok()?;
+    if op == "time.save" {
+        return Some(format!("{op} is not an operation."));
+    }
+    let new = ["told", "color", "icon", "display"];
+    if let Some(name) = new.into_iter().find(|name| input.get(name).is_some()) {
+        return Some(format!("{op} has no field {name}."));
+    }
+    let inside = input["patch"].get("position").is_some();
+    inside.then(|| format!("A field of {op} has the wrong type, value or a duplicate."))
 }
 fn serve() -> (String, Arc<Mutex<Fake>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3922,6 +3951,76 @@ fn with_two_edits() -> (Arc<Mutex<Fake>>, Device, Window, [String; 2]) {
     (fake, device, ui, [queued, refused])
 }
 
+/// What an older server does not know waits for a newer one, and is no refusal.
+#[test]
+fn a_write_too_new_for_the_server_waits_until_it_is_newer() {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().older = true;
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the rows", |s| s.db.older);
+    assert!(ui.state.off(zack_proto::parts::Part::Time));
+    // What it has no word for is not offered, and says so when somebody asks for it anyway.
+    ui.update(|s, _| s.apply(Act::Go(Screen::Access)));
+    assert!(ui.state.screen != Screen::Access);
+    assert!(toasted(&ui.state, t!("company.server_is_older")));
+
+    let view = Id::new_v4().to_string();
+    let send = |ui: &mut Window, op: &str, input: Value| {
+        let rev = input["expected"].as_str().unwrap().to_owned();
+        ui.update(|s, _| {
+            s.live.as_mut().unwrap().send(op, rev, input.clone());
+        });
+    };
+    let mine = json!({"id": view, "expected": "0", "name": "Mine", "filter": {}, "layout": "list",
+        "visibility": "private", "icon": null, "display": {"sort": "manual"}});
+    send(&mut ui, "view.save", mine);
+    wait(&mut ui, "the reason", |s| {
+        toasted(s, t!("sync.server_older"))
+    });
+    // A plain one says nothing that is new there, so it goes out.
+    let look = json!(crate::model::Shape::default().wire());
+    let mut plain = json!({"id": Id::new_v4(), "expected": "0", "name": "Plain", "filter": {},
+        "layout": "list", "visibility": "private"});
+    let there = plain.clone();
+    (plain["icon"], plain["display"]) = (Value::Null, look);
+    send(&mut ui, "view.save", plain);
+    wait(&mut ui, "the plain view", |_| {
+        let f = fake.lock().unwrap();
+        f.seen.iter().any(|s| s.body == there)
+    });
+    // The next one waits without a word, and nothing else waits with them.
+    let order = json!({"id": I2, "expected": "2", "patch": {"position": 2.5}});
+    send(&mut ui, "issue.update", order);
+    let said = json!({"id": Q1, "expected": "3", "reply": {"type": "answer", "text": "ok"}});
+    let mut told = said.clone();
+    told["told"] = json!(true);
+    send(&mut ui, "request.answer", told);
+    let answered = |fake: &Mutex<Fake>| {
+        let f = fake.lock().unwrap();
+        let mut seen = f.seen.iter();
+        seen.rfind(|s| s.line.ends_with("/op/request.answer"))
+            .map(|s| s.body.clone())
+    };
+    wait(&mut ui, "the answer", |_| {
+        answered(&fake).is_some() && kept(&device) == (2, 0)
+    });
+    assert_eq!(answered(&fake), Some(said));
+    assert!(ui.state.locked.is_none() && !ui.state.offline);
+
+    // The same edits, after a restart and an update of the server.
+    drop(ui);
+    let mut ui = window(&device);
+    wait(&mut ui, "the rows again", |s| s.db.older);
+    assert_eq!(kept(&device), (2, 0));
+    fake.lock().unwrap().older = false;
+    round_now(&mut ui);
+    wait(&mut ui, "both", |s| kept(&device) == (0, 0) && !s.db.older);
+    let f = fake.lock().unwrap();
+    let sent = f.seen.iter().rfind(|s| s.line.ends_with("/op/view.save"));
+    assert_eq!(sent.unwrap().body["display"], json!({"sort": "manual"}));
+}
+
 /// Before the window goes, whatever somebody did is on the disk, and not only in the memory of this
 /// process: behind a question a closed window has asked, and while the edit it is about is on its way.
 #[test]
@@ -5807,6 +5906,48 @@ fn nobody_stays_at_work_without_a_word_from_the_server() {
     wait(&mut ui, "the connection", |s| works(s) == (1, 1));
     looks(&mut ui, true);
 }
+/// The agents belong to somebody else. This person hears that they are at work and when they no
+/// longer are, and the bar and "Now" say the same.
+#[test]
+fn the_bar_and_now_agree_about_the_agents_of_others() {
+    let (origin, fake) = serve();
+    let me = U1.parse::<Id>().unwrap().as_u128();
+    let device = Device::new(&origin);
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        f.more = rows();
+        f.more.retain(|r| matches!(r.id.as_str(), A1 | S1));
+        for r in &mut f.more {
+            match r.kind.as_str() {
+                "actor" => r.data["owner"] = json!("somebody"),
+                _ => r.data["state"] = json!("working"),
+            }
+        }
+        f.live = Some(json!([]));
+        f.others = json!([{"session": S1, "state": "working"}]);
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "the copy", |s| !s.db.agents.is_empty());
+    let at_work = |s: &State| (s.at_work().working, s.at_work().others);
+    let says = |ui: &mut Window, what: &str| words(ui).iter().any(|w| w == what);
+    wait(&mut ui, "the one of somebody", |s| at_work(s) == (0, 1));
+    assert!(says(&mut ui, "1 of others works"));
+    ui.update(|s, tx| s.run(Act::Wall, tx));
+    assert!(says(&mut ui, "1 agent of others works"));
+    assert!(!says(&mut ui, "No agent is at work"));
+    // It has ended, and the copy hears nothing of that.
+    fake.lock().unwrap().others = json!([]);
+    ui.update(|s, tx| s.run(Act::Wall, tx));
+    let look = |ui: &mut Window, on| ui.update(|s, _| s.live.as_ref().unwrap().lives(on));
+    look(&mut ui, None);
+    look(&mut ui, Some(Pace::Line));
+    wait(&mut ui, "its end", |s| at_work(s) == (0, 0));
+    assert!(says(&mut ui, "All quiet"));
+    ui.update(|s, tx| s.run(Act::Wall, tx));
+    assert!(says(&mut ui, "No agent is at work"));
+}
 /// The clock of this computer is an hour behind the one of the server.
 #[test]
 fn quiet_is_measured_with_the_clock_of_the_server() {
@@ -5871,12 +6012,23 @@ fn the_choice_says_where_an_agent_is() {
         let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
             return vec![];
         };
-        m.items.iter().map(|i| i.text.clone()).collect()
+        let line = |i: &crate::state::MenuItem| match &i.glyph {
+            crate::state::Glyph::Badge(who) => match s.whereabouts(who) {
+                Some(place) => format!("{} · {place}", i.text),
+                None => i.text.clone(),
+            },
+            _ => i.text.clone(),
+        };
+        m.items.iter().map(line).collect()
     };
     let mut tx = rune::Tx::default();
     s.run(Act::PropMenu(crate::state::Prop::Who, vec![issue]), &mut tx);
     s.find_places();
-    assert!(texts(&s).contains(&name));
+    assert!(
+        texts(&s)
+            .iter()
+            .any(|t| t.starts_with(&name) && !t.contains("ready"))
+    );
     let says = |(state, halted)| {
         let computers = vec!["Laptop".to_owned(), "Studio".to_owned()];
         let agent = agent.id.parse().unwrap();
@@ -6042,7 +6194,14 @@ fn a_choice_says_nothing_that_is_too_old() {
         let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
             panic!("the menu closed");
         };
-        m.items.iter().any(|i| i.text.ends_with("Laptop · ready"))
+        let place = |i: &crate::state::MenuItem| match &i.glyph {
+            crate::state::Glyph::Badge(who) => s.whereabouts(who),
+            _ => None,
+        };
+        m.items
+            .iter()
+            .filter_map(place)
+            .any(|p| p == "Laptop · ready")
     };
     let again = |ui: &mut Window| {
         let about = ui.state.placing.clone();

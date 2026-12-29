@@ -127,6 +127,8 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     .await
                     .unwrap();
                 let status = response.status();
+                // Without it the window takes the server for an older one.
+                let knows = response.headers()[zack_proto::KNOWS].clone();
                 let mut value = response.json::<Value>().await.unwrap();
                 if path.ends_with("/sync") && status.is_success() {
                     // Verify our server before exercising a newer server's additions.
@@ -211,6 +213,7 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 }
                 Response::builder()
                     .status(status)
+                    .header(zack_proto::KNOWS, knows)
                     .body(Body::from(value.to_string()))
                     .unwrap()
             }

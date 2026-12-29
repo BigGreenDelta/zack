@@ -119,6 +119,17 @@ pub struct Now {
     /// The server's clock. Every age counts from here.
     pub at: Time,
     pub sessions: Vec<Live>,
+    /// For a person: which sessions of other people's agents are not idle. What they do stays with
+    /// their people. None from a server that does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<Other>>,
+}
+/// A session of somebody else's agent. Everybody has its row in the workspace, so this tells only
+/// what is still true of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Other {
+    pub session: Id,
+    pub state: Presence,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Live {
@@ -161,7 +172,7 @@ pub fn line(state: Presence, doing: Option<&Doing>, age: Option<i64>) -> String 
 /// The words of the line and the age behind them. Where a line is too long, the words are cut.
 pub fn parts(state: Presence, doing: Option<&Doing>, age: Option<i64>) -> (String, Option<String>) {
     match state {
-        Presence::WaitingForHuman => return ("Waiting for you".into(), None),
+        Presence::WaitingForHuman => return ("Needs you".into(), None),
         Presence::HandingOff => return ("Waiting for another agent".into(), None),
         Presence::Idle => return ("Idle".into(), None),
         Presence::Working => {}
@@ -208,7 +219,7 @@ mod tests {
         assert_eq!(at(None, None), "Working");
         // A state that is known wins over what the session did before.
         let waits = line(Presence::WaitingForHuman, Some(&edit), Some(8));
-        assert_eq!(waits, "Waiting for you");
+        assert_eq!(waits, "Needs you");
         assert_eq!(standing(Presence::Working, Some(299)), Standing::Working);
         assert_eq!(standing(Presence::Working, Some(300)), Standing::Quiet);
         assert!(Standing::Needs < Standing::Quiet && Standing::Working < Standing::Idle);

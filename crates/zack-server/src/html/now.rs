@@ -2,7 +2,8 @@
 //! loads itself again, so it needs no script.
 use super::{home::*, *};
 use zack_core::now::{self, Shown};
-use zack_proto::now::{Standing, parts, standing};
+use zack_proto::Presence;
+use zack_proto::now::{Other, Standing, parts, standing};
 
 pub(super) const NOW: &str = "/now";
 pub(super) const CSS: &str = include_str!("now.css");
@@ -23,6 +24,13 @@ async fn page(State(app): AppRef, request: Request) -> Response {
         let mut tx = app.scoped(who.workspace, who.actor).await?;
         let viewer = Viewer::load(&mut tx, who).await?;
         let (at, all) = now::shown(&mut tx, &viewer).await?;
+        // Whom it belongs to sees what it does. The others hear that somebody is at work.
+        let others = match all.is_empty() {
+            true => now::others(&mut tx, &viewer).await?,
+            false => vec![],
+        };
+        let working = |o: &&Other| o.state == Presence::Working;
+        let others = others.iter().filter(working).count();
         let mut all: Vec<(Standing, Option<i64>, Shown)> = all
             .into_iter()
             .map(|s| {
@@ -42,16 +50,19 @@ async fn page(State(app): AppRef, request: Request) -> Response {
             NOW,
             0,
             &head,
-            &list(&all),
+            &list(&all, others),
         ))
     };
     run.await.unwrap_or_else(failed)
 }
-fn list(all: &[(Standing, Option<i64>, Shown)]) -> String {
+fn list(all: &[(Standing, Option<i64>, Shown)], others: usize) -> String {
     if all.is_empty() {
         return format!(
             "<section class=\"card\"><h1>{}</h1><p>{}</p></section>",
-            t!("now.nobody"),
+            match others {
+                0 => t!("now.nobody").into(),
+                n => tn!("now.others", n),
+            },
             t!("now.shows_up")
         );
     }

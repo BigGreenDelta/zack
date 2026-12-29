@@ -416,13 +416,19 @@ pub enum Act {
     Collection(String),
     CopyPrompt,
     Sure(Option<String>),
-    RevokeAgent(String),
+    /// Ends the sign-in of an agent, with its keys and what it has open: its ID here, and the
+    /// connection if there is a server.
+    Disconnect(String, Option<String>),
     Screen(crate::screens::ScreenAct),
     /// Takes a way or a whole thing away from whoever has it.
     End(End),
     AddComputer,
     /// A shell on the computer with this name.
     VisitComputer(String),
+    /// What can be done with a computer in Access.
+    ThingMenu(zack_proto::Id),
+    /// How the inbox is ordered.
+    InboxMenu,
     AddKey,
     Services,
     /// What the server shows about a thing on the page Access, by its path there.
@@ -697,6 +703,7 @@ pub fn left(min: i64) -> String {
     match (min / 60, min % 60) {
         (0, 0) => t!("map.under_a_minute").into(),
         (0, m) => t!("model.min", min = m),
+        (h, _) if h >= 48 => tn!("access.days", h / 24),
         (h, 0) => format!("{h} h"),
         (h, m) => t!("state.h_min", h = h, m = m),
     }
@@ -760,6 +767,8 @@ pub struct State {
     pub still_open: Vec<End>,
     /// Whether these are over nobody knows, until the next list comes.
     pub unconfirmed_ends: Vec<End>,
+    /// The connections of agents that somebody ended and the server has not answered.
+    pub leaving: Vec<String>,
     /// Something was ended just now, and the line below it may have moved up under the pointer.
     ended: bool,
     pub cols: HashSet<String>,
@@ -1024,6 +1033,7 @@ impl State {
             access_old: false,
             ending: vec![],
             still_open: vec![],
+            leaving: vec![],
             unconfirmed_ends: vec![],
             ended: false,
             ov: None,
@@ -1844,7 +1854,7 @@ impl State {
             Prop::Who => (
                 t!("actions.assign_to"),
                 self.helpers()
-                    .map(|w| item(Glyph::Badge(w.id.clone()), &self.placed(w), &w.id))
+                    .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
             Prop::Project => (
@@ -1894,21 +1904,24 @@ impl State {
             ),
         }
     }
-    /// An agent with where it is and whether it can take this now, as far as the server said so.
-    fn placed(&self, w: &Who) -> String {
-        let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
-        let place = self.places.iter().find(|p| is(p.agent.to_string()));
-        place.map_or(w.name.clone(), |p| {
-            let halted = p.halted.filter(|h| h.holds(self.db.now()));
-            let state = match halted {
-                Some(Halted::LimitedUntil(at)) => {
-                    t!("resume.is_limited_until", at = sync::moment(at))
-                }
-                Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
-                None => worded(p.state.name()).into_owned(),
-            };
-            format!("{} · {} · {state}", w.name, p.computers.join(", "))
-        })
+    /// Where an agent is and whether it can take this now, as far as the server said so. Nothing for a
+    /// person.
+    pub fn whereabouts(&self, who: &str) -> Option<String> {
+        let agent = self.db.agent(who)?;
+        let remote = self.db.person(who).and_then(|w| w.remote.as_ref());
+        let is = |id: String| remote.is_some_and(|r| r.id == id);
+        let Some(p) = self.places.iter().find(|p| is(p.agent.to_string())) else {
+            return Some(agent.machine.clone());
+        };
+        let halted = p.halted.filter(|h| h.holds(self.db.now()));
+        let state = match halted {
+            Some(Halted::LimitedUntil(at)) => {
+                t!("resume.is_limited_until", at = sync::moment(at))
+            }
+            Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
+            None => worded(p.state.name()).into_owned(),
+        };
+        Some(format!("{} · {state}", p.computers.join(", ")))
     }
     /// Asks where the agents are as long as somebody chooses between them.
     pub(crate) fn find_places(&mut self) {
@@ -1936,30 +1949,19 @@ impl State {
             self.placing = want;
         }
     }
-    /// The names in the open menu, after an answer.
-    fn name_places(&mut self) {
-        let Some(Overlay::Menu(m)) = &self.ov else {
-            return;
-        };
-        let name = |item: &MenuItem| {
-            let Glyph::Badge(id) = &item.glyph else {
-                return None;
-            };
-            self.db.person(id).map(|w| self.placed(w))
-        };
-        let names: Vec<_> = m.items.iter().map(name).collect();
-        if let Some(Overlay::Menu(m)) = &mut self.ov {
-            for (item, name) in m.items.iter_mut().zip(names) {
-                item.text = name.unwrap_or(std::mem::take(&mut item.text));
-            }
-        }
-    }
     /// You, the other people, then the agents that are here, each by name.
     fn helpers(&self) -> impl Iterator<Item = &Who> {
         let d = &self.db;
         let here = |w: &&Who| !w.gone && (w.human || d.agent(&w.id).is_some());
         let mut all: Vec<&Who> = d.who.iter().filter(here).collect();
-        all.sort_by_cached_key(|w| (w.id != d.me, !w.human, w.name.to_lowercase()));
+        // People first, then the agents of this person and those that are at work.
+        all.sort_by_cached_key(|w| {
+            let agent = d.agent(&w.id).filter(|_| !w.human);
+            let rests =
+                agent.is_some_and(|a| matches!(a.state, AgentState::Idle | AgentState::Unknown));
+            let other = agent.is_some() && w.boss != d.me;
+            (w.id != d.me, !w.human, other, rests, w.name.to_lowercase())
+        });
         all.into_iter()
     }
     fn issue_items(&self, p: Prop, ids: &[String]) -> (&'static str, Vec<MenuItem>) {
@@ -3023,8 +3025,20 @@ impl State {
         }
     }
     /// Whether the time a key has left is on screen.
+    /// The one that can use this key of a collection right now, the longest first.
+    pub fn uses_key(&self, from: &str, key: &str) -> Option<&Lease> {
+        let now = self.db.now();
+        let full = format!("{from}/{key}");
+        let holds = |l: &&Lease| match l.refs.is_empty() {
+            true => l.from == from && l.key.split(", ").any(|k| k == key),
+            false => l.refs.contains(&full),
+        };
+        let open = self.db.leases.iter().filter(|l| l.open(now));
+        open.filter(holds).max_by_key(|l| l.left(now))
+    }
     fn shows_keys(&self) -> bool {
-        self.screen == Screen::Access && !self.unseen()
+        let vault = self.screen == Screen::Agents && self.agent_tab == AgentTab::Vault;
+        (self.screen == Screen::Access || vault) && !self.unseen()
     }
     /// It is over. What the map shows of it goes in the same moment.
     fn take_away(&mut self, end: &End) {
@@ -3052,6 +3066,26 @@ impl State {
             self.after(0.4, Timer::Ended);
         }
         just
+    }
+    /// Whether this person may end that agent: it is theirs, or they run the workspace.
+    pub fn may_disconnect(&self, a: &Agent) -> bool {
+        let there = self.live.is_none() || a.connection().is_some();
+        there && (self.db.is_mine(&a.id) || self.db.is_admin())
+    }
+    /// It is over. The workspace says the same with its next change.
+    fn disconnected(&mut self, id: &str, connection: Option<&str>) {
+        let gone = |a: &Agent| match connection {
+            Some(_) => a.connection() == connection,
+            None => a.id == id,
+        };
+        self.secure(|db| {
+            db.agents.retain(|a| !gone(a));
+            // On another computer it goes on, with the keys it has there.
+            if !db.agents.iter().any(|a| a.id == id) {
+                db.leases.retain(|l| l.who != id);
+            }
+        });
+        self.say(t!("agents.disconnected", id = id), ToastAct::None);
     }
     /// The worker asks for them only while that is so.
     fn tell_keys(&mut self) {
@@ -3275,6 +3309,18 @@ impl State {
                         sync::Ended::Unknown => self.unconfirmed_ends.push(end),
                     }
                 }
+                sync::News::Left(id, connection, done) => {
+                    self.leaving.retain(|c| *c != connection);
+                    match done {
+                        sync::Ended::Done => self.disconnected(&id, Some(&connection)),
+                        sync::Ended::Refused => {
+                            self.warn(t!("agents.still_connected", id = id), ToastAct::None);
+                        }
+                        sync::Ended::Unknown => {
+                            self.warn(t!("agents.perhaps_connected", id = id), ToastAct::None);
+                        }
+                    }
+                }
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Moved(id, moved) => {
                     if let Some(moved) = self.clip_moved(id, moved) {
@@ -3436,7 +3482,6 @@ impl State {
                 sync::News::Places(about, places) => {
                     if self.placing.as_ref() == Some(&about) {
                         self.places = places;
-                        self.name_places();
                     }
                 }
                 sync::News::Proof(id, found) => {
@@ -3619,6 +3664,12 @@ impl State {
         });
         self.guard = guard;
         self.conn = 2;
+    }
+    /// Whether this address is a page of the server this window belongs to.
+    pub fn leads_home(&self, to: &str) -> bool {
+        let home = self.live.as_ref().map(|l| l.origin.as_str());
+        let rest = home.and_then(|home| to.strip_prefix(home));
+        rest.is_some_and(|rest| rest.starts_with('/'))
     }
     /// The server to sign in to: the one just typed, else the one this window belongs to.
     pub(crate) fn origin(&self) -> String {
@@ -3830,6 +3881,7 @@ impl State {
                 | Act::SaveFile(_)
                 | Act::Import
                 | Act::Pad(_)
+                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
                 | Act::Help(_)
                 | Act::Outside(_)
                 | Act::Theme(_)
@@ -3837,7 +3889,6 @@ impl State {
                 | Act::Language(_)
                 | Act::Mini
                 | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
-                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
                 | Act::Voice(_)
         ) || matches!(
             (&act, &self.ov),
@@ -3860,7 +3911,7 @@ impl State {
             return;
         }
         let place = self.place();
-        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::RevokeAgent(_) | Act::End(_)) {
+        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::Disconnect(..) | Act::End(_)) {
             self.sure = None;
         }
         // Letters of the open page never wait for longer than the next action.
@@ -3875,6 +3926,12 @@ impl State {
             Act::Go(Screen::Wiki) if self.off(Part::Wiki) => {
                 self.ov = None;
                 self.say(t!("company.wiki_is_off"), ToastAct::None);
+            }
+            Act::Go(Screen::Access | Screen::Time) | Act::Time(_)
+                if self.db.older && self.running().is_none() =>
+            {
+                self.ov = None;
+                self.say(t!("company.server_is_older"), ToastAct::None);
             }
             // Whatever still runs can be stopped.
             Act::Go(Screen::Time) | Act::Time(_)
@@ -4590,28 +4647,17 @@ impl State {
                 }
             }
             Act::Sure(v) => self.sure = v,
-            Act::RevokeAgent(id) => {
-                if self.live.is_some() {
-                    // The API has no operation that removes an agent. Taking its keys away is what we can do.
-                    let leases: Vec<_> = self
-                        .db
-                        .leases
-                        .iter()
-                        .filter(|l| l.who == id)
-                        .cloned()
-                        .collect();
-                    self.secure(|db| db.leases.retain(|l| l.who != id));
-                    self.say(t!("state.can_no_longer_read_any", id = id), ToastAct::Vault);
-                    for l in leases {
-                        self.send("key.revoke", l.remote, json!({}));
-                    }
-                    return;
+            Act::Disconnect(id, connection) => {
+                self.sure = None;
+                let Some(live) = &mut self.live else {
+                    return self.disconnected(&id, None);
+                };
+                if let Some(connection) = connection
+                    && !self.leaving.contains(&connection)
+                {
+                    self.leaving.push(connection.clone());
+                    live.disconnect(id, connection);
                 }
-                self.secure(|db| {
-                    db.agents.retain(|a| a.id != id);
-                    db.leases.retain(|l| l.who != id);
-                });
-                self.say(t!("state.no_longer_has_access", id = id), ToastAct::None);
             }
             Act::End(end) => {
                 self.sure = None;
@@ -4632,6 +4678,23 @@ impl State {
             Act::Screen(act) => self.screen(act),
             // In a terminal, see `run`.
             Act::AddComputer | Act::VisitComputer(_) => {}
+            Act::InboxMenu => {
+                let order = MenuItem {
+                    glyph: Glyph::Icon(&icons::USER),
+                    text: t!("asks.people_first").into(),
+                    on: self.people,
+                    act: Act::PeopleFirst,
+                };
+                self.menu(About::Nothing, "", "inbox-more", vec![order]);
+            }
+            Act::ThingMenu(id) => {
+                let on = actions::On::Thing(id);
+                let Some(name) = self.things().iter().find(|x| x.id == id) else {
+                    return;
+                };
+                let (name, items) = (name.title().to_string(), self.action_items(&on, 1));
+                self.menu(About::Nothing, &name, &format!("thing-{id}"), items);
+            }
             Act::AddKey => self.say(
                 if self.offline {
                     t!("state.needs_a_connection_keys_are")
@@ -5475,7 +5538,7 @@ impl State {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
             let waiting = waiting.filter(|i| seen.insert(&i.id));
             group(
-                t!("state.waiting_for_you"),
+                t!("model.needs_you"),
                 waiting
                     .map(|i| row(i, Act::Answer(i.lasting().into())))
                     .collect(),
@@ -5937,8 +6000,11 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            // The clock of this window is all that is known about it until the replica has it.
+            let since = card.made.map(|at| at.elapsed()).unwrap_or_default();
+            let at = chrono::Utc::now() - since;
             new.quiet.push(Quiet {
-                at: String::new(),
+                at: sync::ago(&at.to_rfc3339()),
                 ..card.clone()
             });
         }

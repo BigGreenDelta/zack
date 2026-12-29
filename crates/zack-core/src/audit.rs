@@ -633,6 +633,12 @@ async fn undo_save(
     if kind == "project" {
         fields.entry("color").or_insert(serde_json::Value::Null);
     }
+    if kind == "saved_view" {
+        for field in ["icon", "display"] {
+            fields.entry(field).or_insert(serde_json::Value::Null);
+        }
+        fields.entry("archived").or_insert(false.into());
+    }
     if closed && matches!(kind, "milestone" | "cycle") {
         fields.entry("archived").or_insert(false.into());
     }

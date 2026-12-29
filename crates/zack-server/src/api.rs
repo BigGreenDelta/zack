@@ -22,8 +22,9 @@ use zack_core::{
     sync,
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
-    Proposal, Rev, Seq, leave_out, operation, ops_for_agents, parts, web_operation,
+    ApiError, ApiReply, Card, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel, Operation,
+    OpsInput, Proposal, Rev, Seq, ViewSaveInput, is_field, leave_out, operation, ops_for_agents,
+    parts, unknown_fields, web_operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -793,6 +794,11 @@ async fn op(
             _ => return Err(ErrorCode::InvalidInput.into()),
         }
     };
+    let mut input = input;
+    if let Input::ViewSave(view) = &mut input {
+        let known = text(&parts.headers, KNOWS).unwrap_or_default();
+        keep_filter(&app, &caller, known, view).await?;
+    }
     if let Input::ToolCall(input) = input {
         let key = key.unwrap_or_default();
         let call = crate::hub::call(&app, &caller, *input, &key);
@@ -858,6 +864,48 @@ async fn op(
             failure(&app, &caller, (op, needs), code, id, wanted.as_ref()).await,
         )),
     }
+}
+/// A client that cannot show a part of a filter leaves it out when it saves the view, and nobody
+/// there meant to take it away.
+async fn keep_filter(
+    app: &App,
+    caller: &Caller,
+    known: &str,
+    view: &mut ViewSaveInput,
+) -> Result<(), ErrorCode> {
+    let gone = unknown_fields("view.save", known);
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let old: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT filter FROM saved_views WHERE workspace_id=$1 AND id=$2")
+            .bind(p.workspace)
+            .bind(view.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let old: Filter = serde_json::from_value(old).map_err(|_| ErrorCode::Unavailable)?;
+    let new = &mut view.filter;
+    let lacks = |name: &str| gone.iter().any(|field| is_field(field, "filter", name));
+    if lacks("projects") {
+        // One that it chose itself counts instead.
+        if new.project.is_none() {
+            new.projects = new.projects.take().or(old.projects);
+        }
+        if new.assignee.is_none() {
+            new.assignees = new.assignees.take().or(old.assignees);
+        }
+        new.due = new.due.or(old.due);
+    }
+    if lacks("ready") {
+        new.ready = new.ready.or(old.ready);
+    }
+    Ok(())
 }
 /// Private request bytes are cleared as soon as the typed input exists.
 fn wipe(op: &Operation, body: Bytes) {

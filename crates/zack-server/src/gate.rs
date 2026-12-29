@@ -47,6 +47,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/api/v1/now", AGENTS),
     ("POST", "/api/v1/help/look", Free("It only looks.")),
     ("POST", "/api/v1/access/end", ENDS),
+    ("POST", "/api/v1/connections/end", ENDS),
     ("PUT", "/originals/{page}", Yes),
     ("PUT", "/attachments/{file}", ORDINARY),
     ("DELETE", "/attachments/{file}", ENDS),
@@ -86,7 +87,6 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/login", Yes),
     ("POST", "/logout", ENDS),
     ("POST", "/access", ENDS),
-    ("POST", "/computers", ENDS),
     ("POST", "/approve/{id}", Yes),
     (
         "POST",

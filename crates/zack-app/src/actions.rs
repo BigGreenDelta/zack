@@ -7,7 +7,7 @@ use crate::state::contacts::ContactAct;
 use crate::state::lists::{self, By, Group};
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
-use crate::state::voice::{Voice, mb};
+use crate::state::voice::{KEYS, Place, Voice, mb, named};
 use crate::state::wiki::Do;
 use crate::state::{Act, AgentTab, Glyph, PTab, Prop, Screen, State};
 use crate::state::{pad, plan, props, templates};
@@ -28,6 +28,8 @@ pub enum On {
     View(String),
     Agent(String),
     Person(String),
+    /// A computer or anything else in Access.
+    Thing(zack_proto::Id),
     /// A group of a list, a column or a row of a board.
     Group(Group),
     /// A group inside a group of a list: the outer one, then its own.
@@ -47,6 +49,7 @@ impl On {
             On::View(_) => t!("linear-lists.this_view"),
             On::Agent(_) => t!("linear-lists.this_agent"),
             On::Person(_) => t!("linear-lists.this_person"),
+            On::Thing(_) => t!("access.access"),
             On::Group(_) | On::Cell(..) => t!("linear-lists.this_group"),
             On::App => t!("actions.commands"),
         }
@@ -124,18 +127,44 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         On::View(id) => view(s, id),
         On::Agent(id) => {
             let mut out = work(s, id);
-            // The row on the page asks once more, as its own button does.
-            let ask = Act::Sure(Some(format!("a:{id}")));
-            if s.screen == Screen::Agents && s.agent_tab == AgentTab::Agents {
-                out.push(away(t!("linear-lists.revoke_access"), ask));
+            // The row on the page asks once more, as its own button does. One on several computers has
+            // a row for each, and only the buttons there say which one ends.
+            let rows: Vec<_> = s.db.agents.iter().filter(|a| a.id == *id).collect();
+            if s.screen == Screen::Agents
+                && s.agent_tab == AgentTab::Agents
+                && let Some(a) = rows.first().filter(|a| s.may_disconnect(a))
+                && rows.iter().all(|other| other.ends() == a.ends())
+            {
+                let ask = Act::Sure(Some(a.ends()));
+                out.push(away(t!("agents.disconnect_menu"), ask));
             }
             out
         }
         On::Person(id) => work(s, id),
+        On::Thing(id) => thing(s, *id),
         On::Group(g) => group(s, g, None),
         On::Cell(outer, g) => group(s, g, Some(outer)),
         On::App => app(s),
     }
+}
+
+/// What can be done with a computer besides ending who may use it.
+fn thing(s: &State, id: zack_proto::Id) -> Vec<Row> {
+    use zack_proto::access::{Stands, What};
+    let Some(x) = s.things().iter().find(|x| x.id == id) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    if x.kind == What::Machine && x.state == Stands::On {
+        let name = t!("access.open_a_terminal_on", name = x.name);
+        let go = Act::VisitComputer(x.name.clone());
+        out.push(row(&icons::RIGHT, &name, "", 1, go));
+    }
+    if x.removable {
+        let name = t!("access.remove_name", name = x.title());
+        out.push(away(&name, Act::Sure(Some(format!("c:{id}")))));
+    }
+    out
 }
 
 /// What a person or an agent has to do.
@@ -431,6 +460,13 @@ fn page(s: &State, id: &str) -> Vec<Row> {
     if p.parent.is_some() && p.part_of.is_none() {
         let top = Do::Move(id(), None);
         out.push(act(t!("actions.move_to_the_top"), &icons::PAGE, 1, top));
+    }
+    // It writes into the page that is open, where the caret is or at the end.
+    let open = s.screen == Screen::Wiki && s.wiki.page == id();
+    if open && s.speech.works() && s.wiki.history.is_none() && s.changed_page().is_none() {
+        let speak = Act::Voice(Voice::Press(Place::Page));
+        let name = t!("voice.speak", keys = named(KEYS));
+        out.push(row(&icons::MIC, &name, "", 1, speak));
     }
     out.push(away(t!("actions.archive"), Act::Wiki(Do::Archive(id()))));
     out
