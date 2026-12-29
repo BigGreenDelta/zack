@@ -346,6 +346,18 @@ fn a_card_goes_to_another_stage_by_hand_and_by_menu() {
     assert!(ui.s().lift.is_none());
     ui.keys("z");
     assert_eq!(ui.deal(&id).stage, stages[0]);
+    // A stage folded to its edge takes a card and stays folded, as Done does with issues.
+    let won = stage(stages[3]);
+    assert!(ui.s().folded(&won) && ui.s().folded(&stage("")));
+    let edge = ui.at(&format!("col-{}", won.key()));
+    ui.drag(ui.at(&format!("row-{id}")), edge);
+    assert_eq!(ui.deal(&id).stage, stages[3]);
+    assert!(ui.s().folded(&won));
+    ui.keys("z");
+    // Nobody loses a deal by a drop.
+    let none = ui.at(&format!("col-{}", stage("").key()));
+    ui.drag(ui.at(&format!("row-{id}")), none);
+    assert_eq!(ui.deal(&id).stage, stages[0]);
     // Two at once, with the menu of an issue's status.
     ui.run(Act::Close);
     let two = ui.ids(0)[..2].to_vec();

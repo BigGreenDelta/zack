@@ -5,7 +5,7 @@ use super::issues::{WORDS, chips, filter_button, layouts, rows_or_cards};
 use super::widgets::*;
 use super::{Room, crm_import};
 use crate::icons;
-use crate::model::{Customer, Deal, DealStage, Issue, StageKind};
+use crate::model::{Customer, Deal, DealStage, Issue, St, StageKind};
 use crate::state::crm_field::{cash, stage_glyph};
 use crate::state::crm_lists::{Do, Tab};
 use crate::state::{Act, Screen, State, ToastAct};
@@ -197,7 +197,7 @@ pub(super) fn nothing(s: &State) -> El {
 /// Where a deal stands: how far it is, or how it ended. A dashed ring for none.
 pub(super) fn stage_ring(s: &State, stage: Option<&DealStage>) -> El {
     let ring = stage.and_then(|x| glyph(s, &stage_glyph(&s.db, x)));
-    ring.unwrap_or_else(|| ic(&icons::RING_BACKLOG, 14.0, s.t.ink3))
+    ring.unwrap_or_else(|| super::widgets::ring(&s.t, St::Backlog))
 }
 /// The name of a stage while somebody writes another one, where it stands.
 pub(super) fn stage_name(s: &State, stage: &str) -> Option<El> {
