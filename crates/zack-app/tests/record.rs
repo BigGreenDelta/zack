@@ -380,7 +380,10 @@ fn only_what_can_be_linked_is_offered() {
         ui.open(on);
         ui.act(Do::Seek(seek));
         ui.keys(name);
-        let found = ui.s().hits().contains(&Hit::Record(find(ui.s(), seek, name)));
+        let found = ui
+            .s()
+            .hits()
+            .contains(&Hit::Record(find(ui.s(), seek, name)));
         ui.act(Do::Seek(seek));
         found
     };
@@ -388,7 +391,12 @@ fn only_what_can_be_linked_is_offered() {
         let kind = seek.kind();
         let id = match kind {
             CrmKind::Contact => s.db.contacts.iter().find(|c| c.name == name).map(|c| &c.id),
-            CrmKind::Company => s.db.companies.iter().find(|c| c.name == name).map(|c| &c.id),
+            CrmKind::Company => {
+                s.db.companies
+                    .iter()
+                    .find(|c| c.name == name)
+                    .map(|c| &c.id)
+            }
             _ => s.db.deals.iter().find(|d| d.name == name).map(|d| &d.id),
         };
         RecordId::new(kind, &**id.unwrap())
@@ -417,10 +425,46 @@ fn only_what_can_be_linked_is_offered() {
     let up = json!({"parent": a.id});
     ui.0.update(|s, _| s.save_record("Under", &b, up, None));
     assert!(!offers(&mut ui, &a, Seek::Parent, &name_b), "a circle");
-    assert!(!offers(&mut ui, &b, Seek::Of(CrmKind::Company), &name_a), "a circle");
+    assert!(
+        !offers(&mut ui, &b, Seek::Of(CrmKind::Company), &name_a),
+        "a circle"
+    );
     let (c, name_c) = firm(&ui, 2);
     scope(&mut ui, &c, "private");
     assert!(!offers(&mut ui, &a, Seek::Parent, &name_c));
+}
+
+/// A note about a shared deal that names a private person is hidden from everybody else, and the
+/// server refuses such a task. So both name only the deal.
+#[test]
+fn what_everybody_reads_names_nobody_private() {
+    let named = |hidden: &[CrmKind]| {
+        let mut s = State::mock();
+        let (r, person) = (deal(&s, true), contact(&s, 0));
+        let link = json!({"contacts": [wire_id(&person.id).to_string()]});
+        s.save_record("Set", &r, link, None);
+        for x in [&r, &person] {
+            if hidden.contains(&x.kind) {
+                s.save_record("Hidden", x, json!({"scope": "private"}), None);
+            }
+        }
+        let mut ui = Ui::sized(s, (1440.0, 900.0));
+        ui.open(&r);
+        ui.act(Do::Write(Write::Call));
+        ui.keys("Likes it");
+        ui.click("record-then");
+        ui.keys("Send the offer");
+        ui.send();
+        let db = &ui.s().db;
+        let note = db.notes_of(&r.id);
+        let note = note.iter().find(|n| n.text == "Likes it").unwrap();
+        let task = db.issues.iter().find(|i| i.title == "Send the offer");
+        [&note.about, &task.unwrap().about].map(|all| all.contains(&person))
+    };
+    use CrmKind::{Contact, Deal};
+    assert_eq!(named(&[]), [true, true]);
+    assert_eq!(named(&[Contact]), [false, false]);
+    assert_eq!(named(&[Contact, Deal]), [true, true]);
 }
 
 /// Drawing a page or a search again asks no record again.
@@ -449,7 +493,9 @@ fn a_long_list_is_sorted_and_searched_once() {
     once_each("the arrows", &|| drop(s.around(&r)));
     let on = deal(&s, true);
     s.apply(Act::Crm(CrmAct::Open(on)));
-    s.apply(Act::Crm(CrmAct::Record(Do::Seek(Seek::Of(CrmKind::Contact)))));
+    s.apply(Act::Crm(CrmAct::Record(Do::Seek(Seek::Of(
+        CrmKind::Contact,
+    )))));
     s.crm.record.find = rune::TextEdit::new("Person 12");
     once_each("the search for a link", &|| drop(s.hits()));
 }

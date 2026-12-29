@@ -303,7 +303,10 @@ fn a_view_for_everybody_names_nothing_private() {
     let view = ui.s().db.crm_views.iter().last().unwrap().clone();
     assert_eq!(view.name, "Amount over 1,000");
     let said = json!(view.is).to_string();
-    assert!(!said.contains(&company.id) && !said.contains(&name), "{said}");
+    assert!(
+        !said.contains(&company.id) && !said.contains(&name),
+        "{said}"
+    );
     assert_eq!(ui.words(), ["Amount over 1,000"], "the list shows the view");
 
     // An own title stays, and the view that is shared already does not get it later.
