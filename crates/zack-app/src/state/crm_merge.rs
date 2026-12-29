@@ -1,6 +1,7 @@
 //! Two records that are the same: how they are found, what the one that stays will look like, and the
 //! server that makes one of them, or two again.
 use super::crm::{Asker, CrmAct, Field};
+use super::crm_field::{is_empty, name as field_name, value as value_of};
 use super::*;
 use crate::model::wire_id;
 use crate::sync::No;
@@ -317,94 +318,9 @@ fn wire(db: &Db, r: &RecordId) -> Value {
     }
     .unwrap_or_default()
 }
-/// The words for what an ID points at.
-fn named(db: &Db, what: Points, id: &str) -> String {
-    let found = match what {
-        Points::Person => {
-            let here = db.person_called(&json!(id));
-            db.person(&here).map(|w| w.name.clone())
-        }
-        Points::Company => db.company(id).map(|c| c.name.clone()),
-        Points::Contact => db.contact(id).map(|c| c.name.clone()),
-        Points::Deal => db.deal(id).map(|d| d.name.clone()),
-        Points::Project => {
-            let here = db.project_called(&json!(id));
-            db.project(&here).map(|p| p.name.clone())
-        }
-        Points::Label => (db.labels.iter())
-            .find(|l| l.id == id || wire_id(&l.id).to_string() == id)
-            .map(|l| l.name.clone()),
-        Points::Pipeline => id.parse().ok().and_then(|id| {
-            let found = db.pipeline(&id).map(|p| p.name.clone());
-            found
-        }),
-        Points::Stage => (db.pipelines.iter())
-            .flat_map(|p| p.is.stages.iter())
-            .find(|s| s.id.to_string() == id)
-            .map(|s| s.name.to_string()),
-    };
-    found.unwrap_or_else(|| t!("crm_app.not_here").into())
-}
-fn several(v: &Value) -> Vec<String> {
-    let all = v.as_array().into_iter().flatten();
-    all.filter_map(|x| x.as_str().map(str::to_owned)).collect()
-}
-/// What a field says, in the words that stand on screen.
-fn told(db: &Db, field: &Known, v: &Value, currency: &str) -> String {
-    let option = |key: &str| match field {
-        Known::Builtin(b) => {
-            let word = format!("{}_{key}", b.word);
-            let found = zack_i18n::KEYS.iter().find(|k| **k == word);
-            found.map_or_else(
-                || key.to_owned(),
-                |k| crate::state::crm_import::word(k).into(),
-            )
-        }
-        Known::Own(f) => {
-            let all = f.options.iter().flatten();
-            let found = all.into_iter().find(|o| &*o.key == key);
-            found.map_or_else(|| key.to_owned(), |o| o.name.to_string())
-        }
-    };
-    let text = v.as_str();
-    match field.holds() {
-        _ if v.is_null() => String::new(),
-        Holds::Yesno => match v.as_bool() {
-            Some(true) => t!("crm_bring.yes").into(),
-            _ => String::new(),
-        },
-        Holds::Money => v
-            .as_i64()
-            .map_or(String::new(), |c| time::money(c, currency)),
-        Holds::Number | Holds::Percent => v.to_string(),
-        Holds::Moment => text.map_or(String::new(), |t| t.get(..10).unwrap_or(t).into()),
-        Holds::Choice => text.map_or(String::new(), option),
-        Holds::Choices => several(v)
-            .iter()
-            .map(|k| option(k))
-            .collect::<Vec<_>>()
-            .join(", "),
-        Holds::Texts => several(v).join(", "),
-        Holds::One(what) => text.map_or(String::new(), |id| named(db, what, id)),
-        Holds::Many(what) => {
-            let all = several(v);
-            all.iter()
-                .map(|id| named(db, what, id))
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-        _ => text.map_or_else(|| v.to_string(), str::to_owned),
-    }
-}
 /// The one that stays keeps what it has and takes what it lacks. Lists are put together, and "no
 /// mail" wins from either side.
 fn joined(holds: Holds, keep: &Value, gone: &Value) -> Value {
-    let empty = |v: &Value| match v {
-        Value::Null => true,
-        Value::String(s) => s.is_empty(),
-        Value::Array(a) => a.is_empty(),
-        _ => false,
-    };
     match holds {
         Holds::Many(_) | Holds::Texts => {
             let mut all = keep.as_array().cloned().unwrap_or_default();
@@ -416,7 +332,7 @@ fn joined(holds: Holds, keep: &Value, gone: &Value) -> Value {
             Value::Array(all)
         }
         Holds::Yesno if gone == &json!(true) => gone.clone(),
-        _ if empty(keep) => gone.clone(),
+        _ if is_empty(keep) => gone.clone(),
         _ => keep.clone(),
     }
 }
@@ -425,26 +341,23 @@ fn joined(holds: Holds, keep: &Value, gone: &Value) -> Value {
 pub fn compare(s: &State, keep: &RecordId, gone: &RecordId) -> Vec<Line> {
     let db = &s.db;
     let (a, b) = (wire(db, keep), wire(db, gone));
-    let currency = |v: &Value| v["currency"].as_str().unwrap_or(db.currency()).to_owned();
-    let own: Vec<zack_proto::Field> = db.fields.iter().map(|f| f.is.clone()).collect();
+    let own = s.record_fields(keep.kind);
     let fields = crm_fields::all(keep.kind, &own);
     let of = fields.iter().filter(|f| f.edits() && !f.computed());
     of.filter_map(|field| {
         let name = field.name();
-        let get = |v: &Value| match name.strip_prefix("fields.") {
-            Some(key) => v["fields"][key].clone(),
-            None => v[&*name].clone(),
+        let (x, y) = (value_of(&a, &name), value_of(&b, &name));
+        let after = joined(field.holds(), x, y);
+        // "No" is what everybody has who said nothing.
+        let said = |v: &Value, of: &Value| match *v == false {
+            true => String::new(),
+            false => s.field_said(field, v, of),
         };
-        let (x, y) = (get(&a), get(&b));
-        let after = joined(field.holds(), &x, &y);
         let line = Line {
-            name: match field {
-                Known::Builtin(f) => crate::state::crm_import::word(f.word).into(),
-                Known::Own(f) => f.name.clone(),
-            },
-            keep: told(db, field, &x, &currency(&a)),
-            gone: told(db, field, &y, &currency(&b)),
-            after: told(db, field, &after, &currency(&a)),
+            name: field_name(field).into(),
+            keep: said(x, &a),
+            gone: said(y, &b),
+            after: said(&after, &a),
         };
         (!line.keep.is_empty() || !line.gone.is_empty()).then_some(line)
     })

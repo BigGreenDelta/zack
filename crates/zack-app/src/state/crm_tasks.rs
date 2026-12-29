@@ -1,6 +1,7 @@
 //! What has to be done with customers, and working through it. A task is an issue about a customer or
 //! with a kind like "call". The next step that stands in a contact is listed among them.
 use super::crm::Field;
+use super::crm_record::{Write, task_icon, task_name};
 use super::*;
 use crate::sync::No;
 use chrono::{Datelike, NaiveDate};
@@ -186,24 +187,6 @@ impl Walk {
         self.all.get(self.at)
     }
 }
-/// How a call can end, as the protocol calls it.
-pub const OUTCOMES: [&str; 5] = [
-    "connected",
-    "no_answer",
-    "voicemail",
-    "busy",
-    "wrong_number",
-];
-pub fn outcome_name(key: &str) -> &'static str {
-    match key {
-        "connected" => t!("crm_day.outcome_connected"),
-        "no_answer" => t!("crm_day.outcome_no_answer"),
-        "voicemail" => t!("crm_day.outcome_voicemail"),
-        "busy" => t!("crm_day.outcome_busy"),
-        _ => t!("crm_day.outcome_wrong_number"),
-    }
-}
-
 /// What this module remembers.
 #[derive(Default)]
 pub struct Local {
@@ -477,69 +460,10 @@ fn kind_of(text: &str) -> Option<TaskKind> {
         }
     })
 }
-/// Takes a time of day out of a line: "14:30", "14 Uhr", "14.30 Uhr", "2pm", "9:15 am".
-fn time_in(text: &str, today: NaiveDate) -> Option<(String, String)> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let clock = |w: &str| -> Option<(u32, u32)> {
-        let (h, m) = w.split_once([':', '.']).unwrap_or((w, "00"));
-        let digits =
-            |x: &str| x.len() <= 2 && !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
-        let (h, m) = (digits(h) && digits(m) && m.len() == 2).then_some((h, m))?;
-        Some((h.parse().ok()?, m.parse().ok()?))
-    };
-    for (n, word) in words.iter().enumerate() {
-        let bare = word.trim_end_matches([',', ';', '!']).to_lowercase();
-        let half = ["am", "pm"].into_iter().find(|h| bare.ends_with(h));
-        let number = half.map_or(&*bare, |h| bare.trim_end_matches(h));
-        let Some((mut h, m)) = clock(number) else {
-            continue;
-        };
-        let after = words
-            .get(n + 1)
-            .map(|w| w.trim_end_matches([',', ';', '!']).to_lowercase());
-        // "Um 10 am Freitag" is no morning.
-        let day_next = words
-            .get(n + 2)
-            .is_some_and(|w| when::day(w, today).is_some());
-        let unit = after.as_deref().filter(|a| match *a {
-            "uhr" | "pm" => true,
-            "am" => !day_next,
-            _ => false,
-        });
-        let half = half.or(unit.filter(|_| half.is_none()).filter(|u| *u != "uhr"));
-        // Without a unit only "14:30" is a time, and "um 10" where a day or nothing follows.
-        let before = n.checked_sub(1).map(|n| words[n].to_lowercase());
-        let to = matches!(before.as_deref(), Some("at" | "um" | "gegen"));
-        let ends = match after.as_deref() {
-            Some("am" | "on") => day_next,
-            Some(next) => when::day(next, today).is_some(),
-            None => true,
-        };
-        if half.is_none() && unit.is_none() && !number.contains(':') && !(to && ends) {
-            continue;
-        }
-        match half {
-            Some(_) if !(1..=12).contains(&h) => continue,
-            Some("pm") if h < 12 => h += 12,
-            Some("am") if h == 12 => h = 0,
-            _ => {}
-        }
-        if h > 23 || m > 59 {
-            continue;
-        }
-        let mut left = words[..n].to_vec();
-        if let Some("at" | "um" | "gegen" | "@") = left.last().map(|w| w.to_lowercase()).as_deref()
-        {
-            left.pop();
-        }
-        left.extend(&words[n + 1 + usize::from(unit.is_some())..]);
-        return Some((format!("{h:02}:{m:02}"), left.join(" ")));
-    }
-    None
-}
 /// Reads "Call Anna tomorrow 14:30". Words that are no day and no time stay in the title.
 pub fn read(text: &str, today: NaiveDate) -> Typed {
-    let (time, rest) = time_in(text, today).unwrap_or_else(|| (String::new(), text.into()));
+    let (rest, time) = crm_field::read_time(text);
+    let time = time.map_or(String::new(), |t| t.format("%H:%M").to_string());
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let (title, day) = match when::day(&rest, today) {
         // Nothing but a day, as in "Friday 10:00" for what comes next.
@@ -670,8 +594,8 @@ pub(super) fn act(s: &mut State, act: Do) {
                 .and_then(|l| Some(s.db.issue(&l.id)?.task));
             let Some(now) = now else { return };
             let item = |kind| MenuItem {
-                glyph: Glyph::Icon(kind_icon(kind)),
-                text: kind_name(kind).into(),
+                glyph: Glyph::Icon(task_icon(kind)),
+                text: task_name(kind).into(),
                 on: now == Some(kind),
                 act: Act::Crm(CrmAct::Tasks(Do::Kind(key.clone(), kind))),
             };
@@ -681,7 +605,7 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::Kind(key, kind) => {
             if let Some(line) = s.task_line(&key).filter(|l| l.what == What::Task) {
                 let on = RecordId::new(CrmKind::Task, line.id);
-                s.save_record(kind_name(kind), &on, json!({ "task": kind }), None);
+                s.save_record(task_name(kind), &on, json!({ "task": kind }), None);
             }
         }
         Do::Open(key) => {
@@ -729,21 +653,6 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
     }
 }
-pub fn kind_name(kind: TaskKind) -> &'static str {
-    match kind {
-        TaskKind::Call => t!("crm_rules.task_call"),
-        TaskKind::Email => t!("crm_rules.task_email"),
-        TaskKind::Todo => t!("crm_rules.task_todo"),
-    }
-}
-pub fn kind_icon(kind: TaskKind) -> &'static rune::Icon {
-    match kind {
-        TaskKind::Call => &icons::PHONE,
-        TaskKind::Email => &icons::MAIL,
-        TaskKind::Todo => &icons::TASK,
-    }
-}
-
 fn typed(s: &mut State) {
     let today = s.today();
     let x = &mut s.crm.tasks;
@@ -995,7 +904,7 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, typing: bool, tx: &mut Tx) -> boo
         return match (c, digit) {
             (Some('s'), _) => run(s, Do::Next(false), tx),
             (_, Some(n)) => {
-                let key = OUTCOMES.get((n as usize).wrapping_sub(1));
+                let key = Write::Call.outcomes().get((n as usize).wrapping_sub(1));
                 key.is_some_and(|key| run(s, Do::Outcome(key), tx))
             }
             // The list behind it takes no keys, only the ways to other places.

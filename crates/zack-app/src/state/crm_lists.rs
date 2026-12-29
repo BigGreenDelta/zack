@@ -14,7 +14,10 @@ use zack_proto::rules::{self, Order, Plan, Record, fold};
 use zack_proto::{CrmLayout, Is, Rule, RuleGroup, RuleValue, Rules, Scope, Short, Sort};
 
 pub mod entry;
-use entry::{Entry, Ground, Look, patch, picks, several};
+use super::crm_field::{
+    Choice, Unfit, cash, name as field_name, patch, read_cash, value as value_of,
+};
+use entry::{Entry, Ground, Look, picks, several, wire};
 
 /// The tabs that every team has. A saved view is a tab with its own ID.
 const ALL: &str = "all";
@@ -880,7 +883,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             let items = value_items(s, field, &all);
             let ground = s.crm_ground();
             let title = ground.find(s.crm_kind(), field);
-            let title = title.map_or("", |f| entry::field_name(&f)).to_owned();
+            let title = title.map_or("", |f| field_name(&f)).to_owned();
             let bar = format!("crm-bulk-{field}");
             let anchor = match s.crm.lists.sel.is_empty() {
                 true => row(s).unwrap_or_default(),
@@ -984,7 +987,7 @@ fn sort_menu(s: &mut State) {
             let field = ground.find(of, crm_fields::order(of));
             t!(
                 "crm_table.usual_order",
-                field = field.map_or("", |f| entry::field_name(&f))
+                field = field.map_or("", |f| field_name(&f))
             )
         }
     };
@@ -1011,7 +1014,7 @@ fn sort_menu(s: &mut State) {
         };
         items.push(MenuItem {
             glyph,
-            text: entry::field_name(&f).into(),
+            text: field_name(&f).into(),
             on: on.is_some(),
             act: act_of(Do::Sort(f.name().into_owned())),
         });
@@ -1103,7 +1106,7 @@ fn value_items(s: &State, field: &'static str, all: &[RecordId]) -> Vec<MenuItem
             }
         }
     }
-    let item = |c: entry::Choice| MenuItem {
+    let item = |c: Choice| MenuItem {
         glyph: c.glyph,
         text: c.text,
         on: now.iter().all(|n| has(&c.value, n)),
@@ -1120,7 +1123,7 @@ pub(super) fn choices(s: &State, act: &Do) -> Vec<MenuItem> {
 }
 /// The words for a change of a field.
 fn changed_words(s: &State, field: &Known, all: &[RecordId]) -> String {
-    let field = entry::field_name(field);
+    let field = field_name(field);
     match all {
         [one] => {
             let name = s.db.record_name(one).unwrap_or_default();
@@ -1167,7 +1170,7 @@ fn set(s: &mut State, field: &str, all: Vec<RecordId>, value: Value) {
         .iter()
         .map(|r| (r, new(r)))
         .filter(|(r, new)| *new != now(r))
-        .map(|(r, new)| (r.clone(), patch(&known, new)))
+        .map(|(r, new)| (r.clone(), patch(&known.name(), new)))
         .collect();
     s.save_records(msg, changes);
     follow(s);
@@ -1203,7 +1206,8 @@ fn edit(s: &mut State, id: &str, field: &str) {
     let Some(record) = list.record(&s.db, n) else {
         return;
     };
-    let entry = s.entry(&known, &record.value(known, &seen), currency_of(s, record));
+    let now = wire(&record.value(known, &seen));
+    let entry = s.entry(&known, now, currency_of(s, record));
     let on = RecordId::new(of, id);
     let new = Typing {
         was: entry.value.clone(),
@@ -1270,7 +1274,7 @@ fn take(s: &mut State, at: usize) {
     };
     cell.entry.pick(holds, value);
     cell.entry.text = TextEdit::default();
-    let new = cell.entry.value.clone();
+    let new = patch(&known.name(), cell.entry.value.clone());
     save_cell(s, &known, new);
     if several(holds) {
         // There can be more, so it stays open.
@@ -1279,7 +1283,8 @@ fn take(s: &mut State, at: usize) {
         s.crm.lists.cell = None;
     }
 }
-fn save_cell(s: &mut State, known: &Known, new: Value) {
+fn save_cell(s: &mut State, known: &Known, patch: Value) {
+    let new = value_of(&patch, &known.name()).clone();
     let Some(cell) = &mut s.crm.lists.cell else {
         return;
     };
@@ -1291,14 +1296,6 @@ fn save_cell(s: &mut State, known: &Known, new: Value) {
     if known.name() == "stage" {
         let id = new.as_str().unwrap_or_default();
         return to_stage(s, vec![on.id], id, None);
-    }
-    let mut patch = patch(known, new);
-    if known.name() == "cents"
-        && let Some(cell) = &s.crm.lists.cell
-        && let Some((_, Some(currency))) = entry::read_cash(&cell.entry.text.text)
-    {
-        // "4200 USD" says both.
-        patch["currency"] = json!(currency);
     }
     let msg = changed_words(s, known, std::slice::from_ref(&on));
     s.save_record(msg, &on, patch, seen);
@@ -1367,7 +1364,7 @@ pub(super) fn commit(s: &mut State) {
         && !ok
         && let Some(why) = cell.entry.wrong
     {
-        s.warn(why, ToastAct::None);
+        s.warn(why.says(), ToastAct::None);
     }
 }
 
@@ -1539,7 +1536,7 @@ impl State {
                     "pipeline": self.crm_pipeline().map(|p| p.is.id)});
                 for p in rest {
                     if let Some((cents, currency)) =
-                        entry::read_cash(p).filter(|_| data["cents"].is_null())
+                        read_cash(p).filter(|_| data["cents"].is_null())
                     {
                         data["cents"] = json!(cents);
                         data["currency"] = json!(currency);
@@ -1709,27 +1706,12 @@ fn longer(s: &mut State) {
     let ground = s.crm_ground();
     let entries = form_fields(s, kind).into_iter().filter_map(|name| {
         let known = ground.find(kind, &name)?;
-        let value = data[&name].clone();
-        let text = match (&*name, &value) {
-            ("companies", _) => company.clone().unwrap_or_default(),
-            ("cents", Value::Number(n)) => {
-                let cents = n.as_i64().unwrap_or(0);
-                let currency = data["currency"].as_str().unwrap_or(s.db.currency());
-                entry::cash(cents, currency)
-            }
-            ("close_on", Value::String(day)) => {
-                let day = day.parse().ok();
-                day.map_or(String::new(), |d| entry::day_words(d, s.today()))
-            }
-            (_, Value::String(text)) if !picks(known.holds()) => text.clone(),
-            _ => String::new(),
-        };
-        Some(Entry {
-            field: name,
-            text: TextEdit::new(text),
-            value,
-            ..Entry::default()
-        })
+        let currency = data["currency"].as_str().unwrap_or(s.db.currency());
+        let mut e = s.entry(&known, data[&name].clone(), currency);
+        if name == "companies" {
+            e.text = TextEdit::new(company.clone().unwrap_or_default());
+        }
+        Some(e)
     });
     let entries = entries.collect();
     s.crm.lists.form = Some(Form {
@@ -1765,16 +1747,10 @@ fn form_take(s: &mut State, n: usize, at: usize) {
         true => made(s, &known, &choice.value),
         false => choice.value,
     };
-    let words = match picks(known.holds()) {
-        true => String::new(),
-        false => {
-            let day = value.as_str().and_then(|d| d.parse().ok());
-            day.map_or(String::new(), |d| entry::day_words(d, s.today()))
-        }
-    };
+    let new = s.entry(&known, value.clone(), s.db.currency());
     if let Some(e) = s.crm.lists.form.as_mut().and_then(|f| f.entries.get_mut(n)) {
         e.pick(known.holds(), value);
-        e.text = TextEdit::new(words);
+        (e.text, e.was) = (new.text, new.was);
     }
     s.crm.focus = Some(format!("crm-form-{n}"));
 }
@@ -1786,7 +1762,7 @@ fn form_done(s: &mut State) {
     let kind = form_kind(form);
     let needed = matches!(form.what, For::Stage(_));
     let mut data = json!({});
-    let mut wrong: Vec<(usize, &'static str)> = vec![];
+    let mut wrong: Vec<(usize, Unfit)> = vec![];
     let mut to_make = vec![];
     for (n, e) in form.entries.iter().enumerate() {
         let Some(known) = ground.find(kind, &e.field) else {
@@ -1804,24 +1780,22 @@ fn form_done(s: &mut State) {
                     if !c.on {
                         e.pick(known.holds(), c.value.clone());
                     }
-                    crate::model::merge(&mut data, &patch(&known, e.value));
+                    crate::model::merge(&mut data, &patch(&known.name(), e.value));
                 }
-                None => wrong.push((n, t!("crm_table.pick_one"))),
+                None => wrong.push((n, Unfit::Pick)),
             }
             continue;
         }
         match s.typed(&known, e) {
             Err(why) => wrong.push((n, why)),
-            Ok(v) if needed && (v.is_null() || v == json!([])) => {
-                wrong.push((n, t!("crm_table.is_needed")));
+            Ok(new) => {
+                let v = value_of(&new, &known.name());
+                if needed && crm_field::is_empty(v) {
+                    wrong.push((n, Unfit::Needed));
+                } else if !v.is_null() || known.name() == "owner" {
+                    crate::model::merge(&mut data, &new);
+                }
             }
-            Ok(v) if v.is_null() && known.name() != "owner" => {}
-            Ok(v) => crate::model::merge(&mut data, &patch(&known, v)),
-        }
-        if known.name() == "cents"
-            && let Some((_, Some(currency))) = entry::read_cash(&e.text.text)
-        {
-            data["currency"] = json!(currency);
         }
     }
     if let Some(form) = &mut s.crm.lists.form
@@ -1835,7 +1809,7 @@ fn form_done(s: &mut State) {
     }
     for (_, known, name) in to_make {
         let id = made(s, &known, &name);
-        crate::model::merge(&mut data, &patch(&known, json!([id])));
+        crate::model::merge(&mut data, &patch(&known.name(), json!([id])));
     }
     let Some(form) = s.crm.lists.form.take() else {
         return;
@@ -2075,7 +2049,7 @@ pub(crate) fn rows(s: &State, all: &[RecordId]) -> Vec<actions::Row> {
     let ground = s.crm_ground();
     let named = |field| {
         let known = ground.find(of, field);
-        known.map_or(String::new(), |f| entry::field_name(&f).to_owned())
+        known.map_or(String::new(), |f| field_name(&f).to_owned())
     };
     let mut out = vec![];
     if of == CrmKind::Task {
@@ -2497,7 +2471,7 @@ impl State {
         all.collect::<Vec<_>>().join(", ")
     }
     /// What the open cell offers.
-    pub fn crm_offers(&self) -> Vec<entry::Choice> {
+    pub fn crm_offers(&self) -> Vec<Choice> {
         let ground = self.crm_ground();
         let Some(cell) = &self.crm.lists.cell else {
             return vec![];
@@ -2519,7 +2493,7 @@ impl State {
             picks(f.holds()) && (typed || e.at > 0 || !several(f.holds())) || e.at > 0
         })
     }
-    pub fn crm_form_offers(&self, n: usize) -> Vec<entry::Choice> {
+    pub fn crm_form_offers(&self, n: usize) -> Vec<Choice> {
         let ground = self.crm_ground();
         let Some((form, e)) = self
             .crm
@@ -2560,7 +2534,7 @@ impl State {
         let mut all: Vec<_> = crm_fields::all(of, &ground.fields)
             .into_iter()
             .filter(|f| f.column() && f.name() != "name" && (!board || on_cards(f)))
-            .map(|f| (f.name().into_owned(), entry::field_name(&f).to_owned()))
+            .map(|f| (f.name().into_owned(), field_name(&f).to_owned()))
             .filter(|f| q.is_empty() || fold(&f.1).contains(&q))
             .map(|(name, words)| (shown.contains(&name), name, words))
             .map(|(on, name, words)| (name, words, on))

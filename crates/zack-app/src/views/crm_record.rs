@@ -1,5 +1,6 @@
 //! The page of one contact, company or deal, and the same beside a list: what is known on the left,
 //! what happened in the middle, and what belongs to it on the right.
+use super::crm::{copy_button, stage_ring};
 use super::inspector::{DRAWER, drawer, prop_chip};
 use super::overlays::{dialog, foot, leave};
 use super::widgets::*;
@@ -10,10 +11,9 @@ use crate::model::{
     CrmKind, DealStage, Direction, Issue, Note, NoteKind, Pipeline, RecordId, StageKind, TaskKind,
 };
 use crate::state::crm::CrmAct;
-use crate::state::crm_field::{self as field, read_moment};
+use crate::state::crm_field::{self as field, kind_icon, kind_name, read_moment};
 use crate::state::crm_record::{
-    self as record, Do, Hit, Part, Seek, Sheet, Tab, Write, outcome, read_plan, stage_glyph,
-    typeable, written,
+    self as record, Do, Hit, Part, Seek, Sheet, Tab, Write, outcome, read_plan, typeable, written,
 };
 use crate::state::{Act, State, wiki_links};
 use crate::theme::Tokens;
@@ -29,22 +29,6 @@ const WIDE: f32 = 900.0;
 
 fn act(a: Do) -> Act {
     Act::Crm(CrmAct::Record(a))
-}
-fn kind_icon(kind: CrmKind) -> &'static Icon {
-    match kind {
-        CrmKind::Contact => &icons::USER,
-        CrmKind::Company => &icons::COMPANY,
-        CrmKind::Deal => &icons::DEAL,
-        CrmKind::Task => &icons::TASK,
-    }
-}
-fn kind_name(kind: CrmKind) -> &'static str {
-    match kind {
-        CrmKind::Contact => t!("contacts.contact_2"),
-        CrmKind::Company => t!("crm_rules.company"),
-        CrmKind::Deal => t!("crm_app.deal"),
-        CrmKind::Task => t!("crm_app.task"),
-    }
 }
 fn is_private(s: &State, r: &RecordId) -> bool {
     match r.kind {
@@ -220,15 +204,6 @@ pub fn peek(s: &State, r: &RecordId, room: Room) -> Option<El> {
 
 // ── The stages of a deal ───────────────────────────────────────────────────
 
-fn mark(s: &State, p: &Pipeline, stage: &DealStage) -> Option<El> {
-    let open = p.stages.iter().filter(|x| x.kind == StageKind::Open);
-    let at = open.clone().position(|x| x.id == stage.id);
-    match at.filter(|at| *at > 0) {
-        // Here there is room to say how far it is.
-        Some(at) => Some(progress_ring(&s.t, at, open.count())),
-        None => glyph(s, &stage_glyph(p, stage.id)),
-    }
-}
 /// One press moves the deal. Where the names do not fit, the stage it is in says its own.
 fn stages(s: &State, r: &RecordId, width: f32) -> Option<El> {
     let t = &s.t;
@@ -269,7 +244,7 @@ fn stages(s: &State, r: &RecordId, width: f32) -> Option<El> {
             true => e.grow(1.0).w(0.0),
             false => e.w(30.0),
         };
-        e = e.children(mark(s, p, x));
+        e = e.children(stage_ring(s, x));
         e = match named || here {
             true => e.child(cut(x.name.to_string(), META_M, ink)),
             false => e.help(x.name.to_string()),
@@ -461,31 +436,21 @@ fn input(s: &State, of: &str, label: &str, style: TextStyle) -> El {
             }
         })
 }
-/// What a press on the arrow beside a value opens.
-fn target(f: &Known, said: &str) -> Option<(&'static Icon, &'static str, String)> {
+/// What a press on a value opens: a mail, a call or a page.
+fn target(f: &Known, said: &str) -> Option<(&'static str, String)> {
     let site = |said: &str| match said.contains("://") {
         true => said.to_owned(),
         false => format!("https://{said}"),
     };
     match f.holds() {
-        Holds::Mail => Some((
-            &icons::MAIL,
-            t!("crm_app.write_mail"),
-            format!("mailto:{said}"),
-        )),
+        Holds::Mail => Some((t!("crm_app.write_mail"), format!("mailto:{said}"))),
         Holds::Phone => {
-            let number: String = said
-                .chars()
-                .filter(|c| c.is_ascii_digit() || *c == '+')
-                .collect();
-            Some((
-                &icons::PHONE,
-                t!("crm_app.call_them"),
-                format!("tel:{number}"),
-            ))
+            let digits = said.chars();
+            let digits: String = digits.filter(|c| c.is_ascii_digit() || *c == '+').collect();
+            Some((t!("crm_app.call_them"), format!("tel:{digits}")))
         }
-        Holds::Link => Some((&icons::LINK, t!("crm_app.open_link"), site(said))),
-        _ if f.name() == "domain" => Some((&icons::LINK, t!("crm_app.open_link"), site(said))),
+        Holds::Link => Some((t!("crm_app.open_link"), site(said))),
+        _ if f.name() == "domain" => Some((t!("crm_app.open_link"), site(said))),
         _ => None,
     }
 }
@@ -540,6 +505,22 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
         _ if f.holds() == Holds::Long || !typeable(f) => para(&*said, BODY, t.ink),
         _ => cut(&*said, num(BODY), t.ink).help_when_truncated(&*said),
     };
+    let goes = target(f, &said).filter(|_| !empty);
+    // A press on the words opens them, one beside them changes them.
+    let words = match &goes {
+        Some((name, to)) => {
+            // An address breaks before its "@", so both halves can be read.
+            let shown = said.replace('@', "\u{200b}@");
+            let words = para(shown, num(BODY), t.ink).group_color(t.accent.ink);
+            let e = row().key(format!("go-{key}")).radius(4.0).hover_group();
+            let e = e.child(words.min_w(0.0)).role("link").help(*name);
+            let e = e.label(format!("{name}: {said}"));
+            let open = Act::OpenUrl(to.clone());
+            let e = focusable(e.on_press(on(open)), t).min_w(0.0).shrink();
+            row().child(e)
+        }
+        None => words,
+    };
     e = e.child(words.grow(1.0).min_w(0.0)).label(t!(
         "crm_app.change",
         field = label,
@@ -556,10 +537,13 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
         .items_center()
         .hover_group()
         .child(e);
-    if let Some((icon, name, to)) = target(f, &said).filter(|_| !empty) {
-        // Small, so that a whole phone number fits beside it.
-        let open = icon_button(t, icon, name, Act::OpenUrl(to)).size(24.0, 24.0);
-        line = line.child(open.key(format!("go-{key}")).group_opacity(0.0, 1.0));
+    if goes.is_some() {
+        // It lies over the end of the line, so an address has all of the room.
+        let copy = copy_button(t, said)
+            .fill(t.panel_solid)
+            .key(format!("copy-{key}"))
+            .group_opacity(0.0, 1.0);
+        line = line.child(copy.pin(None, Some(2.0), Some(0.0), None));
     }
     head(line)
 }
@@ -1233,25 +1217,27 @@ fn linked(s: &State, r: &RecordId, main: bool) -> El {
         }
         CrmKind::Deal => {
             if let Some(d) = s.db.deal(&r.id) {
-                let p = s.db.pipeline(&d.pipeline);
-                let stage = s.db.deal_stage(d);
-                if let Some((p, stage)) = p.zip(stage) {
-                    mark_ = mark(s, p, stage).unwrap_or(mark_);
+                if let Some(stage) = s.db.deal_stage(d) {
+                    mark_ = stage_ring(s, stage).unwrap_or(mark_);
                     under = stage.name.to_string();
                 }
                 // Below the name: the deals of one company often begin with the same words.
                 if let Some(cents) = d.cents {
-                    under = format!("{} · {under}", field::amount(cents, &d.currency));
+                    under = format!("{} · {under}", field::cash(cents, &d.currency));
                 }
             }
         }
         CrmKind::Task => {}
     }
     let mut words = col().grow(1.0).min_w(0.0);
-    let mut line = row()
-        .gap(6.0)
-        .items_center()
-        .child(cut(name, MEDIUM, t.ink).min_w(0.0).shrink());
+    // The deals of one company begin with the same words, so the end of a name has to be seen.
+    let mut line = row().gap(6.0).items_start().child(
+        para(name, MEDIUM, t.ink)
+            .max_lines(2)
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0),
+    );
     if main {
         line = line.child(tag(t, t!("crm_app.main_one")));
     }

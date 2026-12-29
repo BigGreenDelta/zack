@@ -133,6 +133,8 @@ pub enum Glyph {
     Icon(&'static Icon),
     Ring(St),
     Stage(Stage),
+    /// How far something is, in percent.
+    Far(u8),
     Prio(u8),
     Badge(String),
     Bead(Bead),

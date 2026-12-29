@@ -362,6 +362,7 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
         Glyph::Icon(i) => ic(i, 16.0, t.ink3),
         Glyph::Ring(st) => ring(t, *st),
         Glyph::Stage(x) => stage_mark(t, *x),
+        Glyph::Far(n) => progress_ring(t, (*n).into(), 100),
         Glyph::Prio(p) => prio(t, *p),
         Glyph::Badge(w) => badge(s, w),
         Glyph::Bead(b) => bead16(t, *b),

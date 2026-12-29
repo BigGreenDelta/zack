@@ -1,10 +1,12 @@
 //! Two records that are the same. The pairs that look alike, both beside each other with what the one
 //! that stays will look like, one button, and a way back.
 use super::Room;
+use super::crm::callout;
 use super::widgets::*;
 use crate::icons;
 use crate::model::{CrmKind, Db, RecordId};
 use crate::state::crm::CrmAct;
+use crate::state::crm_field::{cash, kind_icon};
 use crate::state::crm_merge::Sheet;
 use crate::state::crm_merge::{Do, Pair, Why, choices, compare, does, moving, ready};
 use crate::state::{Act, State};
@@ -14,14 +16,6 @@ use rune::{Color, El, TextStyle, col, row, text_input};
 const NARROW: f32 = 640.0;
 const WIDTH: f32 = 920.0;
 
-fn glyph(kind: CrmKind) -> &'static rune::Icon {
-    match kind {
-        CrmKind::Contact => &icons::USERS,
-        CrmKind::Company => &icons::COMPANY,
-        CrmKind::Deal => &icons::DEAL,
-        CrmKind::Task => &icons::TASK,
-    }
-}
 /// The second word about a record, which tells two of one name apart.
 fn about(db: &Db, r: &RecordId) -> String {
     let id = &r.id;
@@ -36,7 +30,7 @@ fn about(db: &Db, r: &RecordId) -> String {
             both.cloned().collect::<Vec<_>>().join(" · ")
         }),
         CrmKind::Deal => db.deal(id).map_or(String::new(), |d| {
-            let cents = d.cents.map(|c| crate::state::time::money(c, &d.currency));
+            let cents = d.cents.map(|c| cash(c, &d.currency));
             cents.unwrap_or_default()
         }),
         CrmKind::Task => String::new(),
@@ -87,20 +81,9 @@ pub fn view(s: &State, room: Room) -> El {
         );
         tools.push(back.key("merge-back"));
     }
-    let failed = here.failed.clone().map(|why| {
-        row()
-            .key("merge-failed")
-            .px(12.0)
-            .py(8.0)
-            .gap(10.0)
-            .items_center()
-            .radius(8.0)
-            .border(1.0, t.line2)
-            .fill(t.field)
-            .child(ic(&icons::WARN, 14.0, t.needs.ink))
-            .child(para(why, BODY, t.ink).grow(1.0).w(0.0).min_w(0.0))
-            .role("status")
-    });
+    let warn = || ic(&icons::WARN, 14.0, t.needs.ink);
+    let failed = here.failed.as_ref();
+    let failed = failed.map(|why| callout(t, warn(), why, None).key("merge-failed"));
     let body = match (&here.first, &here.other) {
         (Some(a), Some(b)) => both(s, a, b, narrow),
         (Some(a), None) => find(s, a, narrow),
@@ -156,23 +139,9 @@ fn done(s: &State) -> Vec<El> {
         )
         .key("merge-undo")
     });
-    vec![
-        row()
-            .key("merge-done")
-            .px(12.0)
-            .py(8.0)
-            .gap(10.0)
-            .items_center()
-            .flex_wrap()
-            .radius(8.0)
-            .border(1.0, t.line2)
-            .fill(t.field)
-            .child(ic(&icons::TICK, 14.0, t.done.glyph))
-            .child(para(words, BODY, t.ink).grow(1.0).min_w(200.0).w(0.0))
-            .child(open)
-            .children(undo)
-            .role("status"),
-    ]
+    let icon = ic(&icons::TICK, 14.0, t.done.glyph);
+    let more = std::iter::once(open).chain(undo);
+    vec![callout(t, icon, &words, more).key("merge-done")]
 }
 
 fn why(why: &Why) -> String {
@@ -217,7 +186,7 @@ fn pair(s: &State, n: usize, p: &Pair, narrow: bool) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .hover_fill(t.hover)
         .held(t.pressed)
-        .child(ic(glyph(p.a.kind), 14.0, t.ink3))
+        .child(ic(kind_icon(p.a.kind), 14.0, t.ink3))
         .children(two)
         .children((!narrow).then(|| row().w(220.0).child(cut(&reason, META, t.ink2))))
         .child(ic(&icons::RIGHT, 12.0, t.ink3))
@@ -295,7 +264,7 @@ fn find(s: &State, first: &RecordId, narrow: bool) -> Vec<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .hover_fill(t.hover)
             .held(t.pressed)
-            .child(ic(glyph(r.kind), 14.0, t.ink3))
+            .child(ic(kind_icon(r.kind), 14.0, t.ink3))
             .children(both)
             .role("button")
             .label(format!("{words}, {sub}"))
