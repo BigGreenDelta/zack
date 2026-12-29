@@ -1139,8 +1139,8 @@ pub enum Reply {
     },
     Approve {},
     Reject {},
-    /// Yes to what a question asks to open, or to the one call it asks for. A service opens as a whole. Of a folder only what
-    /// stands in `parts` does.
+    /// Yes to what a question asks to open, or to the one call it asks for. A service opens as a
+    /// whole. Of a folder only what stands in `parts` does.
     Allow {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 40))]
