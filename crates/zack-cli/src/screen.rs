@@ -12,7 +12,7 @@ use crate::{
     error::{Error, Result},
     os,
     profile::Store,
-    road::{listener, person},
+    road::{self, listener, person},
 };
 use desk::{Word, Yes};
 use serde_json::{Value, json};
@@ -278,18 +278,10 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                 "{} on {} wants to use the screen of {place}:\n\n    {}\n\nIt sees everything that is open there.\n\nEnter: it may look, for {hours} h.\na and Enter: it may look and act, for {hours} h.\nn and Enter: no.",
                 turn.agent, turn.from, turn.job
             ))?;
-            let mut typed = BufReader::new(tokio::io::stdin()).lines();
-            let yes = loop {
-                let line = typed.next_line().await.ok().flatten();
-                break match line.as_deref().map(str::trim) {
-                    Some("") => Some(Yes { act: false, hours }),
-                    Some("a" | "A") => Some(Yes { act: true, hours }),
-                    Some("n" | "N") | None => None,
-                    Some(_) => {
-                        print_line("Enter, a or n?")?;
-                        continue;
-                    }
-                };
+            let yes = match road::answer(&["", "a", "n"]).await {
+                Some("") => Some(Yes { act: false, hours }),
+                Some("a") => Some(Yes { act: true, hours }),
+                _ => None,
             };
             answer(store, id, exe, on.as_deref(), turn.id, yes).await?;
             print_line(match yes {

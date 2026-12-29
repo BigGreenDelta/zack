@@ -16,6 +16,7 @@ pub mod menu;
 pub mod moving;
 pub mod notify;
 mod owned;
+pub mod terminal;
 mod tidy;
 pub mod update;
 pub mod window;

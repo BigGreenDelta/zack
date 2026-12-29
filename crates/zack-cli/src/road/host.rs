@@ -14,11 +14,77 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+/// What to run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Run {
+    /// Something for the shell, as `ssh` sends it.
+    Line(String),
+    /// A program with its arguments, from `zack on`. Each system has rules of its own for one line, and
+    /// PowerShell changes the bytes that go through it.
+    Words(Vec<String>),
+}
+impl Run {
+    const WORDS: &str = "zack-words ";
+    pub fn words(all: &[String]) -> String {
+        format!("{}{}", Self::WORDS, serde_json::json!(all))
+    }
+    pub fn read(line: &str) -> Self {
+        let words = line.strip_prefix(Self::WORDS);
+        let words = words.and_then(|words| serde_json::from_str::<Vec<String>>(words).ok());
+        match words.filter(|words| !words.is_empty()) {
+            Some(words) => Self::Words(words),
+            None => Self::Line(line.into()),
+        }
+    }
+    /// The program and its arguments.
+    fn parts(&self, shell: &OsString) -> (OsString, Vec<OsString>) {
+        let line = match self {
+            Self::Line(line) => line.clone(),
+            Self::Words(words) => {
+                if cfg!(windows)
+                    && let Some(program) = found(&words[0])
+                {
+                    return (program.into(), words[1..].iter().map(Into::into).collect());
+                }
+                let words: Vec<_> = words
+                    .iter()
+                    .map(|word| quoted(word, cfg!(windows)))
+                    .collect();
+                // PowerShell takes a word with quotes for a text and not for a program.
+                format!(
+                    "{}{}",
+                    if cfg!(windows) { "& " } else { "" },
+                    words.join(" ")
+                )
+            }
+        };
+        (shell.clone(), os::shell_line(&line))
+    }
+}
+/// The program with this name, here or beside this `zack`.
+fn found(name: &str) -> Option<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()?
+        .with_file_name(format!("{name}.exe"));
+    [os::program(name), beside]
+        .into_iter()
+        .find(|file| os::runnable(file))
+}
+/// One word for the shell.
+fn quoted(word: &str, powershell: bool) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./=:+".contains(&b);
+    match (!word.is_empty() && word.bytes().all(plain), powershell) {
+        (true, _) => word.into(),
+        (false, true) => format!("'{}'", word.replace('\'', "''")),
+        (false, false) => format!("'{}'", word.replace('\'', "'\\''")),
+    }
+}
+
 /// What a visitor asks for.
 #[derive(Default)]
 pub struct Start {
     /// Without one it is the shell of the user.
-    pub command: Option<String>,
+    pub run: Option<Run>,
     pub terminal: Option<Terminal>,
     pub env: Vec<(String, String)>,
 }
@@ -68,12 +134,13 @@ pub struct Shell;
 impl Host for Shell {
     fn start(&self, what: Start) -> io::Result<Work> {
         match what.terminal {
-            Some(terminal) => in_terminal(what.command, what.env, &terminal),
-            None => alone(what.command, what.env),
+            Some(terminal) => in_terminal(what.run, what.env, &terminal),
+            None => alone(what.run, what.env),
         }
     }
     fn files(&self) -> Option<String> {
-        const PLACES: [&str; 5] = [
+        const PLACES: [&str; 6] = [
+            "C:/Windows/System32/OpenSSH/sftp-server.exe",
             "/usr/lib/openssh/sftp-server",
             "/usr/libexec/openssh/sftp-server",
             "/usr/libexec/sftp-server",
@@ -110,13 +177,6 @@ impl End {
     }
 }
 
-fn command(shell: &OsString, line: Option<&str>) -> Command {
-    let mut command = Command::new(shell);
-    if let Some(line) = line {
-        command.args(os::shell_line(line));
-    }
-    command
-}
 /// The environment of a new sign-in, and nothing of what the listener was started with.
 fn surroundings(env: Vec<(String, String)>) -> Vec<(OsString, OsString)> {
     let mut clean = Command::new("env");
@@ -156,7 +216,7 @@ fn surroundings(env: Vec<(String, String)>) -> Vec<(OsString, OsString)> {
 }
 
 fn in_terminal(
-    line: Option<String>,
+    run: Option<Run>,
     env: Vec<(String, String)>,
     terminal: &Terminal,
 ) -> io::Result<Work> {
@@ -164,13 +224,14 @@ fn in_terminal(
     let pair = native_pty_system().openpty(size(terminal.size));
     let pair = pair.map_err(|e| failed(e.into()))?;
     let shell = os::shell();
-    let mut builder = match &line {
+    let mut builder = match &run {
         // A name with a dash before it makes it a shell of a sign-in.
         None if cfg!(unix) => CommandBuilder::new_default_prog(),
         None => CommandBuilder::new(&shell),
-        Some(line) => {
-            let mut builder = CommandBuilder::new(&shell);
-            builder.args(os::shell_line(line));
+        Some(run) => {
+            let (program, args) = run.parts(&shell);
+            let mut builder = CommandBuilder::new(program);
+            builder.args(args);
             builder
         }
     };
@@ -259,9 +320,12 @@ fn write_all(mut to: impl Write, mut typed: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
-fn alone(line: Option<String>, env: Vec<(String, String)>) -> io::Result<Work> {
+fn alone(run: Option<Run>, env: Vec<(String, String)>) -> io::Result<Work> {
     let shell = os::shell();
-    let mut command = command(&shell, line.as_deref());
+    let parts = run.map(|run| run.parts(&shell));
+    let (program, args) = parts.unwrap_or_else(|| (shell.clone(), vec![]));
+    let mut command = Command::new(program);
+    command.args(args);
     command.env_clear().envs(surroundings(env));
     command.env("SHELL", &shell);
     if let Some(home) = os::home() {
@@ -313,6 +377,32 @@ async fn pass(
     while let Ok(n @ 1..) = from.read(&mut part).await {
         if said.send(kind(part[..n].to_vec())).await.is_err() {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn words_stay_words_in_the_other_shell() {
+        for (word, unix, powershell) in [
+            ("ls", "ls", "ls"),
+            ("a b", "'a b'", "'a b'"),
+            ("it's", "'it'\\''s'", "'it''s'"),
+            ("", "''", "''"),
+            ("$HOME", "'$HOME'", "'$HOME'"),
+            ("a,b", "'a,b'", "'a,b'"),
+        ] {
+            assert_eq!(
+                [quoted(word, false), quoted(word, true)],
+                [unix, powershell]
+            );
+        }
+        let words = ["printf", "%s", "a  \"b\""].map(str::to_owned);
+        assert_eq!(Run::read(&Run::words(&words)), Run::Words(words.into()));
+        for line in ["ls -la", "zack-words", "zack-words []", "zack-words x"] {
+            assert_eq!(Run::read(line), Run::Line(line.into()));
         }
     }
 }

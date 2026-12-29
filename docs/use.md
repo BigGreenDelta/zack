@@ -123,7 +123,7 @@ On a computer that is connected to Zack, open a terminal and run:
 zack computer add
 ```
 
-Paste the line that it prints into a terminal on the other computer. Both show the same number. If it is the same, press Enter. From then on this works, wherever the two are:
+Paste the line that it prints into a terminal on the other computer. Both show the same number. If it is the same, press Enter on both. From then on this works, wherever the two are:
 
 ```sh
 ssh web-2.zack

@@ -9,7 +9,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 const DRIVER: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
 note = open(__file__ + ".log", "a", buffering=1)
-note.write(json.dumps({"pid": os.getpid(), "args": sys.argv[1:], "env": sorted(k for k in os.environ if k.startswith("ZACK_"))}) + "\n")
+note.write(json.dumps({"pid": os.getpid(), "args": sys.argv[1:], "env": sorted(k for k in os.environ if k.startswith("ZACK_"))}) + "\r")
 field = ""
 for line in sys.stdin:
     m = json.loads(line)
@@ -19,7 +19,7 @@ for line in sys.stdin:
         r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "stand-in", "version": "0"}}
     else:
         call = m["params"]
-        note.write(json.dumps(call) + "\n")
+        note.write(json.dumps(call) + "\r")
         a = call["arguments"]
         for act in a.get("actions", []):
             field = act.get("type", {}).get("value", field)
@@ -128,29 +128,30 @@ impl Computer {
         follow(self.listener.stderr.take().unwrap(), self.log.clone());
         self.is_up().await;
     }
-    /// A person at a terminal of this computer.
+    /// A person at a terminal of this computer, who presses this once the card is there.
     async fn person(&self, line: &str, keys: &str) -> String {
-        let mut child = self.terminal(line).await.spawn().unwrap();
-        let mut input = child.stdin.take().unwrap();
-        let log = Log::default();
-        follow(child.stdout.take().unwrap(), log.clone());
+        self.person_with(line, keys, &[]).await
+    }
+    async fn person_with(&self, line: &str, keys: &str, env: &[(&str, &str)]) -> String {
+        let args: Vec<&str> = line.split(' ').collect();
+        let mut command = self.cli.command(&args).await;
+        command.envs(env.iter().copied());
+        let (mut terminal, screen) = Terminal::start(&command);
         if !keys.is_empty() {
-            seen(&log, "the card", |log| {
-                log.contains("n and Enter: no.").then_some(())
+            seen(&screen, "the card", |screen| {
+                screen.contains("n and Enter: no.").then_some(())
             })
             .await;
-            input.write_all(keys.as_bytes()).await.unwrap();
+            terminal.press(keys);
         }
-        let _ = tokio::time::timeout(Duration::from_secs(60), child.wait()).await;
-        let said = log.lock().unwrap().clone();
+        terminal.success().await;
+        // The last words are read a moment after the end.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let said = screen.lock().unwrap().clone();
         said
     }
-    async fn turns_on(&self, driver: &str) {
-        let mut command = self.terminal("screen on").await;
-        command.env("ZACK_TEST_SCREEN_DRIVER", driver);
-        command.env("DISPLAY", ":0");
-        let done = command.output().await.unwrap();
-        let said = show(&done.stdout);
+    async fn turns_on(&self, env: &[(&str, &str)]) {
+        let said = self.person_with("screen on", "", env).await;
         assert!(said.contains("may ask for the screen"), "{said}");
     }
 }
@@ -182,7 +183,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     // An agent has no terminal.
     let no = b.cli.run(&["screen", "on"], "").await;
     assert!(show(&no.stderr).contains("Only a person can"));
-    b.turns_on(driver).await;
+    b.turns_on(&env).await;
     agent.until("b", "free").await;
 
     // The person at the first computer lets it look, and nothing else.
@@ -192,7 +193,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         .await;
     seen_in_list(&a, "asks for it").await;
     assert_eq!(reached(), "", "nothing runs before the yes");
-    let card = a.person("screen allow b", "\n").await;
+    let card = a.person("screen allow b", "\r").await;
     assert!(
         card.contains(job) && card.contains("test-agent") && card.contains("may look there now"),
         "{card}"
@@ -244,7 +245,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         list.contains(job) && !list.contains("Read the open letter"),
         "{list}"
     );
-    let card = a.person("screen allow b", "\n").await;
+    let card = a.person("screen allow b", "\r").await;
     assert!(card.contains("may look there now"), "{card}");
     assert_eq!(words(&agent.answer().await), "7 Editor");
     let started = reached();
@@ -281,7 +282,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         .send("tools/call", Agent::call("b", job, "apps", &json!({})))
         .await;
     seen_in_list(&a, "asks for it").await;
-    let card = a.person("screen allow b --hours 8", "a\n").await;
+    let card = a.person("screen allow b --hours 8", "a\r").await;
     assert!(card.contains("may act there now"), "{card}");
     assert_eq!(words(&agent.answer().await), "7 Editor");
     let typed = json!({"view":1,"actions":[{"type":{"row":0,"value":"Dear Ada"}}]});
@@ -363,7 +364,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     );
 
     // From one that may not come here an agent can ask. Only somebody here says yes.
-    a.turns_on(driver).await;
+    a.turns_on(&env).await;
     let mut other = Agent::of(&b).await;
     let name = a.name();
     other.until(&name, "free").await;
@@ -374,7 +375,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         )
         .await;
     seen_in_list(&b, "asks for it").await;
-    let no = b.person(&format!("screen allow {name}"), "a\n").await;
+    let no = b.person(&format!("screen allow {name}"), "a\r").await;
     assert!(no.contains("Say yes on that computer itself"), "{no}");
     a.says(&["screen", "no"]).await;
     let over = other.answer().await;
@@ -468,10 +469,7 @@ async fn a_real_program_is_used_over_the_road() {
         .collect();
     let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, &**v)).collect();
     b.with_screen(&stack, &env).await;
-    let mut on = b.terminal("screen on").await;
-    on.envs(env.iter().copied());
-    let on = show(&on.output().await.unwrap().stdout);
-    assert!(on.contains("may ask for the screen"), "{on}");
+    b.turns_on(&env).await;
     let mut agent = Agent::of(&a).await;
     agent.until("b", "free").await;
 
@@ -481,7 +479,7 @@ async fn a_real_program_is_used_over_the_road() {
         .send("tools/call", Agent::call("b", job, "apps", &launch))
         .await;
     seen_in_list(&a, "asks for it").await;
-    let card = a.person("screen allow b", "a\n").await;
+    let card = a.person("screen allow b", "a\r").await;
     assert!(card.contains("may act there now"), "{card}");
     println!("opened: {}", words(&agent.answer().await));
     let line = "Zack was here over the road";

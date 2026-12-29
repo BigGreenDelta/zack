@@ -11,7 +11,7 @@ A connection from one computer to another needs all of these at the same moment.
 
 | Consent | Given by | Where it is kept |
 |---|---|---|
-| This computer is mine | a person at a computer that already is, after both screens show the same number | the signature of that computer over the new key, name and system. Every computer checks it, the server only passes it on |
+| This computer is mine | a person at a computer that already is and at the new one, after both screens show the same number | the signature of that computer over the new key, name and system. Every computer checks it, the server only passes it on |
 | It may come to the others | the same person, with the same Enter. **Off** unless they press `b` | in what is signed |
 | This one may come here | a person at the computer that is to be reached: `zack computer allow <name>` | on that computer only |
 | This computer is open | a person at that computer: `zack computer close`, `zack computer open` | on that computer only |
@@ -20,7 +20,8 @@ A connection from one computer to another needs all of these at the same moment.
 **The server can remove, never add.** It can also ask a computer to close. It cannot open one, and no computer
 signs because a page says so. So the phone lists, closes and removes, and does not add.
 
-An agent cannot say yes: `add`, `open` and `allow` need a person at a terminal. That is a fence and no wall. On one user account nobody can tell a person from a program that makes itself a terminal.
+An agent cannot say yes: `add`, `open` and `allow` need a person at a terminal. That is a fence and no wall. On
+one user account nobody can tell a person from a program that makes itself a terminal.
 
 ## Adding a computer
 
@@ -30,8 +31,10 @@ An agent cannot say yes: `add`, `open` and `allow` need a person at a terminal. 
 2. The new computer installs Zack and uses the code. It is signed in as the same agent, without any right.
 3. It calls the first one over the relay. Both prove by a MAC over both keys that they have the key of the
    line. Then both show six digits made from both keys and a random part of each.
-4. The person compares them and presses Enter. The first computer signs, and only now the new one has the
-   rights of the sign-in that let it in. It gets the keys that the first one knows, and those that were removed.
+4. The person compares them and presses Enter on both. Only then the first computer signs, and only now the new
+   one has the rights of the sign-in that let it in. It gets the keys that the first one knows, and those that
+   were removed. With `zack computer add <where>` the person got there with their own `ssh` and sees both
+   numbers on the first computer, so one Enter there is enough.
 5. All others accept it, because a key that they know and that may come to them has signed it.
 
 ## Threats
@@ -40,7 +43,7 @@ An agent cannot say yes: `add`, `open` and `allow` need a person at a terminal. 
 |---|---|---|
 | A stolen server adds its own key | A computer opens only to a key with a signature that leads to one it knows. The first ones came to it directly. | The server can hide, delay and turn off. |
 | A stolen server changes the install script of a real line | Nothing. That script runs on the new computer. | The new computer is lost. It reaches no other one, unless the person pressed `b`. |
-| Somebody else uses the line first | The number is not on the screen of the new computer. Without Enter nothing is opened. | A person who does not compare. |
+| Somebody else uses the line first | The number is not on the screen of the new computer. Without Enter on both nothing is opened. | A person who does not compare. |
 | One computer is broken into and becomes the way to all others | A new one does not come to the others. One that may not do so cannot give it to a further one. | One with `b` reaches all that are open, and can add more. |
 | It ends in a root shell | It runs as the user who pasted the line. The number and the list say "as root". | Whoever pastes as root gets root. |
 | A removed computer comes back | It is signed out and thrown off the relay. Every computer keeps its key as removed, so an old backup of the server does not bring it back. What it signs from then on counts nowhere. | A computer that was off since then, together with a stolen server that hides the removal. |
@@ -80,8 +83,8 @@ reads the one before it.
 
 - All traffic goes through the server. `scp` and `sftp` need the program `sftp-server` over there. `ssh -L`
   reaches only that computer itself. There is no address for a page over there.
-- An update of Zack restarts the listener, and that ends open shells. `zack computer update web-2` goes on by itself
-  over there. If the new listener is not back at the server within a minute, the old program returns.
+- An update of Zack restarts the listener, and that ends open shells. `zack computer update web-2` goes on by
+  itself over there. If the new listener is not back at the server within a minute, the old program returns.
 - After a restart Linux needs lingering, which the join switches on or says why not. Mac and Windows need
   somebody to sign in. On Windows a visit gets PowerShell.
 - A proxy is used if `HTTPS_PROXY` names it. The settings of the system are not read.
