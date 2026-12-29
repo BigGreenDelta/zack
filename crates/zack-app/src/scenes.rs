@@ -1631,8 +1631,9 @@ pub static SCENES: &[Scene] = &[
         records(s, Screen::Companies, [by, List::TabMenu])
     }),
     ("crm-list-name", |s| {
-        let mine = |v: &&std::sync::Arc<model::Rec<zack_proto::CrmView>>| v.of == CrmKind::Company;
-        let view = s.db.crm_views.iter().find(mine).map(|v| v.id.clone());
+        let mut all = s.db.crm_views.iter();
+        let view = all.find(|v| v.of == CrmKind::Company);
+        let view = view.map(|v| v.id.clone());
         let view = view.unwrap_or_default();
         records(s, Screen::Companies, [List::NameView(view)]);
     }),
