@@ -704,6 +704,9 @@ async fn receipt_of(
 }
 
 async fn hide_parent(tx: &mut Tx<'_>, viewer: &Viewer, issue: &mut Issue) -> Result<(), ErrorCode> {
+    if issue.about.is_some() {
+        check_customer(tx, viewer, "issue", &json(issue)?).await?;
+    }
     if let Some(parent) = issue.parent
         && concealed(tx, viewer, &object("issue", parent)).await?
     {
@@ -711,6 +714,24 @@ async fn hide_parent(tx: &mut Tx<'_>, viewer: &Viewer, issue: &mut Issue) -> Res
     }
     Ok(())
 }
+/// Check even links that have since been detached from this record.
+async fn check_customer(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    kind: &str,
+    value: &serde_json::Value,
+) -> Result<(), ErrorCode> {
+    let mut ids = crate::sync::customer_links(kind, value);
+    ids.push((kind.to_owned(), unjson(value["id"].clone())?));
+    if crate::access::standings(tx, viewer, &ids)
+        .await?
+        .contains(&crate::access::Standing::Hidden)
+    {
+        return Err(NotFound);
+    }
+    Ok(())
+}
+
 /// A stored answer as its caller may read it today. The subjects were checked already. This looks
 /// at what the answer mentions besides them. Every operation is named, so a new one does not compile
 /// until somebody decided what a replay of it shows.
@@ -805,6 +826,7 @@ async fn replayed(
         Input::KeyGrant(_) => json(&crate::requests::masked(tx, viewer, unjson(result)?).await?),
         // The next step of a contact has its own rights, and they may have narrowed since.
         Input::ContactSave(_) => {
+            check_customer(tx,viewer,"contact",&result).await?;
             let mut contact: Contact = unjson(result)?;
             if let Some(next) = contact.next
                 && concealed(tx, viewer, &object("issue", next)).await?
@@ -845,14 +867,28 @@ async fn replayed(
             }
             json(&fact)
         }
+        Input::NoteSave(_) | Input::CompanySave(_) | Input::DealSave(_) => {
+            let kind=match input {
+                Input::NoteSave(_)=>"contact_note",
+                Input::CompanySave(_)=>"company",
+                _=>"deal",
+            };
+            check_customer(tx,viewer,kind,&result).await?;
+            Ok(result)
+        }
+        Input::CrmSave(_) | Input::CrmMerge(_) => {
+            let mut result=result;
+            for (field,kind) in [("contact","contact"),("company","company"),("deal","deal"),("view","crm_view")] {
+                if result[field].is_object(){check_customer(tx,viewer,kind,&result[field]).await?;}
+            }
+            if let Some(next)=result.pointer("/contact/next").and_then(|v|v.as_str())
+                && concealed(tx,viewer,&object("issue",next.parse().map_err(|_|Unavailable)?)).await? {
+                result["contact"].as_object_mut().ok_or(Unavailable)?.remove("next");
+            }
+            Ok(result)
+        }
         // These answer with the subject alone, which was checked, and with what everybody may know.
-        // A shared customer names nothing private, see `crm`.
-        Input::NoteSave(_)
-        | Input::CompanySave(_)
-        | Input::DealSave(_)
-        | Input::CrmSave(_)
-        | Input::CrmMerge(_)
-        | Input::CrmImport(_)
+        Input::CrmImport(_)
         | Input::ProjectSave(_)
         | Input::MilestoneSave(_)
         | Input::CycleSave(_)

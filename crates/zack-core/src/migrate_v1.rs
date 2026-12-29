@@ -1038,6 +1038,7 @@ impl Mapper<'_> {
         for (n, text) in texts.into_iter().enumerate() {
             let mut row = row.clone();
             row["text"] = json!(text);
+            row["contacts"] = json!([row["contact_id"]]);
             let mut name = id.to_string();
             if n > 0 {
                 name = format!("{name}#{}", n + 1);
@@ -2047,7 +2048,6 @@ async fn put(
 /// Bring what was written into the search and the graph.
 async fn find(tx: &mut crate::Tx<'_>, workspace: Id, items: &[Item]) -> Result<(), String> {
     // Links resolve against everything that came over, so the index is built last.
-    let mut told = HashSet::new();
     for item in items {
         let kind = match item.table {
             "actors" => EntityKind::Actor,
@@ -2056,19 +2056,13 @@ async fn find(tx: &mut crate::Tx<'_>, workspace: Id, items: &[Item]) -> Result<(
             "comments" => EntityKind::Comment,
             "pages" => EntityKind::Page,
             "memory_facts" => EntityKind::Fact,
-            "contacts" | "contact_notes" => EntityKind::Contact,
+            "contacts" => EntityKind::Contact,
+            "contact_notes" => EntityKind::ContactNote,
             _ => continue,
         };
-        let Ref::Object { mut id, .. } = item.target else {
+        let Ref::Object { id, .. } = item.target else {
             continue;
         };
-        // A contact is found by its notes and links what they mention. They may arrive after it.
-        if kind == EntityKind::Contact {
-            id = uuid(&item.row, "contact_id").unwrap_or(id);
-            if !told.insert(id) {
-                continue;
-            }
-        }
         match zack_memory::index::refresh(tx, workspace, kind, id).await {
             // Archived records stay out of search.
             Ok(_) | Err(ErrorCode::NotFound) => {}

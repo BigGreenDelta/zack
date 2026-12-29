@@ -506,7 +506,13 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 ],
             ),
             (
-                &["issue.", "proposal.", "row.issue", "row.proposal"],
+                &[
+                    "issue.",
+                    "proposal.",
+                    "page.save",
+                    "row.issue",
+                    "row.proposal",
+                ],
                 &["about", "task", "due_time"],
             ),
         ],
@@ -545,22 +551,43 @@ pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
 }
 /// Whether a program from before the CRM can read this record at all. For it every contact has a
 /// project, and a note is about a contact and is a note or a meeting.
+fn crm_only(kind: &str) -> bool {
+    matches!(
+        kind,
+        "company" | "deal" | "crm_pipeline" | "crm_field" | "crm_view" | "crm_settings"
+    )
+}
 fn was_there(kind: &str, data: &serde_json::Value) -> bool {
     match kind {
-        "contact" => data.get("project").is_some(),
+        "contact" => data["project"].is_string(),
         "contact_note" => {
-            data.get("contact").is_some() && matches!(data["kind"].as_str(), Some("note" | "meeting"))
+            data["contact"].is_string() && matches!(data["kind"].as_str(), Some("note" | "meeting"))
         }
-        _ => true,
+        _ => !crm_only(kind),
     }
 }
 /// Leaves out of an answer what its reader did not name. `place` is the operation, or `row.` and
 /// the kind of the record.
 pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
+    if place == "search"
+        && !names(known, NEWEST)
+        && let Some(hits) = answer.get_mut("items").and_then(|v| v.as_array_mut())
+    {
+        hits.retain(|hit| {
+            [&hit["source"]["ref"], &hit["source_ref"]].iter().all(|r| {
+                r.as_str()
+                    .and_then(|s| s.split_once(':'))
+                    .is_none_or(|(kind, _)| !crm_only(kind) && kind != "contact_note")
+            })
+        });
+    }
     let items = answer.get_mut("items").and_then(|i| i.as_array_mut());
     if let Some(items) = items.filter(|_| place == "contact.list" && !names(known, NEWEST)) {
         items.retain(|item| was_there("contact", &item["contact"]));
-        for notes in items.iter_mut().filter_map(|i| i.pointer_mut("/notes/items")) {
+        for notes in items
+            .iter_mut()
+            .filter_map(|i| i.pointer_mut("/notes/items"))
+        {
             let notes = notes.as_array_mut().into_iter();
             notes.for_each(|all| all.retain(|note| was_there("contact_note", note)));
         }
@@ -604,7 +631,16 @@ pub fn leave_out_of_page(known: &str, page: &mut serde_json::Value) {
     let frames = page.get_mut("frames").and_then(Value::as_array_mut);
     for frame in frames.into_iter().flatten() {
         let changes = frame.get_mut("changes").and_then(Value::as_array_mut);
-        for change in changes.into_iter().flatten() {
+        let Some(changes) = changes else { continue };
+        if old {
+            changes.retain(|c| {
+                let kind = c.get("row").unwrap_or(c)["kind"]
+                    .as_str()
+                    .unwrap_or_default();
+                !crm_only(kind)
+            });
+        }
+        for change in changes {
             // It may have been readable before.
             if old && change.get("row").is_some_and(|row| !fits(row)) {
                 let gone = &change["row"];

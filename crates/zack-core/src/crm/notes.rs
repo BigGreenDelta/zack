@@ -1,6 +1,5 @@
 //! What was said and done with customers: page by page, whom it is about, and when it last happened.
 use super::links::KINDS;
-use super::query;
 use crate::access::{
     Cursor, Get, Viewer, accountable, db, object, page_size, total, visible, wire,
 };
@@ -80,7 +79,7 @@ pub async fn note_list(
     .bind(kinds)
     .bind(input.from)
     .bind(input.to)
-    .bind(query::words(input.text.as_deref()))
+    .bind(words(input.text.as_deref()))
     .bind(after.map(|a| a.0))
     .bind(after.map(|a| a.1))
     .bind(after.map(|a| a.2))
@@ -101,6 +100,20 @@ pub async fn note_list(
         cursor,
         total_count,
     })
+}
+
+/// The words of a search as patterns. A note has to have all of them, anywhere.
+fn words(text: Option<&str>) -> Vec<String> {
+    let words = text.unwrap_or_default().split_whitespace().take(10);
+    words
+        .map(|w| {
+            let w = w
+                .replace('\\', r"\\")
+                .replace('%', r"\%")
+                .replace('_', r"\_");
+            format!("%{w}%")
+        })
+        .collect()
 }
 
 /// What a new note is about as well, where its writer left it out: the main company of its contacts
@@ -165,7 +178,10 @@ pub(crate) async fn looks_after(
     about: &About,
 ) -> Result<bool, ErrorCode> {
     let named = [about.contacts(), about.companies(), about.deals()];
-    let first = KINDS.into_iter().zip(named).find(|(_, ids)| !ids.is_empty());
+    let first = KINDS
+        .into_iter()
+        .zip(named)
+        .find(|(_, ids)| !ids.is_empty());
     let Some(((_, table), ids)) = first.filter(|_| viewer.human) else {
         return Ok(false);
     };

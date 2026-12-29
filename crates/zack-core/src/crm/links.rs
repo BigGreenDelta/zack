@@ -300,15 +300,17 @@ pub(crate) async fn next_tasks(
 }
 
 /// What a deal says about its people and companies: `Opportunity` once there is one, `Customer` once
-/// it is won. It only moves forward, and it is nobody's word, so a person can set another one. Call it
-/// with the frame of the deal, before that is staged. An event of its own for each keeps the undo of
-/// the deal apart.
+/// it is won. It only moves forward, and it is nobody's word, so a person can set another one. A private
+/// deal says so only about private ones, or everybody could tell that there is one. Call it with the
+/// frame of the deal, before that is staged. An event of its own for each keeps the undo of the deal
+/// apart.
 pub(crate) async fn forward(
     tx: &mut Tx<'_>,
     workspace: Id,
     frame: &mut Frame,
     (contacts, companies): (&[Id], &[Id]),
     to: Lifecycle,
+    scope: Scope,
 ) -> Result<(), ErrorCode> {
     let place = |l: &Lifecycle| Lifecycle::ALL.iter().position(|a| a == l);
     let before: Vec<String> = Lifecycle::ALL
@@ -319,7 +321,7 @@ pub(crate) async fn forward(
     for ((kind, table), ids) in KINDS.into_iter().zip([contacts, companies]) {
         let rows = sqlx::query(&format!(
             "WITH old AS (SELECT id,lifecycle FROM {table} WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL
-               AND (lifecycle IS NULL OR lifecycle=ANY($3)))
+               AND (lifecycle IS NULL OR lifecycle=ANY($3)) AND ($5 OR scope='private'))
              UPDATE {table} r SET lifecycle=$4,rev=r.rev+1,updated_at=now() FROM old WHERE r.workspace_id=$1 AND r.id=old.id
              RETURNING r.id,r.rev,r.scope,r.creator_id,old.lifecycle"
         ))
@@ -327,6 +329,7 @@ pub(crate) async fn forward(
         .bind(ids)
         .bind(&before)
         .bind(wire(&to))
+        .bind(scope != Scope::Private)
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;

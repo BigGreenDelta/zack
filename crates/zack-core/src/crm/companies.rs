@@ -1,11 +1,14 @@
 //! The companies behind the people.
-use super::hand::{by_hand, line, list, own};
+use super::hand::{by_hand, line, list};
 use super::links::{Whose, circle, fits, labelled, next_tasks, settle, unnamed};
-use super::{notes, query};
+use super::notes;
+use super::query::{Query, Setup};
+use super::setup::own_fields;
 use crate::access::{
-    Cursor, Get, Viewer, cited, db, json, object, page_size, refuse, rows_by_id, total, visible,
-    wire, wrong,
+    Cursor, Get, Viewer, cited, db, json, object, page_size, refuse, rows_by_id, visible, wire,
+    wrong,
 };
+use crate::backlinks::refresh;
 use crate::contacts::{maybe, some, values};
 use crate::projects::guard;
 use crate::sync::{Audience, Frame, bump_epoch, diff};
@@ -99,51 +102,43 @@ pub async fn company_list(
 ) -> Result<CompanyListOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let limit = page_size(input.limit)?;
-    query::later(&input.rules, &input.sort)?;
     let asked = (input.id, &input.text, input.owner, input.quiet_days);
-    let cursors = Cursor::new(call.auth, &("company.list", asked, input.archived))?;
-    let after: Option<(String, Id)> = cursors.read(input.cursor.as_deref())?;
+    let view = (&input.rules, &input.sort, input.archived);
+    let cursors = Cursor::new(call.auth, &("company.list", asked, view))?;
+    let after = cursors.read(input.cursor.as_deref())?;
+    let setup = Setup::load(tx, &viewer).await?;
+    let (rules, sort) = (input.rules.as_ref(), input.sort.as_deref());
+    let text = input.text.as_deref();
+    let mut q = Query::new(CrmKind::Company, rules, sort, text, &viewer, &setup)?;
+    if let Some(id) = input.id {
+        let id = q.bind(id);
+        q.and(format!("c.id={id}"));
+    }
+    if let Some(owner) = input.owner {
+        let owner = q.bind(owner);
+        q.and(format!("c.owner_id={owner}"));
+    }
+    if let Some(days) = input.quiet_days {
+        q.quiet(days);
+    }
     // Naming a company finds it either way. A plain list shows active ones.
-    let archived = input.archived.or(input.id.is_none().then_some(false));
-    let rows = sqlx::query(concat!(
-        "WITH found AS (SELECT c.*,lower(c.name) AS place,count(*) OVER () AS total FROM companies c WHERE c.workspace_id=$1 AND ",
-        company_visible!(),
-        " AND ($5::uuid IS NULL OR c.id=$5) AND ($6::uuid IS NULL OR c.owner_id=$6)
-           AND ($7::int IS NULL OR COALESCE(c.last_at,c.created_at)<now()-make_interval(days=>$7))
-           AND ($8::boolean IS NULL OR (c.archived_at IS NOT NULL)=$8)
-           AND ($9::text[]='{}' OR concat_ws(' ',c.name,c.domain,array_to_string(c.domains,' '),c.phone,c.website,c.industry,c.address,c.zip,c.city,c.country,c.about,
-             (SELECT string_agg(value,' ') FROM jsonb_each_text(c.fields))) ILIKE ALL($9)))
-         SELECT * FROM found WHERE $10::text IS NULL OR (place,id)>($10,$11::uuid) ORDER BY place,id LIMIT $12"
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(input.id)
-    .bind(input.owner)
-    .bind(input.quiet_days.map(|d| d as i32))
-    .bind(archived)
-    .bind(query::words(input.text.as_deref()))
-    .bind(after.as_ref().map(|a| &a.0))
-    .bind(after.as_ref().map(|a| a.1))
-    .bind(limit + 1)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let total_count = total(&rows)?;
-    let page = &rows[..rows.len().min(limit as usize)];
-    let cursor = match page.last() {
-        Some(last) if rows.len() > page.len() => {
-            Some(cursors.write(&(last.get::<String, _>("place"), last.get::<Id, _>("id")))?)
-        }
-        _ => None,
-    };
-    let ids: Vec<Id> = page.iter().map(|r| r.get("id")).collect();
+    match input.archived.or(input.id.is_none().then_some(false)) {
+        Some(true) => q.and("c.archived_at IS NOT NULL"),
+        Some(false) => q.and("c.archived_at IS NULL"),
+        None => {}
+    }
+    let page = q.page(tx, "c.*", limit, after).await?;
+    let cursor = page
+        .next
+        .as_ref()
+        .map(|next| cursors.write(next))
+        .transpose()?;
+    let ids: Vec<Id> = page.ids().collect();
     let mut people = people(tx, &viewer, &ids).await?;
     let mut tasks = next_tasks(tx, &viewer, "company", &ids).await?;
     let mut worth = worth(tx, &viewer, &ids).await?;
-    let mut items = Vec::with_capacity(page.len());
-    for row in page {
+    let mut items = Vec::with_capacity(page.rows.len());
+    for row in &page.rows {
         let company = company(row)?;
         let mut money = |state| worth.remove(&(company.id, state)).unwrap_or_default();
         items.push(CompanyDetail {
@@ -157,7 +152,7 @@ pub async fn company_list(
     Ok(List {
         items,
         cursor,
-        total_count,
+        total_count: page.total,
     })
 }
 /// How many people belong to each company, of those that this viewer sees.
@@ -318,9 +313,10 @@ pub async fn company_save(
     c.lifecycle = input.lifecycle.unwrap_or(c.lifecycle);
     c.lead = input.lead.unwrap_or(c.lead);
     list(&mut c.labels, input.labels);
-    if let Some(patch) = input.fields {
-        c.fields = own(tx, workspace, CrmKind::Company, c.fields, patch).await?;
-    }
+    let new = old.is_none() && viewer.human;
+    let (patch, of) = (input.fields.as_ref(), CrmKind::Company);
+    let fields = own_fields(tx, workspace, of, patch, c.fields.as_ref(), new).await?;
+    c.fields = (!fields.is_empty()).then_some(fields);
     c.scope = input.scope.unwrap_or(c.scope);
     c.archived = input.archived.unwrap_or(c.archived);
 
@@ -590,6 +586,7 @@ pub(crate) async fn write(
         false => vec![],
     };
     frame.stage(tx, call.auth).await?;
+    refresh(tx, call.auth.into(), EntityKind::Company, saved.id).await?;
     // Beyond that a search still finds them through their company.
     for id in people.into_iter().take(200) {
         crate::contacts::indexed(tx, call, id).await?;

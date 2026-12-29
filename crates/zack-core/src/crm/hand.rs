@@ -1,6 +1,6 @@
 //! What a person wrote by hand stays, and what a save changed can be put back.
 use crate::Tx;
-use crate::access::{Viewer, db, json, object, refuse, wire, wrong};
+use crate::access::{Viewer, db, json, object, refuse};
 use crate::contacts::some;
 use serde_json::{Map, Value};
 use zack_proto::{ErrorCode::*, *};
@@ -164,46 +164,6 @@ pub(crate) fn list<T: PartialEq>(held: &mut Option<Vec<T>>, input: Option<Vec<T>
         *held = some(once);
     }
 }
-/// The own fields after a save. A key that is left out stays, and null empties it.
-pub(crate) async fn own(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    of: CrmKind,
-    held: Option<FieldValues>,
-    patch: FieldPatch,
-) -> Result<Option<FieldValues>, ErrorCode> {
-    let mut all = held.unwrap_or_default();
-    // `check_fields` of `setup.rs` belongs here as soon as it is there. It knows types and options.
-    let named: Vec<&String> = patch
-        .iter()
-        .filter(|(key, value)| value.is_some() && all.get(*key) != value.as_ref())
-        .map(|(key, _)| key)
-        .collect();
-    let known: Vec<String> = sqlx::query_scalar(
-        "SELECT key FROM crm_fields WHERE workspace_id=$1 AND of=$2 AND key=ANY($3)",
-    )
-    .bind(workspace)
-    .bind(wire(&of))
-    .bind(&named)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    if let Some(key) = named.into_iter().find(|key| !known.contains(key)) {
-        return Err(refuse(
-            wrong("fields"),
-            format!("There is no own field {key}."),
-            "crm.setup lists the own fields with their keys.",
-        ));
-    }
-    for (key, value) in patch {
-        match value {
-            Some(value) => all.insert(key, value),
-            None => all.remove(&key),
-        };
-    }
-    Ok((!all.is_empty()).then_some(all))
-}
-
 /// The record as an undo compares it. What Zack says itself, and the name of a company that follows
 /// from a link, may be another one since. That stands in no undo's way.
 pub(crate) fn forgiving(mut now: Value, changes: &[Change]) -> Value {

@@ -9,7 +9,8 @@ use crate::access::{
 use crate::backlinks::refresh;
 use crate::crm::hand::{self, line, list};
 use crate::crm::links::{self, Whose, circle};
-use crate::crm::{companies, notes, query};
+use crate::crm::query::{Query, Setup};
+use crate::crm::{companies, notes, setup};
 use crate::projects::{guard, projects};
 use crate::sync::{Audience, Frame, bump_epoch, diff};
 use crate::{Call, Tx, contact_visible, note_visible};
@@ -201,75 +202,82 @@ pub(crate) async fn note_audience(
     let about = note.about.clone().unwrap_or_default();
     links::audience(tx, workspace, &about).await
 }
-/// The search document and the links of a contact, which cover its whole timeline.
+/// The search document and links of the contact itself.
 pub(crate) async fn indexed(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result<(), ErrorCode> {
     refresh(tx, call.auth.into(), EntityKind::Contact, id).await
 }
 
+/// `crm` is whether the caller knows contacts without a project and all kinds of notes.
 pub async fn contact_list(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     input: ContactListInput,
+    crm: bool,
 ) -> Result<ContactListOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let limit = page_size(input.limit)?;
-    query::later(&input.rules, &input.sort)?;
     let asked = (input.project, input.id, input.stage, input.archived);
     let more = (&input.text, input.company, input.owner, input.quiet_days);
-    let cursors = Cursor::new(call.auth, &("contact.list", asked, more))?;
+    let view = (&input.rules, &input.sort);
+    let cursors = Cursor::new(call.auth, &("contact.list", asked, more, view))?;
     // With one contact the cursor stands in its timeline, otherwise in the list.
-    let (mut after, mut older) = (None::<(String, Id)>, None::<(Time, Id)>);
+    let (mut after, mut older) = (None, None::<(Time, Id)>);
     if input.id.is_some() {
         older = cursors.read(input.cursor.as_deref())?;
     } else {
         after = cursors.read(input.cursor.as_deref())?;
     }
+    let setup = Setup::load(tx, &viewer).await?;
+    let (rules, sort) = (input.rules.as_ref(), input.sort.as_deref());
+    let text = input.text.as_deref();
+    let mut q = Query::new(CrmKind::Contact, rules, sort, text, &viewer, &setup)?;
+    if let Some(id) = input.id {
+        let id = q.bind(id);
+        q.and(format!("k.id={id}"));
+    }
+    if let Some(project) = input.project {
+        let project = q.bind(project);
+        q.and(format!("k.project_id={project}"));
+    }
+    if let Some(stage) = &input.stage {
+        let stage = q.bind(wire(stage));
+        q.and(format!("k.stage={stage}"));
+    }
+    if let Some(company) = input.company {
+        let company = q.bind(company);
+        q.and(format!(
+            "k.companies<>'{{}}' AND k.companies @> ARRAY[{company}::uuid]"
+        ));
+    }
+    if let Some(owner) = input.owner {
+        let owner = q.bind(owner);
+        q.and(format!("k.owner_id={owner}"));
+    }
+    if let Some(days) = input.quiet_days {
+        q.quiet(days);
+    }
+    if !crm {
+        q.and("k.project_id IS NOT NULL");
+    }
     // Naming a contact finds it either way. A plain list shows active ones, in active projects unless one is named.
-    let archived = input.archived.or(input.id.is_none().then_some(false));
-    let rows = sqlx::query(&format!(
-        "WITH found AS (SELECT k.*,{},lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND {}
-           AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
-           AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL OR $5 IS NULL AND EXISTS(SELECT FROM projects o
-             WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL))=$8)
-           AND ($12::uuid IS NULL OR k.companies<>'{{}}' AND k.companies @> ARRAY[$12]) AND ($13::uuid IS NULL OR k.owner_id=$13)
-           AND ($14::int IS NULL OR COALESCE(k.last_at,k.created_at)<now()-make_interval(days=>$14))
-           AND ($15::text[]='{{}}' OR concat_ws(' ',k.name,k.email,array_to_string(k.emails,' '),k.company,k.role,k.phone,k.mobile,k.website,
-             k.address,k.zip,k.city,k.country,k.next_step,(SELECT string_agg(value,' ') FROM jsonb_each_text(k.fields))) ILIKE ALL($15)))
-         SELECT * FROM found WHERE $9::text IS NULL OR (place,id)>($9,$10::uuid) ORDER BY place,id LIMIT $11",
-        next_hidden(),
-        contact_visible!()
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(input.project)
-    .bind(input.id)
-    .bind(input.stage.as_ref().map(wire))
-    .bind(archived)
-    .bind(after.as_ref().map(|a| &a.0))
-    .bind(after.as_ref().map(|a| a.1))
-    .bind(limit + 1)
-    .bind(input.company)
-    .bind(input.owner)
-    .bind(input.quiet_days.map(|d| d as i32))
-    .bind(query::words(input.text.as_deref()))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let total_count = total(&rows)?;
-    let page = &rows[..rows.len().min(limit as usize)];
-    let ids: Vec<Id> = page.iter().map(|r| r.get("id")).collect();
-    let mut said = timeline(tx, &viewer, &ids, older, input.id.map(|_| limit)).await?;
+    if let Some(archived) = input.archived.or(input.id.is_none().then_some(false)) {
+        let closed = match input.project {
+            Some(_) => "false",
+            None => {
+                "EXISTS(SELECT FROM projects o WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL)"
+            }
+        };
+        let not = if archived { "" } else { "NOT " };
+        q.and(format!("{not}(k.archived_at IS NOT NULL OR {closed})"));
+    }
+    let columns = format!("k.*,{}", next_hidden());
+    let page = q.page(tx, &columns, limit, after).await?;
+    let ids: Vec<Id> = page.ids().collect();
+    let mut said = timeline(tx, &viewer, &ids, older, input.id.map(|_| limit), crm).await?;
     let mut tasks = links::next_tasks(tx, &viewer, "contact", &ids).await?;
-    let mut cursor = match page.last() {
-        Some(last) if rows.len() > page.len() => {
-            Some(cursors.write(&(last.get::<String, _>("place"), last.get::<Id, _>("id")))?)
-        }
-        _ => None,
-    };
-    let mut items = Vec::with_capacity(page.len());
-    for row in page {
+    let mut cursor = page.next.map(|next| cursors.write(&next)).transpose()?;
+    let mut items = Vec::with_capacity(page.rows.len());
+    for row in &page.rows {
         let contact = shown(row)?;
         let (mut notes, count) = said.remove(&contact.id).unwrap_or_default();
         if input.id.is_some() && notes.len() as i64 > limit {
@@ -292,7 +300,7 @@ pub async fn contact_list(
     Ok(List {
         items,
         cursor,
-        total_count,
+        total_count: page.total,
     })
 }
 
@@ -303,11 +311,13 @@ async fn timeline(
     ids: &[Id],
     older: Option<(Time, Id)>,
     page: Option<i64>,
+    crm: bool,
 ) -> Result<HashMap<Id, (Vec<ContactNote>, u32)>, ErrorCode> {
     let rows = sqlx::query(concat!(
         "SELECT o.id AS about,t.* FROM unnest($5::uuid[]) o(id) CROSS JOIN LATERAL (
              SELECT * FROM (SELECT n.*,count(*) OVER () AS total FROM contact_notes n
-                 WHERE n.workspace_id=$1 AND n.contacts @> ARRAY[o.id] AND n.archived_at IS NULL AND ",
+                 WHERE n.workspace_id=$1 AND n.contacts @> ARRAY[o.id] AND n.archived_at IS NULL
+                   AND ($9 OR n.kind IN ('note','meeting')) AND ",
         note_visible!(),
         ") c WHERE $6::timestamptz IS NULL OR (at,id)<($6,$7::uuid) ORDER BY at DESC,id DESC LIMIT $8) t
          ORDER BY o.id,t.at DESC,t.id DESC"
@@ -320,6 +330,7 @@ async fn timeline(
     .bind(older.map(|o| o.0))
     .bind(older.map(|o| o.1))
     .bind(page.map_or(1, |n| n + 1))
+    .bind(crm)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -531,9 +542,10 @@ pub async fn contact_save(
     let chosen = input.companies.is_some();
     list(&mut c.companies, input.companies);
     list(&mut c.labels, input.labels);
-    if let Some(patch) = input.fields {
-        c.fields = hand::own(tx, workspace, CrmKind::Contact, c.fields, patch).await?;
-    }
+    let new = old.is_none() && viewer.human;
+    let (patch, of) = (input.fields.as_ref(), CrmKind::Contact);
+    let fields = setup::own_fields(tx, workspace, of, patch, c.fields.as_ref(), new).await?;
+    c.fields = (!fields.is_empty()).then_some(fields);
     let named = input.name.is_some();
     if let Some(name) = input.name {
         c.name = name.trim().to_owned();
@@ -916,14 +928,7 @@ pub async fn note_save(
     }
     notes::happened(tx, workspace, &mut frame, old, &saved).await?;
     frame.stage(tx, call.auth).await?;
-    let mut people = on.contacts().to_vec();
-    let was = old.and_then(|o| o.about.as_ref()).map(About::contacts);
-    people.extend(was.unwrap_or_default());
-    people.sort_unstable();
-    people.dedup();
-    for id in people {
-        indexed(tx, call, id).await?;
-    }
+    refresh(tx, call.auth.into(), EntityKind::ContactNote, saved.id).await?;
     Ok(saved)
 }
 /// Stores the note as it is given. Whoever calls has checked it.

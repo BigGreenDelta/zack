@@ -119,7 +119,7 @@ pub(crate) fn named() -> String {
     let name = |text: &str| format!("btrim({text},' ?!.,:;')");
     let title = "lower(regexp_replace(normalize(o.title),'\\s+',' ','g'))";
     format!(
-        "(o.kind NOT IN ('fact','comment') AND {asked}<>'' AND {own}={asked})",
+        "(o.kind NOT IN ('fact','comment','contact_note') AND {asked}<>'' AND {own}={asked})",
         own = name(title),
         asked = name("q.fuzzy")
     )
@@ -199,6 +199,21 @@ pub async fn search(
     input: SearchInput,
     question: Option<&Question>,
 ) -> Result<SearchOutput, ErrorCode> {
+    search_for(tx, auth, input, question, true).await
+}
+
+/// Apply the reader's vocabulary before ranking and paging in both search paths.
+pub async fn search_for(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    input: SearchInput,
+    question: Option<&Question>,
+    crm: bool,
+) -> Result<SearchOutput, ErrorCode> {
+    let mut eligible = open("o.kind", "o.id");
+    if !crm {
+        eligible.push_str(" AND o.kind NOT IN ('company','deal','contact_note') AND (o.kind<>'contact' OR o.project_id IS NOT NULL)");
+    }
     let size = page_size(input.limit)?;
     if input.query.contains('\0') {
         return Err(ErrorCode::InvalidInput);
@@ -228,13 +243,18 @@ pub async fn search(
     };
     let mut found = match question {
         None => vec![],
-        Some(question) => meaning::found(tx, viewer, question, &input, &kinds, at).await?,
+        Some(question) => {
+            meaning::found(tx, viewer, question, &input, &kinds, at, &eligible).await?
+        }
     };
     let worded = |found: &[Found]| found.iter().any(|f| f.words.is_some());
     // A misspelled word or two can stand anywhere in a long text, so all are compared.
     let short = input.query.split_whitespace().count() <= 3;
     if question.is_none() || short && !worded(&found) {
-        found = join(words(tx, viewer, &input, &kinds, at, number).await?, found);
+        found = join(
+            words(tx, viewer, &input, &kinds, at, number, &eligible).await?,
+            found,
+        );
     }
     let worded = worded(&found);
     let only_related = found.iter().all(|f| f.found_by() == FoundBy::Similarity);
@@ -328,6 +348,7 @@ async fn words(
     kinds: &Option<Vec<String>>,
     at: Time,
     number: Option<Id>,
+    eligible: &str,
 ) -> Result<Vec<Found>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
     // Score each body once. Evaluating the trigram operators and then the
@@ -341,7 +362,7 @@ async fn words(
     let documents = DOCUMENTS
         .replace("ELIGIBLE_FOLDED", FOLDED)
         .replace("DOCUMENT_OF", DOCUMENT_OF)
-        .replace("ELIGIBLE_OPEN", &open("o.kind", "o.id"))
+        .replace("ELIGIBLE_OPEN", eligible)
         .replace("DOCUMENT_SCORE", SCORE)
         .replace("IS_NAMED", &named())
         .replace("CANDIDATE_CTE", if plain { CANDIDATES } else { "" })
