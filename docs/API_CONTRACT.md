@@ -61,7 +61,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
 | 40 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
 | 41 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
-| 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
+| 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[],two_yeses?:bool` | `Collection` | zack_write |
 | 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
 | 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
 | 45 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
@@ -187,10 +187,10 @@ KeyMeta = {key_ref:KeyRef,updated_at:Time,use?:KeyUse}
 KeyUse = {host:str,place:bearer|basic_user|basic_password:USER|header:NAME}
 KeyCalls = {count:uint,last_at:Time,last_status?:uint}
 Collection = Row + {slug:str,purpose:str,owner:Id,visible_to:Id[],writers:Id[],approvers:Id[],
-  keys:KeyMeta[],leases:Lease[]}
+  two_yeses?:true,ending?:Id,keys:KeyMeta[],leases:Lease[]}
 Batch = Row + {state:pending|approved|rejected|expired|revoked,refs:KeyRef[],target:Target,
   minutes:Minutes,reason:str,issue?:Id,expires_at:Time,card?:Card,leases:Lease[],
-  show?:bool,says?:str[]}
+  show?:bool,says?:str[],two_yeses?:true,yeses?:Id[]}
 Lease = Row + {batch_id:Id,root_id:Id,target:Target,refs:KeyRef[],state:active|expired|revoked,
   expires_at:Time,used_at?:Time,show?:bool,calls?:KeyCalls}
 PublicKey = Row + {actor:Id,public_key:str,fingerprint:str,verified:bool}
@@ -202,7 +202,7 @@ Config = github(installation_id:str,repo_id:str,project:Id,on_open?:Status,on_me
   | slack(team_id:str,channel_id:str,project:Id,events:str[])
 ```
 
-A collection belongs to a person: `key.collection` from an agent makes one for its person, who approves, and changes none. It names only this person and itself in `visible_to` and `writers`. `key.set` from an agent adds a new key and replaces none. Both refusals are `forbidden` and name `/keys`. Every person who approves in all collections of a batch may decide `key.grant`. Only ASCII uppercase identifier names with digits after the first character and underscores are valid env names. Collection slugs are immutable lowercase ASCII letters, digits and hyphens. Target selection always resolves a specific authenticated installation. `key.grant` uses the batch revision. `key.extend` and `key.revoke` use lease revisions. `key.receive` uses the one-use receipt revision. Require matching provider and config tag. See [connector configuration](CONNECTOR_SPEC.md) for event names and provider credential handling.
+A collection belongs to a person: `key.collection` from an agent makes one for its person, who approves, and changes none. It names only this person and itself in `visible_to` and `writers`. `key.set` from an agent adds a new key and replaces none. Both refusals are `forbidden` and name `/keys`. Every person who approves in all collections of a batch may decide `key.grant`. Only ASCII uppercase identifier names with digits after the first character and underscores are valid env names. Collection slugs are immutable lowercase ASCII letters, digits and hyphens. Target selection always resolves a specific authenticated installation. `key.grant` uses the batch revision. `key.extend` and `key.revoke` use lease revisions. With `target` alone `key.extend` takes the key along to another connected computer of the same person, with the same end, and any other target is `forbidden`. `two_yeses` on a collection means that two different people must approve. The first approval leaves the batch `pending` with that person in `yeses` and at most one hour left, and one rejection ends it. Left out of `key.collection`, the rule stays as it is. It needs two people who approve, otherwise `invalid_input`. `two_yeses:false` only asks: `ending` names who asked, and the same call by another approver within an hour ends it. Such keys cannot be extended or taken along, which is `forbidden`. `key.receive` uses the one-use receipt revision. Require matching provider and config tag. See [connector configuration](CONNECTOR_SPEC.md) for event names and provider credential handling.
 
 ## Calls with a key
 

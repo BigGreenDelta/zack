@@ -3348,6 +3348,14 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             });
             all.collect()
         };
+        // Some keys need the yes of two people.
+        let yeses = access["yeses"].as_array().into_iter().flatten();
+        let yeses: Vec<_> = yeses.map(&person).collect();
+        let two = match (access["two_yeses"] == true, yeses.is_empty()) {
+            (false, _) => String::new(),
+            (true, true) => "Two people have to say yes".into(),
+            (true, false) => format!("{} said yes, one more is needed", yeses.join(" and ")),
+        };
         // The page in the browser cuts long texts and sends here for the rest of them.
         let work = || {
             let done = b["success"]
@@ -3380,7 +3388,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 s(&card["summary"]),
                 String::new(),
                 vec![
-                    opt("Approve".into(), ""),
+                    opt("Approve".into(), &two),
                     opt("Decline".into(), "The issue stays blocked"),
                 ],
                 asked(),
