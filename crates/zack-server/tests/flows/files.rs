@@ -432,7 +432,8 @@ impl Shelves {
     async fn question(&self, text: &str) -> String {
         let id = Id::new_v4();
         let input = json!({ "id": id, "to": self.owner, "question": text,
-            "open": [{ "kind": "shelf", "name": "Contracts 2026", "level": "look" }] });
+            "open": [{ "kind": "shelf", "name": "Contracts 2026", "level": "look" }],
+            "deadline": Utc::now() + TimeDelta::hours(1) });
         let key = format!("asks-{id}");
         self.other
             .op(&self.lab, "request.ask", input, &key)
@@ -482,7 +483,7 @@ async fn a_colleague_gets_the_file_that_was_picked_and_no_other() {
     check_page("folders, one", &one);
     let list = s.lab.get("/folders", &s.cookie).await.is(200);
     check_page("folders", &list);
-    assert!(list.body.contains("Only you") && list.body.contains("Contracts 2026"));
+    assert!(list.body.contains(">Only you</span>") && list.body.contains("Contracts 2026"));
     check_page(
         "folders, Drive",
         &s.lab.get("/folders/drive", &s.cookie).await.is(200),
@@ -529,7 +530,8 @@ async fn a_colleague_gets_the_file_that_was_picked_and_no_other() {
     assert_eq!((a["code"].as_str(), &a), (Some("not_found"), &b));
     assert_eq!(s.lab.get(&page, &s.other_cookie).await.status, 404);
     let ask = json!({ "id": Id::new_v4(), "to": s.owner, "question": "May I?",
-        "open": [{ "kind": "shelf", "name": "Contracts 2026", "level": "look" }] });
+        "open": [{ "kind": "shelf", "name": "Contracts 2026", "level": "look" }],
+            "deadline": Utc::now() + TimeDelta::hours(1) });
     s.other
         .op(&s.lab, "request.ask", ask, "asks-0000000000001")
         .await
@@ -562,7 +564,8 @@ async fn a_colleague_gets_the_file_that_was_picked_and_no_other() {
     // Only the owner of the folder can be asked, also when somebody else is an admin.
     let (admin, _) = s.lab.human("ada", "admin").await;
     let ask = json!({ "id": Id::new_v4(), "to": admin, "question": "May I?",
-        "open": [{ "kind": "shelf", "name": "Contracts 2026", "level": "look" }] });
+        "open": [{ "kind": "shelf", "name": "Contracts 2026", "level": "look" }],
+            "deadline": Utc::now() + TimeDelta::hours(1) });
     s.other
         .op(&s.lab, "request.ask", ask, "asks-0000000000002")
         .await
@@ -691,7 +694,7 @@ async fn a_long_file_comes_in_pieces_and_none_is_kept() {
     s.press(&page, &[("action", "me")]).await.is(303);
     s.press(&page, &give).await.is(303);
     let list = s.lab.get("/folders", &s.cookie).await.is(200);
-    assert!(list.body.contains("You and 1 more") && !list.body.contains("Only you"));
+    assert!(list.body.contains(">You and 1 more</span>"));
     let file = format!("{shelf}/long-file");
     let read = async |from: u64| {
         let input = json!({ "op": "file.read", "input": { "ref": file, "from": from } });

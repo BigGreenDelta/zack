@@ -74,6 +74,11 @@ pub async fn sentences(
         })
         .collect())
 }
+/// What a person agrees to when others may ask for a folder.
+pub fn may_ask(who: &str, folder: &str) -> String {
+    let folder = format!("the folder {folder}");
+    says(who, &folder, Level::Ask, Ends::Never)
+}
 /// What a person agrees to for a folder. `what` is the names of the parts, or nothing for all of it.
 pub fn reads(who: &str, folder: &str, what: &[&str], until: Option<Time>) -> String {
     let what = match what {

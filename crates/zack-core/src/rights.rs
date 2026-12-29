@@ -14,7 +14,7 @@ use zack_proto::{ErrorCode::*, *};
 
 mod asked;
 mod passes;
-pub use asked::{Ends, WEEK, reads, says, sentences};
+pub use asked::{Ends, WEEK, may_ask, reads, says, sentences};
 pub(crate) use asked::{asked, opened};
 pub use passes::*;
 

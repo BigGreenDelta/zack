@@ -391,7 +391,7 @@ fn how(held: &Held) -> String {
         name, of, owner, ..
     } = &held.shelf;
     format!(
-        "To read in {name}, use request.ask with to {owner} ({of}), a question that says what you need, and open [{{\"kind\":\"shelf\",\"name\":{},\"level\":\"look\"}}]. {of} picks what you get.",
+        "To read in {name}, use request.ask with to {owner} ({of}), a question that says what you need, a deadline, and open [{{\"kind\":\"shelf\",\"name\":{},\"level\":\"look\"}}]. {of} picks what you get.",
         serde_json::Value::from(name.as_str())
     )
 }
