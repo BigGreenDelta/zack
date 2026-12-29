@@ -79,6 +79,9 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?
+                .filter(|(_, body, _): &(Option<String>, String, i64)| {
+                    comment.is_none() || !zack_core::rooms::handed_on(body)
+                })
                 .ok_or(ErrorCode::NotFound)
         };
         let draw = async |caller: &Caller, status, message: &str| {

@@ -314,10 +314,11 @@ fn comment(row: &PgRow) -> Result<Comment, ErrorCode> {
         evidence: row.document("evidence")?,
         at: row.get("created_at"),
         edited_at: (row.get::<i64, _>("rev") > 1).then(|| row.get("updated_at")),
-        external: row
+        external: (row
             .get::<Option<&str>, _>("github_origin")
-            .filter(|key| key.starts_with("in:"))
-            .map(|_| true),
+            .is_some_and(|key| key.starts_with("in:"))
+            || crate::rooms::handed_on(row.get("body")))
+        .then_some(true),
     })
 }
 pub(crate) async fn comments(

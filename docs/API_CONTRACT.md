@@ -337,7 +337,7 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 
 ## Ready, blocked and finished
 
-- Only the author can change a comment, including an agent's own words. Use the comment ID and revision from `issue.get`. Comments received from GitHub (`external`) stay as received. Edits change only the text in Zack, keep evidence and links, and send no new mentions. The original time stays in `at`. Read `event.list` for previous text. Withdrawing the posting still withdraws the latest text if the posting allows undo.
+- Only the author can change a comment, including an agent's own words. Use the comment ID and revision from `issue.get`. Comments received from GitHub or handed on from a room (`external`) stay as received. Edits keep evidence and links. Open mention cards show the corrected text. Edits send no new mentions. The original time stays in `at`. Read `event.list` for previous text. Withdrawing the posting still withdraws the latest text if the posting allows undo.
 - `issue.today` lists the caller's own visible open assignments. Due or overdue comes first, then planned for the day, then earlier plans, once each in issue number order. Carrying over leaves `planned_on` alone. The cursor expires when the day changes.
 - `issue.next` returns one of the caller's ready assignments. Reasons in order are `overdue`, `due_today`, `carried`, `planned_today`, `unplanned` and `later`. Priority, due date, planned date and issue number break ties. With no match the reason is `none` and there is no issue. This starts or claims nothing. Two sessions may see the same assignment.
 - Both reads use the person's time zone (the owner's for an agent, UTC by default). Give `zone` a time zone name such as `Europe/Berlin` for one read.

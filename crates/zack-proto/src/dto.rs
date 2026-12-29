@@ -1032,7 +1032,7 @@ record! {
         pub evidence: Option<Proof>,
         pub at: Time,
         pub edited_at: Option<Time>,
-        /// A comment received from GitHub, in the words of somebody outside.
+        /// Somebody else's words received from GitHub or handed on from a room.
         pub external: Option<bool>,
     }
 }

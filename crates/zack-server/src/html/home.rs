@@ -1151,8 +1151,10 @@ pub(super) async fn issue_page(
                     t!("edit.edited", at = ago(comment.get("updated_at")))
                 );
             }
+            let body: &str = comment.get("body");
             if comment.get::<Id, _>("author_id") == p.actor
                 && !origin.is_some_and(|key| key.starts_with("in:"))
+                && !zack_core::rooms::handed_on(body)
             {
                 let key: Id = comment.get("id");
                 let _ = write!(
@@ -1161,7 +1163,6 @@ pub(super) async fn issue_page(
                     t!("contacts.edit")
                 );
             }
-            let body: &str = comment.get("body");
             // Only a comment received through the connector can replace the member's name.
             let (author, text) = match origin {
                 Some(key) if key.starts_with("in:") => body
