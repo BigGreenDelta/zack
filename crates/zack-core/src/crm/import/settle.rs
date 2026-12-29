@@ -74,9 +74,10 @@ const LINES: i64 = 1000;
 async fn look(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     let mut all: HashMap<(ImportKind, String), (Signs, Vec<String>)> = HashMap::new();
     let mut hubspot = false;
-    for of in super::ORDER {
+    let of_lines = |of: &ImportKind| !matches!(of, ImportKind::Field | ImportKind::Pipeline);
+    for of in super::ORDER.into_iter().filter(of_lines) {
         let mut after = 0;
-        while !matches!(of, ImportKind::Field | ImportKind::Pipeline) {
+        loop {
             let rows: Vec<(i64, Value)> = sqlx::query_as(
                 "SELECT place,data FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND place>$4 ORDER BY place LIMIT $5",
             )

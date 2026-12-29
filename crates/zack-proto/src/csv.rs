@@ -30,7 +30,10 @@ pub fn read(text: &str) -> Vec<Vec<String>> {
             match c {
                 '"' => quoted = !quoted,
                 '\n' if !quoted => break,
-                c if !quoted => counts.iter_mut().filter(|(p, _)| *p == c).for_each(|(_, n)| *n += 1),
+                c if !quoted => counts
+                    .iter_mut()
+                    .filter(|(p, _)| *p == c)
+                    .for_each(|(_, n)| *n += 1),
                 _ => {}
             }
         }

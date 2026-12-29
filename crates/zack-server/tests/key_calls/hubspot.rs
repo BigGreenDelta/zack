@@ -511,7 +511,10 @@ async fn an_account_comes_over_with_everything_that_belongs_together() {
         .unwrap();
     assert_eq!(files["says"], "2 files stay in HubSpot.");
     let parents = said(&look, "parents");
-    assert_eq!(parents, ["Which company belongs to which stays in HubSpot."]);
+    assert_eq!(
+        parents,
+        ["Which company belongs to which stays in HubSpot."]
+    );
     // The stage of a customer is its deal, so these two go nowhere unless somebody wants one.
     let columns = look["columns"].as_array().unwrap();
     let goes = |name: &str| {
@@ -767,11 +770,7 @@ async fn links_that_the_key_does_not_open_are_said_once() {
     account.closed = vec!["/associations/2026-09/deals/contacts"];
     // Several pages of deals, and each of them asks for its links.
     account.size = 1;
-    account
-        .records
-        .get_mut("contacts")
-        .unwrap()
-        .truncate(3);
+    account.records.get_mut("contacts").unwrap().truncate(3);
     let m = Move::new(account, false).await;
     m.release().await;
     let run = m.begin(false).await;
@@ -779,7 +778,9 @@ async fn links_that_the_key_does_not_open_are_said_once() {
     assert_eq!(count(&look, "deal")["new"], 2);
     assert_eq!(
         said(&look, "no_links"),
-        ["The key has no right to read what belongs to it. Add crm.objects.contacts.read to it in HubSpot, then import again."]
+        [
+            "The key has no right to read what belongs to it. Add crm.objects.contacts.read to it in HubSpot, then import again."
+        ]
     );
     m.step(&run, "write").await;
     let done = m.state(&run, "done").await;
@@ -796,8 +797,10 @@ async fn links_that_the_key_does_not_open_are_said_once() {
     assert_eq!(said(&look, "no_links"), Vec::<String>::new());
     m.step(&again, "write").await;
     m.state(&again, "done").await;
-    m.row("SELECT * FROM deals WHERE workspace_id=$1 AND name='Halle 4' AND cardinality(contacts)=3")
-        .await;
+    m.row(
+        "SELECT * FROM deals WHERE workspace_id=$1 AND name='Halle 4' AND cardinality(contacts)=3",
+    )
+    .await;
 }
 
 #[tokio::test]

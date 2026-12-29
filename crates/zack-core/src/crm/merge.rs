@@ -200,10 +200,7 @@ fn lists(of: CrmKind) -> &'static [(&'static str, usize, &'static str)] {
             ("companies", 20, "companies"),
             ("labels", 50, "labels"),
         ],
-        Firm => &[
-            ("domains", 20, "further domains"),
-            ("labels", 50, "labels"),
-        ],
+        Firm => &[("domains", 20, "further domains"), ("labels", 50, "labels")],
         _ => &[
             ("companies", 50, "companies"),
             ("contacts", 50, "contacts"),
@@ -493,7 +490,9 @@ pub async fn crm_merge(
         if list(&new, column).len() > *most {
             return Err(refuse(
                 InvalidTransition,
-                format!("Together they have more than {most} {what}, and one record has no room for them."),
+                format!(
+                    "Together they have more than {most} {what}, and one record has no room for them."
+                ),
                 "Take away those that nobody needs, then merge the two.",
             ));
         }
@@ -543,7 +542,15 @@ pub async fn crm_merge(
         }
     }
     for (table, column, path) in inside(pair.table) {
-        let rows = rename_inside(tx, workspace, (table, column, &path), input.gone, input.keep, &mut frame).await?;
+        let rows = rename_inside(
+            tx,
+            workspace,
+            (table, column, &path),
+            input.gone,
+            input.keep,
+            &mut frame,
+        )
+        .await?;
         if !rows.is_empty() {
             before.moved.push(Moved {
                 table: table.into(),
@@ -877,7 +884,8 @@ fn apart(of: CrmKind, before: &Before, keep: &Row, gone: &Row) -> Row {
             back.insert((*column).into(), all.into());
         }
     }
-    if let Some((main, more)) = addresses(of).filter(|(main, more)| !now_is(main) || !now_is(more)) {
+    if let Some((main, more)) = addresses(of).filter(|(main, more)| !now_is(main) || !now_is(more))
+    {
         let mut came = came(more);
         came.extend(before.now.get(main).cloned());
         let own = before.was.get(main).cloned().unwrap_or_default();
@@ -891,7 +899,11 @@ fn apart(of: CrmKind, before: &Before, keep: &Row, gone: &Row) -> Row {
                 all.push(one);
             }
         }
-        let first = if all.is_empty() { Value::Null } else { all.remove(0) };
+        let first = if all.is_empty() {
+            Value::Null
+        } else {
+            all.remove(0)
+        };
         back.insert(main.into(), first);
         back.insert(more.into(), all.into());
     }
@@ -959,7 +971,11 @@ async fn rename_inside(
     frame: &mut Frame,
 ) -> Result<Vec<Value>, ErrorCode> {
     let (table, column, path) = place;
-    let open = if table == "proposals" { "AND state='pending'" } else { "" };
+    let open = if table == "proposals" {
+        "AND state='pending'"
+    } else {
+        ""
+    };
     let rows: Vec<(Id, Vec<Id>)> = sqlx::query_as(&format!(
         "SELECT id,ARRAY(SELECT x::uuid FROM jsonb_array_elements_text({column}#>$2) x) FROM {table}
          WHERE workspace_id=$1 AND {column}#>$2 @> to_jsonb($3::text) {open} ORDER BY id FOR UPDATE"
@@ -1017,7 +1033,14 @@ async fn put_back_inside(
         {
             // Somebody changed it since. Both are named there, if both were.
             let both = old["was"].as_array().is_some_and(|was| was.contains(&keep));
-            now.splice(at..=at, if both { vec![keep.clone(), gone.clone()] } else { vec![gone.clone()] });
+            now.splice(
+                at..=at,
+                if both {
+                    vec![keep.clone(), gone.clone()]
+                } else {
+                    vec![gone.clone()]
+                },
+            );
             back.push((json!(id), json!(now)));
         }
     }
@@ -1063,7 +1086,11 @@ async fn store_inside(
         } else {
             Audience::workspace()
         };
-        let kind = if table == "proposals" { "proposal" } else { "saved_view" };
+        let kind = if table == "proposals" {
+            "proposal"
+        } else {
+            "saved_view"
+        };
         frame.follow(kind, id, Rev::new(rev)?, audience);
     }
     Ok(())

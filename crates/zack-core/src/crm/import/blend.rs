@@ -186,7 +186,7 @@ pub(super) fn blend(
     );
     match of {
         ImportKind::Note | ImportKind::Task => {
-            text(of, here, &there_all, &mut out);
+            text(of, here, &there_all, &there.weak, &mut out);
         }
         _ => {
             for (one, many) in [("email", "emails"), ("domain", "domains")] {
@@ -198,6 +198,10 @@ pub(super) fn blend(
                     &mut there_all,
                     &mut out,
                 );
+            }
+            // The name alone says less than the company that is there already.
+            if !blank(here.now.get("companies")) && blank(here.now.get("company")) {
+                there_all.remove("company");
             }
             if of == ImportKind::Deal {
                 money(here, there, &mut there_all, &mut out);
@@ -385,7 +389,7 @@ fn links(here: &Here, column: &str, ids: &[Id], most: usize, out: &mut Blend) {
 
 /// What was said and what is to do is one piece: it follows the other program as a whole, until
 /// somebody here writes in it.
-fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, out: &mut Blend) {
+fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, weak: &[&str], out: &mut Blend) {
     let print = |all: &Map<String, Value>| {
         let mut said = String::new();
         for column in columns(of).iter().filter(|c| !SELF.contains(c)) {
@@ -402,7 +406,9 @@ fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, out: &mut Blend
         return;
     }
     let held = print(here.now);
-    if here.now.contains_key("id") && held == new {
+    let mut said = there.clone();
+    said.retain(|c, _| !weak.contains(&&**c));
+    if here.now.contains_key("id") && (held == new || held == print(&said)) {
         // It says the same without ever having come from there.
         out.seen.insert("here".into(), held.into());
     } else if !here.now.contains_key("id") || word("here") == Some(&held) {
@@ -516,7 +522,10 @@ mod tests {
         // Emptied before the first import is emptied too.
         let now = json!({"name":"Ida Holm","phone":null});
         let (change, kept) = go(of, now, &["phone"], json!({}), &there);
-        assert_eq!((change, kept), (json!({"city":"Kiel"}), vec!["phone".to_owned()]));
+        assert_eq!(
+            (change, kept),
+            (json!({"city":"Kiel"}), vec!["phone".to_owned()])
+        );
         // Nothing new there is nothing at all.
         let seen = json!({"name":"Ida Holm","phone":"2","city":"Kiel"});
         assert_eq!(
@@ -550,10 +559,17 @@ mod tests {
     }
     #[test]
     fn an_address_that_somebody_took_away_stays_away() {
-        let there = shaped(json!({"email":"a@example.com","emails":["b@example.com"],"no_mail":true}));
+        let there =
+            shaped(json!({"email":"a@example.com","emails":["b@example.com"],"no_mail":true}));
         let by_hand = ["email", "emails", "no_mail"];
         let now = json!({"email":null,"emails":[],"no_mail":false});
-        let (change, kept) = go(ImportKind::Contact, now.clone(), &by_hand, json!({}), &there);
+        let (change, kept) = go(
+            ImportKind::Contact,
+            now.clone(),
+            &by_hand,
+            json!({}),
+            &there,
+        );
         assert_eq!(change, json!({"no_mail":true}));
         assert_eq!(kept, ["email", "emails"]);
         // Known from before, there is nothing to say about it.

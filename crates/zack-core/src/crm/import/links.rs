@@ -131,8 +131,13 @@ fn alike_to(row: &Value, there: &Shaped) -> bool {
     mails.push(row["email"].clone());
     let mut domains = more("domains");
     domains.push(row["domain"].clone());
-    let key = |begin: &'static str| move |v: &Value| Some(format!("{begin}{}", v.as_str()?.to_lowercase()));
-    let mut keys = mails.iter().filter_map(key("m:")).chain(domains.iter().filter_map(key("d:")));
+    let key = |begin: &'static str| {
+        move |v: &Value| Some(format!("{begin}{}", v.as_str()?.to_lowercase()))
+    };
+    let mut keys = mails
+        .iter()
+        .filter_map(key("m:"))
+        .chain(domains.iter().filter_map(key("d:")));
     at || ["name", "title", "text"].into_iter().any(has) || keys.any(|k| there.keys.contains(&k))
 }
 

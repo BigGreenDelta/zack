@@ -1,9 +1,9 @@
 //! Taking a run back: what it made goes, what it changed is as it was. What somebody changed or needs
 //! since stays, and the run says so.
-use super::blend::{STAGE, same};
 use super::super::merge;
+use super::blend::{STAGE, same};
 use super::settle::owns;
-use super::write::{dates, flatten, table, seen, touch, update};
+use super::write::{dates, flatten, seen, table, touch, update};
 use super::{Next, ORDER, Run, finish};
 use crate::Tx;
 use crate::access::{Viewer, db, refuse, unjson, wire};
@@ -169,7 +169,9 @@ async fn settled(
     undone: &[Id],
     revs: &[(Id, Option<i64>, i64)],
 ) -> Result<(), ErrorCode> {
-    let revs = revs.iter().map(|(id, held, rev)| json!({"i": id, "h": held, "r": rev}));
+    let revs = revs
+        .iter()
+        .map(|(id, held, rev)| json!({"i": id, "h": held, "r": rev}));
     sqlx::query(
         "WITH n AS (SELECT * FROM jsonb_to_recordset($5) n(i uuid,h bigint,r bigint)),
            mine AS (UPDATE import_before b SET undone=true,rev=COALESCE((SELECT r FROM n WHERE i=b.id),b.rev)

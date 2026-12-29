@@ -213,6 +213,13 @@ const NOISE: &[&str] = &[
     "gewichteter",
 ];
 
+/// The names of what an id stands for beside it, and labels, which an import does not set.
+const BESIDE: &[&str] = &[
+    "labels",
+    "contacts",
+    "associated contact",
+    "associated contacts",
+];
 /// What a company has there and nowhere in Zack, whoever filled it in. The whole head has to be it.
 const NOT_OURS: &[&str] = &[
     "industry",
@@ -254,6 +261,7 @@ pub fn goes(of: ImportKind, column: &str) -> Goes {
         }
     }
     let noise = NOISE.iter().any(|n| head.starts_with(n))
+        || BESIDE.contains(&head.as_str())
         || of == Company && NOT_OURS.contains(&head.as_str());
     match key(&head) {
         Some(key) if !noise => Goes::Own(key),
@@ -437,10 +445,18 @@ mod tests {
             }
         }
         // A company has none of these here. What only sounds like one is a column like any other.
-        for name in ["Industry", "Number of Employees", "LinkedIn Company Page", "Parent Company ID"] {
+        for name in [
+            "Industry",
+            "Number of Employees",
+            "LinkedIn Company Page",
+            "Parent Company ID",
+        ] {
             assert_eq!(goes(Company, name), Goes::Nowhere, "{name}");
         }
-        assert_eq!(goes(Company, "Branche intern"), Goes::Own("branche_intern".into()));
+        assert_eq!(
+            goes(Company, "Branche intern"),
+            Goes::Own("branche_intern".into())
+        );
         // The same word is something else on another record.
         assert_eq!(to(Contact, "Unternehmensname"), "company");
         assert_eq!(to(Company, "Unternehmensname"), "name");

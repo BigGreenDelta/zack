@@ -124,7 +124,8 @@ impl World {
             let parts = rows.chunks(500).count();
             for (part, rows) in rows.chunks(500).enumerate() {
                 let last = n + 1 == files.len() && part + 1 == parts;
-                let rows = json!({"id": run, "of": of, "columns": columns, "rows": rows, "last": last});
+                let rows =
+                    json!({"id": run, "of": of, "columns": columns, "rows": rows, "last": last});
                 self.import(who, json!({"rows": rows})).await;
             }
         }
@@ -587,7 +588,8 @@ async fn what_a_person_wrote_stays_and_a_run_can_be_taken_back() {
         .await;
     w.sql("UPDATE companies SET archived_at=now() WHERE workspace_id=$1 AND name='Holm Studio'")
         .await;
-    w.sql("UPDATE companies SET domain=NULL,owner_id=NULL,fields='{}' WHERE workspace_id=$1").await;
+    w.sql("UPDATE companies SET domain=NULL,owner_id=NULL,fields='{}' WHERE workspace_id=$1")
+        .await;
     let kept = w.all().await;
     let of = |all: &[Value], key: &str| {
         all.iter()
@@ -1074,7 +1076,8 @@ async fn our_own_tables_come_back_onto_their_records() {
     let is = |name: &str, phone: &str, scope: &str| json!({"name": name, "phone": phone, "scope": scope});
     let both = [is("Ida", "1", "workspace"), is("Kai", "2", "private")];
     assert_eq!(w.rows(phones).await, both);
-    let texts = "SELECT string_agg(text,',' ORDER BY text) AS all FROM contact_notes WHERE workspace_id=$1";
+    let texts =
+        "SELECT string_agg(text,',' ORDER BY text) AS all FROM contact_notes WHERE workspace_id=$1";
     assert_eq!(w.one(texts).await, json!({"all": "open,secret"}));
 
     // Somebody else has the table too. To them her ids are ids like any other one, and they say nothing.
@@ -1089,10 +1092,7 @@ async fn our_own_tables_come_back_onto_their_records() {
         .await;
     assert_eq!(count(&look, "note"), [2, 0, 1, 0, 1]);
     w.write(w.ada, &look).await;
-    assert_eq!(
-        w.one(texts).await,
-        json!({"all": "open and more,secret"})
-    );
+    assert_eq!(w.one(texts).await, json!({"all": "open and more,secret"}));
     // None of these ids is one of HubSpot.
     let theirs = "SELECT count(*) FROM import_links WHERE workspace_id=$1 AND source='hubspot'";
     assert_eq!(w.count(theirs).await, 0);
@@ -1238,7 +1238,8 @@ async fn a_cell_that_is_clear_by_itself_is_read_as_it_is() {
         );
         w.one(&sql).await
     };
-    let is = |cents: i64, day: &str, size: &str| json!({"cents": cents, "close_on": day, "size": size});
+    let is =
+        |cents: i64, day: &str, size: &str| json!({"cents": cents, "close_on": day, "size": size});
     assert_eq!(of("Comma").await, is(1234, "2030-04-25", "7"));
     assert_eq!(of("Thousand").await, is(123_450, "2030-04-25", "about 7"));
 
@@ -1330,7 +1331,8 @@ async fn a_line_that_fits_two_people_changes_neither() {
 #[tokio::test]
 async fn what_somebody_emptied_stays_empty() {
     let w = World::new().await;
-    let firm = json!({"id": new_id(), "expected": "0", "name": "Nordlicht Werke GmbH", "city": "Husum"});
+    let firm =
+        json!({"id": new_id(), "expected": "0", "name": "Nordlicht Werke GmbH", "city": "Husum"});
     let firm = w.call(w.ada, "company.save", firm).await.unwrap();
     let city = json!({"id": firm["id"], "expected": firm["rev"], "city": null});
     w.call(w.ada, "company.save", city).await.unwrap();
@@ -1405,11 +1407,7 @@ async fn two_runs_go_one_after_the_other() {
     let people = CONTACTS.replace("|Holm|", "|Holme|");
     let deals = DEALS.replace("Angebot raus", "Neue Phase");
     let look = w
-        .files(
-            w.ada,
-            json!({}),
-            &[("contact", &people), ("deal", &deals)],
-        )
+        .files(w.ada, json!({}), &[("contact", &people), ("deal", &deals)])
         .await;
     let second = w.write(w.ada, &look).await;
     assert_eq!(count(&second, "pipeline"), [1, 0, 1, 0, 0]);
@@ -1440,7 +1438,8 @@ async fn a_run_that_is_taken_back_is_not_known_any_more() {
     let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
     let run = w.write(w.ada, &look).await;
     let of = async |name: &str| {
-        let sql = "SELECT id,rev FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL AND name=";
+        let sql =
+            "SELECT id,rev FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL AND name=";
         w.one(&format!("{sql}'{name}'")).await
     };
     let (keep, gone) = (of("Ida").await, of("I. Holm").await);
@@ -1464,7 +1463,8 @@ async fn a_run_that_is_taken_back_is_not_known_any_more() {
 #[tokio::test]
 async fn nothing_of_a_sparse_file_is_lost() {
     let w = World::new().await;
-    let people = "Name|Phone|Phone|Tone|Tone\nIda||+49 2||dark\nKai|+49 3|+49 4|red|\nMia|+49 5|+49 5||";
+    let people =
+        "Name|Phone|Phone|Tone|Tone\nIda||+49 2||dark\nKai|+49 3|+49 4|red|\nMia|+49 5|+49 5||";
     let deals = "Deal name|Amount\nHall|100\nRoof|200";
     let look = w
         .files(w.ada, json!({}), &[("contact", people), ("deal", deals)])
@@ -1476,7 +1476,8 @@ async fn nothing_of_a_sparse_file_is_lost() {
     let all = w
         .rows("SELECT name,phone,fields->>'tone' AS tone FROM contacts WHERE workspace_id=$1 ORDER BY name")
         .await;
-    let is = |name: &str, phone: &str, tone: Value| json!({"name": name, "phone": phone, "tone": tone});
+    let is =
+        |name: &str, phone: &str, tone: Value| json!({"name": name, "phone": phone, "tone": tone});
     assert_eq!(
         all,
         [
@@ -1489,11 +1490,16 @@ async fn nothing_of_a_sparse_file_is_lost() {
         WHERE d.workspace_id=$1 AND d.stage_id::text=p.stages->0->>'id'";
     assert_eq!(w.count(first).await, 2);
     // Some have a stage and some do not.
-    let deals = "Deal name|Deal stage|Pipeline\nWall|Zu Beginn|Neu\nDoor||Neu\nTree|Angebot|Neu\nLamp||";
+    let deals =
+        "Deal name|Deal stage|Pipeline\nWall|Zu Beginn|Neu\nDoor||Neu\nTree|Angebot|Neu\nLamp||";
     let look = w.files(w.ada, json!({}), &[("deal", deals)]).await;
     assert_eq!(count(&look, "deal"), [4, 4, 0, 0, 0], "{look}");
     w.write(w.ada, &look).await;
-    assert_eq!(w.count(first).await, 5, "Door and Lamp begin at the first one");
+    assert_eq!(
+        w.count(first).await,
+        5,
+        "Door and Lamp begin at the first one"
+    );
 }
 
 /// The team was here before, with the contacts of 1.0, and its table carries the ids of Zack. Every
@@ -1505,9 +1511,12 @@ async fn a_table_with_our_ids_goes_onto_the_customers_of_1_0() {
     const DEALS: usize = 69;
     let w = World::new().await;
     // 69 contacts of 1.0 with a company each become 69 firms with a deal.
-    w.sql("INSERT INTO contacts(workspace_id,creator_id,name,company,email,stage,scope)
+    w.sql(
+        "INSERT INTO contacts(workspace_id,creator_id,name,company,email,stage,scope)
         SELECT $1,a.id,'Person '||n,'Werk '||n,'p'||n||'@werk'||n||'.example','talking','workspace'
-        FROM actors a,generate_series(0,68) n WHERE a.workspace_id=$1 AND handle='ada'").await;
+        FROM actors a,generate_series(0,68) n WHERE a.workspace_id=$1 AND handle='ada'",
+    )
+    .await;
     w.call(w.ada, "crm.setup", json!({})).await.unwrap();
     let ids = async |table: &str| -> Vec<String> {
         let sql = format!(
@@ -1556,7 +1565,10 @@ async fn a_table_with_our_ids_goes_onto_the_customers_of_1_0() {
         );
     }
     for (n, deal) in deals.iter().enumerate() {
-        tables[2] += &format!("\n{deal}|Auftrag {n}|1.{n:03},50|Offer|{}|{}", firms[n], people[n]);
+        tables[2] += &format!(
+            "\n{deal}|Auftrag {n}|1.{n:03},50|Offer|{}|{}",
+            firms[n], people[n]
+        );
     }
     let kinds = ["company", "contact", "deal", "task"];
     let files: Vec<(&str, &str)> = kinds
@@ -1674,7 +1686,7 @@ async fn a_large_account_in_small_steps() {
         20_000
     );
     // Nobody else can write while a step runs.
-    assert!(longest < Duration::from_secs(20), "{longest:?}");
+    assert!(longest < Duration::from_secs(10), "{longest:?}");
     let start = std::time::Instant::now();
     w.step(w.ada, &run.to_string(), "undo").await;
     w.drive(&run.to_string()).await;

@@ -453,7 +453,10 @@ fn note(sense: &Sense, cells: &mut Cells) -> Shaped {
         // A call without a word still happened.
         match kind {
             NoteKind::Note => out.out = Some(ImportWhy::NoName),
-            _ => drop(out.cols.insert("title".into(), json!(wire(&kind)))),
+            _ => {
+                out.cols.insert("title".into(), json!(wire(&kind)));
+                out.weak.push("title");
+            }
         }
     }
     put(&mut out.cols, "title", title);
@@ -491,6 +494,9 @@ fn note(sense: &Sense, cells: &mut Cells) -> Shaped {
         .has("from")
         .map(|f| values::cut(f, 254).0)
         .or_else(name);
+    if cells.has("from").is_none() {
+        out.weak.push("sender");
+    }
     put(&mut out.cols, "sender", from.filter(|f| !f.is_empty()));
     let to: Vec<String> = cells
         .list("to")

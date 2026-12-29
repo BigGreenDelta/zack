@@ -442,11 +442,7 @@ async fn what_changed_since_a_merge_stays_when_it_is_taken_back() {
     let event = w.event().await;
     let firm = w.row("companies", keep).await;
     assert_eq!(
-        (
-            &firm["domains"],
-            &firm["about"],
-            &firm["website"]
-        ),
+        (&firm["domains"], &firm["about"], &firm["website"]),
         (
             &json!(["lund.example"]),
             &json!("New"),
@@ -471,11 +467,7 @@ async fn what_changed_since_a_merge_stays_when_it_is_taken_back() {
     w.undo(w.ada, event).await.unwrap();
     let firm = w.row("companies", keep).await;
     assert_eq!(
-        (
-            &firm["domains"],
-            &firm["phone"],
-            &firm["website"]
-        ),
+        (&firm["domains"], &firm["phone"], &firm["website"]),
         (&json!([]), &Value::Null, &json!("bridges.example"))
     );
     assert_eq!(w.row("companies", gone).await["archived_at"], Value::Null);
@@ -627,10 +619,7 @@ async fn an_address_is_on_one_contact_after_a_merge_is_taken_back() {
     let ida = w.row("contacts", keep).await;
     assert_eq!(
         (&ida["email"], &ida["emails"]),
-        (
-            &json!("ida@example.test"),
-            &json!(["new@example.test"])
-        )
+        (&json!("ida@example.test"), &json!(["new@example.test"]))
     );
     let other = w.row("contacts", gone).await;
     assert_eq!(
@@ -645,7 +634,8 @@ async fn an_address_is_on_one_contact_after_a_merge_is_taken_back() {
     let edit =
         json!({"id": keep, "expected": rev, "emails": ["new@example.test", "old@example.test"]});
     w.call(w.bob, "contact.save", edit).await.unwrap();
-    let new = json!({"id": Id::new_v4(), "expected": "0", "name": "Third", "email": "holm@example.test"});
+    let new =
+        json!({"id": Id::new_v4(), "expected": "0", "name": "Third", "email": "holm@example.test"});
     w.call(w.bob, "contact.save", new).await.unwrap();
     assert_eq!(w.undo(w.ada, event).await, Err(InvalidTransition));
     assert!(w.row("contacts", gone).await["archived_at"].is_string());

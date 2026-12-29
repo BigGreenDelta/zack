@@ -445,7 +445,10 @@ fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
     let linked = known.linked.get(&line.outside).map(|l| vec![l.id]);
     let linked = linked.unwrap_or_else(|| {
         let merged = shaped.merged.iter();
-        let mut ids: Vec<Id> = merged.filter_map(|m| known.linked.get(m)).map(|l| l.id).collect();
+        let mut ids: Vec<Id> = merged
+            .filter_map(|m| known.linked.get(m))
+            .map(|l| l.id)
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -460,7 +463,10 @@ fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
         let found = all.get(key).into_iter().flatten();
         // Two companies with the same name and different domains are two companies.
         let other = |domain: bool| !key.starts_with("d:") && own && domain;
-        found.filter(|(_, domain)| !other(*domain)).map(|(id, _)| *id).collect()
+        found
+            .filter(|(_, domain)| !other(*domain))
+            .map(|(id, _)| *id)
+            .collect()
     };
     // Whoever it is has all of them, as far as anybody has them.
     let mut fits: Option<Vec<Id>> = Some(linked).filter(|l| !l.is_empty());
@@ -545,9 +551,7 @@ pub(super) fn flatten(of: ImportKind, mut row: Map<String, Value>) -> Map<String
                 .map(|(key, value)| (format!("fields.{key}"), value)),
         );
     }
-    let known = |c: &str| {
-        columns(of).contains(&c) || c == "id"
-    };
+    let known = |c: &str| columns(of).contains(&c) || c == "id";
     flat.extend(row.into_iter().filter(|(c, v)| known(c) && !v.is_null()));
     flat
 }
@@ -1010,10 +1014,7 @@ async fn save(
         }));
     }
     let rows = old.iter().map(|(id, s)| (*id, s.flat.clone())).collect();
-    let revs: HashMap<Id, i64> = update(tx, workspace, of, rows)
-        .await?
-        .into_iter()
-        .collect();
+    let revs: HashMap<Id, i64> = update(tx, workspace, of, rows).await?.into_iter().collect();
     for (id, state) in old {
         let rev = *revs.get(&id).ok_or(Unavailable)?;
         did.push(Did {

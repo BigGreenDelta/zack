@@ -1,6 +1,6 @@
 //! Own fields and pipelines come before the records that use them. Only an admin can make them.
-use super::shape::{Pipe, Sense};
 use super::links::{Links, link};
+use super::shape::{Pipe, Sense};
 use super::write::{Does, Done, Line, before};
 use super::{Run, values};
 use crate::Tx;
@@ -99,12 +99,10 @@ pub(super) async fn sense(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<
         if pipes.is_empty() {
             // Nothing there says anything about pipelines, so everything begins in the first one.
             let all = pipelines(tx, run.auth.workspace, None).await?;
-            pipes.extend(all.into_iter().find(|p| !p.archived).map(|p| {
-                Pipe {
-                    outside: String::new(),
-                    id: p.id,
-                    stages: begins(&p.stages),
-                }
+            pipes.extend(all.into_iter().find(|p| !p.archived).map(|p| Pipe {
+                outside: String::new(),
+                id: p.id,
+                stages: begins(&p.stages),
             }));
         }
     }

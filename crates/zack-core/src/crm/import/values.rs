@@ -109,7 +109,9 @@ impl Signs {
             Says::Either(',') => self.either.0 = true,
             Says::Either(_) => self.either.1 = true,
         }
-        let mut parts = cell.split('/').map(|p| p.trim().parse::<u32>().unwrap_or(0));
+        let mut parts = cell
+            .split('/')
+            .map(|p| p.trim().parse::<u32>().unwrap_or(0));
         if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
             match first(a, b) {
                 Some(true) => self.day_first |= a != b,
@@ -121,7 +123,9 @@ impl Signs {
         let digits = cell.bytes().filter(u8::is_ascii_digit).count();
         let name = cell.starts_with('+')
             || digits >= 12
-            || cell.len() > 1 && cell.starts_with('0') && !matches!(cell.as_bytes()[1], b',' | b'.');
+            || cell.len() > 1
+                && cell.starts_with('0')
+                && !matches!(cell.as_bytes()[1], b',' | b'.');
         let at = Some(cell).filter(|c| c.len() >= 8);
         let at = at.and_then(|c| read(c, Way::default()));
         self.not.yesno |= yes(cell).is_none() || cell.parse::<f64>().is_ok();
@@ -471,7 +475,12 @@ mod tests {
         }
         assert_eq!(cents("1,234", POINT), Some(123_400));
         assert_eq!(cents("1,234", COMMA), Some(123));
-        assert_eq!(date("03/04/2026", COMMA, &Clock::default()).unwrap().to_string(), "2026-04-03");
+        assert_eq!(
+            date("03/04/2026", COMMA, &Clock::default())
+                .unwrap()
+                .to_string(),
+            "2026-04-03"
+        );
     }
     #[test]
     fn a_column_decides_how_its_other_cells_are_read() {
