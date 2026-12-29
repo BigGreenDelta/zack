@@ -84,8 +84,8 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 56 | hub_sign_ins | A sign-in on its way through a browser: digest of the state, actor, browser session, sealed verifier. Ten minutes, once |
 | 57 | hub_tools | name, about, input, read_only, destructive, fingerprint, state (on, off, waits), gone, words for `tool.find` |
 | 58 | hub_calls | Every tool call, noted before it leaves: actor, connection, use_id, tool, idempotency key, outcome (answered, failed, empty when unknown). Never what was sent or answered |
-| 59 | rooms | What is open to somebody outside: issue_id or project_id, host_id, title and body as released, progress, until, ended_at, ended_by, notice_id (the card that tells the host). See docs/OUTSIDE.md |
-| 60 | room_grants | One link into a room: role (guest, customer, helper), name, until, ended_at. The link is made from the id with a key of the server and stands nowhere. Never an actor, never a pass |
+| 59 | rooms | What is open to somebody outside: issue_id or project_id, host_id, company, title and body as released, progress, suggestion and suggested (what the host's own agent would answer, and its number), until, ended_at, ended_by, notice_id (the card that tells the host). See docs/OUTSIDE.md |
+| 60 | room_grants | One link into a room: role (guest, customer, or helper, which only suggests), name, until, ended_at. The link is made from the id with a key of the server and stands nowhere. Never an actor, never a pass |
 | 61 | room_messages | What was said: n, grant_id or actor_id, program, text. No operation reads it |
 | 62 | room_files | Copies of files, deleted when the room ends |
 | 63 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |

@@ -3,8 +3,7 @@
 //! a stranger in. What the stranger sees is in `guest`. See docs/OUTSIDE.md.
 use super::*;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Query};
-use std::time::Duration;
-use tokio::sync::Semaphore;
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 use zack_core::Principal;
 use zack_core::rooms::{self, About, By, Grant, Message, New, Role, Room};
 use zack_proto::{Fields, IssueCommentInput, IssueCreateInput, Mode};
@@ -14,10 +13,14 @@ mod plain;
 
 pub(super) const PATH: &str = "/outside";
 const SCRIPT: &str = include_str!("rooms/rooms.js");
-/// How long somebody who waits for a message is kept, and how many may wait at the same time.
-/// Whoever finds no seat gets the answer at once and asks again.
+/// How long somebody who waits for a message is kept.
 const WAIT: Duration = Duration::from_secs(25);
-static SEATS: Semaphore = Semaphore::const_new(200);
+/// How many may wait at the same time: over one link, from one address, and all together. Whoever
+/// finds no seat gets the answer at once.
+const SEATS: [u32; 3] = [4, 12, 200];
+static SEATED: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Mutex::default);
+/// The most that the messages take on one page, in bytes. The page before shows the rest.
+const TALK: usize = 200_000;
 /// Days a question is open, and the page of a customer.
 const QUESTION: [i32; 3] = [1, 7, 30];
 const CUSTOMER: [i32; 3] = [30, 90, 365];
@@ -76,28 +79,70 @@ enum Reader {
     Host(Principal, Id),
 }
 impl Reader {
-    /// The number of the last message, if this somebody still gets in.
+    fn seat(self) -> String {
+        match self {
+            Self::Link(_, id) => format!("link/{id}"),
+            Self::Host(_, id) => format!("host/{id}"),
+        }
+    }
+    /// The number of the last message, if this somebody still gets in. For the host the suggestions
+    /// of their agent count too.
     async fn last(self, app: &App) -> Result<i32, ErrorCode> {
-        let room = match self {
+        Ok(match self {
             Self::Link(workspace, link) => {
                 let mut tx = app.scoped(workspace, Id::nil()).await?;
                 let found = rooms::enter(&mut tx, workspace, link).await?;
-                found.ok_or(ErrorCode::NotFound)?.0
+                found.ok_or(ErrorCode::NotFound)?.0.last
             }
             Self::Host(p, id) => {
                 let mut tx = app.scoped(p.workspace, p.actor).await?;
                 let viewer = Viewer::load(&mut tx, p).await?;
-                rooms::mine(&mut tx, &viewer, id).await?
+                pace(&rooms::mine(&mut tx, &viewer, id).await?)
             }
-        };
-        Ok(room.last)
+        })
+    }
+}
+/// What grows with everything that the host has not seen.
+fn pace(room: &Room) -> i32 {
+    room.last + room.suggested
+}
+/// A place to wait in. It is free again when this is dropped.
+struct Seat([String; 3]);
+impl Seat {
+    fn take(app: &App, parts: &Parts, reader: Reader) -> Option<Self> {
+        let ip = auth::client_ip(app, parts).map_or_else(String::new, |ip| ip.to_string());
+        let wanted = [reader.seat(), format!("ip/{ip}"), "all".into()];
+        let mut seated = crate::lock(&SEATED);
+        let taken = |name| seated.get(name).copied().unwrap_or_default();
+        if wanted
+            .iter()
+            .zip(SEATS)
+            .any(|(name, most)| taken(name) >= most)
+        {
+            return None;
+        }
+        for name in &wanted {
+            *seated.entry(name.clone()).or_default() += 1;
+        }
+        Some(Self(wanted))
+    }
+}
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut seated = crate::lock(&SEATED);
+        for name in &self.0 {
+            if let Some(n) = seated.get_mut(name) {
+                *n -= 1;
+            }
+        }
+        seated.retain(|_, n| *n > 0);
     }
 }
 /// The number of the last message, as soon as it is above `seen` or the wait is over.
-async fn news(app: &App, seen: i32, reader: Reader) -> Result<i32, ErrorCode> {
+async fn news(app: &App, parts: &Parts, seen: i32, reader: Reader) -> Result<i32, ErrorCode> {
     let mut hints = app.core.subscribe_hints();
     let end = tokio::time::Instant::now() + WAIT;
-    let seat = SEATS.try_acquire();
+    let seat = Seat::take(app, parts, reader);
     loop {
         let last = reader.last(app).await?;
         let now = tokio::time::Instant::now();
@@ -106,7 +151,7 @@ async fn news(app: &App, seen: i32, reader: Reader) -> Result<i32, ErrorCode> {
             .stopping
             .as_ref()
             .is_some_and(|stop| *stop.borrow());
-        if last > seen || seat.is_err() || stopping || now >= end {
+        if last > seen || seat.is_none() || stopping || now >= end {
             return Ok(last);
         }
         // Another process of this server gives no hint, so it looks by itself as well.
@@ -190,19 +235,55 @@ async fn shown(
     }
     Ok(out)
 }
-/// The messages. What somebody else wrote stands there as it is: no link, no picture, no format.
-fn talk(said: &[Message], head: impl Fn(&Message) -> (String, String)) -> String {
-    let mut out = String::new();
-    for one in said {
+/// The newest messages that have room, and the way to those before and back. What somebody else
+/// wrote stands there as it is: no link, no picture, no format.
+fn talk(
+    said: &[Message],
+    path: &str,
+    before: Option<i32>,
+    head: impl Fn(&Message) -> (String, String),
+) -> String {
+    let (mut pieces, mut left, mut from) = (vec![], TALK, 1);
+    for one in said.iter().rev() {
         let (who, more) = head(one);
-        let _ = write!(
-            out,
+        let piece = format!(
             "<div class=\"say\" id=\"m{}\"><p class=\"fine\">{who}</p><p class=\"exact\">{}</p>{more}</div>",
             one.n,
             esc(&one.text)
         );
+        // One alone always has room.
+        if piece.len() > left && !pieces.is_empty() {
+            break;
+        }
+        left = left.saturating_sub(piece.len());
+        from = one.n;
+        pieces.push(piece);
+    }
+    let mut out = String::new();
+    if from > 1 {
+        let _ = write!(
+            out,
+            "<p class=\"fine\"><a href=\"{path}?before={from}\">{}</a></p>",
+            t!("rooms.earlier")
+        );
+    }
+    out.extend(pieces.into_iter().rev());
+    if before.is_some() {
+        let _ = write!(
+            out,
+            "<p class=\"fine\"><a href=\"{path}\">{}</a></p>",
+            t!("rooms.newest")
+        );
     }
     out
+}
+/// Where the script puts new messages. A page of old ones stays as it is.
+fn said_here(before: Option<i32>) -> &'static str {
+    if before.is_some() {
+        "<div>"
+    } else {
+        "<div data-live=\"said\">"
+    }
 }
 /// A page that notices new messages by itself. It may be as long as what was said.
 fn live(status: u16, title: &str, attributes: &str, typed: &str, main: &str) -> Response {
@@ -504,13 +585,14 @@ async fn room_page(
     status: u16,
     message: Option<&str>,
     typed: &str,
+    before: Option<i32>,
 ) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let room = rooms::mine(&mut tx, &viewer, id).await?;
     let grants = rooms::grants(&mut tx, p.workspace, id).await?;
-    let said = rooms::messages(&mut tx, p.workspace, id, 0).await?;
+    let said = rooms::latest(&mut tx, p.workspace, id, before.unwrap_or(i32::MAX)).await?;
     let files = rooms::files(&mut tx, p.workspace, id).await?;
     let sees = shown(&mut tx, p.workspace, &room, "", "").await?;
     drop(tx);
@@ -584,18 +666,21 @@ async fn room_page(
     main += "</article>";
     let _ = write!(
         main,
-        "<section class=\"card\" data-last=\"{}\"><h2>{w0}</h2><div data-live=\"said\">",
-        room.last,
+        "<section class=\"card\" data-last=\"{}\"><h2>{w0}</h2>{}",
+        pace(&room),
+        said_here(before),
         w0 = t!("rooms.messages")
     );
     if said.is_empty() {
         main += &format!("<p>{w0}</p>", w0 = t!("rooms.nobody_yet"));
     }
-    main += &talk(&said, |one| {
+    main += &talk(&said, &path, before, |one| {
         let who = cut(&one.who, 80);
         let (who, more) = match one.role {
-            None => (format!("<b>{}</b>", t!("rooms.you")), String::new()),
-            Some(Role::Helper) => (format!("<b>{}</b>", t!("rooms.your_agent")), String::new()),
+            None if !one.program => (format!("<b>{}</b>", t!("rooms.you")), String::new()),
+            None | Some(Role::Helper) => {
+                (format!("<b>{}</b>", t!("rooms.your_agent")), String::new())
+            }
             Some(_) => (
                 format!(
                     "<b>{who}</b>, {}",
@@ -620,6 +705,34 @@ async fn room_page(
     });
     main += "</div>";
     if room.open {
+        main += "<div data-live=\"suggested\">";
+        if let Some(suggestion) = &room.suggestion {
+            let version = format!(
+                "<input type=\"hidden\" name=\"challenge\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">",
+                Id::new_v4(),
+                room.suggested
+            );
+            let _ = write!(
+                main,
+                "<div class=\"say\"><p class=\"fine\"><b>{}</b></p><p class=\"exact\">{}</p>{}<details><summary>{}</summary>{}</details></div>",
+                t!("rooms.agent_suggests"),
+                esc(suggestion),
+                form(&format!(
+                    "{version}<button class=\"p\" name=\"action\" value=\"suggested\">{}</button><button name=\"action\" value=\"unsuggest\">{}</button>",
+                    t!("rooms.send"),
+                    t!("rooms.throw_away")
+                )),
+                t!("rooms.change"),
+                form(&format!(
+                    "{version}<textarea class=\"t\" name=\"text\" rows=\"6\" required maxlength=\"{}\" aria-label=\"{}\">\n{}</textarea><button name=\"action\" value=\"say\">{}</button>",
+                    rooms::TEXT,
+                    t!("rooms.message"),
+                    tagless(suggestion),
+                    t!("rooms.send")
+                ))
+            );
+        }
+        main += "</div>";
         main += &form(&format!(
             "<input type=\"hidden\" name=\"challenge\" value=\"{}\"><textarea class=\"t\" name=\"text\" rows=\"3\" required maxlength=\"{}\" aria-label=\"{a0}\" placeholder=\"{w0}\">\n{}</textarea><button name=\"action\" value=\"say\">{a1}</button>",
             Id::new_v4(),
@@ -743,7 +856,8 @@ async fn room_page(
 async fn one(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Response {
     #[derive(Deserialize)]
     struct Ask {
-        news: i32,
+        news: Option<i32>,
+        before: Option<i32>,
     }
     let (parts, _) = request.into_parts();
     let run = async {
@@ -751,10 +865,13 @@ async fn one(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respon
         let Some(caller) = caller else {
             return Ok(sign_in(parts.uri.path()).show(&app, &parts, 200, None));
         };
-        let Ok(ask) = Query::<Ask>::try_from_uri(&parts.uri) else {
-            return room_page(&app, &caller, id, 200, None, "").await;
+        let ask = Query::<Ask>::try_from_uri(&parts.uri);
+        let ask = ask.map_err(|_| ErrorCode::NotFound)?.0;
+        let Some(seen) = ask.news else {
+            return room_page(&app, &caller, id, 200, None, "", ask.before).await;
         };
-        let last = news(&app, ask.news, Reader::Host(caller.principal, id)).await?;
+        let reader = Reader::Host(caller.principal, id);
+        let last = news(&app, &parts, seen, reader).await?;
         Ok(plain("text/plain; charset=utf-8", last.to_string()))
     };
     run.await.unwrap_or_else(home::unread)
@@ -766,17 +883,18 @@ async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Respons
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let room = rooms::mine(&mut tx, &viewer, id).await?;
-    let said = rooms::messages(&mut tx, p.workspace, id, 0).await?;
+    let n = i32::try_from(n).map_err(|_| ErrorCode::NotFound)?;
+    let said = rooms::messages(&mut tx, p.workspace, id, n - 1).await?;
     drop(tx);
-    let one = said
-        .iter()
-        .find(|one| i64::from(one.n) == n && one.outside());
+    let one = said.iter().find(|one| one.n == n && one.outside());
     let one = one.ok_or(ErrorCode::NotFound)?;
+    // As a program outside would read it: every line marked, and nothing in it hidden.
+    let (who, marked) = (plain::named(&one.who), plain::quoted(&one.text));
     let place = format!("{}{PATH}/{id}#m{n}", app.core.public_origin);
     let head = if one.program {
-        t!("rooms.wrote_with_ai", name = one.who)
+        t!("rooms.wrote_with_ai", name = who)
     } else {
-        t!("rooms.wrote", name = one.who)
+        t!("rooms.wrote", name = who)
     };
     // A comment has room for 4,000 characters. Every line is marked, so none passes for the host's.
     let most = if matches!(room.about, About::Issue(_)) {
@@ -787,20 +905,18 @@ async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Respons
     let mut words = String::new();
     let mut left = most;
     let mut whole = true;
-    for line in one.text.lines() {
-        let need = line.chars().count() + 3;
+    for line in marked.lines() {
+        let need = line.chars().count() + 1;
         if need > left {
             whole = false;
-            words += &format!(
-                "> {}…\n",
-                line.chars()
-                    .take(left.saturating_sub(4))
-                    .collect::<String>()
-            );
+            let part: String = line.chars().take(left.saturating_sub(2)).collect();
+            if part.len() > 2 {
+                words += &format!("{part}…\n");
+            }
             break;
         }
         left -= need;
-        words += &format!("> {line}\n");
+        words += &format!("{line}\n");
     }
     let more = if whole {
         String::new()
@@ -824,7 +940,7 @@ async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Respons
             Input::IssueCreate(Box::new(IssueCreateInput {
                 id: made,
                 fields: Fields {
-                    title: format!("{}: {}", short(&one.who, 40), short(first(&one.text), 120)),
+                    title: format!("{}: {}", short(&who, 40), short(first(&marked), 120)),
                     body: Some(text),
                     project: Some(project),
                     priority: None,
@@ -848,9 +964,11 @@ async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Respons
     phone::write(app, caller, form, input).await?;
     Ok(redirect(&to))
 }
-fn first(text: &str) -> &str {
-    text.lines()
-        .map(str::trim)
+/// The first marked line that says something.
+fn first(marked: &str) -> &str {
+    marked
+        .lines()
+        .map(|line| line.trim_start_matches('>').trim())
         .find(|line| !line.is_empty())
         .unwrap_or_default()
 }
@@ -863,19 +981,36 @@ async fn one_post(State(app): AppRef, Path(id): Path<Id>, request: Request) -> R
         };
         let typed = form.text.replace("\r\n", "\n");
         let again = async |status, message| {
-            room_page(&app, &caller, id, status, Some(message), &typed).await
+            room_page(&app, &caller, id, status, Some(message), &typed, None).await
         };
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
             return again(403, t!("rooms.old")).await;
         }
         let (core, p) = (&app.core, caller.principal);
+        let version = form.rev.and_then(|rev| i32::try_from(rev.get()).ok());
         let done = match form.action.as_str() {
             "say" => {
                 let place = format!("{}{PATH}/", core.public_origin);
                 let once = Some(form.challenge.ok_or(ErrorCode::InvalidInput)?);
-                core.room_say(p.workspace, By::Host(p, id), &typed, once, false, &place)
+                // With a number it is a suggestion that the host changed.
+                let by = By::Host(p, id, version);
+                core.room_say(p.workspace, by, &typed, once, false, &place)
                     .await
                     .map(|_| ())
+            }
+            "suggested" | "unsuggest" => {
+                let version = version.ok_or(ErrorCode::InvalidInput)?;
+                let place = format!("{}{PATH}/", core.public_origin);
+                let done = if form.action == "suggested" {
+                    let once = form.challenge.ok_or(ErrorCode::InvalidInput)?;
+                    core.room_send(p, id, version, once, &place).await
+                } else {
+                    core.room_unsuggest(p, id, version).await
+                };
+                if done == Err(ErrorCode::NotFound) {
+                    return again(409, t!("rooms.suggestion_gone")).await;
+                }
+                done
             }
             "keep" => match keep(&app, &caller, &form, id).await {
                 // To what came of it, so nobody presses twice.
@@ -961,8 +1096,9 @@ async fn upload(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Res
                 break;
             }
         }
-        let again =
-            async |status, message| room_page(&app, &caller, id, status, Some(message), "").await;
+        let again = async |status, message| {
+            room_page(&app, &caller, id, status, Some(message), "", None).await
+        };
         if !csrf_valid(&app, &holder(&caller), &path, &token) {
             return again(403, t!("rooms.old")).await;
         }

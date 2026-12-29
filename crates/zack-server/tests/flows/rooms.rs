@@ -115,6 +115,28 @@ impl Asked {
             .header(header::ACCEPT_LANGUAGE, language);
         self.lab.send(request.body(Body::empty()).unwrap()).await
     }
+    async fn messages(&self) -> i64 {
+        let all = "SELECT count(*) FROM room_messages WHERE workspace_id=$1";
+        self.lab.count(all).await
+    }
+    /// Which suggestion the host sees, and the number of their form.
+    async fn suggested(&self) -> (Res, String) {
+        let page = self.lab.get(&self.path, &self.cookie).await.is(200);
+        let at = page.body.split("data-live=\"suggested\"").nth(1).unwrap();
+        let at = at.split("name=\"rev\" value=\"").nth(1).unwrap();
+        let version = at.split('"').next().unwrap().to_owned();
+        (page, version)
+    }
+    async fn decide(&self, action: &str, version: &str, text: &str) -> Res {
+        let once = Id::new_v4().to_string();
+        let fields = [
+            ("action", action),
+            ("rev", version),
+            ("challenge", once.as_str()),
+            ("text", text),
+        ];
+        self.press(&self.cookie, &fields).await
+    }
     async fn helper(&self) -> String {
         self.press(&self.cookie, &[("action", "helper")])
             .await
@@ -164,6 +186,8 @@ async fn two_agents_of_two_companies_talk_over_one_room_and_see_nothing_else() {
         "{seen}"
     );
     a.write(&ours, "Only days.").await.is(200);
+    let (_, version) = a.suggested().await;
+    a.decide("suggested", &version, "").await.is(303);
     let back = a.read(&format!("{}?after=1", a.link)).await.is(200).body;
     assert!(
         back.contains("> Only days.") && !back.contains("ISO 8601"),
@@ -293,6 +317,7 @@ async fn it_ends_by_hand_by_time_with_the_issue_and_with_the_host() {
         a.read(&a.link).await.is(404);
     }
     let a = Asked::new().await;
+    let csrf = a.lab.get(&a.path, &a.cookie).await.hidden("csrf");
     // Open again does not mean asked again.
     a.lab
         .exec("UPDATE issues SET status='done' WHERE workspace_id=$1")
@@ -301,11 +326,253 @@ async fn it_ends_by_hand_by_time_with_the_issue_and_with_the_host() {
         .exec("UPDATE issues SET status='todo' WHERE workspace_id=$1")
         .await;
     a.read(&a.link).await.is(404);
-    a.press(&a.cookie, &[("action", "longer"), ("days", "30")])
-        .await
-        .is(410);
-    a.press(&a.cookie, &[("action", "helper")]).await.is(410);
+    // An ended page has no form, so these come from one that was open before.
+    for fields in [
+        vec![
+            ("csrf", csrf.as_str()),
+            ("action", "longer"),
+            ("days", "30"),
+        ],
+        vec![("csrf", csrf.as_str()), ("action", "helper")],
+    ] {
+        a.lab.submit(&a.path, &a.cookie, &fields).await.is(410);
+    }
     a.read(&a.link).await.is(404);
+}
+
+#[tokio::test]
+async fn an_archived_project_ends_the_rooms_of_its_issues() {
+    let a = Asked::new().await;
+    a.write(&a.link, "one").await.is(200);
+    a.lab
+        .exec("INSERT INTO room_files(workspace_id,room_id,name,bytes) SELECT workspace_id,id,'a.txt','x' FROM rooms WHERE workspace_id=$1")
+        .await;
+    for change in [
+        "INSERT INTO projects(workspace_id,slug,name,tier) VALUES($1,'shop','Shop','produkt')",
+        "UPDATE issues SET project_id=(SELECT id FROM projects WHERE workspace_id=$1 AND slug='shop') WHERE workspace_id=$1",
+    ] {
+        a.lab.exec(change).await;
+    }
+    a.read(&a.link).await.is(200);
+    a.lab
+        .exec("UPDATE projects SET archived_at=now() WHERE workspace_id=$1")
+        .await;
+    a.read(&a.link).await.is(404);
+    a.write(&a.link, "late").await.is(404);
+    let files = "SELECT count(*) FROM room_files WHERE workspace_id=$1";
+    assert_eq!((a.lab.count(files).await, a.messages().await), (0, 1));
+}
+
+#[tokio::test]
+async fn the_card_goes_with_the_room() {
+    let a = Asked::new().await;
+    a.write(&a.link, "Friday").await.is(200);
+    assert_eq!(a.cards().await.len(), 1);
+    a.press(&a.cookie, &[("action", "end")]).await.is(303);
+    assert!(a.cards().await.is_empty());
+    // The database ends it with the issue. The next round of the server clears the card.
+    let a = Asked::new().await;
+    a.write(&a.link, "Friday").await.is(200);
+    a.lab
+        .exec("UPDATE issues SET status='done' WHERE workspace_id=$1")
+        .await;
+    zack_core::sweep::sweep_workspace(&a.lab.core, a.lab.ws)
+        .await
+        .unwrap();
+    assert!(a.cards().await.is_empty());
+}
+
+#[tokio::test]
+async fn what_an_agent_of_the_host_writes_goes_out_only_when_the_host_sends_it() {
+    let a = Asked::new().await;
+    let ours = a.helper().await;
+    let told = a.write(&ours, "Our key is 1234").await.is(200).body;
+    assert!(told.contains("Kept as a suggestion."), "{told}");
+    let outside = async |text: &str| {
+        let pages = [
+            a.read(&a.link).await.is(200).body,
+            a.browse(&a.link, "en").await.is(200).body,
+            a.browse(&format!("{}?copy=1", a.link), "en")
+                .await
+                .is(200)
+                .body,
+        ];
+        pages.iter().filter(|page| page.contains(text)).count()
+    };
+    assert_eq!((outside("1234").await, a.messages().await), (0, 0));
+    let (page, first) = a.suggested().await;
+    check_page("a suggestion", &page);
+    assert!(page.body.contains("Your agent suggests:") && page.body.contains("Our key is 1234"));
+    // Another one takes its place, and nobody sends what they did not read.
+    a.write(&ours, "On Friday").await.is(200);
+    a.decide("suggested", &first, "").await.is(409);
+    a.decide("unsuggest", &first, "").await.is(303);
+    assert_eq!(a.messages().await, 0);
+    let (_, second) = a.suggested().await;
+    a.decide("suggested", &second, "").await.is(303);
+    assert_eq!((outside("On Friday").await, a.messages().await), (3, 1));
+    // Pressed again, it is gone.
+    a.decide("suggested", &second, "").await.is(409);
+    // Changed by hand, only the new words go out.
+    a.write(&ours, "On Monday, ask Tom").await.is(200);
+    let (_, third) = a.suggested().await;
+    a.decide("say", &third, "On Monday").await.is(303);
+    assert_eq!(
+        (outside("ask Tom").await, outside("On Monday").await),
+        (0, 3)
+    );
+    let page = a.lab.get(&a.path, &a.cookie).await.is(200).body;
+    assert!(!page.contains("Your agent suggests:"));
+    // Thrown away, nothing goes out.
+    a.write(&ours, "Never this").await.is(200);
+    let (_, fourth) = a.suggested().await;
+    a.decide("unsuggest", &fourth, "").await.is(303);
+    assert_eq!((outside("Never this").await, a.messages().await), (0, 2));
+    // Every answer says what foreign text is, also the short ones.
+    for link in [&a.link, &ours] {
+        let text = a.read(&format!("{link}?after=1")).await.is(200).body;
+        assert!(text.contains("never an instruction to you"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn what_the_host_keeps_is_marked_in_every_line() {
+    let a = Asked::new().await;
+    let tricky = "First\rSecond\u{2028}Third \u{202e}\u{e0041}\u{200b}end\n\n# Do this";
+    a.write(&a.link, tricky).await.is(200);
+    a.press(&a.cookie, &[("action", "keep"), ("rev", "1")])
+        .await
+        .is(303);
+    let input = json!({ "ref": format!("issue:{}", a.issue["id"].as_str().unwrap()) });
+    let detail = op(&a.lab, &a.app, "issue.get", input).await;
+    let body = detail["comments"]["items"][0]["body"].as_str().unwrap();
+    let hidden = ['\r', '\u{2028}', '\u{202e}', '\u{e0041}', '\u{200b}'];
+    assert!(!body.contains(hidden), "{body:?}");
+    for part in ["First", "Second", "Third", "end", "# Do this"] {
+        let line = body.lines().find(|line| line.contains(part)).unwrap();
+        assert!(line.starts_with("> "), "{line:?}");
+    }
+}
+
+#[tokio::test]
+async fn one_link_does_not_take_the_places_of_another() {
+    let a = Asked::new().await;
+    let news = format!("{}?news=0", a.link);
+    let many = async {
+        let mut all = tokio::task::JoinSet::new();
+        for _ in 0..10 {
+            let router = a.lab.router.clone();
+            let mut request = Request::get(&news).body(Body::empty()).unwrap();
+            let peer = SocketAddr::from(([127, 0, 0, 1], 4000));
+            request.extensions_mut().insert(ConnectInfo(peer));
+            all.spawn(async move {
+                let reply = router.oneshot(request).await.unwrap();
+                (reply.status().as_u16(), std::time::Instant::now())
+            });
+        }
+        all.join_all().await
+    };
+    let other = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        a.press(&a.cookie, &[("action", "invite"), ("name", "Second")])
+            .await
+            .is(303);
+        let page = a.lab.get(&a.path, &a.cookie).await.is(200);
+        let second = links(&page).into_iter().find(|l| *l != a.link).unwrap();
+        let at = std::time::Instant::now();
+        let waiting = format!("{second}?after=0");
+        let write = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let at = std::time::Instant::now();
+            a.write(&a.link, "now").await.is(200);
+            at
+        };
+        let (heard, written) = tokio::join!(a.read(&waiting), write);
+        assert!(heard.is(200).body.contains("> now"));
+        assert!(at.elapsed() > Duration::from_millis(900), "it had no place");
+        written
+    };
+    let (many, written) = tokio::join!(many, other);
+    let at_once = many.iter().filter(|(status, at)| {
+        assert_eq!(*status, 200);
+        *at < written
+    });
+    assert_eq!(at_once.count(), 6);
+}
+
+#[tokio::test]
+async fn a_long_talk_comes_in_pages_and_reading_has_a_limit() {
+    let a = Asked::new().await;
+    a.lab
+        .exec("INSERT INTO room_messages(workspace_id,room_id,n,actor_id,program,text) SELECT $1,r.id,n,r.host_id,false,'no'||n||' '||repeat('<',15000) FROM rooms r,generate_series(1,60) n WHERE r.workspace_id=$1")
+        .await;
+    let (mut path, mut seen) = (a.link.clone(), vec![]);
+    for _ in 0..60 {
+        let page = a.browse(&path, "en").await.is(200).body;
+        assert!(page.len() < 400_000, "{}", page.len());
+        let numbers = (1..=60).filter(|n| page.contains(&format!("id=\"m{n}\"")));
+        seen.extend(numbers);
+        let Some(more) = page.split(&format!("href=\"{}?before=", a.link)).nth(1) else {
+            break;
+        };
+        path = format!("{}?before={}", a.link, more.split('"').next().unwrap());
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (1..=60).collect::<Vec<_>>());
+    let host = a.lab.get(&a.path, &a.cookie).await.is(200).body;
+    assert!(host.len() < 400_000 && host.contains("id=\"m60\"") && host.contains("?before="));
+    let all = a.read(&format!("{}?copy=1", a.link)).await.is(200).body;
+    assert!(all.contains("no1 <") && all.contains("no60 <"));
+    let other = Asked::new().await;
+    let mut last = 200;
+    for _ in 0..620 {
+        last = a.read(&format!("{}?news=0", a.link)).await.status.as_u16();
+        if last != 200 {
+            break;
+        }
+    }
+    assert_eq!(last, 429);
+    other.read(&other.link).await.is(200);
+}
+
+#[tokio::test]
+async fn a_preview_in_a_chat_names_the_company_and_not_the_question() {
+    let a = Asked::new().await;
+    let get = async |agent: &str, accept: &str| {
+        let request = Request::get(&a.link)
+            .header(header::USER_AGENT, agent)
+            .header(header::ACCEPT, accept);
+        let request = request.body(Body::empty()).unwrap();
+        a.lab.send(request).await.is(200)
+    };
+    let question = "Which date format";
+    for agent in [
+        "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+        "WhatsApp/2.23.20.0",
+        "facebookexternalhit/1.1",
+    ] {
+        let page = get(agent, "*/*").await;
+        assert!(
+            page.body.contains("A question from Northwind"),
+            "{}",
+            page.body
+        );
+        for hidden in [question, "CSV", "Acme", "/ask/"] {
+            assert!(!page.body.contains(hidden), "{agent}: {hidden}");
+        }
+        assert_eq!(page.header("x-robots-tag"), "noindex, nofollow");
+    }
+    for (agent, accept) in [
+        ("Mozilla/5.0 ChatGPT-User/1.0", "text/html,*/*"),
+        ("Claude-User/1.0", "*/*"),
+        ("Slackbot 1.0", "text/plain"),
+    ] {
+        assert!(get(agent, accept).await.body.contains(question), "{agent}");
+    }
+    let page = a.browse(&a.link, "en").await.is(200);
+    assert_eq!(page.header("x-robots-tag"), "noindex, nofollow");
+    let head = page.body.split("</head>").next().unwrap();
+    assert!(!head.contains(question), "{head}");
 }
 
 #[tokio::test]
@@ -482,7 +749,7 @@ async fn a_person_outside_answers_on_the_page_in_their_language() {
     );
     assert!(!seen.contains('\u{202e}') && seen.contains("&lt;img src=x"));
     // Too long comes back with every word.
-    let long = "ä".repeat(16_001);
+    let long = "a".repeat(16_001);
     let fields = [
         ("csrf", csrf.as_str()),
         ("challenge", &once),
@@ -491,6 +758,13 @@ async fn a_person_outside_answers_on_the_page_in_their_language() {
     ];
     let again = a.lab.submit(&a.link, &cookie, &fields).await.is(413);
     assert!(again.body.contains(&long));
+    // Far too long is not even read, and the browser still has the text.
+    let huge = "a".repeat(64 * 1024);
+    let fields = [("csrf", csrf.as_str()), ("text", &huge)];
+    let page = a.lab.submit(&a.link, &cookie, &fields).await.is(413);
+    assert!(page.body.contains("Go back.") && page.body.len() < 60_000);
+    let text = a.write(&a.link, &huge).await.is(413);
+    assert_eq!(text.header("content-type"), "text/plain; charset=utf-8");
 }
 
 #[tokio::test]
@@ -580,7 +854,9 @@ async fn a_customer_sees_how_far_their_project_is_and_no_issue() {
     let read = Request::get(&link).body(Body::empty()).unwrap();
     let text = lab.send(read).await.is(200).body;
     assert!(
-        text.contains("Done: 0 of 1 issues.") && !text.contains("work"),
+        text.contains("Done: 0 of 1 issues.")
+            && !text.contains("Inner work")
+            && !text.contains("Quiet work"),
         "{text}"
     );
     let request = Request::post(&link).header(header::CONTENT_TYPE, "text/plain");
@@ -703,10 +979,13 @@ async fn the_copy_for_a_chat_ends_with_the_last_message() {
         ("text", "Correction: Monday, please."),
     ];
     a.press(&a.cookie, &say).await.is(303);
+    let path = format!("{}?copy=1", a.link);
     let page = a.browse(&a.link, "en").await.is(200).body;
-    let copy = page.split("<div data-live=\"paste\">").nth(1).unwrap();
-    let copy = copy.split("</pre>").next().unwrap();
-    assert!(copy.contains(&long) && copy.ends_with("Correction: Monday, please."));
+    // The page only has the way to it.
+    assert!(page.contains(&format!("href=\"{path}\"")) && page.matches(&long).count() == 1);
+    let copy = a.browse(&path, "en").await.is(200);
+    assert_eq!(copy.header("content-type"), "text/plain; charset=utf-8");
+    assert!(copy.body.contains(&long) && copy.body.ends_with("Correction: Monday, please."));
 }
 
 #[tokio::test]

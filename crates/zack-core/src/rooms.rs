@@ -14,6 +14,8 @@ use zack_proto::{ErrorCode, ErrorCode::*, Id, Time};
 pub const TEXT: usize = 16_000;
 /// Messages in one room. Two agents that talk in circles stop here.
 pub const MESSAGES: i32 = 200;
+/// Messages that are read at once.
+pub const PAGE: i64 = 50;
 /// Files in one room, and the bytes of each.
 pub const FILES: i64 = 10;
 pub const FILE: usize = 3 * 1024 * 1024;
@@ -28,7 +30,7 @@ pub enum Role {
     Guest,
     /// Somebody outside with the page of a project.
     Customer,
-    /// An agent of the host. It answers for them and gets in nowhere else.
+    /// An agent of the host. It suggests answers and gets in nowhere else.
     Helper,
 }
 impl Role {
@@ -73,6 +75,9 @@ pub struct Room {
     pub open: bool,
     /// The number of the last message.
     pub last: i32,
+    /// What the agent of the host would answer, and how many it has suggested so far.
+    pub suggestion: Option<String>,
+    pub suggested: i32,
 }
 #[derive(Clone, Debug)]
 pub struct Grant {
@@ -120,7 +125,7 @@ pub struct Milestone {
 }
 
 /// `r` is the room, `h` its host.
-const ROOM: &str = "SELECT r.id,r.issue_id,r.project_id,r.host_id,r.title,r.body,r.progress,r.until,
+const ROOM: &str = "SELECT r.id,r.issue_id,r.project_id,r.host_id,r.title,r.body,r.progress,r.until,r.suggestion,r.suggested,
       zack_room_open(r) AS open,h.name AS host,r.company,
       coalesce((SELECT max(m.n) FROM room_messages m WHERE m.workspace_id=r.workspace_id AND m.room_id=r.id),0) AS last
     FROM rooms r JOIN actors h ON h.workspace_id=r.workspace_id AND h.id=r.host_id";
@@ -142,6 +147,8 @@ fn room(row: &PgRow) -> Result<Room, ErrorCode> {
         until: row.get("until"),
         open: row.get("open"),
         last: row.get("last"),
+        suggestion: row.get("suggestion"),
+        suggested: row.get("suggested"),
     })
 }
 fn grant(row: &PgRow) -> Result<Grant, ErrorCode> {
@@ -188,22 +195,45 @@ async fn one(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Room, ErrorCode> 
         .ok_or(NotFound)?;
     room(&row)
 }
-/// What was said after this number, the oldest first.
+/// The first messages after this number, at most [`PAGE`], the oldest first.
 pub async fn messages(
     tx: &mut Tx<'_>,
     workspace: Id,
     room: Id,
     after: i32,
 ) -> Result<Vec<Message>, ErrorCode> {
-    sqlx::query(
+    between(tx, workspace, room, after, i32::MAX, false).await
+}
+/// The last messages before this number, at most [`PAGE`], the oldest first.
+pub async fn latest(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    room: Id,
+    before: i32,
+) -> Result<Vec<Message>, ErrorCode> {
+    between(tx, workspace, room, 0, before, true).await
+}
+async fn between(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    room: Id,
+    after: i32,
+    before: i32,
+    newest: bool,
+) -> Result<Vec<Message>, ErrorCode> {
+    let mut found: Vec<Message> = sqlx::query(
         "SELECT m.n,m.grant_id,m.program,m.text,m.created_at,g.role,coalesce(g.name,a.name) AS who FROM room_messages m
          LEFT JOIN room_grants g ON g.workspace_id=m.workspace_id AND g.id=m.grant_id
          LEFT JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.actor_id
-         WHERE m.workspace_id=$1 AND m.room_id=$2 AND m.n>$3 ORDER BY m.n",
+         WHERE m.workspace_id=$1 AND m.room_id=$2 AND m.n>$3 AND m.n<$4
+         ORDER BY CASE WHEN $5 THEN -m.n ELSE m.n END LIMIT $6",
     )
     .bind(workspace)
     .bind(room)
     .bind(after)
+    .bind(before)
+    .bind(newest)
+    .bind(PAGE)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?
@@ -220,7 +250,9 @@ pub async fn messages(
             at: row.get("created_at"),
         })
     })
-    .collect()
+    .collect::<Result<_, ErrorCode>>()?;
+    found.sort_by_key(|one| one.n);
+    Ok(found)
 }
 pub async fn files(tx: &mut Tx<'_>, workspace: Id, room: Id) -> Result<Vec<File>, ErrorCode> {
     let rows = sqlx::query(
@@ -381,13 +413,26 @@ pub struct New<'a> {
 }
 /// Who sends a message.
 pub enum By {
-    /// Somebody with this link.
+    /// Somebody outside with this link.
     Link(Id),
-    Host(Principal, Id),
+    /// The host in this room, and which suggestion this takes the place of.
+    Host(Principal, Id, Option<i32>),
 }
 
 fn filled(text: &str, most: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= most
+}
+/// A text as it is stored.
+fn clean(text: &str) -> Result<String, ErrorCode> {
+    // Postgres keeps no zero byte.
+    let text = text.replace('\0', "").trim().to_owned();
+    if text.is_empty() {
+        return Err(InvalidInput);
+    }
+    if text.chars().count() > TEXT {
+        return Err(TooLarge);
+    }
+    Ok(text)
 }
 impl Core {
     /// A change by a person, with the workspace held still. `p` is the session of their browser.
@@ -549,6 +594,17 @@ impl Core {
         if ended.rows_affected() == 0 {
             return Ok(());
         }
+        // What it suggested goes with the agent.
+        sqlx::query(
+            "UPDATE rooms SET suggestion=NULL WHERE workspace_id=$1 AND id=$2
+               AND EXISTS(SELECT FROM room_grants WHERE workspace_id=$1 AND id=$3 AND role='helper')",
+        )
+        .bind(viewer.workspace)
+        .bind(id)
+        .bind(link)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let by = (viewer.actor, Some(viewer.connection));
         self.room_done(tx, &room, "room.uninvite", by).await
     }
@@ -582,21 +638,22 @@ impl Core {
         if room.host != viewer.actor && !viewer.admin {
             return Err(NotFound);
         }
-        let notice: Option<Option<Id>> = sqlx::query_scalar(
-            "UPDATE rooms SET ended_at=clock_timestamp(),ended_by=$3
-             WHERE workspace_id=$1 AND id=$2 AND ended_at IS NULL RETURNING notice_id",
+        let told = told(&mut tx, viewer.workspace, id).await?;
+        let ended = sqlx::query(
+            "UPDATE rooms SET ended_at=clock_timestamp(),ended_by=$3,notice_id=NULL
+             WHERE workspace_id=$1 AND id=$2 AND ended_at IS NULL",
         )
         .bind(viewer.workspace)
         .bind(id)
         .bind(viewer.actor)
-        .fetch_optional(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        let Some(notice) = notice else {
+        if ended.rows_affected() == 0 {
             return Ok(());
-        };
-        if let Some(notice) = notice.filter(|_| room.host == viewer.actor) {
-            requests::untell(&mut tx, viewer.workspace, notice).await?;
+        }
+        if let Some(told) = told {
+            requests::untell(&mut tx, viewer.workspace, told).await?;
         }
         let by = (viewer.actor, Some(viewer.connection));
         self.room_done(tx, &room, "room.end", by).await
@@ -655,34 +712,25 @@ impl Core {
         program: bool,
         place: &str,
     ) -> Result<i32, ErrorCode> {
-        // Postgres keeps no zero byte.
-        let text = text.replace('\0', "");
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(InvalidInput);
-        }
-        if text.chars().count() > TEXT {
-            return Err(TooLarge);
-        }
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        access::scope_tx(&mut tx, workspace, None).await?;
-        sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
-            .bind(workspace)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        let text = clean(text)?;
+        let mut tx = self.held(workspace).await?;
         // Read under the lock. It may have ended while this waited.
-        let (room, link, session) = match by {
+        let (room, link, session, version) = match by {
             By::Link(link) => {
                 let (room, grant) = enter(&mut tx, workspace, link).await?.ok_or(NotFound)?;
-                (room, Some(grant), None)
+                // An agent of the host suggests. Nothing it writes goes out by itself.
+                if !grant.role.outside() {
+                    return Err(NotFound);
+                }
+                (room, Some(grant), None, None)
             }
-            By::Host(p, id) => {
+            By::Host(p, id, version) => {
                 let viewer = Viewer::load(&mut tx, p).await?;
                 (
                     open_one(&mut tx, &viewer, id).await?,
                     None,
                     Some(p.connection),
+                    version,
                 )
             }
         };
@@ -697,12 +745,19 @@ impl Core {
         .bind(once)
         .bind(room.last)
         .bind(from)
-        .bind(text)
+        .bind(&text)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
         if let Some(n) = twin {
             return Ok(n);
+        }
+        // What an agent wrote goes out once, and only while the host still sees it.
+        if link.is_none()
+            && program
+            && (room.suggestion.is_none() || version != Some(room.suggested))
+        {
+            return Err(NotFound);
         }
         if room.last >= MESSAGES {
             return Err(InvalidTransition);
@@ -718,51 +773,31 @@ impl Core {
         .bind(from)
         .bind(from.is_none().then_some(room.host))
         .bind(program)
-        .bind(text)
+        .bind(&text)
         .bind(once)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        let told: Option<Id> =
-            sqlx::query_scalar("SELECT notice_id FROM rooms WHERE workspace_id=$1 AND id=$2")
-                .bind(workspace)
-                .bind(room.id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
         match &link {
-            Some(link) if link.role.outside() => {
-                let waits = match told {
-                    Some(told) => requests::waits(&mut tx, workspace, told).await?,
-                    None => false,
-                };
-                // One card is enough until somebody read it. It never holds a word of the answer.
-                if !waits {
-                    let text = format!(
-                        "{} answered “{}”. Read it: {place}{}",
-                        link.name, room.title, room.id
-                    );
-                    let issue = match room.about {
-                        About::Issue(id) => Some(id),
-                        About::Project(_) => None,
-                    };
-                    let card = requests::tell(&mut tx, workspace, room.host, issue, &text).await?;
-                    sqlx::query("UPDATE rooms SET notice_id=$3 WHERE workspace_id=$1 AND id=$2")
-                        .bind(workspace)
-                        .bind(room.id)
-                        .bind(card)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(db)?;
-                }
+            Some(link) => {
+                let text = format!("{} answered “{}”. Read it: {place}", link.name, room.title);
+                notice(&mut tx, workspace, &room, &text).await?;
             }
             // The host answered, so they read it.
             None => {
-                if let Some(told) = told {
+                if let Some(told) = told(&mut tx, workspace, room.id).await? {
                     requests::untell(&mut tx, workspace, told).await?;
                 }
+                sqlx::query(
+                    "UPDATE rooms SET suggestion=NULL WHERE workspace_id=$1 AND id=$2 AND suggested=$3",
+                )
+                .bind(workspace)
+                .bind(room.id)
+                .bind(version)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             }
-            Some(_) => {}
         }
         let op = if from.is_some() {
             "room.answer"
@@ -772,6 +807,122 @@ impl Core {
         self.room_done(tx, &room, op, (room.host, session)).await?;
         Ok(n)
     }
+    /// The workspace held still, for somebody without a session.
+    async fn held(&self, workspace: Id) -> Result<Tx<'static>, ErrorCode> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        access::scope_tx(&mut tx, workspace, None).await?;
+        sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+            .bind(workspace)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        Ok(tx)
+    }
+    /// Keeps what the agent of the host would answer. Only the host reads it, and only
+    /// [`Self::room_send`] lets it out. A new one takes the place of the last one.
+    pub async fn room_suggest(
+        &self,
+        workspace: Id,
+        link: Id,
+        text: &str,
+        place: &str,
+    ) -> Result<(), ErrorCode> {
+        let text = clean(text)?;
+        let mut tx = self.held(workspace).await?;
+        let (room, grant) = enter(&mut tx, workspace, link).await?.ok_or(NotFound)?;
+        if grant.role.outside() {
+            return Err(NotFound);
+        }
+        if room.suggestion.as_ref() == Some(&text) {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE rooms SET suggestion=$3,suggested=suggested+1 WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(workspace)
+        .bind(room.id)
+        .bind(&text)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        let text = format!(
+            "Your agent suggests an answer to “{}”. Read it: {place}",
+            room.title
+        );
+        notice(&mut tx, workspace, &room, &text).await?;
+        self.room_done(tx, &room, "room.suggest", (room.host, None))
+            .await
+    }
+    /// The host sends the suggestion they read. `NotFound` if it is not there any more.
+    pub async fn room_send(
+        &self,
+        p: Principal,
+        id: Id,
+        version: i32,
+        once: Id,
+        place: &str,
+    ) -> Result<(), ErrorCode> {
+        let (mut tx, viewer) = self.room_change(p).await?;
+        let room = open_one(&mut tx, &viewer, id).await?;
+        tx.rollback().await.map_err(db)?;
+        let text = room.suggestion.filter(|_| room.suggested == version);
+        let text = text.ok_or(NotFound)?;
+        let by = By::Host(p, id, Some(version));
+        self.room_say(viewer.workspace, by, &text, Some(once), true, place)
+            .await
+            .map(|_| ())
+    }
+    pub async fn room_unsuggest(
+        &self,
+        p: Principal,
+        id: Id,
+        version: i32,
+    ) -> Result<(), ErrorCode> {
+        let (mut tx, viewer) = self.room_change(p).await?;
+        let room = mine(&mut tx, &viewer, id).await?;
+        sqlx::query(
+            "UPDATE rooms SET suggestion=NULL WHERE workspace_id=$1 AND id=$2 AND suggested=$3",
+        )
+        .bind(viewer.workspace)
+        .bind(id)
+        .bind(version)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        let by = (viewer.actor, Some(viewer.connection));
+        self.room_done(tx, &room, "room.unsuggest", by).await
+    }
+}
+/// The card of a room.
+async fn told(tx: &mut Tx<'_>, workspace: Id, room: Id) -> Result<Option<Id>, ErrorCode> {
+    sqlx::query_scalar("SELECT notice_id FROM rooms WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(room)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+/// Tells the host with a card. One is enough until they read it, and it never holds a word of what was written.
+async fn notice(tx: &mut Tx<'_>, workspace: Id, room: &Room, text: &str) -> Result<(), ErrorCode> {
+    if let Some(told) = told(tx, workspace, room.id).await?
+        && requests::waits(tx, workspace, told).await?
+    {
+        return Ok(());
+    }
+    let issue = match room.about {
+        About::Issue(id) => Some(id),
+        About::Project(_) => None,
+    };
+    let text = format!("{text}{}", room.id);
+    let card = requests::tell(tx, workspace, room.host, issue, &text).await?;
+    sqlx::query("UPDATE rooms SET notice_id=$3 WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(room.id)
+        .bind(card)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
 }
 async fn scope(tx: &mut Tx<'_>) -> Result<Id, ErrorCode> {
     sqlx::query_scalar("SELECT zack_current_workspace()")
@@ -811,7 +962,8 @@ async fn link(
     }
     Ok(())
 }
-/// Ends what is over, so its files go. The sweep calls it. Nobody got in since the minute it was over.
+/// Ends what is over, so its files go, and puts the cards of everything that ended away. The sweep
+/// calls it. Nobody got in since the minute it was over.
 pub(crate) async fn expire(tx: &mut Tx<'_>, workspace: Id) -> Result<u32, ErrorCode> {
     let ended = sqlx::query(
         "UPDATE rooms SET ended_at=clock_timestamp() WHERE workspace_id=$1 AND ended_at IS NULL AND until<=clock_timestamp()",
@@ -820,5 +972,22 @@ pub(crate) async fn expire(tx: &mut Tx<'_>, workspace: Id) -> Result<u32, ErrorC
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    u32::try_from(ended.rows_affected()).map_err(|_| Unavailable)
+    let cards: Vec<(Id, Id)> = sqlx::query_as(
+        "SELECT id,notice_id FROM rooms WHERE workspace_id=$1 AND ended_at IS NOT NULL AND notice_id IS NOT NULL LIMIT 100",
+    )
+    .bind(workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for (room, card) in &cards {
+        requests::untell(tx, workspace, *card).await?;
+        sqlx::query("UPDATE rooms SET notice_id=NULL WHERE workspace_id=$1 AND id=$2")
+            .bind(workspace)
+            .bind(room)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    let cards = u64::try_from(cards.len()).map_err(|_| Unavailable)?;
+    u32::try_from(ended.rows_affected() + cards).map_err(|_| Unavailable)
 }

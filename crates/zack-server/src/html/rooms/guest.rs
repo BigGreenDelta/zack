@@ -1,12 +1,40 @@
 //! The side of whoever got a link. One address: a page for a person, plain text for a program. It
 //! shows one room and nothing else, and every address that opens none gives the same answer.
-use super::plain::{self, gone_plain, say, sent, trouble_plain};
+use super::plain::{self, gone_plain, say, sent, suggested, trouble_plain};
 use super::*;
+use axum::body::{Body, to_bytes};
 
 /// Reads of one address per ten minutes. An open page asks about 25 times.
 const READS: u32 = 900;
+/// Reads over one link per ten minutes, wherever they come from.
+const LINK_READS: u32 = 600;
+/// Copies of the whole conversation over one link per ten minutes.
+const COPIES: u32 = 30;
 /// Messages over one link per ten minutes.
 const SENDS: u32 = 40;
+/// What somebody may send, in bytes.
+const BODY: usize = 64 * 1024;
+/// Programs that fetch a link only to draw a preview of it in a chat.
+const PREVIEWS: [&str; 18] = [
+    "slackbot",
+    "slack-imgproxy",
+    "twitterbot",
+    "facebookexternalhit",
+    "facebot",
+    "whatsapp",
+    "telegrambot",
+    "discordbot",
+    "linkedinbot",
+    "skypeuripreview",
+    "microsoftpreview",
+    "bingpreview",
+    "redditbot",
+    "pinterest",
+    "mattermost",
+    "embedly",
+    "iframely",
+    "viber",
+];
 
 const WIDE: &str = " class=\"wide\"";
 #[derive(Deserialize, Default)]
@@ -16,6 +44,25 @@ struct Ask {
     after: Option<i32>,
     /// The same for our own script, which wants the number alone.
     news: Option<i32>,
+    /// A page of older messages.
+    before: Option<i32>,
+    /// Everything as one text, for a chat that opens no links.
+    copy: Option<u8>,
+}
+/// Whether this only draws a preview. Whoever asks for a text by name reads it.
+fn preview(parts: &Parts) -> bool {
+    let agent = text(&parts.headers, "user-agent").unwrap_or_default();
+    let agent = agent.to_ascii_lowercase();
+    let accept = text(&parts.headers, "accept").unwrap_or_default();
+    PREVIEWS.iter().any(|name| agent.contains(name))
+        && !accept.contains("text/plain")
+        && !accept.contains("text/markdown")
+}
+/// No search engine keeps anything of these pages.
+fn unlisted(mut reply: Response) -> Response {
+    let value = header::HeaderValue::from_static("noindex, nofollow");
+    reply.headers_mut().insert("x-robots-tag", value);
+    reply
 }
 /// Whether this is a browser that shows pages. Programs that read the web name a plain text first.
 fn page_wanted(parts: &Parts) -> bool {
@@ -24,8 +71,8 @@ fn page_wanted(parts: &Parts) -> bool {
     at("text/html") < at("text/markdown").min(at("text/plain"))
 }
 /// The one answer to every address that opens nothing. Whoever sends a text to one gets it back.
-fn gone(parts: &Parts, typed: &str) -> Response {
-    if !page_wanted(parts) {
+fn gone(page: bool, typed: &str) -> Response {
+    if !page {
         return gone_plain();
     }
     let title = t!("rooms.link_dead");
@@ -42,12 +89,16 @@ fn gone(parts: &Parts, typed: &str) -> Response {
             )
         }
     );
-    sized(PAGE_LIMIT + 6 * typed.len(), 404, title, WIDE, "", &body)
+    let limit = PAGE_LIMIT + 6 * typed.len();
+    unlisted(sized(limit, 404, title, WIDE, "", &body))
 }
-fn trouble(parts: &Parts, code: ErrorCode) -> Response {
+fn trouble(page: bool, code: ErrorCode) -> Response {
     match code {
-        ErrorCode::NotFound | ErrorCode::Expired => gone(parts, ""),
-        _ if page_wanted(parts) => failed(code),
+        ErrorCode::NotFound | ErrorCode::Expired => gone(page, ""),
+        ErrorCode::TooLarge if page => {
+            notice(413, t!("rooms.guest_too_long"), t!("rooms.text_is_back"))
+        }
+        _ if page => failed(code),
         _ => trouble_plain(code),
     }
 }
@@ -56,6 +107,9 @@ async fn entered(app: &App, parts: &Parts, token: &str) -> Result<(Id, Room, Gra
     auth::throttle(app, parts, "ask", READS)?;
     let workspace = app.home().await?.ok_or(ErrorCode::NotFound)?;
     let link = opened(app, workspace, token).ok_or(ErrorCode::NotFound)?;
+    let limit = Duration::from_secs(600);
+    app.limiter
+        .hit(format!("ask-read/{link}"), LINK_READS, limit)?;
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let (room, grant) = rooms::enter(&mut tx, workspace, link)
         .await?
@@ -72,21 +126,72 @@ pub(super) async fn show(
     let ask = Query::<Ask>::try_from_uri(&parts.uri).map_or_else(|_| Ask::default(), |q| q.0);
     let run = async {
         let (workspace, mut room, grant) = entered(&app, &parts, &token).await?;
+        if preview(&parts) {
+            return Ok(glimpse(&app, &room));
+        }
+        if ask.copy.is_some() {
+            return whole(&app, workspace, &room, &grant).await;
+        }
         let reader = Reader::Link(workspace, grant.id);
         if let Some(seen) = ask.news {
-            let now = news(&app, seen, reader).await?;
+            let now = news(&app, &parts, seen, reader).await?;
             return Ok(say(200, now.to_string()));
         }
         // A helper is a program, whatever it says it accepts.
         if grant.role.outside() && page_wanted(&parts) && ask.after.is_none() {
-            return page(&app, &parts, workspace, &room, &grant, 200, None, "").await;
+            let old = ask.before;
+            return page(&app, &parts, workspace, &room, &grant, 200, None, "", old).await;
         }
         if let Some(seen) = ask.after {
-            room.last = news(&app, seen, reader).await?;
+            room.last = news(&app, &parts, seen, reader).await?;
         }
         plain::show(&app, workspace, &room, &grant, ask.after).await
     };
-    run.await.unwrap_or_else(|code| trouble(&parts, code))
+    let page = page_wanted(&parts);
+    run.await.unwrap_or_else(|code| trouble(page, code))
+}
+/// What a chat shows below a link: who asks, and not what.
+fn glimpse(app: &App, room: &Room) -> Response {
+    let company = cut(&room.company, 80);
+    let title = match room.about {
+        About::Issue(_) => t!("rooms.preview_question", company = company),
+        About::Project(_) => t!("rooms.preview_page", company = company),
+    };
+    let head = format!(
+        "<meta property=\"og:title\" content=\"{title}\"><meta property=\"og:image\" content=\"{}/icon-512.png?v=2\">",
+        esc(&app.core.public_origin)
+    );
+    let body = format!("<article class=\"card\"><h1>{title}</h1></article>");
+    unlisted(document(200, "Zack", WIDE, &head, &body))
+}
+/// Everything as one text, for a person who pastes it into a chat.
+async fn whole(
+    app: &App,
+    workspace: Id,
+    room: &Room,
+    grant: &Grant,
+) -> Result<Response, ErrorCode> {
+    let limit = Duration::from_secs(600);
+    app.limiter
+        .hit(format!("ask-copy/{}", grant.id), COPIES, limit)?;
+    let mut out = format!(
+        "{}\n\n{}\n\n{}",
+        t!("rooms.guest_paste"),
+        room.title,
+        room.body
+    );
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
+    let mut read = 0;
+    loop {
+        let said = rooms::messages(&mut tx, workspace, room.id, read).await?;
+        let Some(end) = said.last() else {
+            return Ok(say(200, out));
+        };
+        read = end.n;
+        for one in &said {
+            let _ = write!(out, "\n\n{}: {}", one.who, one.text);
+        }
+    }
 }
 
 // For a person
@@ -101,12 +206,13 @@ async fn page(
     status: u16,
     message: Option<&str>,
     typed: &str,
+    before: Option<i32>,
 ) -> Result<Response, ErrorCode> {
     let pre = pre_cookie(app, parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
     let path = parts.uri.path();
     let address = address(app, workspace, grant.id);
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    let said = rooms::messages(&mut tx, workspace, room.id, 0).await?;
+    let said = rooms::latest(&mut tx, workspace, room.id, before.unwrap_or(i32::MAX)).await?;
     let mut main = format!(
         "<article class=\"card\">{}<div class=\"top\"><b>{}</b><span>{}</span></div><h1>{}</h1>",
         note(message),
@@ -130,14 +236,14 @@ async fn page(
         t!("rooms.open_until_guest", when = moment(room.until))
     );
     // The script puts new messages in here, and leaves what somebody types alone.
-    main += "<div data-live=\"said\">";
+    main += said_here(before);
     if !said.is_empty() {
         let _ = write!(
             main,
             "<section class=\"card\"><h2>{}</h2>",
             t!("rooms.so_far")
         );
-        main += &talk(&said, |one| {
+        main += &talk(&said, path, before, |one| {
             let mine = one.link == Some(grant.id);
             let who = if mine {
                 t!("rooms.you").into()
@@ -174,32 +280,19 @@ async fn page(
         t!("rooms.send_to", name = cut(&room.host_name, 80))
     );
     let line = t!("rooms.guest_line", address = address);
-    let mut paste = format!(
-        "{}\n\n{}\n\n{}",
-        t!("rooms.guest_paste"),
-        room.title,
-        room.body
-    );
-    for one in &said {
-        let _ = write!(paste, "\n\n{}: {}", one.who, one.text);
-    }
-    let copy = |text: &str| {
-        format!(
-            "<pre class=\"line\" data-copy=\"{}\" data-done=\"{}\">{text}</pre>",
-            t!("rooms.copy"),
-            t!("rooms.copied")
-        )
-    };
     let _ = write!(
         main,
-        "<section class=\"card\"><details><summary>{}</summary><h3>{}</h3><p>{}</p><div data-live=\"paste\">{}</div><h3>{}</h3><p>{}</p>{}</details></section>",
+        "<section class=\"card\"><details><summary>{}</summary><h3>{}</h3><p>{}</p><a class=\"b\" href=\"{path}?copy=1\" target=\"_blank\" data-take=\"{}\">{}</a><h3>{}</h3><p>{}</p><pre class=\"line\" data-copy=\"{}\" data-done=\"{}\">{}</pre></details></section>",
         t!("rooms.let_ai"),
         t!("rooms.chat_in_browser"),
         t!("rooms.chat_how"),
-        copy(&esc(&paste)),
+        t!("rooms.copied"),
+        t!("rooms.copy_everything"),
         t!("rooms.agent_on_computer"),
         t!("rooms.agent_how"),
-        copy(&esc(&line))
+        t!("rooms.copy"),
+        t!("rooms.copied"),
+        esc(&line)
     );
     let title = match grant.role {
         // The title of a tab is what a chat shows as the preview of a link.
@@ -209,7 +302,7 @@ async fn page(
     let mut reply = live(status, title, WIDE, typed, &main);
     let cookie = auth::set_cookie(app, &auth::cookie_name(app, PRE_COOKIE), &pre, 3600);
     reply.headers_mut().insert(header::SET_COOKIE, cookie);
-    Ok(reply)
+    Ok(unlisted(reply))
 }
 
 // Answering
@@ -228,6 +321,10 @@ fn received(parts: &Parts, body: &[u8]) -> Result<String, ErrorCode> {
     }
     Ok(text.into())
 }
+fn hit(app: &App, link: Id) -> Result<(), ErrorCode> {
+    let limit = Duration::from_secs(600);
+    app.limiter.hit(format!("ask/{link}"), SENDS, limit)
+}
 /// `once` names the form of a page. A program has none.
 async fn send(
     app: &App,
@@ -236,8 +333,7 @@ async fn send(
     text: &str,
     once: Option<Id>,
 ) -> Result<i32, ErrorCode> {
-    let limit = Duration::from_secs(600);
-    app.limiter.hit(format!("ask/{link}"), SENDS, limit)?;
+    hit(app, link)?;
     let place = format!("{}{PATH}/", app.core.public_origin);
     app.core
         .room_say(
@@ -256,19 +352,34 @@ pub(super) async fn answer(
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let request = Request::from_parts(parts.clone(), body);
+    // Whoever sends a form looks at a page, whatever their browser says it accepts.
+    let as_page = page_wanted(&parts) || from_page(&parts);
+    let time = Duration::from_secs(20);
+    let Ok(Ok(body)) = tokio::time::timeout(time, to_bytes(body, BODY)).await else {
+        return trouble(as_page, ErrorCode::TooLarge);
+    };
+    let request = Request::from_parts(parts.clone(), Body::from(body));
     let run = async {
         let (workspace, room, grant) = match entered(&app, &parts, &token).await {
             Err(ErrorCode::NotFound) if from_page(&parts) => {
-                let (parts, form) = submitted(&app, request).await?;
-                return Ok(gone(&parts, &form.text));
+                let (_, form) = submitted(&app, request).await?;
+                return Ok(gone(true, &form.text));
             }
             other => other?,
         };
         if !from_page(&parts) {
             let (parts, body) = crate::read(request).await.map_err(|p| p.0.code)?;
-            let n = send(&app, workspace, grant.id, &received(&parts, &body)?, None).await?;
-            return Ok(sent(&address(&app, workspace, grant.id), n));
+            let (text, address) = (received(&parts, &body)?, address(&app, workspace, grant.id));
+            if !grant.role.outside() {
+                hit(&app, grant.id)?;
+                let place = format!("{}{PATH}/", app.core.public_origin);
+                app.core
+                    .room_suggest(workspace, grant.id, &text, &place)
+                    .await?;
+                return Ok(suggested(&room, &address));
+            }
+            let n = send(&app, workspace, grant.id, &text, None).await?;
+            return Ok(sent(&address, n));
         }
         if !grant.role.outside() {
             return Err(ErrorCode::NotFound);
@@ -286,6 +397,7 @@ pub(super) async fn answer(
                 status,
                 Some(message),
                 &typed,
+                None,
             )
         };
         if !pre_cookie(&app, &parts).is_some_and(|pre| csrf_valid(&app, pre, &path, &form.csrf)) {
@@ -309,11 +421,11 @@ pub(super) async fn answer(
                 again(429, message).await
             }
             // It ended a moment ago.
-            Err(ErrorCode::NotFound) => Ok(gone(&parts, &typed)),
+            Err(ErrorCode::NotFound) => Ok(gone(true, &typed)),
             Err(code) => Err(code),
         }
     };
-    run.await.unwrap_or_else(|code| trouble(&parts, code))
+    run.await.unwrap_or_else(|code| trouble(as_page, code))
 }
 /// A copy of a file. It is saved and never shown, whatever is in it.
 pub(super) async fn file(
@@ -356,7 +468,8 @@ pub(super) async fn file(
             .body(bytes.into())
             .map_err(|_| ErrorCode::Unavailable)
     };
-    run.await.unwrap_or_else(|code| trouble(&parts, code))
+    let page = page_wanted(&parts);
+    run.await.unwrap_or_else(|code| trouble(page, code))
 }
 
 #[cfg(test)]

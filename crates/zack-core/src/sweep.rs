@@ -58,6 +58,7 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM one_use_secrets WHERE workspace_id=w.id AND wrapped_dek IS NOT NULL AND expires_at<=now())
          OR EXISTS(SELECT FROM projects WHERE workspace_id=w.id AND archived_at IS NULL AND quiet_from<=now()-interval '14 days')
          OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NULL AND until<=now())
+         OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NOT NULL AND notice_id IS NOT NULL)
          ORDER BY w.id",
     ))
     .fetch_all(&core.pool)

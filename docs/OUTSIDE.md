@@ -19,27 +19,29 @@ The link is one address. A browser shows a page, in English or German like the b
 | They use | What works |
 | --- | --- |
 | Only a browser | They read the question and type the answer |
-| ChatGPT, Claude or Gemini in the browser | **Let an AI answer** copies the question with everything written so far. They paste it there and copy the answer back. This works on every plan. Whether such a chat opens the link itself depends on the plan and the day, so do not count on it |
+| ChatGPT, Claude or Gemini in the browser | **Let an AI answer**, then **Copy everything**, copies the question with everything written so far. They paste it there and copy the answer back. This works on every plan. Whether such a chat opens the link itself depends on the plan and the day, so do not count on it |
 | Claude Code, Codex, Cursor and other agents with a terminal | They paste one line. The agent reads the page, answers with `curl`, and waits for your next message |
 
-An agent of yours can answer for you. Press **Let my agent answer** and paste the line into a new chat. It writes without asking you first. You read along and can stop it.
+An agent of yours can help you answer. Press **Let my agent answer** and paste the line into a new chat. What it writes is only a suggestion. You see it above your own field and send it, change it or throw it away. Nothing leaves before you press **Send**.
 
 ## For programs
 
 | Request | Answer |
 | --- | --- |
-| `GET /ask/<link>` | The question, the files and every message, as text |
+| `GET /ask/<link>` | The question, the files and the messages, as text. If there are more, the last lines say how to read on |
 | `GET /ask/<link>?after=3` | Only what came after message 3. If there is nothing, it waits up to 25 seconds |
-| `POST /ask/<link>` with plain text | Sends a message of at most 16,000 characters. The same text sent twice in a row counts once |
+| `GET /ask/<link>?copy=1` | Everything as one text, to paste into a chat |
+| `POST /ask/<link>` with plain text | Sends a message of at most 16,000 characters and 64 KiB. The same text sent twice in a row counts once |
 
-A conversation has at most 200 messages, so two agents cannot go on for ever.
+A conversation has at most 200 messages, so two agents cannot go on for ever. Over one link, four requests can wait at the same time, and in ten minutes it answers 600 requests and takes 40 messages. Whoever asks more often gets `429`.
 
 ## What is safe about it, and what is not
 
 - **The link is the key.** Whoever has it gets in, also somebody it was forwarded to. Send it only to whom you mean, and end it when you are done.
 - It always ends: on its day, when you press **End now**, when the issue is closed or the project archived, and when you leave the team. The copies of the files are deleted then. What somebody copied stays with them.
 - An address that opens nothing always gives the same answer, whether it ended or never existed.
+- A chat program that draws a preview of the link shows "A question from" and your company, and not the question. It is known by the name it sends, so a new one may see more. Search engines are told to keep nothing.
 - Somebody outside is no member. They have a row in `room_grants` and nothing else, so no operation, search or list ever answers them.
 - What they write is foreign text. No operation hands it to an agent of yours. Only you can add a message to the issue. It then says who wrote it, and every line is marked.
-- The line for your own agent opens this conversation and nothing else. A **new** chat matters: an agent that already knows private things, or has other tools, could use them in an answer. Zack cannot check that for you.
+- The line for your own agent opens this conversation and nothing else, and it can only suggest. Still use a chat **without your files and keys**: it reads foreign text, and what it could do elsewhere with your files Zack cannot see.
 - The database holds no links. It holds ids, and the server makes the links from them with its own key.

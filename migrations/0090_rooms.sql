@@ -29,11 +29,16 @@ CREATE TABLE rooms (
     ended_by uuid,
     CHECK (ended_by IS NULL OR ended_at IS NOT NULL),
     FOREIGN KEY (workspace_id,ended_by) REFERENCES actors(workspace_id,id),
+    -- What the host's own agent would answer. It goes out when the host sends it, and never by itself.
+    -- The number counts them, so nobody sends another one than they read.
+    suggestion text CHECK (length(btrim(suggestion)) BETWEEN 1 AND 16000),
+    suggested integer NOT NULL DEFAULT 0,
     -- The card that tells the host about an answer.
     notice_id uuid,
     FOREIGN KEY (workspace_id,notice_id) REFERENCES requests(workspace_id,id)
 );
 CREATE INDEX rooms_open ON rooms(workspace_id,until) WHERE ended_at IS NULL;
+CREATE INDEX rooms_notice ON rooms(workspace_id) WHERE ended_at IS NOT NULL AND notice_id IS NOT NULL;
 CREATE INDEX rooms_issue ON rooms(workspace_id,issue_id) WHERE issue_id IS NOT NULL;
 CREATE INDEX rooms_project ON rooms(workspace_id,project_id) WHERE project_id IS NOT NULL;
 -- Who gets in, one row for each link. The link itself is made from the id and stands nowhere.
@@ -44,7 +49,7 @@ CREATE TABLE room_grants (
     room_id uuid NOT NULL,
     FOREIGN KEY (workspace_id,room_id) REFERENCES rooms(workspace_id,id),
     UNIQUE (workspace_id,room_id,id),
-    -- A helper is an agent of the host that answers for them. It gets in here and nowhere else.
+    -- A helper is an agent of the host. It suggests answers here and gets in nowhere else.
     role text NOT NULL CHECK (role IN ('guest','customer','helper')),
     name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 80),
     given_by uuid NOT NULL,
@@ -101,7 +106,7 @@ BEGIN
     END LOOP;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
         -- What was released and said never changes.
-        GRANT SELECT,INSERT,UPDATE (until,ended_at,ended_by,notice_id) ON rooms TO zack_runtime;
+        GRANT SELECT,INSERT,UPDATE (until,ended_at,ended_by,suggestion,suggested,notice_id) ON rooms TO zack_runtime;
         GRANT SELECT,INSERT,UPDATE (until,ended_at,ended_by) ON room_grants TO zack_runtime;
         GRANT SELECT,INSERT ON room_messages TO zack_runtime;
         GRANT SELECT,INSERT,DELETE ON room_files TO zack_runtime;
@@ -131,8 +136,10 @@ CREATE FUNCTION zack_end_rooms_of() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
         UPDATE rooms SET ended_at=clock_timestamp()
             WHERE workspace_id=NEW.workspace_id AND host_id=NEW.id AND ended_at IS NULL;
     ELSE
+        -- Its issues are out of sight as well.
         UPDATE rooms SET ended_at=clock_timestamp()
-            WHERE workspace_id=NEW.workspace_id AND project_id=NEW.id AND ended_at IS NULL;
+            WHERE workspace_id=NEW.workspace_id AND ended_at IS NULL AND (project_id=NEW.id
+                OR issue_id IN (SELECT id FROM issues WHERE workspace_id=NEW.workspace_id AND project_id=NEW.id));
     END IF;
     RETURN NULL;
 END $$;
