@@ -1042,6 +1042,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::NewIssue,
         Overlay::NewProject,
         Overlay::Keys,
+        Overlay::Adding,
         Overlay::Connect,
         Overlay::Question { issue },
     ];
@@ -1054,7 +1055,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
             vec![enter()]
         }
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
-        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
+        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
     let open = |ov: &Overlay| {
         let mut ui = Ui::new();
