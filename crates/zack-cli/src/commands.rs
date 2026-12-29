@@ -246,7 +246,7 @@ fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
 /// has it.
 pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool, web: bool) -> Result<()> {
     if let Some(name) = name {
-        let op = offered(true).find(|op| op.name == name);
+        let op = offered(web).find(|op| op.name == name);
         let op = op.ok_or_else(|| unknown(name))?;
         return print_line(&op.told(false, output).to_string());
     }

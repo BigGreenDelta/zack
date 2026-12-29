@@ -60,13 +60,34 @@ older
 PATH="$dir/bin:$PATH" ./up.sh > "$dir/small" || fail "an update on a small computer"
 { has 'ZACK_WEB_URL=' && has 'COMPOSE_PROFILES=' && keeps && web 0 false; } || fail "the web on a small computer"
 grep -q 'set ZACK_WEB_URL=http://web:7317' "$dir/small" || fail "nobody said how to add the web"
-# A Zack without web access, such as an older version. An unusable token has the same effect.
-sed -i 's|^ZACK_WEB_URL=$|ZACK_WEB_URL=http://web:7317|' .env && echo 'ZACK_WEB_TOKEN=ü' >> .env
-./up.sh > "$dir/without" || fail "a Zack without web access does not start"
-{ grep -q 'no web access yet' "$dir/without" && web 0 false; } || fail "containers for a Zack that has no web access"
+# Docker does not say how much memory there is.
+for said in '' '<no value>'; do
+  printf '#!/bin/sh\n[ "$1" != info ] || { echo "%s"; exit 1; }\nexec "%s" "$@"\n' "$said" "$real" > "$dir/bin/docker"
+  older
+  PATH="$dir/bin:$PATH" ./up.sh > "$dir/unknown" || fail "Zack does not start where nobody knows the memory"
+  { has 'ZACK_WEB_URL=' && web 0 false; } || fail "the web where nobody knows the memory"
+done
 older
 ./up.sh > "$dir/large" || fail "an update"
 { grep -q 'two more containers' "$dir/large" && keeps && web 2 true; } || fail "the web after an update"
+[ "$(docker inspect --format '{{.HostConfig.LogConfig.Type}}' "$(docker compose ps --quiet searxng)")" = none ] || fail "SearXNG writes a log, and with it what people search for"
+# The same address as people write it.
+for same in http://web:7317/ '"http://web:7317"' "'http://web:7317/'"; do
+  sed -i "s|^ZACK_WEB_URL=.*|ZACK_WEB_URL=$same|" .env
+  ./up.sh > /dev/null || fail "ZACK_WEB_URL=$same"
+  { has 'COMPOSE_PROFILES=web' && web 2 true; } || fail "no web with ZACK_WEB_URL=$same"
+done
+# Back to a version from before the web, whose health check does not name it.
+printf '#!/bin/sh\ncase "$*" in *exec*/api/health) "%s" "$@" | sed "s/,\\"web\\":[a-z]*//" ;; *) exec "%s" "$@" ;; esac\n' "$real" "$real" > "$dir/bin/docker"
+PATH="$dir/bin:$PATH" ./up.sh > "$dir/before" || fail "an older version does not start"
+{ grep -q 'no web access yet' "$dir/before" && has 'COMPOSE_PROFILES=' && web 0 true; } || fail "containers for a Zack that has no web access"
+# A token that cannot be one is not a question of the version.
+sed -i 's|^ZACK_WEB_TOKEN=.*|ZACK_WEB_TOKEN=ü|' .env
+./up.sh > "$dir/token" || fail "Zack does not start with a wrong token for the web"
+{ grep -q 'ZACK_WEB_TOKEN' "$dir/token" && ! grep -q 'no web access yet' "$dir/token" && web 0 false; } || fail "nobody said that the token is wrong"
+older
+./up.sh > /dev/null || fail "a new token"
+web 2 true || fail "the web with a new token"
 # Zack does not need it.
 cp compose.yml "$dir/whole.yml"
 sed 's|^    image: ghcr.io/duozokker/sonde:.*|    image: localhost:1/nothing|' "$dir/whole.yml" > compose.yml

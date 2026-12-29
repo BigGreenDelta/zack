@@ -105,6 +105,8 @@ services:
         SEARXNG_SECRET="$$(head -c 32 /dev/urandom | base64)" exec /usr/local/searxng/entrypoint.sh
     user: "977:977"
     networks: [web]
+    # Where an engine turns it away, it would write the whole question into its log.
+    logging: {driver: none}
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m

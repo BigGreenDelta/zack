@@ -62,7 +62,7 @@ impl Sonde {
         }
         let url = body["url"].as_str().unwrap();
         let text = match url {
-            "http://db:5432/" => return fail(403, "egress_blocked", "db is 172.18.0.2"),
+            "https://inside.test/" => return fail(403, "egress_blocked", "db is 172.18.0.2"),
             "https://wrong-token.test/" => return fail(401, "unauthorized", "wrong API token"),
             "https://broken.test/" => return (StatusCode::BAD_GATEWAY, PAGE.into()),
             "https://slow.test/" => {
@@ -135,6 +135,59 @@ async fn without_an_address_nobody_hears_of_the_web() {
         failed && value.to_string().contains("ZACK_WEB_URL"),
         "{value}"
     );
+    let search = read("web.search", json!({ "query": "axum" }));
+    let (value, _) = agent.tool(&lab, "/mcp", "zack_write", search).await;
+    assert!(value.to_string().contains("not an operation"), "{value}");
+}
+
+#[tokio::test]
+async fn one_agent_has_a_share_of_every_minute() {
+    let (sonde, url) = Sonde::start().await;
+    let lab = Lab::new().await;
+    let lab = with_web(&lab, &url).await;
+    let (_, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let input = || json!({ "query": "a" });
+    for _ in 0..60 {
+        let reply = agent.op(&lab, "web.search", input(), "read-000000000000001");
+        reply.await.is(200);
+    }
+    // Both operations and both ways in count together.
+    let page = json!({ "url": "https://example.com/" });
+    let reply = agent.op(&lab, "web.read", page, "read-000000000000001");
+    reply.await.is(429);
+    let search = read("web.search", input());
+    let (value, _) = agent.tool(&lab, "/mcp", "zack_read", search).await;
+    assert_eq!(value["error"]["code"], "rate_limited", "{value}");
+    assert_eq!(sonde.seen().len(), 60);
+    let other = lab.connect(&cookie, "Claude", "zack-cli").await;
+    let reply = other.op(&lab, "web.search", input(), "read-000000000000001");
+    reply.await.is(200);
+}
+
+#[tokio::test]
+async fn only_who_may_read_reaches_the_web() {
+    let (sonde, url) = Sonde::start().await;
+    let lab = Lab::new().await;
+    let lab = with_web(&lab, &url).await;
+    let (_, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    for (scopes, status) in [("{write,keys}", 403), ("{read}", 200)] {
+        sqlx::query("UPDATE connections SET scopes=$2::text[] WHERE workspace_id=$1 AND client_id='zack-cli'")
+            .bind(lab.ws)
+            .bind(scopes)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+        for (op, input) in [
+            ("web.search", json!({ "query": "a" })),
+            ("web.read", json!({ "url": "https://example.com/" })),
+        ] {
+            let reply = agent.op(&lab, op, input, "read-000000000000001").await;
+            assert_eq!(reply.status, status, "{op} with {scopes}: {}", reply.body);
+        }
+        assert_eq!(sonde.seen().len(), if status == 200 { 2 } else { 0 });
+    }
 }
 
 #[tokio::test]
@@ -283,7 +336,7 @@ async fn an_agent_searches_and_reads_the_web() {
     for (op, input, code, words) in [
         (
             "web.read",
-            json!({ "url": "http://db:5432" }),
+            json!({ "url": "https://inside.test/" }),
             "forbidden",
             "public web",
         ),
@@ -303,7 +356,7 @@ async fn an_agent_searches_and_reads_the_web() {
             "web.search",
             json!({ "query": "nobody answers" }),
             "unavailable",
-            "yahoo: timeout",
+            "No search engine answered.",
         ),
     ] {
         let (value, failed) = agent.tool(&lab, "/mcp", "zack_read", read(op, input)).await;
@@ -313,10 +366,25 @@ async fn an_agent_searches_and_reads_the_web() {
             "{said}"
         );
         assert!(
-            !said.contains("172.18") && !said.contains("CANARY"),
+            !["172.18", "CANARY", "yahoo"]
+                .iter()
+                .any(|w| said.contains(w)),
             "{said}"
         );
     }
+
+    // Sonde does not even hear of an address that is not on the public web.
+    let before = sonde.seen().len();
+    for url in [
+        "http://db:5432",
+        "http://10.0.0.1/",
+        "https://example.com:8443/",
+    ] {
+        let input = read("web.read", json!({ "url": url }));
+        let (value, _) = agent.tool(&lab, "/mcp", "zack_read", input).await;
+        assert_eq!(value["error"]["code"], "forbidden", "{url}: {value}");
+    }
+    assert_eq!(sonde.seen().len(), before);
 
     // Neither the log nor a table has the words, the page, the rest of an address or the token.
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
@@ -348,7 +416,7 @@ async fn one_agent_cannot_take_every_seat() {
     let (_, cookie) = lab.owner().await;
     let agent = Arc::new(lab.connect(&cookie, "Codex", "zack-cli").await);
     let mut slow = JoinSet::new();
-    for _ in 0..4 {
+    for _ in 0..2 {
         let (lab, agent) = (lab.clone(), agent.clone());
         slow.spawn(async move {
             let input = json!({ "url": "https://slow.test/" });
@@ -358,7 +426,7 @@ async fn one_agent_cannot_take_every_seat() {
                 .is(200);
         });
     }
-    while sonde.seen().len() < 4 {
+    while sonde.seen().len() < 2 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let input = json!({ "query": "a" });

@@ -480,7 +480,7 @@ pub(crate) async fn swept_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, Err
 /// that column after the seal, unlike `origin_keys`. Raise it whenever older frames turn out to lack
 /// something: replicas then reload instead of replaying them.
 const FORMAT_KEY: &str = "format";
-const FORMAT: i64 = 2;
+const FORMAT: i64 = 3;
 
 /// Keep every record the frame `seq` names as this transaction leaves it, so that later commits
 /// cannot change what the frame says. `next_seq` does this. Whoever writes a `sync_log` row without
@@ -497,6 +497,7 @@ pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorC
         return Ok(());
     };
     let mut touches = settled(unjson(staged)?);
+    follow_issues(tx, workspace, &mut touches).await?;
     let mut named: HashMap<String, HashMap<Id, usize>> = HashMap::new();
     for (n, touch) in touches.iter().enumerate().filter(|(_, t)| !t.removed) {
         let ids = named.entry(touch.kind.clone()).or_default();
@@ -528,6 +529,33 @@ pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorC
     .execute(&mut **tx)
     .await
     .map_err(db)?;
+    Ok(())
+}
+
+/// An issue is blocked or ready because of other issues. Whatever hangs on a written one goes along,
+/// whoever wrote it, so no replica shows blocked work as ready.
+async fn follow_issues(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    touches: &mut Vec<Touch>,
+) -> Result<(), ErrorCode> {
+    let written: Vec<Id> = touches
+        .iter()
+        .filter(|t| t.kind == "issue" && (!t.follows || t.removed))
+        .map(|t| t.id)
+        .collect();
+    let named: HashSet<Id> = touches
+        .iter()
+        .filter(|t| t.kind == "issue")
+        .map(|t| t.id)
+        .collect();
+    let mut frame = Frame::default();
+    for (id, rev) in crate::ready::neighbors(tx, workspace, &written).await? {
+        if !named.contains(&id) {
+            frame.follow("issue", id, rev, Audience::workspace());
+        }
+    }
+    touches.append(&mut frame.touches);
     Ok(())
 }
 

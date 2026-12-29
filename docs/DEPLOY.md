@@ -101,7 +101,8 @@ With `ZACK_WEB_URL`, agents get `web.search` and `web.read` ([contract](API_CONT
 - The engine image of Sonde has no browser. A page that needs one arrives without most of its text, and the answer says so.
 - Sonde refuses addresses that are not public, also behind a redirect. Do not put it into the network of your database.
 - Both images have a fixed version. To take a newer one, change the tag in `compose.yml` and run `up.test.sh`.
-- SearXNG has the license AGPL-3.0. It runs unchanged in its own container.
+- SearXNG has the license AGPL-3.0. It runs unchanged in its own container. Its log is off, because it writes down the whole question where an engine turns it away.
+- Sonde keeps found results in memory until it restarts, so that the same search is quick. All workspaces share them.
 - On Railway or elsewhere: run the two images from `compose.yml` with the same variables in a private network, and set both variables of Zack.
 
 ### Vault keys

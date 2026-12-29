@@ -62,7 +62,10 @@ put() {
 # anything else is a Sonde somewhere else. A .env that does not know it yet gets it where there is memory.
 here=http://web:7317 told=
 if ! grep -q '^ZACK_WEB_URL=' .env; then
-  memory=$(docker info --format '{{.MemTotal}}') url=$here
+  # Docker may not say it. Then there is not enough.
+  memory=$(docker info --format '{{.MemTotal}}' 2>/dev/null) || memory=
+  case $memory in '' | *[!0-9]*) memory=0 ;; esac
+  url=$here
   told="Agents can search and read the web through it, with two more containers. To turn that off, empty ZACK_WEB_URL in $(pwd)/.env and run up.sh again."
   # A computer sold with 4 GB has a little less.
   [ "$memory" -ge 3500000000 ] || {
@@ -71,7 +74,8 @@ if ! grep -q '^ZACK_WEB_URL=' .env; then
   }
   put ZACK_WEB_URL "$url" "# Web access for agents. $here: the one that up.sh starts. Empty: none"
 fi
-web=$(value ZACK_WEB_URL)
+# With quotes or a slash at the end it is the same address for Zack.
+web=$(value ZACK_WEB_URL | sed "s/^[\"']//; s/[[:space:]]*\$//; s/[\"']\$//; s|/*\$||")
 profiles=$(value COMPOSE_PROFILES | tr , '\n' | sed '/^web$/d' | paste -s -d , -)
 if [ "$web" = "$here" ]; then
   [ -n "$(value ZACK_WEB_TOKEN)" ] || put ZACK_WEB_TOKEN "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
@@ -95,15 +99,21 @@ version=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.im
 echo "Zack ${version:+$version }runs at $origin"
 [ -z "$pinned" ] || echo "It stays on this version because of ZACK_IMAGE in $(pwd)/.env"
 page() { docker compose exec -T zack curl -fsS -H 'X-Forwarded-Proto: https' "http://127.0.0.1:3000$1" 2>/dev/null; }
-if [ "$web" = "$here" ] && ! page /api/health | grep -q '"web":true'; then
-  # After restore.sh, or when a newer image could not be fetched.
-  told="This version of Zack has no web access yet. After an update, up.sh starts it."
-elif [ "$web" = "$here" ]; then
-  docker compose up -d --wait --wait-timeout 180 web searxng ||
-    told="Zack runs, but its web access did not start. To see why: cd $(pwd) && docker compose logs web searxng"
-elif [ -n "$(docker compose --profile web ps --all --quiet web searxng)" ]; then
-  docker compose --profile web rm --stop --force web searxng
-fi
+health=$(page /api/health) || health=
+case $web:$health in
+  "$here":*'"web":true'*)
+    docker compose up -d --wait --wait-timeout 180 web searxng ||
+      told="Zack runs, but its web access did not start. To see why: cd $(pwd) && docker compose ps --all && docker compose logs web" ;;
+  *)
+    if [ "$web" = "$here" ]; then
+      told="Zack runs, but cannot use its web access. Check ZACK_WEB_TOKEN in $(pwd)/.env: letters and digits only. Then run up.sh again."
+      # After restore.sh, or when a newer image could not be fetched.
+      case $health in *'"web":'*) ;; *) told="This version of Zack has no web access yet. After an update, up.sh starts it." ;; esac
+      put COMPOSE_PROFILES "$profiles"
+    fi
+    [ -z "$(docker compose --profile web ps --all --quiet web searxng)" ] ||
+      docker compose --profile web rm --stop --force web searxng ;;
+esac
 [ -z "$told" ] || echo "$told"
 
 # A server without people has a link in its log. Whoever opens it is the owner.

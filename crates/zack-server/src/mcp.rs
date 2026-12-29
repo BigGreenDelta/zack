@@ -824,8 +824,13 @@ fn invalid(message: impl Into<String>) -> ApiError {
     problem(ErrorCode::InvalidInput, Some(message.into()))
 }
 /// The typed input, or an error that names the way out.
-fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Input), ApiError> {
-    let op = offered(true)
+fn typed(
+    name: &str,
+    input: &str,
+    tool: &str,
+    web: bool,
+) -> Result<(&'static Operation, Input), ApiError> {
+    let op = offered(web)
         .find(|op| op.name == name)
         .ok_or_else(|| api::unknown_op(name))?;
     let Some(own) = op.tool() else {
@@ -907,7 +912,7 @@ async fn run(
             op: op.name,
         });
     }
-    let (op, input) = typed(&args.op, raw, tool)?;
+    let (op, input) = typed(&args.op, raw, tool, app.web.is_some())?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
     }

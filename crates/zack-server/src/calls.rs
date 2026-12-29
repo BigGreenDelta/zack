@@ -65,7 +65,7 @@ pub struct Outside {
 
 /// Whether an address is reachable from anywhere. The server stands in a private network,
 /// so a name that leads there would let a caller look around in it.
-fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -139,17 +139,25 @@ impl Resolve for Lookup {
 }
 
 /// Who is on a call, as a workspace and an actor.
-#[derive(Clone, Default)]
-pub(crate) struct Open(Arc<Mutex<Vec<(Id, Id)>>>);
+#[derive(Clone)]
+pub(crate) struct Open {
+    taken: Arc<Mutex<Vec<(Id, Id)>>>,
+    /// Of one person or agent, of their workspace, and of everybody.
+    most: [usize; 3],
+}
 impl Open {
+    pub fn new(most: [usize; 3]) -> Self {
+        let taken = Arc::default();
+        Self { taken, most }
+    }
     pub fn enter(&self, workspace: Id, actor: Id) -> Result<Seat, ApiError> {
-        let mut open = crate::lock(&self.0);
+        let mut open = crate::lock(&self.taken);
         let theirs = open.iter().filter(|(w, _)| *w == workspace);
         let mine = theirs.clone().filter(|(_, a)| *a == actor);
         let taken = [mine.count(), theirs.count(), open.len()];
         if taken
             .iter()
-            .zip(AT_ONCE)
+            .zip(self.most)
             .any(|(taken, most)| *taken >= most)
         {
             return Err(refuse(
@@ -191,7 +199,7 @@ impl Desk {
                 .dns_resolver(Arc::new(Lookup(outside)))
                 .build()
                 .expect("HTTP client"),
-            open: Open::default(),
+            open: Open::new(AT_ONCE),
         }
     }
 }
@@ -199,7 +207,7 @@ impl Desk {
 pub(crate) struct Seat(Open, (Id, Id));
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut open = crate::lock(&self.0.0);
+        let mut open = crate::lock(&self.0.taken);
         if let Some(at) = open.iter().position(|who| *who == self.1) {
             open.swap_remove(at);
         }
@@ -689,7 +697,7 @@ mod tests {
 
     #[test]
     fn seats_count_for_an_actor_and_for_a_workspace() {
-        let desk = Open::default();
+        let desk = Open::new(AT_ONCE);
         let id = Id::from_u128;
         // Another connection of the same agent is the same agent.
         let mut taken: Vec<_> = (0..4).map(|_| desk.enter(id(1), id(1)).unwrap()).collect();
@@ -701,7 +709,7 @@ mod tests {
         assert!(desk.enter(id(2), id(5)).is_ok(), "another one is not");
         taken.clear();
         assert!(desk.enter(id(1), id(1)).is_ok());
-        assert!(crate::lock(&desk.0).is_empty());
+        assert!(crate::lock(&desk.taken).is_empty());
     }
 
     #[test]
