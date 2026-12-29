@@ -497,3 +497,15 @@ async fn keeps_speech_after_a_literal_reminder_tag() {
             .contains(question)
     );
 }
+
+#[tokio::test]
+async fn broken_utf8_does_not_block_later_speech() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let path = bench.home.write(CLAUDE, "");
+    let rows = log(&[speech(2, "Still here")]);
+    fs::write(path, [b"{\"partial\":\"\xe2\n", rows.as_bytes()].concat()).unwrap();
+    assert!(save(&bench).output().await.unwrap().status.success());
+    assert_eq!(mock.op("saved.add")[0].json()["title"], "Still here");
+}

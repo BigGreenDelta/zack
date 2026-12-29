@@ -358,9 +358,11 @@ impl Log {
         let codex = self.app == "Codex";
         let file = fs::File::open(&self.path).at("Cannot open the chat log")?;
         let reader = BufReader::new(file.take(bytes));
-        for (n, line) in reader.lines().enumerate() {
+        for (n, line) in reader.split(b'\n').enumerate() {
             let line = line.at("Cannot read the chat log")?;
-            let Some(row) = row(&line) else { continue };
+            let Some(row) = row(&String::from_utf8_lossy(&line)) else {
+                continue;
+            };
             if row["isSidechain"] == true {
                 continue;
             }
