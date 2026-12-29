@@ -2,6 +2,7 @@
 use super::s;
 use crate::model::{Db, Work, Worth};
 use chrono::{Local, NaiveDate, NaiveTime};
+use zack_i18n::worded;
 use zack_proto::phrase;
 
 /// Day of the week from Monday, from and to, whose, on what, the note, and whether it is paid for.
@@ -126,7 +127,7 @@ pub fn fill(db: &mut Db, monday: NaiveDate) {
             agent,
             project: issue.map_or(s(on), |i| i.project.clone()),
             issue: issue.map(|i| i.id.clone()).unwrap_or_default(),
-            note: s(note),
+            note: s(&worded(note)),
             start: at(day, from),
             end: Some(at(day, to)),
             day,

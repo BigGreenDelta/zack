@@ -1019,7 +1019,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "time.save" => name("issue")
             .and_then(|id| reference(&s.db, "next", id))
             .or_else(|| name("project").and_then(|id| reference(&s.db, "project", id)))
-            .map(|name| format!("Time for {name}")),
+            .map(|name| t!("time.time_for", name = name)),
         "time.worth" => name("id")
             .and_then(|id| reference(&s.db, "project", id))
             .map(String::from),
