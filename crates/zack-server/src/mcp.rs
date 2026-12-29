@@ -74,6 +74,7 @@ struct Offload {
     text: String,
     sources: Vec<Source>,
     saved_ids: Vec<Id>,
+    since: zack_proto::Seq,
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -622,7 +623,8 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
     if !offload.saved_ids.is_empty()
-        && !zack_core::saved::still_visible(&mut tx, &viewer, &offload.saved_ids).await?
+        && !zack_core::saved::still_visible(&mut tx, &viewer, &offload.saved_ids, offload.since)
+            .await?
     {
         return Ok(false);
     }
@@ -688,6 +690,8 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
                 text,
                 sources,
                 saved_ids,
+                since: serde_json::from_value(answer.value["seq"].clone())
+                    .unwrap_or(zack_proto::Seq::ZERO),
             },
             bytes,
         )

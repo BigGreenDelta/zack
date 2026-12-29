@@ -373,6 +373,7 @@ impl Core {
             Input::SavedAdd(v) => serde_json::to_value(saved::add(tx, auth, *v).await?),
             Input::SavedList(v) => serde_json::to_value(saved::list(tx, auth, *v).await?),
             Input::SavedGet(v) => serde_json::to_value(saved::get(tx, auth, *v).await?),
+            Input::SavedRedact(v) => serde_json::to_value(saved::redact(tx, auth, *v).await?),
             Input::SavedDelete(v) => serde_json::to_value(saved::delete(tx, auth, *v).await?),
             Input::SavedMark(v) => serde_json::to_value(saved::mark(tx, auth, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),

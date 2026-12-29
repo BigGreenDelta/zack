@@ -508,7 +508,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
         IssueRelate IssueComment CommentEdit FileAdd FileGet ProposalList ProposalResolve PageGet PageSave PageReview PageList PageDue PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
-        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave SavedAdd SavedList SavedGet SavedMark SavedDelete)
+        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave SavedAdd SavedList SavedGet SavedMark SavedRedact SavedDelete)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
 }
@@ -635,8 +635,13 @@ async fn replayed(
     result: serde_json::Value,
 ) -> Result<serde_json::Value, ErrorCode> {
     match input {
+        Input::SavedRedact(v) => {
+            crate::saved::check_receipt(tx, viewer, v.id).await?;
+            Ok(result)
+        }
         Input::SavedAdd(_) | Input::SavedMark(_) => {
-            crate::saved::check_receipt(tx, viewer, unjson(result.clone())?).await?;
+            crate::saved::check_receipt(tx, viewer, unjson::<SavedReceipt>(result.clone())?.id)
+                .await?;
             Ok(result)
         }
         Input::SessionBeat(_) => {

@@ -65,6 +65,11 @@ fn secrets_redact_and_zeroize() {
     value.zeroize();
     assert_eq!(value.expose(), "");
     assert!(Secret::new("a".repeat(8193)).is_err());
+    let redact: SavedRedactInput = from_value(json!({
+        "id":Id::from_u128(1), "expected":"1", "passages":["canary"]
+    }))
+    .unwrap();
+    assert!(!format!("{redact:?}").contains("canary"));
     assert!(
         !from_str::<Secret>(r#""canary\u0000""#)
             .unwrap_err()
@@ -90,8 +95,8 @@ fn patches_distinguish_omission_and_clear() {
 }
 #[test]
 fn registry_is_closed_and_complete() {
-    assert_eq!(OPERATIONS.len(), 65);
-    for (kind, n) in [(Kind::Read, 26), (Kind::Write, 34), (Kind::Destructive, 5)] {
+    assert_eq!(OPERATIONS.len(), 66);
+    for (kind, n) in [(Kind::Read, 26), (Kind::Write, 35), (Kind::Destructive, 5)] {
         assert_eq!(OPERATIONS.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in OPERATIONS {

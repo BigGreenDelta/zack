@@ -754,6 +754,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "saved.list",
     "saved.get",
     "saved.mark",
+    "saved.redact",
     "saved.delete",
 ];
 

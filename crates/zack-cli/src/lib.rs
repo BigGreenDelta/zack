@@ -180,7 +180,7 @@ pub enum Command {
     /// list, save.
     #[command(override_help = commands::namespace_help("project"))]
     Project(OpArgs),
-    /// get, save, history.
+    /// list, get, save, history.
     #[command(override_help = commands::namespace_help("page"))]
     Page(OpArgs),
     /// list, record.
