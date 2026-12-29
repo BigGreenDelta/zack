@@ -81,7 +81,8 @@ impl Source {
             offset += n;
             input["last"] = (offset == size).into();
             input["data"] = STANDARD.encode(bytes).into();
-            let result: FileAddOutput = session.call("file.add", input).await.ok_or(FAILED)?;
+            let result: FileAddOutput =
+                session.call("file.add", input).await.map_err(|_| FAILED)?;
             if result.offset != offset
                 || *id.get_or_insert(result.id) != result.id
                 || result.markdown.is_some() != (offset == size)

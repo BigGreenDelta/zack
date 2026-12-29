@@ -1,5 +1,5 @@
 use super::{Loaded, Picture, Preview};
-use crate::sync::files::Session;
+use crate::sync::files::{Session, TransferError};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{ImageLimits, Pixels, RasterFormat};
 use serde_json::json;
@@ -96,7 +96,12 @@ fn checked(part: &FileGetOutput, offset: u32, size: u32, limit: u32) -> Option<V
     Some(bytes)
 }
 
-async fn part(session: &Session, id: Id, offset: u32, limit: u32) -> Option<FileGetOutput> {
+async fn part(
+    session: &Session,
+    id: Id,
+    offset: u32,
+    limit: u32,
+) -> Result<FileGetOutput, TransferError> {
     session
         .call("file.get", json!({"id":id,"offset":offset,"limit":limit}))
         .await
@@ -109,7 +114,7 @@ pub(super) async fn load(
     resident: Option<u32>,
 ) -> Option<Loaded> {
     // Check the current parent even on a hit. Completed file ids are immutable.
-    let first = part(&session, id, 0, 1).await?;
+    let first = part(&session, id, 0, 1).await.ok()?;
     checked(&first, 0, first.size, 1)?;
     if let Some(size) = resident {
         return (size == first.size).then_some(Loaded::Checked);
@@ -135,7 +140,7 @@ pub(super) async fn load(
     if cached.is_none() {
         while bytes.len() < first.size as usize {
             let offset = bytes.len() as u32;
-            let next = part(&session, id, offset, FILE_PART).await?;
+            let next = part(&session, id, offset, FILE_PART).await.ok()?;
             bytes.extend(checked(&next, offset, first.size, FILE_PART)?);
         }
     }
@@ -160,18 +165,15 @@ pub(super) async fn load(
     .ok()?
 }
 
-pub(super) async fn save(session: Session, id: Id, path: PathBuf) -> Result<(), &'static str> {
-    const FAILED: &str = "The download stopped. Check your connection and access to this file.";
-    let mut next = part(&session, id, 0, FILE_PART).await.ok_or(FAILED)?;
+pub(super) async fn save(session: Session, id: Id, path: PathBuf) -> Result<(), TransferError> {
+    use TransferError::{Destination, Interrupted};
+    let mut next = part(&session, id, 0, FILE_PART).await?;
     let size = next.size;
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options
-        .open(&path)
-        .await
-        .map_err(|_| "Choose a new file in a folder you can write to.")?;
+    let mut file = options.open(&path).await.map_err(|_| Destination)?;
     // Remove the incomplete copy even if the login ends between parts.
     struct Partial(Option<PathBuf>);
     impl Drop for Partial {
@@ -184,15 +186,15 @@ pub(super) async fn save(session: Session, id: Id, path: PathBuf) -> Result<(), 
     let mut partial = Partial(Some(path));
     let mut offset = 0;
     loop {
-        let bytes = checked(&next, offset, size, FILE_PART).ok_or(FAILED)?;
-        file.write_all(&bytes).await.map_err(|_| FAILED)?;
+        let bytes = checked(&next, offset, size, FILE_PART).ok_or(Interrupted)?;
+        file.write_all(&bytes).await.map_err(|_| Interrupted)?;
         let Some(at) = next.next else {
-            file.flush().await.map_err(|_| FAILED)?;
+            file.flush().await.map_err(|_| Interrupted)?;
             partial.0 = None;
             return Ok(());
         };
         offset = at;
-        next = part(&session, id, offset, FILE_PART).await.ok_or(FAILED)?;
+        next = part(&session, id, offset, FILE_PART).await?;
     }
 }
 

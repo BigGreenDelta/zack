@@ -43,12 +43,24 @@ impl Connection {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum TransferError {
+    Refused,
+    Interrupted,
+    Destination,
+}
+
 impl Session {
     /// The file endpoints have a tighter reply budget than a sync snapshot.
-    pub async fn call<T: DeserializeOwned>(&self, op: &'static str, input: Value) -> Option<T> {
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        op: &'static str,
+        input: Value,
+    ) -> Result<T, TransferError> {
+        use TransferError::{Interrupted, Refused};
         let target = format!("/api/v1/op/{op}");
-        let body = serde_json::to_vec(&input).ok()?;
-        let request = self.1.post(self.0.url(&target).ok()?);
+        let body = serde_json::to_vec(&input).map_err(|_| Interrupted)?;
+        let request = self.1.post(self.0.url(&target).map_err(|_| Interrupted)?);
         let mut request = self.0.sign(request, "POST", &target, &body);
         if op == "file.add" {
             request = request.header("Idempotency-Key", Id::new_v4().to_string());
@@ -59,19 +71,23 @@ impl Session {
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .ok()?;
+            .map_err(|_| Interrupted)?;
+        if matches!(reply.status().as_u16(), 401 | 403 | 404) {
+            return Err(Refused);
+        }
         if !reply.status().is_success() {
-            return None;
+            return Err(Interrupted);
         }
         let mut bytes = Vec::new();
-        while let Some(part) = reply.chunk().await.ok()? {
+        while let Some(part) = reply.chunk().await.map_err(|_| Interrupted)? {
             if bytes.len() + part.len() > 300 * 1024 {
-                return None;
+                return Err(Interrupted);
             }
             bytes.extend_from_slice(&part);
         }
-        let mut envelope: Value = serde_json::from_slice(&bytes).ok()?;
-        serde_json::from_value(envelope.get_mut("data")?.take()).ok()
+        let mut envelope: Value = serde_json::from_slice(&bytes).map_err(|_| Interrupted)?;
+        serde_json::from_value(envelope.get_mut("data").ok_or(Interrupted)?.take())
+            .map_err(|_| Interrupted)
     }
 }
 

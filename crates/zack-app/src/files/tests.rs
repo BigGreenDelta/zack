@@ -544,3 +544,51 @@ async fn an_existing_picture_needs_only_an_access_check_even_without_disk_cache(
     );
     assert_eq!(requests.await.unwrap()[0]["limit"], 1);
 }
+
+#[tokio::test]
+async fn only_a_refused_save_removes_the_preview() {
+    let bytes = png();
+    let (connection, _login, _) = server(
+        "file.get",
+        vec![
+            (200, part(&bytes, bytes.len())),
+            (503, Value::Null),
+            (403, Value::Null),
+        ],
+    )
+    .await;
+    let mut s = issue(connection);
+    let id = Id::new_v4();
+    s.files.previews.insert(
+        id,
+        Preview {
+            name: "map.png".into(),
+            size: bytes.len() as u32,
+            picture: Some(Picture {
+                pixels: Pixels::from_rgba(2, 1, vec![255; 8]),
+                width: 2,
+            }),
+            note: None,
+        },
+    );
+    s.files.large = Some(id);
+    s.files.checked.insert(id, 1.);
+    let path = std::env::temp_dir().join(id.to_string());
+    std::fs::write(&path, b"original").unwrap();
+    for refused in [false, false, true] {
+        s.files.save = Some((id, path.clone()));
+        s.poll_files(1., &mut Tx::default());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while s.files.saving.is_some() {
+                tokio::task::yield_now().await;
+                s.poll_files(1., &mut Tx::default());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.files.large.is_none(), refused);
+        assert_eq!(s.files.previews.is_empty(), refused);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    std::fs::remove_file(path).unwrap();
+}

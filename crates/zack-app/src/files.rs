@@ -5,7 +5,7 @@ mod tests;
 mod upload;
 
 use crate::state::{State, ToastAct};
-use crate::sync::files::Connection;
+use crate::sync::files::{Connection, TransferError};
 use rune::{Pixels, Tx};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,7 +43,7 @@ enum Loaded {
     Checked,
     New(Preview, Option<read::Cached>),
 }
-type Saved = Result<(), &'static str>;
+type Saved = Result<(), TransferError>;
 
 impl Files {
     pub fn visible(&mut self, key: &str, id: Id, on: bool) {
@@ -204,11 +204,19 @@ impl State {
             if !matches!(result, Err(TryRecvError::Empty)) {
                 changed = true;
                 files.saving = None;
-                match result.unwrap_or(Err("The download stopped.")) {
+                match result.unwrap_or(Err(TransferError::Interrupted)) {
                     Ok(()) => self.say("File saved.", ToastAct::None),
-                    Err(message) => {
+                    Err(TransferError::Refused) => {
+                        files.loading.take_if(|(key, _)| *key == id);
                         files.complete(id, None);
-                        self.warn(message, ToastAct::None);
+                        self.warn("You no longer have access to this file.", ToastAct::None);
+                    }
+                    Err(TransferError::Destination) => self.warn(
+                        "Choose a new file in a folder you can write to.",
+                        ToastAct::None,
+                    ),
+                    Err(TransferError::Interrupted) => {
+                        self.warn("The download stopped.", ToastAct::None)
                     }
                 }
             }
