@@ -44,21 +44,40 @@ impl Group {
             g => format!("{g:?}"),
         }
     }
-    /// What an issue dropped here becomes. A stretch of time is no date.
-    pub fn takes(&self, id: &str) -> Option<Act> {
-        let ids = vec![id.to_string()];
-        Some(match self {
-            Group::Status(st) => Act::Status(ids, *st),
-            Group::Priority(p) => Act::Priority(ids, *p),
-            Group::Who(w) if !w.is_empty() => Act::Assign(ids, w.clone()),
-            Group::Project(p) if !p.is_empty() => Act::Move(ids, p.clone()),
-            Group::Due(When::Never) => Act::Due(ids, None),
-            _ => return None,
-        })
-    }
 }
 
 impl State {
+    /// What an issue dropped on this column becomes, or why it cannot be dropped there. A stretch of
+    /// time is no date.
+    pub fn takes(&self, on: &Group, id: &str) -> Result<Act, &'static str> {
+        let ids = vec![id.to_string()];
+        let Some(i) = self.db.issue(id) else {
+            return Err("Not here");
+        };
+        if let Group::Status(st) = on
+            && i.st != *st
+        {
+            // A question or a blocker is only for work that goes on.
+            if i.stored.plain() == St::Done && st.writes() != Some(Stored::Todo) {
+                return Err("Todo first");
+            }
+            if st
+                .writes()
+                .is_some_and(|to| i.stored != to && !self.db.takes(i, to))
+            {
+                return Err("Still blocked");
+            }
+        }
+        Ok(match on {
+            Group::Status(st) => Act::Status(ids, *st),
+            Group::Priority(p) => Act::Priority(ids, *p),
+            Group::Who(w) if i.private && *w != self.db.me => return Err("Private"),
+            Group::Who(w) if !w.is_empty() => Act::Assign(ids, w.clone()),
+            Group::Project(p) if !p.is_empty() => Act::Move(ids, p.clone()),
+            Group::Due(When::Never) => Act::Due(ids, None),
+            _ => return Err("Not here"),
+        })
+    }
     /// My Issues and All Issues can be arranged. A project and a cycle stay as they are.
     fn arranged(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)

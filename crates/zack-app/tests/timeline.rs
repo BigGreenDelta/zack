@@ -41,6 +41,13 @@ impl Ui {
         let e = all.iter().find(|e| e.key.as_deref() == Some(key));
         e.unwrap_or_else(|| panic!("no {key}")).rect
     }
+    fn words(&self, text: &str) {
+        let all = self.0.elements();
+        assert!(
+            all.iter().any(|e| e.text.as_deref() == Some(text)),
+            "no {text}"
+        );
+    }
     fn labels(&self) -> Vec<String> {
         self.0
             .elements()
@@ -286,4 +293,70 @@ fn a_gap_ends_where_something_is_due() {
     });
     ui.frames();
     assert!(!ui.labels().iter().any(|l| l == gap));
+}
+
+/// How much is done stands in words as on Overview, a gap says that it is one, and the legend names the marks.
+#[test]
+fn the_roadmap_says_what_its_marks_are() {
+    for size in SIZES {
+        let ui = Ui::new(size);
+        let all = ui.0.elements();
+        for p in &ui.0.state.db.projects {
+            let (done, n) = ui.0.state.db.progress(&p.id);
+            let words = format!("{done} of {n} done");
+            let shown = all.iter().any(|e| e.text.as_deref() == Some(&*words));
+            assert_eq!(shown, n > 0, "{size:?}: {words}");
+        }
+        for l in ["Milestone reached", "Open milestone", "Issue due"] {
+            ui.words(l);
+        }
+        // What a gap says is never cut, and a hole too small for it only has its help.
+        let mut said = 0;
+        for w in all
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Nothing due"))
+        {
+            let [x, y, width, _] = w.rect;
+            let hole = all.iter().any(|e| {
+                let [l, t, r, h] = e.rect;
+                e.key.as_deref().is_some_and(|k| k.starts_with("gap-"))
+                    && l <= x
+                    && x + width <= l + r
+                    && t <= y
+                    && y <= t + h
+            });
+            assert!(hole, "{size:?}: {:?}", w.rect);
+            said += 1;
+        }
+        assert!(said > 0 || size.0 < 1280.0, "{size:?}");
+    }
+}
+
+/// An empty stretch says so once, however many milestones lie in it. Only something due ends it.
+#[test]
+fn one_empty_stretch_says_it_once() {
+    for (due, times) in [(None, 1), (Some(83), 2)] {
+        let ui = Ui::with(SIZES[2], |s| {
+            for i in &mut s.db.issues {
+                if i.project == "mobile" {
+                    std::sync::Arc::make_mut(i).due = None;
+                }
+            }
+            let i = s.db.issue_mut("Z-58").unwrap();
+            i.project = if due.is_some() { "mobile" } else { "importer" }.into();
+            i.due.as_mut().unwrap().day = due.unwrap_or(60);
+        });
+        let all = ui.0.elements();
+        let [_, y, _, h] = ui.rect("bar-mobile");
+        let inside = |r: [f32; 4]| y <= r[1] && r[1] + r[3] <= y + h;
+        let gaps = all.iter().filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with("gap-") && inside(e.rect)
+        });
+        assert!(gaps.count() >= 2);
+        let said = all
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Nothing due"));
+        assert_eq!(said.filter(|e| inside(e.rect)).count(), times, "{due:?}");
+    }
 }

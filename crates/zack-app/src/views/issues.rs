@@ -32,7 +32,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if room.covered > 0.0 && room.list() < TIGHT {
         tabs.retain(|x: &(String, bool, Act)| x.1);
     }
-    if !my && tight {
+    // The tools give up their words before a tab leaves the strip.
+    let words = !tight && tabs_fit(&tabs, room.list() - WORDS);
+    if !my && !words {
         tools.push(icon_button(t, &icons::FILTER, "Filter", Act::FilterMenu).key("filter"));
     } else if !my {
         tools.push(
@@ -62,11 +64,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         part(&icons::LIST, "List", false),
         part(&icons::BOARD, "Board", true),
     ];
-    tools.extend(layouts(s, tight, parts));
+    tools.extend(layouts(s, tight, words, parts));
     let title = if my { "My Issues" } else { "All Issues" };
     // Beside the views stand the title, a divider, the tools and the space between them.
     let beside = match (tight, s.open.is_some()) {
-        (false, _) => 426.0,
+        _ if words => WORDS,
+        (false, _) => 280.0,
         (true, false) => 240.0,
         (true, true) => 180.0,
     };
@@ -141,18 +144,22 @@ fn arrange(s: &State) -> El {
     icon_press(&s.t, &icons::ARROWDOWN, "Group and sort", menu).key("arrange")
 }
 
-/// List or board. With little room only their icons, and beside an open issue its names come first.
+/// List or board. Without room for `words` only their icons, and beside an open issue its names come
+/// first.
 pub(super) fn layouts(
     s: &State,
     tight: bool,
+    words: bool,
     parts: Vec<(Option<El>, String, bool, Act)>,
 ) -> Option<El> {
-    match (tight, s.open.is_some()) {
-        (false, _) => Some(segment(&s.t, "Layout", parts)),
-        (true, false) => Some(segment_icons(&s.t, "Layout", parts)),
-        (true, true) => None,
+    match words {
+        true => Some(segment(&s.t, "Layout", parts)),
+        false if tight && s.open.is_some() => None,
+        false => Some(segment_icons(&s.t, "Layout", parts)),
     }
 }
+/// What stands beside the views of a list while its tools have their words.
+const WORDS: f32 = 426.0;
 
 /// Where the lists start below the window's top: the panel's margin and its header.
 const BAR: f32 = 52.0;
@@ -239,6 +246,7 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
         },
         name: s.group_name(&g),
         count,
+        refuses: None,
         fold: Act::Fold(g),
     }
 }
@@ -262,7 +270,7 @@ impl Line {
 }
 const HEAD: f32 = 32.0;
 /// The air above every group but the first.
-const SPACE: f32 = 12.0;
+pub(super) const SPACE: f32 = 12.0;
 
 /// A long list. Rune builds the lines in sight and half a view around them, so a key press costs
 /// the same with fifty issues and with five thousand. `of` is how many issues a screen reader hears.
@@ -318,6 +326,8 @@ pub(super) struct Head {
     pub mark: El,
     pub name: String,
     pub count: usize,
+    /// Why the lifted card cannot be dropped here.
+    pub refuses: Option<&'static str>,
     pub fold: Act,
 }
 impl Head {
@@ -382,7 +392,10 @@ impl Head {
             .items_center()
             .child(self.mark)
             .child(cut(&self.name, MEDIUM, t.ink2))
-            .child(txt(self.count.to_string(), num(BODY), t.ink3));
+            .child(match self.refuses {
+                Some(why) => txt(why, META, t.ink),
+                None => txt(self.count.to_string(), num(BODY), t.ink3),
+            });
         if folds {
             head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
             head = head
@@ -627,12 +640,20 @@ fn board(s: &State, width: f32) -> El {
         if s.drop_on.as_ref() == Some(&g) {
             e = e.fill(t.hover);
         }
+        // A column that does not take the lifted card says so before it is dropped.
+        let lifted = s.lift.as_ref().and_then(|id| s.db.issue(id));
+        let away = lifted.filter(|i| s.group_of(i) != g);
+        let refuses = away.and_then(|i| s.takes(&g, &i.id).err());
+        if refuses.is_some() {
+            e = e.opacity(0.4);
+        }
         let (over, to) = (g.clone(), g.clone());
         e = e
             .on_payload_hover(move |s: &mut State, h, tx| {
                 tx.instant();
                 let inside = !h.left();
-                if inside && over.takes("").is_some() {
+                let takes = |id: &String| s.takes(&over, id).is_ok();
+                if inside && s.lift.as_ref().is_some_and(takes) {
                     s.drop_on = Some(over.clone());
                 } else if s.drop_on.as_ref() == Some(&over) {
                     s.drop_on = None;
@@ -643,14 +664,15 @@ fn board(s: &State, width: f32) -> El {
                 s.pointer = true;
                 tx.instant();
                 let moves = s.db.issue(id).is_some_and(|i| s.group_of(i) != to);
-                if let Some(act) = to.takes(id).filter(|_| moves) {
+                if let Some(act) = s.takes(&to, id).ok().filter(|_| moves) {
                     s.landing = Some((id.clone(), to.clone()));
                     s.run(act, tx);
                     // It lands where you see it, also in a column that is scrolled.
                     tx.scroll_into_view_in(format!("cards-{}", to.key()), format!("row-{id}"));
                 }
             });
-        let head = group_head(s, g, list.len());
+        let mut head = group_head(s, g, list.len());
+        head.refuses = refuses;
         if folded {
             return head.rail(t, e);
         }
