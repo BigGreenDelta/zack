@@ -838,25 +838,24 @@ impl PrLink {
             PrLinkState::Merged => "Merged",
         };
         let checks = match self.checks.as_deref() {
-            Some("passed") => "Checks passed",
-            Some("failed") => "Checks failed",
-            Some("pending") => "Checks running",
-            Some("skipped") => "Checks skipped",
-            _ => "No checks",
+            Some("passed") => Some("Checks passed"),
+            Some("failed") => Some("Checks failed"),
+            Some("pending") => Some("Checks running"),
+            Some("skipped") => Some("Checks skipped"),
+            _ => None,
         };
         let review = match self.review.as_deref() {
-            Some("approved") => "Approved",
-            Some("changes_requested") => "Changes requested",
-            Some("commented") => "Commented",
-            _ => "No review",
+            Some("approved") => Some("Approved"),
+            Some("changes_requested") => Some("Changes requested"),
+            Some("commented") => Some("Commented"),
+            _ => None,
         };
-        format!(
-            "#{} · {} · {} · {}",
-            self.number,
-            word(state),
-            word(checks),
-            word(review)
-        )
+        let mut line = format!("#{} · {}", self.number, word(state));
+        for label in [checks, review].into_iter().flatten() {
+            line.push_str(" · ");
+            line.push_str(&word(label).to_string());
+        }
+        line
     }
 }
 #[derive(

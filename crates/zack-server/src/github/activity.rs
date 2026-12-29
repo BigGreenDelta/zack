@@ -80,26 +80,14 @@ pub(super) async fn receive(
     ) else {
         return Ok(());
     };
-    if kind == "create" {
-        if v["ref_type"] != "branch"
+    // A signed branch creation in the installation itself already proves write access.
+    if kind == "create"
+        && (v["ref_type"] != "branch"
             || !mentions(v["ref"].as_str().unwrap_or_default(), "")
                 .values()
-                .any(|b| *b)
-        {
-            return Ok(());
-        }
-        let mut tx = app.scoped(workspace, Id::nil()).await?;
-        let Some(binding) = bound(&mut tx, workspace, repo, connected.id)
-            .await?
-            .filter(|b| b.installation == installation)
-        else {
-            return Ok(());
-        };
-        drop(tx);
-        let login = v["sender"]["login"].as_str().unwrap_or_default();
-        if !collaborator(app, connected, installation, &binding.name, login).await? {
-            return Ok(());
-        }
+                .any(|start| *start))
+    {
+        return Ok(());
     }
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     lock(&mut tx, workspace).await?;
@@ -205,12 +193,13 @@ fn signal<'a>(kind: &str, v: &'a Value) -> Option<Signal<'a>> {
             "queued" | "in_progress" | "waiting" | "pending" | "requested" => ("pending", 1),
             _ => return None,
         };
-        // A rerun gets a new ID. Group by app and check name so a successful
+        // A rerun gets a new ID. Group by suite, app and check name so a successful
         // rerun can replace a failure, even when the first run arrives late.
         let id = c["id"].as_i64()?;
         let key = match (c["app"]["id"].as_i64(), c["name"].as_str()) {
             (Some(app), Some(name)) => format!(
-                "{app}:{}",
+                "{app}:{}:{}",
+                c["check_suite"]["id"].as_i64().unwrap_or(0),
                 hex::encode(crate::keys::sha256(name.as_bytes()))
             ),
             _ => id.to_string(),
@@ -260,6 +249,11 @@ async fn feedback(
     let Some(s) = signal(kind, v).filter(|s| !s.sha.is_empty()) else {
         return Ok(None);
     };
+    let changed = apply(tx, b, s).await?;
+    announce(tx, b.principal.workspace, &changed, &[]).await
+}
+
+async fn apply(tx: &mut Tx<'_>, b: &Bound, s: Signal<'_>) -> Result<Vec<(Id, i64)>, ErrorCode> {
     let column = if s.number.is_some() {
         "reviews"
     } else {
@@ -268,12 +262,105 @@ async fn feedback(
     let changed:Vec<(Id,i64)>=sqlx::query_as(&format!(
         "UPDATE pr_links l SET {column}=jsonb_set({column},ARRAY[$6::text],$7),rev=l.rev+1,updated_at=clock_timestamp()
          FROM issues i WHERE l.workspace_id=$1 AND l.connector_id=$2 AND l.head_sha=$3
-         AND ($4::bigint IS NULL OR l.pr_number=$4) AND l.archived_at IS NULL AND l.by_name
+         AND ($4::bigint IS NULL OR l.pr_number=$4) AND l.archived_at IS NULL AND l.repo_id=$9
          AND i.workspace_id=$1 AND i.id=l.issue_id AND i.scope='workspace' AND i.project_id=$5 AND i.archived_at IS NULL
          AND coalesce(({column}->$6::text->>'order')::bigint,0)<$8
          AND ($7::jsonb->>'state'<>'commented' OR coalesce({column}->$6::text->>'state','') NOT IN ('approved','changes_requested'))
          RETURNING l.id,l.rev"))
         .bind(b.principal.workspace).bind(b.connector).bind(s.sha).bind(s.number).bind(b.project).bind(s.key)
-        .bind(json!({"state":s.state,"order":s.order})).bind(s.order).fetch_all(&mut **tx).await.map_err(db)?;
-    announce(tx, b.principal.workspace, &changed, &[]).await
+        .bind(json!({"state":s.state,"order":s.order})).bind(s.order).bind(b.repo.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
+    Ok(changed)
+}
+
+/// Merge completed and running checks that predate the link, using the same ordering
+/// as webhooks. Never hold a workspace or database connection while asking GitHub.
+pub(super) async fn load_checks(
+    app: &App,
+    workspace: Id,
+    connected: &Connected,
+    repo: i64,
+    installation: i64,
+    sha: &str,
+) -> Result<(), ErrorCode> {
+    if sha.is_empty() || !sha.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Ok(());
+    }
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
+    let Some(binding) = bound(&mut tx, workspace, repo, connected.id)
+        .await?
+        .filter(|b| b.installation == installation)
+    else {
+        return Ok(());
+    };
+    drop(tx);
+    let jwt = app_token(connected)?;
+    let token = grant(
+        app,
+        &jwt,
+        installation,
+        json!({"repository_ids":[repo],"permissions":{"checks":"read"}}),
+    )
+    .await?;
+    let mut reports = Vec::new();
+    for page in 1.. {
+        let path = format!(
+            "/repos/{}/commits/{sha}/check-runs?per_page=100&page={page}",
+            binding.name
+        );
+        let (status, bytes) = call(
+            app,
+            "checks",
+            Method::GET,
+            &path,
+            Some(token.expose()),
+            None,
+        )
+        .await?;
+        if status != 200 {
+            return Err(Unavailable);
+        }
+        #[derive(Deserialize)]
+        struct Runs {
+            check_runs: Vec<Value>,
+            total_count: usize,
+        }
+        let runs: Runs = serde_json::from_slice(&bytes).map_err(|_| Unavailable)?;
+        let finished = runs.check_runs.len() < 100 || page * 100 >= runs.total_count;
+        for check in runs.check_runs {
+            if check["head_sha"] == sha {
+                reports.push(json!({"check_run":check}));
+            }
+        }
+        if finished {
+            break;
+        }
+    }
+    if reports.is_empty() {
+        return Ok(());
+    }
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
+    lock(&mut tx, workspace).await?;
+    let Some(b) = bound(&mut tx, workspace, repo, connected.id)
+        .await?
+        .filter(|b| {
+            b.installation == installation
+                && b.connector == binding.connector
+                && b.revision == binding.revision
+        })
+    else {
+        return Ok(());
+    };
+    let mut changed = BTreeMap::new();
+    for report in &reports {
+        if let Some(s) = signal("check_run", report) {
+            changed.extend(apply(&mut tx, &b, s).await?);
+        }
+    }
+    let changes = changed.into_iter().collect::<Vec<_>>();
+    let hint = announce(&mut tx, workspace, &changes, &[]).await?;
+    tx.commit().await.map_err(db)?;
+    if let Some(hint) = hint {
+        app.core.publish_hint(hint);
+    }
+    Ok(())
 }
