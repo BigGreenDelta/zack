@@ -614,6 +614,7 @@ fn history(s: &mut State) {
                 }],
                 undoable: true,
                 inverse_of: None,
+                left: None,
             })
         });
     s.past.of = known(40);

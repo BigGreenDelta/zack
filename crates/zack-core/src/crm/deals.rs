@@ -13,8 +13,9 @@ use crate::access::{
 use crate::contacts::{maybe, some, values};
 use crate::projects::{guard, labels, projects};
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, deal_visible};
+use crate::{Call, Tx, deal_visible, human_of};
 use chrono::{Datelike, Days, Months};
+use sha2::{Digest, Sha256};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 use zack_proto::{ErrorCode::*, crm_fields, rules, *};
@@ -86,6 +87,7 @@ fn deal(row: &PgRow) -> Result<Deal, ErrorCode> {
         creator: row.get("creator_id"),
         created: row.get("created_at"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        kept: None,
     })
 }
 /// Those of the deals that this viewer sees, archived ones as well.
@@ -142,11 +144,12 @@ macro_rules! deal_stage {
            FROM jsonb_array_elements(p.stages) x WHERE (x->>'id')::uuid=d.stage_id) s"
     };
 }
-/// Whole cents of what deal `d` is worth, times how likely it is. With [`deal_stage`].
+/// Whole cents of what deal `d` is worth, times how likely it is, for this SQL of its percentage as
+/// a whole number. Exact and rounded once for each deal, like `rules::weighted`.
 #[macro_export]
 macro_rules! deal_weighted {
-    () => {
-        "round(d.cents*COALESCE(d.probability,s.probability)/100.0)"
+    ($percent:literal) => {
+        concat!("round(d.cents*", $percent, "/100.0)")
     };
 }
 
@@ -167,11 +170,16 @@ pub async fn deal_list(
     let (rules, sort) = (input.rules.as_ref(), input.sort.as_deref());
     let text = input.text.as_deref();
     let mut q = Query::new(CrmKind::Deal, rules, sort, text, &viewer, &setup)?;
+    // What an agent looks after belongs to its person.
+    let owner = match input.owner {
+        Some(owner) => Some(keeper(tx, viewer.workspace, owner).await?),
+        None => None,
+    };
     for (column, id) in [
         ("d.id", input.id),
         ("d.pipeline_id", input.pipeline),
         ("d.stage_id", input.stage),
-        ("d.owner_id", input.owner),
+        ("d.owner_id", owner),
     ] {
         if let Some(id) = id {
             let id = q.bind(id);
@@ -207,7 +215,7 @@ pub async fn deal_list(
     let weighted = q.field("weighted")?;
     let columns = format!(
         "d.stage_id,d.currency,count(*) AS count,COALESCE(sum(d.cents),0)::bigint AS cents,
-         COALESCE(sum(round(({weighted})::numeric)),0)::bigint AS weighted"
+         COALESCE(sum(({weighted})::bigint),0)::bigint AS weighted"
     );
     let mut sums = Vec::new();
     for row in q.all(tx, &columns, "GROUP BY 1,2 ORDER BY 2").await? {
@@ -278,7 +286,15 @@ fn place<'a>(
     }
 }
 
-/// What a deal was like before the move that is taken back.
+/// The person behind this member. Whoever nobody knows stays as they are and is refused later.
+async fn keeper(tx: &mut Tx<'_>, workspace: Id, member: Id) -> Result<Id, ErrorCode> {
+    match accountable(tx, workspace, member).await {
+        Err(NotFound) => Ok(member),
+        found => found,
+    }
+}
+
+/// The clocks of a deal when a save is taken back.
 struct Past {
     closed: Option<Time>,
     since: Time,
@@ -293,14 +309,16 @@ pub async fn deal_save(
 }
 
 /// Takes one save back. The stage, the closing and the reason come back as they were, with a line
-/// about the way back, and nothing that a stage does happens again.
+/// about the way back. Nothing that a stage does happens again, and what it did for this move goes
+/// as well. The answer is what of it stays.
 pub(crate) async fn undo(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     viewer: &Viewer,
     id: Id,
-    changes: &[Change],
-) -> Result<(), ErrorCode> {
+    original: &Event,
+) -> Result<Vec<Ref>, ErrorCode> {
+    let changes = &original.changes[..];
     let held = deals(tx, viewer, &[id]).await?.pop();
     let held = held.ok_or(StaleRevision)?;
     let current = json(&held)?;
@@ -312,7 +330,12 @@ pub(crate) async fn undo(
             return Err(StaleRevision);
         }
         let gone = serde_json::json!({"id":id,"expected":held.rev,"archived":true});
-        return save(tx, call, unjson(gone)?, None).await.map(drop);
+        let past = Past {
+            closed: held.closed,
+            since: held.stage_since,
+        };
+        save(tx, call, unjson(gone)?, Some(past)).await?;
+        return unact(tx, call, viewer, original).await;
     }
     // Others change these beside a save: the place on the board, and what happened since.
     let beside = ["position", "stage_since", "last", "contacted"];
@@ -326,17 +349,16 @@ pub(crate) async fn undo(
     {
         back["position"] = place.before.clone().ok_or(Unavailable)?;
     }
-    let past = match was("stage") {
-        None => None,
-        Some(_) => Some(Past {
-            closed: old.get("closed").cloned().map(unjson).transpose()?,
-            since: match was("stage_since").and_then(|c| c.before.clone()) {
-                Some(since) => unjson(since)?,
-                None => held.stage_since,
-            },
-        }),
+    let since = was("stage_since").and_then(|c| c.before.clone());
+    let past = Past {
+        closed: old.get("closed").cloned().map(unjson).transpose()?,
+        since: match since.filter(|_| was("stage").is_some()) {
+            Some(since) => unjson(since)?,
+            None => held.stage_since,
+        },
     };
-    save(tx, call, unjson(back)?, past).await.map(drop)
+    save(tx, call, unjson(back)?, Some(past)).await?;
+    unact(tx, call, viewer, original).await
 }
 
 async fn save(
@@ -370,10 +392,47 @@ async fn save(
     // What was sent is somebody's word. Everything else follows from it.
     let sent = named(&json(&input)?);
     let mut input = input;
+    if let Some(owner) = input.owner.flatten() {
+        input.owner = Some(Some(keeper(tx, workspace, owner).await?));
+    }
+    let start = old.map(json).transpose()?.unwrap_or_default();
+    let theirs: Vec<String> = match old {
+        Some(_) => {
+            sqlx::query_scalar("SELECT unnest(by_hand) FROM deals WHERE workspace_id=$1 AND id=$2")
+                .bind(workspace)
+                .bind(input.id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(db)?
+        }
+        None => vec![],
+    };
+    let (mut set_here, mut kept) = (vec![], vec![]);
     for action in stage.on_enter.iter().flatten().filter(|_| enters) {
         if let StageAction::Set { field, value } = action
             && !sent.contains(&**field)
         {
+            let own = field.strip_prefix("fields.");
+            let person = own.map_or(&**field == "owner", |key| {
+                let mut all = known.fields.iter();
+                all.any(|f| f.of == CrmKind::Deal && f.key == key && f.r#type == FieldType::Person)
+            });
+            if person && !there(tx, workspace, value).await? {
+                continue;
+            }
+            // A stage fills blanks and changes what nobody wrote by hand.
+            let held = match own {
+                Some(key) => start.get("fields").and_then(|f| f.get(key)),
+                None => start.get(&**field),
+            };
+            let word = held.filter(|v| !v.is_null() && theirs.iter().any(|t| *t == **field));
+            if let Some(word) = word {
+                if !alike(word, &json(value)?) {
+                    kept.push(field.to_string());
+                }
+                continue;
+            }
+            set_here.push(field.to_string());
             input = match field.strip_prefix("fields.") {
                 Some(key) => {
                     let all = input.fields.get_or_insert_default();
@@ -412,6 +471,9 @@ async fn save(
             "Send reason together with a stage that is won or lost.",
         ));
     }
+    // The day changes when a deal closes and when somebody sends another one. For whoever edits it
+    // somewhere else it may still be yesterday.
+    let settled = same && close_on.is_some() && old.is_some_and(|d| d.close_on == close_on);
     // Ported from `applyStatusTransition` in `src/features/deals/statusTransition.ts` of warpdrive
     // (MIT, 0040c18f): the first closing stays, and reopening clears it and the reason.
     let closed = match (&past, old) {
@@ -442,9 +504,15 @@ async fn save(
             }
         },
     };
+    // Whose private deal it is. Nobody else learns from the places of the others that it is there.
+    let creator = old.map_or(viewer.actor, |d| d.creator);
+    let alone = match scope {
+        Scope::Private => Some(accountable(tx, workspace, creator).await?),
+        Scope::Workspace => None,
+    };
     let position = match input.position {
         Some(position) => position,
-        None if moved => top(tx, workspace, stage.id, input.id).await?,
+        None if moved => top(tx, workspace, stage.id, input.id, alone).await?,
         None => old.map_or(0.0, |d| d.position),
     };
     let name = input.name.map(|n| n.to_string());
@@ -460,7 +528,7 @@ async fn save(
         stage: stage.id,
         // A closed deal closed today or earlier.
         close_on: match close_on {
-            _ if open => close_on,
+            _ if open || past.is_some() || settled => close_on,
             Some(day) if day <= today => Some(day),
             _ => Some(today),
         },
@@ -503,22 +571,24 @@ async fn save(
         last: old.and_then(|d| d.last),
         contacted: old.and_then(|d| d.contacted),
         scope,
-        creator: old.map_or(viewer.actor, |d| d.creator),
+        creator,
         created: old.map_or(time, |d| d.created),
         archived: input.archived.unwrap_or(old.is_some_and(|d| d.archived)),
+        kept: None,
     };
     check(tx, &viewer, old, &deal).await?;
     if enters {
         complete(&viewer, &known, stage, &deal)?;
     }
-    let start = old.map(json).transpose()?.unwrap_or_default();
     let mut derived = named(&start);
     derived.extend(named(&json(&deal)?));
-    derived.retain(|name| !sent.contains(name));
+    // What was there before is nobody's new word.
+    derived.retain(|name| past.is_some() || !sent.contains(name));
     let derived: Vec<&str> = derived.iter().map(String::as_str).collect();
     let told = input.told == Some(true);
     let versions = (&start, &deal);
-    let hand = by_hand(tx, &viewer, ("deal", deal.id), versions, told, &derived).await?;
+    let mut hand = by_hand(tx, &viewer, ("deal", deal.id), versions, told, &derived).await?;
+    hand.retain(|name| !set_here.contains(name));
 
     let mut frame = Frame::default();
     let row = write(tx, workspace, &deal, state, &hand).await?;
@@ -543,8 +613,9 @@ async fn save(
         .await
         .map_err(db)?;
     }
-    if old.is_none_or(|d| d.position != saved.position) && crowded(tx, workspace, &saved).await? {
-        renumber(tx, workspace, saved.stage, Some(saved.id), &mut frame).await?;
+    let placed = turned || old.is_none_or(|d| d.position != saved.position);
+    if placed && crowded(tx, workspace, &saved, alone).await? {
+        renumber(tx, workspace, &saved, alone, &mut frame).await?;
         saved = stored(tx, workspace, &[saved.id])
             .await?
             .pop()
@@ -560,7 +631,7 @@ async fn save(
     let subject = object("deal", saved.id);
     let start = old.map(json).transpose()?;
     let changes = diff(&subject, start.as_ref(), Some(&json(&saved)?));
-    frame.event("deal.save", vec![subject], changes, true, audience);
+    let event = frame.event("deal.save", vec![subject], changes, true, audience);
     frame.upsert("deal", saved.id, saved.rev);
     let linked = old.is_none_or(|d| d.companies != saved.companies || d.contacts != saved.contacts);
     if past.is_none() && !saved.archived && (moved || linked) {
@@ -571,9 +642,25 @@ async fn save(
     }
     frame.stage(tx, call.auth).await?;
     if enters {
-        act(tx, call, &viewer, stage, &saved, today).await?;
+        act(tx, call, &viewer, stage, &saved, today, event).await?;
     }
+    saved.kept = (!kept.is_empty()).then_some(kept);
     Ok(saved)
+}
+/// Whether the person that a stage names is still here. Without them the deal goes on as it is.
+async fn there(tx: &mut Tx<'_>, workspace: Id, value: &FieldValue) -> Result<bool, ErrorCode> {
+    let FieldValue::Text(id) = value else {
+        return Ok(true);
+    };
+    match person(tx, workspace, id.parse().map_err(|_| InvalidInput)?).await {
+        Ok(_) => Ok(true),
+        Err(NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+/// Whether two values are the same, whatever way a number is written.
+fn alike(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    a == b || a.as_f64().is_some_and(|n| b.as_f64() == Some(n))
 }
 /// The names of the fields that are there, own ones as `fields.key`.
 fn named(value: &serde_json::Value) -> BTreeSet<String> {
@@ -783,13 +870,33 @@ async fn write(
 const STRIDE: f64 = 1000.0;
 const CLOSE: f64 = 0.00001;
 
+/// Row filter for deal alias `d`: the shared ones, and with a person in `$3` their private ones too.
+/// A shared deal stands among shared ones only, or its place would tell of others.
+macro_rules! beside {
+    () => {
+        concat!(
+            "d.workspace_id=$1 AND d.stage_id=$2 AND (d.scope='workspace' OR $3::uuid=",
+            human_of!("d.workspace_id", "d.creator_id"),
+            ")"
+        )
+    };
+}
+
 /// The place above all others of a stage.
-async fn top(tx: &mut Tx<'_>, workspace: Id, stage: Id, but: Id) -> Result<f64, ErrorCode> {
-    let first: Option<f64> = sqlx::query_scalar(
-        "SELECT min(position) FROM deals WHERE workspace_id=$1 AND stage_id=$2 AND id<>$3",
-    )
+async fn top(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    stage: Id,
+    but: Id,
+    alone: Option<Id>,
+) -> Result<f64, ErrorCode> {
+    let first: Option<f64> = sqlx::query_scalar(concat!(
+        "SELECT min(d.position) FROM deals d WHERE d.id<>$4 AND ",
+        beside!()
+    ))
     .bind(workspace)
     .bind(stage)
+    .bind(alone)
     .bind(but)
     .fetch_one(&mut **tx)
     .await
@@ -797,12 +904,20 @@ async fn top(tx: &mut Tx<'_>, workspace: Id, stage: Id, but: Id) -> Result<f64, 
     Ok(first.map_or(0.0, |p| p - STRIDE))
 }
 /// Whether another deal of the stage is too close to put one between.
-async fn crowded(tx: &mut Tx<'_>, workspace: Id, deal: &Deal) -> Result<bool, ErrorCode> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM deals WHERE workspace_id=$1 AND stage_id=$2 AND id<>$3 AND abs(position-$4)<$5)",
-    )
+async fn crowded(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    deal: &Deal,
+    alone: Option<Id>,
+) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT FROM deals d WHERE d.id<>$4 AND abs(d.position-$5)<$6 AND ",
+        beside!(),
+        ")"
+    ))
     .bind(workspace)
     .bind(deal.stage)
+    .bind(alone)
     .bind(deal.id)
     .bind(deal.position)
     .bind(CLOSE)
@@ -830,29 +945,100 @@ pub(crate) async fn follow(
     }
     Ok(())
 }
-/// New numbers for a stage, in the order in which everybody sees it. `saved` is the deal of the
-/// running save, which has its new revision already.
-pub(crate) async fn renumber(
+/// New places around `saved`, the deal of the running save, which has its new revision already.
+///
+/// For a shared deal all shared ones of the stage get new numbers, and private ones keep their
+/// neighbours. For a private one only those private ones move that stand with it between two shared
+/// ones, because everybody would see the others move.
+async fn renumber(
     tx: &mut Tx<'_>,
     workspace: Id,
-    stage: Id,
-    saved: Option<Id>,
+    saved: &Deal,
+    alone: Option<Id>,
     frame: &mut Frame,
 ) -> Result<(), ErrorCode> {
-    let mut rows: Vec<Follows> = sqlx::query_as(
-        "WITH n AS (SELECT id,$3*row_number() OVER (ORDER BY position,id) AS place FROM deals WHERE workspace_id=$1 AND stage_id=$2)
-         UPDATE deals d SET position=n.place,updated_at=now(),rev=CASE WHEN d.id IS NOT DISTINCT FROM $4 THEN rev ELSE rev+1 END
-         FROM n WHERE d.workspace_id=$1 AND d.id=n.id AND d.position<>n.place RETURNING d.id,d.rev,d.scope='private',d.creator_id",
-    )
+    let all: Vec<(Id, f64, bool)> = sqlx::query_as(concat!(
+        "SELECT d.id,d.position,d.scope='private' FROM deals d WHERE ($3::uuid IS NULL AND d.workspace_id=$1 AND d.stage_id=$2 OR ",
+        beside!(),
+        ") ORDER BY d.position,d.id"
+    ))
     .bind(workspace)
-    .bind(stage)
-    .bind(STRIDE)
-    .bind(saved)
+    .bind(saved.stage)
+    .bind(alone)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    rows.retain(|row| Some(row.0) != saved);
+    let places = match alone {
+        None => spread(&all),
+        Some(_) => squeezed(&all, saved.id),
+    };
+    let (ids, places): (Vec<Id>, Vec<f64>) = places.into_iter().unzip();
+    let mut rows: Vec<Follows> = sqlx::query_as(
+        "UPDATE deals d SET position=n.place,updated_at=now(),rev=CASE WHEN d.id=$4 THEN rev ELSE rev+1 END
+         FROM unnest($2::uuid[],$3::float8[]) n(id,place) WHERE d.workspace_id=$1 AND d.id=n.id AND d.position<>n.place
+         RETURNING d.id,d.rev,d.scope='private',d.creator_id",
+    )
+    .bind(workspace)
+    .bind(ids)
+    .bind(places)
+    .bind(saved.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    rows.retain(|row| row.0 != saved.id);
     follow(tx, workspace, "deal", rows, frame).await
+}
+/// The shared ones a stride apart, and each private one where it was between its neighbours. `all` is
+/// in its order, with whether each is private.
+fn spread(all: &[(Id, f64, bool)]) -> Vec<(Id, f64)> {
+    let shared: Vec<f64> = all.iter().filter(|d| !d.2).map(|d| d.1).collect();
+    let place = |n: usize| STRIDE * (n + 1) as f64;
+    let mut before = 0;
+    let each = all.iter().map(|&(id, at, private)| {
+        let to = match (private, before) {
+            (false, n) => {
+                before += 1;
+                place(n)
+            }
+            (true, 0) => match shared.first() {
+                Some(next) => place(0) - (next - at),
+                None => at,
+            },
+            (true, n) => match shared.get(n) {
+                Some(next) if *next > shared[n - 1] => {
+                    let part = (at - shared[n - 1]) / (next - shared[n - 1]);
+                    place(n - 1) + STRIDE * part
+                }
+                Some(_) => place(n - 1),
+                None => place(n - 1) + (at - shared[n - 1]),
+            },
+        };
+        (id, to)
+    });
+    each.collect()
+}
+/// The private ones around `id`, evenly between the shared ones on both sides.
+fn squeezed(all: &[(Id, f64, bool)], id: Id) -> Vec<(Id, f64)> {
+    let Some(here) = all.iter().position(|d| d.0 == id) else {
+        return vec![];
+    };
+    let from = all[..here].iter().rposition(|d| !d.2).map_or(0, |n| n + 1);
+    let to = all[here..].iter().position(|d| !d.2);
+    let to = to.map_or(all.len(), |n| here + n);
+    let run = &all[from..to];
+    let above = from.checked_sub(1).map(|n| all[n].1);
+    let under = all.get(to).map(|d| d.1);
+    let (first, step) = match (above, under) {
+        (Some(a), Some(b)) => {
+            let step = (b - a) / (run.len() + 1) as f64;
+            (a + step, step)
+        }
+        (Some(a), None) => (a + STRIDE, STRIDE),
+        (None, Some(b)) => (b - STRIDE * run.len() as f64, STRIDE),
+        (None, None) => (STRIDE, STRIDE),
+    };
+    let each = run.iter().enumerate();
+    each.map(|(n, d)| (d.0, first + step * n as f64)).collect()
 }
 
 /// Whoever has a deal is an opportunity, and a customer once one is won. It only goes forward, and
@@ -893,6 +1079,25 @@ async fn lift(
 
 // ---- What a stage does by itself ----
 
+/// The id of what action `n` of a stage makes for the move of this event. So an undo finds exactly
+/// that, whatever else was in the same commit.
+fn made(event: Id, n: usize) -> Id {
+    let digest = Sha256::digest(format!("{event}/{n}"));
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+/// Takes back what the stage did for this move, and says what of it stays.
+async fn unact(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    original: &Event,
+) -> Result<Vec<Ref>, ErrorCode> {
+    // As many as one stage has.
+    let ids: Vec<Id> = (0..10).map(|n| made(original.id, n)).collect();
+    crate::audit::take_back(tx, call, viewer, &ids, original.seq).await
+}
 /// Tasks and news for a deal that just came to a stage. `Set` was part of the save. An admin wrote
 /// down that this happens, so nobody is asked, also when an agent moves the deal.
 async fn act(
@@ -902,10 +1107,11 @@ async fn act(
     stage: &DealStage,
     deal: &Deal,
     today: Date,
+    event: Id,
 ) -> Result<(), ErrorCode> {
     let workspace = viewer.workspace;
     let keeper = accountable(tx, workspace, deal.creator).await?;
-    for action in stage.on_enter.iter().flatten() {
+    for (n, action) in stage.on_enter.iter().flatten().enumerate() {
         match action {
             StageAction::Task {
                 title,
@@ -931,7 +1137,8 @@ async fn act(
                     "task": task.unwrap_or(TaskKind::Todo),
                     "about": {"deals": [deal.id], "companies": deal.companies, "contacts": deal.contacts},
                 });
-                crate::issues::by_itself(tx, call, viewer, unjson(filled(fields))?).await?;
+                let id = made(event, n);
+                crate::issues::by_itself(tx, call, viewer, id, unjson(filled(fields))?).await?;
             }
             StageAction::Tell { who } => {
                 if *who == viewer.actor
@@ -942,7 +1149,7 @@ async fn act(
                 }
                 // Two names and an arrow, because the server does not know who reads which language.
                 let news = serde_json::json!({
-                    "id": Id::now_v7(), "to": who, "notice": true,
+                    "id": made(event, n), "to": who, "notice": true,
                     "question": format!("{} \u{2192} {}", deal.name, &*stage.name),
                     "deadline": now(tx).await? + chrono::Duration::days(30),
                 });
@@ -975,5 +1182,55 @@ async fn sees(
         Ok(who) => Ok(deal.scope == Scope::Workspace || who.owner == keeper),
         Err(NotFound) => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The cases of `backend/common/tests/test_kanban_ordering.py` of Django-CRM do not know private cards.
+    #[test]
+    fn private_deals_keep_their_neighbours() {
+        let id = |n: u128| Id::from_u128(n);
+        let to = |all: Vec<(Id, f64)>| all.iter().map(|d| d.1).collect::<Vec<_>>();
+        let (s, p) = (false, true);
+        let all = |of: &[(f64, bool)]| -> Vec<(Id, f64, bool)> {
+            let each = of.iter().enumerate();
+            each.map(|(n, d)| (id(n as u128), d.0, d.1)).collect()
+        };
+        let some = all(&[
+            (-9.0, p),
+            (-1.0, s),
+            (-0.5, p),
+            (0.0, s),
+            (0.0, p),
+            (0.0, s),
+            (4.0, p),
+        ]);
+        let new = to(spread(&some));
+        assert_eq!(new, [992.0, 1000.0, 1500.0, 2000.0, 2000.0, 3000.0, 3004.0]);
+        assert_eq!(to(spread(&all(&[(1.0, p), (1.0, p)]))), [1.0, 1.0]);
+        // Only those between the same two shared ones move.
+        let some = all(&[
+            (0.0, p),
+            (0.0, p),
+            (8.0, s),
+            (9.0, p),
+            (9.0, p),
+            (9.0, p),
+            (10.0, s),
+            (11.0, p),
+        ]);
+        assert_eq!(
+            squeezed(&some, id(4)),
+            [(id(3), 8.5), (id(4), 9.0), (id(5), 9.5)]
+        );
+        assert_eq!(squeezed(&some, id(1)), [(id(0), -1992.0), (id(1), -992.0)]);
+        assert_eq!(squeezed(&some, id(7)), [(id(7), 1010.0)]);
+        assert_eq!(
+            to(squeezed(&all(&[(5.0, p), (5.0, p)]), id(0))),
+            [1000.0, 2000.0]
+        );
     }
 }
