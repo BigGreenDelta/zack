@@ -207,7 +207,6 @@
   "agents.no_agent_is_connected_yet": "Noch kein Agent verbunden.",
   "agents.of": "von {{who}}",
   "agents.of_nobody": "von niemandem",
-  "agents.only_the_first_100_are": "Nur die ersten 100 stehen hier.",
   "agents.page_grant": "Erlaube Wiki-Änderungen für eine Verbindung. Der Agent darf Seiten anlegen und deine bearbeiten. Mit privatem Zugriff darf er auch deine privaten Seiten bearbeiten und dort Fakten festhalten. Wenn du deine Freigabe verlangst, ruht diese Erlaubnis.",
   "agents.paste_one_prompt_into_claude": "Füge einen Prompt in Claude Code, Codex, OpenCode oder Hermes ein. Er verbindet sich selbst.",
   "agents.perhaps_connected": "Keine Antwort vom Server. {{id}} ist vielleicht noch angemeldet",
