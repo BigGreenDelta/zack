@@ -557,7 +557,7 @@ impl State {
     pub(super) fn first_tick(&self) -> bool {
         self.time.seen.is_none()
     }
-    pub(super) fn time_tick(&mut self) -> bool {
+    pub(crate) fn time_tick(&mut self) -> bool {
         let now = self.now();
         let Some(w) = self.running().cloned() else {
             self.time.seen = None;
