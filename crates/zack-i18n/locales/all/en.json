@@ -4160,7 +4160,7 @@
   "wiki.two_versions_choose_one": "Two versions, choose one",
   "wiki.ul_punkte_liste": "ul punkte liste",
   "wiki.untitled": "Untitled",
-  "wiki.version_from_restored": "Version from {{day}} restored",
+  "wiki.version_from_restored": "Older version restored ({{day}})",
   "wiki.versions": "Versions",
   "wiki.was_moved_again_and_stays": "{{name}} was moved again and stays",
   "wiki.wiki": "Wiki",

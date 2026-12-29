@@ -1282,7 +1282,7 @@ impl State {
                     },
                     after: text,
                 };
-                let day = v.at;
+                let day = worded(&v.at);
                 self.page_step(did, t!("wiki.version_from_restored", day = day));
                 self.wiki_sync();
                 self.renew_history();
