@@ -632,7 +632,7 @@ mod tests {
     }
     #[test]
     fn links_are_added_and_only_untouched_ones_follow() {
-        let ids: Vec<Id> = (1..=4).map(|n| Id::from_u128(n)).collect();
+        let ids: Vec<Id> = (1..=4).map(Id::from_u128).collect();
         let text = |all: &[Id]| json!(all.iter().map(Id::to_string).collect::<Vec<_>>());
         let go = |now: Value, by_hand: &[String], seen: Value, there: Vec<Id>| {
             let (now, seen) = (map(json!({"companies": now})), map(seen));

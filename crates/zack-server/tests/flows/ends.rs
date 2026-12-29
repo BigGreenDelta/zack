@@ -20,6 +20,8 @@ async fn signed(lab: &Lab, who: &Device, method: &str, path: &str, body: &str) -
 const TABLES: &[(&str, &str)] = &[
     ("agent_sessions", "listener OR state<>'idle'"),
     ("audit_events", ""),
+    // It stops by itself, unless the same one is still signed in somewhere else.
+    ("crm_imports", ""),
     // Who chose the project of a repository. It is the choice of the workspace and goes with GitHub.
     ("github_repositories", ""),
     ("hub_calls", ""),

@@ -1029,7 +1029,13 @@ fn recorded() -> BTreeSet<String> {
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
     ];
     // Columns as the report of the import names them.
-    const COLUMNS: [&str; 5] = [
+    const COLUMNS: [&str; 10] = [
+        // The host of HubSpot and its names of rights.
+        "api.hubapi.com",
+        "crm.objects.companies.read",
+        "crm.objects.contacts.read",
+        "crm.objects.deals.read",
+        "crm.objects.owners.read",
         "event.after",
         "event.before",
         "removed_login.email",

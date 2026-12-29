@@ -6,8 +6,9 @@ use crate::access::{db, wire};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zack_proto::crm_columns::{self, Goes, KNOWN};
+use zack_proto::same::{core as bare, mail_domain};
 use zack_proto::*;
 
 /// So many cells of a column decide how its numbers and days are written.
@@ -273,6 +274,10 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         .into_iter()
         .filter_map(|[name]| Some(values::name_key(&name?)))
         .collect();
+    let mut cores: HashMap<String, u32> = HashMap::new();
+    for name in &there {
+        *cores.entry(bare(name)).or_default() += 1;
+    }
     let mut named: BTreeMap<String, (BTreeMap<String, u32>, BTreeSet<String>)> = BTreeMap::new();
     let mut found = cells(
         tx,
@@ -294,8 +299,10 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         let Some(name) = name.filter(|_| ids.is_none() && main.is_none()) else {
             continue;
         };
-        let key = values::name_key(&name);
-        if key.is_empty() || there.contains(&key) {
+        // `Acme` is the `Acme GmbH` of the other file, unless there is an `Acme AG` too.
+        let key = bare(&name);
+        let known = cores.get(&key) == Some(&1) || there.contains(&values::name_key(&name));
+        if key.is_empty() || known {
             continue;
         }
         let one = named.entry(key).or_default();
@@ -303,8 +310,7 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         let mail = mail
             .as_deref()
             .and_then(|m| values::mail(values::parts(m).next()?));
-        let domain = mail.as_deref().and_then(values::domain);
-        one.1.extend(domain.filter(|d| !free_mail(d)));
+        one.1.extend(mail.as_deref().and_then(mail_domain));
     }
     let all = named.into_iter().map(|(key, (names, domains))| {
         let mut data = Map::new();
@@ -327,57 +333,6 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     let all = all.collect();
     keep(tx, run, all).await
 }
-/// Everybody has an address there, so it says nothing about a company.
-fn free_mail(domain: &str) -> bool {
-    const FREE: &[&str] = &[
-        "gmail.com",
-        "googlemail.com",
-        "outlook.com",
-        "outlook.de",
-        "hotmail.com",
-        "hotmail.de",
-        "live.com",
-        "live.de",
-        "msn.com",
-        "yahoo.com",
-        "yahoo.de",
-        "ymail.com",
-        "icloud.com",
-        "me.com",
-        "mac.com",
-        "gmx.de",
-        "gmx.net",
-        "gmx.at",
-        "gmx.ch",
-        "gmx.com",
-        "web.de",
-        "t-online.de",
-        "freenet.de",
-        "arcor.de",
-        "aol.com",
-        "aol.de",
-        "mail.de",
-        "mail.com",
-        "posteo.de",
-        "mailbox.org",
-        "proton.me",
-        "protonmail.com",
-        "bluewin.ch",
-        "orange.fr",
-        "free.fr",
-        "wanadoo.fr",
-        "libero.it",
-        "zoho.com",
-        "yandex.com",
-        "fastmail.com",
-        "hey.com",
-        "tutanota.com",
-        "vodafone.de",
-        "1und1.de",
-    ];
-    FREE.contains(&domain)
-}
-
 /// Whether the name of a stage says that a deal ends there.
 fn ends(name: &str) -> Option<StageKind> {
     let name = name.to_lowercase();

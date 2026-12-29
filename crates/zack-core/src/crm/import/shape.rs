@@ -5,7 +5,7 @@ use super::values::{self, Clock, Way};
 use crate::access::wire;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use zack_proto::*;
+use zack_proto::{same::core as bare, *};
 
 /// What every row of a run needs to be understood.
 pub(super) struct Sense {
@@ -51,7 +51,8 @@ pub(super) struct Shaped {
     pub stage: Map<String, Value>,
     /// Columns that nobody said there. They only fill what is empty here.
     pub weak: Vec<&'static str>,
-    /// What says who it is: `m:` an address, `d:` a domain, `n:` a name.
+    /// What says who it is: `m:` an address, `d:` a domain, `n:` a name, `c:` a name
+    /// without its legal form.
     pub keys: Vec<String>,
     /// Other ids there that became this one.
     pub merged: Vec<String>,
@@ -280,10 +281,10 @@ fn company(sense: &Sense, cells: &mut Cells, data: &Map<String, Value>) -> Shape
         .chain(&domains)
         .map(|d| format!("d:{d}"))
         .collect();
-    out.keys.extend(
-        name.as_deref()
-            .map(|n| format!("n:{}", values::name_key(n))),
-    );
+    if let Some(name) = &name {
+        out.keys.push(format!("n:{}", values::name_key(name)));
+        out.keys.push(format!("c:{}", bare(name)));
+    }
     put(&mut out.cols, "name", name);
     put(&mut out.cols, "domain", domain);
     put(
@@ -496,8 +497,8 @@ fn note(sense: &Sense, cells: &mut Cells) -> Shaped {
     let author = owner(sense, cells, "author");
     put(&mut out.cols, "author_id", author);
     // Whoever wrote it and is not here keeps the name.
-    let name =
-        || Some(sense.people.get(cells.has("author")?)?.1.clone()).filter(|_| author.is_none());
+    let writer = cells.has("author").filter(|_| author.is_none());
+    let name = || Some(sense.people.get(writer?)?.1.clone());
     let from = cells
         .has("from")
         .map(|f| values::cut(f, 254).0)

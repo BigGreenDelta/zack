@@ -5,14 +5,14 @@
 //! same, so its numbers are the ones that somebody said yes to.
 use super::blend::{Here, blend, columns};
 use super::shape::{self, Shaped, To};
-use super::{Next, ORDER, Run, finish, setup};
+use super::{Next, ORDER, Run, finish, setup, values};
 use crate::access::{Viewer, db, wire};
 use crate::sync::Frame;
 use crate::{Tx, human_of};
 use serde_json::{Map, Value, json};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
-use zack_proto::{ErrorCode::*, *};
+use zack_proto::{ErrorCode::*, same::core as bare, *};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Does {
@@ -327,22 +327,23 @@ async fn refs(
             .iter()
             .filter(|(kind, _)| *kind == of)
             .map(|(_, to)| to);
-        let (mut ids, mut keys) = (vec![], vec![]);
-        for to in mine {
-            match to {
-                To::Id(id) => {
-                    ids.push(id.clone());
-                    keys.push(format!("i:{id}"));
-                }
+        // How it is called there, and what else says that it is meant, the best first.
+        let mine: Vec<(&To, String, Vec<String>)> = mine
+            .map(|to| match to {
+                To::Id(id) => (to, id.clone(), vec![id.clone(), format!("i:{id}")]),
                 To::Name(name) => {
-                    ids.push(format!("name:{name}"));
-                    keys.push(format!("n:{name}"));
+                    let core = bare(name);
+                    let id = format!("name:{core}");
+                    let ways = vec![format!("n:{name}"), id.clone(), format!("c:{core}")];
+                    (to, id, ways)
                 }
-            }
-        }
-        if ids.is_empty() {
+            })
+            .collect();
+        if mine.is_empty() {
             continue;
         }
+        let ids: Vec<String> = mine.iter().map(|(_, id, _)| id.clone()).collect();
+        let keys: Vec<&String> = mine.iter().flat_map(|(.., ways)| ways).collect();
         let staged: Vec<(String, Id)> = sqlx::query_as(
             "SELECT outside_id,is_id FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND outside_id=ANY($4)
                AND is_id IS NOT NULL AND does<>'left_out'
@@ -363,22 +364,16 @@ async fn refs(
             by.entry(key).or_default().insert(id);
         }
         let linked = link(tx, run, &wire(&of), &ids).await?;
-        for (id, key) in ids.into_iter().zip(keys) {
+        for (to, id, ways) in &mine {
             // Two with the same name do not say which one is meant.
             let one = |k: &str| {
                 by.get(k)
                     .filter(|all| all.len() == 1)
                     .and_then(|all| all.iter().next().copied())
             };
-            let found = one(&id)
-                .or_else(|| one(&key))
-                .or_else(|| linked.get(&id).map(|l| l.id));
-            let to = match id.strip_prefix("name:").filter(|_| key.starts_with("n:")) {
-                Some(name) => To::Name(name.to_owned()),
-                None => To::Id(id),
-            };
-            if let Some(found) = found {
-                out.insert((of, to), Some(found));
+            let found = ways.iter().find_map(|way| one(way));
+            if let Some(found) = found.or_else(|| linked.get(id).map(|l| l.id)) {
+                out.insert((of, (*to).clone()), Some(found));
             }
         }
         // A shared record never points at a private one, and nothing points at what was removed.
@@ -435,8 +430,9 @@ async fn fits(
                WHERE k.workspace_id=$1 AND lower(k.email)=ANY($2)
              UNION SELECT 'm:'||lower(m),k.id,false FROM contacts k CROSS JOIN LATERAL unnest(k.emails) m
                WHERE k.workspace_id=$1 AND k.emails<>'{}' AND lower(m)=ANY($2)",
-        ImportKind::Company => "SELECT 'n:'||lower(k.name) AS key,k.id,k.domain IS NOT NULL AS domain FROM companies k
-               WHERE k.workspace_id=$1 AND lower(k.name)=ANY($2)
+        // What a name is without its legal form is not known to the database.
+        ImportKind::Company => "SELECT 'n:'||k.name AS key,k.id,k.domain IS NOT NULL AS domain FROM companies k
+               WHERE k.workspace_id=$1
              UNION SELECT 'd:'||d,k.id,true FROM companies k CROSS JOIN LATERAL unnest(k.domains||k.domain) d
                WHERE k.workspace_id=$1 AND (k.domain=ANY($2) OR k.domains && $2) AND d=ANY($2)",
         _ => return Ok(out),
@@ -458,11 +454,22 @@ async fn fits(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (key, id, domain) in rows.into_iter().filter(|(key, ..)| keys.contains(key)) {
-        fit(&mut out, key, id, domain);
+    let asked: HashSet<&String> = keys.iter().collect();
+    for (key, id, domain) in rows {
+        let all = match key.strip_prefix("n:") {
+            Some(name) => vec![
+                format!("n:{}", values::name_key(name)),
+                format!("c:{}", bare(name)),
+            ],
+            None => vec![key],
+        };
+        for key in all.into_iter().filter(|key| asked.contains(key)) {
+            fit(&mut out, key, id, domain);
+        }
     }
     if dry {
-        // What the rows before are going to be.
+        // What the rows before are going to be. Among them only the whole name makes two one.
+        let keys: Vec<&String> = keys.iter().filter(|k| !k.starts_with("c:")).collect();
         let rows: Vec<(String, Id, bool)> = sqlx::query_as(
             "SELECT DISTINCT key,r.is_id,EXISTS(SELECT FROM unnest(r.keys) d WHERE starts_with(d,'d:'))
              FROM import_rows r CROSS JOIN LATERAL unnest(r.keys) key
@@ -493,7 +500,7 @@ fn pick(shaped: &Shaped, all: &Fits) -> Fit {
     let own = shaped.keys.iter().any(|k| k.starts_with("d:")) && !shaped.weak.contains(&"domain");
     for key in &shaped.keys {
         // Two companies with the same name and different domains are two companies.
-        let other = |domain: bool| key.starts_with("n:") && own && domain;
+        let other = |domain: bool| !key.starts_with("d:") && own && domain;
         let mut found = all
             .get(key)
             .into_iter()
@@ -684,7 +691,7 @@ async fn records(
         };
         if dry {
             let domain = shaped.keys.iter().any(|k| k.starts_with("d:"));
-            for key in &shaped.keys {
+            for key in shaped.keys.iter().filter(|k| !k.starts_with("c:")) {
                 fit(&mut fits, key.clone(), target.0, domain);
             }
         }
@@ -1206,7 +1213,7 @@ async fn dates(
     // The column of a note is called like the table.
     let ids: Vec<Id> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT x FROM import_before b JOIN contact_notes n ON n.workspace_id=$1 AND n.id=b.id CROSS JOIN LATERAL unnest(n.{table}) x
-         WHERE b.workspace_id=$1 AND b.run_id=$2 AND b.kind='note' AND ($3::uuid IS NULL OR x>$3) ORDER BY x LIMIT 250"
+         WHERE b.workspace_id=$1 AND b.run_id=$2 AND b.kind='note' AND ($3::uuid IS NULL OR x>$3) ORDER BY x LIMIT 100"
     ))
     .bind(run.auth.workspace)
     .bind(run.id)

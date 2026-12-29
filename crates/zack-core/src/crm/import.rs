@@ -143,9 +143,9 @@ fn run(row: &PgRow) -> Result<Run, ErrorCode> {
 impl Run {
     async fn load(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Option<Self>, ErrorCode> {
         let row = sqlx::query(concat!(
-            "SELECT *,",
-            human_of!("$1", "crm_imports.actor_id"),
-            " AS owner_id FROM crm_imports WHERE workspace_id=$1 AND id=$2 FOR UPDATE"
+            "SELECT i.*,",
+            human_of!("$1", "i.actor_id"),
+            " AS owner_id FROM crm_imports i WHERE workspace_id=$1 AND id=$2 FOR UPDATE"
         ))
         .bind(workspace)
         .bind(id)
@@ -295,11 +295,11 @@ pub async fn crm_import(
         (.., Some(input)) => step(tx, call, &viewer, input).await?,
         _ => {
             let rows = sqlx::query(concat!(
-                "SELECT *,",
-                human_of!("$1", "crm_imports.actor_id"),
-                " AS owner_id FROM crm_imports WHERE workspace_id=$1 AND (actor_id=$2 OR $3 AND scope='workspace'
+                "SELECT i.*,",
+                human_of!("$1", "i.actor_id"),
+                " AS owner_id FROM crm_imports i WHERE workspace_id=$1 AND (actor_id=$2 OR $3 AND scope='workspace'
                    OR $5 AND ",
-                human_of!("$1", "crm_imports.actor_id"),
+                human_of!("$1", "i.actor_id"),
                 "=$2)
                  ORDER BY created_at DESC,id DESC LIMIT $4",
             ))

@@ -225,14 +225,7 @@ pub(super) fn date(cell: &str, way: Way, clock: &Clock) -> Option<NaiveDate> {
 
 /// The domain of a web address or of what somebody wrote for one.
 pub(super) fn domain(cell: &str) -> Option<String> {
-    let text = clean(cell).to_lowercase();
-    let text = text.split_once("://").map_or(&*text, |(_, rest)| rest);
-    let text = text.split(['/', '?', '#', ':']).next().unwrap_or_default();
-    let text = text.rsplit('@').next().unwrap_or_default();
-    let text = text.strip_prefix("www.").unwrap_or(text).trim_matches('.');
-    let fine = |c: char| c.is_alphanumeric() || c == '-' || c == '.';
-    (text.contains('.') && text.chars().all(fine) && text.chars().count() <= 253)
-        .then(|| text.to_owned())
+    zack_proto::same::domain(clean(cell))
 }
 pub(super) fn mail(cell: &str) -> Option<String> {
     let text = clean(cell);
@@ -453,7 +446,7 @@ mod tests {
             ("https://www.Example.com/de?x=1", "example.com"),
             ("example.co.uk", "example.co.uk"),
             ("ada@example.com", "example.com"),
-            ("http://sub.example.com:8080", "sub.example.com"),
+            ("http://my-shop.example.com:8080", "my-shop.example.com"),
         ] {
             assert_eq!(domain(cell).as_deref(), Some(is));
         }

@@ -503,15 +503,14 @@ pub async fn crm_merge(
         let up = above(tx, workspace, input.keep).await?;
         let theirs = pair.gone.get("parent_id").cloned().unwrap_or_default();
         // The other one is somewhere above this one. Then this one takes its place there.
-        if up.contains(&input.gone) {
-            new.insert("parent_id".into(), theirs);
-        } else if blank(&pair.keep, "parent_id")
-            && !theirs.is_null()
-            && theirs != pair.keep["id"]
-            && !above(tx, workspace, input.gone)
-                .await?
-                .contains(&input.keep)
-        {
+        let takes = up.contains(&input.gone)
+            || blank(&pair.keep, "parent_id")
+                && !theirs.is_null()
+                && theirs != pair.keep["id"]
+                && !above(tx, workspace, input.gone)
+                    .await?
+                    .contains(&input.keep);
+        if takes {
             new.insert("parent_id".into(), theirs);
         }
     }

@@ -550,6 +550,38 @@ async fn what_a_person_wrote_stays_and_a_run_can_be_taken_back() {
     assert_eq!(of(&kept, "emails"), of(&before, "emails"));
 }
 
+/// Everybody writes the legal form differently, and it is one company all the same.
+#[tokio::test]
+async fn a_company_is_found_without_its_legal_form() {
+    let w = World::new().await;
+    w.sql("INSERT INTO companies(workspace_id,creator_id,name) SELECT $1,id,'Acme' FROM actors WHERE workspace_id=$1 AND handle='ada'").await;
+    let firms = "Record ID|Company name\n1|Lund Bau GmbH\n2|Holm AG\n3|Holm GmbH";
+    let people = "Record ID|First name|Company\n1|Ida|ACME GmbH\n2|Jon|Lund Bau\n3|Kai|Holm AG\n4|Mia|acme\n5|Leo|Nord & Co. KG\n6|Pia|Nord";
+    let look = w
+        .files(w.ada, json!({}), &[("company", firms), ("contact", people)])
+        .await;
+    w.write(w.ada, &look).await;
+    let all = w
+        .rows("SELECT c.name,(SELECT string_agg(k.name,' ' ORDER BY k.name) FROM contacts k WHERE k.workspace_id=$1 AND k.companies=ARRAY[c.id]) AS who
+            FROM companies c WHERE c.workspace_id=$1 AND archived_at IS NULL ORDER BY lower(c.name)")
+        .await;
+    let is = |name: &str, who: Value| json!({"name": name, "who": who});
+    assert_eq!(
+        all[..4],
+        [
+            is("Acme", "Ida Mia".into()),
+            is("Holm AG", "Kai".into()),
+            is("Holm GmbH", Value::Null),
+            is("Lund Bau GmbH", "Jon".into()),
+        ]
+    );
+    assert_eq!(
+        (all.len(), &all[4]["who"]),
+        (5, &json!("Leo Pia")),
+        "{all:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_whole_run_goes_without_a_trace() {
     let w = World::new().await;

@@ -15,6 +15,8 @@ struct Asked {
     fine: bool,
 }
 type Record = (String, Value);
+/// What is linked, and its id.
+type End = (&'static str, String);
 #[derive(Default)]
 struct Account {
     asked: Vec<Asked>,
@@ -27,7 +29,7 @@ struct Account {
     properties: HashMap<&'static str, Vec<Value>>,
     records: HashMap<&'static str, Vec<Record>>,
     /// from, to, and whether it is the main one.
-    links: Vec<((&'static str, String), (&'static str, String), bool)>,
+    links: Vec<(End, End, bool)>,
     size: usize,
 }
 fn property(name: &str, label: &str, kind: &str, field: &str, more: Value) -> Value {

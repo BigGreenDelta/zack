@@ -418,7 +418,7 @@ async fn two_contacts_become_one_and_two_again() {
     let away = |seen: &Value| {
         seen["items"]
             .as_array()
-            .is_none_or(|i| i.iter().all(|c| c["archived"] == true))
+            .is_none_or(|i| i.iter().all(|i| i["contact"]["archived"] == true))
     };
     assert!(seen.as_ref().is_ok_and(away), "{seen:?}");
 
