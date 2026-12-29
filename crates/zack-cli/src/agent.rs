@@ -969,6 +969,13 @@ mod tests {
         serving.abort();
         let _ = serving.await;
         os::unbind_in(&folder);
+        // Windows takes a pipe away a moment after its last end is closed.
+        for _ in 0..500 {
+            if !at.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(!at.exists());
         #[cfg(unix)]
         assert!(!at.parent().unwrap().exists() || at.parent() == Some(&folder));

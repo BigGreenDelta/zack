@@ -375,13 +375,18 @@ async fn signing_in_again_finds_the_same_persons_work() {
         unreachable!()
     };
     ui.state.apply(Act::Retry(p.key.clone()));
-    until(&mut ui, "relation saved", |s| {
-        s.queued == 0
-            && s.db
-                .issue("Z-2")
-                .is_some_and(|i| i.blocks.iter().any(|to| to == "Z-1"))
-    })
-    .await;
+    // The window shows it at once, before it counts what waits. Only the server knows when it is saved.
+    let end = Instant::now() + Duration::from_secs(25);
+    while stack.count(edges).await == 0 {
+        assert!(Instant::now() < end, "the relation is not saved");
+        until(&mut ui, "relation shown", |s| {
+            let i = s.db.issue("Z-2");
+            i.is_some_and(|i| i.blocks.iter().any(|to| to == "Z-1"))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    until(&mut ui, "relation saved", |s| s.queued == 0).await;
     assert_eq!(stack.count(edges).await, 1);
 
     // Repeating the same decision still cannot create a duplicate.
