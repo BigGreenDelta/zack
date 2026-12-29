@@ -5,6 +5,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::look::file::Entry;
 use crate::model::*;
+use crate::state::templates::Of;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
@@ -32,7 +33,7 @@ pub(super) fn close(s: &mut State, tx: &mut rune::Tx) {
     tx.instant();
     s.run(Act::CloseOverlay, tx);
 }
-fn layer(size: (f32, f32), e: El) -> El {
+pub(super) fn layer(size: (f32, f32), e: El) -> El {
     el().key("layer")
         .absolute(0.0, 0.0)
         .size(size.0, size.1)
@@ -88,6 +89,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Menu(m) => menu(s, m),
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
+        Overlay::File(id) => super::files::large(s, size, *id)?,
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
@@ -690,6 +692,29 @@ fn label_chip(s: &State) -> El {
         false => prop_chip(s, key, name, g, &all, Act::DraftLabels),
     }
 }
+/// Which template fills the form, once there is one, and what the chosen one adds.
+fn template(s: &State, of: Of) -> Vec<El> {
+    let t = &s.t;
+    let mut out = vec![];
+    if !s.templates(of).is_empty() {
+        let g = ic(&icons::PAGE, 14.0, t.ink3);
+        let act = Act::Template(templates::Do::Choose(of));
+        let key = "new-template".to_string();
+        out.push(empty_chip(s, key, "Template".into(), g, "Template", act));
+    }
+    let more = &s.draft.more;
+    if !more.is_empty() {
+        let g = ic(&icons::PLUS, 14.0, t.ink3);
+        let names = more.subs.iter().chain(more.stones.iter().map(|x| &x.0));
+        let names = names.map(String::as_str).collect::<Vec<_>>().join(", ");
+        let says = more.says();
+        let name = format!("{says}: {names}. Leave out");
+        let act = Act::Template(templates::Do::Only);
+        let chip = prop_chip(s, "new-more".into(), name.clone(), g, &says, act);
+        out.push(chip.help(name));
+    }
+    out
+}
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
@@ -745,7 +770,8 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)))
         .child(day)
         .children(labels)
-        .child(hidden);
+        .child(hidden)
+        .children(template(s, Of::Issue));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -784,6 +810,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         &d.target
     };
     let props = row()
+        .flex_wrap()
         .mt(8.0)
         .gap(6.0)
         .child(prop(s, Prop::Lead, badge(s, &d.lead), person(s, &d.lead)))
@@ -798,7 +825,8 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
             Prop::Kind,
             ic(&icons::PROJECT, 14.0, t.ink3),
             tier(&d.kind),
-        ));
+        ))
+        .children(template(s, Of::Project));
     let body = col()
         .px(20.0)
         .pt(18.0)

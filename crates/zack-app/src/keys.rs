@@ -3,9 +3,8 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
-use crate::state::lists::Do;
 use crate::state::*;
-use crate::state::{plan, props};
+use crate::state::{files, lists, plan, props};
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
@@ -214,7 +213,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if arrow && only_alt && s.is_list() && s.open.is_none() && !s.team {
         s.pointer = false;
         tx.instant();
-        s.run(Do::Step(step(&k)).into(), tx);
+        s.run(lists::Do::Step(step(&k)).into(), tx);
         if let Some(row) = s.cursor_row() {
             tx.scroll_into_view(row);
         }
@@ -388,6 +387,11 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::Props(_) => props::key(s, e, tx),
         Overlay::Plan(_) => plan::key(s, e, tx),
+        Overlay::File(_) => match k {
+            K::Left => go(s, Act::Files(files::Do::Step(-1))),
+            K::Right => go(s, Act::Files(files::Do::Step(1))),
+            _ => true,
+        },
         Overlay::Peek { id } => match k {
             K::Char(" ") => go(s, Act::CloseOverlay),
             K::Enter => go(s, Act::Open(id)),

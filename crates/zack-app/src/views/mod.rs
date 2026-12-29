@@ -1,6 +1,7 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
 pub mod contacts;
+pub mod files;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
@@ -234,6 +235,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             if s.ov.is_none() && s.locked.is_none() && s.lost().is_none() {
                 s.wiki_paste(c, tx);
             }
+        });
+    } else if s.open.is_some() && s.ov.is_none() {
+        // The panel of an issue is open and no field has the caret.
+        root = root.on_paste_content(|s: &mut State, c, tx| {
+            files::paste(s, c, tx, false);
         });
     }
     if let Some(m) = crate::platform::context::view(s, size) {

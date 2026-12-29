@@ -292,6 +292,7 @@ impl State {
         }
         self.look();
         self.trace();
+        self.ask_files();
     }
     /// The open issue changed underneath. What is being typed stays and keeps the version it was
     /// typed on, the other field shows the news.
@@ -328,6 +329,7 @@ impl State {
         }
         self.look();
         self.trace();
+        self.ask_files();
     }
 }
 

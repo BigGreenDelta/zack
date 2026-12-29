@@ -865,7 +865,7 @@ impl State {
             }
         });
     }
-    fn add_milestone(&mut self, project: &str, name: String, day: Option<NaiveDate>) {
+    pub(super) fn add_milestone(&mut self, project: &str, name: String, day: Option<NaiveDate>) {
         let (id, remote) = own_id();
         let new = Milestone {
             id: id.clone(),

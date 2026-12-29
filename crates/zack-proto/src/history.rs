@@ -96,6 +96,7 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "issue.update" | "issue.transition" => l.edited(),
         "issue.relate" => l.related(),
         "issue.comment" => l.commented(),
+        "issue.file" => l.file(),
         "proposal.resolve" => l.resolved(),
         "project.save" | "milestone.save" | "cycle.save" | "label.save" | "view.save"
         | "contact.save" => l.saved(),
@@ -767,6 +768,14 @@ impl Line<'_> {
     }
 
     /// The same for what the event is about.
+    fn file(&self) -> Vec<Part> {
+        let name = |v: Option<&Value>| text(v.and_then(Value::as_str).unwrap_or_default());
+        match (self.before("file"), self.after("file")) {
+            (None, added) => self.say("{actor} added {thing}", &[("thing", name(added))]),
+            (gone, _) => self.say("{actor} removed {thing}", &[("thing", name(gone))]),
+        }
+    }
+
     fn thing(&self, kind: &str) -> Part {
         match self.event.subjects.iter().find_map(|r| match r {
             Ref::Object { kind: k, id } if k == kind => Some(*id),

@@ -16,12 +16,14 @@ use zack_proto::card::Card;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+pub mod files;
 pub mod history;
 pub mod lists;
 pub mod plan;
 pub mod props;
 mod shown;
 mod target;
+pub mod templates;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
@@ -251,6 +253,8 @@ pub enum Overlay {
     Props(props::Sheet),
     /// A small form about a project, a milestone or a cycle.
     Plan(plan::Sheet),
+    /// A picture of the open issue, large.
+    File(zack_proto::Id),
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -291,6 +295,11 @@ pub enum Act {
     PropMenu(Prop, Vec<String>),
     Props(props::Do),
     Plan(plan::Do),
+    Files(files::Do),
+    Template(templates::Do),
+    /// Choose files for the open issue.
+    PickFiles,
+    SaveFile(zack_proto::Id),
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -509,6 +518,8 @@ pub struct Draft {
     took: String,
     /// By their ID.
     pub labels: Vec<String>,
+    /// What a template adds once it is created.
+    pub more: templates::More,
 }
 
 /// What Undo brings back into its dialog.
@@ -616,6 +627,7 @@ pub struct State {
     pub props: props::Local,
     pub plan: plan::Local,
     pub past: history::Local,
+    pub files: files::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -759,6 +771,7 @@ fn draft() -> Draft {
         due: None,
         took: String::new(),
         labels: vec![],
+        more: templates::More::default(),
     }
 }
 
@@ -820,6 +833,7 @@ impl State {
             props: props::Local::default(),
             plan: plan::Local::default(),
             past: history::Local::default(),
+            files: files::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -2148,6 +2162,7 @@ impl State {
         self.follow_inspector();
         self.repair_contacts();
         self.props_tidy();
+        self.files_tidy();
         self.repair_project();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
@@ -2330,6 +2345,7 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2636,6 +2652,7 @@ impl State {
                     }
                     if !offline {
                         self.trace_again();
+                        self.ask_files_again();
                     }
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
@@ -2766,6 +2783,7 @@ impl State {
                     }
                 }
                 sync::News::Past(id, found) => self.traced(&id, found),
+                sync::News::File(told) => self.file_told(told),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3098,6 +3116,15 @@ impl State {
                 | Act::MenuRun(_)
                 | Act::DraftMenu(_)
                 | Act::DraftSet(..)
+                | Act::DraftDay(_)
+                | Act::DraftTake
+                | Act::DraftLabels
+                | Act::DraftLabel(_)
+                | Act::Spread
+                | Act::CreateMore
+                | Act::Template(
+                    templates::Do::Choose(_) | templates::Do::Use(..) | templates::Do::Only
+                )
                 | Act::Create
                 | Act::CreateProject
                 | Act::SubmitEvidence
@@ -3110,6 +3137,8 @@ impl State {
                 | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
+                | Act::Files(_)
+                | Act::SaveFile(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
@@ -3395,6 +3424,8 @@ impl State {
             }
             Act::Props(act) => self.props(act),
             Act::Plan(act) => self.plan(act),
+            Act::Files(act) => self.file_do(act),
+            Act::Template(act) => self.template(act),
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
@@ -3696,6 +3727,10 @@ impl State {
                 else {
                     return;
                 };
+                let text = match self.with_files(&text) {
+                    Ok(text) => text,
+                    Err(why) => return self.warn(why, ToastAct::None),
+                };
                 if text.is_empty() {
                     return;
                 }
@@ -3706,6 +3741,7 @@ impl State {
                     return self.warn(format!("{why} Your comment is kept."), ToastAct::None);
                 }
                 self.comment.clear();
+                self.files_sent();
                 let me = self.db.me.clone();
                 self.change("", |db| {
                     if let Some(i) = db.issue_mut(&id) {
@@ -4018,6 +4054,7 @@ impl State {
                         desc: TextEdit::default(),
                         due: None,
                         proof: Default::default(),
+                        more: templates::More::default(),
                         ..last
                     };
                     self.draft = next;
@@ -4133,7 +4170,7 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) => {}
+            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) => {}
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
@@ -4347,7 +4384,7 @@ impl State {
         self.create(&issue.new_name("Issue"), |db| {
             db.issues.insert(0, issue.into())
         });
-        self.go_to(id);
+        self.go_to(id.clone());
         let mut fields = json!({
             "title": title, "body": desc, "project": project,
             "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
@@ -4366,6 +4403,9 @@ impl State {
         let input =
             json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
         self.send("issue.create", None, input);
+        for title in &d.more.subs {
+            self.sub_issue(&id, title);
+        }
     }
 
     fn create_project(&mut self) {
@@ -4428,6 +4468,13 @@ impl State {
         self.send("project.save", None, input);
         // Behind the evidence form it does not exist yet.
         let made = self.db.project(&id).is_some();
+        if made {
+            let today = chrono::Local::now().date_naive();
+            for (name, after) in d.more.stones {
+                let day = after.map(|n| today + chrono::Duration::days(n));
+                self.add_milestone(&id, name, day);
+            }
+        }
         if made && (self.ptab != PTab::Roadmap || self.proj.is_some()) {
             self.apply(Act::OpenProject(id));
         }
