@@ -132,13 +132,11 @@ async fn overview(
     );
     let hash = STANDARD.encode(sha256(STYLE.as_bytes()));
     // The one form that leaves this server goes to GitHub.
+    const FORM_ACTION: &str = "form-action 'self'";
     let policy = text(reply.headers(), "content-security-policy")
         .unwrap_or_default()
         .replace("style-src ", &format!("style-src 'sha256-{hash}' "))
-        .replace(
-            "form-action 'self'",
-            &format!("form-action 'self' {}", github::web(app)),
-        )
+        .replace(FORM_ACTION, &format!("{FORM_ACTION} {}", github::web(app)))
         .parse()
         .map_err(|_| ErrorCode::Unavailable)?;
     reply
