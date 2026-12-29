@@ -65,11 +65,11 @@ def keys(*keys):
     docker("exec", HOME, "tmux", "send-keys", "-t", "t", *keys)
 
 
-def start(*args):
+def start(*args, width=120, height=40):
     sh(HOME, "tmux kill-session -t t 2>/dev/null; true")
     command = " ".join(map(shlex.quote, ["zack", "agent", *args]))
     # The window stays, so that the last words can be read.
-    docker("exec", HOME, "tmux", "new-session", "-d", "-s", "t", "-x", "120", "-y", "40", f"{command}; echo ENDED $?; sleep 999")
+    docker("exec", HOME, "tmux", "new-session", "-d", "-s", "t", "-x", str(width), "-y", str(height), f"{command}; echo ENDED $?; sleep 999")
 
 
 def visit(*args):
@@ -116,14 +116,29 @@ def line():
 
 # --- the cases ---
 
+def the_first_start_is_slow():
+    """Longer than the other side waits for a word."""
+    put(HOME, "/usr/local/bin/tar", "#!/bin/sh\nsleep 35\nexec /usr/bin/tar \"$@\"\n")
+    sh(HOME, "chmod +x /usr/local/bin/tar")
+    start("--on", "FAR-PC", "--through", "python3", "/t/inside.py", "line", FAR, "7000")
+    until("the visit begins", lambda: "min left" in screen(), 400)
+    true("with all of its time", "60 min left" in screen())
+    question = shlex.quote(json.dumps({"op": "read", "path": "/root/same.txt"}))
+    true("and it reads", "from far" in sh(HOME, f"python3 /t/inside.py ask {line()} {question}"))
+    leave()
+    sh(HOME, "rm /usr/local/bin/tar")
+
+
 def first_screen():
-    start()
-    until("the first screen", lambda: "/login" in screen(), 300)
-    text = screen()
-    true("it says whose it is, where it works and what to do", "Zack on this computer" in text and "type /login" in text)
-    true("and nothing that only its makers need", "[Extensions]" not in text)
-    keys("C-d")
-    until("the end", lambda: "ENDED 0" in screen())
+    for width, height in ((120, 40), (44, 14)):
+        start(width=width, height=height)
+        until("the first screen", lambda: "/login" in screen())
+        text = " ".join(screen().split())
+        true("it says what to do", "Type /login and press Enter" in text and "choose Sign in with an account, then OpenAI." in text)
+        true("and nothing that only its makers need", "[Extensions]" not in text)
+        true("whose it is and where it works", "Zack on this computer" in text or height < 40)
+        keys("C-d")
+        until("the end", lambda: "ENDED 0" in screen())
 
 
 def nobody_is_asked():
@@ -149,6 +164,17 @@ def a_only_the_far_machine_changes():
     changed = {name for name in now if now[name] != far.get(name)}
     same("this changed over there", changed, {"root/same.txt", "root/new/file.txt", "root/bash.txt"})
     same("the edit", sh(FAR, "cat /root/same.txt").strip(), "edited")
+
+
+def a_large_file_costs_only_what_is_shown():
+    sh(FAR, "seq -f 'line %.0f' 1000000 > /root/big.log; for n in $(seq 3000); do echo \"$n ä🌱ä🌱ä🌱ä🌱\"; done > /root/signs.txt; seq 10 > /root/ten.txt")
+    same("one line", call("read", path="big.log", limit=1), "line 1\n\n[More lines in file. Use offset=2 to continue.]")
+    same("one far down", call("read", path="big.log", offset=900000, limit=1), "line 900000\n\n[More lines in file. Use offset=900001 to continue.]")
+    same("the end", call("read", path="big.log", offset=1000000), "line 1000000\n")
+    true("as much as fits", call("read", path="big.log").endswith("line 2000\n\n[Showing lines 1-2000. Use offset=2001 to continue.]"))
+    same("a small file is counted", call("read", path="ten.txt", limit=3), "1\n2\n3\n\n[8 more lines in file. Use offset=4 to continue.]")
+    signs = call("read", path="signs.txt", offset=1200, limit=900)
+    same("no sign is torn", signs.split("\n")[:900], [f"{n} ä🌱ä🌱ä🌱ä🌱" for n in range(1200, 2100)])
 
 
 def b_nothing_of_home_is_there():
@@ -215,7 +241,7 @@ def c_the_time_ends():
     true(f"a new call is refused: {refused}", refused.startswith("e ") and '"ended"' in refused)
     before = len(log())
     say("CALL bash {}")
-    until("the person hears it", lambda: "is over. Ctrl+D closes" in screen())
+    until("the person hears it", lambda: "is over. Clear input" in screen())
     same("the model is not asked", len(log()), before)
     leave()
     sh(FAR, "rm /tmp/limit")
@@ -226,6 +252,7 @@ def f_looking_is_only_looking():
     same("the read", call("read", path="same.txt").strip(), "edited")
     true("ls shows the far folder", "far-only.txt" in call("ls"))
     true("no tool runs or writes", sorted(log()[-1]["tools"]) == ["ls", "read"])
+    true("the model hears of both", all(f"- {tool}: " in log()[-1]["prompt"] for tool in ("ls", "read")))
     for request in ({"op": "exec", "command": "touch /root/looked", "cwd": "/"}, {"op": "write", "path": "/root/looked"}):
         text = shlex.quote(json.dumps(request))
         true("asked by hand at home", '"EPERM"' in sh(HOME, f"python3 /t/inside.py ask {line()} {text}"))
@@ -251,8 +278,8 @@ def nobody_was_asked():
     same("names that were asked for since", sh(HOME, "sort -u /tmp/names.log").strip(), "")
 
 
-CASES = [first_screen, nobody_is_asked, a_only_the_far_machine_changes, b_nothing_of_home_is_there, e_no_tool_shows_home,
-         the_end_is_told, c_the_time_ends, f_looking_is_only_looking, d_the_network_is_cut, nobody_was_asked]
+CASES = [the_first_start_is_slow, first_screen, nobody_is_asked, a_only_the_far_machine_changes, a_large_file_costs_only_what_is_shown,
+         b_nothing_of_home_is_there, e_no_tool_shows_home, the_end_is_told, c_the_time_ends, f_looking_is_only_looking, d_the_network_is_cut, nobody_was_asked]
 
 
 def prepare(folder):
