@@ -13,8 +13,9 @@ use zack_memory::meaning::{Model, READ, prepare};
 const ISSUES: usize = 5_000;
 const PAGES: usize = 1_000;
 const GOAL: Duration = Duration::from_millis(50);
-/// So many times faster than by words alone. Measured in CI: 10 to 12 times.
-const FASTER: u32 = 8;
+/// So many times faster than by words alone. Measured in CI: 8 to 34 times, whatever machine it gets. If it looked at
+/// everything it would be no faster at all.
+const FASTER: u32 = 6;
 
 /// Writes `count` copies of the texts, each under a title of its own, with the passages
 /// and vectors the server would have made. A little noise tells the vectors apart, as other

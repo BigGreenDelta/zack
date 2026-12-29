@@ -147,15 +147,20 @@ async fn a_failed_read_of_the_rules_opens_no_session() {
     lab.browser_op(&cookie, "page.save", &rules).await.is(200);
     let version = json!({"protocolVersion":"2025-03-26"});
     let open = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":version});
-    let rename = async |from: &str, to: &str| {
-        sqlx::query(&format!("ALTER TABLE pages RENAME COLUMN {from} TO {to}"))
-            .execute(&lab.pool)
-            .await
-            .unwrap();
-    };
-    rename("markdown", "gone").await;
-    let failed = agent.mcp(&lab, "/mcp", open.clone()).await.is(200);
-    rename("gone", "markdown").await;
+    // No page of this workspace can be read. The other tests use the same table at the same time.
+    let (ws, policy) = (lab.ws, format!("unread_{}", lab.ws.simple()));
+    sqlx::query(&format!(
+        "CREATE POLICY {policy} ON pages AS RESTRICTIVE USING (workspace_id<>'{ws}' OR 1/(length(slug)-length(slug))=1)"
+    ))
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let failed = agent.mcp(&lab, "/mcp", open.clone()).await;
+    sqlx::query(&format!("DROP POLICY {policy} ON pages"))
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let failed = failed.is(200);
     assert!(failed.header("mcp-session-id").is_empty());
     let error = failed.json()["error"].clone();
     assert_eq!(error["code"], -32603, "{error}");
