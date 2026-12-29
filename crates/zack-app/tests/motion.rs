@@ -249,7 +249,9 @@ fn only_what_the_pointer_opened_comes_in() {
             |_| {},
             |ui| {
                 ui.0.update(|s, tx| {
+                    // As every press does.
                     s.pointer = true;
+                    tx.instant();
                     s.run(Act::ThemePicker, tx);
                 });
             },
