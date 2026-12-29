@@ -415,12 +415,13 @@ jobs:
         if: runner.os == 'Windows'
       - name: It starts and works, here and on another computer
         timeout-minutes: 12
-        run: mkdir agent && ${{ matrix.python }} -X utf8 scripts/hands-test/local.py target/debug/zack${{ matrix.exe }} agent
+        # Zack refuses a folder that other accounts may change, and the drive of the checkout is one.
+        run: mkdir "$HOME/agent" && ${{ matrix.python }} -X utf8 scripts/hands-test/local.py target/debug/zack${{ matrix.exe }} "$HOME/agent"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: agent-${{ matrix.os }}
-          path: agent/model.jsonl
+          path: ~/agent/model.jsonl
           if-no-files-found: ignore
 
   # The image builds from a filtered context (.dockerignore), so a file the

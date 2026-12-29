@@ -475,6 +475,9 @@ impl Road {
                     "None of your computers is called {name}. Run zack computer list."
                 ))
             })?;
+            if key == own.me() {
+                return Err(Error::invalid(format!("{name} is this computer.")));
+            }
             let mut dial = Dial {
                 road: self,
                 key,
@@ -555,7 +558,7 @@ impl Road {
             // Whoever asked for the line is gone, and nobody could say yes any more.
             _ = answers.recv() => return Err(Error::invalid("The line does not work any more.")),
         };
-        let guest = guest.ok_or_else(|| {
+        let mut guest = guest.ok_or_else(|| {
             Error::invalid("Nobody used the line in time. Run this again for a new one.")
         })?;
         let list = self.list().map(|list| list.computers).unwrap_or_default();
@@ -565,15 +568,48 @@ impl Road {
             .map(|c| &*c.name)
             .collect();
         let name = name.unwrap_or_else(|| free_name(&guest.hello.host, &taken));
+        let own = self.own().ok_or_else(not_yet)?;
+        let first = own.known.get(&own.me()).map(|me| me.name.clone());
+        let first = first.ok_or_else(not_yet)?;
         let _ = say.send(
             json!({"asks":{"host":guest.hello.host,"system":guest.hello.system,
             "root":guest.hello.root,"number":guest.number,"name":name}}),
         );
-        let answer = tokio::select! {
-            answer = timeout(minutes, answers.recv()) => answer.ok().flatten(),
-            () = guest.gone() => return Err(Error::invalid("The new computer stopped before you answered. Nothing was opened.")),
-        };
-        let Some(Yes { yes: true, both }) = answer else {
+        guest.offer(&name, &first).await?;
+        let there = guest.connection();
+        let stopped =
+            || Error::invalid("The new computer stopped before both said yes. Nothing was opened.");
+        let both = timeout(minutes, async {
+            let mut agreed = std::pin::pin!(guest.agreed());
+            let (mut here, mut agrees) = (None, false);
+            loop {
+                tokio::select! {
+                    biased;
+                    said = &mut agreed, if !agrees => match said {
+                        Ok(true) => agrees = true,
+                        Ok(false) => return Err(Error::invalid(
+                            "The person at the new computer said no. Nothing was opened.",
+                        )),
+                        Err(_) => return Err(stopped()),
+                    },
+                    // Without the terminal nobody can take it back any more.
+                    answer = answers.recv() => match answer {
+                        Some(Yes { yes: true, both }) => {
+                            here = Some(both);
+                            if !agrees {
+                                let _ = say.send(json!({"waits":{"name":name}}));
+                            }
+                        }
+                        _ => return Ok(None),
+                    },
+                    _ = there.closed() => return Err(stopped()),
+                }
+                if let (Some(both), true) = (here, agrees) {
+                    return Ok(Some(both));
+                }
+            }
+        });
+        let Some(both) = both.await.unwrap_or(Ok(None))? else {
             guest
                 .refuse("The person at the other computer said no. Nothing was opened.")
                 .await;

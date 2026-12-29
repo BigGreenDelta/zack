@@ -7,7 +7,7 @@ computer and with its hands on another one, which here is the same one.
 
 Needs github.com for the first start and on Windows the module `winpty` (pywinpty).
 """
-import json, os, pathlib, re, socket, subprocess, sys, threading, time
+import contextlib, json, os, pathlib, re, shutil, socket, subprocess, sys, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ZACK, OUT = (pathlib.Path(a).resolve() for a in sys.argv[1:3])
@@ -154,6 +154,16 @@ def there():
     return {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}
 
 
+@contextlib.contextmanager
+def signed_in():
+    """Only somebody with Zack has other computers. Nothing here asks a server."""
+    profile = ROOT / "profiles" / "one-01234567"
+    profile.mkdir(parents=True)
+    (profile / "profile.json").write_text("{}")
+    yield
+    shutil.rmtree(profile)
+
+
 def on_another_computer():
     terminal = Terminal("--on", "far-pc", more=there())
     terminal.sees("min left")
@@ -197,7 +207,8 @@ def main():
         (ROOT / "agent" / "home" / "models.json").write_text(json.dumps({"providers": {"fake": fake}}))
         for case in [on_this_computer, *([without_bash] if WINDOWS else []), on_another_computer, only_looking, a_changed_agent_does_not_start]:
             print(case.__name__, flush=True)
-            case()
+            with signed_in() if case in (on_another_computer, only_looking) else contextlib.nullcontext():
+                case()
         print("All of it holds.")
     except Wrong as wrong:
         print(f"WRONG {wrong}".encode("ascii", "backslashreplace").decode())

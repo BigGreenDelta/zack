@@ -361,10 +361,13 @@ def the_way():
     listen(HOME)
     docker("exec", HOME, "tmux", "new-session", "-d", "-s", "t", "-x", "200", "-y", "50", "zack computer add --name far-pc; sleep 999")
     line = until("the line", lambda: re.search(r"curl -fsSL \S+/(\w+) \| ZACK_KEY=(\w+)", screen()))
-    docker("exec", "-d", "-e", f"ZACK_COMPUTER_LINE={line[1]} {line[2]}", FAR, "sh", "-c", connect)
-    number = until("the number", lambda: re.search(r"show this number:\s+(\d[\d ]+\d)", screen()))[1]
-    found(FAR, "/tmp/connect.log", re.escape(number))
+    join = connect.replace(">/tmp/connect.log 2>&1", "2>&1 | tee /tmp/connect.log").replace("exec ", "")
+    docker("exec", FAR, "tmux", "new-session", "-d", "-s", "join", "-e", f"ZACK_COMPUTER_LINE={line[1]} {line[2]}", f"{join}; sleep 999")
+    number = until("the number", lambda: re.search(r"has to show this number:\s+(\d[\d ]+\d)", screen()))[1]
+    found(FAR, "/tmp/connect.log", re.escape(number) + r"[\s\S]*Enter: yes")
     keys("Enter")
+    until("the question over there", lambda: "Now press Enter on far-pc too." in screen())
+    docker("exec", FAR, "tmux", "send-keys", "-t", "join", "Enter")
     found(FAR, "/tmp/connect.log", "ssh far-pc.zack")
     listen(FAR)
     until("it is ready", lambda: "far-pc is ready." in screen(), 60)

@@ -133,9 +133,10 @@ pub async fn run(store: Store, profile: Option<&str>, exe: &Path, args: Args) ->
     let level = if args.look { Level::Look } else { Level::Work };
     let time = Duration::from_secs(args.hours * 3600);
     let on = road::name_of(&on)?;
+    let id = store.select(profile)?;
     // The other side waits for no download, so the way opens after it.
     let pi = install(&dir).await?;
-    let way = Way::to(&store, exe, on, level, time)?;
+    let way = Way::to(&store, &id, exe, on, level, time)?;
     visit(&dir, &visits, &pi, on, level, time, way).await
 }
 /// The profile whose tools the agent gets. It also works for somebody who has no Zack yet.
@@ -154,10 +155,17 @@ struct Way {
     said: std::sync::mpsc::Receiver<String>,
 }
 impl Way {
-    fn to(store: &Store, exe: &Path, on: &str, level: Level, time: Duration) -> Result<Self> {
+    fn to(
+        store: &Store,
+        id: &str,
+        exe: &Path,
+        on: &str,
+        level: Level,
+        time: Duration,
+    ) -> Result<Self> {
         let seconds = time.as_secs().to_string();
         let line = ["zack", "hands", level.as_str(), &seconds].map(str::to_owned);
-        let mut ssh = road::ssh_to(store, exe, on, &line)?;
+        let mut ssh = road::ssh_to(store, id, exe, on, &line)?;
         // Ctrl+C in this terminal is not for the way.
         let mut ssh = os::own_group(&mut ssh)
             .stdin(Stdio::piped())
@@ -224,7 +232,7 @@ async fn install(dir: &Dir) -> Result<PathBuf> {
         let new = dir.private_child(UNFINISHED)?;
         let done = async {
             download(archive, &new).await?;
-            unpack(dir, &new, archive).await
+            unpack(dir, new, archive).await
         };
         if let Err(e) = done.await {
             clean()?;
@@ -233,8 +241,9 @@ async fn install(dir: &Dir) -> Result<PathBuf> {
     }
     checked(dir, archive.tree)
 }
-/// Makes `PLACE` of an archive in `new`: all of it, or nothing.
-async fn unpack(dir: &Dir, new: &Dir, archive: &Archive) -> Result<()> {
+/// Makes `PLACE` of an archive in `new`: all of it, or nothing. Takes `new`, because Windows moves no folder in which
+/// this program holds something open.
+async fn unpack(dir: &Dir, new: Dir, archive: &Archive) -> Result<()> {
     let failed = || Error::invalid("The agent could not be unpacked. Is the disk full?");
     // Only in the archives for Windows everything is at the top.
     let into = match archive.name.ends_with(".zip") {
@@ -254,15 +263,18 @@ async fn unpack(dir: &Dir, new: &Dir, archive: &Archive) -> Result<()> {
     if !unpacked.success() {
         return Err(failed());
     }
-    own::remove(new, archive.name).at(archive.name)?;
+    drop(into);
+    own::remove(&new, archive.name).at(archive.name)?;
     let pi = new.child("pi")?;
     let package = pi.path().join("package.json");
     let theirs = std::fs::read_to_string(&package).at(package.display())?;
     let ours = theirs.replacen(THEIRS, OURS, 1);
     own::write(&pi, "package.json", ours.as_bytes())?;
+    drop(pi);
     if tree_digest(new.path()).at(new.path().display())? != archive.tree {
         return Err(failed());
     }
+    drop(new);
     own::rename(dir, UNFINISHED, PLACE).at(PLACE)
 }
 /// Pi, if every file of it is the one that Zack put there. Reading them takes a moment, so it only happens when one of
@@ -847,15 +859,15 @@ mod tests {
         ] {
             let new = dir.private_child(UNFINISHED).unwrap();
             own::write(&new, "pi.tar.gz", bytes).unwrap();
-            assert!(unpack(&dir, &new, &archive(tree)).await.is_err());
+            assert!(unpack(&dir, new, &archive(tree)).await.is_err());
             assert!(!place.exists());
-            take(new.path(), Ours::Tree).unwrap();
+            take(&dir.path().join(UNFINISHED), Ours::Tree).unwrap();
         }
         let new = dir.private_child(UNFINISHED).unwrap();
         own::write(&new, "pi.tar.gz", &packed).unwrap();
-        unpack(&dir, &new, &archive(&tree)).await.unwrap();
+        unpack(&dir, new, &archive(&tree)).await.unwrap();
         checked(&dir, &tree).unwrap();
-        assert!(!new.path().exists());
+        assert!(!dir.path().join(UNFINISHED).exists());
     }
 
     #[test]

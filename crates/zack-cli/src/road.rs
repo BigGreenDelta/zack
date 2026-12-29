@@ -43,6 +43,9 @@ pub fn system() -> &'static str {
 /// Both halves of a line, from the script that it loaded. The key is never among the arguments of a
 /// program, where every user of the computer could read it.
 const LINE: &str = "ZACK_COMPUTER_LINE";
+/// Set by `zack computer add <where>`: the person went there with their own `ssh`, and sits at the
+/// first computer.
+const BY_SSH: &str = "ZACK_COMPUTER_SSH";
 pub struct Line {
     code: String,
     key: String,
@@ -85,6 +88,13 @@ pub async fn enter(
     label: String,
     known: Option<&Client>,
 ) -> Result<(Option<Fresh>, Joined)> {
+    let by_ssh = std::env::var_os(BY_SSH).is_some();
+    // The line works once, so this comes before it is used.
+    if !by_ssh && os::person().is_none() {
+        return Err(Error::invalid(
+            "Somebody has to say yes at this computer too. Paste the line into a terminal here.",
+        ));
+    }
     let secret = new_secret();
     let key: Key = public(&secret);
     let root = os::is_root();
@@ -121,13 +131,23 @@ pub async fn enter(
             }
         }
     };
-    let show = |number: &str| {
+    let asks = async |offer: &join::Offer, number: &str| {
+        let (name, first) = (&offer.name, &offer.first);
         print_line(&format!(
-            "\nThe computer with the line shows a number now. It has to be this one:\n\n    {number}\n\nIf it is, somebody says yes there. This continues on its own."
-        ))
+            "\nThis computer becomes one of yours, as {name}. {first} has to show this number:\n\n    {number}\n"
+        ))?;
+        if by_ssh {
+            return Ok(true);
+        }
+        print_line("Enter: yes.\nn and Enter: no.")?;
+        let yes = answer(&["", "n"]).await == Some("");
+        if yes {
+            print_line(&format!("Waiting for the yes at {first}."))?;
+        }
+        Ok(yes)
     };
     let line = (&*line.code, &*line.key);
-    let joined = join::ask(&secret, &entered, line, (&label, system(), root), show).await;
+    let joined = join::ask(&secret, &entered, line, (&label, system(), root), asks).await;
     match joined {
         Ok(joined) => Ok((fresh, joined)),
         Err(e) => {
@@ -245,7 +265,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
         Do::Update(None) => renew::begin(id, exe),
         Do::Update(Some(name)) => {
             let line = ["zack", "computer", "update"].map(str::to_owned);
-            match on(store, exe, &name, &line).await? {
+            match on(store, id, exe, &name, &line).await? {
                 0 => Ok(()),
                 _ => Err(Error::invalid(format!("{name} is not updated."))),
             }
@@ -258,7 +278,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
         Do::Remove(name) => {
             say(store, id, exe, json!({"remove":name})).await?;
             print_line(&format!(
-                "{name} is removed and signed out. The others end what it has open at once. Its name is free again."
+                "{name} is removed and signed out, and its name is free again. What it still has open ends when it or the others hear of this. Until then zack computer list shows it."
             ))
         }
     }
@@ -338,9 +358,26 @@ async fn add(
         .write_all(format!("{request}\n").as_bytes())
         .await
         .map_err(gone)?;
-    let mut there = None;
-    let mut typed = BufReader::new(tokio::io::stdin()).lines();
-    while let Some(line) = lines.next_line().await.map_err(gone)? {
+    let mut there: Option<tokio::process::Child> = None;
+    let mut added = false;
+    loop {
+        let ended = async {
+            match &mut there {
+                Some(ssh) if !added => ssh.wait().await,
+                _ => std::future::pending().await,
+            }
+        };
+        let line = tokio::select! {
+            biased;
+            line = lines.next_line() => line.map_err(gone)?,
+            _ = ended => {
+                let to = to.as_deref().unwrap_or_default();
+                return Err(Error::invalid(format!(
+                    "ssh to {to} ended before the computer was added. Check that this works: ssh {to}\nThen run this again for a new line."
+                )));
+            }
+        };
+        let Some(line) = line else { break };
         let event: Value = serde_json::from_str(&line).unwrap_or_default();
         if let Some(why) = event["error"].as_str() {
             return Err(Error::invalid(why));
@@ -351,20 +388,34 @@ async fn add(
                 continue;
             }
             print_line(&format!(
-                "Paste this into a terminal on the new computer. It works once, for {} minutes, while this stays open.\n\n{line}\n\nOn Windows, in PowerShell:\n\n{}\n",
+                "Paste this into a terminal on the new computer. Then press Enter on both when they show the same number.\nIt works once, for {} minutes, while this stays open.\n\n{line}\n\nOn Windows, in PowerShell:\n\n{}\n",
                 event["minutes"],
                 event["windows"].as_str().unwrap_or_default()
             ))?;
         }
         if event["asks"].is_object() {
-            let (yes, both) = decide(&event["asks"], &mut typed).await?;
+            let (yes, both) = tokio::select! {
+                biased;
+                // The person at the new one was faster and said no, or it is gone.
+                line = lines.next_line() => {
+                    let line = line.ok().flatten().unwrap_or_default();
+                    let event: Value = serde_json::from_str(&line).unwrap_or_default();
+                    let why = event["error"].as_str();
+                    return Err(Error::invalid(why.unwrap_or("The listener stopped. Run this again.")));
+                }
+                decided = decide(&event["asks"]) => decided?,
+            };
             let answer = json!({"type":"computer_answer","yes":yes,"both":both});
             write
                 .write_all(format!("{answer}\n").as_bytes())
                 .await
                 .map_err(gone)?;
         }
+        if let Some(name) = event["waits"]["name"].as_str() {
+            print_line(&format!("Now press Enter on {name} too."))?;
+        }
         if let Some(name) = event["added"]["name"].as_str() {
+            added = true;
             print_line(&format!(
                 "{name} is one of your computers now. Waiting for it to be ready."
             ))?;
@@ -389,16 +440,34 @@ async fn paste(to: &str, line: &str) -> Result<tokio::process::Child> {
     let mut ssh = ssh.spawn().map_err(fails)?;
     // Its arguments are for everybody on both computers to see.
     if let Some(mut input) = ssh.stdin.take() {
-        input
-            .write_all(format!("{line}\n").as_bytes())
-            .await
-            .map_err(fails)?;
+        // Whoever does not read this ends, and that is what counts.
+        let line = format!("export {BY_SSH}=1; {line}\n");
+        let _ = input.write_all(line.as_bytes()).await;
     }
     Ok(ssh)
 }
-type Typed = tokio::io::Lines<BufReader<tokio::io::Stdin>>;
+/// Waits for one of these at the terminal. None if there is none any more.
+async fn answer(all: &[&'static str]) -> Option<&'static str> {
+    let terminal = os::person()?;
+    let (said, mut typed) = tokio::sync::mpsc::unbounded_channel();
+    // Nothing can stop this from waiting for a key, so it is no task.
+    std::thread::spawn(move || {
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(terminal));
+        lines
+            .map_while(std::result::Result::ok)
+            .find(|line| said.send(line.trim().to_lowercase()).is_err())
+    });
+    loop {
+        let line = typed.recv().await?;
+        if let Some(found) = all.iter().find(|one| **one == line) {
+            return Some(found);
+        }
+        let all: Vec<_> = all.iter().skip(1).copied().collect();
+        print_line(&format!("Enter, {}?", all.join(" or "))).ok()?;
+    }
+}
 /// Whether it is one of them, and whether it may go to the others.
-async fn decide(asks: &Value, typed: &mut Typed) -> Result<(bool, bool)> {
+async fn decide(asks: &Value) -> Result<(bool, bool)> {
     let text = |field: &str| asks[field].as_str().unwrap_or_default();
     let root = if asks["root"] == true {
         ", as root"
@@ -406,21 +475,17 @@ async fn decide(asks: &Value, typed: &mut Typed) -> Result<(bool, bool)> {
         ""
     };
     print_line(&format!(
-        "\n{} ({}{root}) wants to be one of your computers. It has to show this number:\n\n    {}\n\nEnter: yes, as {}. You reach it, and it does not reach your others.\nb and Enter: yes, and it reaches your others too.\nn and Enter: no.",
+        "\n{} ({}{root}) becomes one of your computers, as {}. It has to show this number:\n\n    {}\n\nEnter: yes. You reach it, and it does not reach your others.\nb and Enter: yes, and it reaches your others too.\nn and Enter: no.",
         text("host"),
         text("system"),
-        text("number"),
         text("name"),
+        text("number"),
     ))?;
-    loop {
-        let line = typed.next_line().await.ok().flatten();
-        match line.as_deref().map(str::trim) {
-            Some("") => return Ok((true, false)),
-            Some("b" | "B") => return Ok((true, true)),
-            Some("n" | "N") | None => return Ok((false, false)),
-            Some(_) => print_line("Enter, b or n?")?,
-        }
-    }
+    Ok(match answer(&["", "b", "n"]).await {
+        Some("") => (true, false),
+        Some("b") => (true, true),
+        _ => (false, false),
+    })
 }
 fn ready(done: &Value) -> String {
     let name = done["name"].as_str().unwrap_or_default();
@@ -479,8 +544,8 @@ pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infal
 }
 /// `zack on web-2 -- command`: the same as `ssh`, for agents and scripts, also without the entry in the
 /// settings of `ssh`.
-pub async fn on(store: &Store, exe: &Path, name: &str, command: &[String]) -> Result<u8> {
-    let ssh = ssh_to(store, exe, name_of(name)?, command)?;
+pub async fn on(store: &Store, id: &str, exe: &Path, name: &str, command: &[String]) -> Result<u8> {
+    let ssh = ssh_to(store, id, exe, name_of(name)?, command)?;
     let status = tokio::process::Command::from(ssh).status().await;
     Ok(os::exit_code(status.map_err(no_ssh)?))
 }
@@ -497,6 +562,7 @@ pub fn name_of(typed: &str) -> Result<&str> {
 /// The `ssh` that goes to a computer. `zack agent --on` speaks over its input and output.
 pub fn ssh_to(
     store: &Store,
+    id: &str,
     exe: &Path,
     name: &str,
     command: &[String],
@@ -504,14 +570,13 @@ pub fn ssh_to(
     let config = ssh::write(store, exe)?;
     let line = match command {
         [one] => one.clone(),
-        many => many
-            .iter()
-            .map(|part| quoted(part))
-            .collect::<Vec<_>>()
-            .join(" "),
+        many => host::Run::words(many),
     };
     let mut ssh = std::process::Command::new(os::program("ssh"));
-    ssh.arg("-F").arg(config).arg(format!("{name}.zack"));
+    // What stands here comes before what the file says. Only this call goes with this sign-in.
+    let proxy = format!("ProxyCommand={}", ssh::proxy(exe, Some(id))?);
+    ssh.arg("-F").arg(config).args(["-o", &proxy]);
+    ssh.arg(format!("{name}.zack"));
     if !command.is_empty() {
         ssh.arg("--").arg(line);
     }
@@ -519,29 +584,4 @@ pub fn ssh_to(
 }
 pub fn no_ssh(e: std::io::Error) -> Error {
     Error::invalid(format!("ssh does not start: {e}"))
-}
-/// One word for the shell over there.
-fn quoted(part: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b);
-    match !part.is_empty() && part.bytes().all(plain) {
-        true => part.into(),
-        false => format!("'{}'", part.replace('\'', "'\\''")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn words_stay_words_in_the_other_shell() {
-        for (part, same) in [
-            ("ls", "ls"),
-            ("a b", "'a b'"),
-            ("it's", "'it'\\''s'"),
-            ("", "''"),
-            ("$HOME", "'$HOME'"),
-        ] {
-            assert_eq!(quoted(part), same);
-        }
-    }
 }
