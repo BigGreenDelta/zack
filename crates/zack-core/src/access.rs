@@ -387,6 +387,25 @@ macro_rules! note_visible {
         )
     };
 }
+/// Whether an entry names no firm, itself or through a deal. What names one counts for that firm
+/// wherever its people go. What names none counts for the firm that its person is in now. It takes the
+/// columns of its companies and its deals, `$1` is the workspace, and it uses the aliases `_x` and
+/// `_f` inside. The deals with a firm are looked up once for all entries: one by one Postgres can take
+/// a bad index, right after an import.
+#[macro_export]
+macro_rules! names_no_firm {
+    ($companies:literal,$deals:literal) => {
+        concat!(
+            "(",
+            $companies,
+            "='{}' AND (",
+            $deals,
+            "='{}' OR NOT (SELECT bool_or(_x IN (SELECT _f.id FROM deals _f WHERE _f.workspace_id=$1 AND _f.companies<>'{}')) FROM unnest(",
+            $deals,
+            ") _x)))"
+        )
+    };
+}
 
 /// Row filter for request alias `r`, with the same binds. It decides who may know that a request
 /// exists. Its body, issue and outcome need the closer look in `requests`.

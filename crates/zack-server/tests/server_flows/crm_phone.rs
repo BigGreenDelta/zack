@@ -307,6 +307,33 @@ async fn one_page_holds_the_customer() {
     assert_eq!(person.header("location"), round.firm());
 }
 
+/// What names another firm stays there, also when it is about somebody who works here now.
+#[tokio::test]
+async fn a_page_shows_nothing_of_the_firm_before() {
+    let round = Round::new().await;
+    let before = Id::new_v4();
+    let firm = json!({"id":before,"expected":"0","name":"Sundial"});
+    put(&round.lab, &round.cookie, "company.save", firm).await;
+    for (title, firms) in [("Old step", json!([before])), ("New step", json!([]))] {
+        let about = json!({"contacts":[round.anna],"companies":firms,"deals":[]});
+        let fields = json!({"title":title,"assignee":round.mara,"about":about});
+        let issue = json!({"id":Id::new_v4(),"mode":"commit","fields":fields});
+        put(&round.lab, &round.cookie, "issue.create", issue).await;
+        let note = json!({"id":Id::new_v4(),"expected":"0","about":about,"kind":"call",
+                          "text":format!("{title} was said")});
+        put(&round.lab, &round.cookie, "note.save", note).await;
+    }
+    let here = round.page(&round.firm()).await.body;
+    let there = round.page(&format!("/crm/company/{before}")).await.body;
+    for (page, has, not) in [
+        (&here, "New step", "Old step"),
+        (&there, "Old step", "New step"),
+    ] {
+        assert_eq!(page.matches(has).count(), 2, "{has}: {page}");
+        assert!(!page.contains(not), "{not}: {page}");
+    }
+}
+
 #[tokio::test]
 async fn what_was_said_and_what_comes_next_are_one_box() {
     let round = Round::new().await;

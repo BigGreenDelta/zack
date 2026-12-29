@@ -621,12 +621,34 @@ impl<'a> Customer<'a> {
         all.extend(deals.map(|d| RecordId::new(CrmKind::Deal, &*d.id)));
         all
     }
+    /// Whether an entry about these counts here, as the server says it: what names a firm, itself or
+    /// through a deal, is with that firm. What names none goes with its person.
+    fn has(&self, db: &Db, about: &[RecordId]) -> bool {
+        let Some(firm) = self.firm.map(|f| wire_id(&f.id)) else {
+            return true;
+        };
+        let mut none = true;
+        let mut ours = |id: Id| {
+            none = false;
+            id == firm
+        };
+        let named = about.iter().any(|r| match r.kind {
+            CrmKind::Company => ours(wire_id(&r.id)),
+            CrmKind::Deal => {
+                let all = db.deal(&r.id).and_then(|d| d.companies.as_ref());
+                all.into_iter().flatten().any(|id| ours(*id))
+            }
+            CrmKind::Contact | CrmKind::Task => false,
+        });
+        named || none
+    }
     /// What was said and written down with them, newest first. The history shows it.
     pub fn notes(&self, db: &'a Db) -> Vec<&'a Note> {
         let mut seen = HashSet::new();
         let past = self.past(db);
         let all = past.iter().flat_map(|r| db.notes_of(&r.id));
-        let mut all: Vec<_> = all.filter(|n| seen.insert(&*n.id)).collect();
+        let all = all.filter(|n| seen.insert(&*n.id) && self.has(db, &n.about));
+        let mut all: Vec<_> = all.collect();
         all.sort_by_key(|n| std::cmp::Reverse(n.at));
         all
     }
@@ -635,7 +657,8 @@ impl<'a> Customer<'a> {
         let past = self.past(db);
         let here = past.iter().filter_map(|r| {
             let mut notes = db.notes_of(&r.id).into_iter();
-            notes.find(|n| n.at <= now).map(|n| n.at)
+            let found = notes.find(|n| n.at <= now && self.has(db, &n.about));
+            found.map(|n| n.at)
         });
         // Of what an import brought the server knows the day. The history asks for that of the
         // company with its people, or of the one person.
@@ -643,7 +666,14 @@ impl<'a> Customer<'a> {
             Some(f) => p.companies.contains(&f.id.to_string()),
             None => self.people.first().is_some_and(|x| x.id == p.id),
         };
-        let people = self.people.iter().filter(theirs).filter_map(|p| p.last);
+        // Unless that was an entry of another firm.
+        let last = |p: &&Contact| {
+            let mut notes = db.notes_of(&p.id).into_iter();
+            let said = notes.find(|n| Some(n.at) == p.last);
+            p.last
+                .filter(|_| said.is_none_or(|n| self.has(db, &n.about)))
+        };
+        let people = self.people.iter().filter(theirs).filter_map(last);
         let firm = self.firm.and_then(|f| f.last);
         here.chain(people).chain(firm).max()
     }
@@ -653,6 +683,7 @@ impl<'a> Customer<'a> {
         let mine = |i: &&Issue| {
             let mut deals = i.about.iter().filter(|r| r.kind == CrmKind::Deal);
             let open = !matches!(i.stored, Stored::Done | Stored::Canceled);
+            let open = open && self.has(db, &i.about);
             open && (deals.clone().next().is_none() || deals.any(|r| Some(&*r.id) == own))
         };
         let mut all: Vec<&Issue> = vec![];

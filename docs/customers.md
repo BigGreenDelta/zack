@@ -44,6 +44,6 @@ An agent may do the same. It fills in what is empty, and replaces what a person 
 - I just called Anna Berg. Write it down and remind me on Friday.
 - Move Example GmbH to Offer.
 
-Not heard from us means: no call that somebody took, no meeting and no mail of ours. For a firm, each of its people and each of its deals counts.
+Not heard from us means: no call that somebody took, no meeting and no mail of ours. For a firm, each of its people and each of its deals counts. What you wrote down about a firm stays with it when somebody leaves. What names only the person goes with them.
 
 Whoever does not need customers turns them off for the whole team under [Settings](use.md#settings).
