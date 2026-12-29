@@ -21,6 +21,8 @@ On `/agents`, choose **Allow changing wiki pages** beside the connection you tru
 
 If you also gave this connection private access, the agent can edit your private pages and record facts there. Keep a page under review with **Fix page**. An agent can still suggest a change to a fixed shared page. Only a person can edit a fixed private page.
 
+Anyone who can edit a shared page can check, fix or unfix it. Once someone unfixes it, the owner's trusted connections can save edits again.
+
 Open a wiki page to see who last checked it. Choose **Mark checked** after reading the current version. Editing the title or text puts a checked page back on the review list. Choose **Request review** to put it there yourself.
 
 A fact shows where it came from. Follow its source to open the original record when there is a link.
