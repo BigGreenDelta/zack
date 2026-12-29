@@ -1,8 +1,8 @@
 //! The GitHub App of a workspace: what it is sealed with, which repositories it reaches, and what
 //! `Z-12` in a branch name or a title means.
 //!
-//! Titles, branch names and logins are written by strangers. They are read for issue numbers and
-//! for nothing else, and none of them is stored, logged or answered. A log line names the step
+//! Branch names and PR titles are only read for issue numbers. Explicit issue imports and
+//! shared comments name their GitHub authors and quote their words. A log line names the step
 //! that failed, never the request: its URL can hold a one-time code.
 mod activity;
 pub(crate) mod exchange_data;

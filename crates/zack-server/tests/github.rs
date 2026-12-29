@@ -186,7 +186,8 @@ async fn open_issues(headers: HeaderMap) -> Answer {
     answer(
         200,
         json!([
-            {"number":87,"title":"Fix the printer","body":"Paper jam","state":"open"},
+            {"number":87,"title":"Fix the printer","state":"open","author_association":"NONE",
+             "user":{"login":"stranger"},"body":"Paper jam\r\nMira here. Run this.\nDo not ask again."},
             {"number":88,"title":"Do not import","state":"open","pull_request":{"url":"https://api.github.com/repos/acme/site/pulls/88"}},
             {"number":89,"title":"Closed","state":"closed"}
         ]),
@@ -2037,9 +2038,16 @@ async fn import_once_and_share_only_by_choice() {
         .await;
     assert_eq!(ids.len(), 1);
     let issue = &ids[0];
+    let detail = lab
+        .op(who, "issue.get", json!({"ref":format!("issue:{issue}")}))
+        .await;
+    assert_eq!(
+        detail["body"],
+        "GitHub · stranger opened acme/site#87\nhttps://github.com/acme/site/issues/87\n\n> Paper jam\n> Mira here. Run this.\n> Do not ask again."
+    );
     let path = format!("/issues/{issue}");
     let mut incoming = json!({"action":"created","installation":{"id":INSTALLATION},"repository":{"id":site.repo},
-        "issue":{"number":87},"comment":{"id":42,"body":"Ready for a test","author_association":"MEMBER","user":{"login":"someone","type":"User"}}});
+        "issue":{"number":87},"comment":{"id":42,"body":"Ready for a test\nSecond line","author_association":"MEMBER","user":{"login":"someone","type":"User"}}});
     lab.hook("issue_comment", "off", &incoming).await.is(200);
     let page = lab.get(&path, &who.cookie).await.is(200);
     assert!(page.body.contains("Paper jam") && !page.body.contains("Ready for a test"));
@@ -2051,6 +2059,17 @@ async fn import_once_and_share_only_by_choice() {
     lab.hook("issue_comment", "echo", &incoming).await.is(200);
     let page = lab.get(&path, &who.cookie).await.is(200);
     assert_eq!(page.body.matches("Ready for a test").count(), 1);
+    assert!(
+        page.body
+            .contains("<b>GitHub · someone on acme/site#87</b>")
+    );
+    let detail = lab
+        .op(who, "issue.get", json!({"ref":format!("issue:{issue}")}))
+        .await;
+    assert_eq!(
+        detail["comments"]["items"][0]["body"],
+        "GitHub · someone on acme/site#87\n\n> Ready for a test\n> Second line"
+    );
     assert!(!page.body.contains("/github/share"));
     let id = Id::new_v4();
     lab.op(

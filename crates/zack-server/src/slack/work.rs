@@ -733,10 +733,10 @@ fn quoted(said: &str, author: &str, link: Option<&str>) -> Option<String> {
         return (!link.is_empty()).then(|| link.to_owned());
     }
     let head = words::from_slack(&zack_core::sources::short(author, 160));
-    let quote = format!("> {}", said.replace('\n', "\n> "));
+    let quote = crate::quoted(said);
     let room = 3990 - head.chars().count() - link.chars().count();
     Some(
-        format!("{head}\n\n{}\n\n{link}", cut(&quote, room))
+        format!("{head}\n\n{}\n\n{link}", cut(quote.trim_end(), room))
             .trim_end()
             .to_owned(),
     )
@@ -831,6 +831,8 @@ mod tests {
     }
     #[test]
     fn a_quote_fits_and_says_whose_it_is() {
+        let text = quoted("Hello\r\nNext\u{2028}line", "Anna", None).unwrap();
+        assert!(text.ends_with("> Hello\n> Next\\u{2028}line"), "{text}");
         let body = quoted(
             &"line\n".repeat(700),
             "Anna",

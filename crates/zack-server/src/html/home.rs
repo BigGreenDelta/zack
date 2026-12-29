@@ -1115,10 +1115,18 @@ pub(super) async fn issue_page(
         for comment in &comments {
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
-            markdown(&zack_i18n::own(comment.get("body")), &mut piece);
-            if comment.get::<Id, _>("author_id") == p.actor
-                && comment.get::<Option<String>, _>("github_origin").is_none()
-            {
+            let origin = comment.get::<Option<&str>, _>("github_origin");
+            let body: &str = comment.get("body");
+            // Only a comment received through the connector can replace the member's name.
+            let (author, text) = match origin {
+                Some(key) if key.starts_with("in:") => body
+                    .split_once("\n\n")
+                    .filter(|(head, _)| head.starts_with("GitHub · "))
+                    .unwrap_or(("GitHub", body)),
+                _ => (comment.get("name"), body),
+            };
+            markdown(&zack_i18n::own(text), &mut piece);
+            if comment.get::<Id, _>("author_id") == p.actor && origin.is_none() {
                 for target in &targets {
                     if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
                         break;
@@ -1127,7 +1135,7 @@ pub(super) async fn issue_page(
             }
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
-                cut(comment.get("name"), 80),
+                cut(author, 80),
                 ago(at),
                 piece.html,
                 if piece.full {

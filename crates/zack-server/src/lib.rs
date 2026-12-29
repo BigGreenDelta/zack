@@ -270,6 +270,21 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     line.rsplit(',').next().map(str::trim)
 }
 pub(crate) use zack_proto::card::{deceives, deceiving, hides, spelled};
+
+/// Every line marked as somebody else's, so none of them can pass for a line of this page.
+pub(crate) fn quoted(text: &str) -> String {
+    let text = crate::spelled(text);
+    let line = |line: &str| {
+        let shown: String = line.chars().filter(|c| !c.is_control()).collect();
+        format!("> {shown}\n")
+    };
+    // What some programs show as the end of a line is one here.
+    let ends = [
+        '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    text.replace("\r\n", "\n").split(ends).map(line).collect()
+}
+
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())
