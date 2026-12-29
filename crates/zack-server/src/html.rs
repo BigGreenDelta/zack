@@ -48,7 +48,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
-use zack_core::machines::{Place, refuse_driven};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_i18n::{own, own_answer, worded};
 use zack_proto::{
@@ -495,27 +494,7 @@ impl Form {
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
-        Ok(caller) if caller.human && caller.via == Via::Cookie => {
-            // Forms that only take away work from everywhere.
-            let takes = ["/access", "/computers", "/logout"].contains(&parts.uri.path());
-            if parts.method == Method::POST && !takes {
-                let p = caller.principal;
-                let mut tx = app.scoped(p.workspace, p.actor).await?;
-                let then: Option<String> = sqlx::query_scalar(
-                    "SELECT device_label FROM connections WHERE workspace_id=$1 AND id=$2",
-                )
-                .bind(p.workspace)
-                .bind(p.connection)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(crate::db)?;
-                let now = Machine::says(parts);
-                let same = then.is_some_and(|then| then == now.label());
-                let here = Place::Browser(now.system().filter(|_| same));
-                refuse_driven(&mut tx, p.workspace, p.actor, here).await?;
-            }
-            Ok(Some(caller))
-        }
+        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
         Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
         Err(code) => Err(code),
     }
@@ -3160,6 +3139,11 @@ impl Machine {
             Self::Unknown => "Browser",
         }
     }
+}
+/// The system of this browser, by both what it says now and what it said when its person signed in.
+pub(crate) fn system(parts: &Parts, label: &str) -> Option<&'static str> {
+    let now = Machine::says(parts);
+    now.system().filter(|_| label == now.label())
 }
 /// How a browser session is called in the list of computers.
 pub(crate) fn browser_label(parts: &Parts) -> &'static str {

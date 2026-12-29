@@ -261,6 +261,11 @@ impl Desk {
         };
         self.end_in(now, None, why);
     }
+    /// The server is gone for too long, or this computer is none of its person's any more. Nobody far away could stop an
+    /// agent here now.
+    pub fn lost(&self) {
+        self.end_in(&mut self.now(), None, Why::Unheard);
+    }
     fn end(&self, id: Id, why: Why) {
         self.end_in(&mut self.now(), Some(id), why);
     }
@@ -487,6 +492,8 @@ impl Desk {
                 state: TurnState::Asks,
                 until: until(time),
                 stopping: false,
+                since: None,
+                stop_at: None,
             },
             since: Clock::now(),
             time,
@@ -641,6 +648,24 @@ async fn say(write: &mut (impl AsyncWrite + Unpin), what: &Value) -> std::io::Re
     write.flush().await
 }
 
+#[cfg(test)]
+impl Desk {
+    /// An agent has the screen, as after a yes.
+    pub(crate) fn acts(self: &Arc<Self>) {
+        self.now().on = true;
+        if self.now().held.is_none() {
+            let from = From {
+                name: "here".into(),
+                decides: true,
+                asks: true,
+            };
+            self.ask(&from, "Codex".into(), "Mail".into()).unwrap();
+        }
+        let mut now = self.now();
+        let held = now.held.as_mut().unwrap();
+        (held.open, held.turn.state) = (true, TurnState::Acts);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

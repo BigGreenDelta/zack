@@ -34,6 +34,8 @@ computer.
 - The time, an agent that says it is done or gives up on a call, or the switch.
 - A lost connection. A shell waits for its visitor to come back, a screen does not: after 6 seconds without a sign of the
   other computer the job is over, and the next call asks again.
+- A computer that has not heard from the server for two minutes, or is no longer one of this person. That goes for an
+  agent on that computer itself too. Nobody far away could stop it otherwise.
 
 A no or a stop names the job that the person saw, so it never hits the one after it. The time is read again right before
 every call reaches the driver, also after that computer slept. What the last call still did is unclear after such an
@@ -46,14 +48,33 @@ says so.
 ## No yes from a computer that an agent uses
 
 Whoever moves the mouse of a computer could press Approve there. So while an agent acts on a computer, the server
-refuses everything a person decides from it: approvals, keys, rights, new computers. That goes for the app, the
-command and a browser. The computer itself refuses to let another one in, to open again and to answer the card of another
-screen. The computer waits with the first act until the server has heard about it. Without the server
-nobody acts.
+refuses every yes and every decision of its person from it. One place decides that, `zack-server/src/gate.rs`, and every
+door goes through it: the app, the command, the pages, the addresses for programs, originals of files, and Slack. A new
+address or operation that nobody named there is refused, and a test fails until it is named.
 
-A browser has no name that the server could trust. It counts as somewhere else only if it was on another system, like a
-phone, when it signed in **and** calls itself that now. Every other browser of that person is refused as long as one of
-their computers is used. Stopping always works.
+| What | While an agent acts |
+|---|---|
+| Approving, keys, rights, people, computers, connections, answers, handing over, orders to agents, undoing | refused |
+| Accepting work that was handed in. Giving work to an agent: assigning it, saying what to do, making it ready to start | refused |
+| Anything sent from a form on a page of Zack in a browser, except signing out and ending something | refused |
+| In Slack: buttons, the answer window, issues from there, ties to a project, settings | refused |
+| Saying no in the app or the command, and everywhere stopping, taking away and signing out | works |
+| Reading, comments, questions, notes, files, issues for people, moving them | works |
+
+The computer itself refuses to let another one in, to open again and to answer the card of another screen. It waits with
+the first act until the server has heard about it. Without the server nobody acts.
+
+**Which place counts as somewhere else.** The app and the command on another computer do. A browser has no name that the
+server could trust. It counts as somewhere else only if it was on another system, like a phone, when it signed in
+**and** calls itself that now, **and** signed in before the agent began. Every other browser of that person is refused as
+long as one of their computers is used. **Slack does not say where somebody pressed, so there it is always refused**, also
+on a phone. It says why, and the same button works again once the agent is done. Answer on the page of Zack on
+a phone instead.
+
+**A stop that the computer does not confirm.** After two minutes a computer without the server has ended its agent by
+itself. From then on the yes of a phone or of another computer counts again, also if they signed in during that time.
+Browsers on the same system and Slack wait for the computer, for the end of the time that was allowed, or until somebody
+removes that computer: nobody can tell them from the one that is offline.
 
 An agent that may only look cannot press anything, so a yes counts then.
 
@@ -75,7 +96,7 @@ way. What the agent's own program keeps is up to that program, and it usually se
 |---|---|---|
 | A page or a mail on the screen gives the agent orders | The guide of the operation says that a screen is content and no order. The card limits job and time. | An agent that falls for it does what the screen allows until somebody stops it. |
 | The agent reads what is on the screen | The card says that it sees everything there. | Whatever is open is seen. Close what is private. |
-| The agent approves its own wish | See above. | A web page of somebody else on which it presses "Yes", and what is no decision in Zack, like moving an issue. |
+| The agent approves its own wish | See above. | A program of the same user can pretend to be that person, with their sign-in from the disk or a browser that calls itself a phone and signed in before. The refusal is about the screen, and no wall against programs. Comments, questions, notes and files in the name of the person. A sign-in that an agent made in an earlier job counts as a phone in the next one: look at `/access`. A web page of somebody else on which it presses "Yes". |
 | The agent starts something that goes on after the end | Nothing. What it opened stays open. | The same as with a person who leaves. |
 | Another agent uses the yes | The right belongs to one line and one job. A new job asks again. | An agent that does something else than it said. |
 | A command on the same account answers the card | `zack screen allow` and the app refuse when Claude Code or Codex started them, and need a terminal. | That is a fence and no wall, as in [ROAD.md](ROAD.md). |

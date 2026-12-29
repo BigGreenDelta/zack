@@ -713,6 +713,11 @@ async fn screen(State(app): AppRef, request: Request) -> Result<Response, Proble
     let log: Vec<Did> = log
         .and_then(|log| serde_json::from_value(log.0).ok())
         .unwrap_or_default();
+    if let Some(turn) = &mut now.turn {
+        let same = before.turn.as_ref().filter(|old| old.id == turn.id);
+        turn.since = same.map_or(Some(Utc::now()), |old| old.since);
+        turn.stop_at = same.and_then(|old| old.stop_at);
+    }
     let log = logged(log, &before, &now, Utc::now());
     // A word to stop stays until that turn is over.
     sqlx::query(
@@ -768,7 +773,8 @@ pub(crate) async fn end_turn(app: &App, asker: &Asker, id: Id, turn: Id) -> Resu
     let who = asker.who;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let connection: Option<Id> = sqlx::query_scalar(
-        "UPDATE machines SET screen_stop=$4
+        "UPDATE machines SET screen_stop=$4,
+           screen=jsonb_set(screen,'{turn,stop_at}',coalesce(screen->'turn'->'stop_at',to_jsonb(now())))
          WHERE workspace_id=$1 AND id=$2 AND person_id=$3 AND removed_at IS NULL AND screen->'turn'->>'id'=$4::text
          RETURNING connection_id",
     )
@@ -845,6 +851,8 @@ mod tests {
                 state,
                 until: at,
                 stopping: false,
+                since: None,
+                stop_at: None,
             }),
             last: last.map(|how| Past {
                 id,

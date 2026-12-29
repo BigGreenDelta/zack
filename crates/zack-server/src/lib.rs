@@ -9,6 +9,7 @@ mod attachments;
 pub mod auth;
 pub mod calls;
 mod folders;
+mod gate;
 pub mod github;
 mod google;
 pub mod health;
@@ -354,6 +355,12 @@ pub(crate) fn problem(code: ErrorCode, message: Option<String>) -> ApiError {
         ErrorCode::Unavailable => "The operation could not finish.",
     };
     let mut error = ApiError::from(code);
+    if (code, &message) == (ErrorCode::Forbidden, &None)
+        && zack_core::access::why() == Some(zack_core::access::Why::Driven)
+    {
+        (error.message, error.next_step) = (api::DRIVEN.into(), api::DRIVEN_NEXT.into());
+        return error;
+    }
     error.message = message.unwrap_or_else(|| default.into());
     error.retry_after_ms = match code {
         ErrorCode::RateLimited => Some(5_000),
@@ -454,7 +461,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
         .expect("a public origin is an address");
     let app = Arc::new(App {
-        relay: relay.clone(),
+        relay,
         computers: tokio::sync::watch::Sender::new(0),
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
@@ -488,6 +495,11 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
             }
         });
     }
+    serve(app)
+}
+/// Every way in.
+fn serve(app: Arc<App>) -> Router {
+    let relay = app.relay.clone();
     Router::new()
         .merge(api::routes())
         .merge(attachments::routes())

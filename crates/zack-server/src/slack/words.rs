@@ -9,6 +9,9 @@ pub fn not_on() -> &'static str {
 pub fn apart() -> &'static str {
     t!("slack.apart")
 }
+pub fn driven() -> &'static str {
+    t!("slack.driven")
+}
 pub fn busy() -> &'static str {
     t!("slack.busy")
 }

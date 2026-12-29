@@ -858,6 +858,8 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
     }
 }
 
+#[path = "gate_tests.rs"]
+mod gate_tests;
 #[path = "review.rs"]
 mod review;
 #[path = "work_tests.rs"]

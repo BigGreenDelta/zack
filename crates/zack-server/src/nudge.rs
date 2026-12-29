@@ -1,5 +1,7 @@
 //! "Ask it" and "Stop" for a session that went quiet: its person says it, its computer takes it.
-use crate::{App, AppRef, Problem, auth, db, is_json, json, not_json, read, runner::installation};
+use crate::{
+    App, AppRef, Problem, auth, db, gate, is_json, json, not_json, read, runner::installation,
+};
 use axum::{
     Router,
     extract::{Path, Request, State},
@@ -8,7 +10,10 @@ use axum::{
 };
 use std::sync::Arc;
 use zack_core::{access::Viewer, nudge};
-use zack_proto::{ErrorCode, Id, nudge::Say};
+use zack_proto::{
+    ErrorCode, Id,
+    nudge::{Nudge, Say},
+};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -31,6 +36,10 @@ async fn say(
     }
     let Say { nudge } = serde_json::from_slice(&body)
         .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Say ask or stop."))?;
+    // Stop only takes away.
+    if nudge == Nudge::Ask {
+        gate::person(&app, &caller).await?;
+    }
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
