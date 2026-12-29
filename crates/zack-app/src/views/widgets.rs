@@ -262,6 +262,12 @@ pub fn questions(s: &State, i: &Issue) -> Option<El> {
         .label(label);
     Some(focusable(e.on_press(on(act)), t))
 }
+/// The people that a question about an issue waits for when it is not this person's to answer. It is
+/// no button, because only they can answer it.
+pub fn elsewhere(s: &State, i: &Issue) -> Option<String> {
+    let who = s.db.waits_for(&i.id);
+    (!who.is_empty()).then(|| t!("asks.waits_for", who = who.join(", ")))
+}
 /// The one place that turns the number into words.
 pub fn asked(n: usize) -> String {
     tn!("now.asked", n)

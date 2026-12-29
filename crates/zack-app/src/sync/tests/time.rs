@@ -383,6 +383,37 @@ fn only_admins_have_the_week_of_the_team_and_what_it_is_worth() {
     assert!(!s.time_team() && !s.time_sheet(day(21), day(27)).contains("Amount"));
 }
 
+/// What came over from version 1 was settled there. A week with work from here still asks.
+#[test]
+fn a_week_from_version_1_asks_for_nothing() {
+    let mut s = State::mock();
+    s.apply(Act::Go(crate::state::Screen::Time));
+    assert!(s.can_hand_in() && s.week_asks());
+    let old = |s: &mut State, but: usize| {
+        for (n, w) in s.db.work.iter_mut().enumerate() {
+            std::sync::Arc::make_mut(w).old = n != but;
+        }
+    };
+    old(&mut s, usize::MAX);
+    assert!(s.can_hand_in() && !s.week_asks());
+    let me = s.db.me.clone();
+    let mine = s.db.work.iter().position(|w| w.who == me && !w.agent);
+    old(&mut s, mine.unwrap());
+    assert!(s.week_asks());
+}
+
+#[test]
+fn hours_for_nothing_show_no_amount() {
+    let mut s = State::mock();
+    s.apply(Act::Go(crate::state::Screen::Time));
+    for w in s.db.work.iter_mut() {
+        let w = std::sync::Arc::make_mut(w);
+        (w.billable, w.rate) = (true, Some((0, "EUR".into())));
+    }
+    let all = s.time_total(false);
+    assert!(all.billable > 0 && all.cents.is_empty());
+}
+
 /// The own work of an agent becomes a person's only by that person's word.
 #[test]
 fn the_time_of_an_agent_is_taken_by_hand() {

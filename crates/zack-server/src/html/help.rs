@@ -364,9 +364,10 @@ async fn first_page(
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
+    let named = desk::names_contacts(&mut tx, p).await?;
     let mut past = Bounded::new(8_000);
     for row in &rows {
-        let name: Option<&str> = row.get("contact");
+        let name: Option<&str> = row.get::<Option<&str>, _>("contact").filter(|_| named);
         let agents = if row.get("agents") {
             t!("visit.an_ai_agent_was_allowed")
         } else {

@@ -1070,16 +1070,22 @@ pub(crate) async fn end_connection(
     for sql in [
         "UPDATE token_families SET revoked_at=clock_timestamp(),sealed_successor=NULL,
             previous_digest=NULL,grace_until=NULL WHERE workspace_id=$1 AND id=$2 AND connection_id=$3",
-        "UPDATE connections SET revoked_at=clock_timestamp(),rev=rev+1,updated_at=clock_timestamp(),
+        "UPDATE connections SET revoked_at=clock_timestamp(),rev=rev+1,updated_at=clock_timestamp(),starts_work=false,
             access_epoch=access_epoch+1 WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND id=$3 AND revoked_at IS NULL",
         // Its way to the other computers ends as well, and `App::forget` tells them.
-        "UPDATE machines SET removed_at=clock_timestamp(),asked_at=clock_timestamp(),looked_at=NULL
+        "UPDATE machines SET removed_at=clock_timestamp(),asked_at=clock_timestamp(),looked_at=NULL,
+            screen=NULL,screen_stop=NULL
             WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND connection_id=$3 AND removed_at IS NULL",
         "UPDATE one_use_secrets SET revoked_at=clock_timestamp(),wrapped_dek=NULL,ciphertext=NULL,rev=rev+1,
             updated_at=clock_timestamp() WHERE workspace_id=$1 AND $2::uuid IS NOT NULL
             AND recipient_connection_id=$3 AND consumed_at IS NULL AND revoked_at IS NULL",
         "UPDATE agent_sessions SET state='idle',listener=false,rev=rev+1,updated_at=clock_timestamp()
             WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND connection_id=$3 AND (listener OR state<>'idle')",
+        "DELETE FROM session_nudges n USING agent_sessions s WHERE n.workspace_id=$1 AND $2::uuid IS NOT NULL
+            AND s.workspace_id=n.workspace_id AND s.id=n.session_row AND s.connection_id=$3",
+        "DELETE FROM push_devices WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND connection_id=$3",
+        // A sign-in at another service that this browser began and did not finish.
+        "DELETE FROM hub_sign_ins WHERE workspace_id=$1 AND family_id=$2 AND $3::uuid IS NOT NULL",
     ] {
         sqlx::query(sql)
             .bind(workspace)
@@ -1089,6 +1095,7 @@ pub(crate) async fn end_connection(
             .await
             .map_err(db)?;
     }
+    zack_core::shelves::close_computer(tx, workspace, connection).await?;
     // Children of a lease held by this connection end with their root.
     let leases: Vec<Id> = sqlx::query_scalar(
         "UPDATE key_leases SET state='revoked',revoked_at=clock_timestamp(),rev=rev+1,
@@ -1166,13 +1173,36 @@ pub(crate) async fn record_touching(
     Ok(hint)
 }
 impl App {
-    /// Drops private memory of a connection that lost access, and ends what it shows and its browsers.
+    /// Drops private memory of a connection that lost access, and ends what it shows, its browsers and
+    /// its calls that still wait. Everything of it that is in the database ended in `end_connection`.
     pub(crate) fn forget(&self, connection: Id) {
+        let _ = self.over.send(connection);
+        self.folders.leave(connection);
         self.help.leave(connection);
         self.mcp.forget_connection(connection);
         self.computers_changed();
         if let Some(web) = &self.web {
             web.end_of(connection);
+        }
+    }
+    /// Is done when this connection ends, from the moment of this call on.
+    pub(crate) fn end_of(&self, connection: Id) -> impl Future<Output = ()> + Send + 'static {
+        let mut over = self.over.subscribe();
+        async move {
+            // Whoever missed one cannot know whose it was.
+            while over.recv().await.is_ok_and(|id| id != connection) {}
+        }
+    }
+    /// Work that may take long. Nobody gets its answer whose connection ends meanwhile.
+    pub(crate) async fn while_signed_in<T>(
+        &self,
+        connection: Id,
+        work: impl Future<Output = T>,
+    ) -> Result<T, ErrorCode> {
+        tokio::select! {
+            biased;
+            () = self.end_of(connection) => Err(ErrorCode::Unauthenticated),
+            done = work => Ok(done),
         }
     }
 }

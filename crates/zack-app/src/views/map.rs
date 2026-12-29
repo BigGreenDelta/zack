@@ -225,7 +225,7 @@ fn young(ago: TimeDelta) -> bool {
 /// Where a press on a way leads: its question, its issue, or the key.
 fn leads(r: &Road) -> Act {
     match &r.gate {
-        Gate::Ask { id, .. } => Act::Map(MapAct::Decide(id.clone())),
+        Gate::Ask { id, mine: true, .. } => Act::Map(MapAct::Decide(id.clone())),
         _ if !r.issue.is_empty() => Act::Peek(r.issue.clone()),
         _ => Act::AccessTab(AccessTab::List),
     }

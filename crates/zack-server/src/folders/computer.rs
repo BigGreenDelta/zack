@@ -1,7 +1,10 @@
 //! A folder on a computer. The listener there asks for work and answers it, so nothing on that
 //! computer is open to the network, and it hands out only what stands on its own list.
 use super::{Item, Trouble, drive::FOLDER, text};
-use crate::{App, AppRef, Problem, json, read, runner::installation};
+use crate::{
+    App, AppRef, Problem, auth, json, read,
+    runner::{acting, installation, working},
+};
 use axum::{
     Router,
     extract::{Query, Request, State},
@@ -63,6 +66,11 @@ impl Desk {
         one.taken = true;
         Some(one.job.clone())
     }
+    /// This computer is not signed in any more. Whoever waits for a file of it hears that at once.
+    pub fn leave(&self, connection: Id) {
+        crate::lock(&self.seen).remove(&connection);
+        crate::lock(&self.waiting).retain(|one| one.connection != connection);
+    }
     async fn ask(
         &self,
         connection: Id,
@@ -101,7 +109,9 @@ impl Desk {
 
 async fn asked(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let mut caller = working(&app, &parts, &body).await?;
+    let who = caller.principal;
+    let mut over = std::pin::pin!(app.end_of(who.connection));
     let desk = &app.folders;
     let until = Instant::now() + Duration::from_secs(HELD);
     let stopping = app.config.stopping.clone();
@@ -121,10 +131,15 @@ async fn asked(State(app): AppRef, request: Request) -> Result<Response, Problem
             break Some(job);
         }
         tokio::select! {
+            () = &mut over => return Err(ErrorCode::Unauthenticated.into()),
             _ = &mut stopped => break None,
             new = timeout_at(until, new) => if new.is_err() { break None },
         }
     };
+    // It waited, and another process of this server may have ended it. That its token ran out in the
+    // meantime is no reason to lose the job.
+    caller.expires_at = None;
+    auth::recheck(&app, &caller).await?;
     let shared = in_zack(&app, who).await?;
     let asked = Asked { job, shared };
     let body = serde_json::to_vec(&asked).map_err(|_| ErrorCode::Unavailable)?;
@@ -151,7 +166,7 @@ struct Answered {
 }
 async fn answer(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let Query(answered) = Query::<Answered>::try_from_uri(&parts.uri)
         .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use job and outcome."))?;
     let one = {

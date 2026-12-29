@@ -126,7 +126,7 @@ async fn serve() -> Result<(), String> {
     core.pgvector_enabled = vector.is_some();
     core.public_origin = origin;
     core.dev_mode = dev;
-    zack_server::help::sweep(&pool, workspace)
+    zack_server::help::sweep(&core, workspace)
         .await
         .map_err(|error| error.to_string())?;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);

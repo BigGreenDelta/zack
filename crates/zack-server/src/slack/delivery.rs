@@ -371,7 +371,7 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
         send(app, j, &row, &bot).await
     };
     if matches!(result, Err(Revoked)) {
-        disconnect(app, j.ws, j.connector, row.get("rev"), "reconnect").await?;
+        disconnect(app, j.ws, j.connector, row.get("rev"), "reconnect", None).await?;
     }
     result
 }
@@ -959,6 +959,8 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .collect();
                 if body["notice"] != true
                     && !crate::hides(&body)
+                    // Words open nothing, and the yes needs the page.
+                    && !zack_core::requests::gives(&body)
                     && app.config.slack_signing_secret.is_some()
                 {
                     if let Some(labels) = labels

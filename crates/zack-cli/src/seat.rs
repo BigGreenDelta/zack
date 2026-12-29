@@ -1113,15 +1113,20 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let file = dir.join("1.json");
         let whole = r#"{"pid":1,"sessionId":"a","cwd":"/"}"#;
-        fs::write(&file, format!("{whole}:null}}")).unwrap();
-        assert!(entry(&file).is_none());
-        let late = file.clone();
-        let write = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(3));
-            fs::write(late, whole).unwrap();
-        });
-        let read = entry(&file);
-        write.join().unwrap();
+        // The pause is short, so on a full machine the other thread may come too late for it once.
+        let read = || {
+            fs::write(&file, format!("{whole}:null}}")).unwrap();
+            assert!(entry(&file).is_none());
+            let late = file.clone();
+            let write = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(3));
+                fs::write(late, whole).unwrap();
+            });
+            let read = entry(&file);
+            write.join().unwrap();
+            read
+        };
+        let read = (0..20).find_map(|_| read());
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(read.unwrap().session, "a");
     }

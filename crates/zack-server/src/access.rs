@@ -52,8 +52,11 @@ async fn list(State(app): AppRef, request: Request) -> Result<Response, Problem>
 }
 async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (caller, body) = person(&app, request).await?;
+    if !caller.writes() {
+        return Err(ErrorCode::Forbidden.into());
+    }
     let what: End = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
-    end(&app, &caller, what).await?;
+    end(&app, &caller, what, false).await?;
     Ok(crate::json(200, b"{}".to_vec()))
 }
 
@@ -512,7 +515,13 @@ async fn ways(
 
 /// Ends one way, or takes the whole thing out. Twice is as good as once only where nobody can tell
 /// the difference: an unknown one answers `NotFound`.
-pub(crate) async fn end(app: &App, caller: &Caller, what: End) -> Result<(), ErrorCode> {
+/// With `beside`, a computer that is removed takes along what else is signed in there.
+pub(crate) async fn end(
+    app: &App,
+    caller: &Caller,
+    what: End,
+    beside: bool,
+) -> Result<(), ErrorCode> {
     let p = caller.principal;
     match (what.kind, what.way) {
         (What::Machine, way) if way.is_none_or(|way| way == what.thing) => {
@@ -521,7 +530,7 @@ pub(crate) async fn end(app: &App, caller: &Caller, what: End) -> Result<(), Err
             drop(tx);
             match way {
                 Some(_) => road::ask_to_close(app, &asker, what.thing).await,
-                None => road::take_out(app, &asker, what.thing).await,
+                None => road::take_out(app, &asker, what.thing, beside).await,
             }
         }
         (What::Screen, Some(turn)) => {

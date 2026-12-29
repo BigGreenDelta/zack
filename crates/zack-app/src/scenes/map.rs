@@ -205,6 +205,7 @@ pub fn company(points: usize) -> Db {
     db.leases = leases.into();
     db.inbox = asks.into();
     (db.snoozed, db.quiet) = (vec![].into(), vec![].into());
+    db.elsewhere = vec![].into();
     db.clock = clock;
     db
 }

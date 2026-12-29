@@ -155,10 +155,11 @@ async fn page(
             .await
             .map_err(db)?;
     // Written as the person who shared the folder, over a sign-in of theirs that still counts.
-    let connection: Option<Id> = sqlx::query_scalar(
-        "SELECT id FROM connections WHERE workspace_id=$1 AND actor_id=$2 AND revoked_at IS NULL
-         ORDER BY created_at DESC,id LIMIT 1",
-    )
+    let connection: Option<Id> = sqlx::query_scalar(&format!(
+        "SELECT c.id FROM connections c WHERE c.workspace_id=$1 AND c.actor_id=$2 AND {}
+         ORDER BY c.created_at DESC,c.id LIMIT 1",
+        zack_core::auth::signed_in_sql("c")
+    ))
     .bind(workspace)
     .bind(shelf.owner)
     .fetch_optional(&mut *tx)

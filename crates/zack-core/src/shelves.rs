@@ -335,6 +335,25 @@ pub async fn close(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<(), ErrorCo
     .map_err(db)?;
     Ok(())
 }
+/// The folders on a computer end with its sign-in.
+pub async fn close_computer(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    connection: Id,
+) -> Result<(), ErrorCode> {
+    let there: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM shelves WHERE workspace_id=$1 AND connection_id=$2 AND closed_at IS NULL",
+    )
+    .bind(workspace)
+    .bind(connection)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for id in there {
+        close(tx, workspace, id).await?;
+    }
+    Ok(())
+}
 /// The folders of people who leave go with them.
 pub async fn leave(tx: &mut Tx<'_>, workspace: Id, actors: &[Id]) -> Result<(), ErrorCode> {
     let theirs: Vec<Id> = sqlx::query_scalar(

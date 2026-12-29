@@ -182,8 +182,7 @@ pub async fn enter(
             // Nobody is here to ask about agents, so none may come.
             return Ok(Some(false));
         }
-        print_line("Enter: yes.\nn and Enter: no.")?;
-        let Some(mut typed) = typed() else {
+        let Some(mut typed) = question("Enter: yes.\nn and Enter: no.")? else {
             return Ok(None);
         };
         if answer(&mut typed, &["", "n"]).await != Some("") {
@@ -567,8 +566,16 @@ async fn paste(to: &str, line: &str) -> Result<tokio::process::Child> {
     Ok(ssh)
 }
 type Typed = tokio::sync::mpsc::UnboundedReceiver<String>;
-/// The lines that the person at the terminal types from now on.
-pub(crate) fn typed() -> Option<Typed> {
+/// Shows a question and returns the lines that the person at the terminal types from then on. None: there
+/// is no terminal.
+pub(crate) fn question(text: &str) -> Result<Option<Typed>> {
+    // It throws away what was typed before. After the question that could be the answer already, and this
+    // would wait for it forever.
+    let typed = typed();
+    print_line(text)?;
+    Ok(typed)
+}
+fn typed() -> Option<Typed> {
     let terminal = os::person()?;
     let (said, typed) = tokio::sync::mpsc::unbounded_channel();
     // Nothing can stop this from waiting for a key, so it is no task.
@@ -603,14 +610,14 @@ async fn decide(asks: &Value) -> Result<(bool, bool)> {
     } else {
         ""
     };
-    print_line(&format!(
+    let typed = question(&format!(
         "\n{} ({}{root}) becomes one of your computers, as {}. It has to show this number:\n\n    {}\n\nEnter: yes. You reach it, and it does not reach your others.\nb and Enter: yes, and it reaches your others too.\nn and Enter: no.",
         text("host"),
         text("system"),
         text("name"),
         text("number"),
     ))?;
-    let Some(mut typed) = typed() else {
+    let Some(mut typed) = typed else {
         return Ok((false, false));
     };
     Ok(match answer(&mut typed, &["", "b", "n"]).await {

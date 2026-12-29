@@ -8,6 +8,8 @@ use zack_proto::original;
 pub(super) enum Ask {
     Keep(Id, String, Vec<u8>),
     Fetch(Id),
+    /// A file from version 1.
+    Old(Id),
     /// Puts a file on a request: its own ID, that of the request, its name.
     Hang(Id, Id, String, Vec<u8>),
     /// Takes it off again.
@@ -37,6 +39,9 @@ impl Handle {
     pub fn fetch_file(&self, page: Id) {
         let _ = self.originals.send(Ask::Fetch(page));
     }
+    pub fn fetch_old(&self, id: Id) {
+        let _ = self.originals.send(Ask::Old(id));
+    }
     pub fn hang_file(&self, id: Id, request: Id, name: String, bytes: Vec<u8>) {
         let _ = self.originals.send(Ask::Hang(id, request, name, bytes));
     }
@@ -61,7 +66,7 @@ pub(super) async fn run(
         let login = logins.borrow().clone();
         let id = match &ask {
             Ask::Keep(id, ..) | Ask::Hang(id, ..) => *id,
-            Ask::Fetch(id) | Ask::Drop(id) | Ask::Load(id) | Ask::See(id) => *id,
+            Ask::Fetch(id) | Ask::Old(id) | Ask::Drop(id) | Ask::Load(id) | Ask::See(id) => *id,
         };
         let moved = match (login, ask) {
             // It hangs on a question that is still open. Nobody waits for this.
@@ -69,7 +74,7 @@ pub(super) async fn run(
             (None, Ask::Keep(..)) => Moved::Kept(Err(away())),
             (None, Ask::Hang(..)) => Moved::Hung(Err(away())),
             (None, Ask::See(_)) => Moved::Seen(Err(away())),
-            (None, Ask::Fetch(_) | Ask::Load(_)) => Moved::Fetched(Err(away())),
+            (None, Ask::Fetch(_) | Ask::Old(_) | Ask::Load(_)) => Moved::Fetched(Err(away())),
             (Some(login), Ask::Keep(page, name, bytes)) => {
                 let to = format!("{}?name={}", original::path(page), original::escaped(&name));
                 Moved::Kept(keep(&login, &http, &to, bytes).await)
@@ -95,6 +100,9 @@ pub(super) async fn run(
             }
             (Some(login), Ask::Fetch(id)) => {
                 Moved::Fetched(fetch(&login, &http, &original::path(id)).await)
+            }
+            (Some(login), Ask::Old(id)) => {
+                Moved::Fetched(fetch_old(&login, &http, &original::old_path(id)).await)
             }
             (Some(login), Ask::Load(id)) => {
                 Moved::Fetched(fetch(&login, &http, &attached(id)).await)
@@ -165,6 +173,16 @@ async fn fetch(login: &Login, http: &reqwest::Client, target: &str) -> Result<Pa
     if !original::is_name(&name) || !known {
         return Err(t!("voice.server_has_no_file").into());
     }
+    put(&downloads(), &name, &bytes).map_err(|e| t!("voice.not_saved", why = e))
+}
+/// Version 1 took every kind of file. One that this computer might run is only ever shown in its
+/// folder, and a name that is none here becomes one.
+async fn fetch_old(login: &Login, http: &reqwest::Client, target: &str) -> Result<PathBuf, String> {
+    let (name, bytes) = bring(login, http, target).await?;
+    let name = match crate::state::files::tidy(&name) {
+        name if original::is_name(&name) => name,
+        _ => t!("voice.file_without_name").into(),
+    };
     put(&downloads(), &name, &bytes).map_err(|e| t!("voice.not_saved", why = e))
 }
 /// "%C3%BC" as "ü".

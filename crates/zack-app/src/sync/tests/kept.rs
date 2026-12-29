@@ -1719,7 +1719,8 @@ fn two_first_saves_leave_one_house_page_and_both_texts() {
     run(&mut ui, Act::OpenPage(slug.into()));
     round_now(&mut ui);
     wait(&mut ui, "both", |s| {
-        let theirs = s.db.page(slug).is_some_and(|p| p.md == "Rule A");
+        // Nothing is compared until a page has come that is newer than the refusal.
+        let theirs = s.house_theirs(false).is_some_and(|(md, _)| md == "Rule A");
         s.not_saved().len() == 1 && s.queued == 0 && theirs
     });
     ui.frame(0.0);
@@ -1732,8 +1733,10 @@ fn two_first_saves_leave_one_house_page_and_both_texts() {
     assert!(on_screen(&mut ui, "Rule A"), "theirs to compare");
     click_button(&mut ui, "Keep both");
     run(&mut ui, Act::House(Do::Save(false)));
+    // The window calls it saved before it counts what waits, so the server is asked.
     wait(&mut ui, "settled", |s| {
-        s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
+        let sent = there(&fake, slug).iter().any(|md| md.contains("Rule B"));
+        sent && s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
     });
     let [now] = there(&fake, slug).try_into().expect("still one page");
     assert!(now.contains("Rule A") && now.contains("Rule B"), "{now}");

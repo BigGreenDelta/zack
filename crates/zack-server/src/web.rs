@@ -440,7 +440,7 @@ pub(crate) async fn answer(
         let who = Who {
             p,
             home: app.home().await?.unwrap_or(p.workspace),
-            pool: app.core.pool.clone(),
+            core: app.core.clone(),
         };
         let (host, done) = web.browse(who, input, key.unwrap_or_default()).await;
         let code = done.as_ref().err().map_or("ok", |(code, _)| code);

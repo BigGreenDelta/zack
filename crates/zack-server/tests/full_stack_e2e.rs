@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Output, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -96,11 +96,15 @@ impl Drop for Temp {
 }
 
 type Log = Arc<Mutex<String>>;
+/// A test that failed with this in its hands spoils nothing for whoever reads on.
+fn held<T: ?Sized>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
 fn follow(stream: impl AsyncRead + Unpin + Send + 'static, log: Log) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stream).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let mut log = log.lock().unwrap();
+            let mut log = held(&log);
             log.push_str(&line);
             log.push('\n');
         }
@@ -110,10 +114,11 @@ fn follow(stream: impl AsyncRead + Unpin + Send + 'static, log: Log) {
 async fn seen<T>(log: &Log, what: &str, find: impl Fn(&str) -> Option<T>) -> T {
     let until = Instant::now() + Duration::from_secs(40);
     loop {
-        if let Some(found) = find(&log.lock().unwrap()) {
+        let text = held(log).clone();
+        if let Some(found) = find(&text) {
             return found;
         }
-        assert!(Instant::now() < until, "{what}:\n{}", log.lock().unwrap());
+        assert!(Instant::now() < until, "{what}:\n{text}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -841,7 +846,7 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     assert!(events["items"].as_array().unwrap().len() > 3);
     let replica = stack.get("/api/v1/sync").await.is(200).body;
     assert!(replica.contains(&id));
-    let log = stack.log.lock().unwrap().clone();
+    let log = held(&stack.log).clone();
     for (place, seen) in [
         ("stderr", err),
         ("search", search.to_string()),
@@ -922,7 +927,7 @@ async fn a_key_with_a_host_stays_on_the_server() {
         "{}",
         show(&again.stderr)
     );
-    let log = stack.log.lock().unwrap().clone();
+    let log = held(&stack.log).clone();
     assert!(!log.contains(CANARY) && !log.contains("/v1/balance"));
     assert_eq!(stack.stored(CANARY).await, Vec::<String>::new());
     assert_eq!(stack.stored("/v1/balance").await, Vec::<String>::new());
@@ -1603,7 +1608,7 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
     assert!(sent.unwrap().success());
     let ended = tokio::time::timeout(Duration::from_secs(5), stack.server.wait()).await;
     let ended = ended.expect("the sweep must not hold the process").unwrap();
-    assert!(ended.success(), "{}", stack.log.lock().unwrap());
+    assert!(ended.success(), "{}", held(&stack.log));
 }
 
 #[path = "desktop/contacts.rs"]

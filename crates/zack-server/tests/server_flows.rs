@@ -31,6 +31,8 @@ use zack_proto::{
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/ends.rs"]
+mod ends;
 #[path = "flows/files.rs"]
 mod files;
 #[path = "flows/hub.rs"]
@@ -40,6 +42,8 @@ mod key_calls;
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/rights_table.rs"]
+mod rights_table;
 #[path = "flows/rooms.rs"]
 mod rooms;
 #[path = "flows/trust.rs"]
@@ -65,6 +69,8 @@ mod mentions;
 mod now;
 #[path = "server_flows/nudge.rs"]
 mod nudge;
+#[path = "server_flows/old_files.rs"]
+mod old_files;
 #[path = "server_flows/originals.rs"]
 mod originals;
 #[path = "server_flows/ready.rs"]
@@ -1643,6 +1649,37 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
         assert_eq!(refused["error"]["code"], code, "{refused}");
         assert_eq!(refused["error"]["next_step"], proof);
     }
+    // Agents guess `id` where a read says `ref`, and that is the same.
+    let app = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let issue = Id::new_v4();
+    let create = json!({ "id": issue, "mode": "commit", "fields": { "title": "Refunds" } });
+    let made = app.op(&lab, "issue.create", create, "a-refund-issue-0001");
+    let made = made.await.is(200).json();
+    for id in [
+        json!(format!("Z-{}", made["data"]["value"]["number"])),
+        json!(issue),
+    ] {
+        let args = json!({ "op": "issue.get", "input": { "id": id } });
+        let (read, error) = device.tool(&lab, "/mcp", "zack_read", args).await;
+        assert!(!error && read.to_string().contains("Refunds"), "{read}");
+    }
+    // Zack did not start this session, so it has no whole issue to give, and it is told so.
+    let hand = json!({ "id": Id::new_v4(), "issue": issue, "target": app.text("actor_id"),
+        "gives_issue": true, "domain": "payments", "need": "Go on", "reason": "Not mine",
+        "success": "Done", "form": "text", "deadline": Utc::now() + TimeDelta::hours(1) });
+    let args =
+        json!({ "op": "request.handoff", "input": hand, "idempotency_key": "gives-all-00000001" });
+    let (refused, _) = device.tool(&lab, "/mcp", "zack_write", args).await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "invalid_transition", "{refused}");
+    assert_eq!(
+        error["message"],
+        "Only a session that Zack started for this issue can send gives_issue."
+    );
+    assert_eq!(
+        error["next_step"],
+        "Send the handoff again without gives_issue."
+    );
 }
 
 /// Every session of every agent pays for these texts. All of their limits stand here, in bytes.

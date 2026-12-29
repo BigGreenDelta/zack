@@ -348,6 +348,7 @@ pub fn db() -> Db {
         issues: issues().into_iter().map(Arc::new).collect(),
         inbox: inbox().into(),
         snoozed: vec![].into(),
+        elsewhere: vec![].into(),
         quiet: vec![
             quiet(
                 "q1",
