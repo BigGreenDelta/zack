@@ -46,7 +46,10 @@ fn a_document_becomes_a_page_with_its_file() {
         assert_eq!(*line, format!("PUT /originals/{id}?name=report.pdf"));
         let md = page["markdown"].as_str().unwrap();
         assert!(md.contains(&format!("](/originals/{id})")), "{md}");
-        assert_eq!(page["scope"], json!((!team).then_some("private")));
+        assert_eq!(
+            page["scope"],
+            json!(if team { "workspace" } else { "private" })
+        );
         assert!(ui.state.ov.is_none() && ui.state.adding.items.is_empty());
         let said = ui.state.toast.clone().unwrap().text;
         assert!(said.starts_with("report added."), "{said}");
@@ -112,4 +115,144 @@ fn a_recording_waits_for_the_model() {
     run(&mut ui, Add::Leave(id));
     assert!(ui.state.adding.items.is_empty() && saves(&fake).is_empty());
     std::fs::remove_file(sound).unwrap();
+}
+/// The switch is for what is added next. What is on its way goes to whom it was added for.
+#[test]
+fn a_switch_during_the_upload_changes_nothing_on_its_way() {
+    let (fake, _device, mut ui) = open_window();
+    drop_on(&mut ui, &["report.pdf"], None);
+    // The answer comes after the switch.
+    run(&mut ui, Add::Save);
+    let page = ui.state.adding.items[0].page;
+    run(&mut ui, Add::Private);
+    assert!(!ui.state.adding.private);
+    let shown = words(&mut ui);
+    assert!(
+        shown.iter().any(|w| w == "Adding, only for you…"),
+        "{shown:?}"
+    );
+    wait(&mut ui, "both", |_| saves(&fake).len() == 2);
+    let all = saves(&fake);
+    assert_eq!(all[1].1["scope"], "private");
+    assert_eq!(all[1].1["id"], json!(page));
+    let said = ui.state.toast.clone().unwrap().text;
+    assert!(said.contains("Only you"), "{said}");
+}
+/// The answer got lost. Another try is the same file for the same page.
+#[test]
+fn another_try_is_no_second_file() {
+    let (fake, _device, mut ui) = open_window();
+    fake.lock().unwrap().down = true;
+    drop_on(&mut ui, &["report.docx"], None);
+    let puts = |f: &Mutex<Fake>| {
+        let f = f.lock().unwrap();
+        let puts = f
+            .seen
+            .iter()
+            .filter(|s| s.line.starts_with("PUT /originals/"));
+        puts.map(|s| s.line.clone()).collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        run(&mut ui, Add::Save);
+        wait(&mut ui, "the refusal", |s| s.adding.ready() == 1);
+    }
+    let all = puts(&fake);
+    assert!(all.len() == 2 && all[0] == all[1], "{all:?}");
+}
+fn protocol(ui: &mut Window, project: Option<&str>) {
+    run(ui, Add::Open(project.map(String::from)));
+    let paper = crate::papers::written("Weekly.m4a", "**Speaker 1** Hello.".into());
+    ui.state.adding.items = vec![crate::state::adding::Item {
+        id: 1,
+        page: Id::new_v4(),
+        name: "Weekly.m4a".into(),
+        stage: Stage::Hearing(0.5),
+        stop: Default::default(),
+    }];
+    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    ui.update(|s, tx| s.run(Act::New("Mine".into()), tx));
+    ui.state.adding.finish(1, paper);
+    ui.update(|s, tx| {
+        s.poll(0.0, tx);
+    });
+}
+/// It took long to write down. It waits behind a dialog that is open, and nothing but a person
+/// throws it away.
+#[test]
+fn a_finished_protocol_waits() {
+    let (_fake, _device, mut ui) = open_window();
+    protocol(&mut ui, None);
+    assert!(matches!(ui.state.ov, Some(crate::state::Overlay::NewIssue)));
+    assert_eq!(ui.state.adding.ready(), 1);
+    assert!(ui.state.unsent().is_some(), "leaving asks about it");
+    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    wait(&mut ui, "the dialog", |s| {
+        matches!(s.ov, Some(crate::state::Overlay::Adding))
+    });
+    for _ in 0..2 {
+        ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+        run(&mut ui, Add::Open(None));
+        assert_eq!(ui.state.adding.ready(), 1);
+    }
+    run(&mut ui, Add::Leave(1));
+    assert!(ui.state.adding.items.is_empty() && ui.state.unsent().is_none());
+}
+/// A list goes to one place. What is dropped on another one meanwhile is not taken.
+#[test]
+fn a_second_project_does_not_get_into_the_first() {
+    let (_fake, _device, mut ui) = open_window();
+    let one = ui.state.db.projects[0].id.clone();
+    protocol(&mut ui, Some(&one));
+    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    run(&mut ui, Add::Files(vec![paper("report.pdf")], None));
+    assert_eq!(ui.state.adding.items.len(), 1);
+    assert_eq!(ui.state.adding.project.as_ref(), Some(&one));
+    let said = ui.state.toast.clone().unwrap().text;
+    assert!(said.starts_with("Not added. First finish"), "{said}");
+}
+/// Zack ends only after the spoken words are in their field and on the disk.
+#[test]
+fn quitting_waits_for_spoken_words() {
+    use crate::platform::leave;
+    use crate::state::voice::{Field, Now};
+    use rune::{QuitReason, QuitResponse};
+    let (_fake, device, mut ui) = open_window();
+    let id = ui.state.open.clone().unwrap();
+    ui.state.speech.now = Now::Writing(Field::Comment(id));
+    let quit = |ui: &mut Window| {
+        let mut said = None;
+        ui.update(|s, tx| said = Some(leave::quit(s, QuitReason::User, tx)));
+        said.unwrap()
+    };
+    assert_eq!(quit(&mut ui), QuitResponse::Defer);
+    assert!(toasted(&ui.state, "once your words are written"));
+    let finish = |ui: &mut Window| {
+        let mut done = false;
+        ui.update(|s, tx| done = leave::finish(s, tx));
+        done
+    };
+    assert!(!finish(&mut ui), "they are not there yet");
+    ui.state.speech.pretend_words("Spoken words");
+    wait(&mut ui, "the words", |s| s.comment.text == "Spoken words");
+    assert!(finish(&mut ui));
+    drop(ui);
+    // The next start has them.
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    assert_eq!(ui.state.comment.text, "Spoken words");
+}
+/// Whoever asks a second time does not want to wait.
+#[test]
+fn a_second_quit_leaves_without_the_words() {
+    use crate::platform::leave;
+    use crate::state::voice::{Field, Now};
+    use rune::{QuitReason, QuitResponse};
+    let (_fake, _device, mut ui) = open_window();
+    let id = ui.state.open.clone().unwrap();
+    ui.state.speech.now = Now::Writing(Field::Comment(id));
+    for want in [QuitResponse::Defer, QuitResponse::Quit] {
+        ui.update(|s, tx| assert_eq!(leave::quit(s, QuitReason::User, tx), want));
+    }
 }

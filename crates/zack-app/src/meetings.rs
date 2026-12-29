@@ -77,6 +77,39 @@ fn untagged(line: &str) -> (Option<String>, String) {
     (who, out)
 }
 
+/// "00:01.000 --> 00:03.000 align:start", and nothing that a person wrote behind it.
+fn is_arrow(line: &str) -> bool {
+    let Some((from, to)) = line.split_once("-->") else {
+        return false;
+    };
+    let mut to = to.split_whitespace();
+    let until = to.next().and_then(clock);
+    clock(from).is_some() && until.is_some() && to.all(|w| w.contains(':'))
+}
+/// Whether the whole text is subtitles. One paragraph that is none makes it an ordinary text, for
+/// nobody may lose a sentence of it.
+fn are_subtitles(text: &str) -> bool {
+    let lines: Vec<&str> = text.trim().lines().map(str::trim).collect();
+    let vtt = lines.first().is_some_and(|l| l.starts_with("WEBVTT"));
+    let blocks = lines.split(|l| l.is_empty()).filter(|b| !b.is_empty());
+    let mut cues = 0;
+    for (n, block) in blocks.enumerate() {
+        let first = block[0];
+        let note = ["NOTE", "STYLE", "REGION"]
+            .iter()
+            .any(|w| first.starts_with(w));
+        if vtt && (n == 0 || note) {
+            continue;
+        }
+        let id = vtt || first.bytes().all(|b| b.is_ascii_digit());
+        if !is_arrow(first) && !(id && block.get(1).is_some_and(|l| is_arrow(l))) {
+            return false;
+        }
+        cues += 1;
+    }
+    cues > 0
+}
+
 /// WebVTT and SubRip: a line with an arrow, and what is said until the next blank line.
 fn subtitles(text: &str) -> Vec<Said> {
     let mut out: Vec<Said> = vec![];
@@ -183,11 +216,7 @@ fn lines(text: &str) -> Vec<Said> {
 
 /// The transcript as a page. `None` when the text is none.
 pub fn transcript(text: &str) -> Option<String> {
-    let arrows = text.lines().filter(|l| {
-        let ends = l.split_once("-->");
-        ends.is_some_and(|(a, _)| clock(a).is_some())
-    });
-    if arrows.count() > 0 {
+    if are_subtitles(text) {
         return Some(page(&subtitles(text)));
     }
     let said = lines(text);
@@ -294,6 +323,17 @@ mod tests {
         let meet = "00:00:00\n\nMara Lind: Good morning.\nTom: Hello.\n\n00:05:00\n\nMara Lind: Let us start.\n";
         let want = "**Mara Lind** `0:00` Good morning.\n\n**Tom** Hello.\n\n**Mara Lind** `5:00` Let us start.";
         assert_eq!(transcript(meet).unwrap(), format!("{HEAD}{want}"));
+    }
+    #[test]
+    fn notes_with_a_time_in_them_keep_every_sentence() {
+        for text in [
+            "Agenda\n\n09:00 --> 10:00\nPlanung\n\nBeschluss",
+            "Agenda\n09:00 --> 10:00\nPlanung",
+            "09:00 --> 10:00 Planung\n\n10:00 --> 11:00 Beschluss",
+            "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n\nBeschluss",
+        ] {
+            assert_eq!(transcript(text), None, "{text}");
+        }
     }
     #[test]
     fn an_ordinary_text_is_no_transcript() {

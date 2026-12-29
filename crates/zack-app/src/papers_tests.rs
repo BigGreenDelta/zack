@@ -109,10 +109,7 @@ fn a_long_text_goes_on_below() {
             .filter(|l| !noise.iter().any(|n| l.starts_with(n)));
         lines.collect::<String>().replace(' ', "")
     };
-    assert_eq!(
-        words(&parts.concat().replace("##", "\n##")),
-        words(&md.replace("##", "\n##"))
-    );
+    assert_eq!(words(&parts.join("\n")), words(&md));
     for p in &parts {
         assert_eq!(p.matches("```").count() % 2, 0, "{p}");
         let table = p.lines().find(|l| l.starts_with('|'));

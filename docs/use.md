@@ -139,11 +139,11 @@ Zack makes no summary and no issues of a meeting by itself. Ask an agent: "Read 
 
 ## Speak instead of typing
 
-Click the microphone beside a field, or hold <kbd>⌥Space</kbd> or <kbd>Ctrl Space</kbd> and speak, in German, English or both. The words stand where your cursor is. <kbd>Z</kbd> takes them back, <kbd>Esc</kbd> forgets what you are saying.
+Click the microphone beside a field, or hold <kbd>⌥Space</kbd> or <kbd>Ctrl Space</kbd> and speak, in German, English or both. The words stand where your cursor is. <kbd>Z</kbd> takes them back, <kbd>Esc</kbd> forgets what you are saying. It listens only while you see it: when its button leaves the screen, it stops and writes what you said.
 
 Zack writes speech down on your computer, and the sound never leaves it. The first time, it asks to download a speech model of 528 MB. Recordings of meetings need another 109 MB, which tells the voices apart. To remove both, press <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> and type "speech". A PC needs a processor with AVX2, which most have since 2013. Without it there is no microphone.
 
-On your phone, **Speak** uses the speech recognition of your browser. Some browsers send the sound to their maker for that.
+On your phone, use the microphone of your keyboard. Zack has no button of its own there, because a browser may send the sound to its maker.
 
 ## Remove Zack
 

@@ -84,3 +84,36 @@ fn a_wave_keeps_its_length_and_ends_when_it_is_full() {
     assert_eq!(w.finish().len(), 10);
     assert_eq!(Wave::new(10).push(&[0.1; 11], 0, 16_000), Err(Fail::Sound));
 }
+
+/// Two channels at 44,100 with a chunk of notes before the sound, longer than a few pieces. What comes
+/// out has the right length and no seam between two pieces.
+#[test]
+fn a_long_wav_is_read_in_pieces() {
+    let path = std::env::temp_dir().join(format!("zack-long-{}.wav", std::process::id()));
+    let (rate, secs) = (44_100_u32, 90);
+    let mut data = vec![];
+    for n in 0..rate * secs {
+        let x = (n as f32 / rate as f32 * 440.0 * std::f32::consts::TAU).sin() * 8000.0;
+        data.extend_from_slice(&(x as i16).to_le_bytes());
+        data.extend_from_slice(&(x as i16).to_le_bytes());
+    }
+    for unknown in [false, true] {
+        let mut file = b"RIFF\0\0\0\0WAVELIST\x03\0\0\0abc\0fmt \x10\0\0\0\x01\0\x02\0".to_vec();
+        file.extend_from_slice(&rate.to_le_bytes());
+        file.extend_from_slice(&(rate * 4).to_le_bytes());
+        file.extend_from_slice(&[4, 0, 16, 0]);
+        file.extend_from_slice(b"data");
+        let size = if unknown { u32::MAX } else { data.len() as u32 };
+        file.extend_from_slice(&size.to_le_bytes());
+        file.extend_from_slice(&data);
+        std::fs::write(&path, &file).unwrap();
+        let wave = read(&path, &Stop::new(), &|_| {}).unwrap();
+        assert!(wave.len().abs_diff(RATE * secs as usize) < RATE / 10);
+        // A tone of 440 Hz never jumps by more than this from one sample to the next.
+        let step = wave
+            .windows(2)
+            .map(|w| (i32::from(w[0]) - i32::from(w[1])).abs());
+        assert!(step.max().unwrap() < 1700);
+    }
+    std::fs::remove_file(path).unwrap();
+}

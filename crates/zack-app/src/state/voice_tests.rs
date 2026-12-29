@@ -117,7 +117,8 @@ fn every_field_takes_words_and_z_takes_them_out() {
             Place::Comment => s.comment.text.clone(),
             Place::Reply => s.reply.get(&ask).map_or(String::new(), |e| e.text.clone()),
             Place::Note => s.contacts.note.text.clone(),
-            Place::Page => s.wiki_text().md,
+            // The empty paragraph that was made for them may stay.
+            Place::Page => s.wiki_text().md.trim_end().to_owned(),
         };
         let before = text(&s);
         speak(&mut s, place, "Spoken words");
@@ -145,8 +146,86 @@ fn a_field_that_is_gone_ends_it_and_nothing_is_lost() {
     assert_eq!(ended(), Some(true));
     says(Heard::Words(Ok("Spoken".into())));
     hear(&mut s);
-    assert!(s.toast.as_ref().unwrap().text.contains("clipboard"));
     assert_eq!(s.draft.desc.text, "");
+}
+/// Words that come too late wait as a draft for one person, and take nobody's clipboard.
+#[test]
+fn late_words_wait_as_a_draft() {
+    let models = Models::new();
+    let issue = State::mock().db.issues[0].id.clone();
+    let mut s = state(&models, [Act::Open(issue)]);
+    s.apply(press(Place::Comment));
+    s.apply(press(Place::Comment));
+    s.apply(Act::Go(Screen::Projects));
+    says(Heard::Words(Ok("Spoken words".into())));
+    let mut tx = Tx::default();
+    s.hear_voice(&mut tx);
+    let copies = |tx: &Tx| tx.cold().is_some_and(|c| c.copy.is_some());
+    assert!(!copies(&tx), "it took the clipboard");
+    let copy = ToastAct::Copy("Spoken words".into());
+    assert_eq!(s.toast.as_ref().unwrap().act, copy);
+    s.run(Act::Voice(Voice::Copy("Spoken words".into())), &mut tx);
+    assert!(copies(&tx));
+    s.apply(Act::Resume(0));
+    assert!(matches!(s.ov, Some(Overlay::NewIssue)));
+    assert_eq!(s.draft.desc.text, "Spoken words");
+    assert!(s.draft.private);
+}
+
+/// Whatever takes the Stop off the screen closes the microphone in the same moment.
+#[test]
+fn it_ends_when_the_stop_is_out_of_sight() {
+    let models = Models::new();
+    let ways: [(&str, fn(&mut Runtime<State>)); 6] = [
+        ("the history", |ui| {
+            ui.update(|s, tx| s.run(Act::Wiki(wiki::Do::History), tx));
+        }),
+        ("another screen", |ui| {
+            ui.update(|s, tx| s.run(Act::Go(Screen::Inbox), tx));
+        }),
+        ("a dialog", |ui| {
+            ui.update(|s, tx| s.run(Act::Palette, tx));
+        }),
+        ("a minimised window", |ui| {
+            ui.update(|s, _| s.voice_hidden());
+        }),
+        ("a hidden window", |ui| {
+            ui.update(|s, tx| {
+                s.window(false);
+                s.hear_voice(tx);
+            });
+        }),
+        ("the red button", |ui| {
+            ui.update(|s, tx| {
+                crate::platform::leave::hide(s, tx);
+            });
+        }),
+    ];
+    for (what, hide) in ways {
+        let s = state(&models, [Act::OpenPage("payments".into())]);
+        let mut ui = Runtime::new(s, crate::views::view, (1440.0, 900.0), Env::new(true, 1.0));
+        ui.frame(0.0);
+        ui.update(|s, tx| s.run(press(Place::Page), tx));
+        ui.frame(0.1);
+        assert!(listens(&ui), "{what}");
+        assert_eq!(ended(), None, "{what}: too early");
+        hide(&mut ui);
+        ui.frame(0.0);
+        ui.frame(0.0);
+        assert_eq!(ended(), Some(true), "{what}");
+        assert!(!listens(&ui), "{what}");
+    }
+}
+/// The button alone went away, and nothing else says so.
+#[test]
+fn a_button_that_scrolls_away_ends_it() {
+    let models = Models::new();
+    let mut s = state(&models, [Act::New(String::new())]);
+    s.apply(press(Place::Draft));
+    s.voice_seen(Place::Comment, false);
+    assert_eq!(ended(), None);
+    s.voice_seen(Place::Draft, false);
+    assert_eq!(ended(), Some(true));
 }
 
 /// Nothing is fetched and nothing listens before somebody has read the size and said yes.
@@ -175,6 +254,7 @@ fn window(models: &Models) -> Runtime<State> {
     let s = state(models, [Act::New(String::new())]);
     let mut ui = Runtime::new(s, crate::views::view, (1440.0, 900.0), Env::new(true, 1.0));
     ui.hooks.on_key_capture = Some(crate::keys::capture);
+    ui.hooks.on_key_up_capture = Some(|s, _, tx| s.voice_key_up(tx));
     ui.frame(0.0);
     ui.frame(0.5);
     ui.state.draft.title.focused = false;

@@ -23,6 +23,13 @@ pub const KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl Space"
 };
 
+/// The key that finds drafts.
+const SEARCH: &str = if cfg!(target_os = "macos") {
+    "Cmd K"
+} else {
+    "Ctrl K"
+};
+
 /// A field that takes spoken words.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Field {
@@ -46,6 +53,8 @@ pub enum Voice {
     Fetch(bool),
     StopFetch,
     Remove,
+    /// Words whose field went away, for the clipboard.
+    Copy(String),
 }
 /// Where a microphone stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +135,10 @@ pub struct Speech {
     /// Bytes the models take on this disk.
     pub space: u64,
     pub ear: Ear,
+    /// The button of this place is drawn where nobody sees it, scrolled away for one.
+    unseen: Option<Place>,
+    /// What was said last could not be written, and the person has to read why.
+    failed: bool,
     tell: Tell,
     heard: mpsc::Receiver<Heard>,
 }
@@ -138,6 +151,8 @@ impl Default for Speech {
             fetching: None,
             space: 0,
             ear: listen,
+            unseen: None,
+            failed: false,
             tell,
             heard,
         }
@@ -162,6 +177,11 @@ impl Speech {
             Now::Idle => None,
             Now::Listening { into, .. } | Now::Writing(into) => Some(into.place()),
         }
+    }
+    /// What the engine wrote, for tests.
+    #[cfg(test)]
+    pub fn pretend_words(&self, words: &str) {
+        self.tell.send(Heard::Words(Ok(words.into()))).unwrap();
     }
     /// Whether there is a microphone to press at all.
     pub fn works(&self) -> bool {
@@ -206,8 +226,20 @@ fn listen(dir: PathBuf, end: mpsc::Receiver<bool>, tell: Tell) {
             let _ = tell.send(h);
             crate::app::wake();
         };
-        let mic = match Mic::open() {
-            Ok(mic) => mic,
+        // The system may still ask when somebody has ended it already. Then it never opens.
+        let mut ended = None;
+        let mic = Mic::open(&mut || {
+            ended = match end.try_recv() {
+                Ok(write) => Some(write),
+                Err(mpsc::TryRecvError::Disconnected) => Some(false),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            ended.is_none()
+        });
+        let mic = match mic {
+            Ok(Some(mic)) => mic,
+            Ok(None) if ended == Some(true) => return say(Heard::Words(Err(Fail::Stopped))),
+            Ok(None) => return,
             Err(why) => return say(Heard::NoMic(why)),
         };
         // It is ready by the time the first sentence is over.
@@ -229,7 +261,11 @@ fn listen(dir: PathBuf, end: mpsc::Receiver<bool>, tell: Tell) {
         };
         let wave = mic.finish();
         if write {
-            say(Heard::Words(with(&dir, |e| e.words(&wave, &Stop::new()))));
+            // Whatever happens, somebody waits for an answer.
+            let words =
+                std::panic::AssertUnwindSafe(|| with(&dir, |e| e.words(&wave, &Stop::new())));
+            let words = std::panic::catch_unwind(words).unwrap_or(Err(Fail::Sound));
+            say(Heard::Words(words));
         }
     });
 }
@@ -318,6 +354,53 @@ impl State {
             }
         }
     }
+    /// The button that stops it is on screen as well.
+    fn stop_in_sight(&self, f: &Field) -> bool {
+        let shut = self.welcome.is_some() || self.locked.is_some() || self.window_hidden();
+        // An older version of the page or a question about it stands where the button was.
+        let covered = f.place() == Place::Page
+            && (self.wiki.history.is_some() || self.changed_page().is_some());
+        !shut && !covered && self.in_sight(f)
+    }
+    /// The button of this place came into sight or left it. Nobody is heard without seeing it.
+    pub(crate) fn voice_seen(&mut self, place: Place, on: bool) {
+        if on {
+            self.speech.unseen.take_if(|p| *p == place);
+            return;
+        }
+        self.speech.unseen = Some(place);
+        if self.speech.at() == Some(place) {
+            self.hush(true);
+        }
+    }
+    /// The button of this place is not drawn any more.
+    pub(crate) fn voice_gone(&mut self, place: Place) {
+        self.speech.unseen.take_if(|p| *p == place);
+        if self.speech.at() == Some(place) {
+            self.hush(true);
+        }
+    }
+    /// The window goes out of sight.
+    pub(crate) fn voice_hidden(&mut self) {
+        self.hush(true);
+    }
+    /// Ends the listening. True while words are still on their way to their field.
+    pub(crate) fn voice_ends(&mut self) -> bool {
+        self.hush(true);
+        matches!(self.speech.now, Now::Writing(_))
+    }
+    /// Somebody would rather leave than wait for them.
+    pub(crate) fn voice_forget(&mut self) {
+        self.hush(false);
+        self.speech.now = Now::Idle;
+    }
+    pub(crate) fn voice_writes(&self) -> bool {
+        matches!(self.speech.now, Now::Writing(_))
+    }
+    /// Whether the last words did not come, once.
+    pub(crate) fn voice_failed(&mut self) -> bool {
+        std::mem::take(&mut self.speech.failed)
+    }
     fn edit_of(&mut self, f: &Field) -> Option<&mut TextEdit> {
         if !self.in_sight(f) {
             return None;
@@ -349,6 +432,7 @@ impl State {
                     f.stop.cancel();
                 }
             }
+            Voice::Copy(_) => self.say(t!("shown.text_copied"), ToastAct::None),
             Voice::Remove => {
                 self.hush(false);
                 let mut held = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
@@ -413,6 +497,7 @@ impl State {
         };
         let (end, ended) = mpsc::channel();
         (self.speech.ear)(dir, ended, self.speech.tell.clone());
+        self.speech.failed = false;
         self.speech.now = Now::Listening {
             into,
             level: 0.0,
@@ -460,6 +545,11 @@ impl State {
         };
         if !tx.key_repeat() && matches!(self.speech.now, Now::Idle) {
             tx.instant();
+            if self.speech.unseen == Some(place) {
+                // First the button that stops it, then the microphone.
+                tx.scroll_into_view(place.key());
+                return true;
+            }
             self.speak(place, Some(tx.clock()));
             self.arm(tx);
         }
@@ -519,7 +609,7 @@ impl State {
         let mut news = false;
         // Nobody is heard without seeing it.
         if let Now::Listening { into, .. } = &self.speech.now
-            && !self.in_sight(into)
+            && !self.stop_in_sight(into)
         {
             self.hush(true);
             news = true;
@@ -552,7 +642,12 @@ impl State {
                     match said {
                         Ok(words) => self.land(&into, &words, tx),
                         Err(Fail::Silent) => self.warn(t!("voice.nothing_heard"), ToastAct::None),
-                        Err(why) => self.warn(worded(&why.to_string()), ToastAct::None),
+                        // Ended before the microphone was open.
+                        Err(Fail::Stopped) => {}
+                        Err(why) => {
+                            self.speech.failed = true;
+                            self.warn(worded(&why.to_string()), ToastAct::None);
+                        }
                     }
                 }
                 Heard::Have(have) => {
@@ -585,10 +680,15 @@ impl State {
     }
     fn land(&mut self, into: &Field, words: &str, tx: &mut Tx) {
         let Some(edit) = self.edit_of(into) else {
-            // The field went away in the meantime. What was said is not lost.
-            tx.copy(words.to_owned());
-            let said = t!("voice.field_gone");
-            return self.warn(said, ToastAct::None);
+            // The field went away in the meantime. What was said waits as a draft for one person,
+            // and what they copied since stays in the clipboard.
+            let mut d = self.issue_draft(&json!({"body": words}));
+            d.private = true;
+            let d = drafts::laid(self.dialog_of("issue", &d));
+            self.laid.push(d);
+            self.refresh_drafts();
+            let said = t!("voice.field_gone", keys = SEARCH);
+            return self.warn(said, ToastAct::Copy(words.to_owned()));
         };
         let before = edit.text.clone();
         put_words(edit, words);

@@ -4,6 +4,8 @@ use crate::{Fail, RATE, Stop};
 use rubato::audioadapter_buffers::direct::SequentialSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler, WindowFunction};
 use rune_audio::*;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Samples of the longest recording: six hours.
@@ -155,9 +157,30 @@ pub fn read(path: &Path, stop: &Stop, tell: &dyn Fn(f32)) -> Result<Vec<i16>, Fa
             Fail::Gone
         });
     }
-    let bytes = std::fs::read(path).map_err(|_| Fail::Gone)?;
+    let mut file = File::open(path).map_err(|_| Fail::Gone)?;
     // A decoder that stumbles over a strange file must not take the window with it.
-    let safe = std::panic::AssertUnwindSafe(|| decode(&bytes, stop, tell));
+    let safe = std::panic::AssertUnwindSafe(|| {
+        let mut to = Into {
+            wave: Wave::new(LONGEST),
+            buf: vec![],
+            all: about.len() as usize,
+            at: 0,
+            broken: 0,
+            stop,
+            tell,
+        };
+        if !wav(&mut file, &mut to)? {
+            decode(&std::fs::read(path).map_err(|_| Fail::Gone)?, &mut to)?;
+        }
+        let (broken, wave) = (to.broken, to.wave.finish());
+        if broken > 0 {
+            tracing::info!("{broken} broken pieces in a recording");
+        }
+        if wave.is_empty() {
+            return Err(Fail::Sound);
+        }
+        Ok(wave)
+    });
     std::panic::catch_unwind(safe).unwrap_or(Err(Fail::Sound))
 }
 
@@ -199,31 +222,99 @@ fn bad<E>(_: E) -> Fail {
     Fail::Sound
 }
 
-fn decode(bytes: &[u8], stop: &Stop, tell: &dyn Fn(f32)) -> Result<Vec<i16>, Fail> {
-    let mut to = Into {
-        wave: Wave::new(LONGEST),
-        buf: vec![],
-        all: bytes.len(),
-        at: 0,
-        broken: 0,
-        stop,
-        tell,
+/// A WAV is as large as the sound itself, so it comes from the disk a piece at a time, and every piece
+/// is decoded as a small WAV of its own. False when the file is none.
+fn wav(file: &mut File, to: &mut Into) -> Result<bool, Fail> {
+    const PIECE: usize = 4 << 20;
+    let mut head = vec![];
+    file.by_ref().take(12).read_to_end(&mut head).map_err(bad)?;
+    // RF64 is the same for files over 4 GB.
+    let is = |mark: &[u8]| head.starts_with(mark) && head.ends_with(b"WAVE");
+    if head.len() < 12 || !(is(b"RIFF") || is(b"RF64")) {
+        file.rewind().map_err(bad)?;
+        return Ok(false);
+    }
+    let mut kind = vec![];
+    let mut left = loop {
+        let mut part = [0; 8];
+        file.read_exact(&mut part).map_err(bad)?;
+        let size = u32::from_le_bytes([part[4], part[5], part[6], part[7]]);
+        match &part[..4] {
+            // A recorder that writes while it runs does not know the size yet.
+            b"data" if matches!(size, 0 | u32::MAX) => break u64::MAX,
+            b"data" => break size.into(),
+            b"fmt " if size <= 1024 => {
+                file.by_ref()
+                    .take(size.into())
+                    .read_to_end(&mut kind)
+                    .map_err(bad)?;
+                file.seek_relative((size & 1).into()).map_err(bad)?;
+            }
+            _ => file
+                .seek(SeekFrom::Current(i64::from(size) + i64::from(size & 1)))
+                .map(|_| ())
+                .map_err(bad)?,
+        }
     };
+    let block = match kind.get(12..14) {
+        Some(b) => usize::from(u16::from_le_bytes([b[0], b[1]])).max(1),
+        None => return Err(Fail::Sound),
+    };
+    let limits = DecodeLimits {
+        max_frames: u64::MAX,
+        max_bytes: 1 << 28,
+        ..DecodeLimits::default()
+    };
+    loop {
+        let most = (PIECE / block).max(1) * block;
+        let mut data = vec![];
+        let want = left.min(most as u64);
+        file.by_ref()
+            .take(want)
+            .read_to_end(&mut data)
+            .map_err(bad)?;
+        data.truncate(data.len() / block * block);
+        if data.is_empty() {
+            return Ok(true);
+        }
+        left -= data.len() as u64;
+        let long = |n: usize| (n as u32).to_le_bytes();
+        let mut one = Vec::with_capacity(data.len() + kind.len() + 28);
+        one.extend_from_slice(b"RIFF");
+        one.extend_from_slice(&long(20 + kind.len() + data.len()));
+        one.extend_from_slice(b"WAVEfmt ");
+        one.extend_from_slice(&long(kind.len()));
+        one.extend_from_slice(&kind);
+        one.extend_from_slice(b"data");
+        one.extend_from_slice(&long(data.len()));
+        one.extend_from_slice(&data);
+        let all = decode_with_limits(&one, &limits).map_err(bad)?;
+        to.take(data.len(), (all.channels(), all.sample_rate()), |out| {
+            out.extend_from_slice(all.samples());
+            Ok::<_, ()>(all.samples().len())
+        })?;
+    }
+}
+
+fn decode(bytes: &[u8], to: &mut Into) -> Result<(), Fail> {
     match probe(bytes) {
-        AudioFormat::Mp4 => mp4(bytes, &mut to)?,
-        AudioFormat::Mp3 => mp3(bytes, &mut to)?,
-        AudioFormat::Ogg => ogg(bytes, &mut to)?,
-        AudioFormat::Ebml => webm(bytes, &mut to)?,
-        AudioFormat::Aac => adts(bytes, &mut to)?,
+        AudioFormat::Mp4 => mp4(bytes, to)?,
+        AudioFormat::Mp3 => mp3(bytes, to)?,
+        AudioFormat::Ogg => ogg(bytes, to)?,
+        AudioFormat::Ebml => webm(bytes, to)?,
+        AudioFormat::Aac => adts(bytes, to)?,
         AudioFormat::Unknown => return Err(Fail::Sound),
-        // Kept as it was recorded, so what comes out is no larger than twice the file.
+        // FLAC comes out in one piece, and a laptop has to hold it: two hours of one voice.
         _ => {
             let limits = DecodeLimits {
                 max_frames: u64::MAX,
-                max_bytes: (bytes.len() * 8).max(1 << 28),
+                max_bytes: 3 << 29,
                 ..DecodeLimits::default()
             };
-            let all = decode_with_limits(bytes, &limits).map_err(bad)?;
+            let all = decode_with_limits(bytes, &limits).map_err(|e| match e {
+                AudioError::MemoryLimitExceeded { .. } | AudioError::OutOfMemory => Fail::Large,
+                _ => Fail::Sound,
+            })?;
             let kind = (all.channels(), all.sample_rate());
             for part in all.samples().chunks(usize::from(kind.0) * kind.1 as usize) {
                 let n = bytes.len() * part.len() / all.samples().len().max(1);
@@ -234,14 +325,7 @@ fn decode(bytes: &[u8], stop: &Stop, tell: &dyn Fn(f32)) -> Result<Vec<i16>, Fai
             }
         }
     }
-    let (broken, wave) = (to.broken, to.wave.finish());
-    if broken > 0 {
-        tracing::info!("{broken} broken pieces in a recording");
-    }
-    if wave.is_empty() {
-        return Err(Fail::Sound);
-    }
-    Ok(wave)
+    Ok(())
 }
 
 fn mp4(bytes: &[u8], to: &mut Into) -> Result<(), Fail> {
@@ -395,7 +479,7 @@ fn webm(bytes: &[u8], to: &mut Into) -> Result<(), Fail> {
         ..DecodeLimits::default()
     };
     let mut reader = EbmlReader::with_limits(bytes, limits).map_err(bad)?;
-    let track = reader.info().default_track().ok_or(Fail::Sound)?.clone();
+    let track = *reader.info().default_track().ok_or(Fail::Sound)?;
     let private = track.codec_private;
     let rate = track.sample_rate;
     enum Dec {

@@ -24,13 +24,21 @@ pub struct Mic {
 }
 impl Mic {
     /// Asks the person first where the system wants that, so this may take as long as they think.
-    pub fn open() -> Result<Self, NoMic> {
+    /// `wanted` is asked right before it opens. Nothing when nobody wants it any more.
+    pub fn open(wanted: &mut dyn FnMut() -> bool) -> Result<Option<Self>, NoMic> {
         let (tell, answer) = std::sync::mpsc::channel();
         Recorder::request_permission(move |p| {
             let _ = tell.send(p);
         });
         if !matches!(answer.recv(), Ok(MicPermission::Granted)) {
-            return Err(NoMic::Forbidden);
+            return if wanted() {
+                Err(NoMic::Forbidden)
+            } else {
+                Ok(None)
+            };
+        }
+        if !wanted() {
+            return Ok(None);
         }
         let heard = Arc::new(Mutex::new(Wave::new(MOST)));
         // Not every microphone can do 16,000, but all do 48,000.
@@ -47,7 +55,7 @@ impl Mic {
                 _ => NoMic::Missing,
             }
         })?;
-        Ok(Self { stream, heard })
+        Ok(Some(Self { stream, heard }))
     }
     /// How loud it is right now, 0 to 1, the way an ear hears it.
     pub fn level(&self) -> f32 {

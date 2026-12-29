@@ -414,6 +414,8 @@ pub enum ToastAct {
     Lost(String),
     /// Open this wiki page.
     Page(String),
+    /// Puts these words into the clipboard.
+    Copy(String),
     /// This copy goes to Applications. It stays until something else is said.
     Move,
 }
@@ -2268,6 +2270,9 @@ impl State {
                 "zack://{}/{id}",
                 if draft { "proposal" } else { "issue" }
             ));
+        }
+        if let Act::Voice(voice::Voice::Copy(words)) = &act {
+            tx.copy(words.clone());
         }
         if let Act::CopyLine(id) = &act
             && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)

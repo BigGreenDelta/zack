@@ -46,7 +46,7 @@ pub fn mic(s: &State, place: Place) -> Option<El> {
             }
             None => {
                 let e = icon_button(t, &icons::MIC, &t!("voice.speak", keys = KEYS), press);
-                return Some(e.key(place.key()).preserve_focus_on_press(true));
+                return Some(seen(e, place));
             }
         },
     };
@@ -61,5 +61,12 @@ pub fn mic(s: &State, place: Place) -> Option<El> {
     }
     let e = tip(e.role("button").label(name.clone()), &name);
     let e = focusable(e.on_press(on(press)), t);
-    Some(e.key(place.key()).preserve_focus_on_press(true))
+    Some(seen(e, place))
+}
+/// Out of sight, scrolled away or taken off the screen, it ends the listening.
+fn seen(e: El, place: Place) -> El {
+    e.key(place.key())
+        .preserve_focus_on_press(true)
+        .on_visible(move |s: &mut State, on, _| s.voice_seen(place, on))
+        .on_unmount(move |s: &mut State, _| s.voice_gone(place))
 }

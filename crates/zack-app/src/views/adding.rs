@@ -72,7 +72,13 @@ fn item(s: &State, i: &Item) -> El {
             let far = (x * 100.0) as u32;
             (&i.name, t!("voice.writing_it_down", far = far), false)
         }
-        Stage::Going(_, p) => (&p.title, t!("voice.adding").to_owned(), false),
+        Stage::Going(to, p) => {
+            let about = match to.private {
+                true => t!("voice.adding_private"),
+                false => t!("voice.adding_team"),
+            };
+            (&p.title, about.to_owned(), false)
+        }
         Stage::Failed(why, _) => (&i.name, why.clone(), true),
         Stage::Ready(p) => {
             let size = p.bytes.as_ref().map(|b| papers::size(b.len() as u64));
@@ -225,7 +231,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         .child(gap())
         .child(leave(t))
         .children(add);
-    let body = scroll("adding").child(body);
+    let body = pane("adding").child(body);
     let all = col().min_h(0.0).child(body).child(bar);
     let to = a.project.clone();
     let all = all

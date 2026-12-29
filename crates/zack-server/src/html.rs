@@ -72,7 +72,7 @@ pub(crate) const BACK: Words = Words(|| {
     )
 });
 /// What every page needs around its cards, and the room that leaves for them, in bytes.
-const FRAME: usize = CSS.len() + WORDMARK.len() + SPEAK.len() + 2_000;
+const FRAME: usize = CSS.len() + WORDMARK.len() + 2_000;
 const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
@@ -82,11 +82,6 @@ static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
         .parse()
         .expect("policy characters")
 });
-
-/// The microphone of the browser at every field with this mark.
-const SPEAK: &str = include_str!("html/speak.js");
-const SPEAKS: &str = " data-speak ";
-static WITH_SPEAK: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(SPEAK));
 
 /// The policy of a page with one script of ours. It allows exactly these bytes and no other script.
 fn policy_with(script: &str) -> HeaderValue {
@@ -286,22 +281,8 @@ fn sized(
     head: &str,
     main: &str,
 ) -> Response {
-    let speaks = main.contains(SPEAKS);
-    let script = match speaks {
-        true => format!(
-            "<script data-start=\"{w0}\" data-stop=\"{w1}\" data-back=\"{w2}\" data-listening=\"{w3}\" data-allow=\"{w4}\" data-nothing=\"{w5}\" data-cannot=\"{w6}\">{SPEAK}</script>",
-            w0 = t!("voice.phone_speak"),
-            w1 = t!("voice.phone_stop"),
-            w2 = t!("voice.phone_back"),
-            w3 = t!("voice.phone_listening"),
-            w4 = t!("voice.phone_allow"),
-            w5 = t!("voice.nothing_heard"),
-            w6 = t!("voice.phone_cannot")
-        ),
-        false => String::new(),
-    };
     let mut html = format!(
-        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"{w0}\">{WORDMARK}</a></header><main>{main}</main>{script}</body></html>",
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"{w0}\">{WORDMARK}</a></header><main>{main}</main></body></html>",
         zack_i18n::tag(),
         esc(title),
         w0 = t!("html.home")
@@ -319,10 +300,7 @@ fn sized(
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::REFERRER_POLICY, "no-referrer")
-        .header(
-            header::CONTENT_SECURITY_POLICY,
-            if speaks { &*WITH_SPEAK } else { &*POLICY },
-        )
+        .header(header::CONTENT_SECURITY_POLICY, &*POLICY)
         .header(header::X_FRAME_OPTIONS, "DENY")
         .body(html.into())
         .expect("static headers")
@@ -2231,7 +2209,7 @@ fn card(
             let _ = write!(out, "</form>{form}{told}");
             let _ = write!(
                 out,
-                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">{w0}<textarea class=\"t\" data-speak name=\"answer\" rows=\"3\">\n{}</textarea></label>",
+                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">{w0}<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
                 caller.principal.actor,
                 tagless(&d.typed),
                 w0 = t!("inbox.or_answer_in_your_own")

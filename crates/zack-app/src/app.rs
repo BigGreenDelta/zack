@@ -287,6 +287,9 @@ pub fn run(args: Args) -> Result<(), String> {
         state.speech.space = zack_speech::model::space(&dir);
         state.speech.dir = Some(dir);
     }
+    if still && std::env::var("ZACK_THEME").is_ok_and(|t| t == "light") {
+        state.apply(crate::state::Act::Theme(crate::theme::Theme::Light));
+    }
     state.shell.pretend = std::env::var("ZACK_FRAME")
         .ok()
         .filter(|_| still)
@@ -294,7 +297,8 @@ pub fn run(args: Args) -> Result<(), String> {
     let app = platform::glass::open(App::new(spec()), &mut state)
         .color_scheme(platform::frame::scheme(state.t.theme))
         .with_state(state)
-        .on_key_capture(capture);
+        .on_key_capture(capture)
+        .on_key_up_capture(|s, _, tx| s.voice_key_up(tx));
     platform::attach(app, data_dir()).run();
     Ok(())
 }

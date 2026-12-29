@@ -154,7 +154,15 @@ fn paper(name: String, bytes: Vec<u8>) -> Result<Paper, Why> {
                 without = look.map_err(pdf)?.pages_needing_ocr;
             }
             pictures = (without, read.page_count);
-            read.markdown.unwrap_or_default()
+            match read.markdown.filter(|m| !m.trim().is_empty()) {
+                Some(md) => md,
+                // Beside scanned pages it may give up on all of them. Page by page it does not.
+                None => {
+                    let all = pdf_inspector::extract_pages_markdown_mem(&bytes, None);
+                    let all = all.map_err(pdf)?.pages.into_iter().map(|p| p.markdown);
+                    all.collect::<Vec<_>>().join("\n\n")
+                }
+            }
         }
         "md" | "markdown" => {
             let text = words(&bytes).replace("\r\n", "\n");
