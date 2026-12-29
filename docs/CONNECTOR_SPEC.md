@@ -27,6 +27,14 @@ All adapters share [the operation registry](API_CONTRACT.md) and [the same state
 
 Require HTTPS outside loopback, trusted configured public origin, explicit allowed browser origins, secure HttpOnly SameSite session cookies, no embedded third-party scripts, no-referrer and no-store for sensitive pages. Suppress URL tokens in access logs. Render each tiny public route with Rust, under 50,000 uncompressed bytes including inline styles. No JavaScript dependency. Forms must work on phone and desktop with keyboard, clear human-readable consequences and actionable stale-state recovery. A code, link preview, redirect or provider notification alone authorizes no change. Release downloads are platform-selected, versioned and verified against a signed manifest with a pinned release key before install.
 
+## Save a chat
+
+After `zack connect`, use `/save` or `/save-asap` in Claude Code or Codex. A note can follow the command. The skill runs `zack save --from-command` once, adding `--urgent` for priority. The CLI reads the note directly from the log. It accepts no note in shell arguments or on stdin. If both clients supplied session IDs, select the calling client's ID with `--session`. This needs a connection with private access and permission to write.
+
+The CLI scrubs the speech and metadata locally before sending ordered parts to `saved.add`. Filtering is best effort. Keep secrets out of the conversation. A private file in the active profile records the last confirmed position. An interrupted upload keeps its log length, priority, digest and count of confirmed parts so a retry can finish before sending later speech. Neither the note nor the transcript goes in that file. If the original log changed and the digest differs, the CLI stops.
+
+A v1 checkpoint has source IDs, a message ID and a time, with no account or server. The first v2 save starts at the beginning of the available log and warns when it finds a v1 file. Previously imported messages may appear twice. The old file stays untouched. The CLI checks `FAST_SAVE_STATE_DIR` in the environment or the old agent skills settings, falling back to `fast-save` under the XDG state directory. Only the active v2 profile selects the destination.
+
 ## Installation and rotation
 
 ```sh

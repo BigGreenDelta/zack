@@ -1,5 +1,6 @@
 //! Read once under the session lock. A lost reply must repeat the original
 //! request even if more lines (including another /save) have arrived meanwhile.
+mod legacy;
 mod log;
 mod output;
 mod scrub;
@@ -284,6 +285,7 @@ async fn send(client: &Client, log: &Log, urgent: bool) -> Result<String> {
         Err(e) => return Err(e),
     };
     let mut state = read(&dir, &name)?;
+    let legacy = state.cursor.is_none() && legacy::exists(&log.session)?;
     let len = log.path.metadata().at("Cannot read the chat log")?.len();
     let mut writable = lock.as_ref().map(|_| &dir);
     let mut saved = None;
@@ -355,6 +357,10 @@ async fn send(client: &Client, log: &Log, urgent: bool) -> Result<String> {
         None => "Saved already, nothing new since",
     };
     let mut output = format!("{label}: {}/wiki/saved/{id}", profile.origin);
+    if legacy {
+        output.push('\n');
+        output.push_str(legacy::NOTICE);
+    }
     if saved.is_some() && writable.is_none() {
         output += "\nNot remembered: cannot write the save state. The next save may repeat these messages.";
     }

@@ -368,3 +368,47 @@ async fn warns_after_a_confirmed_save_when_the_state_is_read_only() {
     );
     assert_eq!(mock.op("saved.add").len(), 1);
 }
+
+#[tokio::test]
+async fn a_v1_cursor_never_silently_hides_or_repeats_speech() {
+    for custom in [false, true] {
+        let bench = Bench::new();
+        let mock = bench.mock(receipt).await;
+        bench.sign_in(&mock.origin, 900);
+        let folder = if custom {
+            bench.home.write(
+                ".config/agent-skills/env",
+                "export FAST_SAVE_STATE_DIR='$HOME/old state'\nFAST_SAVE_ZACK_PROFILE=other\n",
+            );
+            "old state"
+        } else {
+            ".local/state/fast-save"
+        };
+        let old =
+            json!({"sources":[Id::from_u128(42)],"last_id":"1","last_time":"2026-01-01T01:00:01Z"})
+                .to_string();
+        let file = bench.home.write(&format!("{folder}/{SESSION}.json"), &old);
+        bench.home.write(
+            CLAUDE,
+            &log(&[speech(1, "Before"), speech(2, "After"), speech(3, "/save")]),
+        );
+        let result = save(&bench).output().await.unwrap();
+        assert!(
+            out(&result).contains("\nV1 save found: "),
+            "{} {}",
+            out(&result),
+            err(&result)
+        );
+        let calls = mock.op("saved.add");
+        let input = calls[0].json();
+        assert_eq!(input["part"], 1);
+        assert!(input["text"].as_str().unwrap().contains("Before\n\nAfter"));
+        let repeat = save(&bench).output().await.unwrap();
+        assert_eq!(
+            out(&repeat),
+            format!("Saved already, nothing new since: {}\n", link(&mock, 1))
+        );
+        assert_eq!(mock.op("saved.add").len(), 1);
+        assert_eq!(fs::read_to_string(file).unwrap(), old);
+    }
+}
