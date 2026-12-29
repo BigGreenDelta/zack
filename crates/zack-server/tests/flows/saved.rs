@@ -641,6 +641,66 @@ async fn mcp_lists_only_readable_page_summaries_without_a_write() {
 }
 
 #[tokio::test]
+async fn redacting_an_uncited_chat_withdraws_saved_answers_without_an_epoch_change() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let agent = private_agent(&lab, &cookie).await;
+    let hidden = "Orchid-567";
+    let mut input = part(&format!("{hidden} {}", "x".repeat(12000)));
+    input["title"] = json!(hidden);
+    let chat = lab
+        .browser_op(&cookie, "saved.add", &input)
+        .await
+        .is(200)
+        .json();
+    let id = &chat["data"]["id"];
+    for n in 1..40 {
+        lab.browser_op(&cookie, "saved.add", &part(&format!("Row {n}")))
+            .await
+            .is(200);
+    }
+    let resource = async |uri: &str| {
+        agent
+            .rpc(
+                &lab,
+                "/mcp",
+                "resources/read",
+                json!({"uri":format!("{uri}?limit=262144")}),
+            )
+            .await
+    };
+    let get = json!({"op":"saved.get","input":{"id":id}});
+    let list = json!({"op":"saved.list","input":{"limit":40}});
+    let mut uris = vec![];
+    let epoch = "SELECT access_epoch FROM workspaces WHERE id=$1";
+    let before = lab.count(epoch).await;
+    for args in [&get, &list] {
+        let (preview, failed) = agent.tool(&lab, "/mcp", "zack_read", args.clone()).await;
+        assert!(!failed);
+        let uri = preview["file"].as_str().unwrap().to_owned();
+        assert!(resource(&uri).await.to_string().contains(hidden));
+        uris.push(uri);
+    }
+    lab.browser_op(
+        &cookie,
+        "saved.redact",
+        &json!({"id":id,"expected":"1","passages":[hidden]}),
+    )
+    .await
+    .is(200);
+    assert_eq!(lab.count(epoch).await, before);
+    for uri in uris {
+        assert_eq!(resource(&uri).await["error"]["data"]["status"], 404);
+    }
+    for args in [get, list] {
+        let (fresh, failed) = agent.tool_full(&lab, "/mcp", "zack_read", args).await;
+        assert!(!failed);
+        assert!(fresh.to_string().contains("[removed]"));
+        assert!(!fresh.to_string().contains(hidden));
+    }
+}
+
+#[tokio::test]
 async fn redaction_withdraws_large_mcp_answers_and_never_echoes_passages() {
     let lab = Lab::new().await;
     let (owner, cookie) = lab.owner().await;
