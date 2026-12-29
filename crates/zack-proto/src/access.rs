@@ -162,7 +162,7 @@ impl Thing {
         }
     }
     /// Whether a way still counts. A link that nobody opened is not open, and can be ended.
-    pub fn open<'a>(&'a self, now: Time) -> impl Iterator<Item = &'a Way> {
+    pub fn open(&self, now: Time) -> impl Iterator<Item = &Way> {
         let left = move |way: &&Way| way.until.is_none_or(|at| at > now);
         self.ways.iter().filter(left)
     }
