@@ -1118,6 +1118,13 @@ impl Fake {
             row["labels"] = json!((!ids.is_empty()).then_some(ids));
         }
         row.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        // Snapshots and deltas must return the contact the server just acknowledged.
+        if op == "contact.save"
+            && let Some(contact) = self.more.iter_mut().find(|r| r.is("contact", id))
+        {
+            contact.rev = row["rev"].as_str().unwrap().into();
+            contact.data = row.clone();
+        }
         self.written.insert(id.to_owned(), row.clone());
         match op {
             "page.save" => json!({"type":"page","value":row}),
@@ -4865,7 +4872,9 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
 /// A step, a note and a new line about contacts are typed text like any other.
 #[test]
 fn what_was_typed_about_a_contact_comes_back() {
-    let (_fake, device, mut ui) = with_lena();
+    let (fake, device, mut ui) = with_lena();
+    // Closing the window queues the contact fields. The note stays a draft.
+    fake.lock().unwrap().down = true;
     act(&mut ui, ContactAct::Open(C1.into()));
     ui.update(|s, _| {
         s.contacts.add = TextEdit::new("Anna, half a line");
@@ -4873,13 +4882,19 @@ fn what_was_typed_about_a_contact_comes_back() {
         s.contacts.note = TextEdit::new("Wants flowers");
         s.contacts.with = TextEdit::new("Lena");
         (s.contacts.meeting, s.contacts.day) = (true, 2);
+        s.contacts.name = TextEdit::new("Anna Berg");
+        s.contacts.company = TextEdit::new("Berg Flowers");
+        s.contacts.email = TextEdit::new("anna@example.com");
         s.contacts.phone = TextEdit::new("+49 30 1234567");
     });
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     drop(ui);
     let mut ui = window(&device);
-    wait(&mut ui, "the line", |s| {
-        s.contacts.add.text == "Anna, half a line" && s.db.contact(C1).is_some()
+    wait(&mut ui, "the offline contact and its draft", |s| {
+        s.offline
+            && s.queued == 1
+            && s.contacts.add.text == "Anna, half a line"
+            && s.db.contact(C1).is_some()
     });
     act(&mut ui, ContactAct::Open(C1.into()));
     let c = &ui.state.contacts;
@@ -4888,7 +4903,18 @@ fn what_was_typed_about_a_contact_comes_back() {
         ("Call about the offer", "Wants flowers", "Lena")
     );
     assert_eq!((c.meeting, c.day), (true, 2));
-    assert_eq!(c.phone.text, "+49 30 1234567");
+    let check = |s: &State| {
+        let c = &s.contacts;
+        assert_eq!(c.phone.text, "+49 30 1234567");
+        assert_eq!(c.name.text, "Anna Berg");
+        assert_eq!(c.company.text, "Berg Flowers");
+        assert_eq!(c.email.text, "anna@example.com");
+    };
+    check(&ui.state);
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the saved contact", |s| s.current && s.queued == 0);
+    check(&ui.state);
     // Once it is saved, the disk has it only as a note.
     act(&mut ui, ContactAct::SaveNote);
     act(&mut ui, ContactAct::SaveStep);
