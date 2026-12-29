@@ -43,6 +43,28 @@ pub fn unit_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
         rights(store, id),
     ))
 }
+/// Whether 0.1 wrote this unit. It kept no receipt, and its program may have been in another folder.
+pub fn from_0_1(store: &Store, id: &str, unit: &[u8]) -> bool {
+    let (Ok(unit), Some(root)) = (std::str::from_utf8(unit), store.root().to_str()) else {
+        return false;
+    };
+    let start = unit.lines().find(|line| line.starts_with("ExecStart="));
+    let end = format!(" --profile {id} daemon --foreground");
+    let Some(exe) = start.and_then(|line| line.strip_prefix("ExecStart=")?.strip_suffix(&end))
+    else {
+        return false;
+    };
+    // One program in quotes, and no second word behind it.
+    let inner = exe.strip_prefix('"').and_then(|e| e.strip_suffix('"'));
+    if inner.is_none_or(|e| e.is_empty() || e.replace("\\\"", "").contains('"')) {
+        return false;
+    }
+    let home = unit_quote(&format!("ZACK_HOME={root}"));
+    let code = crate::error::EXIT_RECONNECT;
+    unit == format!(
+        "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={home}\nExecStart={exe}{end}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={code}\nNoNewPrivileges=true\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
 /// Has the system start the listener without a sign-in. `Ok(true)`: it did not before.
 pub fn linger(on: bool) -> std::result::Result<bool, String> {
     if cfg!(target_os = "macos") {
